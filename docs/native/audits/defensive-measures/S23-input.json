@@ -1,0 +1,1464 @@
+{
+  "id": "S23",
+  "name": "显式迁移安装维护",
+  "files": [
+    {
+      "file": "scripts/computer-use-maintenance.mjs",
+      "lines": 57,
+      "sha256": "7e6686d7fb4049af4ccf5c1a17002faf2e2c1792d84cbc1bceedf0c8a6d96d47",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 57,
+      "candidates": []
+    },
+    {
+      "file": "scripts/native-data-migration.mjs",
+      "lines": 92,
+      "sha256": "98c796dcac4519ace85a062f87d70c949680a71b1e936773da28997101d08218",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 92,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| resolve(value) !== value || value === dirname(value)) throw new Error('Explicit normalized absolute migration paths required')"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!adapterModule || !/\\.(?:mjs|js)$/.test(adapterModule)) throw new Error('Explicit built local ESM adapter required; loading it executes trusted local code')"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((captureSourceProfile === undefined) !== (captureSessionsRoot === undefined)) throw new Error('Capture flags must be supplied together')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (within(captureSourceProfile, captureSessionsRoot) || within(captureSessionsRoot, captureSourceProfile)) throw new Error('Capture paths overlap')"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytes > 16 * 1024 * 1024) throw new Error('Intent exceeds 16 MiB budget')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!intent || !['export', 'plan-import', 'import', 'inspect', 'reconcile'].includes(intent.operation)) throw new Error('Explicit operation required')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(intent).some(key => !allowed.includes(key))) throw new Error('Unknown migration intent field')"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation !== 'export' && Object.keys(factoryOptions).length) throw new Error('Capture flags are export-only in this CLI')"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Run plan-import and provide its reviewed confirmPlanSha256 for import')"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof factory !== 'function') throw new Error('Adapter must export the trusted migration factory')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Rebuild the migration adapter with guarded import support')"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-install-cli.mjs",
+      "lines": 28,
+      "sha256": "88c3bce477b63e87c95776619ecb1b4635bf6df90f3ef6bb310e009fdb59748f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 28,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else throw new Error('Invalid maintenance arguments')"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof config !== 'string' || !isAbsolute(config) || resolve(config) !== config) throw new Error('Explicit absolute config required')"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (action !== 'plan' && !authorized) throw new Error('Explicit local maintenance authorization required')"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-install.mjs",
+      "lines": 244,
+      "sha256": "71b190974368026450bb32866d91c3f1c5c091967230280fedf499e1b8f54407",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 26,
+      "start": 1,
+      "end": 244,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = () => { throw new Error('Native maintenance refused; inspect retained state') }"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "latch"
+          ],
+          "text": "poisoned = true; unknown.push({ fd, pending, cause })"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw Object.assign(new Error('Native maintenance close unknown', { cause }), { closeUnknown: true })"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (e.code !== 'ENOENT') throw e"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const parent = dirname(path); if (parent === path) throw e"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { await io.lstat(path) } catch (error) { if (error.code === 'ENOENT') return; throw error }"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (e.code !== 'EEXIST') throw e"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await dirsync(dirname(path)); await assertOwned()"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!unverifiedUnlink) throw cause"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "latch"
+          ],
+          "text": "poisoned = true; unknown.push({ fd, path, record, cause })"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw Object.assign(new Error('Native unlink identity unknown', { cause }), { closeUnknown: true })"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async function checked(root) {"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const c = await checkCandidate(root)"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const installed = await checked(p.version)"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const manifest = await checked(p.version)"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "for (const d of [...dirs].sort((a, b) => b.length - a.length)) { await assertOwned(); await io.rmdir(d); await dirsync(dirname(d)); await assertOwned() }"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 208,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const manifest = action === 'uninstall' ? undefined : await checked(o.candidate)"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "reject",
+            "latch"
+          ],
+          "text": "catch (cause) { poisoned = true; throw cause }"
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (!closeAttempted) { try { closeAttempted = true; await close(fd) } catch (closing) { poisoned = true; unknown.push({ cause, closing }) } }"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (cause?.closeUnknown === true) poisoned = true; error = cause"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "latch"
+          ],
+          "text": "catch (cause) { poisoned = true; error ??= cause }"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error) throw error"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-launch-cli.mjs",
+      "lines": 49,
+      "sha256": "1c9c7b58093dc3538ce53f4b7bcfea48fa281796a2978d7e04bfa99a8d1490d3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 49,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (action) throw new Error('Exactly one explicit --plan or --launch action required')"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!key || seen.has(key) || typeof args[index + 1] !== 'string' || args[index + 1].startsWith('--')) throw new Error('Unknown, duplicate or missing launch argument')"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!action && args.length) throw new Error('Explicit --plan or --launch required with paths')"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-launch.mjs",
+      "lines": 144,
+      "sha256": "ccdedcd019972bae2d6967e2889a01cd9ca05a04e4c5b774519007be35793eea",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 144,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = message => { throw new Error(message) }"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeManifest(manifest)"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error.code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const entry = await lstat(value).catch(failure => { if (failure.code !== 'ENOENT') throw failure })"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (parent === value) throw error"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const checked = await checkCandidate(plan.candidate)"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-package-cli.mjs",
+      "lines": 41,
+      "sha256": "af27bc1223cf038a9eb4eacfd63bc6a0b067351898662addbbe34b1f3f7dbfc2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 41,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (selected) throw new Error('Select one explicit mode')"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!/^[a-f0-9]{64}$/.test(digest ?? '')) throw new Error('Expected lowercase manifest SHA-256')"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('Unknown/duplicate argument')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.mode === 'build' && result.authorizeBuild !== true) throw new Error('--build requires --authorize-build')"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.mode !== 'build' && result.authorizeBuild) throw new Error('--authorize-build belongs to --build only')"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.mode !== 'check' && result.expectedManifestSha256) throw new Error('--manifest-sha256 belongs to --check only')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.mode === 'check' ? (!result.candidate || result.config) : (result.candidate || (selected && !result.config))) throw new Error('Explicit mode input required')"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (options.mode === 'check') return checkNativeCandidate(options.candidate, options)"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-package.mjs",
+      "lines": 438,
+      "sha256": "a4ac393f912baa71dedda4ed668470768d6f7f6b7e2e3df1e438d22974dfb636",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 438,
+      "candidates": [
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = message => { throw new Error(message) }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native-data-migration-entry.ts",
+      "lines": 40,
+      "sha256": "7307848ac742d1896dc66384d7f9312b26bcc56ab325c2e0cb9ab05831030050",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 40,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unknown migration factory option')"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Capture source profile and sessions root must be supplied together')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (intent.sourceProfile !== options.captureSourceProfile) throw new Error('Usage capture source profile mismatch')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/migration/data-migration.ts",
+      "lines": 513,
+      "sha256": "202b2edd8e34438606bb6ff545560dd9d39ef95e26ee47094bc2adf6b87cac54",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 89,
+      "start": 1,
+      "end": 513,
+      "candidates": [
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!object(source)) throw new Error('Invalid migration schema object')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateCapabilityPreferences(known)"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!object(value)) throw new Error('Invalid usage ledger envelope')"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateUsageLedgerDocument(value.data)"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject",
+            "latch"
+          ],
+          "text": "catch (error) { uncertainty = true; throw error }"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Explicit normalized absolute non-root path required')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (within(a, b) || within(b, a)) throw new Error('Migration paths overlap')"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await io.realpath(path) !== path) throw new Error('Symlink or aliased migration path')"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isDirectory() || before.isSymbolicLink()) throw new Error('Migration directory required')"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!after.isDirectory() || !identity(before, after) || !identity(before, fd)) throw new Error('Migration directory changed')"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "try { await check() } catch (error) { await close(handle); throw error }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) throw new Error('Regular private migration file required')"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (budget !== undefined && before.size > BigInt(budget)) throw new Error('Migration file budget exceeded')"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stamp(before, first)) throw new Error('Migration read identity changed')"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stamp(first, last) || !stamp(last, after) || BigInt(bytes.length) !== last.size) throw new Error('Migration read snapshot changed')"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (names.some((name) => /lock|\\.tmp-/i.test(name))) throw new Error('Existing or unknown source lock/staging entry')"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await result.assertOwned()"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.userData !== root) throw new Error('Profile writer root mismatch')"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "latch"
+          ],
+          "text": "catch (error) { uncertainty = true; errors.push(error) }"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (uncertainty || held.size || leases.size || errors.length) throw new Error('Migration resource closure unknown; profile markers retained', { cause: errors })"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await root.check()"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await root.check()"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!staged.isFile() || staged.nlink !== 1n || !stamp(before, staged)) throw new Error('Migration staging changed')"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "latch"
+          ],
+          "text": "uncertainty = true"
+        },
+        {
+          "line": 185,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Migration publication identity unknown')"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "reject",
+            "latch"
+          ],
+          "text": "uncertainty = true; throw new Error('Migration target identity unknown')"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await root.check()"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function validate(name: MigrationConfigFile, raw: string): void {"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!MIGRATION_CONFIG_FILES.includes(name)) throw new Error('Unknown migration filename')"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (object(value) && Object.hasOwn(value, 'version') && value.version !== 1) throw new Error(`Unsupported schema version: ${name}`)"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (name === 'pion-theme.json') { if (!isThemeId(value)) throw new Error('Invalid theme'); return }"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(raw) > QUESTION_SETTINGS_MAX_BYTES) throw new Error('Question settings budget exceeded')"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateQuestionSettings(pick(value, ['timeoutMinutes'])); return"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const known = pick(value, ['maxParallel', 'timeoutMinutes', 'maxTurns', 'maxResultChars', 'defaultModel', 'defaultThinkingLevel'])"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateSubagentSettings(known); return"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(known.folders) || !Array.isArray(known.sessions)) throw new Error('Invalid organization arrays')"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateSessionOrganization(known); return"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!object(value) || value.version !== 1 || typeof value.origin !== 'string' || !value.origin || !Array.isArray(value.entries)) throw new Error('Invalid renderer snapshot envelope')"
+        },
+        {
+          "line": 236,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify(value)) > MIGRATION_RENDERER_MAX_BYTES) throw new Error('Renderer snapshot budget exceeded')"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !['layout', 'visibility', 'reading', 'favorites', 'sort', 'display'].includes(entry.kind as string) || typeof entry.value !== 'string') throw new Error('Invalid renderer snapshot entry')"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(entry.kind === 'layout' ? [1, 2, 3] : [1]).includes(entry.version as number)) throw new Error('Unsupported renderer snapshot entry version')"
+        },
+        {
+          "line": 246,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!object(parsed) || (parsed.version ?? 1) !== entry.version) throw new Error('Layout entry version mismatch')"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.captureUsage) throw new Error('usageExcluded/blocked: durable capture port unavailable')"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertCurrent()"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertCurrent()"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (receipt?.captured !== true || receipt.sourceProfile !== root) throw new Error('Usage capture receipt mismatch')"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if ((error as { closeUnknown?: unknown } | null)?.closeUnknown === true) uncertainty = true"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,96}$/.test(value.requestId)) throw new Error('Explicit migration requestId required')"
+        },
+        {
+          "line": 276,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !['excluded', 'captured'].includes(value.usage as string) || !Array.isArray(value.files)) throw new Error('Invalid migration bundle/version/source')"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| seen.has(file.name) || typeof file.raw !== 'string' || file.sha256 !== hash(file.raw)) throw new Error('Invalid migration bundle file')"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (file.name !== 'pion-usage-ledger.json' && Buffer.byteLength(file.raw) > MIGRATION_CONFIG_MAX_BYTES) throw new Error('Config budget exceeded')"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate(file.name as MigrationConfigFile, file.raw)"
+        },
+        {
+          "line": 285,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (seen.has('pion-usage-ledger.json') !== (value.usage === 'captured')) throw new Error('Usage bundle coverage mismatch')"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| input.files.some((name) => !MIGRATION_CONFIG_FILES.includes(name))) throw new Error('Invalid export selection')"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await source.check(); await owner.assertOwned()"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.captureUsage) throw new Error('usageExcluded/blocked: durable capture port unavailable')"
+        },
+        {
+          "line": 314,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await owner.assertOwned(); await source.check()"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate(name, await read(join(input.sourceProfile, name), name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES))"
+        },
+        {
+          "line": 317,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await capture(input.sourceProfile, async () => { await source.check(); await owner.assertOwned() })"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await owner.assertOwned(); await source.check()"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate(name, raw)"
+        },
+        {
+          "line": 327,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for (const file of files) if (hash(await read(join(input.sourceProfile, file.name), file.name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)) !== file.sha256) throw new Error('Source changed during export')"
+        },
+        {
+          "line": 328,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await owner.assertOwned(); await source.check()"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offline && data.usage !== 'excluded') throw new Error('Usage ledger excluded from this offline import; export a bundle without it')"
+        },
+        {
+          "line": 355,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (hash(await read(join(input.sourceProfile, file.name), file.name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)) !== file.sha256) throw new Error(`Source differs from export: ${file.name}`)"
+        },
+        {
+          "line": 359,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { await io.lstat(path) } catch (error) { if (absent(error)) return; throw error }"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Import requires a new target path; existing target preserved')"
+        },
+        {
+          "line": 373,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (input.operation !== 'import') throw new Error('Explicit import intent required')"
+        },
+        {
+          "line": 382,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await source.check(); await locks(input.sourceProfile); await targetParent.check(); await prepared.bundleDirectory.check()"
+        },
+        {
+          "line": 389,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof planSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(planSha256)) throw new Error('Reviewed import plan SHA-256 required')"
+        },
+        {
+          "line": 397,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (input.operation !== 'import') throw new Error('Explicit import intent required')"
+        },
+        {
+          "line": 403,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await source.check(); await owner.assertOwned()"
+        },
+        {
+          "line": 409,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Import plan changed; review a new plan before executing')"
+        },
+        {
+          "line": 411,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (data.usage === 'captured') await capture(input.sourceProfile, async () => { await source.check(); await owner.assertOwned() })"
+        },
+        {
+          "line": 414,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await source.check(); await owner.assertOwned(); await prepared.bundleDirectory.check(); await targetParent.check()"
+        },
+        {
+          "line": 417,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await targetParent.check()"
+        },
+        {
+          "line": 428,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await owner.assertOwned(); await source.check(); await targetOwner.assertOwned()"
+        },
+        {
+          "line": 431,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& hash(await read(join(input.sourceProfile, domain.name))) !== receipt.sha256) throw new Error('Source changed before publication')"
+        },
+        {
+          "line": 454,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!manifest) throw error"
+        },
+        {
+          "line": 459,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!manifest) throw error"
+        },
+        {
+          "line": 469,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['inspect', 'reconcile'].includes(input.operation)) throw new Error('Read-only inspection intent required')"
+        },
+        {
+          "line": 474,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch (error) { if (!absent(error)) throw error; raw = await read(join(input.targetProfile, PLAN)) }"
+        },
+        {
+          "line": 477,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| value.bundlePath !== input.bundlePath || value.requestId !== input.requestId || !Array.isArray(value.receipts)) throw new Error('Invalid inspection manifest')"
+        },
+        {
+          "line": 484,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !/^[a-f0-9]{64}$/.test(candidate.sha256)) throw new Error('Invalid inspection receipt')"
+        },
+        {
+          "line": 496,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { if (!absent(error)) throw error }"
+        },
+        {
+          "line": 501,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await target.check()"
+        },
+        {
+          "line": 511,
+          "kinds": [
+            "reject"
+          ],
+          "text": "async drain(): Promise<void> { if (pending) await pending; if (uncertainty || held.size || leases.size) throw new Error('Migration resources unknown') } }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/migration/migration-usage.ts",
+      "lines": 77,
+      "sha256": "f9a4a45195f7d9dd4b6218674204c37b76188288b2dd3596f080b05a00652612",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 77,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| path.includes('\\0') || path === dirname(path)) throw new Error('Explicit normalized absolute non-root path required')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (contains(a, b) || contains(b, a)) throw new Error('Migration capture paths overlap')"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (root !== sourceProfile) throw new Error('Usage capture source profile mismatch')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof assertCurrent !== 'function') throw new Error('Usage capture requires a cooperative migration lease check')"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (closeUnknown) throw closeUnknown"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending) throw new Error('Usage capture already pending')"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertCurrent()"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(sessionRoot) !== sessionRoot) throw new Error('Canonical existing sessions directory required')"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isDirectory() || before.isSymbolicLink()) throw new Error('Existing sessions directory required')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertCurrent()"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(sessionRoot) !== sessionRoot) throw new Error('Sessions directory changed')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Sessions directory changed')"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await check()"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (closeUnknown) { void retained; throw closeUnknown }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/profile-writer.ts",
+      "lines": 100,
+      "sha256": "b48ae71a263eb28d4c8b068385502bd69660fb7df7b7f39d4f7b3babee6da31c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 100,
+      "candidates": [
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stamp.isFile() || stamp.nlink !== 1n) throw new Error('Invalid profile writer marker')"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await writer.assertIdentity()"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new AggregateError([error, closeError], `Profile writer close unknown: ${path}`)"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Profile writer initialization failed; marker retained: ${path}`, { cause: error })"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private async assertPath(): Promise<void> {"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkDirectories(this.directories)"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(this.original) !== this.userData) throw new Error('Profile directory changed')"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Profile writer identity changed')"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private async assertIdentity(): Promise<void> {"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await this.assertPath()"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!fd.isFile() || fd.nlink !== 1n || !matches(fd, this.stamp)) throw new Error('Profile writer descriptor changed')"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async assertOwned(): Promise<void> {"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.releasePromise || this.unknown) throw new Error('Profile writer unavailable')"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject",
+            "lifetime",
+            "latch"
+          ],
+          "text": "try { await this.assertIdentity() } catch (error) { this.unknown = true; throw error }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknown) throw new Error('Profile writer state unknown')"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await this.assertIdentity()"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.unknown = true"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new AggregateError([error, closeError], `Profile writer close unknown: ${this.lockPath}`)"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await this.assertPath()"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.unknown = true"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Profile writer release unverified: ${this.lockPath}`, { cause: error })"
+        }
+      ]
+    }
+  ]
+}

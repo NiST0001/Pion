@@ -93,7 +93,9 @@ impl Render for RootView {
             }
         }
         let slash_auth = self.slash_auth_provider.take();
-        if let Some(section) = section_request.filter(|_| settings_allowed && self.settings_open) {
+        let refresh_section = section_request.filter(|_| settings_allowed && self.settings_open);
+        let refresh_current = refresh_section.is_some_and(|section| section == sidebar.borrow().section);
+        if let Some(section) = refresh_section {
             sidebar.borrow_mut().section = section;
         }
         let (dialog_blocked, project_glass) = {
@@ -169,6 +171,9 @@ impl Render for RootView {
             }
         }
         self.sync_workbench(window, cx);
+        if refresh_current && let Some(backend) = &mut self.backend {
+            backend.refresh_workbench(cx);
+        }
         if self.context_page == Some(Destination::TaskHistory)
             && self.backend.as_ref().and_then(|b| b.workbench()).is_none_or(|view| !view.read(cx).task_route_current(cx))
         {
@@ -182,6 +187,8 @@ impl Render for RootView {
         // stay with navigation; structural overlays still retire the menu.
         let menu_blocked = open || media_open || project_picker_open || marks_blocked || !backend_visible
             || self.context_page.is_some() || self.graphics.borrow().closing || chat_requested || footer_selecting;
+        let history_preview_glass = self.graphics.borrow().history_preview_glass.clone();
+        history_preview_glass.set(None);
         let session_menu_glass = self.graphics.borrow().session_menu_glass.clone();
         session_menu_glass.set(None);
         let row_menu = self.sidebar.update(cx, |view, cx| view.row_menu_overlay(menu_blocked, &session_menu_glass, window, cx));
@@ -214,6 +221,8 @@ impl Render for RootView {
             if !media_visible { view.retire(window, cx); }
             view.render_overlay(window, cx)
         }));
+        self.content.read(cx).history_preview_allowed().set(!marks_blocked && row_menu.is_none()
+            && dialog.is_none() && picker_overlay.is_none() && media_overlay.is_none());
         let terminal_input = !blocked && window.is_window_active() && !cx.has_active_drag()
             && gpui_base::active_focus_trap(window, cx).is_none();
         self.sync_terminal_surface(terminal_input, window, cx);
@@ -228,7 +237,28 @@ impl Render for RootView {
         // Editor preedit can block workspace navigation while the editor still owns the light.
         let corner_blocked = marks_blocked || row_menu.is_some() || self.workbench_child_open(cx)
             || !self.dock_page_exposed(TabId::Chat, window);
+        // All admitted routes converge here, including sidebar/slash navigation
+        // and keyboard activation. Moving the retained page layout keeps its
+        // editor, glass and input bounds in the same current-frame coordinates.
+        let page = if let Some(page) = self.context_page { super::page_motion::Page::Context(page) }
+            else if self.settings_open { super::page_motion::Page::Settings(sidebar.borrow().section) }
+            else if home { super::page_motion::Page::Home }
+            else if self.topbar.read(cx).selected_tab() == TabId::Chat {
+                if bot_target { super::page_motion::Page::Bot } else { super::page_motion::Page::Chat }
+            } else { super::page_motion::Page::Tab(self.topbar.read(cx).selected_tab()) };
+        let viewport = window.viewport_size();
+        let geometry = (viewport.width.as_f32().to_bits(), viewport.height.as_f32().to_bits(), window.scale_factor().to_bits());
+        let motion_admitted = eligible && window.is_visible() && !reduced && !forced && !open
+            && !cx.has_active_drag() && !self.dock.resizing()
+            && (self.settings_open || self.context_page.is_some() || self.dock.projection().dividers().is_empty());
+        let page_order = match page {
+            super::page_motion::Page::Chat | super::page_motion::Page::Tab(_) => 2 + self.topbar.read(cx).selected_slot(),
+            _ => page.order(),
+        };
+        let (page_offset, workspace_moving) = self.page_motion.advance_in_order(page, page_order,
+            self.graphics.borrow().started.elapsed().as_secs_f64(), motion_admitted, geometry);
         let (hidden, page_moving, status_moving) = self.content.update(cx, |view, cx| {
+            view.set_hosted_page_motion();
             view.set_topbar_inset(topbar_inset, cx);
             view.set_composer_corner_blocked(corner_blocked, cx);
             // High contrast already substitutes its own non-optical status cues.
@@ -239,7 +269,7 @@ impl Render for RootView {
             let mut g = self.graphics.borrow_mut();
             g.composer_hidden = hidden;
             g.advance_attachment(window);
-            g.page_animating = page_moving;
+            g.page_animating = page_moving || workspace_moving;
             g.status_animating = status_moving;
         }
         // Keyboard activation can stay on the same Settings button to close it.
@@ -302,6 +332,7 @@ impl Render for RootView {
         // Put the entire eligible viewport behind 3003, preserving its bottom
         // anchor. Sidebar and titled panes keep the original top reservation.
         let bar = graphics.borrow().topbar.clone();
+        let main = super::page_motion::viewport(main.into_any_element(), page_offset);
         let main = ReplayBody { child: main.into_any_element(), bar: bar.clone(), enabled: topbar_inset > px(0.) };
         let row = div().flex().flex_1().min_h_0()
             .when(oneiron && sidebar_mounted, |el| el.child(div().flex_none().h_full().pt(reserve).child(self.sidebar.clone())))
@@ -329,7 +360,7 @@ impl Render for RootView {
             if let Some(mut control) = control { control.paint(window, cx); }
         }).absolute().inset_0().size_full());
         let capture_popup = Renderer::FOREGROUND_TRANSCRIPT_OPTICS && oneiron && !forced && eligible && !open;
-        let popup_bounds = [&project_glass, &media_glass, &session_menu_glass];
+        let popup_bounds = [&project_glass, &media_glass, &session_menu_glass, &history_preview_glass];
         let popup_start = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar.clone(), false));
         let popup_end = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar, true));
         let nav = oneiron.then(|| div().absolute().left(px(0.)).right(px(0.)).top(px(0.)).child(self.topbar.clone()));

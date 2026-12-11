@@ -2,10 +2,9 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import type { ProjectMeta, SessionMeta } from '../../../shared/types'
 import {
-  NATIVE_PROJECT_CATALOG_LABEL_POINTS, NATIVE_PROJECT_CATALOG_PAGE_ITEMS, NATIVE_PROJECT_CATALOG_WIRE_BYTES,
   parseNativeWorkspaceParams, type NativeProjectCatalogItem, type NativeProjectCatalogPage, type NativeWorkspaceResponses
 } from '../../../shared/desktop-protocol/native-workspace'
-import { NATIVE_DISPLAY_METADATA_BYTES } from './display-payload'
+import { NATIVE_HISTORY_RESPONSE_BYTES } from './history-encoding'
 
 type Guard = () => void
 type Worktrees = NativeWorkspaceResponses['project.worktrees']
@@ -22,9 +21,8 @@ export const isExactPath = (value: string) => typeof value === 'string' && value
   && isAbsolute(value) && resolve(value) === value && !/\0|[\uD800-\uDFFF]/u.test(value)
 
 function label(value: string | undefined): string {
-  let result = '', points = 0
+  let result = ''
   for (const point of value?.trim() ?? '') {
-    if (points++ === NATIVE_PROJECT_CATALOG_LABEL_POINTS) break
     result += point.replace(/[\u0000-\u001f\u007f]/u, ' ').replace(/[\uD800-\uDFFF]/u, '\uFFFD')
   }
   return result.trimEnd()
@@ -42,24 +40,6 @@ function catalogSession(cwd: string, session: SessionMeta): NativeProjectCatalog
   }
 }
 
-// The fixed G1 response and page envelopes (including maximum-width id and
-// cursors) fit this reserve in both meters. Flat rows use at most eight value
-// nodes each: 512 rows plus the envelope fit both G1 and nativeDisplayPayload.
-const ENVELOPE_RESERVE = 512
-function rowCost(row: NativeProjectCatalogItem) {
-  // Same all-metadata charges as nativeDisplayPayload, including array entry.
-  let metadata = 3
-  for (const [key, value] of Object.entries(row)) {
-    metadata += 6 * Buffer.byteLength(key) + 4
-    metadata += typeof value === 'string' ? 6 * Buffer.byteLength(value) + 2 : 32
-  }
-  return { metadata, wire: Buffer.byteLength(JSON.stringify(row)) + 1 }
-}
-const fits = (wire: number, metadata: number) => wire <= NATIVE_PROJECT_CATALOG_WIRE_BYTES && metadata <= NATIVE_DISPLAY_METADATA_BYTES
-const representable = (row: NativeProjectCatalogItem) => {
-  const { wire, metadata } = rowCost(row)
-  return fits(ENVELOPE_RESERVE + wire, ENVELOPE_RESERVE + metadata)
-}
 
 type Item = NativeProjectCatalogItem | typeof boundary
 interface Cursor {
@@ -142,7 +122,7 @@ export function createNativeProjectCatalog(sources: Sources) {
         if (sessions.ok) {
           for (const session of sessions.value) {
             const item = catalogSession(directory, session)
-            if (item && representable(item)) yield item
+            if (item) yield item
             else unavailable = true
           }
         }
@@ -156,7 +136,7 @@ export function createNativeProjectCatalog(sources: Sources) {
 
   async function page(current: Cursor, offset: number, guard: Guard): Promise<NativeProjectCatalogPage> {
     const items: NativeProjectCatalogItem[] = []
-    let wire = ENVELOPE_RESERVE, metadata = ENVELOPE_RESERVE, done = false
+    let wire = 0, done = false
     for (;;) {
       check(guard)
       let item: Item
@@ -173,15 +153,15 @@ export function createNativeProjectCatalog(sources: Sources) {
         if (items.length) break
         continue
       }
-      const cost = rowCost(item)
-      if (items.length === NATIVE_PROJECT_CATALOG_PAGE_ITEMS || !fits(wire + cost.wire, metadata + cost.metadata)) {
-        if (!items.length) throw new Error('Project catalog identity exceeds page budget')
+      const cost = Buffer.byteLength(JSON.stringify(item)) + Number(items.length > 0)
+      const shell = Buffer.byteLength(JSON.stringify({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true,
+        value: { generation: current.generation, offset, nextOffset: offset + items.length + 1, items: [] } }))
+      if (items.length && shell + wire + cost > NATIVE_HISTORY_RESPONSE_BYTES) {
         current.carry = item
         break
       }
       items.push(item)
-      wire += cost.wire
-      metadata += cost.metadata
+      wire += cost
     }
     const nextOffset = offset + items.length
     if (!Number.isSafeInteger(nextOffset)) throw new Error('Project catalog offset exhausted')

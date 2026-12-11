@@ -8,7 +8,6 @@ import {
   MAX_IMAGE_REFERENCES, MAX_IMAGE_REFERENCE_PATH_LENGTH, MAX_IMAGE_REFERENCE_PATHS_LENGTH,
   MAX_IMAGE_REQUEST_DIMENSION, MAX_IMAGE_REQUEST_PIXELS
 } from '../shared/image-generation'
-import { COMPUTER_USE_ACT_TOOL, COMPUTER_USE_OBSERVE_TOOL } from '../shared/computer-use-agent'
 import type {
   ProjectToolPermissionPolicy,
   ToolPermissionCategory,
@@ -22,7 +21,6 @@ export const TOOL_PERMISSION_MARKER = '__PION_TOOL_PERMISSION__:'
 /** Marker for the silent checkpoint gate: the extension asks the main process
     to create the run checkpoint before the first write-capable tool runs. */
 export const RUN_CHECKPOINT_MARKER = '__PION_RUN_CHECKPOINT__'
-export const TOOL_PERMISSION_TIMEOUT_MS = 120_000
 
 export const DEFAULT_TOOL_PERMISSION_RULES: ToolPermissionRules = {
   read: 'allow',
@@ -43,8 +41,6 @@ export function permissionExecutionCategories(toolName: string, value: unknown, 
   const input = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   const native = toolInfo?.sourceInfo?.source === 'builtin'
   if (toolName === 'pion_task' || toolName === 'pion_ask_user' || toolName === 'pion_subagents') return []
-  if (toolName === 'pion_computer_act') return ['external', 'read', 'write', 'shell', 'network']
-  if (toolName === 'pion_computer_observe') return ['external', 'network', 'read']
   if (toolName === 'codemode' || toolName === 'mcp' || toolName === 'mcpScript' || toolName.startsWith('mcp__')) return ['read', 'write', 'shell', 'network', 'external']
   if (native && ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(toolName)) return ['network', 'read', 'external']
   if (native && toolName === 'tool_search') return ['read', 'external']
@@ -63,10 +59,6 @@ export function permissionExecutionCategories(toolName: string, value: unknown, 
     return /(^|[;&|\s])(curl|wget|ssh|scp|sftp|rsync|telnet|nc|ncat|ftp|gh\s+api|git\s+(clone|fetch|pull|push)|npm\s+(install|publish|view)|pnpm\s+(add|install)|yarn\s+(add|install)|pip\s+install|cargo\s+install|docker\s+pull|kubectl\s+)/i.test(command) ? ['shell', 'network'] : ['shell']
   }
   return /(web|http|fetch|browser|search|crawl|url|download|upload|request|api)/i.test(toolName) ? ['network'] : ['external']
-}
-
-export function computerUsePolicyCategories(operation: 'observe' | 'act' | 'egress'): ToolPermissionCategory[] {
-  return operation === 'act' ? ['external', 'read', 'write', 'shell', 'network'] : ['external', 'network', 'read']
 }
 
 /** Shared with the standalone gate, including normalization of saved keys. */
@@ -109,13 +101,13 @@ function worktreePolicyRoot(
     }
     const readMetadata = (path: string): string => {
       const before = io.lstatSync(path)
-      if (!before.isFile() || before.size < 1 || before.size > 4096) throw new Error('Invalid worktree metadata')
+      if (!before.isFile() || before.size < 1) throw new Error('Invalid worktree metadata')
       const fd = io.openSync(path, io.constants.O_RDONLY | (io.constants.O_NOFOLLOW ?? 0) | (io.constants.O_NONBLOCK ?? 0))
       try {
         const same = (stat: typeof before): boolean => stat.isFile() && stat.dev === before.dev && stat.ino === before.ino
           && stat.size === before.size && stat.mtimeMs === before.mtimeMs && stat.ctimeMs === before.ctimeMs
         if (!same(io.fstatSync(fd))) throw new Error('Changed worktree metadata')
-        const buffer = Buffer.alloc(4097)
+        const buffer = Buffer.alloc(before.size)
         const length = io.readSync(fd, buffer, 0, buffer.length, 0)
         if (length !== before.size || !same(io.fstatSync(fd)) || !same(io.lstatSync(path))) throw new Error('Changed worktree metadata')
         const text = buffer.toString('utf8', 0, length)
@@ -496,8 +488,6 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const IMAGE_GENERATION_TOOL_NAME = ${JSON.stringify(IMAGE_GENERATION_TOOL_NAME)};
-const COMPUTER_USE_OBSERVE_TOOL = ${JSON.stringify(COMPUTER_USE_OBSERVE_TOOL)};
-const COMPUTER_USE_ACT_TOOL = ${JSON.stringify(COMPUTER_USE_ACT_TOOL)};
 const IMAGE_REQUEST_ALIAS = ${JSON.stringify(CODEX_IMAGE_REQUEST_ALIAS)};
 const IMAGE_MODEL_OPTIONS = ${JSON.stringify(CODEX_IMAGE_MODEL_OPTIONS)};
 const IMAGE_QUALITIES = ${JSON.stringify(CODEX_IMAGE_QUALITIES)};
@@ -508,9 +498,7 @@ const MAX_IMAGE_REQUEST_DIMENSION = ${MAX_IMAGE_REQUEST_DIMENSION};
 const MAX_IMAGE_REQUEST_PIXELS = ${MAX_IMAGE_REQUEST_PIXELS};
 const MARKER = "__PION_TOOL_PERMISSION__:";
 const CHECKPOINT_MARKER = "__PION_RUN_CHECKPOINT__";
-const CHECKPOINT_TIMEOUT = 30000;
 const CHECKPOINT_READ_ONLY = new Set(["read", "grep", "find", "ls", "pion_task", "pion_ask_user"]);
-const TIMEOUT = 120000;
 const DEFAULTS = ${JSON.stringify(DEFAULT_TOOL_PERMISSION_RULES)};
 const DENIED = ${JSON.stringify(DENIED_TOOL_PERMISSION_RULES)};
 const parsePermissionFile = ${parsePermissionFile.toString()};
@@ -574,13 +562,8 @@ function readPolicy(cwd) {
   }
 }
 
-function clip(value, max = 2400) {
-  const text = String(value ?? "");
-  return text.length <= max ? text : text.slice(0, max) + "\n…";
-}
-
 function safeJson(value) {
-  try { return clip(JSON.stringify(value, null, 2)); } catch { return clip(value); }
+  try { return JSON.stringify(value, null, 2); } catch { return String(value ?? ""); }
 }
 
 // Self-contained, bounded equivalent of shared validateImageReferencePaths:
@@ -712,8 +695,7 @@ function classify(event, ctx) {
   const opaque = isOpaqueTool(toolName);
   const nativeResource = MCP_RESOURCE_TOOLS.has(toolName) && isNativeTool(toolName);
   const nativeSearch = toolName === "tool_search" && isNativeTool(toolName);
-  const computerUse = toolName === COMPUTER_USE_OBSERVE_TOOL || toolName === COMPUTER_USE_ACT_TOOL;
-  const privateInput = opaque || nativeResource || nativeSearch || computerUse;
+  const privateInput = opaque || nativeResource || nativeSearch;
   const categories = permissionExecutionCategories(toolName, input, ctx.cwd, getToolInfo(toolName));
 
   const root = canonical(ctx.cwd);
@@ -740,7 +722,7 @@ function classify(event, ctx) {
     const option = IMAGE_MODEL_OPTIONS.find((item) => item.id === requestedModel);
     const modelLabel = option ? option.label : "不支持的请求型号";
     const operation = references.needsRead ? "编辑图片" : "生成图片";
-    summary = clip(operation + " · " + modelLabel + " → " + (path || "未指定目标路径"), 180);
+    summary = operation + " · " + modelLabel + " → " + (path || "未指定目标路径");
     // Legal relative references total <=1600; the output is <=1024. Show all
     // paths with roles, not five copies of an arbitrarily long absolute cwd.
     // Short legacy absolute destinations remain compatible. The longest
@@ -760,13 +742,8 @@ function classify(event, ctx) {
       + (references.needsRead ? "\n读取并上传完整参考/原图文件（包含文件内 metadata），不是只上传预览；读取仍仅限当前项目实际目录。" : "")
       + "\n通过网络生成并写入 PNG；使用 Codex 图片额度，会产生额外账号用量（失败或取消也可能消耗额度）。"
       + "不自动重试或降级，无 API-key/付费 API 回退。";
-  } else if (computerUse) {
-    summary = toolName === COMPUTER_USE_ACT_TOOL ? "ComputerUse · 请求真实桌面输入" : "ComputerUse · 请求观察并外发截图";
-    detail = toolName === COMPUTER_USE_ACT_TOOL
-      ? "真实桌面键鼠有全局焦点风险，不能视为窗口沙箱；仍须独立屏幕/控制许可、可信禁止目标与人工接管检查。此审批不代替执行层安全门。"
-      : "捕获用户通过 Portal 明确选择的窗口，并上传给当前精确模型；截图将保存在 SDK 会话中，可能含敏感可见内容。主进程还会独立核对实际 root 工具来源和本次捕获/上传/SDK 留存许可。";
   } else if (privateInput) {
-    summary = "运行工具 " + clip(toolName, 120);
+    summary = "运行工具 " + toolName;
     detail = nativeSearch
       ? "仅发现工具 schema 并加载声明，不执行发现的工具；实际调用仍需单独通过权限检查。"
       : nativeResource
@@ -775,8 +752,8 @@ function classify(event, ctx) {
     if (toolName === "codemode") detail += "\nmodels.* 可使用已配置的凭据调用付费 classifier/image 模型并上传输入，产生额外费用（失败或取消也可能计费）；模型调用没有内层工具授权。image() 和长输出可保存临时文件；已执行的真实副作用不会因脚本失败撤销。不是 Pion Codex 生图的回退。";
     detail += "\n不显示脚本、参数或凭据；权限策略和模型 VM 不等于外部工具的 OS 沙箱。";
   } else if (command) {
-    summary = clip(command.replace(/\s+/g, " ").trim(), 180);
-    detail = clip(command);
+    summary = command.replace(/\s+/g, " ").trim();
+    detail = command;
     if (DESTRUCTIVE_COMMAND.test(command)) detail += "\n提示：命令含高风险关键词，请确认操作范围与影响。";
   } else if (path) {
     summary = (category === "write" ? "修改 " : "访问 ") + path;
@@ -791,13 +768,11 @@ function classify(event, ctx) {
 async function checkpointGate(event, ctx) {
   // Delegated tools re-enter this gate individually with the parent's context.
   if (event.toolName === "pion_subagents" || CHECKPOINT_READ_ONLY.has(event.toolName)) return;
-  // Observation writes no project files; the private broker owns capture/upload approval.
-  if (event.toolName === COMPUTER_USE_OBSERVE_TOOL) return;
   // Native discovery loads schemas, not the discovered tools' side effects.
   if (event.toolName === "tool_search" && isNativeTool(event.toolName)) return;
   if (!ctx.hasUI) return;
   try {
-    await ctx.ui.select(CHECKPOINT_MARKER, ["ready"], { timeout: CHECKPOINT_TIMEOUT, signal: event.input?.[Symbol.for("pion.subagent.abort")] ?? ctx.signal });
+    await ctx.ui.select(CHECKPOINT_MARKER, ["ready"], { signal: event.input?.[Symbol.for("pion.subagent.abort")] ?? ctx.signal });
   } catch {
     // A checkpoint failure must never block the tool call itself.
   }
@@ -808,11 +783,6 @@ async function gate(event, ctx) {
   const signal = subagentSignal ?? ctx.signal;
   const abortReason = subagentSignal ? "子代理已中止" : "工具调用已中止";
   if (signal?.aborted) return { block: true, reason: abortReason };
-  const computerUse = event.toolName === COMPUTER_USE_OBSERVE_TOOL || event.toolName === COMPUTER_USE_ACT_TOOL;
-  if (computerUse && (event.parentToolCallId !== undefined || subagentSignal
-    || (typeof event.toolCallId === "string" && event.toolCallId.startsWith("subagent-")))) {
-    return { block: true, reason: "ComputerUse 仅允许真实主会话根工具调用" };
-  }
   const internal = PION_INTERNAL_TOOLS.has(event.toolName);
   const request = internal ? undefined : classify(event, ctx);
   if (process.env.PION_POLICY_OWNER_REQUIRED === "1") {
@@ -843,18 +813,9 @@ async function gate(event, ctx) {
     return { block: true, reason: "Pion 项目权限策略已拒绝此工具调用" };
   }
 
-  // The factory's model-only SDK roots use Main's explicit capture/control,
-  // exact-model upload and retention approval. Unknown/extension tools retain
-  // this confirmation; Main independently verifies the actual factory/root.
-  if (computerUse) {
-    const tool = getToolInfo(event.toolName);
-    if (tool?.sourceInfo?.source === "sdk" && tool.sourceInfo.path === "<sdk:" + event.toolName + ">"
-      && tool.exposure === "model-only") return undefined;
-  }
-
   // models.* has no inner tool_call event. Disclose billing on every outer
   // codemode admission, including all-allow policies, without new risk flags.
-  const forced = request.risks.length > 0 || request.toolName === "codemode" || computerUse;
+  const forced = request.risks.length > 0 || request.toolName === "codemode";
   const sessionKey = request.policyCategories.slice().sort().join("+") + ":" + request.risks.slice().sort().join("+");
   if (!forced && sessionAllows.has(sessionKey)) return undefined;
   if (!forced && decisions.every((decision) => decision === "allow")) return undefined;
@@ -874,7 +835,7 @@ async function gate(event, ctx) {
   options.push("deny");
   let choice;
   try {
-    choice = await ctx.ui.select(MARKER + JSON.stringify(metadata), options, { timeout: TIMEOUT, signal });
+    choice = await ctx.ui.select(MARKER + JSON.stringify(metadata), options, { signal });
   } catch {
     // Cancellation, timeout or a failed UI must never grant tool permission.
   }

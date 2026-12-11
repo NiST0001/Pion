@@ -283,9 +283,9 @@ impl Scene {
 
     fn set_ui_appearance_at(&mut self, id: u32, edge: f32, roughness: f32, strength: f32,
         locate: impl FnOnce(&[GpuPrimitive]) -> Option<usize>) -> Result<(bool, bool), String> {
-        if !(3000..=3003).contains(&id) || !edge.is_finite() || !(GLASS_EDGE_WIDTH_MIN..=GLASS_EDGE_WIDTH_MAX).contains(&edge)
-            || !roughness.is_finite() || !(GLASS_ROUGHNESS_MIN..=GLASS_ROUGHNESS_MAX).contains(&roughness)
-            || !strength.is_finite() || !(GLASS_REFLECTANCE_MIN..=GLASS_REFLECTANCE_MAX).contains(&strength) {
+        if !(3000..=3003).contains(&id) || !edge.is_finite() || edge <= 0.0
+            || !roughness.is_finite() || roughness < 0.0
+            || !strength.is_finite() || strength < 0.0 {
             return Err("invalid UI glass appearance".into());
         }
         let slot = self.ui_materials[(id - 3000) as usize];
@@ -515,10 +515,9 @@ impl Scene {
             || !(0.0..=3.0).contains(&p.motion_speed) { return fail("invalid scene parameters"); }
         for (index, m) in self.materials.iter().enumerate() {
             let ui = self.ui_materials.contains(&index);
-            let max = if ui { GLASS_REFLECTANCE_MAX } else { 1.0 };
             if !m.base.iter().chain(&m.emission).chain(&m.optical).chain(&m.absorption).all(|v| v.is_finite())
-                || !(0.0..=max).contains(&m.optical[3])
-                || (ui && !(GLASS_ROUGHNESS_MIN..=GLASS_ROUGHNESS_MAX).contains(&m.base[3])) { return fail("invalid material"); }
+                || m.optical[3] < 0.0 || (!ui && m.optical[3] > 1.0)
+                || (ui && m.base[3] < 0.0) { return fail("invalid material"); }
         }
         if self.rest_primitives.len() != self.primitives.len() { return fail("invalid rest geometry length"); }
         let mains: Vec<_> = self.primitives.iter().filter(|p| p.data[3] == 3000).collect();

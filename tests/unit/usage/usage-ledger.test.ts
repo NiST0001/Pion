@@ -90,8 +90,10 @@ describe('durable local usage ledger', () => {
     const restarted = await new UsageLedger(f).getOverview()
     expect(rescanned).toEqual(first)
     expect(restarted).toEqual(first)
-    await ledger.captureSession(path)
     expect(snapshots).toHaveBeenCalledTimes(1)
+    // An explicit archival capture reads the complete source even when its stamp is unchanged.
+    await ledger.captureSession(path)
+    expect(snapshots).toHaveBeenCalledTimes(2)
     const saved = await fs.readFile(f.ledgerPath, 'utf8')
     expect(saved).not.toContain('PRIVATE-PROMPT')
     expect(saved).not.toContain('1234abcd')

@@ -3,40 +3,42 @@ use super::{BackendChat, BackendEvent, Method, QueueRemoveTarget, Selection, Val
 use crate::draft_media::DraftMedia;
 use std::collections::BTreeMap;
 
-const MAX_EDITS: usize = 8;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueEditRecovery { Restore(u64), Retry(u64) }
 
 #[derive(Default)]
 pub(super) struct QueueEdits {
     pending: Option<EditFlight>,
+    parked: BTreeMap<u64, EditFlight>,
     unknown: Option<UnknownEdit>,
+    parked_unknown: BTreeMap<u64, UnknownEdit>,
     retained: BTreeMap<u64, (QueueRemoveTarget, EditPayload)>,
     notice: Option<(&'static str, Selection)>,
 }
 
 struct EditFlight { ticket: u64, target: QueueRemoveTarget, recovery_of: Option<u64> }
-struct UnknownEdit { initial_ticket: u64, target: QueueRemoveTarget, retryable: bool }
+struct UnknownEdit { initial_ticket: u64, target: QueueRemoveTarget }
 struct EditPayload { text: String, media: DraftMedia }
 
-enum EditReceipt { Edited(EditPayload, bool), Rejected, Unknown { retryable: bool } }
+enum EditReceipt { Edited(EditPayload, bool), Rejected, Unknown }
 
 impl QueueEdits {
-    pub(super) fn in_flight(&self) -> bool { self.pending.is_some() }
-    pub(super) fn blocked(&self) -> bool { self.unknown.is_some() }
+    pub(super) fn blocks_target(&self, target: &QueueRemoveTarget) -> bool {
+        let same = |other: &QueueRemoveTarget| other.epoch == target.epoch
+            && other.scope.target == target.scope.target && other.backend == target.backend && other.run_id == target.run_id;
+        self.pending.iter().chain(self.parked.values()).any(|flight| same(&flight.target))
+    }
 }
 
 impl UnknownEdit {
     fn retry_target(&self, initial_ticket: u64, epoch: u64, scope: &Selection, backend: Option<&str>) -> Option<QueueRemoveTarget> {
-        (self.retryable && self.initial_ticket == initial_ticket && self.target.epoch == epoch
+        (self.initial_ticket == initial_ticket && self.target.epoch == epoch
             && self.target.scope.target == scope.target && backend == Some(self.target.backend.as_str()))
             .then(|| QueueRemoveTarget { scope: scope.clone(), ..self.target.clone() })
     }
 }
 
 fn parse_payload(value: &Value) -> Option<EditPayload> {
-    if value.as_object()?.len() != 2 { return None; }
     let text = value["text"].as_str()?;
     let attachments = DraftMedia::parse(&value["attachments"], &json!([]))?;
     let mut media = DraftMedia::default();
@@ -46,18 +48,17 @@ fn parse_payload(value: &Value) -> Option<EditPayload> {
 }
 
 fn edit_receipt(target: &QueueRemoveTarget, value: Option<&Value>) -> EditReceipt {
-    let unverified = EditReceipt::Unknown { retryable: false };
+    let unverified = EditReceipt::Unknown;
     let Some(value) = value else { return unverified; };
     let Some(publishable) = value["publishable"].as_bool() else { return unverified; };
     if value["target"] != target.scope.target.wire(target.scope.revision)
         || value["runId"].as_str() != Some(target.run_id.as_str()) { return unverified; }
-    if value.as_object().map(|v| v.len()) != Some(5) { return unverified; }
     match (value["phase"].as_str(), value["errorCode"].as_str()) {
         (Some("edited"), None) if value.get("errorCode").is_none() => parse_payload(&value["payload"])
             .map_or(unverified, |payload| EditReceipt::Edited(payload, publishable)),
         // Only this matched host receipt proves the real edit lane has settled
         // with an original identity eligible for exact recovery.
-        (Some("unknown"), Some("operation-unknown")) if value.get("payload").is_none() => EditReceipt::Unknown { retryable: true },
+        (Some("unknown"), Some("operation-unknown")) if value.get("payload").is_none() => EditReceipt::Unknown,
         (Some("rejected"), Some("scope-unverified" | "stale-owner")) if value.get("payload").is_none() => EditReceipt::Rejected,
         _ => unverified,
     }
@@ -65,21 +66,19 @@ fn edit_receipt(target: &QueueRemoveTarget, value: Option<&Value>) -> EditReceip
 
 impl BackendChat {
     pub fn current_queue_edit_pending(&self) -> bool {
-        self.queue_edit.pending.as_ref().is_some_and(|flight| self.selection() == Some(&flight.target.scope))
+        self.queue_edit.pending.iter().chain(self.queue_edit.parked.values()).any(|flight| self.selection() == Some(&flight.target.scope))
     }
 
     pub fn queue_edit_source_current(&self) -> bool {
-        self.queue_edit.pending.as_ref().is_some_and(|flight| self.selected_on_host() && self.current_queue_scope(&flight.target))
+        self.queue_edit.pending.iter().chain(self.queue_edit.parked.values()).any(|flight| self.selected_on_host() && self.current_queue_scope(&flight.target))
     }
 
     pub fn queue_edit_allowed(&self) -> bool {
-        self.selected_on_host() && !self.mutation_pending() && !self.queue_edit.blocked()
-            && self.queue_edit.retained.len() < MAX_EDITS
-            && !self.queue_edit.retained.values().any(|(target, _)| self.in_edit_session(target))
+        self.selected_on_host() && !self.runtime_rpc_in_flight()
     }
 
     pub fn edit_queued(&mut self, target: &QueueRemoveTarget) -> Result<u64, &'static str> {
-        if !self.queue_edit_allowed() || !self.current_queue_scope(target) {
+        if !self.queue_edit_allowed() || self.queue_edit.blocks_target(target) || !self.current_queue_scope(target) {
             return Err("当前无法取回排队消息");
         }
         let path = self.session_path().ok_or("排队消息所属会话未确认")?;
@@ -96,8 +95,10 @@ impl BackendChat {
     }
 
     fn retry_edit_target(&self, original: u64) -> Option<QueueRemoveTarget> {
-        if !self.selected_on_host() || self.mutation_pending() { return None; }
-        self.queue_edit.unknown.as_ref()?.retry_target(original, self.epoch, self.selection()?, self.queue_backend())
+        if !self.selected_on_host() || self.runtime_rpc_in_flight() { return None; }
+        self.queue_edit.unknown.iter().chain(self.queue_edit.parked_unknown.values())
+            .find(|unknown| unknown.initial_ticket == original)?
+            .retry_target(original, self.epoch, self.selection()?, self.queue_backend())
     }
 
     pub fn retry_queue_edit(&mut self, original: u64) -> Result<u64, &'static str> {
@@ -107,27 +108,29 @@ impl BackendChat {
 
     fn submit_queue_edit(&mut self, target: QueueRemoveTarget, recovery_of: Option<u64>) -> Result<u64, &'static str> {
         let ticket = self.request(Method::QueueEdit, target.params(), Some(target.scope.clone()))?;
+        if let Some(old) = self.queue_edit.pending.take() { self.queue_edit.parked.insert(old.ticket, old); }
         self.queue_edit.pending = Some(EditFlight { ticket, target, recovery_of });
         self.queue_edit.notice = None;
         Ok(ticket)
     }
 
     pub fn queue_edit_recovery(&self) -> Option<QueueEditRecovery> {
-        if self.mutation_pending() { return None; }
+        if self.runtime_rpc_in_flight() { return None; }
         if let Some((&ticket, _)) = self.queue_edit.retained.iter().find(|(_, (target, _))| self.in_edit_session(target)) {
             return Some(QueueEditRecovery::Restore(ticket));
         }
-        let initial = self.queue_edit.unknown.as_ref()?.initial_ticket;
-        self.retry_edit_target(initial).map(|_| QueueEditRecovery::Retry(initial))
+        self.queue_edit.unknown.iter().chain(self.queue_edit.parked_unknown.values()).find_map(|unknown|
+            self.retry_edit_target(unknown.initial_ticket).map(|_| QueueEditRecovery::Retry(unknown.initial_ticket)))
     }
 
     pub fn queue_edit_notice(&self) -> Option<&'static str> {
         if self.queue_edit.retained.values().any(|(target, _)| self.in_edit_session(target)) {
             Some("排队内容已取回并保留 · 请在空草稿中恢复")
-        } else if let Some(unknown) = &self.queue_edit.unknown {
+        } else if let Some(unknown) = self.queue_edit.unknown.iter().chain(self.queue_edit.parked_unknown.values())
+            .find(|unknown| self.in_edit_session(&unknown.target)) {
             Some(if self.retry_edit_target(unknown.initial_ticket).is_some() {
                 "取回结果未知 · 清空草稿后可核对原消息"
-            } else { "排队取回归属待确认 · 队列操作已暂停" })
+            } else { "原排队消息归属待确认 · 其他消息可继续操作" })
         } else {
             self.queue_edit.notice.as_ref().filter(|(_, s)| self.selection() == Some(s)).map(|(notice, _)| *notice)
         }
@@ -144,6 +147,8 @@ impl BackendChat {
 
     pub(super) fn finish_queue_edit(&mut self, ticket: u64, value: Option<&Value>, current: bool, not_submitted: bool) -> BackendEvent {
         let mut publish = false;
+        let parked = self.queue_edit.parked.remove(&ticket);
+        let active = if parked.is_some() { std::mem::replace(&mut self.queue_edit.pending, parked) } else { None };
         if self.queue_edit.pending.as_ref().is_some_and(|p| p.ticket == ticket) {
             let EditFlight { target, recovery_of, .. } = self.queue_edit.pending.take().unwrap();
             let current = current && self.selected_on_host() && self.current_queue_scope(&target);
@@ -151,8 +156,10 @@ impl BackendChat {
             match receipt {
                 EditReceipt::Edited(payload, publishable) => {
                     if let Some(original) = recovery_of {
-                        debug_assert_eq!(self.queue_edit.unknown.as_ref().map(|u| u.initial_ticket), Some(original));
-                        self.queue_edit.unknown = None;
+                        if self.queue_edit.unknown.as_ref().is_some_and(|u| u.initial_ticket == original) {
+                            self.queue_edit.unknown = None;
+                        }
+                        self.queue_edit.parked_unknown.remove(&original);
                     }
                     publish = current && publishable;
                     self.queue_edit.retained.insert(ticket, (target.clone(), payload));
@@ -161,12 +168,10 @@ impl BackendChat {
                 EditReceipt::Rejected => {
                     if current { self.queue_edit.notice = Some(("排队取回未获确认 · 草稿保持原样", target.scope.clone())); }
                 }
-                EditReceipt::Unknown { retryable } => {
+                EditReceipt::Unknown => {
                     if recovery_of.is_none() {
-                        self.queue_edit.unknown = Some(UnknownEdit { initial_ticket: ticket, target: target.clone(), retryable });
-                    } else if !retryable && let Some(original) = &mut self.queue_edit.unknown {
-                        // A transport/malformed recovery reply cannot establish that the lane is safe to retry again.
-                        original.retryable = false;
+                        if let Some(old) = self.queue_edit.unknown.take() { self.queue_edit.parked_unknown.insert(old.initial_ticket, old); }
+                        self.queue_edit.unknown = Some(UnknownEdit { initial_ticket: ticket, target: target.clone() });
                     }
                 }
             }
@@ -175,6 +180,7 @@ impl BackendChat {
                 self.refresh_state_now();
             }
         }
+        if let Some(active) = active { self.queue_edit.pending = Some(active); }
         BackendEvent::QueueEditFinished { ticket, publish }
     }
 }
@@ -193,7 +199,7 @@ mod tests {
     #[test]
     fn exact_unknown_recovery_keeps_original_queue_identity() {
         let target = target();
-        let mut unknown = UnknownEdit { initial_ticket: 12, target: target.clone(), retryable: true };
+        let unknown = UnknownEdit { initial_ticket: 12, target: target.clone() };
         let mut selection = target.scope.clone();
         selection.revision += 2;
         let retry = unknown.retry_target(12, 1, &selection, Some("backend-a")).unwrap();
@@ -205,8 +211,23 @@ mod tests {
         assert!(unknown.retry_target(12, 1, &selection, None).is_none());
         selection.target.session_id = Some("b".into());
         assert!(unknown.retry_target(12, 1, &selection, Some("backend-a")).is_none());
-        unknown.retryable = false;
-        assert!(unknown.retry_target(12, 1, &target.scope, Some("backend-a")).is_none());
+        assert!(unknown.retry_target(12, 1, &target.scope, Some("backend-a")).is_some());
+    }
+
+    #[test]
+    fn unresolved_edit_keeps_recovery_without_blocking_the_next_explicit_action() {
+        let original = target();
+        let mut edits = QueueEdits { unknown: Some(UnknownEdit { initial_ticket: 12, target: original.clone() }), ..Default::default() };
+        assert!(!edits.blocks_target(&original));
+        let mut other_run = original.clone();
+        other_run.run_id = "run-b".into();
+        assert!(!edits.blocks_target(&other_run));
+        let mut other_session = original.clone();
+        other_session.scope.target.session_id = Some("b".into());
+        assert!(!edits.blocks_target(&other_session));
+        edits.pending = Some(EditFlight { ticket: 13, target: original.clone(), recovery_of: Some(12) });
+        assert!(edits.blocks_target(&original));
+        assert!(!edits.blocks_target(&other_session));
     }
 
     #[test]
@@ -219,8 +240,10 @@ mod tests {
         let EditReceipt::Edited(payload, false) = edit_receipt(&target, Some(&receipt)) else { panic!("valid receipt"); };
         assert_eq!(payload.text, "  original\n");
         assert_eq!(payload.media.attachment_ids(), ids.map(str::to_owned).to_vec());
+        receipt["payload"]["futureMetadata"] = json!(true);
+        assert!(matches!(edit_receipt(&target, Some(&receipt)), EditReceipt::Edited(_, false)));
         receipt["payload"]["attachments"][1] = receipt["payload"]["attachments"][0].clone();
-        assert!(matches!(edit_receipt(&target, Some(&receipt)), EditReceipt::Unknown { retryable: false }));
+        assert!(matches!(edit_receipt(&target, Some(&receipt)), EditReceipt::Unknown));
     }
 
     #[test]
@@ -231,7 +254,7 @@ mod tests {
             "errorCode":"operation-unknown","publishable":true});
         chat.queue_edit.pending = Some(EditFlight { ticket: 10, target: target.clone(), recovery_of: None });
         chat.finish_queue_edit(10, Some(&unknown), false, false);
-        assert!(chat.queue_edit.unknown.as_ref().unwrap().retryable);
+        assert!(chat.queue_edit.unknown.as_ref().unwrap().retry_target(10, 1, &target.scope, Some("backend-a")).is_some());
         chat.queue_edit.pending = Some(EditFlight { ticket: 11, target: target.clone(), recovery_of: Some(10) });
         let mut wrong = unknown;
         wrong["runId"] = json!("run-b");
@@ -239,6 +262,6 @@ mod tests {
         let quarantine = chat.queue_edit.unknown.unwrap();
         assert_eq!(quarantine.initial_ticket, 10);
         assert_eq!(quarantine.target, target);
-        assert!(!quarantine.retryable);
+        assert!(quarantine.retry_target(10, 1, &target.scope, Some("backend-a")).is_some());
     }
 }

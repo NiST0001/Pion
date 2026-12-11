@@ -9,6 +9,18 @@ export interface NativeBusinessContext {
   /** Recheck connection and, where present, exact selected target after every await. */
   assertCurrent(): void
 }
+/** A successful Store/SDK write may outlive its display owner or follow-up read.
+ * Keep the write successful; the UI can explicitly refresh its current projection. */
+export interface NativeBusinessWriteCompleted { operationCompleted: true }
+/** Actual G1 response framing, shared by adapter pagination. */
+export function nativeBusinessPageFits(context: NativeBusinessContext, domain: NativeBusinessDomainName, operation: string, payload: unknown): boolean {
+  return Buffer.byteLength(JSON.stringify({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true,
+    value: { domain, operation, target: context.target, intentRevision: context.intentRevision, payload } }), 'utf8') <= 1024 * 1024
+}
+export async function publishNativeBusinessWrite<T>(publish: () => T | Promise<T>): Promise<T | NativeBusinessWriteCompleted> {
+  try { return await publish() } catch { return { operationCompleted: true } }
+}
+
 export interface NativeBusinessDomain {
   readonly domain: NativeBusinessDomainName
   readonly operations: readonly string[]

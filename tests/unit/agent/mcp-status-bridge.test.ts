@@ -4,7 +4,6 @@ import { AgentBridge } from '../../../src/main/agent/agent-bridge'
 import { LiveSessionProjection } from '../../../src/main/agent/live-session-state'
 import type { BackendRecord } from '../../../src/main/agent/types'
 import {
-  MCP_STATUS_MAX_BYTES,
   MCP_STATUS_STALE_MS,
   MCP_STATUS_WIDGET_KEY
 } from '../../../src/shared/mcp'
@@ -256,7 +255,7 @@ describe('private MCP notifications', () => {
   })
 
   it.each([
-    { widgetLines: ['bad-json'] }, { widgetLines: ['x'.repeat(MCP_STATUS_MAX_BYTES + 1)] },
+    { widgetLines: ['bad-json'] }, { widgetLines: ['x'.repeat(64 * 1024 + 1)] },
     { method: 'notify', message: 'raw-secret' }
   ])('invalidates old cached rows and consumes malformed private fields %s without raw logging', (fields) => {
     const h = setup()

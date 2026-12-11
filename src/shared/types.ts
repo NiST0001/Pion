@@ -44,7 +44,7 @@ export function projectQueueAdmissionErrors(value: unknown, runIds: readonly (st
   if (!Array.isArray(value)) return []
   const ids = new Set<string>(), repeated = new Set<string>()
   for (const id of runIds) {
-    if (typeof id !== 'string' || id.length === 0 || id.length > 256) continue
+    if (typeof id !== 'string' || id.length === 0) continue
     if (ids.has(id)) repeated.add(id)
     ids.add(id)
   }
@@ -434,7 +434,7 @@ export interface ToolPermissionRequest {
   subagent?: boolean
   canRemember: boolean
   createdAt: number
-  timeoutAt: number
+  timeoutAt: number | null
 }
 
 export type ExtensionUiMethod = 'select' | 'confirm' | 'input' | 'editor'

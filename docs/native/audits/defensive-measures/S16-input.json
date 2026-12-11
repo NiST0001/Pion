@@ -1,0 +1,867 @@
+{
+  "id": "S16",
+  "name": "Node历史显示和索引",
+  "files": [
+    {
+      "file": "src/host/native/conversation/assistant-error.ts",
+      "lines": 23,
+      "sha256": "fc85ba31d1b8efc9bd375929b27d05e23962102641d1c76e6a02bdd4ca112245",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 23,
+      "candidates": []
+    },
+    {
+      "file": "src/host/native/conversation/display-payload.ts",
+      "lines": 489,
+      "sha256": "8a8bb941b947697a87df8ab3ee066166685db593b3f7d22382aaa048fc4f0c23",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 489,
+      "candidates": [
+        {
+          "line": 19,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_ATTACHMENT_PREVIEW_LIMITS, parseNativeAttachmentPreviewParams } from '../../../shared/desktop-protocol/native-attachment-preview'"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_NODES = NATIVE_DISPLAY_NODES"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = (): never => { throw new Error('Native display payload budget exceeded') }"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (preview) validatePreviewResponse(value, preview)"
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const chargeNodes = (count: number) => { if ((nodes += count) > MAX_NODES) fail() }"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + count > MAX_NODES) return"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (bytes > toolPreviewRemaining || metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + 1 > MAX_NODES) return"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (metadata + overhead > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return"
+        },
+        {
+          "line": 401,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (message.content.length > MAX_NODES) return fail()"
+        },
+        {
+          "line": 440,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function validatePreviewResponse(value: unknown, method: 'attachments.preview' | 'generated.preview' | 'resources.preview'): void {"
+        },
+        {
+          "line": 446,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const { dimension, bytes: maxBytes } = NATIVE_ATTACHMENT_PREVIEW_LIMITS"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| thumbnail.data.length > 4 * Math.ceil(maxBytes / 3)"
+        },
+        {
+          "line": 454,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (bytes.length > maxBytes || bytes.length < 57 || bytes.toString('base64') !== thumbnail.data"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/history-branch.ts",
+      "lines": 69,
+      "sha256": "41b27c5d597a91a0c4f6bc47f8b92907098d44bff941f053122a9779a04017a0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 69,
+      "candidates": []
+    },
+    {
+      "file": "src/host/native/conversation/history-encoding.ts",
+      "lines": 159,
+      "sha256": "3cf9c971f43cebc5499e0c3f9379737f1b178fb595e11fd41ad6cf203a306c17",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 159,
+      "candidates": [
+        {
+          "line": 3,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_USER_IMAGES, NATIVE_USER_IMAGE_LIMITS } from '../../../shared/desktop-protocol/native-user-images'"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const envelopeBytes = envelope(Number.MAX_SAFE_INTEGER).length + 1"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const receiptReserve = { file: FILE_CHANGE_WIRE_BYTES, media: NATIVE_USER_IMAGE_LIMITS.wireBytes }"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (numeric && metadata + row.metadata > NATIVE_DISPLAY_METADATA_BYTES)) return false"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (remaining < 0) throw new Error('Native history frame budget exceeded')"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const projected = nativeDisplayPayload({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: response }) as { value: unknown }"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytes(plain) + envelopeBytes > frameBytes - 16 * 1024) throw new Error('Native history index frame budget exceeded')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/history-file-changes.ts",
+      "lines": 183,
+      "sha256": "e7d14fe551304813646968282a0069610c5a7f37cdada149bf241d9053ca5794",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 183,
+      "candidates": []
+    },
+    {
+      "file": "src/host/native/conversation/history-live-evidence.ts",
+      "lines": 151,
+      "sha256": "707cd1d1b08c87c89566e971b631506d3755aadcbf75768b34777c3b767bbd9a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 151,
+      "candidates": []
+    },
+    {
+      "file": "src/host/native/conversation/history-reader.ts",
+      "lines": 925,
+      "sha256": "31454f2b12ec9005ce1118ff18c72478c793bf944785e82ae383f5ec60090735",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 60,
+      "start": 1,
+      "end": 925,
+      "candidates": [
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = (): never => { throw new NativeHistoryReadError() }"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return assertSelected ? () => { check(); assertSelected() } : check"
+        },
+        {
+          "line": 246,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return () => { check(); selected(); if (!state.current) fail() }"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (life.retired || life.closeUnknown) throw new NativeHistoryReadError(life.closeUnknown)"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!source && (!text(sdkAgentDir) || !isAbsolute(sdkAgentDir) || resolve(sdkAgentDir) !== sdkAgentDir)) throw new TypeError('Explicit SDK root required')"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void {"
+        },
+        {
+          "line": 316,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.life.retired = true; this.cachedSnapshot = undefined; this.cachedSdkSnapshot = undefined"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknownCloses.size) throw new NativeHistoryReadError(true)"
+        },
+        {
+          "line": 405,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch (error) { if (this.transfer === state) this.transfer = undefined; throw error }"
+        },
+        {
+          "line": 407,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkPublication()"
+        },
+        {
+          "line": 417,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkPublication()"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 496,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const pause = checkpoint(); if (pause) await pause"
+        },
+        {
+          "line": 537,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} catch { check(); projectionLost = true }"
+        },
+        {
+          "line": 540,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 556,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 561,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const pause = checkpoint(); if (pause) await pause"
+        },
+        {
+          "line": 588,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 613,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 629,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 638,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 644,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 648,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 654,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 683,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const pause = checkpoint(); if (pause) await pause"
+        },
+        {
+          "line": 740,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 742,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 752,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { check(); if (!this.source && this.pending.size) return Promise.reject(new NativeHistoryReadError()) } catch (error) { return Promise.reject(error) }"
+        },
+        {
+          "line": 754,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const promise = Promise.resolve().then(() => { check(); return operation(check) }).catch((error: unknown) => {"
+        },
+        {
+          "line": 756,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error instanceof NativeHistoryReadError ? error : new NativeHistoryReadError()"
+        },
+        {
+          "line": 764,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 767,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 785,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 786,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(error instanceof HistorySourceChanged) || attempt >= 2) throw error"
+        },
+        {
+          "line": 798,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 810,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 820,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 824,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 831,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 835,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 838,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!directory) throw new HistorySourceChanged()"
+        },
+        {
+          "line": 844,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 858,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 861,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 864,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (count > size) throw new HistorySourceChanged()"
+        },
+        {
+          "line": 867,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (count !== size) throw new HistorySourceChanged()"
+        },
+        {
+          "line": 868,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (count === 0n || count > BigInt(Number.MAX_SAFE_INTEGER)) return fail()"
+        },
+        {
+          "line": 874,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 876,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 880,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 882,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new HistorySourceChanged()"
+        },
+        {
+          "line": 887,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (await realpath(this.root) !== root) { this.retire(); return fail() }"
+        },
+        {
+          "line": 888,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 891,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 900,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new NativeHistoryReadError(true)"
+        },
+        {
+          "line": 903,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 907,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 909,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 918,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/history-tool-images.ts",
+      "lines": 58,
+      "sha256": "c1743c7af9a6084f022a1e0c8bdc321807df5bcf7486536ec86e5d4267da7385",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 58,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { MAX_TOOL_IMAGE_BASE64_LENGTH, MAX_TOOL_IMAGES } from '../../../shared/tool-images'"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !part.data.length || part.data.length > MAX_TOOL_IMAGE_BASE64_LENGTH || part.data.length % 4 !== 0"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (receipt.items.length === MAX_TOOL_IMAGES) { receipt.omitted++; continue }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/history-transfer.ts",
+      "lines": 141,
+      "sha256": "598f531c0941fc4b87b7028d9f29e8a6156147732eea74f55f07ad09879e32b7",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 141,
+      "candidates": [
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.base.canReuse) throw new Error('History base unavailable')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.delivered || !this.canReuse || this.base) return false"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { this.current(); return true } catch { return false }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/history-user-images.ts",
+      "lines": 193,
+      "sha256": "1dfdc7ee2e4b29cbcacbf64f06d820114278707b004ac0756db716c887d00215",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 193,
+      "candidates": [
+        {
+          "line": 3,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_ATTACHMENT_PREVIEW_LIMITS as PREVIEW, NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES } from '../../../shared/desktop-protocol/native-attachment-preview'"
+        },
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_USER_IMAGES, NATIVE_USER_IMAGE_LIMITS as L, type NativeUserImages } from '../../../shared/desktop-protocol/native-user-images'"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { preview.check(); return preview } catch { return undefined }"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return () => { for (const check of checks) check() }"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { capture.check(); return capture } catch { return undefined }"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkWork()"
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} catch { checkWork(); continue }"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkWork()"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkCapture()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/history-work.ts",
+      "lines": 40,
+      "sha256": "8a560e30f92d58452b303f7b763919ed71705eb5c8c6891760d165c5c40b1e8a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 40,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const pause = checkpoint()"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/tool-summary.ts",
+      "lines": 223,
+      "sha256": "a0401526eeb76738422c37c41365574d12e760e2ceafc5302820bfdc42815264",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 223,
+      "candidates": [
+        {
+          "line": 19,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(args) || !Object.hasOwn(args, 'pattern') || typeof args.pattern !== 'string') return false"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "reject"
+          ],
+          "text": "default: return false"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(args) || !isAbsolute(cwd) || !safeValue(cwd) || privateToolDisplay(args) || args.binary === true) return false"
+        }
+      ]
+    }
+  ]
+}

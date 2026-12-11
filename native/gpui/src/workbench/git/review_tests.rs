@@ -88,7 +88,7 @@ fn conflict_preview_cas_requires_exact_request_status_and_visible_conflict() {
 }
 
 #[test]
-fn conflict_projection_preserves_missing_and_empty_and_bounds_encoded_bytes() {
+fn conflict_projection_preserves_missing_empty_and_complete_text() {
     let payload = json!({"path":"src/a", "binary":false, "truncated":false,
         "base":null, "ours":"", "theirs":"a\r\n", "working":"b\n",
         "stages":{"base":false,"ours":true,"theirs":true},
@@ -138,12 +138,45 @@ fn conflict_projection_preserves_missing_and_empty_and_bounds_encoded_bytes() {
     assert!(ConflictContent::parse(mismatch).is_none());
     binary["ours"] = json!("");
     assert!(ConflictContent::parse(binary).is_none());
-    let mut oversized = payload.clone();
-    oversized["working"] = json!("界".repeat(GIT_CONFLICT_TEXT_BYTES / 3 + 1));
-    assert!(ConflictContent::parse(oversized).is_none());
-    let mut escaped = payload;
-    for key in ["base", "ours", "theirs", "working"] { escaped[key] = json!("\u{1}".repeat(GIT_CONFLICT_TEXT_BYTES)); }
-    assert!(ConflictContent::parse(escaped).is_none());
+}
+
+#[test]
+fn complete_conflict_text_and_receipt_have_no_local_byte_or_character_policy() {
+    let payload = json!({"path":"src/a", "binary":false, "truncated":false,
+        "base":null, "ours":"", "theirs":"a\r\n", "working":"b\n",
+        "stages":{"base":false,"ours":true,"theirs":true},
+        "stageModes":{"base":null,"ours":"100755","theirs":"100644"}, "reviewReceipt":"current-preview"});
+    let text = format!("{}\0\u{1}\r\n", "界".repeat(100_000));
+    let receipt = format!("{}\0", "actual-preview".repeat(100));
+    let mut large = payload;
+    for key in ["ours", "theirs", "working"] { large[key] = json!(text); }
+    large["reviewReceipt"] = json!(receipt);
+    large["extension"] = json!({"extra":true});
+    let parsed = ConflictContent::parse(large).unwrap();
+    assert!(parsed.can_edit());
+    assert_eq!(parsed.ours.as_deref(), Some(text.as_str()));
+    assert_eq!(parsed.theirs.as_deref(), Some(text.as_str()));
+    assert_eq!(parsed.working.as_deref(), Some(text.as_str()));
+    assert_eq!(parsed.review_receipt.as_deref(), Some(receipt.as_str()));
+    let mut invalid = json!({"path":"src/a", "binary":false, "truncated":false,
+        "base":null, "ours":"", "theirs":"", "working":"",
+        "stages":{"base":false,"ours":true,"theirs":true},
+        "stageModes":{"base":null,"ours":"100644","theirs":"100644"}, "reviewReceipt":"receipt"});
+    invalid.as_object_mut().unwrap().remove("working");
+    assert!(ConflictContent::parse(invalid.clone()).is_none());
+    invalid["working"] = json!(42);
+    assert!(ConflictContent::parse(invalid.clone()).is_none());
+    invalid["working"] = json!("");
+    invalid["stageModes"]["theirs"] = Value::Null;
+    assert!(ConflictContent::parse(invalid).is_none());
+}
+
+#[test]
+fn conflict_result_receipt_accepts_metadata_but_requires_actual_result_fields() {
+    assert_eq!(conflict_receipt(&json!({"outcome":"completed","changed":true,"refreshRequired":true,"extra":"metadata"})), Some(Some(true)));
+    assert_eq!(conflict_receipt(&json!({"outcome":"completed","refreshRequired":true})), None);
+    assert_eq!(conflict_receipt(&json!({"outcome":"completed","changed":true,"refreshRequired":false})), None);
+    assert_eq!(conflict_receipt(&json!({"outcome":"completed-review-unavailable","changed":false,"refreshRequired":true})), None);
 }
 
 #[test]
@@ -163,6 +196,7 @@ fn only_known_operation_with_complete_status_can_abort_or_continue() {
         assert!(!operation_allowed(&status, "abortOperation"));
     }
     assert_eq!(conflict_receipt(&json!({"outcome":"completed","changed":true,"refreshRequired":true})), Some(Some(true)));
+    assert_eq!(conflict_receipt(&json!({"outcome":"completed","changed":true,"refreshRequired":true,"extra":"metadata"})), Some(Some(true)));
     assert_eq!(conflict_receipt(&json!({"outcome":"completed-review-unavailable","changed":null,"refreshRequired":true})), Some(None));
     assert_eq!(conflict_receipt(&json!({"outcome":"completed-review-unavailable","changed":false,"refreshRequired":true})), None);
 }

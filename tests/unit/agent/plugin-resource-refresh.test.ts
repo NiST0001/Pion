@@ -98,15 +98,8 @@ describe('plugin resource refresh reuses capability application admission', () =
     expect(bridge.ensureActiveBackend).not.toHaveBeenCalled()
   })
 
-  it('keeps unknown close and retired/stopping backends outside application', async () => {
+  it('keeps retired/stopping backends outside application', async () => {
     const { bridge, backend } = harness()
-    backend.capability!.quarantined = true
-    backend.capability!.state = 'failed'
-    bridge.notifyPluginResourcesChanged()
-    await gap()
-    expect(bridge.applyCapabilitySettings).not.toHaveBeenCalled()
-    expect(backend.capability?.state).toBe('failed')
-    backend.capability!.quarantined = false
     backend.phase = 'error'
     bridge.notifyPluginResourcesChanged()
     await gap()

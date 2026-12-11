@@ -5,23 +5,21 @@
 #![expect(dead_code, reason = "P6 clipboard PNG snapshot and no-replace save await glass workspace wiring")]
 use std::{io::{self, Cursor, Write}, path::{Component, Path, PathBuf}, sync::Arc};
 use image::{codecs::png::{PngDecoder, PngEncoder}, DynamicImage, ImageDecoder, ImageEncoder};
-pub(crate) const PNG_BYTES: usize = 8 * 1024 * 1024;
-const PIXEL_BYTES: usize = 2000 * 2000 * 4;
 
 pub(crate) struct Snapshot { pub width: u32, pub height: u32, rgba: Vec<u8> }
 impl Snapshot {
     pub fn byte_len(&self) -> usize { self.rgba.len() }
 }
 pub(crate) fn pixel_budget(width: u32, height: u32, frames: usize) -> Result<usize, String> {
-    if frames != 1 || width == 0 || height == 0 || width > 2000 || height > 2000 {
-        return Err("仅支持单帧、1–2000 px/边的静态 PNG。".into());
+    if frames != 1 || width == 0 || height == 0 {
+        return Err("仅支持正数尺寸的单帧静态 PNG。".into());
     }
     (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4))
-        .filter(|n| *n <= PIXEL_BYTES).ok_or_else(|| "RGBA 像素预算超限。".into())
+        .filter(|n| *n <= isize::MAX as usize).ok_or_else(|| "RGBA 像素长度超出可分配范围。".into())
 }
 fn png_container(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() > PNG_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("PNG 签名或 8 MiB 预算校验失败。".into());
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("PNG 签名校验失败。".into());
     }
     let mut offset = 8; let mut first = true; let mut data = false;
     while offset < bytes.len() {
@@ -54,35 +52,22 @@ pub(crate) fn snapshot_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Result<Ar
 }
 pub(crate) fn decode_png(bytes: &[u8]) -> Result<Arc<Snapshot>, String> {
     png_container(bytes)?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(2000); limits.max_image_height = Some(2000);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(|e| e.to_string())?;
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), image::Limits::no_limits()).map_err(|e| e.to_string())?;
     let (width, height) = decoder.dimensions();
     let expected = pixel_budget(width, height, if decoder.is_apng().map_err(|e| e.to_string())? { 2 } else { 1 })?;
     let rgba = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?.into_rgba8().into_raw();
     if rgba.len() != expected { return Err("PNG 完整像素长度校验失败。".into()); }
     snapshot_rgba(width, height, rgba)
 }
-struct BoundedPng(Vec<u8>);
-impl Write for BoundedPng {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > PNG_BYTES.saturating_sub(self.0.len()) {
-            return Err(io::Error::other("derived PNG exceeds 8 MiB"));
-        }
-        self.0.extend_from_slice(bytes); Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
-}
 pub(crate) fn encode_png(snapshot: &Snapshot) -> Result<Vec<u8>, String> {
     let expected = pixel_budget(snapshot.width, snapshot.height, 1)?;
     if snapshot.rgba.len() != expected { return Err("RGBA 像素长度校验失败。".into()); }
-    let mut output = BoundedPng(Vec::new());
+    let mut output = Vec::new();
     // Fresh encoder writes only pixels: full dimensions, no resize or source metadata.
     PngEncoder::new(&mut output).write_image(&snapshot.rgba, snapshot.width, snapshot.height,
         image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
-    png_container(&output.0)?;
-    Ok(output.0)
+    png_container(&output)?;
+    Ok(output)
 }
 pub(crate) fn output_path(path: &Path) -> Result<(), String> {
     let value = path.to_str().ok_or("输出路径须为 UTF-8。")?;

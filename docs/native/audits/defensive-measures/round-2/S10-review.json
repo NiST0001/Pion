@@ -1,0 +1,3223 @@
+{
+  "scopeId": "S10",
+  "coverage": [
+    {
+      "file": "src/main/app-settings.ts",
+      "start": 1,
+      "end": 173,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "32": "S10-001",
+        "36": "S10-001",
+        "39": "S10-002",
+        "44": "S10-001",
+        "49": "S10-001",
+        "55": "S10-001",
+        "82": "S10-003",
+        "107": "S10-002",
+        "149": "S10-004",
+        "151": "S10-004",
+        "156": "S10-004"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/atomic-json-file.ts",
+      "start": 1,
+      "end": 54,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "8": "S10-005",
+        "36": "S10-006",
+        "48": "S10-006",
+        "51": "S10-006"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/capability-catalogue.ts",
+      "start": 1,
+      "end": 271,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "17": "S10-012",
+        "18": "S10-008",
+        "55": "S10-008",
+        "59": "S10-008",
+        "60": "S10-008",
+        "67": "S10-008",
+        "75": "S10-009",
+        "152": "S10-010",
+        "161": "S10-016",
+        "170": "S10-011",
+        "192": "S10-012"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/capability-ids.ts",
+      "start": 1,
+      "end": 7,
+      "status": "reviewed",
+      "candidateDisposition": {},
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/capability-settings.ts",
+      "start": 1,
+      "end": 218,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "8": "S10-019",
+        "9": "S10-019",
+        "18": "S10-020",
+        "20": "S10-018",
+        "23": "S10-018",
+        "28": "S10-018",
+        "44": "S10-018",
+        "51": "S10-019",
+        "65": "S10-019",
+        "82": "S10-019",
+        "84": "S10-019",
+        "91": "S10-019",
+        "92": "S10-020",
+        "94": "S10-020",
+        "103": "S10-019",
+        "122": "S10-022",
+        "134": "S10-022",
+        "151": "S10-023",
+        "157": "S10-023",
+        "183": "S10-024",
+        "185": "S10-024",
+        "188": "S10-019",
+        "191": "S10-024"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/projects.ts",
+      "start": 1,
+      "end": 246,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "10": "S10-025",
+        "15": "S10-025",
+        "21": "S10-025",
+        "67": "S10-025",
+        "86": "S10-027",
+        "88": "S10-027",
+        "90": "S10-027",
+        "92": "S10-027",
+        "119": "S10-028"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/question-settings.ts",
+      "start": 1,
+      "end": 89,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "28": "S10-031",
+        "38": "S10-031",
+        "39": "S10-031",
+        "57": "S10-031",
+        "64": "S10-030"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/run-store.ts",
+      "start": 1,
+      "end": 411,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "21": "S10-038",
+        "22": "S10-037",
+        "112": "S10-034",
+        "114": "S10-034",
+        "129": "S10-033",
+        "140": "S10-033",
+        "151": "S10-033",
+        "177": "S10-041",
+        "178": "S10-041",
+        "179": "S10-034",
+        "180": "S10-041",
+        "201": "S10-034",
+        "202": "S10-034",
+        "214": "S10-041",
+        "216": "S10-033",
+        "257": "S10-041",
+        "262": "S10-041",
+        "275": "S10-041",
+        "309": "S10-038",
+        "311": "S10-038",
+        "342": "S10-037",
+        "346": "S10-037",
+        "366": "S10-041",
+        "379": "S10-035",
+        "393": "S10-035",
+        "399": "S10-035",
+        "405": "S10-035"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/session-organization.ts",
+      "start": 1,
+      "end": 67,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "34": "S10-042",
+        "36": "S10-042",
+        "50": "S10-042",
+        "52": "S10-004",
+        "55": "S10-004",
+        "57": "S10-043",
+        "60": "S10-004",
+        "62": "S10-004"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/subagent-settings.ts",
+      "start": 1,
+      "end": 64,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "20": "S10-044",
+        "21": "S10-044",
+        "23": "S10-044",
+        "32": "S10-044",
+        "39": "S10-004",
+        "43": "S10-004",
+        "44": "S10-044",
+        "46": "S10-004",
+        "47": "S10-044"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/theme-settings.ts",
+      "start": 1,
+      "end": 52,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "15": "S10-045",
+        "19": "S10-045",
+        "28": "S10-045",
+        "30": "S10-004",
+        "34": "S10-004"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/tool-permissions.ts",
+      "start": 1,
+      "end": 917,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "8": "ordinary",
+        "9": "ordinary",
+        "25": "S10-063",
+        "107": "S10-047",
+        "112": "S10-047",
+        "117": "S10-047",
+        "120": "S10-047",
+        "123": "S10-047",
+        "165": "S10-048",
+        "168": "S10-048",
+        "173": "S10-048",
+        "177": "S10-048",
+        "226": "S10-049",
+        "228": "S10-049",
+        "231": "S10-049",
+        "313": "S10-051",
+        "323": "S10-051",
+        "355": "S10-051",
+        "373": "S10-052",
+        "375": "S10-052",
+        "376": "S10-051",
+        "397": "S10-052",
+        "398": "S10-051",
+        "400": "S10-052",
+        "402": "S10-052",
+        "409": "S10-052",
+        "410": "S10-052",
+        "425": "S10-053",
+        "442": "S10-053",
+        "443": "S10-053",
+        "460": "S10-053",
+        "461": "S10-051",
+        "464": "S10-051",
+        "465": "S10-053",
+        "467": "S10-053"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。生成扩展字符串按生产代码完整读取；897–915的环境开关测试命令仅静态识别。"
+    },
+    {
+      "file": "src/main/usage-ledger-store.ts",
+      "start": 1,
+      "end": 300,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "65": "S10-065",
+        "76": "S10-065",
+        "78": "S10-065",
+        "85": "S10-065",
+        "90": "S10-065",
+        "101": "S10-065",
+        "107": "S10-065",
+        "119": "S10-066",
+        "122": "S10-066",
+        "126": "S10-066",
+        "143": "S10-070",
+        "149": "S10-070",
+        "151": "S10-070",
+        "165": "S10-067",
+        "170": "S10-067",
+        "178": "S10-067",
+        "185": "S10-067",
+        "187": "S10-067",
+        "191": "S10-065",
+        "192": "S10-065",
+        "198": "S10-065",
+        "210": "S10-070",
+        "213": "S10-070",
+        "222": "S10-070",
+        "242": "S10-065",
+        "249": "S10-066",
+        "268": "S10-071",
+        "271": "S10-071",
+        "275": "S10-071",
+        "279": "S10-071",
+        "289": "S10-071",
+        "296": "S10-068"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    },
+    {
+      "file": "src/main/usage-ledger.ts",
+      "start": 1,
+      "end": 661,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "161": "S10-073",
+        "163": "S10-073",
+        "174": "S10-073",
+        "177": "S10-073",
+        "212": "S10-075",
+        "214": "S10-075",
+        "216": "S10-074",
+        "228": "S10-074",
+        "245": "S10-074",
+        "248": "S10-075",
+        "249": "S10-074",
+        "259": "S10-075",
+        "265": "S10-074",
+        "274": "S10-076",
+        "277": "S10-076",
+        "280": "S10-076",
+        "285": "S10-076",
+        "286": "S10-076",
+        "397": "S10-077",
+        "533": "S10-078",
+        "569": "S10-078",
+        "573": "S10-078",
+        "579": "S10-079",
+        "589": "S10-082",
+        "624": "S10-078",
+        "625": "S10-078",
+        "637": "S10-080",
+        "639": "S10-080",
+        "642": "S10-080",
+        "655": "S10-081"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段及全部候选，补查格式/额度/隐式过滤/unknown/坏读锁；end含输入索引的终止空行。"
+    }
+  ],
+  "mechanisms": [
+    {
+      "id": "S10-001",
+      "title": "设置整体格式",
+      "file": "src/main/app-settings.ts",
+      "line": 30,
+      "endLine": 61,
+      "symbol": "parseSettings",
+      "trigger": "根/布尔项/sessionModels或provider-modelId非法",
+      "action": "拒绝整份设置",
+      "blastRadius": "AppSettings读取和保存",
+      "release": "修复源后明确重读",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/app-settings.ts:30-61 → main:src/main/app-settings.ts:27-32, main:src/main/app-settings.ts:33-54。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "设置整体格式",
+      "notes": "未知根字段和模型扩展字段保留；路径resolve",
+      "implementationLocations": [
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 30,
+          "end": 61
+        }
+      ]
+    },
+    {
+      "id": "S10-002",
+      "title": "账期1–31",
+      "file": "src/main/app-settings.ts",
+      "line": 26,
+      "endLine": 28,
+      "symbol": "isUsageBillingStartDay",
+      "trigger": "非整数或越界",
+      "action": "读源或setter拒绝",
+      "blastRadius": "当前项及含该项整份源",
+      "release": "合法值和修复源后重试",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/app-settings.ts:26-28 → 与main无相同行块，历史来源待核；src/main/app-settings.ts:38-40 → main:src/main/app-settings.ts:33-33；src/main/app-settings.ts:104-109 → main:src/main/app-settings.ts:95-95。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "账期1–31",
+      "notes": "另见38–40、104–109",
+      "implementationLocations": [
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 26,
+          "end": 28
+        },
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 38,
+          "end": 40
+        },
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 104,
+          "end": 109
+        }
+      ]
+    },
+    {
+      "id": "S10-003",
+      "title": "应用坏读保源",
+      "file": "src/main/app-settings.ts",
+      "line": 74,
+      "endLine": 88,
+      "symbol": "ensureLoaded",
+      "trigger": "非ENOENT读或JSON校验失败",
+      "action": "拒绝，只有ENOENT初始化",
+      "blastRadius": "AppSettings保存",
+      "release": "loaded仍false可明确重读",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/app-settings.ts:74-88 → main:src/main/app-settings.ts:67-81。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "应用坏读保源",
+      "notes": "无普通错误永久字段",
+      "implementationLocations": [
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 74,
+          "end": 88
+        }
+      ]
+    },
+    {
+      "id": "S10-004",
+      "title": "设置owner边界",
+      "file": "src/main/app-settings.ts",
+      "line": 147,
+      "endLine": 157,
+      "symbol": "AppSettings.update",
+      "trigger": "assertCurrent失效",
+      "action": "拒绝发布或发布后成功回执",
+      "blastRadius": "单次保存，已发布内容保留",
+      "release": "新owner明确提交",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/app-settings.ts:147-157 → main:src/main/app-settings.ts:133-143；src/main/session-organization.ts:48-63 → main:src/main/session-organization.ts:46-52, main:src/main/session-organization.ts:53-57；src/main/subagent-settings.ts:30-48 → main:src/main/subagent-settings.ts:37-39, main:src/main/subagent-settings.ts:40-43, main:src/main/subagent-settings.ts:45-48；src/main/theme-settings.ts:27-36 → main:src/main/theme-settings.ts:35-44；src/main/question-settings.ts:62-70 → main:src/main/question-settings.ts:68-76。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "设置owner边界",
+      "notes": "其他设置Store同义assertCurrent列额外位置",
+      "implementationLocations": [
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 147,
+          "end": 157
+        },
+        {
+          "file": "src/main/session-organization.ts",
+          "start": 48,
+          "end": 63
+        },
+        {
+          "file": "src/main/subagent-settings.ts",
+          "start": 30,
+          "end": 48
+        },
+        {
+          "file": "src/main/theme-settings.ts",
+          "start": 27,
+          "end": 36
+        },
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 62,
+          "end": 70
+        }
+      ]
+    },
+    {
+      "id": "S10-005",
+      "title": "unknown串行tail永久锁",
+      "file": "src/main/atomic-json-file.ts",
+      "line": 5,
+      "endLine": 12,
+      "symbol": "settleJsonQueue",
+      "trigger": "已结束拒绝顶层closeUnknown:true",
+      "action": "保留rejected tail，后继.then(operation)跳过",
+      "blastRadius": "采用helper的整个Store含读和shutdown",
+      "release": "无解除方法，新实例",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/atomic-json-file.ts:5-12 → 与main无相同行块，历史来源待核；src/main/app-settings.ts:160-172 → main:src/main/app-settings.ts:146-148, main:src/main/app-settings.ts:150-158；src/main/capability-settings.ts:205-217 → main:src/main/capability-settings.ts:200-202, main:src/main/capability-settings.ts:204-212；src/main/projects.ts:187-200 → main:src/main/projects.ts:157-159, main:src/main/projects.ts:161-170；src/main/question-settings.ts:76-88 → main:src/main/question-settings.ts:82-84, main:src/main/question-settings.ts:86-94；src/main/session-organization.ts:23-27 → main:src/main/session-organization.ts:20-21, main:src/main/session-organization.ts:24-24；src/main/subagent-settings.ts:51-62 → main:src/main/subagent-settings.ts:51-53, main:src/main/subagent-settings.ts:55-62；src/main/theme-settings.ts:39-50 → main:src/main/theme-settings.ts:47-49, main:src/main/theme-settings.ts:51-58；src/main/tool-permissions.ts:217-220 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "unknown-latch",
+      "notes": "普通已结束拒绝转fulfilled允许重试；真实pending单独等待",
+      "implementationLocations": [
+        {
+          "file": "src/main/atomic-json-file.ts",
+          "start": 5,
+          "end": 12
+        },
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 160,
+          "end": 172
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 205,
+          "end": 217
+        },
+        {
+          "file": "src/main/projects.ts",
+          "start": 187,
+          "end": 200
+        },
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 76,
+          "end": 88
+        },
+        {
+          "file": "src/main/session-organization.ts",
+          "start": 23,
+          "end": 27
+        },
+        {
+          "file": "src/main/subagent-settings.ts",
+          "start": 51,
+          "end": 62
+        },
+        {
+          "file": "src/main/theme-settings.ts",
+          "start": 39,
+          "end": 50
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 217,
+          "end": 220
+        }
+      ]
+    },
+    {
+      "id": "S10-006",
+      "title": "JSON暂存发布收尾",
+      "file": "src/main/atomic-json-file.ts",
+      "line": 20,
+      "endLine": 52,
+      "symbol": "writeAtomicJson",
+      "trigger": "写/sync/close/beforePublish/cleanup失败",
+      "action": "wx/0600暂存、sync真实close后rename；closed才清理",
+      "blastRadius": "本次发布及残留暂存",
+      "release": "普通错误新明确操作；close失败留暂存",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/atomic-json-file.ts:20-52 → main:src/main/atomic-json-file.ts:7-21, main:src/main/atomic-json-file.ts:24-26, main:src/main/atomic-json-file.ts:28-31。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "JSON暂存发布收尾",
+      "notes": "AtomicJsonPrecommitError只包cause，未复制cause.closeUnknown；cleanup聚合仅检查直接error标记",
+      "implementationLocations": [
+        {
+          "file": "src/main/atomic-json-file.ts",
+          "start": 20,
+          "end": 52
+        }
+      ]
+    },
+    {
+      "id": "S10-007",
+      "title": "可选无覆盖发布",
+      "file": "src/main/atomic-json-file.ts",
+      "line": 37,
+      "endLine": 40,
+      "symbol": "writeAtomicJson(noReplace)",
+      "trigger": "noReplace且已有目标或link错误",
+      "action": "link发布拒绝覆盖",
+      "blastRadius": "使用该参数的调用，活性未查",
+      "release": "处理冲突或明确新目标",
+      "classification": "resource",
+      "activity": "unknown",
+      "origin": "unresolved",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/atomic-json-file.ts:37-40 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "可选无覆盖发布",
+      "notes": "默认rename；调用者未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/atomic-json-file.ts",
+          "start": 37,
+          "end": 40
+        }
+      ]
+    },
+    {
+      "id": "S10-008",
+      "title": "目录设置1MiB",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 50,
+      "endLine": 69,
+      "symbol": "readJson",
+      "trigger": "非普通文件或读取超1MiB",
+      "action": "拒该配置",
+      "blastRadius": "目录可能缺项",
+      "release": "缩减或修复源后重扫",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:50-69 → main:src/main/capability-catalogue.ts:50-69；src/main/capability-catalogue.ts:17-18 → main:src/main/capability-catalogue.ts:17-18。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "目录设置1MiB",
+      "notes": "17–18定义额度，额外读一字节",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 50,
+          "end": 69
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 17,
+          "end": 18
+        }
+      ]
+    },
+    {
+      "id": "S10-009",
+      "title": "目录设置字段白名单",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 72,
+      "endLine": 79,
+      "symbol": "settingsSnapshot",
+      "trigger": "根非对象或含无关设置",
+      "action": "非对象拒绝，仅资源/packages/defaultTools保留",
+      "blastRadius": "目录设置视图",
+      "release": "重新扫描；无关字段持续省略",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:72-79 → main:src/main/capability-catalogue.ts:72-79。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "目录设置字段白名单",
+      "notes": "不保留provider-auth-env",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 72,
+          "end": 79
+        }
+      ]
+    },
+    {
+      "id": "S10-010",
+      "title": "冷目录只读信任范围",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 135,
+      "endLine": 154,
+      "symbol": "readCapabilityResources/fromStorage",
+      "trigger": "无cwd、项目未信任或SDK回调写入",
+      "action": "无cwd使用agentDir，传projectTrusted，回调写拒绝",
+      "blastRadius": "目录读取范围",
+      "release": "项目原信任改变后重扫，写仍拒绝",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:135-154 → main:src/main/capability-catalogue.ts:131-150。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "冷目录只读信任范围",
+      "notes": "SDK内部是否遵循该信任未对照",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 135,
+          "end": 154
+        }
+      ]
+    },
+    {
+      "id": "S10-011",
+      "title": "SDK精确版本和包命令门",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 162,
+      "endLine": 181,
+      "symbol": "readCapabilityResources",
+      "trigger": "VERSION非1.4.0、缺包或legacy npm getter",
+      "action": "跳过解析/缺包skip/getNpmCommand抛错",
+      "blastRadius": "包扩展目录unknown或不全",
+      "release": "版本符合或独立明确安装后重扫",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:162-181 → main:src/main/capability-catalogue.ts:159-168, main:src/main/capability-catalogue.ts:170-177。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "SDK精确版本和包命令门",
+      "notes": "SDK内部legacy调用副作用只有本地注释，未核",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 162,
+          "end": 181
+        }
+      ]
+    },
+    {
+      "id": "S10-012",
+      "title": "目录4096显示额度",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 183,
+      "endLine": 200,
+      "symbol": "add",
+      "trigger": "raw.size>=4096",
+      "action": "退出raw/projected但返回desired给私有路径选择",
+      "blastRadius": "目录UI和revision baseline，加载路径继续收集",
+      "release": "下次仍同额度，无分页",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:183-200 → main:src/main/capability-catalogue.ts:179-185, main:src/main/capability-catalogue.ts:187-196；src/main/capability-catalogue.ts:17-17 → main:src/main/capability-catalogue.ts:17-17。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "目录4096显示额度",
+      "notes": "17定义上限；补列候选/传播位置 src/main/capability-catalogue.ts:17-17",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 183,
+          "end": 200
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 17,
+          "end": 17
+        }
+      ]
+    },
+    {
+      "id": "S10-013",
+      "title": "目录名称描述截短",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 97,
+      "endLine": 106,
+      "symbol": "extensionItem/loadSkills",
+      "trigger": "名称>128或描述>1024",
+      "action": "slice丢尾",
+      "blastRadius": "目录展示",
+      "release": "原资源仍在，此投影无全文恢复",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:97-106 → main:src/main/capability-catalogue.ts:97-106；src/main/capability-catalogue.ts:219-223 → main:src/main/capability-catalogue.ts:215-219。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "目录名称描述截短",
+      "notes": "219–223同样截Skill名称描述",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 97,
+          "end": 106
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 219,
+          "end": 223
+        }
+      ]
+    },
+    {
+      "id": "S10-014",
+      "title": "可用性与继承选择交集",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 207,
+      "endLine": 252,
+      "symbol": "readCapabilityResources",
+      "trigger": "内置扩展未选、同名Skill或runtime与禁用来源冲突",
+      "action": "禁用对应项，同名留首个，runtime不打开已禁来源",
+      "blastRadius": "目录及私有extension-skill加载集合",
+      "release": "改偏好或有效来源后重扫",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:207-252 → main:src/main/capability-catalogue.ts:203-243, main:src/main/capability-catalogue.ts:245-248；src/main/capability-catalogue.ts:124-130 → main:src/main/capability-catalogue.ts:124-126。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "可用性与继承选择交集",
+      "notes": "完整私有集合与显示额度分开",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 207,
+          "end": 252
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 124,
+          "end": 130
+        }
+      ]
+    },
+    {
+      "id": "S10-015",
+      "title": "runtime可选项过滤",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 145,
+      "endLine": 145,
+      "symbol": "runtimeItems",
+      "trigger": "parseCapabilityItem返回undefined",
+      "action": "filter静默删除",
+      "blastRadius": "目录runtime补项",
+      "release": "合法元信息后重扫",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:145-145 → main:src/main/capability-catalogue.ts:141-141。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "runtime可选项过滤",
+      "notes": "外部parser未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 145,
+          "end": 145
+        }
+      ]
+    },
+    {
+      "id": "S10-016",
+      "title": "目录错误固定降级",
+      "file": "src/main/capability-catalogue.ts",
+      "line": 156,
+      "endLine": 161,
+      "symbol": "readCapabilityResources",
+      "trigger": "SDK drainErrors/getters或资源/Skill/MCP异常",
+      "action": "固定notice、部分目录或固定错误",
+      "blastRadius": "本次目录，原诊断省略",
+      "release": "下一明确扫描",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-catalogue.ts:156-161 → main:src/main/capability-catalogue.ts:152-157；src/main/capability-catalogue.ts:174-180 → main:src/main/capability-catalogue.ts:170-176；src/main/capability-catalogue.ts:224-238 → main:src/main/capability-catalogue.ts:220-234。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "目录错误固定降级",
+      "notes": "174–180、224–238也catch降级",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 156,
+          "end": 161
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 174,
+          "end": 180
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 224,
+          "end": 238
+        }
+      ]
+    },
+    {
+      "id": "S10-017",
+      "title": "能力来源哈希身份",
+      "file": "src/main/capability-ids.ts",
+      "line": 3,
+      "endLine": 7,
+      "symbol": "capabilityResourceId",
+      "trigger": "投影资源ID或目录修订",
+      "action": "kind+SHA256(JSON identity)",
+      "blastRadius": "身份投影，无拒绝",
+      "release": "来源变化重算",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-ids.ts:3-7 → main:src/main/capability-ids.ts:3-7；src/main/capability-catalogue.ts:81-93 → main:src/main/capability-catalogue.ts:81-93；src/main/capability-catalogue.ts:254-266 → main:src/main/capability-catalogue.ts:250-262。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力来源哈希身份",
+      "notes": "catalogue:81–93、254–266有stamp unknown-or-missing和revision hash",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-ids.ts",
+          "start": 3,
+          "end": 7
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 81,
+          "end": 93
+        },
+        {
+          "file": "src/main/capability-catalogue.ts",
+          "start": 254,
+          "end": 266
+        }
+      ]
+    },
+    {
+      "id": "S10-018",
+      "title": "能力严格格式",
+      "file": "src/main/capability-settings.ts",
+      "line": 20,
+      "endLine": 64,
+      "symbol": "record/validId/validateCapabilityPreferences",
+      "trigger": "未知根字段/default组键、非法ID-value-version-revision",
+      "action": "拒绝整份，精确四根键和四组键",
+      "blastRadius": "能力设置读写",
+      "release": "修复源及合法输入后重读",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-settings.ts:20-64 → main:src/main/capability-settings.ts:15-59。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力严格格式",
+      "notes": "tool名最多128，其他ID只接受64hex；未知字段拒绝",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 20,
+          "end": 64
+        }
+      ]
+    },
+    {
+      "id": "S10-019",
+      "title": "能力256KiB和4096额度",
+      "file": "src/main/capability-settings.ts",
+      "line": 8,
+      "endLine": 9,
+      "symbol": "validateCapabilityPreferences/readCapabilityPreferences/captureChange",
+      "trigger": "文件或序列化>256KiB，overrides/items>4096",
+      "action": "拒绝整份读写或变更",
+      "blastRadius": "能力设置动作",
+      "release": "缩减后明确重试",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-settings.ts:8-9 → main:src/main/capability-settings.ts:8-9；src/main/capability-settings.ts:51-51 → main:src/main/capability-settings.ts:46-46；src/main/capability-settings.ts:65-65 → main:src/main/capability-settings.ts:60-60；src/main/capability-settings.ts:81-91 → main:src/main/capability-settings.ts:76-86；src/main/capability-settings.ts:103-103 → main:src/main/capability-settings.ts:98-98；src/main/capability-settings.ts:188-188 → main:src/main/capability-settings.ts:183-183。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力256KiB和4096额度",
+      "notes": "51、65、81–91、103、188为执行点",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 8,
+          "end": 9
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 51,
+          "end": 51
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 65,
+          "end": 65
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 81,
+          "end": 91
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 103,
+          "end": 103
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 188,
+          "end": 188
+        }
+      ]
+    },
+    {
+      "id": "S10-020",
+      "title": "能力文件边界封装",
+      "file": "src/main/capability-settings.ts",
+      "line": 69,
+      "endLine": 99,
+      "symbol": "readCapabilityPreferences",
+      "trigger": "非法路径、非普通文件、读解析close失败",
+      "action": "未给路径或ENOENT默认，其他固定错误透传unknown",
+      "blastRadius": "当前读取及依赖Store",
+      "release": "普通错误可重读，unknown另有tail锁",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-settings.ts:69-99 → main:src/main/capability-settings.ts:64-71, main:src/main/capability-settings.ts:73-90, main:src/main/capability-settings.ts:92-92, main:src/main/capability-settings.ts:94-94；src/main/capability-settings.ts:12-18 → 与main无相同行块，历史来源待核；src/main/capability-settings.ts:145-147 → main:src/main/capability-settings.ts:140-142。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力文件边界封装",
+      "notes": "12–18错误封装，145–147构造路径门",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 69,
+          "end": 99
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 12,
+          "end": 18
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 145,
+          "end": 147
+        }
+      ]
+    },
+    {
+      "id": "S10-021",
+      "title": "能力目录成员门",
+      "file": "src/main/capability-settings.ts",
+      "line": 102,
+      "endLine": 116,
+      "symbol": "captureChange",
+      "trigger": "非法动作或toggle ID不在捕获items",
+      "action": "拒当次提交",
+      "blastRadius": "能力变更",
+      "release": "重读目录后合法动作",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-settings.ts:102-116 → main:src/main/capability-settings.ts:97-111。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力目录成员门",
+      "notes": "preset不逐项核成员；toggle精确ID与kind",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 102,
+          "end": 116
+        }
+      ]
+    },
+    {
+      "id": "S10-022",
+      "title": "能力修订上限及预设",
+      "file": "src/main/capability-settings.ts",
+      "line": 119,
+      "endLine": 135,
+      "symbol": "applyChange",
+      "trigger": "revision达到MAX_SAFE_INTEGER或preset",
+      "action": "上限拒绝，预设一次性改组和覆盖",
+      "blastRadius": "整份偏好",
+      "release": "预设后可单项改，上限无API重置",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-settings.ts:119-135 → main:src/main/capability-settings.ts:114-130。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力修订上限及预设",
+      "notes": "无Skills清Skill例外，minimal保核心编码工具",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 119,
+          "end": 135
+        }
+      ]
+    },
+    {
+      "id": "S10-023",
+      "title": "能力坏读写锁",
+      "file": "src/main/capability-settings.ts",
+      "line": 149,
+      "endLine": 158,
+      "symbol": "CapabilitySettingsStore.load",
+      "trigger": "失败后update调用load(false)",
+      "action": "缓存loadFailure并拒写",
+      "blastRadius": "该Store写，get(true)仍可读",
+      "release": "显式get成功清loadFailure，unknown tail独立",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-settings.ts:149-158 → main:src/main/capability-settings.ts:144-153。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力坏读写锁",
+      "notes": "普通失败有恢复入口",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 149,
+          "end": 158
+        }
+      ]
+    },
+    {
+      "id": "S10-024",
+      "title": "能力CAS和owner回执",
+      "file": "src/main/capability-settings.ts",
+      "line": 178,
+      "endLine": 200,
+      "symbol": "CapabilitySettingsStore.update",
+      "trigger": "expectedRevision不符或owner失效",
+      "action": "拒绝；已发布后清cache要求重读",
+      "blastRadius": "本次保存及显示回执",
+      "release": "get后新revision明确提交",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/capability-settings.ts:178-200 → main:src/main/capability-settings.ts:173-184, main:src/main/capability-settings.ts:186-195。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "能力CAS和owner回执",
+      "notes": "已发布不回滚，listener异常吞掉保提交成功",
+      "implementationLocations": [
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 178,
+          "end": 200
+        }
+      ]
+    },
+    {
+      "id": "S10-025",
+      "title": "项目整体格式坏读",
+      "file": "src/main/projects.ts",
+      "line": 7,
+      "endLine": 23,
+      "symbol": "parseProjects/readRecords",
+      "trigger": "任一项目cwd-name-有限时间非法或读取错",
+      "action": "拒整份，仅ENOENT空默认",
+      "blastRadius": "项目列表及保存",
+      "release": "loading finally清除，修复后重读",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/projects.ts:7-23 → main:src/main/projects.ts:9-24；src/main/projects.ts:58-78 → main:src/main/projects.ts:59-79。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "项目整体格式坏读",
+      "notes": "project扩展字段spread保留，根额外字段下次save退出",
+      "implementationLocations": [
+        {
+          "file": "src/main/projects.ts",
+          "start": 7,
+          "end": 23
+        },
+        {
+          "file": "src/main/projects.ts",
+          "start": 58,
+          "end": 78
+        }
+      ]
+    },
+    {
+      "id": "S10-026",
+      "title": "Git查询并发4",
+      "file": "src/main/projects.ts",
+      "line": 29,
+      "endLine": 40,
+      "symbol": "projectOwners",
+      "trigger": "项目较多",
+      "action": "最多4并发，其余排队",
+      "blastRadius": "查询耗时，无丢项",
+      "release": "lookup结束继续队列",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/projects.ts:29-40 → main:src/main/projects.ts:30-41。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "Git查询并发4",
+      "notes": "额度限制并发而非数量",
+      "implementationLocations": [
+        {
+          "file": "src/main/projects.ts",
+          "start": 29,
+          "end": 40
+        }
+      ]
+    },
+    {
+      "id": "S10-027",
+      "title": "原生项目成员收据",
+      "file": "src/main/projects.ts",
+      "line": 81,
+      "endLine": 97,
+      "symbol": "captureNativeMembership",
+      "trigger": "未登记、closed、cache或mutations引用改变",
+      "action": "guard拒原事务，包括无关mutation变化",
+      "blastRadius": "持该guard的原生动作",
+      "release": "重新capture",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/projects.ts:81-97 → main:src/main/projects.ts:82-82。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "原生项目成员收据",
+      "notes": "外部guard调用者未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/projects.ts",
+          "start": 81,
+          "end": 97
+        }
+      ]
+    },
+    {
+      "id": "S10-028",
+      "title": "启动项目路径过滤",
+      "file": "src/main/projects.ts",
+      "line": 111,
+      "endLine": 122,
+      "symbol": "lastAvailableCwd",
+      "trigger": "非绝对/非规范/>4096/NUL、非目录或ENOENT/ENOTDIR/EACCES",
+      "action": "静默跳过，其他stat错误抛出",
+      "blastRadius": "启动项目选择",
+      "release": "路径可用后下次选择",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/projects.ts:111-122 → main:src/main/projects.ts:92-92。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "启动项目路径过滤",
+      "notes": "无永久状态",
+      "implementationLocations": [
+        {
+          "file": "src/main/projects.ts",
+          "start": 111,
+          "end": 122
+        }
+      ]
+    },
+    {
+      "id": "S10-029",
+      "title": "项目快照重取",
+      "file": "src/main/projects.ts",
+      "line": 99,
+      "endLine": 107,
+      "symbol": "list/listGrouped",
+      "trigger": "await期间mutations引用改变",
+      "action": "循环重读或重做Git lookup",
+      "blastRadius": "当次列表，持续变化可延后",
+      "release": "mutation引用稳定返回",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/projects.ts:99-107 → main:src/main/projects.ts:84-91；src/main/projects.ts:153-185 → main:src/main/projects.ts:123-155。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "项目快照重取",
+      "notes": "153–185同样门",
+      "implementationLocations": [
+        {
+          "file": "src/main/projects.ts",
+          "start": 99,
+          "end": 107
+        },
+        {
+          "file": "src/main/projects.ts",
+          "start": 153,
+          "end": 185
+        }
+      ]
+    },
+    {
+      "id": "S10-030",
+      "title": "提问设置5秒期限",
+      "file": "src/main/question-settings.ts",
+      "line": 16,
+      "endLine": 21,
+      "symbol": "wait/set",
+      "trigger": "等待超过5秒",
+      "action": "拒等，写设expired后副作用边界拒绝",
+      "blastRadius": "当前保存，真实FS仍持队列",
+      "release": "operation收口清writing，后续明确操作",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/question-settings.ts:16-21 → main:src/main/question-settings.ts:22-27；src/main/question-settings.ts:62-73 → main:src/main/question-settings.ts:68-79。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "提问设置5秒期限",
+      "notes": "62–73含expired，期限不释放真实pending",
+      "implementationLocations": [
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 16,
+          "end": 21
+        },
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 62,
+          "end": 73
+        }
+      ]
+    },
+    {
+      "id": "S10-031",
+      "title": "提问格式额度与坏源禁保存",
+      "file": "src/main/question-settings.ts",
+      "line": 23,
+      "endLine": 40,
+      "symbol": "read/set",
+      "trigger": "超共享字节额、validator拒绝或坏源",
+      "action": "读拒绝；保存先读源；仅ENOENT默认",
+      "blastRadius": "提问设置读写",
+      "release": "修复源后重试",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/question-settings.ts:23-40 → main:src/main/question-settings.ts:29-46；src/main/question-settings.ts:57-67 → main:src/main/question-settings.ts:63-73。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "提问格式额度与坏源禁保存",
+      "notes": "共享字节额具体值及validator未展开，57–67为set",
+      "implementationLocations": [
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 23,
+          "end": 40
+        },
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 57,
+          "end": 67
+        }
+      ]
+    },
+    {
+      "id": "S10-032",
+      "title": "提问真实写单槽",
+      "file": "src/main/question-settings.ts",
+      "line": 43,
+      "endLine": 61,
+      "symbol": "get/set",
+      "trigger": "writing=true",
+      "action": "set直接拒绝，get排写后，read singleflight",
+      "blastRadius": "该Store操作",
+      "release": "实际operation收口清writing-reading",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/question-settings.ts:43-61 → main:src/main/question-settings.ts:49-67。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "提问真实写单槽",
+      "notes": "普通错误也释放，unknown tail另门",
+      "implementationLocations": [
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 43,
+          "end": 61
+        }
+      ]
+    },
+    {
+      "id": "S10-033",
+      "title": "运行记录格式兼容",
+      "file": "src/main/run-store.ts",
+      "line": 39,
+      "endLine": 85,
+      "symbol": "normalizeRun/loadFile",
+      "trigger": "缺id-cwd-createdAt或根version-runs非法",
+      "action": "创建拒绝，磁盘任一坏项拒整份，可选项补默认",
+      "blastRadius": "RunStore加载",
+      "release": "修复源仍受永久loadPromise另门",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:39-85 → main:src/main/run-store.ts:39-85；src/main/run-store.ts:118-151 → main:src/main/run-store.ts:105-105, main:src/main/run-store.ts:106-106, main:src/main/run-store.ts:111-119；src/main/run-store.ts:214-216 → main:src/main/run-store.ts:150-151。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "运行记录格式兼容",
+      "notes": "usageReceipts坏项跳过，floor非法归0；未知字段退出，state字符串未核枚举",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 39,
+          "end": 85
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 118,
+          "end": 151
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 214,
+          "end": 216
+        }
+      ]
+    },
+    {
+      "id": "S10-034",
+      "title": "运行首读永久锁",
+      "file": "src/main/run-store.ts",
+      "line": 107,
+      "endLine": 116,
+      "symbol": "RunStore.load",
+      "trigger": "任何首读/parse/close/恢复写失败",
+      "action": "failed=true，rejected loadPromise永久缓存",
+      "blastRadius": "同实例create/update/usage/flush/shutdown",
+      "release": "无清除接口，新实例",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:107-116 → main:src/main/run-store.ts:101-101；src/main/run-store.ts:179-179 → 与main无相同行块，历史来源待核；src/main/run-store.ts:201-202 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "runstore-failure-latch",
+      "notes": "修复文件后load仍返回相同失败Promise",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 107,
+          "end": 116
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 179,
+          "end": 179
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 201,
+          "end": 202
+        }
+      ]
+    },
+    {
+      "id": "S10-035",
+      "title": "运行普通写失败永久锁",
+      "file": "src/main/run-store.ts",
+      "line": 375,
+      "endLine": 409,
+      "symbol": "enqueueWrite",
+      "trigger": "stringify或mkdir-writeFile-rename已结束错误",
+      "action": "failed=true，后续内存变更与写持续拒绝",
+      "blastRadius": "整个RunStore实例",
+      "release": "无清除接口，新实例",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:375-409 → main:src/main/run-store.ts:293-300, main:src/main/run-store.ts:302-302, main:src/main/run-store.ts:303-306, main:src/main/run-store.ts:309-311。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "runstore-failure-latch",
+      "notes": "真实pending与普通已结束失败锁分开",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 375,
+          "end": 409
+        }
+      ]
+    },
+    {
+      "id": "S10-036",
+      "title": "恢复活动运行转中断",
+      "file": "src/main/run-store.ts",
+      "line": 152,
+      "endLine": 165,
+      "symbol": "loadFile",
+      "trigger": "旧记录dispatching/running/ending",
+      "action": "改interrupted，清liveUsage，running工具转中断并保存",
+      "blastRadius": "上次活动记录，queued保留",
+      "release": "外部明确恢复流程",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:152-165 → main:src/main/run-store.ts:121-134。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "恢复活动运行转中断",
+      "notes": "无自动重放",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 152,
+          "end": 165
+        }
+      ]
+    },
+    {
+      "id": "S10-037",
+      "title": "运行记录250保留额",
+      "file": "src/main/run-store.ts",
+      "line": 341,
+      "endLine": 350,
+      "symbol": "trim",
+      "trigger": "runs.size>250",
+      "action": "删除最老终态，queued-active豁免",
+      "blastRadius": "运行遥测历史",
+      "release": "已删无Store内恢复入口",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:341-350 → main:src/main/run-store.ts:269-278；src/main/run-store.ts:22-22 → main:src/main/run-store.ts:22-22。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "运行记录250保留额",
+      "notes": "22定义250；活动多时可高于250",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 341,
+          "end": 350
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 22,
+          "end": 22
+        }
+      ]
+    },
+    {
+      "id": "S10-038",
+      "title": "用量2048全局水位",
+      "file": "src/main/run-store.ts",
+      "line": 308,
+      "endLine": 317,
+      "symbol": "trimUsageReceipts",
+      "trigger": "usageReceipts>2048",
+      "action": "提升持久floor并删<=floor；后来迟到或同刻未见也拒",
+      "blastRadius": "跨会话旧用量可能少计",
+      "release": "floor单调，无下调接口",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:308-317 → main:src/main/run-store.ts:236-245；src/main/run-store.ts:21-21 → main:src/main/run-store.ts:21-21；src/main/run-store.ts:286-289 → main:src/main/run-store.ts:214-217。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "用量2048全局水位",
+      "notes": "21定义2048，286–289执行拒旧",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 308,
+          "end": 317
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 21,
+          "end": 21
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 286,
+          "end": 289
+        }
+      ]
+    },
+    {
+      "id": "S10-039",
+      "title": "遥测页额与未结查询",
+      "file": "src/main/run-store.ts",
+      "line": 234,
+      "endLine": 254,
+      "symbol": "list/hasUnsettledSessionRuns/hasUnsettledCwdRuns",
+      "trigger": "list limit或queued-active存在",
+      "action": "limit夹1–100；未结检查扫完整Map",
+      "blastRadius": "显示列表；外部门读取boolean",
+      "release": "limit最大100；状态终态后未结消失",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:234-254 → main:src/main/run-store.ts:168-188。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "遥测页额与未结查询",
+      "notes": "不按显示页判断完整未结集合",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 234,
+          "end": 254
+        }
+      ]
+    },
+    {
+      "id": "S10-040",
+      "title": "SDK用量归属去重",
+      "file": "src/main/run-store.ts",
+      "line": 274,
+      "endLine": 305,
+      "symbol": "recordUsageEntry",
+      "trigger": "缺session-backend、字段/usage非法、重复或无对应运行",
+      "action": "静默忽略非法重复，按cwd-session-backend-provider-model-时间归属",
+      "blastRadius": "运行用量；无target仍记去重",
+      "release": "新合法entry；旧水位另门",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:274-305 → main:src/main/run-store.ts:203-203, main:src/main/run-store.ts:204-233。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "SDK用量归属去重",
+      "notes": "cache_warm跳model匹配；SDK事件格式与responseModel声明未核",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 274,
+          "end": 305
+        }
+      ]
+    },
+    {
+      "id": "S10-041",
+      "title": "运行未加载关闭准入",
+      "file": "src/main/run-store.ts",
+      "line": 177,
+      "endLine": 205,
+      "symbol": "assertWritable/shutdown",
+      "trigger": "未loaded或closing",
+      "action": "拒新变更，shutdown等load-queue-最终dirty写",
+      "blastRadius": "RunStore整体",
+      "release": "真实工作收口；关闭无重开",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/run-store.ts:177-205 → 与main无相同行块，历史来源待核；src/main/run-store.ts:257-262 → main:src/main/run-store.ts:193-193；src/main/run-store.ts:275-275 → 与main无相同行块，历史来源待核；src/main/run-store.ts:361-370 → main:src/main/run-store.ts:288-288, main:src/main/run-store.ts:289-289；src/main/run-store.ts:214-214 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "运行未加载关闭准入",
+      "notes": "failed门另计；257/262/275/366也assertWritable；补列候选/传播位置 src/main/run-store.ts:214-214",
+      "implementationLocations": [
+        {
+          "file": "src/main/run-store.ts",
+          "start": 177,
+          "end": 205
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 257,
+          "end": 262
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 275,
+          "end": 275
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 361,
+          "end": 370
+        },
+        {
+          "file": "src/main/run-store.ts",
+          "start": 214,
+          "end": 214
+        }
+      ]
+    },
+    {
+      "id": "S10-042",
+      "title": "整理格式坏源禁覆盖",
+      "file": "src/main/session-organization.ts",
+      "line": 30,
+      "endLine": 36,
+      "symbol": "read/update",
+      "trigger": "JSON/shared validator/change非法",
+      "action": "仅ENOENT空默认，保存先读合法源",
+      "blastRadius": "整理读写",
+      "release": "修复源明确重试",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/session-organization.ts:30-36 → main:src/main/session-organization.ts:27-33；src/main/session-organization.ts:48-50 → main:src/main/session-organization.ts:46-47。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "整理格式坏源禁覆盖",
+      "notes": "48–50捕获change，shared schema未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/session-organization.ts",
+          "start": 30,
+          "end": 36
+        },
+        {
+          "file": "src/main/session-organization.ts",
+          "start": 48,
+          "end": 50
+        }
+      ]
+    },
+    {
+      "id": "S10-043",
+      "title": "整理可选CAS",
+      "file": "src/main/session-organization.ts",
+      "line": 56,
+      "endLine": 58,
+      "symbol": "update",
+      "trigger": "提供expectedRevision且不符",
+      "action": "拒当次保存",
+      "blastRadius": "整理动作",
+      "release": "读取新revision明确操作",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/session-organization.ts:56-58 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "整理可选CAS",
+      "notes": "无长期锁",
+      "implementationLocations": [
+        {
+          "file": "src/main/session-organization.ts",
+          "start": 56,
+          "end": 58
+        }
+      ]
+    },
+    {
+      "id": "S10-044",
+      "title": "子代理设置格式坏源",
+      "file": "src/main/subagent-settings.ts",
+      "line": 16,
+      "endLine": 23,
+      "symbol": "read/set/update",
+      "trigger": "shared validator/JSON/读失败",
+      "action": "仅ENOENT默认，先读源再validate保存",
+      "blastRadius": "子代理设置",
+      "release": "修复后明确重试",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/subagent-settings.ts:16-23 → main:src/main/subagent-settings.ts:23-30；src/main/subagent-settings.ts:30-47 → main:src/main/subagent-settings.ts:37-39, main:src/main/subagent-settings.ts:40-43, main:src/main/subagent-settings.ts:45-47。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "子代理设置格式坏源",
+      "notes": "30–47含set-update，共享数值和模型规则未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/subagent-settings.ts",
+          "start": 16,
+          "end": 23
+        },
+        {
+          "file": "src/main/subagent-settings.ts",
+          "start": 30,
+          "end": 47
+        }
+      ]
+    },
+    {
+      "id": "S10-045",
+      "title": "主题枚举坏源禁保存",
+      "file": "src/main/theme-settings.ts",
+      "line": 12,
+      "endLine": 20,
+      "symbol": "read/set",
+      "trigger": "非法ThemeId/JSON/读失败",
+      "action": "读拒绝，set先读源，仅ENOENT返回null",
+      "blastRadius": "主题设置",
+      "release": "修复后明确重试",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/theme-settings.ts:12-20 → main:src/main/theme-settings.ts:20-28；src/main/theme-settings.ts:27-34 → main:src/main/theme-settings.ts:35-42。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "主题枚举坏源禁保存",
+      "notes": "27–34含set，枚举来源未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/theme-settings.ts",
+          "start": 12,
+          "end": 20
+        },
+        {
+          "file": "src/main/theme-settings.ts",
+          "start": 27,
+          "end": 34
+        }
+      ]
+    },
+    {
+      "id": "S10-046",
+      "title": "工具策略类别扩大",
+      "file": "src/main/tool-permissions.ts",
+      "line": 42,
+      "endLine": 70,
+      "symbol": "permissionExecutionCategories",
+      "trigger": "opaque/替换内置/MCP/ComputerUse或网络命令命中",
+      "action": "增加五类或多类共同参与策略",
+      "blastRadius": "当前执行授权",
+      "release": "对应策略允许，deny优先",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:42-70 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "工具策略类别扩大",
+      "notes": "internal工具空类别；未知工具正则network否则external",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 42,
+          "end": 70
+        }
+      ]
+    },
+    {
+      "id": "S10-047",
+      "title": "worktree元数据多重核对",
+      "file": "src/main/tool-permissions.ts",
+      "line": 87,
+      "endLine": 150,
+      "symbol": "worktreePolicyRoot",
+      "trigger": "需证明.pion-worktrees归主项目",
+      "action": "<=4096/nofollow/nonblock/FD路径双stat/UTF8/gitdir-commondir反查；失败回canonicalPath",
+      "blastRadius": "策略root继承变化",
+      "release": "元数据修好再查，无锁存",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:87-150 → main:src/main/tool-permissions.ts:54-117。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "worktree元数据多重核对",
+      "notes": "未对照Git源码或文档，只证本地实现",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 87,
+          "end": 150
+        }
+      ]
+    },
+    {
+      "id": "S10-048",
+      "title": "权限整体格式",
+      "file": "src/main/tool-permissions.ts",
+      "line": 164,
+      "endLine": 181,
+      "symbol": "parsePermissionFile",
+      "trigger": "version-projects-cwd或五类决策非法",
+      "action": "拒整份，只投影五类",
+      "blastRadius": "权限读取",
+      "release": "源修复后重读成功",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:164-181 → main:src/main/tool-permissions.ts:132-148。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "权限整体格式",
+      "notes": "未知配置字段退出投影",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 164,
+          "end": 181
+        }
+      ]
+    },
+    {
+      "id": "S10-049",
+      "title": "权限执行真实租约",
+      "file": "src/main/tool-permissions.ts",
+      "line": 223,
+      "endLine": 240,
+      "symbol": "beginExecution",
+      "trigger": "新执行或deny-loadError-closing",
+      "action": "拒绝或建立lease，shutdown等done",
+      "blastRadius": "当前执行和Store关闭",
+      "release": "调用者release删除lease",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:223-240 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "权限执行真实租约",
+      "notes": "外部release调用者未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 223,
+          "end": 240
+        }
+      ]
+    },
+    {
+      "id": "S10-050",
+      "title": "权限关闭准入",
+      "file": "src/main/tool-permissions.ts",
+      "line": 263,
+      "endLine": 293,
+      "symbol": "admit/shutdown/load",
+      "trigger": "shutdown开始",
+      "action": "拒新调用，等待pending-queue-leases",
+      "blastRadius": "整个权限Store",
+      "release": "原Promise和lease收口，关闭需新实例",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:263-293 → main:src/main/tool-permissions.ts:186-188, main:src/main/tool-permissions.ts:189-190, main:src/main/tool-permissions.ts:193-194；src/main/tool-permissions.ts:247-250 → main:src/main/tool-permissions.ts:178-179。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "权限关闭准入",
+      "notes": "247–250关闭snapshot五类deny",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 263,
+          "end": 293
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 247,
+          "end": 250
+        }
+      ]
+    },
+    {
+      "id": "S10-051",
+      "title": "权限坏读deny与写隔离",
+      "file": "src/main/tool-permissions.ts",
+      "line": 296,
+      "endLine": 324,
+      "symbol": "loadAdmitted/readSource/currentPolicy",
+      "trigger": "非ENOENT读/格式错或路径provider错误/未加载",
+      "action": "loadError缓存，snapshot全deny，写拒绝",
+      "blastRadius": "Store所有项目",
+      "release": "load或强读readPolicySource；getPolicy内部load也可重试成功清错",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:296-324 → main:src/main/tool-permissions.ts:198-201, main:src/main/tool-permissions.ts:203-204, main:src/main/tool-permissions.ts:207-210, main:src/main/tool-permissions.ts:211-211, main:src/main/tool-permissions.ts:213-220；src/main/tool-permissions.ts:352-366 → main:src/main/tool-permissions.ts:243-254；src/main/tool-permissions.ts:461-465 → main:src/main/tool-permissions.ts:291-291；src/main/tool-permissions.ts:376-376 → 与main无相同行块，历史来源待核；src/main/tool-permissions.ts:398-398 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "权限坏读deny与写隔离",
+      "notes": "loadAdmitted吞readSource失败，load可fulfilled但loadError仍在；352–366和461–465用门；补列候选/传播位置 src/main/tool-permissions.ts:376-376；补列候选/传播位置 src/main/tool-permissions.ts:398-398",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 296,
+          "end": 324
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 352,
+          "end": 366
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 461,
+          "end": 465
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 376,
+          "end": 376
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 398,
+          "end": 398
+        }
+      ]
+    },
+    {
+      "id": "S10-052",
+      "title": "原生权限CAS及reset来源",
+      "file": "src/main/tool-permissions.ts",
+      "line": 371,
+      "endLine": 418,
+      "symbol": "readPolicySource/setNativePolicy",
+      "trigger": "补丁非法/owner失效/修订不同/reset非local",
+      "action": "拒保存，发布前再算revision",
+      "blastRadius": "原生权限保存-reset",
+      "release": "重读当前来源再明确提交",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:371-418 → main:src/main/tool-permissions.ts:268-269。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "原生权限CAS及reset来源",
+      "notes": "无自动重试",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 371,
+          "end": 418
+        }
+      ]
+    },
+    {
+      "id": "S10-053",
+      "title": "授权意图代际与新deny",
+      "file": "src/main/tool-permissions.ts",
+      "line": 424,
+      "endLine": 479,
+      "symbol": "setPolicy/allowProjectCategories/updatePolicy",
+      "trigger": "改ask-deny-reset或旧授权迟到",
+      "action": "intentRevision退休旧批准，新deny保留，owner多边界核对",
+      "blastRadius": "捕获长期授权及单次策略写",
+      "release": "新明确批准捕获新revision",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:424-479 → main:src/main/tool-permissions.ts:272-272, main:src/main/tool-permissions.ts:276-276, main:src/main/tool-permissions.ts:278-278, main:src/main/tool-permissions.ts:280-280, main:src/main/tool-permissions.ts:282-285, main:src/main/tool-permissions.ts:287-287, main:src/main/tool-permissions.ts:291-291, main:src/main/tool-permissions.ts:292-292, main:src/main/tool-permissions.ts:293-302。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "授权意图代际与新deny",
+      "notes": "写串行和真实执行租约分开",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 424,
+          "end": 479
+        }
+      ]
+    },
+    {
+      "id": "S10-054",
+      "title": "独立gate坏读全deny",
+      "file": "src/main/tool-permissions.ts",
+      "line": 564,
+      "endLine": 574,
+      "symbol": "generated readPolicy",
+      "trigger": "权限文件非ENOENT读或解析失败",
+      "action": "五类deny，无配置路径或ENOENT用DEFAULTS",
+      "blastRadius": "后续gate工具调用",
+      "release": "每次readPolicy重读，修复即可",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:564-574 → main:src/main/tool-permissions.ts:386-396。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "独立gate坏读全deny",
+      "notes": "无错误永久字段",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 564,
+          "end": 574
+        }
+      ]
+    },
+    {
+      "id": "S10-055",
+      "title": "生图参考路径重复格式",
+      "file": "src/main/tool-permissions.ts",
+      "line": 589,
+      "endLine": 618,
+      "symbol": "generated validateImageReferencePaths",
+      "trigger": "引用数/长度/字符/层级/后缀/保留名/UTF8分量非法",
+      "action": "解析拒绝，referenceInfo标invalid提升read风险",
+      "blastRadius": "此处审批metadata与类别，实际工具另验证",
+      "release": "合法引用，实际拒绝依工具",
+      "classification": "repeated-admission",
+      "activity": "explicit-tool",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:589-618 → main:src/main/tool-permissions.ts:411-440；src/main/tool-permissions.ts:620-640 → main:src/main/tool-permissions.ts:442-462。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "生图参考路径重复格式",
+      "notes": "32层、255字节分量本地门，620–640有界riskPaths",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 589,
+          "end": 618
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 620,
+          "end": 640
+        }
+      ]
+    },
+    {
+      "id": "S10-056",
+      "title": "生图尺寸质量标签",
+      "file": "src/main/tool-permissions.ts",
+      "line": 643,
+      "endLine": 655,
+      "symbol": "imageSizeLabel/imageQualityLabel",
+      "trigger": "16倍数/比<=3/共享边像素或quality非法",
+      "action": "标签参数无效，无直接block",
+      "blastRadius": "审批显示",
+      "release": "合法参数正常显示",
+      "classification": "product-rule",
+      "activity": "explicit-tool",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:643-655 → main:src/main/tool-permissions.ts:465-477。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "生图尺寸质量标签",
+      "notes": "执行门和显示标签分开",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 643,
+          "end": 655
+        }
+      ]
+    },
+    {
+      "id": "S10-057",
+      "title": "SDK路径本地镜像",
+      "file": "src/main/tool-permissions.ts",
+      "line": 660,
+      "endLine": 691,
+      "symbol": "sdkNormalizePath/sdkToolPath/toolPath",
+      "trigger": "home-fileURL-平台路径-read候选或图片目的地>1024",
+      "action": "规范化/存在探测，图片过长目的地省略",
+      "blastRadius": "审批风险路径",
+      "release": "合法路径或下次分类",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:660-691 → main:src/main/tool-permissions.ts:482-513。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "SDK路径本地镜像",
+      "notes": "只有镜像SDK1.4注释，未读SDK对应public entry",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 660,
+          "end": 691
+        }
+      ]
+    },
+    {
+      "id": "S10-058",
+      "title": "敏感及目录外强确认",
+      "file": "src/main/tool-permissions.ts",
+      "line": 697,
+      "endLine": 733,
+      "symbol": "isSensitivePath/classify",
+      "trigger": "目录外/权限配置目录/敏感名命中",
+      "action": "risks，强制单次并禁记住",
+      "blastRadius": "当前工具审批",
+      "release": "明确allow-once，下次同风险仍确认",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:697-733 → main:src/main/tool-permissions.ts:519-536, main:src/main/tool-permissions.ts:551-566；src/main/tool-permissions.ts:543-556 → main:src/main/tool-permissions.ts:365-378；src/main/tool-permissions.ts:857-877 → main:src/main/tool-permissions.ts:656-675。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "敏感及目录外强确认",
+      "notes": "857–877 forced连接；canonical尝试父级回落",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 697,
+          "end": 733
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 543,
+          "end": 556
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 857,
+          "end": 877
+        }
+      ]
+    },
+    {
+      "id": "S10-059",
+      "title": "检查点30秒等待",
+      "file": "src/main/tool-permissions.ts",
+      "line": 791,
+      "endLine": 804,
+      "symbol": "checkpointGate",
+      "trigger": "非只读或豁免且hasUI",
+      "action": "请求checkpoint，所有异常吞掉继续工具",
+      "blastRadius": "本次工具延迟",
+      "release": "完成/期限/取消后结束等待",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:791-804 → main:src/main/tool-permissions.ts:619-621, main:src/main/tool-permissions.ts:622-630；src/main/tool-permissions.ts:511-513 → main:src/main/tool-permissions.ts:335-337。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "检查点30秒等待",
+      "notes": "511定义30秒，read/subagent/observe/native search豁免",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 791,
+          "end": 804
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 511,
+          "end": 513
+        }
+      ]
+    },
+    {
+      "id": "S10-060",
+      "title": "取消与ComputerUse主根",
+      "file": "src/main/tool-permissions.ts",
+      "line": 806,
+      "endLine": 816,
+      "symbol": "generated gate",
+      "trigger": "signal aborted或ComputerUse嵌套/子代理",
+      "action": "block当次调用",
+      "blastRadius": "当前工具",
+      "release": "新未取消根调用",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:806-816 → main:src/main/tool-permissions.ts:632-636, main:src/main/tool-permissions.ts:637-637；src/main/tool-permissions.ts:838-838 → main:src/main/tool-permissions.ts:645-645；src/main/tool-permissions.ts:881-881 → main:src/main/tool-permissions.ts:679-679。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "取消与ComputerUse主根",
+      "notes": "838/881再次查取消；通用取消normal，ComputerUse分支experimental",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 806,
+          "end": 816
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 838,
+          "end": 838
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 881,
+          "end": 881
+        }
+      ]
+    },
+    {
+      "id": "S10-061",
+      "title": "必需权限owner端口",
+      "file": "src/main/tool-permissions.ts",
+      "line": 818,
+      "endLine": 831,
+      "symbol": "generated gate",
+      "trigger": "REQUIRED=1且入口缺/非绝对/导入或record失败",
+      "action": "block，成功只登记意图供实际execute消费",
+      "blastRadius": "该模式全部工具含internal",
+      "release": "端口修好后新调用",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:818-831 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "必需权限owner端口",
+      "notes": "外部wrapper未展开",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 818,
+          "end": 831
+        }
+      ]
+    },
+    {
+      "id": "S10-062",
+      "title": "gate多边界deny重查",
+      "file": "src/main/tool-permissions.ts",
+      "line": 832,
+      "endLine": 843,
+      "symbol": "generated gate",
+      "trigger": "初始/检查点后/批准后最新deny",
+      "action": "block当前调用",
+      "blastRadius": "本次执行",
+      "release": "明确改策略后新调用",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:832-843 → main:src/main/tool-permissions.ts:639-650；src/main/tool-permissions.ts:884-887 → main:src/main/tool-permissions.ts:682-685。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "gate多边界deny重查",
+      "notes": "884–887批准后再readPolicy查deny",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 832,
+          "end": 843
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 884,
+          "end": 887
+        }
+      ]
+    },
+    {
+      "id": "S10-063",
+      "title": "确认无UI拒绝与session记住",
+      "file": "src/main/tool-permissions.ts",
+      "line": 845,
+      "endLine": 892,
+      "symbol": "generated gate",
+      "trigger": "ask/forced/codemode每次或ComputerUse非豁免",
+      "action": "无UI拒绝，120秒，未知choice或取消拒；非forced可记住",
+      "blastRadius": "当前工具；sessionAllows按类别和风险共享",
+      "release": "新明确确认；sessionAllows模块无clear",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:845-892 → main:src/main/tool-permissions.ts:652-652, main:src/main/tool-permissions.ts:653-654, main:src/main/tool-permissions.ts:656-690；src/main/tool-permissions.ts:25-25 → main:src/main/tool-permissions.ts:22-22；src/main/tool-permissions.ts:513-513 → main:src/main/tool-permissions.ts:337-337。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "确认无UI拒绝与session记住",
+      "notes": "sourceInfo-exposure符合model-only SDK根可跳本层，真实性未核；513/25为120秒",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 845,
+          "end": 892
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 25,
+          "end": 25
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 513,
+          "end": 513
+        }
+      ]
+    },
+    {
+      "id": "S10-064",
+      "title": "审批信息有界过滤",
+      "file": "src/main/tool-permissions.ts",
+      "line": 577,
+      "endLine": 584,
+      "symbol": "clip/safeJson/classify",
+      "trigger": "文本超长或privateInput",
+      "action": "clip2400/180/120，opaque等不序列化参数",
+      "blastRadius": "审批展示",
+      "release": "原工具参数保留，此投影无全文入口",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/tool-permissions.ts:577-584 → main:src/main/tool-permissions.ts:399-406；src/main/tool-permissions.ts:734-787 → main:src/main/tool-permissions.ts:567-595, main:src/main/tool-permissions.ts:596-615。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "审批信息有界过滤",
+      "notes": "734–787细节；DESTRUCTIVE_COMMAND仅提示不额外block",
+      "implementationLocations": [
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 577,
+          "end": 584
+        },
+        {
+          "file": "src/main/tool-permissions.ts",
+          "start": 734,
+          "end": 787
+        }
+      ]
+    },
+    {
+      "id": "S10-065",
+      "title": "长期账本格式溢出",
+      "file": "src/main/usage-ledger-store.ts",
+      "line": 58,
+      "endLine": 109,
+      "symbol": "validate/validUsage/addUsage",
+      "trigger": "非法hash/path>4096/model>256/重复身份/父边错/数值溢出",
+      "action": "拒整份读写或聚合",
+      "blastRadius": "长期账本操作",
+      "release": "源修复后明确重试",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger-store.ts:58-109 → main:src/main/usage-ledger-store.ts:50-101；src/main/usage-ledger-store.ts:191-198 → main:src/main/usage-ledger-store.ts:161-168；src/main/usage-ledger-store.ts:242-243 → main:src/main/usage-ledger-store.ts:207-208。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "长期账本格式溢出",
+      "notes": "无session-receipt-alias数量上限，未知字段旧checksum保留，242修订safeinteger",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 58,
+          "end": 109
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 191,
+          "end": 198
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 242,
+          "end": 243
+        }
+      ]
+    },
+    {
+      "id": "S10-066",
+      "title": "直接目录身份复查",
+      "file": "src/main/usage-ledger-store.ts",
+      "line": 116,
+      "endLine": 129,
+      "symbol": "directoryProof/checkDirectories",
+      "trigger": "非目录/symlink或dev-ino变",
+      "action": "拒事务/verify/锁释放",
+      "blastRadius": "本次操作及可能残留锁",
+      "release": "稳定或恢复原身份后明确操作，锁另门",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger-store.ts:116-129 → main:src/main/usage-ledger-store.ts:105-118；src/main/usage-ledger-store.ts:153-156 → main:src/main/usage-ledger-store.ts:126-126；src/main/usage-ledger-store.ts:245-250 → main:src/main/usage-ledger-store.ts:210-215。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "直接目录身份复查",
+      "notes": "仅直接目录及调用方提供根桶，无根祖先整链巡检",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 116,
+          "end": 129
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 153,
+          "end": 156
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 245,
+          "end": 250
+        }
+      ]
+    },
+    {
+      "id": "S10-067",
+      "title": "账本输入nofollow前后快照",
+      "file": "src/main/usage-ledger-store.ts",
+      "line": 160,
+      "endLine": 194,
+      "symbol": "load",
+      "trigger": "非普通/空/增长截断/路径FDstamp变/UTF8非法",
+      "action": "拒整份读取",
+      "blastRadius": "当前事务",
+      "release": "源稳定或修复后明确重试",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger-store.ts:160-194 → main:src/main/usage-ledger-store.ts:130-137, main:src/main/usage-ledger-store.ts:139-158, main:src/main/usage-ledger-store.ts:161-164。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "账本输入nofollow前后快照",
+      "notes": "无文件总额；64KiB块为流式读取",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 160,
+          "end": 194
+        }
+      ]
+    },
+    {
+      "id": "S10-068",
+      "title": "账本暂存发布目录sync",
+      "file": "src/main/usage-ledger-store.ts",
+      "line": 197,
+      "endLine": 206,
+      "symbol": "save/syncDirectory",
+      "trigger": "write-close-verify-rename-sync失败",
+      "action": "wx0600暂存syncclose后verify再rename，目录sync，失败留tmp",
+      "blastRadius": "本次事务，可能已发布但返失败",
+      "release": "普通失败下次明确重读，unknown另门",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger-store.ts:197-206 → main:src/main/usage-ledger-store.ts:167-171, main:src/main/usage-ledger-store.ts:173-176；src/main/usage-ledger-store.ts:153-156 → main:src/main/usage-ledger-store.ts:126-126；src/main/usage-ledger-store.ts:251-253 → main:src/main/usage-ledger-store.ts:216-218；src/main/usage-ledger-store.ts:294-298 → main:src/main/usage-ledger-store.ts:254-255, main:src/main/usage-ledger-store.ts:257-258。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "账本暂存发布目录sync",
+      "notes": "153–156和251–253目录sync；补列候选/传播位置 src/main/usage-ledger-store.ts:294-298",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 197,
+          "end": 206
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 153,
+          "end": 156
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 251,
+          "end": 253
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 294,
+          "end": 298
+        }
+      ]
+    },
+    {
+      "id": "S10-069",
+      "title": "账本wx锁及残留",
+      "file": "src/main/usage-ledger-store.ts",
+      "line": 224,
+      "endLine": 239,
+      "symbol": "transaction",
+      "trigger": "已有.lock或open-stat-close失败",
+      "action": "O_EXCL拒竞争，事务结束按原inode释放",
+      "blastRadius": "同ledgerPath各实例，残锁跨重启",
+      "release": "仅本事务身份证明后unlink，遗留锁无自动删除",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger-store.ts:224-239 → main:src/main/usage-ledger-store.ts:191-192, main:src/main/usage-ledger-store.ts:193-200, main:src/main/usage-ledger-store.ts:201-201, main:src/main/usage-ledger-store.ts:203-204；src/main/usage-ledger-store.ts:265-280 → main:src/main/usage-ledger-store.ts:228-242。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "账本wx锁及残留",
+      "notes": "stat失败无snapshot时close后无unlink分支，可留自身.lock；265–280释放",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 224,
+          "end": 239
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 265,
+          "end": 280
+        }
+      ]
+    },
+    {
+      "id": "S10-070",
+      "title": "账本unknown永久锁存",
+      "file": "src/main/usage-ledger-store.ts",
+      "line": 134,
+      "endLine": 150,
+      "symbol": "uncertainty/unknownCloses/transaction",
+      "trigger": "任意显式closeUnknown含change-verify-cleanup",
+      "action": "保handle-promise，uncertainty拒后继且跳过锁释放",
+      "blastRadius": "整个Store及残留.lock",
+      "release": "无解除API，新实例仍可被残锁挡",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger-store.ts:134-150 → main:src/main/usage-ledger-store.ts:123-125；src/main/usage-ledger-store.ts:209-222 → main:src/main/usage-ledger-store.ts:179-179, main:src/main/usage-ledger-store.ts:180-180, main:src/main/usage-ledger-store.ts:182-188；src/main/usage-ledger-store.ts:258-264 → main:src/main/usage-ledger-store.ts:223-223, main:src/main/usage-ledger-store.ts:226-226；src/main/usage-ledger-store.ts:282-284 → main:src/main/usage-ledger-store.ts:244-244；src/main/usage-ledger-store.ts:151-151 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "unknown-latch",
+      "notes": "209–222、258–264、282–284均可设uncertainty；补列候选/传播位置 src/main/usage-ledger-store.ts:151-151",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 134,
+          "end": 150
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 209,
+          "end": 222
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 258,
+          "end": 264
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 282,
+          "end": 284
+        },
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 151,
+          "end": 151
+        }
+      ]
+    },
+    {
+      "id": "S10-071",
+      "title": "锁清理失败重核",
+      "file": "src/main/usage-ledger-store.ts",
+      "line": 267,
+      "endLine": 292,
+      "symbol": "release/retryRelease",
+      "trigger": "目录/inode不符或普通unlink失败",
+      "action": "失配保锁，非UsageLedgerError保存retryRelease，下次先清理",
+      "blastRadius": "后继账本事务",
+      "release": "retry成功清槽；retry目录替换-ENOENT可退休旧清理；inode不符持续拒",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger-store.ts:267-292 → main:src/main/usage-ledger-store.ts:229-244, main:src/main/usage-ledger-store.ts:246-252。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "锁清理失败重核",
+      "notes": "普通收尾错误和unknown永久锁分开",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger-store.ts",
+          "start": 267,
+          "end": 292
+        }
+      ]
+    },
+    {
+      "id": "S10-072",
+      "title": "父链未解析去重过滤",
+      "file": "src/main/usage-ledger.ts",
+      "line": 66,
+      "endLine": 146,
+      "symbol": "bindLineage/resolveLineage",
+      "trigger": "缺父/环/本轮无proof/祖先receipt-event冲突",
+      "action": "只本轮proof绑定父边，冲突分支停止，unresolved退出累计并警告",
+      "blastRadius": "部分会话长期费用",
+      "release": "可靠父proof和一致回执再解析",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:66-146 → main:src/main/usage-ledger.ts:66-146。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "父链未解析去重过滤",
+      "notes": "数据保留，无文本时间数字猜重复",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 66,
+          "end": 146
+        }
+      ]
+    },
+    {
+      "id": "S10-073",
+      "title": "alias回执不可变冲突",
+      "file": "src/main/usage-ledger.ts",
+      "line": 149,
+      "endLine": 201,
+      "symbol": "mergeSnapshot",
+      "trigger": "同alias变session、创建-parent变或entry-event摘要变",
+      "action": "alias.conflict或拒merge，保旧证据",
+      "blastRadius": "单文件，required可扩大整次失败",
+      "release": "原身份创建父和回执恢复可清alias冲突，其余无覆盖API",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:149-201 → main:src/main/usage-ledger.ts:149-201。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "alias回执不可变冲突",
+      "notes": "冲突仍会写标记使覆盖不足可见",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 149,
+          "end": 201
+        }
+      ]
+    },
+    {
+      "id": "S10-074",
+      "title": "发现范围与目录快照",
+      "file": "src/main/usage-ledger.ts",
+      "line": 208,
+      "endLine": 265,
+      "symbol": "discover",
+      "trigger": "symlink/非jsonl/深层目录或扫描stamp变",
+      "action": "只根及一级桶，跳symlink，坏桶撤回当桶发现路径",
+      "blastRadius": "本次采集覆盖",
+      "release": "稳定后下一扫描，旧数据保留",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:208-265 → main:src/main/usage-ledger.ts:205-208, main:src/main/usage-ledger.ts:209-209, main:src/main/usage-ledger.ts:210-219, main:src/main/usage-ledger.ts:220-240, main:src/main/usage-ledger.ts:242-244, main:src/main/usage-ledger.ts:246-249。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "发现范围与目录快照",
+      "notes": "无目录项上限，每64项yield仅调度",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 208,
+          "end": 265
+        }
+      ]
+    },
+    {
+      "id": "S10-075",
+      "title": "发现unknown模块根永久锁",
+      "file": "src/main/usage-ledger.ts",
+      "line": 204,
+      "endLine": 214,
+      "symbol": "unknownDiscoveryClosures/discover",
+      "trigger": "目录close失败且原失败或close tagged unknown",
+      "action": "按root存directory-close-error，后续discover立即拒",
+      "blastRadius": "同模块同root各Ledger实例全扫",
+      "release": "无delete/重试close/解除，进程重启，文件锁另在",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:204-214 → main:src/main/usage-ledger.ts:204-204, main:src/main/usage-ledger.ts:205-208, main:src/main/usage-ledger.ts:209-209；src/main/usage-ledger.ts:247-259 → main:src/main/usage-ledger.ts:242-244。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "unknown-latch",
+      "notes": "247–259保留原目录与Promise",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 204,
+          "end": 214
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 247,
+          "end": 259
+        }
+      ]
+    },
+    {
+      "id": "S10-076",
+      "title": "来源双轮stamp重核",
+      "file": "src/main/usage-ledger.ts",
+      "line": 269,
+      "endLine": 288,
+      "symbol": "verifySources",
+      "trigger": "非普通/symlink/stamp变/目录proof矛盾",
+      "action": "逐文件→目录→逐文件，暂存写后发布前再核",
+      "blastRadius": "整次事务发布",
+      "release": "源稳定后明确重试",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:269-288 → main:src/main/usage-ledger.ts:253-272；src/main/usage-ledger.ts:583-583 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "来源双轮stamp重核",
+      "notes": "583调用，未自动重读当前源",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 269,
+          "end": 288
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 583,
+          "end": 583
+        }
+      ]
+    },
+    {
+      "id": "S10-077",
+      "title": "采集路径4096门",
+      "file": "src/main/usage-ledger.ts",
+      "line": 396,
+      "endLine": 399,
+      "symbol": "normalize",
+      "trigger": "非字符串/空/>4096/NUL",
+      "action": "capture拒绝，schedule静默丢",
+      "blastRadius": "单路径采集",
+      "release": "合法路径再明确提交",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:396-399 → main:src/main/usage-ledger.ts:380-383；src/main/usage-ledger.ts:450-457 → main:src/main/usage-ledger.ts:434-441；src/main/usage-ledger.ts:612-614 → main:src/main/usage-ledger.ts:591-593。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "采集路径4096门",
+      "notes": "450–457与612–614调用",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 396,
+          "end": 399
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 450,
+          "end": 457
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 612,
+          "end": 614
+        }
+      ]
+    },
+    {
+      "id": "S10-078",
+      "title": "增量stamp和失败投影",
+      "file": "src/main/usage-ledger.ts",
+      "line": 537,
+      "endLine": 574,
+      "symbol": "collect",
+      "trigger": "非普通/symlink/snapshot错误或alias冲突",
+      "action": "未变复用proof；普通错failures-unavailable继续；unknown整次上抛",
+      "blastRadius": "单文件，unknown经Store扩大",
+      "release": "对应path成功清failures，unknown另永久门",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:537-574 → main:src/main/usage-ledger.ts:517-519, main:src/main/usage-ledger.ts:522-548, main:src/main/usage-ledger.ts:549-553；src/main/usage-ledger.ts:531-533 → main:src/main/usage-ledger.ts:511-513；src/main/usage-ledger.ts:343-347 → main:src/main/usage-ledger.ts:327-331；src/main/usage-ledger.ts:612-628 → main:src/main/usage-ledger.ts:591-600, main:src/main/usage-ledger.ts:602-604。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "增量stamp和失败投影",
+      "notes": "531–533文件门，343–347警告；reader细节未跨组展开；补列候选/传播位置 src/main/usage-ledger.ts:612-628",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 537,
+          "end": 574
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 531,
+          "end": 533
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 343,
+          "end": 347
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 612,
+          "end": 628
+        }
+      ]
+    },
+    {
+      "id": "S10-079",
+      "title": "required归档完整性",
+      "file": "src/main/usage-ledger.ts",
+      "line": 575,
+      "endLine": 583,
+      "symbol": "collect(required)",
+      "trigger": "发现失败/任一文件失败或unresolved/verify失败",
+      "action": "整次required拒绝",
+      "blastRadius": "captureSession和离线capture，外部删除迁移可能受挡",
+      "release": "全部来源可读可解析后明确重试",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:575-583 → main:src/main/usage-ledger.ts:554-556, main:src/main/usage-ledger.ts:558-561；src/main/usage-ledger.ts:500-501 → 与main无相同行块，历史来源待核；src/main/usage-ledger.ts:540-540 → 与main无相同行块，历史来源待核。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "required归档完整性",
+      "notes": "500–501无paths需根存在；540 required绕过stamp缓存强制全读",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 575,
+          "end": 583
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 500,
+          "end": 501
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 540,
+          "end": 540
+        }
+      ]
+    },
+    {
+      "id": "S10-080",
+      "title": "迁移owner多边界",
+      "file": "src/main/usage-ledger.ts",
+      "line": 634,
+      "endLine": 645,
+      "symbol": "captureAllForMigration",
+      "trigger": "assertCurrent非函数或边界失败",
+      "action": "拒归档成功，复用required-flush",
+      "blastRadius": "显式离线迁移账本归档",
+      "release": "新合法owner明确操作",
+      "classification": "identity",
+      "activity": "explicit-tool",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:634-645 → main:src/main/usage-ledger.ts:605-605。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "迁移owner多边界",
+      "notes": "仅静态读取，未运行工具",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 634,
+          "end": 645
+        }
+      ]
+    },
+    {
+      "id": "S10-081",
+      "title": "flush失败集合持续拒绝",
+      "file": "src/main/usage-ledger.ts",
+      "line": 648,
+      "endLine": 661,
+      "symbol": "flush/failures",
+      "trigger": "failures有任一路径或dirty-scheduled未结",
+      "action": "等真实队列，tail吞普通错仍由failures拒flush",
+      "blastRadius": "账本退出或明确flush",
+      "release": "该失败path后续成功collect才delete，已删文件可持续留failure",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:648-661 → main:src/main/usage-ledger.ts:608-621；src/main/usage-ledger.ts:490-492 → main:src/main/usage-ledger.ts:474-476；src/main/usage-ledger.ts:563-573 → main:src/main/usage-ledger.ts:544-548, main:src/main/usage-ledger.ts:549-552。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "flush失败集合持续拒绝",
+      "notes": "490–492、563–573新增或清；无通用清除API",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 648,
+          "end": 661
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 490,
+          "end": 492
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 563,
+          "end": 573
+        }
+      ]
+    },
+    {
+      "id": "S10-082",
+      "title": "后台节流和共享扫描",
+      "file": "src/main/usage-ledger.ts",
+      "line": 403,
+      "endLine": 487,
+      "symbol": "backgroundActive/arm/drain/getOverview",
+      "trigger": "后台关闭/已有scheduled/前台读",
+      "action": "30秒合并5分钟扫描20ms让出，停新文件，前台共享扫描独立投影",
+      "blastRadius": "调度与真实pending，无采集数量额",
+      "release": "启用后台/明确前台读；原Promise实际finally释放",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/usage-ledger.ts:403-487 → main:src/main/usage-ledger.ts:387-471；src/main/usage-ledger.ts:589-609 → main:src/main/usage-ledger.ts:568-588。全部范围可证main已有，未推断SDK或作者。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "后台节流和共享扫描",
+      "notes": "589–609委托共享query validator，key分query；后台吞普通错不冒成功",
+      "implementationLocations": [
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 403,
+          "end": 487
+        },
+        {
+          "file": "src/main/usage-ledger.ts",
+          "start": 589,
+          "end": 609
+        }
+      ]
+    },
+    {
+      "id": "S10-083",
+      "title": "共享设置关闭准入与实际收口",
+      "file": "src/main/app-settings.ts",
+      "line": 160,
+      "endLine": 172,
+      "symbol": "enqueue/shutdown",
+      "trigger": "closed/closing且有新请求",
+      "action": "拒新操作；shutdown等已接纳读写和清理",
+      "blastRadius": "所属Store实例",
+      "release": "原Promise真实收口；关闭无重开",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "只读git main=2c4e063db548c7868587cecee28667823642adcc逐行对照：src/main/app-settings.ts:160-172 → main:src/main/app-settings.ts:146-148, main:src/main/app-settings.ts:150-158；src/main/capability-settings.ts:205-217 → main:src/main/capability-settings.ts:200-202, main:src/main/capability-settings.ts:204-212；src/main/projects.ts:187-200 → main:src/main/projects.ts:157-159, main:src/main/projects.ts:161-170；src/main/projects.ts:240-245 → main:src/main/projects.ts:210-212, main:src/main/projects.ts:213-214；src/main/question-settings.ts:76-88 → main:src/main/question-settings.ts:82-84, main:src/main/question-settings.ts:86-94；src/main/session-organization.ts:23-27 → main:src/main/session-organization.ts:20-21, main:src/main/session-organization.ts:24-24；src/main/session-organization.ts:43-46 → main:src/main/session-organization.ts:40-43；src/main/subagent-settings.ts:51-62 → main:src/main/subagent-settings.ts:51-53, main:src/main/subagent-settings.ts:55-62；src/main/theme-settings.ts:39-50 → main:src/main/theme-settings.ts:47-49, main:src/main/theme-settings.ts:51-58。分支差异首次引入/native历史归因未核，保持未核。",
+      "sdkEvidence": "未读取SDK public entry；本地注释未视作SDK同策略来源证据。",
+      "family": "共享设置关闭准入与实际收口",
+      "notes": "真实pending和unknown tail永久拒绝独立",
+      "implementationLocations": [
+        {
+          "file": "src/main/app-settings.ts",
+          "start": 160,
+          "end": 172
+        },
+        {
+          "file": "src/main/capability-settings.ts",
+          "start": 205,
+          "end": 217
+        },
+        {
+          "file": "src/main/projects.ts",
+          "start": 187,
+          "end": 200
+        },
+        {
+          "file": "src/main/projects.ts",
+          "start": 240,
+          "end": 245
+        },
+        {
+          "file": "src/main/question-settings.ts",
+          "start": 76,
+          "end": 88
+        },
+        {
+          "file": "src/main/session-organization.ts",
+          "start": 23,
+          "end": 27
+        },
+        {
+          "file": "src/main/session-organization.ts",
+          "start": 43,
+          "end": 46
+        },
+        {
+          "file": "src/main/subagent-settings.ts",
+          "start": 51,
+          "end": 62
+        },
+        {
+          "file": "src/main/theme-settings.ts",
+          "start": 39,
+          "end": 50
+        }
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "S10-U01",
+      "mechanisms": [
+        "S10-001",
+        "S10-002",
+        "S10-004",
+        "S10-005",
+        "S10-006",
+        "S10-007",
+        "S10-011",
+        "S10-012",
+        "S10-014",
+        "S10-020",
+        "S10-024",
+        "S10-025",
+        "S10-027",
+        "S10-028",
+        "S10-029",
+        "S10-033",
+        "S10-034",
+        "S10-035",
+        "S10-040",
+        "S10-041",
+        "S10-042",
+        "S10-043",
+        "S10-044",
+        "S10-046",
+        "S10-048",
+        "S10-049",
+        "S10-050",
+        "S10-051",
+        "S10-052",
+        "S10-053",
+        "S10-058",
+        "S10-059",
+        "S10-060",
+        "S10-061",
+        "S10-063",
+        "S10-064",
+        "S10-066",
+        "S10-067",
+        "S10-068",
+        "S10-069",
+        "S10-070",
+        "S10-071",
+        "S10-074",
+        "S10-075",
+        "S10-076",
+        "S10-078",
+        "S10-079",
+        "S10-080",
+        "S10-081",
+        "S10-083"
+      ],
+      "question": "分支差异首次引入、native迁移归因及作者未做历史核验；相同行块证据保存，未由差异推断原创。",
+      "evidence": "main=2c4e063db548c7868587cecee28667823642adcc; HEAD=42742fa5de34f9124d4b4e5bb5e47ab04b3b3fb6;全部输入SHA吻合。"
+    },
+    {
+      "id": "S10-U02",
+      "mechanisms": [
+        "S10-010",
+        "S10-011",
+        "S10-040",
+        "S10-057",
+        "S10-063"
+      ],
+      "question": "未读SDK public entry；信任/legacy包命令副作用、entry/cache_warm格式、路径镜像及sourceInfo/exposure真实来源保持unresolved。",
+      "evidence": "仅Pion调用点和注释，无SDK运行或认证。"
+    },
+    {
+      "id": "S10-U03",
+      "mechanisms": [
+        "S10-047"
+      ],
+      "question": "worktree metadata兼容范围未对照Git实现或文档；Git上游来源保持unresolved。",
+      "evidence": "tool-permissions.ts:87–150完整读取；git main相同行块可证main存在。"
+    },
+    {
+      "id": "S10-U04",
+      "mechanisms": [
+        "S10-015",
+        "S10-031",
+        "S10-042",
+        "S10-044",
+        "S10-045",
+        "S10-082"
+      ],
+      "question": "范围外shared validators未展开；提问字节额具体值、子代理参数/模型格式、整理schema及query细则待对应组接续。",
+      "evidence": "已核本范围调用点、动作及恢复，无猜测额外额度。"
+    },
+    {
+      "id": "S10-U05",
+      "mechanisms": [
+        "S10-005",
+        "S10-027",
+        "S10-049",
+        "S10-061",
+        "S10-079",
+        "S10-080"
+      ],
+      "question": "外部调用者、closeUnknown标签实际产生者、lease释放与破坏动作联动未跨组展开；本地锁存条件已证，实际发生率未核。",
+      "evidence": "只读14个分配生产文件，无真实资料/SDK/GUI运行。"
+    }
+  ],
+  "summary": {
+    "reviewMode": "read-only-static-round-2",
+    "filesReviewed": 14,
+    "productionLinesReviewed": 3530,
+    "physicalSourceLinesReviewed": 3516,
+    "inputCandidates": 209,
+    "classifiedCandidates": 209,
+    "unreviewedRanges": 0,
+    "mechanisms": 83,
+    "policyGroups": 80,
+    "implementationLocations": 177,
+    "classificationCounts": {
+      "format": 15,
+      "product-rule": 15,
+      "identity": 13,
+      "extra-policy": 20,
+      "resource": 12,
+      "repeated-admission": 7,
+      "protocol": 1
+    },
+    "originCounts": {
+      "mixed": 45,
+      "pion-main": 33,
+      "unresolved": 5
+    },
+    "unresolvedIssues": 5,
+    "unresolvedOriginMechanisms": 50,
+    "supplementalMechanismsWithoutLexicalCandidate": [
+      "S10-007",
+      "S10-013",
+      "S10-014",
+      "S10-015",
+      "S10-017",
+      "S10-021",
+      "S10-026",
+      "S10-029",
+      "S10-032",
+      "S10-036",
+      "S10-039",
+      "S10-040",
+      "S10-046",
+      "S10-050",
+      "S10-054",
+      "S10-055",
+      "S10-056",
+      "S10-057",
+      "S10-058",
+      "S10-059",
+      "S10-060",
+      "S10-061",
+      "S10-062",
+      "S10-064",
+      "S10-069",
+      "S10-072",
+      "S10-083"
+    ],
+    "baseline": {
+      "main": "2c4e063db548c7868587cecee28667823642adcc",
+      "HEAD": "42742fa5de34f9124d4b4e5bb5e47ab04b3b3fb6"
+    },
+    "inputIntegrity": [
+      {
+        "file": "src/main/app-settings.ts",
+        "sha256": "f1cc1fd243bc4b9c5dcb58be833ccedb335ab74928734adb39417835742f05b6",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/atomic-json-file.ts",
+        "sha256": "af40797a73b1cfaf63bc49991217a053625f27a3e17bca0cbd166d8b6da7bd2d",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/capability-catalogue.ts",
+        "sha256": "45b25eecdf50bb3e202744f194f6874c645d0c80b37f224ba9e22eaf5d1e5355",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/capability-ids.ts",
+        "sha256": "c01ee279e1a0844fb838405269d670eb03f0818d230876b684d94945cc97c8f9",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/capability-settings.ts",
+        "sha256": "beb4e17dd93481e4439262ae78fcc7d6fd5950c919425c8c1132031e5f81d1d3",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/projects.ts",
+        "sha256": "3bc557653b236e888d53a6ccd7e298cfc063f5b11984858cdf1451773098b55c",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/question-settings.ts",
+        "sha256": "1007c63a48318fb5119844404f0a0daebb76e6a2c87362a414dde6272eddab46",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/run-store.ts",
+        "sha256": "8e779b0453a73912d6032e27db1933b132cb284e623361880839f14096a39fcd",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/session-organization.ts",
+        "sha256": "1504e4b44d6ca2a7e1f2d618d1b11bdb425c1d249ad132763be7a954d713d869",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/subagent-settings.ts",
+        "sha256": "e8f8e7e9bc025b84eb50385dad4f819891d36f968d32df22b97dccf007d236c3",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/theme-settings.ts",
+        "sha256": "f218ec5dc37553dbfacda0699dedcb539c5dc8ab5d916d28925b5ad94802a039",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/tool-permissions.ts",
+        "sha256": "c2a8ddec2dd41796e8fe3650b4f338b4ecf064f142d118364182b6dddc72ea78",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/usage-ledger-store.ts",
+        "sha256": "c656229ffee05c977365e85e6aa83c06d234d81a6daccd664b6eddbd7930f9c1",
+        "matchesInput": true
+      },
+      {
+        "file": "src/main/usage-ledger.ts",
+        "sha256": "396a46067b8f76cd3a5cc31fef94c10ab7db23955a979e3549e016957b52edc6",
+        "matchesInput": true
+      }
+    ],
+    "validation": "只做输入SHA、只读Git差异、审计JSON结构与候选全集校验；无test/build/GUI/SDK运行/网络/真实资料。",
+    "countsNote": "机制、政策组、实现位置分别计；位置可重叠，含产品/格式/身份/资源，非可删除防御数量；输入行数包括每文件终止空行。"
+  }
+}

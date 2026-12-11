@@ -1,0 +1,2069 @@
+{
+  "id": "S07",
+  "name": "Bridge拆分与会话辅助",
+  "files": [
+    {
+      "file": "src/main/agent/agent-bridge/display-projection.ts",
+      "lines": 83,
+      "sha256": "d26e00b0707ddf1c3a0df77f08607d6cc9589e9189c18080dfd41bd1be9b9f5c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 83,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/agent-bridge/history-projection.ts",
+      "lines": 148,
+      "sha256": "0bedb66d5af1ec2570781d33c123b7914983e5c4c5a8a80234833250cdfb11af",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 148,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/agent-bridge/run-checkpoints.ts",
+      "lines": 126,
+      "sha256": "aea97e086a09b86706a6878a1e040c71e63b5fc26168ae5c6072a234a1835b43",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 126,
+      "candidates": [
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!backend || !checkpoint || !status) throw new Error('当前会话没有可恢复的运行检查点')"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(status.error || '当前运行检查点不可用')"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.isStreaming) throw new Error('Agent 运行期间不能恢复检查点，请先等待完成或中止运行')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/agent-bridge/session-commands.ts",
+      "lines": 163,
+      "sha256": "db7965c41a13c859586eeb139e06c5200cbbdf3e5abb20c499b21bae4e9db14c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 44,
+      "start": 1,
+      "end": 163,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertState(state: SessionState): void"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); scope.assertState(state)"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('SDK 会话统计身份已变化')"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('SDK 会话统计缺失或无效，未以零值替代')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); scope.assertState(current)"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| current.sessionName.length > 4096)) throw new Error('SDK 会话名称无效或过长')"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); scope.assertState(state)"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Buffer.byteLength(text, 'utf8') > SESSION_COMMAND_TEXT_MAX_BYTES)) throw new Error('助手正文无效或超过复制上限')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(text, 'utf8') > 64 * 1024) throw new Error('助手正文超过原生复制上限')"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('SDK 最后助手来源已变化')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); scope.assertState(current)"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text) return false"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.assertState(state)"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('SDK 会话仍在执行或状态未知，未导出')"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertState(state)"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertState(current)"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前会话没有已落盘的消息，无法导出 HTML')"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话树数据无效或超过 HTML 导出上限')"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertState(current)"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前会话没有已落盘的消息，无法导出 HTML')"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (knownCapabilityRpcRejection(scope.client, error, { command: 'export_html', requestId })) throw error"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new SessionCommandFileStateUnknownError('SDK 未确认 HTML 导出完成；保留私有恢复目录，重启后再导出')"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!result || result.path !== scratchPath) throw new Error('SDK 未确认指定的私有导出路径')"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertState(current)"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/agent-bridge/session-info-projection.ts",
+      "lines": 77,
+      "sha256": "9dab555074e190ed3d0e378c22541be3ff39eeed3610c2884b9a771962c97a6c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 77,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/agent-bridge/session-source.ts",
+      "lines": 160,
+      "sha256": "c24d60639cf3c480ec13c751cd4e9762c154f5f48b5e44225caf8f68129c8929",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 160,
+      "candidates": [
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertNotQuarantined(target)"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertNotQuarantined(target)"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertNotQuarantined(target)"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.removed) throw new Error('会话不存在')"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertNotQuarantined(target)"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.removed) throw new Error('会话不存在')"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => { assertCurrent?.(); assertLoadAllowed(path) }"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!source.manager.getSessionFile()) throw new Error('会话文件无效')"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话不存在')"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native conversation identity is incomplete')"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native conversation backend is retired')"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!header) throw new Error('会话不存在')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/backend-pool.ts",
+      "lines": 122,
+      "sha256": "3a960c5189c1ae13c54a6e6bdab0018516e231f39d7935c9d96d353de6c3c054",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 122,
+      "candidates": [
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { MAX_RETAINED_BACKENDS } from './constants'"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "limit"
+          ],
+          "text": "while (this.records.size >= MAX_RETAINED_BACKENDS) {"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (key === excludeKey) return false"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!victim) throw new Error('后台运行会话已达上限，请等待一个会话完成后再打开新会话')"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (isStopping()) throw new Error('agent 正在停止')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/constants.ts",
+      "lines": 31,
+      "sha256": "9bc6f895181c24626a20f80c1c94683d07b7a1da3be3d332049b95c841c373d5",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 31,
+      "candidates": [
+        {
+          "line": 18,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_RETAINED_BACKENDS = 10"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const EXTENSION_UI_TIMEOUT_MS = 10 * 60 * 1000"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/live-session-state.ts",
+      "lines": 791,
+      "sha256": "ce0fc9d73ffab7b7ee40ef97c18a3a2d4ff0c78050a1034a008a0809c0584081",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 791,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/native-diagnostics.ts",
+      "lines": 30,
+      "sha256": "19b2335896190d2380a9cc6062ba754a1d4db12ce9d2ee2e45f20bf07b375c99",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 30,
+      "candidates": [
+        {
+          "line": 1,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_DIAGNOSTICS_LIMIT, NATIVE_STDERR_FRAGMENTS, type NativeRuntimeDiagnostics, type NativeStderrCategory } from '../../shared/desktop-protocol/native-command-diagnostics'"
+        },
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const INPUT_LIMIT = 8192 // UTF-16 code units of the already-collected SDK string"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let truncated = raw.length > INPUT_LIMIT"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let tail = raw.slice(-INPUT_LIMIT)"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (truncated && raw[raw.length - INPUT_LIMIT - 1] !== '\\n') {"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (entries.length === NATIVE_DIAGNOSTICS_LIMIT) { truncated = true; break }"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/session-discovery.ts",
+      "lines": 279,
+      "sha256": "2bb9d8949553f7dc75dbff85b39a301c98edd51cf11db63683fe2d6ba7c5f3de",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 31,
+      "start": 1,
+      "end": 279,
+      "candidates": [
+        {
+          "line": 55,
+          "kinds": [
+            "limit"
+          ],
+          "text": "private readonly maxBuckets = 64"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(maxBuckets) || maxBuckets < 1) throw new RangeError('Invalid discovery cache capacity')"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (this.buckets.size < this.maxBuckets) break"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (this.buckets.size >= this.maxBuckets) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error instanceof SessionDiscoveryError ? error : new SessionDiscoveryError()"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (root !== resolve(this.agentDir())) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!missing(error)) throw error"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!missing(confirmed)) throw confirmed"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isDirectory()) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "latch"
+          ],
+          "text": "failed = true"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| names.length !== afterNames.length || names.some((name, index) => name !== afterNames[index])) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!discovered.size && failed) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!named.isFile() || named.size === 0n) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || stamp(before) !== expected) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!after.isFile() || !current.isFile() || stamp(after) !== expected || stamp(current) !== expected) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sourceChanged) throw new SessionDiscoveryError(true)"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new SessionDiscoveryError(sourceChanged)"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(entry) || !text(entry.type)) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (entry.version !== undefined && ![1, 2, 3].includes(entry.version as number))) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!validTime(headerTime)) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entry.type === 'session') throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entry.name !== undefined && typeof entry.name !== 'string') throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(entry.message) || !text(entry.message.role)) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof message.content !== 'string' && !Array.isArray(message.content)) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!validTime(activity)) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(block) || !text(block.type)) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof block.text !== 'string') throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytes > size) throw new SessionDiscoveryError()"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!meta || bytes !== size) throw new SessionDiscoveryError()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/session-list-cache.ts",
+      "lines": 185,
+      "sha256": "fe3057776420f87185ab1c1cb1cdd9204b305076b2cb1def1eaaf67b5f0ccf23",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 185,
+      "candidates": [
+        {
+          "line": 38,
+          "kinds": [
+            "limit"
+          ],
+          "text": "private readonly maxEntries = 64,"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (this.entries.size < this.maxEntries) break"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (this.entries.size >= this.maxEntries) throw new Error('Session list cache is busy; retry discovery later')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (++hardRetries > 3) throw new Error('Session list changed repeatedly during discovery; retry later')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/session-notification.ts",
+      "lines": 99,
+      "sha256": "61a801c47acdcc3d31e516ff4ed95493053da30b060574d8a8a4f9e46fa25238",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 99,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/session-preferences.ts",
+      "lines": 46,
+      "sha256": "79979b64e35c0483882721af01de481407e9f8e7589a6e2868c007796391d435",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 46,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/session-publication.ts",
+      "lines": 206,
+      "sha256": "2214b3ff775d77ced43346529658f5e796b466e5ef765d345ddc9c320becbc5b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 206,
+      "candidates": [
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!header || !file || header.id !== manager.getSessionId() || resolve(header.cwd) !== resolve(manager.getCwd())) throw new Error('Actual SDK session snapshot required')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (child && !basename(path).endsWith(`_${header.id}.jsonl`)) throw new Error('SDK child filename/header identity mismatch')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ids.has(entry.id) || (entry.parentId !== null && !ids.has(entry.parentId))) throw new Error('SDK session snapshot parent chain mismatch')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (leaf !== null && !ids.has(leaf)) throw new Error('SDK session snapshot leaf mismatch')"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || await realpath(expected.path) !== expected.path || stamp(before) !== stamp(await stat(expected.path))) throw new Error('Session publication path/FD changed')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!bytesRead) throw new Error('Session publication snapshot truncated')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| stamp(before) !== stamp(await handle.stat()) || stamp(before) !== stamp(await stat(expected.path))) throw new Error('Session publication snapshot changed')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent()"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (!fact.published) options.assertCurrent()"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| await realpath(original.path) !== original.path) throw new Error('Fork source changed')"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (!fact.published) options.assertCurrent()"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (child.path === original.path || child.header.parentSession !== original.path || child.header.id === original.header.id) throw new Error('Actual SDK child lineage required')"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(dirname(child.path)) !== dirname(child.path)) throw new Error('Fork destination directory changed')"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| await realpath(fact.temporary) !== fact.temporary || stamp(await stat(fact.temporary)) !== stagedStamp) throw new Error('Fork stage/directory changed')"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await verify(fact.target, child) !== fact.evidence!.bytesDigest) throw new Error('Published session bytes changed')"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| await realpath(dirname(child.path)) !== dirname(child.path)) throw new Error('Fork destination directory changed')"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await verify(fact.target, child) !== fact.evidence!.bytesDigest) throw new Error('Published session bytes changed')"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent()"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (fact.child) throw new Error(`分支已创建，发布或后续核验待完成，请保留原操作记录：${fact.path ?? fact.child.getSessionFile()}`, { cause: error })"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/session-token-cache.ts",
+      "lines": 64,
+      "sha256": "21a179dbedab151b97581d0a71bd5fba94d4a2afe46a8792f5405ca227a6d5bb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 64,
+      "candidates": [
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "private readonly maxEntries: number"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "limit"
+          ],
+          "text": "constructor(options: { filesystem?: SessionTokenFileSystem; maxEntries?: number } = {}) {"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "limit"
+          ],
+          "text": "this.maxEntries = options.maxEntries ?? 512"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(this.maxEntries) || this.maxEntries < 1) throw new RangeError('Invalid token cache capacity')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (this.entries.size < this.maxEntries) break"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (this.entries.size >= this.maxEntries) return undefined"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/session-token-total.ts",
+      "lines": 428,
+      "sha256": "bbb370afb77ba0b8f47097775880d6173b61441c2ee84d4e3ed6a2497f4af328",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 51,
+      "start": 1,
+      "end": 428,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_FILE_BYTES = 32 * 1024 * 1024"
+        },
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_LINE_BYTES = 1024 * 1024"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_ENTRIES = 100_000"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!identity(id) || !text(cwd) || cwd.includes('\\0')) throw new SessionUsageReadError()"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text(path) || path.includes('\\0')) throw new SessionUsageReadError()"
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (unknown) throw unknown[0].error"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!named.isFile()) throw new SessionUsageReadError()"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { throw new SessionUsageReadError(error) }"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!collectReceipts && line.length > MAX_LINE_BYTES) throw new Error('line budget')"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(value)) throw new Error('record')"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if ((!collectReceipts && ++lines > MAX_ENTRIES) || !text(value.type) || !ENTRY_TYPES.has(value.type)"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (value.parentId !== null && (!identity(value.parentId) || !entries.has(value.parentId)))) throw new Error('entry identity')"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (old !== hash) throw new Error('conflicting entry')"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(value.message) || !text(value.message.role)) throw new Error('message')"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['assistant', 'toolResult', 'user', 'system', 'bashExecution', 'custom', 'hookMessage'].includes(message.role as string)) throw new Error('unknown message')"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (typeof message.content !== 'string' && !Array.isArray(message.content)))) throw new Error('message shape')"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(message.content) || !tokens(message.timestamp)) throw new Error('message shape')"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !['stop', 'length', 'toolUse', 'error', 'aborted', 'deferred'].includes(message.stopReason as string)) throw new Error('assistant')"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text(message.responseId)) throw new Error('response identity')"
+        },
+        {
+          "line": 236,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text(message.toolCallId) || !text(message.toolName) || typeof message.isError !== 'boolean') throw new Error('tool result')"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (parsed === undefined) throw new Error('message usage')"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if (message.usage !== undefined) throw new Error('unrecognized message usage')"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value.type === 'usage' && (!text(value.kind) || !boundedText(value.provider, 256) || !boundedText(value.model, 256))) throw new Error('usage attribution')"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value.type === 'compaction' && (typeof value.summary !== 'string' || !identity(value.firstKeptEntryId) || !tokens(value.tokensBefore))) throw new Error('compaction shape')"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value.type === 'branch_summary' && (typeof value.summary !== 'string' || !identity(value.fromId))) throw new Error('summary shape')"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (parsed === undefined) throw new Error('entry usage')"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value.usage !== undefined) throw new Error('unknown usage source')"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text(value.thinkingLevel)) throw new Error('thinking level')"
+        },
+        {
+          "line": 278,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text(value.provider) || !text(value.modelId)) throw new Error('model')"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text(value.customType)) throw new Error('custom type')"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (typeof value.content !== 'string' && !Array.isArray(value.content)))) throw new Error('custom message')"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!identity(value.targetId) || (value.label !== undefined && typeof value.label !== 'string')) throw new Error('label')"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value.name !== undefined && typeof value.name !== 'string') throw new Error('session info')"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (typeof value.replacement.content !== 'string' && !Array.isArray(value.replacement.content))))) throw new Error('context edit')"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Math.abs(at) > 8_640_000_000_000_000) throw new Error('usage date')"
+        },
+        {
+          "line": 319,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (previous !== eventHash) throw new Error('conflicting original event')"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(total)) throw new Error('total overflow')"
+        },
+        {
+          "line": 336,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(bytes) || (!collectReceipts && bytes > MAX_FILE_BYTES) || BigInt(bytes) > before.size) throw new Error('file growth')"
+        },
+        {
+          "line": 353,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!collectReceipts && pendingBytes > MAX_LINE_BYTES) throw new Error('line budget')"
+        },
+        {
+          "line": 358,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pendingBytes !== 0 || !hasHeader || BigInt(bytes) !== before.size) throw new Error('incomplete file')"
+        },
+        {
+          "line": 359,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!header) throw new Error('header')"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (value.parentSession !== undefined && (!boundedText(value.parentSession, 4096) || !isAbsolute(value.parentSession)))) throw new Error('header')"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (owner && (value.id !== owner.id || resolve(value.cwd) !== resolve(owner.cwd))) throw new Error('changed owner')"
+        },
+        {
+          "line": 388,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw new Error('changed file')"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!before.isFile() || before.size === 0n || (!collectReceipts && before.size > BigInt(MAX_FILE_BYTES))) throw new Error('file budget')"
+        },
+        {
+          "line": 397,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (collectReceipts) check(before, await filesystem.lstat(path, { bigint: true }))"
+        },
+        {
+          "line": 399,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(before, await handle.stat({ bigint: true }))"
+        },
+        {
+          "line": 400,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(before, await filesystem.lstat(path, { bigint: true }))"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "latch"
+          ],
+          "text": "failed = true"
+        },
+        {
+          "line": 412,
+          "kinds": [
+            "latch"
+          ],
+          "text": "failed = true"
+        },
+        {
+          "line": 425,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failed || !result) throw new SessionUsageReadError(failure)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/slash-command-files.ts",
+      "lines": 255,
+      "sha256": "86dde34cb4e1f5a7d75249ca1dc6774bda282f14e4086fec7352fdc3ef5e1237",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 67,
+      "start": 1,
+      "end": 255,
+      "candidates": [
+        {
+          "line": 29,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前系统不支持安全读取导出文件')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('导出暂存文件为空、非普通文件或超过读取上限')"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || !sameSnapshot(before, named)) throw new Error('读取文件身份已变化')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (windows && after.ctimeNs !== before.ctimeNs)) throw new Error('导出暂存文件内容已变化')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!current.isFile() || !sameSnapshot(after, current)) throw new Error('读取文件身份已变化')"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new SessionCommandFileStateUnknownError('无法确认导出读取句柄已关闭，请重启 Pion 后再试')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!data.length || data.length > PI_CHANGELOG_MAX_BYTES) throw new Error('Pi 更新日志为空或超过读取上限')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(cwd) || resolve(cwd) !== cwd) throw new Error('导出工作目录无效')"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| /[\\x00-\\x1f\\x7f]/.test(outputPath)) throw new Error('导出路径无效')"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话分支数据无效或超过导出上限')"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| typeof entry.timestamp !== 'string') throw new Error('会话分支条目无效')"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话超过 JSONL 导出上限')"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entry || seen.has(id)) throw new Error('会话分支链无效')"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!header || header.id !== sessionId || header.cwd !== cwd) throw new Error('会话导出身份无效')"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (branch.length !== seen.size) throw new Error('会话分支已变化')"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(result, 'utf8') > SESSION_COMMAND_EXPORT_MAX_BYTES) throw new Error('会话超过 JSONL 导出上限')"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new SessionCommandFileStateUnknownError('无法确认导出写入句柄已关闭，请重启 Pion 后再试')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (canonicalParent !== parent) throw new Error('导出目录包含符号链接或路径别名')"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!directory.isDirectory()) throw new Error('导出目录无效')"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 189,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('导出目录身份已变化')"
+        },
+        {
+          "line": 196,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (exists) throw new Error('目标文件已存在，未覆盖')"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkDirectory()"
+        },
+        {
+          "line": 204,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('导出暂存目录不是同设备私有目录')"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkDirectory()"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| current.ino !== scratch.ino || (!windows && (current.mode & 0o077n) !== 0n)) throw new Error('导出暂存目录身份已变化')"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkScratch()"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkScratch()"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkScratch()"
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!named.isFile() || !sameSnapshot(named, snapshot)) throw new Error('导出暂存文件身份已变化')"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkScratch()"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| final.size !== snapshot.size || final.mtimeNs !== snapshot.mtimeNs) throw new Error('已发布文件身份无法复核')"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkScratch()"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error instanceof SessionCommandFileStateUnknownError) throw new SessionCommandFileStateUnknownError(message)"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(message)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/stop-for-history.ts",
+      "lines": 16,
+      "sha256": "d4a5be03149afc182dc4299fede85441eb5b8f6ca2a21e62132a553c39d0433d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 16,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/types.ts",
+      "lines": 204,
+      "sha256": "a75f1b97176d76eb08c309eaa1fffdd59aa4daf54781f8cc370424a16a988380",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 204,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/utils.ts",
+      "lines": 67,
+      "sha256": "419d93df556b06d9b85213e91e0909a61fc2b79022a27e6ddbfe12007d9c27f6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 67,
+      "candidates": [
+        {
+          "line": 9,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/wire.ts",
+      "lines": 204,
+      "sha256": "dfe6db77ff541b4b5331fa1502d9b18052ddd6926781f8fec8310a417523779a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 204,
+      "candidates": [
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entry || visited.has(id)) throw new Error('会话分支不完整，无法读取历史')"
+        }
+      ]
+    }
+  ]
+}

@@ -253,19 +253,18 @@ mod tests {
             wire.borrow_mut().clear();
 
             chat.open_session_row(&scope.route).unwrap();
-            assert_eq!(chat.model_runtime_pending(), !active);
             assert_eq!(chat.advance_row_open(), !active);
             if !active {
                 let (method, params, resume) = wire.borrow_mut().pop_front().unwrap();
                 assert_eq!((method, params), (Method::ConversationResume, json!({"target": scope.target.wire(scope.revision)})));
-                assert!(chat.model_runtime_pending() && chat.resume_pending());
+                assert!(chat.resume_pending());
                 chat.open_session_row(&scope.route).unwrap(); // The real Resume owns the slot.
                 assert!(!chat.advance_row_open() && wire.borrow().is_empty());
                 let late = chat.refresh_state().unwrap();
                 let (late_method, _, late_ticket) = wire.borrow_mut().pop_front().unwrap();
                 assert_eq!((late_method, late_ticket), (Method::State, late));
                 chat.handle_event(reply(resume, method, json!({"phase":"accepted", "target":scope.target.wire(scope.revision), "info":info()})));
-                assert!(chat.saved_runtime_active() && !chat.model_runtime_pending());
+                assert!(chat.saved_runtime_active());
                 assert_eq!(chat.pending[&late].scope.as_ref(), Some(&scope));
                 // A valid snapshot for the same saved session can still describe the retired producer.
                 snapshot["liveState"]["backendId"] = json!("retired-backend");
@@ -298,7 +297,7 @@ mod tests {
             if gate == Method::TrustGet { chat.set_trust(TrustStatus::Unavailable); }
             chat.admission.policy_ready = gate != Method::PolicyGet;
             chat.open_session_row(&scope.route).unwrap();
-            assert!(chat.model_runtime_pending() && !chat.advance_row_open());
+            assert!(!chat.advance_row_open());
             let (method, _, ticket) = wire.borrow_mut().pop_front().unwrap();
             assert_eq!(method, gate);
             let failure = if rejected { OwnerEvent::Rejected { ticket } } else {
@@ -307,7 +306,7 @@ mod tests {
             };
             chat.handle_event(failure);
             assert!(chat.pending.is_empty() && chat.explicit_open.is_none());
-            assert!(!chat.model_runtime_pending() && !chat.advance_row_open());
+            assert!(!chat.advance_row_open());
             assert_eq!(chat.error(), Some(error));
             assert!(wire.borrow().is_empty());
 
@@ -316,7 +315,7 @@ mod tests {
             assert_eq!(method, gate);
             assert_ne!(retry, ticket);
             chat.handle_event(reply(retry, gate, accepted.clone()));
-            assert!(chat.model_runtime_pending() && chat.advance_row_open());
+            assert!(chat.advance_row_open());
             assert!(!chat.advance_row_open());
             let (method, params, _) = wire.borrow_mut().pop_front().unwrap();
             assert_eq!((method, params), (Method::ConversationResume, json!({"target":scope.target.wire(scope.revision)})));
@@ -350,9 +349,9 @@ mod tests {
             assert_eq!((method, ticket), (Method::State, fallback));
             assert!(wire.borrow().is_empty());
             assert_eq!(chat.pending[&fallback].scope.as_ref(), Some(&scope));
-            assert!(chat.model_runtime_pending() && !chat.resume_pending());
+            assert!(!chat.resume_pending());
             chat.handle_event(reply(fallback, Method::State, info()));
-            assert!(chat.saved_runtime_active() && chat.idle_confirmed && !chat.model_runtime_pending());
+            assert!(chat.saved_runtime_active() && chat.idle_confirmed);
         }
     }
 }

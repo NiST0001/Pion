@@ -32,13 +32,13 @@ impl ConversationTarget {
         self.valid() && info["sessionFile"].as_str() == Some(path)
             && state["sessionPath"].as_str() == Some(path)
             && state["cwd"].as_str() == Some(self.cwd.as_str())
-            && state["backendId"].as_str().is_some_and(|id| !id.is_empty() && !id.contains('\0'))
+            && state["backendId"].as_str().is_some_and(|id| !id.is_empty())
     }
     pub fn valid(&self) -> bool {
-        fn text(s: &str, max: usize) -> bool { !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= max }
-        text(&self.cwd, 4096) && match (&self.session_path, &self.session_id) {
+        fn path(s: &str) -> bool { !s.is_empty() && !s.contains('\0') }
+        path(&self.cwd) && match (&self.session_path, &self.session_id) {
             (None, None) => true,
-            (Some(p), Some(id)) => text(p, 4096) && text(id, 512),
+            (Some(p), Some(id)) => path(p) && !id.is_empty(),
             _ => false,
         }
     }
@@ -180,6 +180,17 @@ mod tests {
         assert!(exact.text.is_empty() && exact.attachment_ids.is_empty() && exact.reference_ids.is_empty());
         let new_same_text = DraftReceipt { revision: 3, ..sent.clone() };
         assert_eq!(new_same_text.accepted_remainder(&sent).text, "sent");
+    }
+    #[test]
+    fn consumers_final_target_uses_path_format_and_actual_identity() {
+        let mut target = ConversationTarget { cwd: format!("/{}", "x".repeat(5000)),
+            session_path: Some(format!("/{}", "p".repeat(5000))), session_id: Some("i".repeat(600)) };
+        assert!(target.valid());
+        target.session_path = Some("/x\0y".into());
+        assert!(!target.valid());
+        target.session_path = Some("/session.jsonl".into());
+        target.session_id = None;
+        assert!(!target.valid());
     }
     #[test]
     fn long_draft_receipt_retains_full_text_until_exact_acceptance() {

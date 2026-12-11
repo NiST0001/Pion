@@ -1,10 +1,9 @@
 import { parseDesktopJson } from './handshake'
 import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
 
-export const NATIVE_BUSINESS_DOMAINS = ['models', 'capabilities', 'tasks', 'git', 'workflows', 'sessions', 'usage', 'commands', 'plugins', 'terminal', 'notifications'] as const
+export const NATIVE_BUSINESS_DOMAINS = ['models', 'capabilities', 'tasks', 'git', 'workflows', 'sessions', 'usage', 'commands', 'plugins', 'terminal', 'notifications', 'preferences'] as const
 export type NativeBusinessDomainName = typeof NATIVE_BUSINESS_DOMAINS[number]
-export const NATIVE_BUSINESS_MAX_BYTES = 96 * 1024
-export const NATIVE_BUSINESS_MAX_NODES = 4096
+export const NATIVE_BUSINESS_MAX_BYTES = 1024 * 1024
 export interface NativeBusinessRequest {
   domain: NativeBusinessDomainName
   operation: string
@@ -21,7 +20,7 @@ export interface NativeBusinessResponse {
 }
 
 /** Primitive raw JSON only; the shared scanner rejects decoded duplicate keys,
- * depth > 8 and noncanonical/unsafe identity numbers before domain parsing. */
+ * and noncanonical/unsafe identity numbers before domain parsing. */
 export function parseNativeBusinessRequest(raw: unknown): NativeBusinessRequest {
   const invalid = () => new Error('Invalid native business parameters')
   if (typeof raw !== 'string' || raw.length > NATIVE_BUSINESS_MAX_BYTES
@@ -32,17 +31,15 @@ export function parseNativeBusinessRequest(raw: unknown): NativeBusinessRequest 
   const keys = ['domain', 'operation', 'target', 'args', 'intentRevision']
   if (Object.keys(p).length !== keys.length || !keys.every(key => Object.hasOwn(p, key))
     || !NATIVE_BUSINESS_DOMAINS.includes(p.domain as NativeBusinessDomainName)
-    || typeof p.operation !== 'string' || !/^[a-z][a-zA-Z0-9.-]{0,63}$/.test(p.operation)
+    || typeof p.operation !== 'string' || !/^[a-z][a-zA-Z0-9.-]*$/.test(p.operation)
     || typeof p.intentRevision !== 'number' || !Number.isSafeInteger(p.intentRevision) || p.intentRevision <= 0) throw invalid()
-  let nodes = 0
-  const walk = (value: unknown, depth = 1): void => {
-    if (depth > 8 || ++nodes > NATIVE_BUSINESS_MAX_NODES) throw invalid()
+  const walk = (value: unknown): void => {
     if (value === null || typeof value !== 'object') return
     if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype) throw invalid()
     for (const [key, child] of Object.entries(value)) {
       // Routing is fixed by the composition registry, never by request data.
       if (['__proto__', 'prototype', 'constructor', 'channel', 'ipcChannel', 'route', 'callback'].includes(key)) throw invalid()
-      walk(child, depth + 1)
+      walk(child)
     }
   }
   walk(p)

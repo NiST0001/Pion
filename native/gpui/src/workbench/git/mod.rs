@@ -167,12 +167,18 @@ pub struct GitPanel {
     switch_pending: Option<(Source, Worktree)>,
     switch_ready: Option<(u64, String)>,
     inputs_dirty: bool,
+    display_dirty_after: Option<u64>,
+    display_recovery_ticket: Option<u64>,
+    recovered_status: Option<Status>,
 }
 impl EventEmitter<BusinessRequest> for GitPanel {}
 impl EventEmitter<GitWorktreeSwitch> for GitPanel {}
 impl GitPanel {
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool {
         self.state.can_dispatch(request)
+    }
+    pub fn is_display_recovery(&self, request: &BusinessRequest) -> bool {
+        self.display_recovery_ticket == Some(request.ticket) && request.params["operation"] == "status"
     }
     pub fn new(tickets: Rc<Cell<u64>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
@@ -209,6 +215,9 @@ impl GitPanel {
             switch_pending: None,
             switch_ready: None,
             inputs_dirty: false,
+            display_dirty_after: None,
+            display_recovery_ticket: None,
+            recovered_status: None,
         }
     }
     /// The window provides the same measured Base as the settings workbench.
@@ -232,6 +241,9 @@ impl GitPanel {
             || old.epoch != scope.epoch
             || old.selection != scope.selection
         {
+            self.display_dirty_after = None;
+            self.display_recovery_ticket = None;
+            self.recovered_status = None;
             self.clear_review();
             self.review.reset_scope();
             self.clear_history();
@@ -248,6 +260,23 @@ impl GitPanel {
         self.switch_pending = None;
         self.state.set_scope(scope);
         self.changed(cx);
+        self.advance_display_recovery(cx);
+    }
+    /// Refresh only the cached status; local editors and opened differences stay put.
+    pub fn display_invalidated(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if epoch == self.state.scope().epoch {
+            self.display_dirty_after = Some(self.pending.as_ref().map_or(0, |request| request.ticket));
+            cx.notify();
+        }
+    }
+    pub fn advance_display_recovery(&mut self, cx: &mut Context<Self>) {
+        if self.display_dirty_after.is_none() || !self.ready() { return; }
+        let Some(request) = self.state.request("status", json!({})) else { return; };
+        self.display_dirty_after = None;
+        self.display_recovery_ticket = Some(request.ticket);
+        self.pending = Some(request.clone());
+        cx.emit(request);
+        cx.notify();
     }
     pub fn set_switch_available(&mut self, available: bool, cx: &mut Context<Self>) {
         if self.switch_available == available {
@@ -510,14 +539,20 @@ impl GitPanel {
         self.state.scope().target.as_ref().map(|t| t.cwd.as_str())
     }
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) {
+        self.receive_snapshot(response, cx);
+        self.advance_display_recovery(cx);
+    }
+    fn receive_snapshot(&mut self, response: &Response, cx: &mut Context<Self>) {
         let Some(reply) = self.state.receive(response) else {
             return;
         };
         let Some(request) = self.pending.take() else {
             return;
         };
+        let recovery = self.display_recovery_ticket == Some(response.ticket);
+        if recovery { self.display_recovery_ticket = None; }
         let switching = self.switch_pending.take();
-        self.review.finish_preview_read();
+        if !recovery { self.review.finish_preview_read(); }
         self.changed(cx);
         let operation = reply.operation.as_str();
         if !reply.current || request.ticket != response.ticket {
@@ -544,8 +579,22 @@ impl GitPanel {
             }
             return;
         }
+        if recovery {
+            if !reply.error && let Ok(status) = serde_json::from_value::<Status>(reply.payload)
+                && valid_status(&status) && Some(status.root.as_str()) == self.selected_root() {
+                // Keep the displayed review bound to its real snapshot. A fresh
+                // status hint supplies no replacement diff/conflict/editor receipt.
+                if self.status.as_ref().is_none_or(|old| old.root == status.root
+                    && old.stamp == status.stamp && old.revision == status.revision
+                    && old.snapshot_id == status.snapshot_id) {
+                    self.status = Some(status);
+                    self.recovered_status = None;
+                } else { self.recovered_status = Some(status); }
+            }
+            return;
+        }
         let value = reply.payload;
-        let failed = reply.error || value.to_string().len() > 256 * 1024;
+        let failed = reply.error;
         // Only the original graph read verifies graph freshness. Workspace
         // reads and writes retain the cursor for the next graph read to check.
         if operation == "history" {
@@ -569,6 +618,7 @@ impl GitPanel {
             "status" => match serde_json::from_value::<Status>(value) {
                 Ok(status) if valid_status(&status) => {
                     let refresh_registration = self.refresh_renamed_worktrees;
+                    self.recovered_status = None;
                     self.clear_review();
                     self.status = Some(status);
                     if refresh_registration {
@@ -648,15 +698,19 @@ impl GitPanel {
         self.state.rejected(ticket);
         self.pending = None;
         self.switch_pending = None;
-        self.review.finish_preview_read();
+        let recovery = self.display_recovery_ticket == Some(ticket);
+        if !recovery { self.review.finish_preview_read(); }
         const NOTICE: &str = "请求未派发；可显式刷新后再操作。";
-        if history {
+        if recovery {
+            self.display_recovery_ticket = None;
+        } else if history {
             if current { self.history_notice = Some(NOTICE); }
         } else {
             self.refresh_renamed_worktrees = false;
             if current { self.notice = Some(NOTICE); }
         }
         self.changed(cx);
+        self.advance_display_recovery(cx);
     }
     pub fn closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         self.state.owner_closed(epoch);
@@ -743,6 +797,9 @@ impl Render for GitPanel {
             .when(!locked, |d| d.track_scroll(&self.review.scroll))
             .text_color(review::review_ink(self.palette, false))
             .child(div().text_lg().child("Git 审查"));
+        if self.recovered_status.is_some() {
+            body = body.child(div().child("Git 状态已有更新 · 原差异和编辑保留，刷新采用新状态"));
+        }
         if let Some((operation, args)) = &self.confirmation {
             let detail = match operation.as_str() {
                 "commit" => format!("提交全部暂存更改 · 说明：{}", args["message"]),

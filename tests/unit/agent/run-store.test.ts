@@ -118,6 +118,27 @@ describe('RunStore standalone SDK usage', () => {
 })
 
 describe('RunStore', () => {
+  it('preserves malformed source bytes until an explicit load succeeds after repair', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-runs-')); roots.push(root)
+    const file = join(root, 'runs.json')
+    const bytes = Buffer.from('{ damaged source\n')
+    await writeFile(file, bytes)
+    const store = new RunStore(file)
+    await expect(store.load()).rejects.toThrow()
+    expect(() => store.create(operation())).toThrow()
+    await expect(store.flush()).resolves.toBeUndefined()
+    expect(await readFile(file)).toEqual(bytes)
+    const repaired = JSON.stringify({ version: 1, runs: [operation({ state: 'completed' })] })
+    await writeFile(file, repaired)
+    await store.load()
+    expect(store.get('run-1')?.state).toBe('completed')
+    expect(await readFile(file, 'utf8')).toBe(repaired)
+    store.update('run-1', item => { item.promptPreview = 'explicit edit' })
+    await store.flush()
+    expect(JSON.parse(await readFile(file, 'utf8')).runs[0].promptPreview).toBe('explicit edit')
+    await store.shutdown()
+  })
+
   it.each([
     [{ cwd: resolve('/tmp/project'), sessionPath: resolve('/tmp/session.jsonl'), pause: { paused: true, revision: 9, pausedRunId: 'queued' } }],
     [null, {}, { cwd: resolve('/tmp/project'), pause: { paused: 'invalid', revision: -1 } }],

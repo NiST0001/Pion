@@ -330,7 +330,7 @@ describe('tool permission policy resolution', () => {
 type GateEvent = { toolName: string; toolCallId: string; parentToolCallId?: string; input: Record<string | symbol, unknown> }
 type GateResult = { block: true; reason: string } | undefined
 type DialogSelect = (title: string, choices: string[], options: {
-  timeout: number; signal?: AbortSignal
+  timeout?: number; signal?: AbortSignal
 }) => Promise<string | undefined>
 type GateContext = {
   cwd: string; hasUI: boolean; signal?: AbortSignal
@@ -528,86 +528,14 @@ describe('SDK path permission semantics (mock)', () => {
   })
 })
 
-describe('ComputerUse combined execution permission gate (mock)', () => {
-  const allAllow: ToolPermissionRules = { read: 'allow', write: 'allow', shell: 'allow', network: 'allow', external: 'allow' }
-  const sdkRoot = (name: string) => ({ name, sourceInfo: { source: 'sdk', path: `<sdk:${name}>` }, exposure: 'model-only' })
-
-  it.each(['pion_computer_observe', 'pion_computer_act'])('leaves %s approval to Main for exact model-only SDK roots after the checkpoint', async toolName => {
-    const h = extensionRuntime({})
-    h.tools.push(sdkRoot(toolName))
-    expect(await h.gate({ toolName, toolCallId: 'root-cua', input: {} }, h.ctx)).toBeUndefined()
-    expect(h.select.mock.calls.map(([title]) => title)).toEqual(toolName === 'pion_computer_act' ? [RUN_CHECKPOINT_MARKER] : [])
-  })
-
-  it('keeps the generic confirmation for extension, mismatched or incomplete SDK provenance', async () => {
-    const name = 'pion_computer_observe'
-    for (const tool of [
-      { ...sdkRoot(name), sourceInfo: { source: 'extension', path: `<sdk:${name}>` } },
-      { ...sdkRoot(name), sourceInfo: { source: 'sdk', path: '<sdk:other-tool>' } },
-      { ...sdkRoot(name), exposure: 'codemode-only' },
-      { name, sourceInfo: { source: 'sdk' } }
-    ]) {
-      const h = extensionRuntime({ [PROJECT]: allAllow })
-      h.tools.push(tool)
-      expect(await h.gate({ toolName: name, toolCallId: 'unverified-cua', input: {} }, h.ctx)).toBeUndefined()
-      expect(h.select).toHaveBeenCalledTimes(1)
-      expect(h.select.mock.calls[0][0]).toContain(TOOL_PERMISSION_MARKER)
-      expect(h.select.mock.calls[0][1]).toEqual(['allow-once', 'deny'])
-    }
-  })
-
-  it('keeps checkpoint-time deny and cancellation authoritative for exact SDK roots', async () => {
-    for (const transition of ['deny', 'abort']) {
-      const rules = { ...allAllow }
-      const h = extensionRuntime({ [PROJECT]: rules })
-      h.tools.push(sdkRoot('pion_computer_act'))
-      const controller = new AbortController()
-      h.ctx.signal = controller.signal
-      const checkpoint = deferred<string | undefined>()
-      h.select.mockReturnValueOnce(checkpoint.promise)
-      const pending = h.gate({ toolName: 'pion_computer_act', toolCallId: 'root-cua', input: {} }, h.ctx)
-      expect(h.select.mock.calls[0][0]).toBe(RUN_CHECKPOINT_MARKER)
-      if (transition === 'deny') rules.network = 'deny'
-      else controller.abort()
-      checkpoint.resolve('ready')
-      expect(await pending).toMatchObject({ block: true })
-      expect(h.select).toHaveBeenCalledTimes(1)
-    }
-  })
-  it.each([
-    ['pion_computer_observe', 'read'], ['pion_computer_observe', 'external'], ['pion_computer_observe', 'network'],
-    ['pion_computer_act', 'read'], ['pion_computer_act', 'write'], ['pion_computer_act', 'shell'], ['pion_computer_act', 'external'], ['pion_computer_act', 'network']
-  ] as const)('independently enforces %s / %s deny before any UI', async (toolName, category) => {
-    const h = extensionRuntime({ [PROJECT]: { ...allAllow, [category]: 'deny' } })
-    h.tools.push(sdkRoot(toolName))
-    expect(await h.gate({ toolName, toolCallId: 'root-cua', input: {} }, h.ctx)).toMatchObject({ block: true })
-    expect(h.select).not.toHaveBeenCalled()
-    expect(h.api.PION_INTERNAL_TOOLS.has(toolName)).toBe(false)
-  })
-
-  it.each(['pion_computer_observe', 'pion_computer_act'])('forces non-rememberable unknown-source %s approval even with all global categories allowed', async toolName => {
-    const h = extensionRuntime({ [PROJECT]: allAllow })
-    const event = { toolName, toolCallId: 'root-cua', input: { action: { type: 'type', text: 'do-not-serialize-private-input' } } }
-    expect(await h.gate(event, h.ctx)).toBeUndefined()
-    expect(await h.gate({ ...event, toolCallId: 'next-cua' }, h.ctx)).toBeUndefined()
-    const dialogs = h.select.mock.calls.filter(([title]) => title.startsWith(TOOL_PERMISSION_MARKER))
-    expect(dialogs).toHaveLength(2)
-    for (const [title, choices] of dialogs) {
-      expect(choices).toEqual(['allow-once', 'deny'])
-      expect(title).not.toContain('do-not-serialize-private-input')
-      expect(parseToolPermissionMetadata(title)?.canRemember).toBe(false)
-    }
-  })
-
-  it.each(['parent', 'subagent', 'subagent-id'] as const)('blocks %s calls rather than giving ComputerUse to nested tools', async kind => {
-    const h = extensionRuntime({ [PROJECT]: allAllow })
-    h.tools.push(sdkRoot('pion_computer_observe'))
-    const controller = new AbortController()
-    const event: GateEvent = { toolName: 'pion_computer_observe', toolCallId: 'root-cua', input: {} }
-    if (kind === 'parent') event.parentToolCallId = 'codemode'
-    else if (kind === 'subagent') event.input[SUBAGENT_ABORT] = controller.signal
-    else event.toolCallId = 'subagent-cua'
-    expect(await h.gate(event, h.ctx)).toMatchObject({ block: true })
+describe('external SDK tools retain execution permissions (mock)', () => {
+  it.each(['model-only', 'codemode-only'])('enforces deny for %s exposure without a provenance bypass', async exposure => {
+    const h = extensionRuntime({ [PROJECT]: {
+      read: 'allow', write: 'allow', shell: 'allow', network: 'allow', external: 'deny'
+    } })
+    h.tools.push({ name: 'external_fixture', sourceInfo: { source: 'sdk', path: '<sdk:external_fixture>' }, exposure })
+    expect(await h.gate({ toolName: 'external_fixture', toolCallId: 'external-denied', input: {} }, h.ctx))
+      .toMatchObject({ block: true })
     expect(h.select).not.toHaveBeenCalled()
   })
 })
@@ -920,7 +848,7 @@ describe('image generation permission boundary', () => {
     expect(await h.run()).toBeUndefined()
     expect(h.execute).toHaveBeenCalledTimes(1)
     expect(h.select).toHaveBeenCalledExactlyOnceWith(RUN_CHECKPOINT_MARKER, ['ready'], {
-      timeout: 30_000, signal: undefined
+      signal: undefined
     })
   })
 
@@ -950,7 +878,7 @@ describe('image generation permission boundary', () => {
     expect(h.permissions()).toHaveLength(1)
     expect(h.permissions()[0].policyCategories).toEqual(['network', 'write'])
     expect(h.select.mock.calls[1][1]).toEqual(['allow-once', 'allow-session', 'allow-project', 'deny'])
-    expect(h.select.mock.calls[1][2]).toEqual({ timeout: 120_000, signal: undefined })
+    expect(h.select.mock.calls[1][2]).toEqual({ signal: undefined })
     expect(h.execute).toHaveBeenCalledTimes(1)
   })
 

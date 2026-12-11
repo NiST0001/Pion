@@ -3,8 +3,9 @@ import { isNativeAttachmentId } from './native-attachments'
 import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
 
 export const NATIVE_ATTACHMENT_PREVIEW_LIMITS = Object.freeze({
-  requestCharacters: 32 * 1024, bytes: 96 * 1024, dimension: 512,
-  sourceBytes: 8 * 1024 * 1024
+  dimension: 512,
+  // The bytes-only helper length prefix is BE-u32.
+  sourceBytes: 0xffff_ffff
 })
 /** Ordinary raster formats decoded by the native bytes-only helper. Sources
  * retain their original MIME; only the derived RGBA8 PNG crosses the UI wire. */
@@ -18,9 +19,9 @@ export interface NativeAttachmentPreviewResponse extends NativeAttachmentPreview
 }
 /** Raw JSON preserves duplicate fields for rejection. No object/getter evaluation. */
 export function parseNativeAttachmentPreviewParams(raw: unknown): NativeAttachmentPreviewParams {
-  const parsed = parseDesktopJson(raw, NATIVE_ATTACHMENT_PREVIEW_LIMITS.requestCharacters)
+  const parsed = parseDesktopJson(raw)
   const p = parsed.ok ? parsed.value : undefined
-  if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 2
+  if (!p || typeof p !== 'object' || Array.isArray(p)
     || !Object.hasOwn(p, 'target') || !Object.hasOwn(p, 'id')) throw new Error('Invalid native attachment preview parameters')
   const record = p as Record<string, unknown>
   if (!isNativeAttachmentId(record.id)) throw new Error('Invalid native attachment preview ID')

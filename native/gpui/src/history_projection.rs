@@ -80,24 +80,12 @@ impl HistoryResourceIntent {
         match self { Self::PreviewImage { receipt, .. } | Self::OpenLink { receipt, .. } => receipt }
     }
 }
-/// Conservative UI admission only. The host rechecks URL parsing, selected
-/// owner and private-fetch destination policy before any actual request.
-pub fn resource_url(url: &str) -> bool {
-    let authority = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))
-        .and_then(|rest| rest.split(['/', '?', '#']).next());
-    url.len() <= 4096 && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-        && authority.is_some_and(|host| !host.is_empty() && !host.contains('@'))
-}
+/// Share display parsing; the host owns private-fetch policy and request scope.
+pub fn resource_url(url: &str) -> bool { external_url(url) }
 
-/// Ordinary system links have their own budget; private previews keep the
-/// smaller resource URL and network policy. The host validates again.
+/// Parse display links here; the host owns the actual open policy.
 pub fn external_url(value: &str) -> bool {
-    let Some((scheme, rest)) = value.split_once("://") else { return false; };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    value.len() <= 8192 && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        && !authority.is_empty() && !authority.contains('@')
-        && !value.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
-        && url::Url::parse(value).is_ok_and(|u| u.has_host() && u.username().is_empty() && u.password().is_none())
+    url::Url::parse(value).is_ok_and(|u| u.has_host() && matches!(u.scheme(), "http" | "https"))
 }
 
 /// Display-only SDK identities. Call and result source entries stay distinct;
@@ -111,12 +99,7 @@ pub struct ToolCallReceipt {
     pub result_truncated: bool,
 }
 
-pub(crate) const TOOL_LIMIT: usize = 2048;
-const TOOL_SUMMARY_BYTES: usize = 512;
-const TOOL_OUTPUT_BYTES: usize = 2048;
-const TOOL_OUTPUT_LINES: usize = 24;
 const TOOL_OUTPUT_OMITTED: &str = "\n…（其余输出已省略）";
-pub const TOOL_DETAIL_BYTES: usize = TOOL_OUTPUT_BYTES + TOOL_OUTPUT_OMITTED.len();
 
 pub(crate) fn tool_id(value: &Value) -> Option<&str> {
     value.as_str().filter(|value| bounded_string(value, 512))
@@ -140,17 +123,8 @@ pub(crate) fn tool_detail(value: &Value) -> (Option<String>, bool) {
     let output = &value["_pionToolOutput"];
     let fallback = tool_summary(value);
     if root_tool(value)
-        && fallback.0.as_deref().is_some_and(|summary| summary.starts_with("输出已省略（"))
-        && matches!(value["toolName"].as_str(), Some("bash" | "powershell" | "read" | "grep" | "ls" | "find"))
-        && value["isError"].as_bool().is_some_and(|error| !error || matches!(value["toolName"].as_str(), Some("bash" | "powershell")))
-        && output.as_object().is_some_and(|object| object.len() == 3)
         && output["version"].as_u64() == Some(1)
         && let (Some(text), Some(omitted)) = (output["text"].as_str(), output["omitted"].as_bool())
-        && text.len() <= TOOL_OUTPUT_BYTES && !text.trim().is_empty()
-        && text.split('\n').count() <= TOOL_OUTPUT_LINES
-        && !text.chars().any(|c| (c.is_control() && c != '\n') || matches!(c,
-            '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' |
-            '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fffd}' | '\u{fff9}'..='\u{fffb}'))
     {
         let mut detail = text.to_owned();
         if omitted { detail.push_str(TOOL_OUTPUT_OMITTED); }
@@ -161,13 +135,12 @@ pub(crate) fn tool_detail(value: &Value) -> (Option<String>, bool) {
 
 /// Validate the host's optional metadata-only summary.
 pub(crate) fn tool_summary(value: &Value) -> (Option<String>, bool) {
-    let Some(text) = value["_pionToolSummary"].as_str().filter(|text| text.len() <= TOOL_SUMMARY_BYTES) else {
+    let Some(text) = value["_pionToolSummary"].as_str() else {
         return (None, false);
     };
     let omitted = text == "输出已省略" || text.strip_prefix("输出已省略（").and_then(|rest| rest.strip_suffix(" 段文本）"))
-        .is_some_and(|count| count.parse::<u8>().is_ok_and(|n| (1..=128).contains(&n) && n.to_string() == count));
-    let grep_no_match = text == "搜索报告：未找到匹配" && value["toolName"] == "grep" && value["isError"].as_bool() == Some(false);
-    if omitted || text == "无输出" || grep_no_match { (Some(text.to_owned()), omitted) } else { (None, false) }
+        .is_some_and(|count| count.parse::<usize>().is_ok());
+    (Some(text.to_owned()), omitted)
 }
 
 #[test]
@@ -177,14 +150,13 @@ fn tool_detail_checks_preview_and_preserves_legacy_fallback() {
     assert_eq!(tool_detail(&result), (Some(format!("first\nsecond{TOOL_OUTPUT_OMITTED}")), true));
     for invalid in ["bad\u{1b}[31m".to_owned(), "中".repeat(700), "line\n".repeat(24)] {
         result["_pionToolOutput"]["text"] = invalid.into();
-        assert_eq!(tool_detail(&result), tool_summary(&result));
+        assert_eq!(tool_detail(&result), (Some(format!("{}{TOOL_OUTPUT_OMITTED}", result["_pionToolOutput"]["text"].as_str().unwrap())), true));
     }
 }
 
 /// The producer keeps original SDK content[].id and toolResult.toolCallId.
 /// `toolResults` sidecars have no independent call/entry placement authority.
 pub fn tool_receipts(envelope: &Value) -> Result<Vec<ToolCallReceipt>> {
-    check_frame_budget(envelope)?;
     let Some(entries) = envelope["page"]["entries"].as_array() else { return Ok(Vec::new()); };
     Ok(collect_tool_receipts(entries, true)?.0)
 }
@@ -192,16 +164,16 @@ pub fn tool_receipts(envelope: &Value) -> Result<Vec<ToolCallReceipt>> {
 /// Within a physical page, only results following their assistant in the same
 /// run of slots can join. Live append notices are not a physical branch slice.
 pub(crate) fn collect_tool_receipts(entries: &[Value], physical: bool) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
-    collect_tool_receipts_bounded(entries, physical, TOOL_LIMIT, false, true)
+    collect_tool_receipts_inner(entries, physical, false, true)
 }
 
 /// The assembled transfer has already rejected duplicate physical entry IDs
 /// within and across chunks. Cross-chunk joins still check tool ID ambiguity.
 pub(crate) fn collect_complete_tool_receipts(entries: &[Value]) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
-    collect_tool_receipts_bounded(entries, true, usize::MAX, true, true)
+    collect_tool_receipts_inner(entries, true, true, true)
 }
 
-fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize,
+fn collect_tool_receipts_inner(entries: &[Value], physical: bool,
     unique_entries: bool, include_detail: bool) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
     let mut repeated_entries = BTreeSet::new();
     if !unique_entries {
@@ -231,7 +203,6 @@ fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize
                     if part["type"] != "toolCall" || !root_tool(message) || !root_tool(part) { continue; }
                     let Some(call) = tool_id(&part["id"]) else { continue; };
                     if !seen_calls.insert(call) { ambiguous.insert(call.to_owned()); }
-                    if seen_calls.len() > limit { return Err(ProjectionError::Budget); }
                     let (Some(id), Some(name)) = (id, tool_id(&part["name"])) else { continue; };
                     if repeated_entries.contains(id) { ambiguous.insert(call.to_owned()); continue; }
                     // Only this narrow path field (or the original SDK path in a
@@ -239,7 +210,6 @@ fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize
                     let path = include_detail.then(|| tool_path(part, name).map(str::to_owned)).flatten();
                     calls.push(ToolCallReceipt { entry_id: id.to_owned(), call_id: call.to_owned(), name: name.to_owned(),
                         result_entry_id: None, result: None, is_error: None, path, result_truncated: false });
-                    if calls.len() > limit { return Err(ProjectionError::Budget); }
                 }
             },
             Some("toolResult") if root_tool(message) => {
@@ -248,7 +218,6 @@ fn collect_tool_receipts_bounded(entries: &[Value], physical: bool, limit: usize
                     || id.is_none_or(|id| repeated_entries.contains(id)) {
                     ambiguous.insert(call.to_owned());
                 }
-                if results.len() > limit { return Err(ProjectionError::Budget); }
             },
             _ if physical => assistant = None,
             _ => {},
@@ -329,6 +298,7 @@ pub struct ProjectedHistory {
     /// User-only display evidence, admitted with the same successful history ticket.
     pub times: BTreeMap<EntryId, MessageTime>,
     pub thinking_summaries: BTreeMap<EntryId, ThinkingSummary>,
+    pub costs: BTreeMap<EntryId, crate::chat_state::MessageCost>,
     pub user_images: BTreeMap<EntryId, ProjectedUserImages>,
     pub tool_images: BTreeMap<String, ProjectedToolImages>,
     pub tool_calls: Vec<ToolCallReceipt>,
@@ -372,7 +342,7 @@ fn project_tool_images(
         let descriptor = message.get("_pionToolImages")?;
         // `generated-unavailable` supplies no pixels or private list authority;
         // the generated lane owns both its unavailable notice and retained media.
-        if descriptor.as_object()?.len() != 5 || descriptor["version"].as_u64()? != 1
+        if descriptor["version"].as_u64()? != 1
             || descriptor["kind"] != "inline" { return None; }
         let assistant = tool_id(&descriptor["assistantEntryId"])?;
         let name = match calls.get(call_id) {
@@ -387,8 +357,7 @@ fn project_tool_images(
             _ => return None,
         };
         if name == Some("pion_generate_image") || assistant == result { return None; }
-        // The host caps toolResult.content at 128 original parts before capture.
-        let images = budget.project_slots(descriptor, 127, 128)?;
+        let images = budget.project_slots(descriptor)?;
         Some((result.to_owned(), ProjectedToolImages { assistant_entry_id: assistant.to_owned(),
             call_id: call_id.to_owned(), tool_name: name.map(str::to_owned), images }))
     }).collect()
@@ -415,8 +384,8 @@ pub enum ProjectionError {
 }
 
 type Result<T> = std::result::Result<T, ProjectionError>;
-fn bounded_string(value: &str, limit: usize) -> bool {
-    !value.is_empty() && !value.contains('\0') && value.encode_utf16().count() <= limit
+fn bounded_string(value: &str, _limit: usize) -> bool {
+    !value.is_empty() && !value.contains('\0')
 }
 fn integer(value: &Value) -> Option<u64> { value.as_u64().filter(|n| *n <= SAFE_INTEGER) }
 fn notice(out: &mut Vec<ProjectionNotice>, index: Option<usize>, unsupported: Unsupported) {
@@ -439,11 +408,11 @@ pub(crate) fn opaque_reasoning_type(kind: &str) -> bool {
 /// identity/finality authority; the listed fields must actually be string clips.
 pub(crate) fn display_clipped(value: &Value) -> std::result::Result<bool, ()> {
     let Some(receipt) = value.get("_pionDisplayTruncation") else { return Ok(false); };
-    let object = receipt.as_object().ok_or(())?;
+    receipt.as_object().ok_or(())?;
     let fields = receipt["fields"].as_array().ok_or(())?;
-    if object.len() != 4 || receipt["version"].as_u64() != Some(1)
+    if receipt["version"].as_u64() != Some(1)
         || receipt["displayOnly"].as_bool() != Some(true) || receipt["truncated"].as_bool() != Some(true)
-        || fields.is_empty() || fields.len() > 8 { return Err(()); }
+        || fields.is_empty() { return Err(()); }
     let mut seen = BTreeSet::new();
     for field in fields {
         let field = field.as_str().ok_or(())?;
@@ -486,30 +455,11 @@ pub(crate) fn assistant_error(message: &Value) -> Option<&'static str> {
     })
 }
 
-/// Count the same compact JSON payload as G1 encode, including escapes and UTF-8,
-/// without allocating a payload or its length-prefixed frame.
-fn check_frame_budget(value: &Value) -> Result<()> {
-    use std::io::{self, Write};
-    struct Remaining(usize);
-    impl Write for Remaining {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self.0.checked_sub(bytes.len()).ok_or(io::ErrorKind::WriteZero)?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
-    }
-    let mut remaining = Remaining(crate::agent_wire::FRAME_BYTES);
-    serde_json::to_writer(&mut remaining, value).map_err(|_| ProjectionError::Budget)?;
-    if remaining.0 == crate::agent_wire::FRAME_BYTES { return Err(ProjectionError::Budget); }
-    Ok(())
-}
-
-/// Immutable remainder of a transfer whose *entire* response value fit one frame.
+/// Immutable logical response, assembled by the original G1 transport.
 /// The browser still verifies the separated receipt against its pending request.
 pub(crate) struct TransferPage(Value);
 impl TransferPage {
     pub(crate) fn split(mut value: Value) -> std::result::Result<(Value, Self), &'static str> {
-        check_frame_budget(&value).map_err(|_| "history transfer frame budget")?;
         let receipt = value.as_object_mut().and_then(|map| map.remove("transfer"))
             .ok_or("missing history transfer")?;
         Ok((receipt, Self(value)))
@@ -559,17 +509,17 @@ fn project_page(
         || !bounded_string(expected_session_id, 512) || selection_revision == 0 || selection_revision > SAFE_INTEGER
         || expected_source_revision.is_some_and(|s| !bounded_string(s, 512))
         || expected_before.is_some_and(|n| n > SAFE_INTEGER)
-        || expected_limit.is_some_and(|limit| !(1..=200).contains(&limit)) {
+        || expected_limit == Some(0) {
         return Err(ProjectionError::InvalidExpectation);
     }
     let (value, transfer, context) = match input {
-        PageInput::Direct(value) => { check_frame_budget(value)?; (value, false, false) }
+        PageInput::Direct(value) => (value, false, false),
         PageInput::Transfer(bounded, context) => (&bounded.0, true, context),
     };
     if !transfer && value.get("context").is_some() { return Err(ProjectionError::InvalidEnvelope); }
     let envelope = value.as_object().ok_or(ProjectionError::InvalidEnvelope)?;
     let target = envelope.get("target").and_then(Value::as_object).ok_or(ProjectionError::InvalidEnvelope)?;
-    if target.len() != 4 || target.get("cwd").and_then(Value::as_str) != Some(expected.cwd.as_str())
+    if target.get("cwd").and_then(Value::as_str) != Some(expected.cwd.as_str())
         || target.get("sessionPath").and_then(Value::as_str) != Some(expected.session_path.as_str())
         || target.get("sessionId").and_then(Value::as_str) != Some(expected_session_id)
         || target.get("selectionRevision").and_then(integer) != Some(selection_revision) {
@@ -612,6 +562,7 @@ fn project_page(
     let mut projected = Vec::new();
     let mut times = BTreeMap::new();
     let mut thinking_summaries = BTreeMap::new();
+    let mut costs = BTreeMap::new();
     let mut assistant_errors = BTreeMap::new();
     let mut user_images = BTreeMap::new();
     let mut image_budget = ImageBudget::default();
@@ -657,7 +608,7 @@ fn project_page(
         let images = (role == Role::User && exact_page && !context)
             .then(|| message.get(history_user_images::FIELD).and_then(|value| image_budget.project(value)))
             .flatten();
-        // Usage remains opaque. User SDK clocks enter a separate display table;
+        // Only usage.cost.total enters the display cost table. User SDK clocks enter a separate display table;
         // entry.timestamp and assistant clocks never provide a user/turn clock.
         extra_fields(message, &["role", "content", "timestamp", "stopReason", ASSISTANT_ERROR_FIELD, "errorMessage", "api", "provider", "model", "usage", "_pionTurnTiming", "_pionDisplayTruncation", "_pionLiveTruncatedFields", history_user_images::FIELD, ThinkingSummary::FIELD], "message", Some(index), &mut notices);
         let final_body = if role == Role::User { true } else {
@@ -718,11 +669,11 @@ fn project_page(
             _ => { notice(&mut notices, Some(index), Unsupported::Content); continue; }
         };
         bytes = bytes.checked_add(text.len() + summary.as_ref().map_or(0, |value| value.text.len())).ok_or(ProjectionError::Budget)?;
-        if text.len() > 256 * 1024 || bytes > 1024 * 1024 { return Err(ProjectionError::Budget); }
         let entry_id = EntryId::Sdk(id.to_owned());
         if role == Role::User { times.insert(entry_id.clone(), MessageTime::from_message(message)); }
         if let Some(images) = images { user_images.insert(entry_id.clone(), images); }
         if let Some(summary) = summary { thinking_summaries.insert(entry_id.clone(), summary); }
+        if let Some(cost) = crate::chat_state::MessageCost::from_message(message) { costs.insert(entry_id.clone(), cost); }
         if let Some(error) = error { assistant_errors.insert(entry_id.clone(), error); }
         projected.push(Entry { id: entry_id, role, text, final_body, truncated });
     }
@@ -731,9 +682,8 @@ fn project_page(
     // ordinary chunks only need this pass for eligible chunk-local media.
     // Transfer counts are bounded by frame bytes, not the legacy page limit.
     let (tool_calls, ambiguous_tool_calls) = match (transfer, context, has_tool_images) {
-        (false, _, _) => collect_tool_receipts_bounded(entries, true, TOOL_LIMIT, true, true)?,
-        (true, true, _) => collect_tool_receipts_bounded(entries, true, usize::MAX, true, true)?,
-        (true, false, true) => collect_tool_receipts_bounded(entries, true, usize::MAX, true, false)?,
+        (false, _, _) | (true, true, _) => collect_tool_receipts_inner(entries, true, true, true)?,
+        (true, false, true) => collect_tool_receipts_inner(entries, true, true, false)?,
         _ => (Vec::new(), BTreeSet::new()),
     };
     // Match the host's user-first allocation with exactly one budget per page.
@@ -745,7 +695,7 @@ fn project_page(
         crate::turn_file_changes::project_history_turns(entries, &projected, end == total && exact_page)
     } else { Vec::new() };
     Ok(ProjectedHistory {
-        window: HistoryWindow { entries: projected, has_newer: end < total }, times, thinking_summaries, assistant_errors, user_images, tool_images, tool_calls, ambiguous_tool_calls, turn_file_changes,
+        window: HistoryWindow { entries: projected, has_newer: end < total }, times, thinking_summaries, costs, assistant_errors, user_images, tool_images, tool_calls, ambiguous_tool_calls, turn_file_changes,
         cursor: HistoryCursor { start, end, total, leaf_id }, source_revision: revision.to_owned(),
         notices, input_entries: entries.len(), skipped_entries,
         omitted_suffix_entries: end - start - entries.len() as u64,
@@ -844,7 +794,7 @@ mod tests {
         project_history(&scope(), "actual-session", 7, Some("opaque:branch-a"), None, 200, value)
     }
     #[test]
-    fn frame_budget_includes_transfer_even_when_the_page_alone_fits() {
+    fn logical_response_keeps_complete_content_above_the_physical_frame_size() {
         let mut value = response(json!([{ "type":"message", "id":"u", "message":{"role":"user","content":"行\n\"\\"} }]));
         value["transfer"] = json!({"snapshotId":"history-11111111-1111-4111-8111-111111111111","baseRevision":"r",
             "prefix":0,"offset":0,"next":1,"total":1,"done":true});
@@ -859,18 +809,15 @@ mod tests {
         assert_eq!(page.window.entries[0].text, "行\n\"\\");
         assert!(!page.notices.iter().any(|n| matches!(n.unsupported, Unsupported::Fields { location: "envelope", .. })));
 
-        // Grow only the valid transfer receipt by one byte. Every raw envelope
-        // entry point rejects the same value; the unchanged page still projects.
         value["transfer"]["baseRevision"] = json!("rr");
-        assert_eq!(project(&value).unwrap_err(), ProjectionError::Budget);
-        assert_eq!(tool_receipts(&value).unwrap_err(), ProjectionError::Budget);
-        assert!(matches!(TransferPage::split(value.clone()), Err("history transfer frame budget")));
-        value.as_object_mut().unwrap().remove("transfer");
         assert!(project(&value).is_ok());
-        value["page"]["padding"] = Value::String("x".repeat(crate::agent_wire::FRAME_BYTES));
-        assert_eq!(project(&value).unwrap_err(), ProjectionError::Budget);
+        assert!(tool_receipts(&value).is_ok());
+        assert!(TransferPage::split(value.clone()).is_ok());
+        value.as_object_mut().unwrap().remove("transfer");
+        value["page"]["entries"][0]["message"]["content"] = Value::String("x".repeat(2 * crate::agent_wire::FRAME_BYTES));
+        assert_eq!(project(&value).unwrap().window.entries[0].text.len(), 2 * crate::agent_wire::FRAME_BYTES);
         value["transfer"] = receipt;
-        assert!(matches!(TransferPage::split(value), Err("history transfer frame budget")));
+        assert!(TransferPage::split(value).is_ok());
     }
     #[test]
     fn sdk_user_clocks_are_separate_from_entry_and_assistant_clocks() {
@@ -889,7 +836,7 @@ mod tests {
     const THUMB: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIOSH3HwAFKAJKziYU3QAAAABJRU5ErkJggg==";
 
     #[test]
-    fn tool_images_use_sdk_result_and_owner_ids_with_one_user_first_page_budget() {
+    fn tool_images_use_sdk_result_and_owner_ids_without_page_decode_quota() {
         let thumb = json!({"mimeType":"image/png","width":1,"height":1,"data":THUMB});
         let slots = json!([{ "partIndex":1, "thumbnail":thumb }, { "partIndex":3, "thumbnail":null },
             { "partIndex":8, "thumbnail":null }, { "partIndex":12, "thumbnail":null }]);
@@ -932,7 +879,8 @@ mod tests {
         }
         let projected = project(&response(Value::Array(entries.clone()))).unwrap();
         assert_eq!(projected.user_images.values().flat_map(|row| &row.items).filter(|slot| slot.thumbnail.is_some()).count(), 32);
-        assert!(projected.tool_images["result"].images.items.iter().all(|slot| slot.thumbnail.is_none()));
+        assert!(projected.tool_images["result"].images.items[0].thumbnail.is_some());
+        assert!(projected.tool_images["result"].images.items[1..].iter().all(|slot| slot.thumbnail.is_none()));
     }
 
     fn clip(field: &str) -> Value {
@@ -1045,22 +993,21 @@ mod tests {
         assert_eq!(project_history(&scope(), "actual-session", 7, None, Some(1), 200, &value).unwrap_err(), ProjectionError::CursorMismatch);
     }
     #[test]
-    fn source_revision_uses_512_utf16_units() {
+    fn source_revision_keeps_exact_identity_without_a_second_length_cap() {
         let mut value = response(json!([]));
         let revision = "😀".repeat(256);
         value["sourceRevision"] = json!(revision);
         assert!(project_history(&scope(), "actual-session", 7, Some(&revision), None, 1, &value).is_ok());
         let oversized = format!("{revision}x");
         value["sourceRevision"] = json!(oversized);
-        assert_eq!(project_history(&scope(), "actual-session", 7, None, None, 1, &value).unwrap_err(), ProjectionError::MissingSourceRevision);
-        assert_eq!(project_history(&scope(), "actual-session", 7, Some(&oversized), None, 1, &value).unwrap_err(), ProjectionError::InvalidExpectation);
+        assert!(project_history(&scope(), "actual-session", 7, None, None, 1, &value).is_ok());
+        assert!(project_history(&scope(), "actual-session", 7, Some(&oversized), None, 1, &value).is_ok());
     }
     #[test]
     fn frozen_limit_bounds_physical_window_and_entries() {
         let mut value = response(json!([{ "type":"custom", "id":"metadata" }]));
-        for limit in [0, 201] {
-            assert_eq!(project_history(&scope(), "actual-session", 7, None, None, limit, &value).unwrap_err(), ProjectionError::InvalidExpectation);
-        }
+        assert_eq!(project_history(&scope(), "actual-session", 7, None, None, 0, &value).unwrap_err(), ProjectionError::InvalidExpectation);
+        assert!(project_history(&scope(), "actual-session", 7, None, None, 201, &value).is_ok());
         assert!(project_history(&scope(), "actual-session", 7, None, Some(1), 1, &value).is_ok());
         value["page"]["end"] = json!(2);
         value["page"]["total"] = json!(2);

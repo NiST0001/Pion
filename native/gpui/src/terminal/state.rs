@@ -8,9 +8,6 @@ use crate::terminal_grid::ReplayGrid;
 #[path = "state_tests.rs"]
 mod tests;
 
-pub(super) const MAX_DATA: usize = 16 * 1024;
-// Core keeps independent 8-live and 8-exited quotas.
-pub(super) const MAX_SESSIONS: usize = 16;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Metadata {
@@ -18,9 +15,9 @@ pub(super) struct Metadata {
 }
 impl Metadata {
     pub fn valid(&self) -> bool {
-        !self.terminal_id.is_empty() && self.terminal_id.len() <= 128
+        !self.terminal_id.is_empty()
             && self.terminal_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') && self.sequence <= 9_007_199_254_740_991
-            && !self.cwd.is_empty() && self.cwd.len() <= 4096 && self.shell.len() <= 4096
+            && !self.cwd.is_empty()
             && [&self.terminal_id, &self.cwd, &self.shell].iter().all(|v| !v.chars().any(char::is_control))
     }
 }
@@ -35,7 +32,10 @@ pub(super) struct Output {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Size { pub columns: usize, pub rows: usize }
 impl Size {
-    pub fn bounded(columns: usize, rows: usize) -> Self { Self { columns: columns.clamp(20, 240), rows: rows.clamp(2, 100) } }
+    pub fn bounded(columns: usize, rows: usize) -> Self { Self {
+        columns: columns.max(alacritty_terminal::term::MIN_COLUMNS),
+        rows: rows.max(alacritty_terminal::term::MIN_SCREEN_LINES),
+    } }
 }
 impl Dimensions for Size {
     fn total_lines(&self) -> usize { self.rows }
@@ -80,8 +80,8 @@ impl Vt {
     pub fn resize(&mut self, size: Size) { if self.size != size { self.term.resize(size); self.size = size; } }
     pub fn output(&mut self, output: Output) -> bool {
         if output.terminal_id != self.meta.terminal_id || output.sequence < self.sequence
-            || output.sequence > 9_007_199_254_740_991 || output.data.len() > MAX_DATA
-            || output.cursor.as_ref().is_some_and(|v| v.len() > 128 || v.is_empty() || !v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) { return false; }
+            || output.sequence > 9_007_199_254_740_991
+            || output.cursor.as_ref().is_some_and(|v| v.is_empty() || !v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) { return false; }
         // A private cursor freezes `after` until the final page. All chunks of
         // that immutable replay share one true source sequence.
         if self.cursor.is_some() {
@@ -107,7 +107,6 @@ impl Vt {
     pub fn replies(&mut self) -> Vec<String> { self.listener.0.borrow_mut().drain(..).collect() }
     pub fn app_cursor(&self) -> bool { self.term.mode().contains(TermMode::APP_CURSOR) }
     pub fn paste(&self, text: &str) -> Option<String> {
-        if text.len() > MAX_DATA - 12 { return None; }
         // Remove protocol delimiters and C0 controls other than newline/tab.
         let text: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect();
         Some(if self.term.mode().contains(TermMode::BRACKETED_PASTE) { format!("\x1b[200~{text}\x1b[201~") } else { text })

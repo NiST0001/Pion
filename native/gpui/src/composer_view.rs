@@ -29,12 +29,20 @@ pub type AttachmentControl = Rc<RefCell<GlassButtonState>>;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ComposerMeasurement {
     pub bounds: Bounds<Pixels>,
-    /// Visible portion for the Oneiron lights; `bounds` still defines the full face.
+    /// Visible optical scissor, including pane and viewport; `bounds` defines the full face.
     pub clip: Bounds<Pixels>,
     pub corner_radius: f32,
     /// Normalized focus-light gain, zero for non-Oneiron.
     pub corner_gain: f32,
     pub over_transcript: bool,
+}
+impl ComposerMeasurement {
+    /// Clip the visible area without reshaping the measured optical contour.
+    fn clipped(mut self, mask: Bounds<Pixels>, viewport: Bounds<Pixels>) -> Option<Self> {
+        self.clip = self.clip.intersect(&self.bounds).intersect(&mask).intersect(&viewport);
+        (self.bounds.size.width > px(1.) && self.bounds.size.height > px(1.)
+            && self.clip.size.width > px(0.) && self.clip.size.height > px(0.)).then_some(self)
+    }
 }
 pub type ComposerBounds = Rc<RefCell<Option<ComposerMeasurement>>>;
 
@@ -345,9 +353,7 @@ impl ComposerView {
             })));
             state
         });
-        // Wayland can end preedit immediately BEFORE dispatching a pointer
-        // down (including a secondary press). Remember marks between paints
-        // so that same gesture cannot also dismiss the editor and navigate.
+        // Track the current composition on the original editor entity.
         let composition = cx.observe_in(&input, window, |this, input, window, cx| {
             if input != this.editor.input { return; }
             let marked = input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
@@ -358,7 +364,7 @@ impl ComposerView {
                 this.editor.clipboard_selection = selection;
             }
             if marked { this.editor.image_tokens.borrow_mut().clear(); }
-            this.editor.saw_preedit |= marked;
+            this.editor.saw_preedit = marked;
             this.update_scroll_gate(window, cx, marked);
             this.sync_slash(false, window, cx);
         });
@@ -448,11 +454,10 @@ impl ComposerView {
             && !picker.is_busy() && !picker.closing() && self.editor.input.read(cx).focus_handle(cx).is_focused(window));
     }
 
-    fn composition_blocks(&mut self, admit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let marked = self.editor.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
-        let blocked = self.editor.saw_preedit || marked;
-        if admit { self.editor.saw_preedit = marked; }
-        blocked
+    fn composition_blocks(&mut self, _admit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let marked = self.editor.has_preedit(window, cx);
+        self.editor.saw_preedit = marked;
+        marked
     }
 
     fn editor_backend(&self) -> Option<BackendComposerAdmission> {
@@ -500,7 +505,7 @@ impl ComposerView {
         if self.blocked || !window.is_visible() || !window.is_window_active()
             || !self.attachment_scope_matches(Some(epoch))
             || gpui_base::active_focus_trap(window, cx).is_some()
-            || !(1..=crate::draft_media::MAX_ITEMS).contains(&paths.len())
+            || paths.is_empty()
         { return; }
         {
             let picker = self.picker.borrow();
@@ -952,7 +957,10 @@ use crate::chat_view::{CHAT_TAB, COMPACT_HEADER_HEIGHT, ChatGlassFrame, ChatFram
 pub(super) fn composer_shell(bounds: ComposerBounds, forced: bool, shape: ComposerShape, status: Option<AnyElement>, editor: impl IntoElement) -> gpui::Div {
     div().relative().w_full().max_w(shape.max_width()).min_h(px(COMPOSER_MIN_HEIGHT)).max_h_full().flex_none()
         .flex().flex_col().rounded(px(shape.radius)).overflow_hidden()
-        .child(canvas(move |measured, _, _| *bounds.borrow_mut() = Some(shape.measure(measured)), |_, _, _, _| {})
+        .child(canvas(move |measured, window, _| {
+            *bounds.borrow_mut() = shape.measure(measured).clipped(window.content_mask().bounds,
+                Bounds::new(point(px(0.), px(0.)), window.viewport_size()));
+        }, |_, _, _, _| {})
             .absolute().inset_0().size_full()
             .when(forced, |surface| surface.rounded(px(shape.radius)).bg(rgb(0x000000))
                 .border_1().border_color(rgb(0xffffff))))
@@ -1042,9 +1050,11 @@ fn session_effect_stages_exact_parked_draft_without_rewinding_clock() {
                     ("session:parked", &parked, DESTINATION), (SOURCE, &source, "session:parked"), (SOURCE, &source, SOURCE)] {
                     assert!(main.stage_backend_session_effect(route, receipt, destination, "effect", &media, window, cx).is_none());
                 }
-                composer.update(cx, |view, _| view.editor.saw_preedit = true);
-                assert!(main.stage_backend_session_effect(SOURCE, &source, DESTINATION, "effect", &media, window, cx).is_none());
-                composer.update(cx, |view, _| view.editor.saw_preedit = false);
+                composer.update(cx, |view, cx| {
+                    view.editor.saw_preedit = true;
+                    assert!(!view.composition_blocks(true, window, cx));
+                    assert!(!view.editor.saw_preedit);
+                });
                 assert_eq!(composer.read(cx).revision_clock.get(), before);
                 let staged = main.stage_backend_session_effect(SOURCE, &source, DESTINATION, "effect", &media, window, cx).unwrap();
                 assert_eq!(staged.revision, source.revision + 1);
@@ -1082,11 +1092,13 @@ pub struct MainView {
     _backend_picker_completion: Subscription,
     _slash_observer: Subscription,
     slide: ScalarTransition,
+    hosted_page_motion: bool,
     clock: MotionClock,
     started: Instant,
     progress: f32,
     section: Option<&'static str>,
     settings_body: Option<Entity<crate::business_workbench::BusinessWorkbench>>,
+    settings_preview: Option<Entity<pion_native_dev::p4_preferences::PreferencesPanel>>,
     wallpaper_editor: Entity<crate::dot_background::ui::WallpaperEditor>,
     forced_colors: bool,
     settings: bool,
@@ -1198,8 +1210,8 @@ impl MainView {
             picker_row_height: Rc::new(Cell::new(None)),
             _picker_activity: picker_activity, _backend_composer_event: backend_composer_event,
             _backend_picker_completion: backend_picker_completion,
-            _slash_observer: slash_observer, slide: ScalarTransition::default(), clock: MotionClock::default(),
-            started: Instant::now(), progress: 0.0, section: None, settings_body: None, wallpaper_editor, forced_colors,
+            _slash_observer: slash_observer, slide: ScalarTransition::default(), hosted_page_motion: false, clock: MotionClock::default(),
+            started: Instant::now(), progress: 0.0, section: None, settings_body: None, settings_preview: None, wallpaper_editor, forced_colors,
             settings: false, panel_open: false, restore_focus: false,
             chat: ChatView::default(), backend_panel: None, chat_frame, chat_scratch: ChatFrameState::default(),
             chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_picker_room: false, had_header: false,
@@ -1211,6 +1223,10 @@ impl MainView {
             corner_focus: Default::default(), corner_host_blocked: false,
         }
     }
+
+    pub(crate) fn history_preview_glass(&self) -> crate::chat_view::OverlayGlass { self.chat.history_preview_glass() }
+
+    pub(crate) fn history_preview_allowed(&self) -> Rc<Cell<bool>> { self.chat.history_preview_allowed() }
 
     /// Gate the optical cue for workspace overlays or an unmounted Chat pane.
     /// The host supplies presentation ownership; editor IME is independent.
@@ -1263,6 +1279,43 @@ impl MainView {
         });
         self.update_composer(window, cx);
         cx.notify();
+    }
+
+    pub(crate) fn wallpaper_editor(&self) -> Entity<crate::dot_background::ui::WallpaperEditor> {
+        self.wallpaper_editor.clone()
+    }
+
+    /// Only local diagnostic settings create this panel; its transport stays inactive at epoch zero.
+    fn prepare_settings_preview(&mut self, section: &str, inset: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        use pion_native_dev::p4_preferences::{PreferencesPage, PreferencesPanel};
+        let page = match section {
+            "通用" => PreferencesPage::General,
+            "外观" => PreferencesPage::Appearance,
+            "关于" => PreferencesPage::About,
+            _ => return,
+        };
+        let created = self.settings_preview.is_none();
+        if created {
+            let wallpaper = self.wallpaper_editor.clone();
+            let palette = if self.forced_colors { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::Tidal };
+            self.settings_preview = Some(cx.new(|cx| {
+                let mut panel = PreferencesPanel::new(Rc::new(Cell::new(0)), palette, window, cx);
+                panel.set_appearance_extra(Some(Rc::new(move || wallpaper.clone().into_any_element())), cx);
+                // Compile-time repository metadata, with no profile, SDK or authentication reads.
+                let package: serde_json::Value = serde_json::from_str(include_str!("../../../package.json"))
+                    .expect("compile-time package metadata");
+                if let (Some(version), Some(license)) = (package["version"].as_str(), package["license"].as_str()) {
+                    panel.set_preview_about(version, license, cx);
+                }
+                panel
+            }));
+        }
+        if let Some(preview) = &self.settings_preview {
+            preview.update(cx, |panel, cx| {
+                panel.set_topbar_inset(inset, cx);
+                if created || panel.page() != page { panel.set_page(page, cx); }
+            });
+        }
     }
 
     /// Adopt confirmed wallpaper settings; drafting alone has no renderer or I/O side effects.
@@ -1365,6 +1418,10 @@ impl MainView {
 
     pub(crate) fn take_history_reading_placement(&mut self, route: &str, token: u64) -> crate::chat_view::HistoryReadingPlacementResult {
         self.chat.take_history_reading_placement(route, token)
+    }
+
+    pub(crate) fn set_history_prefs(&mut self, preferences: &pion_native_dev::p7_display::Preferences) -> bool {
+        self.chat.set_history_prefs(preferences)
     }
 
     pub(crate) fn set_history_rail(&mut self, rail: Option<crate::chat_view::history_rail::Projection>) -> bool {
@@ -1682,16 +1739,6 @@ impl MainView {
         Some(self.composer.read(cx).backend_slot(route)?.input.entity_id())
     }
 
-    pub(crate) fn freeze_rewind_editor(&mut self, route: &str, entity: gpui::EntityId, expected: &DraftReceipt,
-        window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let current = self.composer.update(cx, |view, cx| {
-            view.active_backend_route() == Some(route) && view.editor.input.entity_id() == entity
-                && !view.editor.has_preedit(window, cx) && view.editor.receipt(cx) == *expected
-        });
-        if current { self.set_backend_draft_frozen_for(route, entity, true, cx); }
-        current
-    }
-
     /// Live mark of the currently presented Composer input (including search)
     /// in backend mode. Use a route's completed receipt for writes to that slot.
     pub fn backend_draft_has_preedit(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1919,7 +1966,7 @@ impl MainView {
     }
 
     fn chat_visible(&self) -> bool {
-        self.chat_tab == CHAT_TAB && !self.settings && self.progress == 0.0
+        self.chat_tab == CHAT_TAB && !self.settings && !self.composer_hidden()
     }
 
     fn status_window_visible(&self, window: &Window) -> bool {
@@ -2100,18 +2147,20 @@ impl MainView {
 
     pub fn navigation_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
         if self.settings && !self.panel_open {
-            let composing = if self.section == Some("外观") {
-                self.wallpaper_editor.update(cx, |editor, cx| editor.navigation_composing(window, cx))
-            } else {
-                self.settings_body.as_ref().is_some_and(|body| body.update(cx, |view, cx| view.settings_composing(window, cx)))
-            };
+            let wallpaper_composing = self.section == Some("外观")
+                && self.wallpaper_editor.update(cx, |editor, cx| editor.navigation_composing(window, cx));
+            let body_composing = self.settings_body.as_ref().is_some_and(|body|
+                body.update(cx, |view, cx| view.settings_composing(window, cx)));
+            let preview_composing = self.settings_body.is_none() && self.settings_preview.as_ref().is_some_and(|body|
+                body.update(cx, |view, cx| view.settings_composing(window, cx)));
+            let composing = wallpaper_composing || body_composing || preview_composing;
             if composing { return true; }
         }
         self.composer.update(cx, |view, cx| {
             let picker = view.picker.borrow();
             if picker.is_busy() || picker.closing() { return true; }
             drop(picker);
-            // Only the presented input owns this press's preedit latch.
+            // Only the presented input's live marked text owns navigation.
             self.composer_input_presented(view) && view.search_composition_blocks(admit, window, cx)
                 .unwrap_or_else(|| view.composition_blocks(admit, window, cx))
         })
@@ -2120,7 +2169,7 @@ impl MainView {
     /// Let a blank workspace take keyboard routing only after the editor's
     /// own modal/Settings focus restore has finished.
     pub(super) fn workspace_focus_available(&self) -> bool {
-        !self.settings && !self.panel_open && self.progress == 0. && !self.restore_focus
+        !self.settings && !self.panel_open && !self.composer_hidden() && !self.restore_focus
     }
 
     /// Return focus from a consumed slash-mode confirmation to its editor.
@@ -2151,6 +2200,10 @@ impl MainView {
         self.update_composer(window, cx);
     }
 
+    /// Root moves the retained whole page, including the optical editor shell.
+    /// Retire the legacy editor-only Settings exit under that host.
+    pub(crate) fn set_hosted_page_motion(&mut self) { self.hosted_page_motion = true; }
+
     /// Returns (composer fully hidden, page animation needs a frame, workspace effects need a frame).
     pub fn advance_page(&mut self, settings: bool, section: &'static str,
         settings_body: Option<Entity<crate::business_workbench::BusinessWorkbench>>, window: &mut Window, reduced: bool, panel_open: bool, cx: &mut Context<Self>) -> (bool, bool, bool) {
@@ -2163,8 +2216,12 @@ impl MainView {
         self.settings = settings;
         let appearance = settings && section == "外观";
         let leading = if settings { self.topbar_inset } else { px(0.) };
+        if settings && settings_body.is_none() {
+            self.prepare_settings_preview(section, leading, window, cx);
+        }
         self.wallpaper_editor.update(cx, |editor, cx| {
             editor.set_active(appearance && !panel_open);
+            editor.set_embedded(appearance, cx);
             editor.set_topbar_inset(if appearance { leading } else { px(0.) }, cx);
         });
         if self.settings_body != settings_body {
@@ -2182,7 +2239,7 @@ impl MainView {
         let running = chat_tab && !immediate && !panel_open && window.is_visible() && window.is_window_active();
         let target = if settings { 1.0 } else { 0.0 };
         let now = self.clock.advance(self.started.elapsed(), running);
-        if immediate || !chat_tab {
+        if immediate || !chat_tab || self.hosted_page_motion {
             self.slide = ScalarTransition::new(target);
         } else if changed_page {
             self.slide = ScalarTransition::new(self.progress);
@@ -2371,10 +2428,12 @@ impl MainView {
             .when(self.settings && self.settings_body.is_none() && !self.forced_colors, |d| d.child(
                 crate::controls::content_glass::surface(crate::controls::content_glass::SurfaceLevel::Base, 0.)))
             .when_some(self.settings_body.clone(), |d, body| d.child(div().absolute().inset_0().child(body)))
-            .when_some(self.section.filter(|section| self.settings_body.is_none() && *section != "外观")
+            .when_some(self.settings_preview.clone().filter(|_| self.settings && self.settings_body.is_none()
+                && matches!(self.section, Some("通用" | "外观" | "关于"))), |d, body| d.child(div().absolute().inset_0().child(body)))
+            .when_some(self.section.filter(|section| self.settings_body.is_none() && !matches!(*section, "通用" | "外观" | "关于"))
                 .or_else(|| (!self.settings && self.chat_tab != CHAT_TAB).then_some(self.chat_tab)), |d, section| d.child(div().absolute().left(px(24.)).top(px(24.) + topbar_inset)
                 .text_size(px(24.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xe8f4f5 })).child(section)))
-            .when(self.settings && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).right(px(0.)).top(px(0.)).bottom(px(0.))
+            .when(self.settings && self.settings_body.is_none() && self.settings_preview.is_none() && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).right(px(0.)).top(px(0.)).bottom(px(0.))
                 .text_size(px(16.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xc4d5d8 }))
                 .child(self.wallpaper_editor.clone())));
         if !transcript_visible || self.panel_open || self.composer_hidden() { self.chat.retire_history_placement(); }
@@ -2401,7 +2460,7 @@ impl MainView {
         let interactions = self.backend_panel.clone().filter(|panel|
             chat_visible && !self.chat.showing_bot() && !self.panel_open && panel.read(cx).external_present(window));
         let clearance = (transcript_visible && self.oneiron && !self.forced_colors && !self.panel_open
-            && self.progress == 0. && interactions.is_none()).then(|| Rc::new(Cell::new(px(0.))));
+            && !self.composer_hidden() && interactions.is_none()).then(|| Rc::new(Cell::new(px(0.))));
         let measured_composer = self.bounds.clone();
         let composer_top: Rc<dyn Fn() -> Option<Pixels>> = Rc::new(move || measured_composer.borrow().as_ref()
             .map(|measurement| measurement.clip.top()));
@@ -2410,7 +2469,9 @@ impl MainView {
             Some(self.composer.read(cx).editor.scroll.clone()), composer_top, topbar_inset));
         let navigation = if transcript_visible {
             self.chat.history_navigation(&frame, self.forced_colors, self.panel_open, cx.entity().downgrade())
-                .map(crate::controls::content_glass::transcript)
+                // The body scrolls behind the topbar; buttons need its uncovered hit area.
+                .map(|rail| div().absolute().inset_0().top(topbar_inset)
+                    .child(crate::controls::content_glass::transcript(rail)))
         } else { None };
         let reserve_navigation = transcript_visible && self.chat.reserves_history_navigation();
         // Keep the compact editor width local to its shell below.
@@ -2582,15 +2643,21 @@ impl Element for ComposerSlide {
         window.with_element_offset(point(px(0.), distance * self.progress), |window| {
             self.child.prepaint(window, cx);
         });
+        // A split pane or slide can expose only part of 3000. Publish the
+        // original contour with its actual scissor until the visible area is empty.
+        let viewport = Bounds::new(point(px(0.), px(0.)), window.viewport_size());
+        {
+            let mut shell = self.bounds.borrow_mut();
+            *shell = (*shell).and_then(|face| face.clipped(mask, viewport));
+        }
         if let Some((shell, attachment)) = &self.pane_glass {
-            // 3000/3001 have no per-pane scissor in the optical pass. During
-            // a clipped slide or relayout publish only wholly owned surfaces.
-            let inside = |bounds: Bounds<Pixels>| bounds.left() >= mask.left() && bounds.right() <= mask.right()
-                && bounds.top() >= mask.top() && bounds.bottom() <= mask.bottom();
-            let mut shell = shell.borrow_mut();
+            // 3001 still has no separate optical scissor. Retire just that
+            // attachment when its full glass extends outside the pane.
+            let visible = mask.intersect(&viewport);
+            let inside = |bounds: Bounds<Pixels>| bounds.left() >= visible.left() && bounds.right() <= visible.right()
+                && bounds.top() >= visible.top() && bounds.bottom() <= visible.bottom();
             let mut attachment = attachment.borrow_mut();
-            if shell.is_some_and(|s| !inside(s.bounds)) { *shell = None; }
-            if shell.is_none() || attachment.geometry.is_some_and(|g| !inside(g.glass)) {
+            if shell.borrow().is_none() || attachment.geometry.is_some_and(|g| !inside(g.glass)) {
                 attachment.geometry = None;
             }
         }

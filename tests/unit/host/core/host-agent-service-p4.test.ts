@@ -123,7 +123,7 @@ async function openModelRuntime(kind: 'saved' | 'prepared') {
   const abortEntered = deferred<void>(), abortReceipt = deferred<void>()
   const sdkAbort = vi.spyOn(AgentBridge.prototype, 'abortNativeConversation').mockImplementation((scoped, id) => {
     expect(scoped).toEqual(actual)
-    expect(id).toBe(live.backendId)
+    expect(id).toBe(kind === 'prepared' ? live.backendId : undefined)
     abortEntered.resolve()
     return abortReceipt.promise
   })
@@ -198,7 +198,7 @@ it.each(['snapshot', 'setThinking'] as const)('preserves prepared %s through Sto
     expect(h.sdkAbort).toHaveBeenCalledOnce()
     h.sendReceipt.resolve()
     await expect(sending).resolves.toMatchObject({ phase: 'accepted', target: h.actual })
-    await expect(h.models('snapshot', {}, h.actual)).rejects.toThrow('pending')
+    await expect(h.models(operation, operation === 'snapshot' ? {} : h.thinkingArgs, h.actual)).rejects.toThrow('pending')
     receipt.resolve()
     await expect(action).resolves.toMatchObject({ operation, target: h.target, payload: { availability: 'available',
       backendId: h.modelArgs.backendId, thinking: operation === 'snapshot' ? 'low' : 'high' } })

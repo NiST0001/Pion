@@ -15,14 +15,6 @@ export interface TerminalOpenGuard {
   assertCurrent(): void
 }
 
-const MAX_OUTPUT = 256 * 1024
-/** Keep UTF-16 pairs intact when bounding the existing replay ring. */
-function tail(value: string): string {
-  let start = Math.max(0, value.length - MAX_OUTPUT)
-  if (start && /[\uDC00-\uDFFF]/.test(value[start]) && /[\uD800-\uDBFF]/.test(value[start - 1])) start++
-  return value.slice(start)
-}
-const MAX_JOURNAL_SEGMENTS = 128
 export interface TerminalReadResult {
   sequence: number
   data: string
@@ -30,17 +22,13 @@ export interface TerminalReadResult {
   lostOutput: boolean
   exitCode?: number
 }
-const MAX_TERMINALS = 8
 const MAX_EXITED_SNAPSHOTS = 8
 interface RecordEntry {
   owner: number
   snapshot: TerminalSnapshot
   pty: IPty
   pending: string
-  truncated: boolean
-  replayTruncated: boolean
   journal: TerminalUpdate[]
-  journalLength: number
   timer?: ReturnType<typeof setTimeout>
   dataSubscription?: { dispose(): void }
   exitSubscription?: { dispose(): void }
@@ -108,7 +96,7 @@ export class TerminalService {
     const { sequence, output, exitCode } = entry.snapshot
     if (!Number.isSafeInteger(after) || after < 0 || after > sequence) throw new Error('terminal.invalid-sequence')
     if (entry.snapshot.exitCode !== undefined) this.cacheExited(entry)
-    if (after === 0) return { sequence, data: output, reset: true, lostOutput: entry.replayTruncated, exitCode }
+    if (after === 0) return { sequence, data: output, reset: true, lostOutput: false, exitCode }
     if (after === sequence) return { sequence, data: '', reset: false, lostOutput: false, exitCode }
     const updates = entry.journal.filter(update => update.sequence > after)
     if (updates[0]?.sequence !== after + 1 || updates.at(-1)?.sequence !== sequence || updates.some(update => update.reset)) {
@@ -117,7 +105,7 @@ export class TerminalService {
     return { sequence, data: updates.map(update => update.data).join(''), reset: false, lostOutput: false, exitCode }
   }
 
-  /** Kill requests retain the original exit listener and quota until onExit. */
+  /** Kill requests retain the original exit listener until onExit. */
   async closeAndWait(owner: number, id: string): Promise<void> {
     const entry = this.get(owner, id)
     this.disposeEntry(entry)
@@ -167,9 +155,6 @@ export class TerminalService {
     const { spawn } = await this.loadPty()
     guard?.assertCurrent()
     this.assertOwner(owner)
-    if ([...this.entries.values(), ...this.closing.values()].filter((entry) => entry.owner === owner && entry.snapshot.exitCode === undefined).length >= MAX_TERMINALS) {
-      throw new Error('最多运行 8 个项目终端，请先结束不再使用的终端并等待退出')
-    }
     const shell = process.platform === 'win32' ? process.env.ComSpec || 'cmd.exe' : process.env.SHELL || '/bin/bash'
     const env = Object.fromEntries(Object.entries(process.env).filter((pair): pair is [string, string] => typeof pair[1] === 'string'))
     delete env.ELECTRON_RUN_AS_NODE
@@ -180,13 +165,12 @@ export class TerminalService {
     const closed = new Promise<void>((done) => { confirmClosed = done })
     const entry: RecordEntry = {
       owner, pty, snapshot: { id: randomUUID(), cwd, shell, output: '', sequence: 0 },
-      pending: '', truncated: false, replayTruncated: false, journal: [], journalLength: 0, closed, confirmClosed
+      pending: '', journal: [], closed, confirmClosed
     }
     this.entries.set(entry.snapshot.id, entry)
     entry.dataSubscription = pty.onData((data) => {
       if (this.entries.get(entry.snapshot.id) !== entry || entry.snapshot.exitCode !== undefined) return
       entry.pending += data
-      if (entry.pending.length > MAX_OUTPUT) { entry.pending = tail(entry.pending); entry.truncated = true }
       if (!entry.timer) entry.timer = setTimeout(() => this.flush(entry), 32)
     })
     entry.exitSubscription = pty.onExit(({ exitCode }) => {
@@ -210,16 +194,10 @@ export class TerminalService {
     const data = entry.pending
     entry.pending = ''
     const output = entry.snapshot.output + data
-    entry.replayTruncated ||= entry.truncated || output.length > MAX_OUTPUT
-    entry.snapshot.output = tail(output)
+    entry.snapshot.output = output
     const update: TerminalUpdate = { id: entry.snapshot.id, sequence: ++entry.snapshot.sequence, data,
-      reset: entry.truncated || undefined, exitCode: entry.snapshot.exitCode }
+      exitCode: entry.snapshot.exitCode }
     entry.journal.push(update)
-    entry.journalLength += data.length
-    while (entry.journal.length > MAX_JOURNAL_SEGMENTS || entry.journalLength > MAX_OUTPUT) {
-      entry.journalLength -= entry.journal.shift()!.data.length
-    }
-    entry.truncated = false
     const owner = this.owners.get(entry.owner)
     // A disappearing UI sink must leave the PTY lifecycle and exit accounting intact.
     try { if (owner && !owner.isDestroyed()) owner.send(IPC_EVENTS.TerminalData, update) } catch { /* private replay remains available */ }
@@ -227,7 +205,7 @@ export class TerminalService {
 
   write(owner: number, id: string, data: string): void {
     const entry = this.get(owner, id)
-    if (typeof data !== 'string' || data.length > 64 * 1024) throw new Error('终端输入过大')
+    if (typeof data !== 'string') throw new Error('终端输入无效')
     if (entry.snapshot.exitCode !== undefined) throw new Error('终端已经退出')
     entry.pty.write(data)
   }
@@ -246,7 +224,7 @@ export class TerminalService {
     entry.dataSubscription?.dispose()
     entry.dataSubscription = undefined
     if (entry.snapshot.exitCode !== undefined) return
-    // Keep the exit listener and quota slot until this PTY actually exits.
+    // Keep the exit listener and owner until this PTY actually exits.
     this.closing.set(entry.snapshot.id, entry)
     try { entry.pty.kill() } catch { /* retain the unconfirmed closing entry */ }
   }
@@ -297,6 +275,6 @@ export class TerminalService {
     return entry
   }
   private size(value: number, fallback: number): number {
-    return Number.isFinite(value) ? Math.max(2, Math.min(500, Math.floor(value))) : fallback
+    return Number.isFinite(value) ? Math.max(2, Math.floor(value)) : fallback
   }
 }

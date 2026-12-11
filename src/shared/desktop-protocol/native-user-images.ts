@@ -1,7 +1,6 @@
 import type { NativeAttachmentPreviewResponse } from './native-attachment-preview'
 
 export const NATIVE_USER_IMAGES = '_pionUserImages'
-export const NATIVE_USER_IMAGE_LIMITS = Object.freeze({ perMessage: 4, wireBytes: 96 * 1024 })
 
 /** Display-only receipt on a verified native history page's user message. */
 export interface NativeUserImages {
@@ -12,6 +11,6 @@ export interface NativeUserImages {
     /** Independently generated PNG; null represents unavailable preview pixels. */
     thumbnail: NativeAttachmentPreviewResponse['thumbnail'] | null
   }>
-  /** Additional eligible image blocks beyond the per-message display cap. */
+  /** Eligible image blocks whose preview is unavailable. */
   omitted: number
 }

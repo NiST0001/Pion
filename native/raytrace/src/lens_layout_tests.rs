@@ -29,22 +29,32 @@ fn checked_vulkan_stage_layout() {
     use naga::{back::{pipeline_constants, spv}, valid::{Capabilities, ValidationFlags, Validator}};
     use std::{io::Write, process::{Command, Stdio}};
     let resolve = resolve_source();
-    let plain_bindings = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18];
+    let plain_bindings = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 17, 18, 19];
     let mut lens_modules = std::collections::HashSet::new();
-    for (wgsl, entry, bindings, off) in [
-        (MIXED, "mixed", &[0,1][..], false),
-        (FROST_SOURCE, "frost_seed", &[0,1,2,3,4], false),
-        (FROST_SOURCE, "frost_reduce", &[3,5,7], false),
-        (SCREEN, LENS_ENTRY, plain_bindings, false),
-        (SCREEN, LENS_ENTRY, plain_bindings, true),
-        (&resolve, "vs_main", &[0,1,2,3,4,5,14,15,17,18], false),
-        (&resolve, "fs_main", &[0,1,2,3,4,5,14,15,17,18], false),
+    let mut frost_seed_modules = std::collections::HashSet::new();
+    for (wgsl, entry, bindings, off, replay, resolve_mode) in [
+        (MIXED, "mixed", &[0,1][..], false, false, 0),
+        (FROST_SOURCE, "frost_seed", &[0,1,2,3,4], false, false, 0),
+        (FROST_SOURCE, "frost_seed", &[0,1,2,3,4], false, true, 0),
+        (FROST_SOURCE, "frost_reduce", &[3,5,7], false, false, 0),
+        (SCREEN, LENS_ENTRY, plain_bindings, false, false, 0),
+        (SCREEN, LENS_ENTRY, plain_bindings, true, false, 0),
+        (&resolve, "vs_main", &[0,1,2,3,4,5,14,15,17,18], false, false, 0),
+        (&resolve, "fs_main", &[0,1,2,3,4,5,14,15,17,18], false, false, 0),
+        (&resolve, "fs_main", &[0,1,2,3,4,5,14,15,17,18], false, false, 1),
+        (&resolve, "fs_main", &[0,1,2,3,4,5,14,15,17,18], false, false, 2),
     ] {
         let module = naga::front::wgsl::parse_str(wgsl).unwrap();
         let info = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).unwrap();
         let stage = module.entry_points.iter().find(|ep| ep.name == entry).unwrap().stage;
         let mut constants = naga::back::PipelineConstants::default();
         if off { constants.insert("LENS_GLASS_REFLECTIONS".into(), 0.0); }
+        if entry == "frost_seed" { constants.insert("FROST_REPLAY_SOURCE".into(), f64::from(u32::from(replay))); }
+        if resolve_mode != 0 { constants.insert("LAYERED_RESOLVE_MODE".into(), f64::from(resolve_mode)); }
+        if wgsl != MIXED {
+            let binding = if wgsl == FROST_SOURCE { 1 } else { 14 };
+            crate::shader_tests::assert_lens_input(&module, binding);
+        }
         let (module, info) = pipeline_constants::process_overrides(&module, &info, Some((stage, entry)), &constants).unwrap();
         for (version, env, init) in [(5, "vulkan1.2", spv::ZeroInitializeWorkgroupMemoryMode::Polyfill),
                                      (6, "vulkan1.3", spv::ZeroInitializeWorkgroupMemoryMode::Native)] {
@@ -60,13 +70,17 @@ fn checked_vulkan_stage_layout() {
                 .stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spirv-val");
             child.stdin.take().unwrap().write_all(bytemuck::cast_slice(&words)).unwrap();
             let out = child.wait_with_output().unwrap();
-            assert!(out.status.success(), "{env} {entry} bindings={bindings:?} reflection_off={off}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{env} {entry} bindings={bindings:?} reflection_off={off} replay={replay}: {}", String::from_utf8_lossy(&out.stderr));
+            if entry == "frost_seed" {
+                assert!(frost_seed_modules.insert((env, words.clone())), "duplicate {env} Frost seed binary: replay={replay}");
+            }
             if entry == LENS_ENTRY {
                 assert!(lens_modules.insert((env, words)), "duplicate {env} lens binary: bindings={bindings:?} off={off}");
             }
         }
     }
     assert_eq!(lens_modules.len(), 4);
+    assert_eq!(frost_seed_modules.len(), 4);
 }
 
 #[cfg(target_os = "linux")]
@@ -156,11 +170,13 @@ fn software_layout_round_trip_and_frost_pixels() {
     let inputs = bind(&device, &main_layout, vec![data.as_entire_binding(), wgpu::BindingResource::TextureView(&src_view)]);
     let frost = FrostPipelines::new(&device);
     // The wall seed still reads wallpaper even with the live replay mask and
-    // crop coordinates shared by the composed seed, because it binds no atlas.
+    // crop coordinates and the actual atlas shared by the replay seed: the
+    // explicit FROST_REPLAY_SOURCE override alone selects the source.
     let uniform = init(bytemuck::bytes_of(&GpuUniforms { viewport: [W,H,0,0],
         glass_optics: [0.0, 0.0, 0.0, 1.0], ..Default::default() }), wgpu::BufferUsages::UNIFORM);
-    let crop_input = init(bytemuck::cast_slice(&[[0u32,0,0,1],[cx,cy,cw,ch],[0;4]]),wgpu::BufferUsages::UNIFORM);
-    let seed = FrostFrame::bind_source(&device,&frost,&uniform,&crop_input,&src_view,&dst_view,&src_view);
+    let crop_input = init(bytemuck::cast_slice(&[[0u32,0,0,1],[cx,cy,cw,ch],[0;4],[0;4],[0;4]]),wgpu::BufferUsages::UNIFORM);
+    assert_eq!(crop_input.size(), 80);
+    let seed = FrostFrame::bind_source(&device,&frost,&uniform,&crop_input,&src_view,&dst_view,&crop_view);
     let composed_seed = FrostFrame::bind_source(&device,&frost,&uniform,&crop_input,&src_view,&composed_dst_view,&crop_view);
     let buffer_len = bytes.len() as u64;
     let seed_bytes = u64::from(H/2)*256;
@@ -169,7 +185,7 @@ fn software_layout_round_trip_and_frost_pixels() {
     let mut encoder = device.create_command_encoder(&Default::default());
     for (p,g,x,y) in [(&pipeline,&inputs,W.div_ceil(4),H),
         (&frost.seed,&seed,(W/2).div_ceil(8),(H/2).div_ceil(4)),
-        (&frost.seed,&composed_seed,(W/2).div_ceil(8),(H/2).div_ceil(4))] {
+        (&frost.seed_replay,&composed_seed,(W/2).div_ceil(8),(H/2).div_ceil(4))] {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(p); pass.set_bind_group(0,g,&[]); pass.dispatch_workgroups(x,y,1);
     }

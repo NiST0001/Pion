@@ -1,0 +1,1186 @@
+{
+  "id": "S40",
+  "name": "RustDock与导航Markdown",
+  "files": [
+    {
+      "file": "native/gpui/src/dock_host.rs",
+      "lines": 824,
+      "sha256": "cbd556419dfa47c3e1f7b2da5deede296f72f92adc54ca4a01d3be0fb2b32ce7",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 24,
+      "start": 1,
+      "end": 824,
+      "candidates": [
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if next==self.layout { return false; }"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(divider) = next.dividers().into_iter().find(|d| d.path == path) else { return false; };"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !profile.dock.resize(retained, f64::from(divider.ratio)) { return false; }"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.enabled || self.drag != Some(source) || !self.layout.fits(area) { return None; }"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Ok(metadata) = Metadata::parse(value) else { return false; };"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(profile) = &mut s.profile else { return false; };"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if profile.edited || profile.expected.is_some() { return false; }"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if s.bounds==Some(bounds) { return false; }"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !s.can_close() { return false; }"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(d)=shown.dividers().into_iter().find(|d| d.path==path) else { return false; };"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some([x,y])=s.normalized(at) else { return false; };"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(d.rect.x..=d.rect.x+d.rect.w).contains(&x) || !(d.rect.y..=d.rect.y+d.rect.h).contains(&y) { return false; }"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| grab.abs()*span > half + HIT_SLOP { return false; }"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 272,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let r=s.resize.as_mut().unwrap(); if next==r.pose { return false; } r.pose=next; true"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let mut s=self.0.borrow_mut(); let Some(resize) = &s.resize else { return false; };"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let mut s=self.0.borrow_mut(); if !s.can_close() { return false; }"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(d)=s.shown().dividers().into_iter().find(|d| d.path==path) else { return false; };"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let delta=match (d.axis,key) { (Axis::X,\"left\")|(Axis::Y,\"up\")=>-0.04,(Axis::X,\"right\")|(Axis::Y,\"down\")=>0.04,_=>return false };"
+        },
+        {
+          "line": 286,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let mut s=self.0.borrow_mut(); if !s.can_close() { return false; }"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !s.can_close() { return None; }"
+        },
+        {
+          "line": 355,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Some(ticket) = tickets.get().checked_add(1) else { return; };"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((ticket, method, _)) = &self.flight else { return false; };"
+        },
+        {
+          "line": 365,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return false,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/dock_view.rs",
+      "lines": 760,
+      "sha256": "231d5f243d44659de429768dd51fb3a315682e78ee4cc2385e18e9d2a107d8ff",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 760,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/layout/display.rs",
+      "lines": 164,
+      "sha256": "96dd343028adb975b1192d30110c7b57495862794853a5c52e5de5fb7bebad0f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 23,
+      "start": 1,
+      "end": 164,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "v.as_u64().filter(|v| *v <= 9_007_199_254_740_991).ok_or(\"display count\")"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if depth > 4 { return Err(\"display layout depth\"); }"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let p = v[\"panel\"].as_str().filter(|p| PANELS.contains(p)).ok_or(\"display panel\")?;"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if seen.iter().any(|s| s == p) { return Err(\"display duplicate panel\"); }"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let axis = v[\"axis\"].as_str().filter(|a| matches!(*a, \"x\" | \"y\")).ok_or(\"display axis\")?;"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ratio = v[\"ratio\"].as_f64().filter(|r| r.is_finite() && (0.08..=0.92).contains(r)).ok_or(\"display ratio\")?;"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "v.get(k).map(|v| v.as_bool().ok_or(\"display boolean\")).transpose()"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| v[\"version\"] != 1 { return Err(\"display schema\"); }"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ready = match v[\"state\"].as_str() { Some(\"ready\") => true, Some(\"absent\") => false, _ => return Err(\"display state\") };"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Some(v[\"themeId\"].as_str().filter(|s| s.len() <= 128 && !s.contains('\\0')).ok_or(\"display theme\")?.to_owned())"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !optional_keys(vis, &PANELS) { return Err(\"display visibility\"); }"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if boolean(vis, \"chat\")? == Some(false) { return Err(\"chat must remain visible\"); }"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let l = &v[\"layout\"]; if !exact(l, &[\"version\", \"root\"]) || l[\"version\"] != 3 { return Err(\"display layout version\"); }"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if seen.len() != PANELS.len() { return Err(\"display missing panel\"); } Some(node)"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !optional_keys(p, &[\"showDuration\", \"showCost\", \"historyNavGap\", \"historyNavMaxVisible\", \"sessionPreviewDensity\"]) { return Err(\"display preferences\"); }"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "history_nav_gap: p.get(\"historyNavGap\").map(|v| v.as_f64().filter(|n| n.is_finite() && (2.0..=16.0).contains(n)).ok_or(\"display gap\")).transpose()?,"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "session_preview_density: p.get(\"sessionPreviewDensity\").map(|v| v.as_str().filter(|s| matches!(*s, \"compact\" | \"comfortable\" | \"detailed\")).map(str::to_owned).ok_or(\"display density\")).transpose()?,"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !exact(preserved, &[\"favorites\", \"sort\", \"reading\", \"unsupported\"]) { return Err(\"display preserved\"); }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let unsupported = preserved[\"unsupported\"].as_array().filter(|a| a.len() <= 256).ok_or(\"display unsupported\")?.iter()"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".map(|v| v.as_str().filter(|s| matches!(*s, \"layout-metadata-only\" | \"legacy-reading-reference\" | \"legacy-preference\")).map(str::to_owned).ok_or(\"display unsupported field\"))"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.pending.is_some_and(|r| r.ticket == ticket) { return false; }"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.pending = None; self.failed = true;"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.pending.is_some_and(|(r, _)| r == receipt) { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/layout/display_collections.rs",
+      "lines": 124,
+      "sha256": "817b20829d491da8b535f458731943e9575abd002ce9b18aca575ac9e1464ce5",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 25,
+      "start": 1,
+      "end": 124,
+      "candidates": [
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.receipt != Some(receipt) || receipt != current || self.snapshot.is_some() { return Err(\"stale display snapshot\"); }"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !exact(v, &[\"version\", \"kind\", \"snapshotId\", \"totalFavorites\", \"totalSort\", \"display\"]) || v[\"version\"] != 1 || v[\"kind\"] != \"snapshot\" { return Err(\"display snapshot schema\"); }"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let id = text(&v[\"snapshotId\"]).filter(|s| s.len() == 36 && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')).ok_or(\"display snapshot id\")?;"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let count = |v: &Value| v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or(\"display collection count\");"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if metadata.favorites != totals[0] as u64 || metadata.sort > totals[1] as u64 { return Err(\"display collection mismatch\"); }"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.receipt != Some(receipt) || receipt != current || self.pending.is_some() { return None; }"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else if self.sort.len() < self.totals[1] { (1, self.sort.len()) } else { return None; };"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.receipt != Some(receipt) || receipt != current { return Err(\"stale display page\"); }"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (kind, offset) = self.pending.ok_or(\"unexpected display page\")?;"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| v[\"total\"].as_u64() != Some(self.totals[kind] as u64) { return Err(\"display page schema\"); }"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let items = v[\"items\"].as_array().filter(|a| !a.is_empty() && a.len() <= 64 && offset + a.len() <= self.totals[kind]).ok_or(\"display page items\")?;"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if if next == self.totals[kind] { !v[\"nextOffset\"].is_null() } else { v[\"nextOffset\"].as_u64() != Some(next as u64) } { return Err(\"display page cursor\"); }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let parsed = items.iter().map(|v| text(v).map(str::to_owned).ok_or(\"display favorite\")).collect::<Result<Vec<_>, _>>()?;"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !exact(item, &[\"key\", \"order\"]) { return Err(\"display sort\"); }"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let key = text(&item[\"key\"]).ok_or(\"display sort key\")?;"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !valid { return Err(\"display sort order\"); }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.favorites.len() != self.totals[0] || self.sort.len() != self.totals[1] { return false; }"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(metadata) = self.metadata.take() else { return false; };"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(current) = current.as_object_mut() else { return false; };"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(next) = order.as_object() else { return false; };"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(target) = target.as_array_mut() else { return false; };"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(paths) = paths.as_array() else { return false; }; target.extend(paths.iter().cloned());"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(current) = current.as_array_mut() else { return false; };"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(next) = order.as_array() else { return false; }; current.extend(next.iter().cloned());"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if merged.len() as u64 != metadata.sort { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/layout/dock.rs",
+      "lines": 108,
+      "sha256": "97e4ec89b0785f36c2649e9ab4de41e746252265139ef21488cf1d431735736c",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 108,
+      "candidates": [
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if a == b || !self.shown(a) || !self.shown(b) { return false; }"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if path == 0 { return None; }"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let DockNode::Split { first, second, .. } = node_at(node, path / 2)? else { return None; };"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(DockNode::Split { ratio: current, .. }) = node_at(&mut self.root, path) else { return false; };"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ratio.is_finite() { return false; }"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if *current == ratio { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/native_chat_selection.rs",
+      "lines": 313,
+      "sha256": "063552c9ec5f7c7f2013e2272126914fc4b914e91a144efc99c3494c522e11e1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 313,
+      "candidates": [
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.admitted(window, cx) || !self.focus.is_focused(window) || (self.composing)(window, cx) { return false; }"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if text.is_empty() { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/native_command_intent.rs",
+      "lines": 88,
+      "sha256": "23005263a04669f61a1bbca8753a4178be34205b95a66903435ce22f23358a5b",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 88,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "\"usage\" => Self::Usage, _ => return None })"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Self::Verify => crate::p4_verification::DOMAIN, Self::Usage => \"usage\", _ => return None })"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(v) = value.as_object() else { return false; };"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if v.keys().any(|k| ![\"kind\", \"target\", \"ownerId\", \"intentRevision\", \"argument\", \"authIntent\"].contains(&k.as_str())) { return false; }"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if response.connection_epoch != self.epoch || response.method != self.method { return None; }"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"target\"] != self.target { return None; }"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"domain\"] != \"commands\" || value[\"operation\"] != \"execute\" || value[\"intentRevision\"] != *intent { return None; }"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.intent.as_ref().is_some_and(|intent| payload[\"navigation\"][\"intentRevision\"] != *intent) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/native_markdown_blocks.rs",
+      "lines": 498,
+      "sha256": "bef85068ed2fbe95195ad19bdbe9e17f5da4c7e4e5a45ed5c50f5b0bb2869111",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 498,
+      "candidates": [
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Node::ListItem(item) = child else { return None; };"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Node::TableRow(row) = row else { return None; };"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Node::Definition(_) => return None,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/native_markdown_reveal.rs",
+      "lines": 549,
+      "sha256": "295045e5f9332a825537a80594475740024ebc1035d0d4ff882c29c2288da352",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 549,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const FRAME_BUDGET: usize = 64;"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const LEAF_ACTIVE_LIMIT: usize = 256;"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if *budget == 0 || self.active.len() >= LEAF_ACTIVE_LIMIT || *tail >= now + LOOKAHEAD { break; }"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let mut budget = FRAME_BUDGET;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/pending_navigation.rs",
+      "lines": 113,
+      "sha256": "e5c4251e47600eec1159ec5a295b2bd19cb63e3519c65346597adb5052a861ee",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 113,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"source\"] == \"provider-auth\" || value[\"scope\"] == \"global\" || value[\"secret\"] == true { return None; }"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(array) = value.as_array() else { return false; };"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if requests.insert(id.into(), session.clone()).is_some_and(|old| old != session) { return false; }"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Some(next) = self.revisions.get(&kind).copied().unwrap_or(0).checked_add(1) else { return; };"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let revision = self.revisions.get(&kind).copied().unwrap_or(0).checked_add(1)?;"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(flight) = self.flights.get(&response.ticket) else { return false; };"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if flight.epoch != response.connection_epoch || flight.kind.method() != response.method { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/project_catalog.rs",
+      "lines": 550,
+      "sha256": "b6b419001f4fe3f0d706a05177b7247a170f223da58d61f5966fbe573aa07009",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 23,
+      "start": 1,
+      "end": 550,
+      "candidates": [
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return None; }"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if items.len() > PAGE_ITEMS { return None; }"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let end = self.offset.checked_add(items.len() as u64)?;"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if end > SAFE_INTEGER { return None; }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !last && (items.is_empty() || value[\"nextOffset\"].as_u64() != Some(end)) { return None; }"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if last && self.result.catalog.projects.iter().any(|project| project.branches.is_empty()) { return None; }"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.projects.contains_key(cwd) || self.branches.contains_key(cwd) { return None; }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.projects.get(cwd).is_some_and(|root| *root != p) { return None; }"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "\"kind\" | \"cwd\" | \"path\" | \"id\" | \"label\" | \"mtime\" | \"totalTokens\")) { return None; }"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.result.sessions.contains_key(path) { return None; }"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() { return None; }"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if *flag { return None; }"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if *flag { return None; }"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !enabled && self.epoch.is_none() { return false; }"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if matches!(self.state, State::Retired) { return false; }"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.pending.is_some() || !matches!(self.state, State::Queued | State::Loading(_)) { return false; }"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Some(ticket) = tickets.get().checked_add(1).filter(|n| *n <= SAFE_INTEGER) else {"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(receipt) = self.pending.take() else { return false; };"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let State::Loading(scan) = &mut self.state else { return false; };"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn retire(&mut self) { self.state = State::Retired; }"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.epoch.is_none() || matches!(self.state, State::Retired) { return false; }"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workspace_dock.rs",
+      "lines": 686,
+      "sha256": "492e20642089e3699b9ba7e7a456257b0c53ba53a2b6ec72d0b9eb4c01013a5a",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 23,
+      "start": 1,
+      "end": 686,
+      "candidates": [
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_DIVIDERS: usize = 4;"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_RATIO: f32 = 0.92;"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if source_path == target_path { return None; }"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else { return None; };"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "limit"
+          ],
+          "text": "(next != *self && next.dividers().len() <= MAX_DIVIDERS && next.fits(area)).then_some(next)"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ratio.is_finite() || area.into_iter().any(|n| !n.is_finite() || n <= 0.) { return None; }"
+        },
+        {
+          "line": 298,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.0.locate(path, area.map(f64::from), [[0.; 2]; 2])? else { return None; };"
+        },
+        {
+          "line": 302,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let hi = (1. - second.minimum(b)[i] / span[i]).min(f64::from(MAX_RATIO));"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if lo > hi { return None; }"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Node::Split { ratio: current, .. } = next.0.at_mut(path)? else { return None; };"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.get(\"version\")?.as_u64()? != VERSION { return None; }"
+        },
+        {
+          "line": 313,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let node = Node::from_json(value.get(\"root\")?, &mut seen, MAX_DIVIDERS)?;"
+        },
+        {
+          "line": 317,
+          "kinds": [
+            "limit"
+          ],
+          "text": "(valid_tabs && layout.dividers().len() <= MAX_DIVIDERS).then_some(layout)"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if old_panels.len() != panels.len() + 1 { return None; }"
+        },
+        {
+          "line": 372,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if path < 2 { return None; }"
+        },
+        {
+          "line": 406,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Self::Split { axis, ratio, first, second } = self else { return None; };"
+        },
+        {
+          "line": 417,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Self::Split { first, second, .. } = self else { return None; };"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Self::Split { axis, first, second, .. } = parent else { return None; };"
+        },
+        {
+          "line": 454,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Self::Group { tabs, .. } = closed.as_ref() else { return None; };"
+        },
+        {
+          "line": 494,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ids.is_empty() || ids.len() > ALL_TABS.len() - seen.len() { return None; }"
+        },
+        {
+          "line": 498,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if seen.contains(&id) { return None; }"
+        },
+        {
+          "line": 507,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let axis = match v.get(\"axis\")?.as_str()? { \"x\" => Axis::X, \"y\" => Axis::Y, _ => return None };"
+        },
+        {
+          "line": 509,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if !(MIN_RATIO..=MAX_RATIO).contains(&ratio) { return None; }"
+        }
+      ]
+    }
+  ]
+}

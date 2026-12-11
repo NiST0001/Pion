@@ -103,7 +103,7 @@ impl ProjectNavigation {
         });
         let observe = cx.observe_in(&input, window, |view, input, window, cx| {
             let marked = input.update(cx, |editor, cx| editor.marked_text_range(window, cx).is_some());
-            view.project.saw_preedit |= marked;
+            view.project.saw_preedit = marked;
         });
         let events = cx.subscribe_in(&input, window, |view, input, event: &InputEvent, window, cx| {
             if !matches!(event, InputEvent::Change) { return; }
@@ -145,13 +145,12 @@ impl SidebarView {
         self.project.input.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    /// `admit` consumes a recently observed preedit only after higher-priority gates pass.
-    pub(crate) fn project_composing(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
+    /// Read the focused input's current marked text for this gesture.
+    pub(crate) fn project_composing(&mut self, window: &mut Window, cx: &mut Context<Self>, _admit: bool) -> bool {
         let focused = self.project_input_focused(window, cx);
         let marked = focused && self.project.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
-        let blocked = focused && (marked || self.project.saw_preedit);
-        if admit || !focused { self.project.saw_preedit = marked; }
-        blocked
+        self.project.saw_preedit = marked;
+        marked
     }
 
     pub(super) fn guard_project_press(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {

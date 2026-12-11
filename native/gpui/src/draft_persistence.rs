@@ -9,11 +9,11 @@ impl DraftKey {
         let o = v.as_object()?;
         if o.len() != 4 || !["cwd", "sessionPath", "sessionId", "localDraftId"].iter().all(|k| o.contains_key(*k)) { return None; }
         let cwd = v["cwd"].as_str()?.to_owned();
-        let nullable = |k: &str| if v[k].is_null() { Some(None) } else { v[k].as_str().filter(|s| !s.is_empty() && !s.contains('\0')).map(|s| Some(s.to_owned())) };
+        let nullable = |k: &str| if v[k].is_null() { Some(None) } else { v[k].as_str().filter(|s| !s.is_empty() && (k != "sessionPath" || !s.contains('\0'))).map(|s| Some(s.to_owned())) };
         let key = Self { cwd, session_path: nullable("sessionPath")?, session_id: nullable("sessionId")?, local_draft_id: nullable("localDraftId")? };
-        if !key.cwd.starts_with('/') || key.cwd.contains('\0') || key.cwd.encode_utf16().count() > 4096 { return None; }
+        if !key.cwd.starts_with('/') || key.cwd.contains('\0') { return None; }
         match &key.session_path {
-            Some(p) if p.starts_with('/') && p.encode_utf16().count() <= 4096 && key.session_id.is_some() && key.local_draft_id.is_none() => Some(key),
+            Some(p) if p.starts_with('/') && key.session_id.is_some() && key.local_draft_id.is_none() => Some(key),
             None if key.session_id.is_none() && key.local_draft_id.as_deref().is_some_and(uuid_v4) => Some(key), _ => None,
         }
     }
@@ -131,13 +131,13 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
     if !t.as_object().is_some_and(|o| o.len() == 4 && ["cwd", "sessionPath", "sessionId", "selectionRevision"].iter().all(|k| o.contains_key(*k)))
         || t["cwd"] != key.cwd || !t["selectionRevision"].as_u64().is_some_and(|n| n > 0 && n <= SAFE) { return false; }
     let target_identity_valid = (t["sessionPath"].is_null() && t["sessionId"].is_null())
-        || (t["sessionPath"].as_str().is_some_and(|p| p.starts_with('/') && !p.contains('\0') && p.encode_utf16().count() <= 4096)
-            && t["sessionId"].as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0')));
+        || (t["sessionPath"].as_str().is_some_and(|p| p.starts_with('/') && !p.contains('\0'))
+            && t["sessionId"].as_str().is_some_and(|s| !s.is_empty()));
     if !target_identity_valid || (method != AgentMethod::DraftsClear
         && (t["sessionPath"] != json!(key.session_path) || t["sessionId"] != json!(key.session_id))) { return false; }
     if !matches!(method, AgentMethod::DraftsLoad | AgentMethod::DraftsBind) && !p["expectedRevision"].as_u64().is_some_and(|n| n <= SAFE) { return false; }
-    let ids = |k: &str, prefix: &str| p[k].as_array().is_some_and(|a| a.len() <= 32 && a.iter().all(|id| id.as_str().and_then(|s| s.strip_prefix(prefix)).is_some_and(uuid_v4)) && a.iter().enumerate().all(|(i,x)| !a[..i].contains(x)));
-    method != AgentMethod::DraftsSave || (p["text"].as_str().is_some_and(|s| !s.contains('\0')) && ids("attachmentIds", "attachment-") && ids("referenceIds", "reference-"))
+    let ids = |k: &str, prefix: &str| p[k].as_array().is_some_and(|a| a.iter().all(|id| id.as_str().and_then(|s| s.strip_prefix(prefix)).is_some_and(uuid_v4)) && a.iter().enumerate().all(|(i,x)| !a[..i].contains(x)));
+    method != AgentMethod::DraftsSave || (p["text"].is_string() && ids("attachmentIds", "attachment-") && ids("referenceIds", "reference-"))
 }
 #[cfg(test)] mod tests {
     use super::*;
@@ -148,6 +148,24 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
             "expectedRevision":0,"text":"界".repeat(17_000),"attachmentIds":[],"referenceIds":[]});
         assert!(valid_params(AgentMethod::DraftsSave, &p));
         p["text"] = json!("invalid\0text");
+        assert!(valid_params(AgentMethod::DraftsSave, &p));
+    }
+    #[test] fn consumers_final_drafts_keep_actual_ids_paths_and_cas() {
+        let path = format!("/{}", "x".repeat(5000));
+        let mut p = json!({"key":{"cwd":path,"sessionPath":null,"sessionId":null,
+            "localDraftId":"d80d353f-08d4-44f4-9c17-06f376b33c45"},
+            "target":{"cwd":path,"sessionPath":null,"sessionId":null,"selectionRevision":1},
+            "expectedRevision":0,"text":"body\0text","attachmentIds":[],"referenceIds":[]});
+        p["attachmentIds"] = json!((0..40).map(|n| format!("attachment-{n:08x}-08d4-44f4-9c17-06f376b33c45")).collect::<Vec<_>>());
+        assert!(valid_params(AgentMethod::DraftsSave, &p));
+        p["attachmentIds"][1] = p["attachmentIds"][0].clone();
+        assert!(!valid_params(AgentMethod::DraftsSave, &p));
+        p["attachmentIds"] = json!([]);
+        p["expectedRevision"] = json!(SAFE + 1);
+        assert!(!valid_params(AgentMethod::DraftsSave, &p));
+        p["expectedRevision"] = json!(0);
+        p["key"]["cwd"] = json!("/x\0y");
+        p["target"]["cwd"] = json!("/x\0y");
         assert!(!valid_params(AgentMethod::DraftsSave, &p));
     }
     #[test] fn list_pages_are_strict_transactional_and_reject_cursor_loops() {

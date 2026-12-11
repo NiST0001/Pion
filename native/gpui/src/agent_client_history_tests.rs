@@ -12,8 +12,8 @@ fn index(cursor:u64)->Value {
 }
 
 #[test]
-fn private_history_command_wakes_the_existing_guardian_and_shares_owner_budget() {
-    let (lane,commands,hints)=CommandLane::channel(32);
+fn private_history_command_wakes_the_existing_guardian_without_request_count_quota() {
+    let (lane,commands,hints)=CommandLane::channel();
     let port=HistoryReadPort {lane:Arc::downgrade(&lane),mode:AgentMode::ReadOnly};
     let require_send=|_:&dyn Send|{};
     require_send(&port);
@@ -23,30 +23,28 @@ fn private_history_command_wakes_the_existing_guardian_and_shares_owner_budget()
     assert!(commands.try_recv().is_err());assert!(hints.try_recv().is_err());
     drop(invalid);
 
-    // Simulate 27 other owner admissions, then use up the remaining ordinary
-    // slot. The original control reserve is still usable on the same queue.
-    let mut occupied=(0..27).map(|_|PendingSlot::reserve(&lane.pending,AgentMethod::Status).unwrap()).collect::<Vec<_>>();
+    let mut occupied=(0..100).map(|_|PendingSlot::reserve(&lane.pending,AgentMethod::Status).unwrap()).collect::<Vec<_>>();
     let mut future=Box::pin(port.read_page(page(Some(1))));
     require_send(&future);
     assert!(future.as_mut().poll(&mut cx).is_pending());
     assert!(hints.try_recv().is_ok());
     let Ok(CommandEntry::History {mut reply,..})=commands.try_recv() else {panic!("history command missing");};
     for _ in 0..4 {
-        assert!(PendingSlot::reserve(&lane.pending,AgentMethod::HistoryPage).is_err());
+        occupied.push(PendingSlot::reserve(&lane.pending,AgentMethod::HistoryPage).unwrap());
         occupied.push(PendingSlot::reserve(&lane.pending,AgentMethod::ClipboardAck).unwrap());
     }
-    assert!(PendingSlot::reserve(&lane.pending,AgentMethod::ClipboardAck).is_err());
+    occupied.push(PendingSlot::reserve(&lane.pending,AgentMethod::ClipboardAck).unwrap());
     reply.slot.commit();drop(future);drop(port);
-    assert_eq!(lane.pending.load(Ordering::Acquire),32);
+    assert_eq!(lane.pending.load(Ordering::Acquire),110);
     reply.settle(Ok(HistoryReadResponse {connection_epoch:1,id:2,result:Ok(Value::Null)}));
-    assert_eq!(lane.pending.load(Ordering::Acquire),31);
+    assert_eq!(lane.pending.load(Ordering::Acquire),109);
     drop(occupied);
     assert_eq!(lane.pending.load(Ordering::Acquire),0);
 }
 
 #[test]
 fn missing_private_reply_reports_transport_unknown_and_retains_wire_admission() {
-    let (lane,commands,_)=CommandLane::channel(32);
+    let (lane,commands,_)=CommandLane::channel();
     let port=HistoryReadPort {lane:Arc::downgrade(&lane),mode:AgentMode::Interactive};
     let mut cx=Context::from_waker(Waker::noop());
     let mut future=Box::pin(port.read_page(page(Some(1))));
@@ -62,7 +60,7 @@ fn missing_private_reply_reports_transport_unknown_and_retains_wire_admission() 
 
 #[test]
 fn retired_history_is_rejected_before_enqueue_and_before_allocating_a_wire_id() {
-    let (lane,commands,hints)=CommandLane::channel(32);
+    let (lane,commands,hints)=CommandLane::channel();
     let port=HistoryReadPort {lane:Arc::downgrade(&lane),mode:AgentMode::ReadOnly};
     let mut cx=Context::from_waker(Waker::noop());
     let already_retired=Arc::new(AtomicBool::new(true));

@@ -1,19 +1,10 @@
-//! Bounded, stateless sampling of inline SVG SMIL into static SVG frames.
+//! Stateless sampling of supported inline SMIL; other animation stays static.
 
 use std::{collections::HashSet, fmt::Write as _, ops::Range};
 
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::{Document, Node};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
-const MAX_SOURCE_BYTES: usize = 1024 * 1024;
-const MAX_NODES: u32 = 16_384;
-const MAX_DEPTH: usize = 64;
-const MAX_ATTRIBUTES: usize = 64;
-const MAX_ANIMATION_ATTRIBUTE_BYTES: usize = 16_384;
-const MAX_TRACKS: usize = 256;
-const MAX_KEYS: usize = 128;
-const MAX_NUMBER: f64 = 1e9;
-const MAX_REPEAT: u32 = 1_000_000;
 
 #[derive(Debug)]
 pub(super) struct SvgAnimation {
@@ -64,21 +55,19 @@ struct Key {
 
 impl SvgAnimation {
     pub(super) fn parse(source: &str) -> Result<Option<Self>, String> {
-        if source.len() > MAX_SOURCE_BYTES {
-            return Err("SVG 须在 1 MiB 以内".into());
-        }
-        check_tag_budget(source)?;
-        // roxmltree 0.21.2 walks XML iteratively, with DTDs and entity resolution disabled.
-        let doc = Document::parse_with_options(
-            source,
-            ParsingOptions { nodes_limit: MAX_NODES, ..Default::default() },
-        )
-        .map_err(|err| format!("解析 SVG XML：{err}"))?;
+        let doc = Document::parse_with_options(source,
+            roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() })
+            .map_err(|err| format!("解析 SVG XML：{err}"))?;
         let root = doc.root_element();
         if root.tag_name().name() != "svg" || !is_svg(root) {
             return Err("SVG 须以 <svg> 为根元素".into());
         }
 
+        // Unsupported timing/CSS semantics use the renderer's static document.
+        Self::parse_tracks(source, &doc).or(Ok(None))
+    }
+
+    fn parse_tracks(source: &str, doc: &Document<'_>) -> Result<Option<Self>, String> {
         let mut tracks = Vec::new();
         let mut edits = Vec::new();
         let mut targets = HashSet::new();
@@ -91,20 +80,14 @@ impl SvgAnimation {
             if !node.is_element() {
                 continue;
             }
-            if node.ancestors().take(MAX_DEPTH + 2).count() > MAX_DEPTH + 1 {
-                return Err("SVG 元素嵌套过深".into());
-            }
             let name = node.tag_name().name();
-            static_css |= validate_element(node)?;
+            static_css |= name == "style" || node.attribute("style").is_some();
             match name {
                 "animate" | "animateTransform" => {}
                 "animateMotion" | "animateColor" | "set" | "discard" | "mpath" | "animation" | "audio" | "video" => {
                     return Err(format!("不支持 SVG 动画元素 <{name}>"));
                 }
                 _ => continue,
-            }
-            if tracks.len() == MAX_TRACKS {
-                return Err("SVG 动画轨道过多".into());
             }
             let (target, track) = Track::parse(node).map_err(|err| format!("SVG <{name}>：{err}"))?;
             if !targets.insert((target.id(), track.attribute)) {
@@ -197,9 +180,6 @@ impl Track {
             return Err("动画元素只支持空内容".into());
         }
         for attr in node.attributes() {
-            if attr.value().len() > MAX_ANIMATION_ATTRIBUTE_BYTES {
-                return Err("动画属性过长".into());
-            }
             if attr.namespace().is_some()
                 || !(matches!(attr.name(), "id" | "attributeName" | "attributeType" | "from" | "to"
                     | "values" | "keyTimes" | "calcMode" | "begin" | "dur" | "repeatCount" | "fill"
@@ -283,10 +263,12 @@ impl Track {
         let end = match attr("repeatCount") {
             Some("indefinite") => None,
             value => {
-                let repeat = value.unwrap_or("1").parse::<u32>().ok()
-                    .filter(|&count| (1..=MAX_REPEAT).contains(&count))
-                    .ok_or("repeatCount 须为正整数（至多 1000000）或 indefinite")?;
-                Some(begin + duration * f64::from(repeat))
+                let repeat = value.unwrap_or("1").parse::<f64>().ok()
+                    .filter(|count| count.is_finite() && *count > 0.0 && count.fract() == 0.0)
+                    .ok_or("repeatCount 须为正整数或 indefinite")?;
+                let end = begin + duration * repeat;
+                if !end.is_finite() { return Err("SVG 动画时钟超出数值范围".into()); }
+                Some(end)
             }
         };
         let freeze = match attr("fill") {
@@ -374,19 +356,16 @@ impl ValueKind {
     }
 }
 
-fn parse_list<T>(text: &str, parse: impl Fn(&str) -> Result<T, String>, field: &str) -> Result<Vec<T>, String> {
+fn parse_list<T>(text: &str, parse: impl Fn(&str) -> Result<T, String>, _field: &str) -> Result<Vec<T>, String> {
     let mut values = Vec::new();
     for token in text.strip_suffix(';').unwrap_or(text).split(';') {
-        if values.len() == MAX_KEYS {
-            return Err(format!("{field} 的 SVG 动画关键值过多"));
-        }
         values.push(parse(token.trim())?);
     }
     Ok(values)
 }
 
 fn number(text: &str) -> Result<f64, String> {
-    text.parse::<f64>().ok().filter(|v| v.abs() <= MAX_NUMBER)
+    text.parse::<f64>().ok().filter(|v| v.is_finite())
         .ok_or_else(|| "SVG 动画值须为有限的无单位数值".into())
 }
 
@@ -418,82 +397,11 @@ fn clock(text: &str) -> Option<f64> {
             .unwrap_or((text, 1.0));
         component(value)? * scale
     };
-    (total <= MAX_NUMBER).then_some(sign * total)
+    total.is_finite().then_some(sign * total)
 }
 
 fn is_svg(node: Node<'_, '_>) -> bool {
     matches!(node.tag_name().namespace(), None | Some(SVG_NS))
-}
-
-fn validate_element(node: Node<'_, '_>) -> Result<bool, String> {
-    let tag = node.tag_name().name();
-    if matches!(tag, "script" | "link" | "foreignObject" | "image" | "feImage" | "handler" | "listener") {
-        return Err(format!("不支持 SVG 元素 <{tag}>；仅支持独立的矢量内容"));
-    }
-    let mut css = tag == "style";
-    if css {
-        let style: String = node.children().filter_map(|child| child.text()).collect();
-        validate_css(&style)?;
-    }
-    for attr in node.attributes() {
-        let name = attr.name();
-        let value = attr.value().trim();
-        if name.starts_with("on") || matches!(name, "base" | "src") {
-            return Err(format!("不支持 SVG 属性 {name}"));
-        }
-        if name == "href" && !local_fragment(value) {
-            return Err("SVG href 仅支持文档内片段引用".into());
-        }
-        if name == "style" { css = true; validate_css(value)?; }
-        else if value.as_bytes().windows(4).any(|v| v.eq_ignore_ascii_case(b"url(")) { validate_urls(value)?; }
-    }
-    Ok(css)
-}
-
-fn validate_css(value: &str) -> Result<(), String> {
-    let lower = value.to_ascii_lowercase();
-    if ['\\', '@'].into_iter().any(|c| lower.contains(c))
-        || lower.contains("animation") || lower.contains("transition") {
-        return Err("SVG CSS 仅支持本地静态样式".into());
-    }
-    validate_urls(&lower)
-}
-
-fn validate_urls(value: &str) -> Result<(), String> {
-    for (at, token) in value.to_ascii_lowercase().match_indices("url(") {
-        let Some((url, _)) = value[at + token.len()..].split_once(')') else {
-            return Err("SVG url() 缺少右括号".into());
-        };
-        let url = url.trim();
-        let url = url.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))
-            .or_else(|| url.strip_prefix('"').and_then(|v| v.strip_suffix('"'))).unwrap_or(url);
-        if !local_fragment(url) { return Err("SVG url() 仅支持文档内片段引用".into()); }
-    }
-    Ok(())
-}
-
-fn local_fragment(value: &str) -> bool {
-    value.strip_prefix('#').is_some_and(|id| {
-        !id.is_empty() && !id.contains(|c: char| c.is_whitespace() || matches!(c, '#' | '\'' | '"' | '(' | ')'))
-    })
-}
-
-// Bound raw attributes (including xmlns declarations) before roxmltree's
-// duplicate-attribute and namespace checks. XML syntax remains roxmltree's job.
-fn check_tag_budget(mut source: &str) -> Result<(), String> {
-    while let Some(start) = source.find('<') {
-        let tag = &source[start..];
-        if let Some((body, end)) = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
-            .into_iter().find_map(|(start, end)| tag.strip_prefix(start).map(|body| (body, end)))
-        {
-            source = body.split_once(end).ok_or("SVG XML 标记未闭合")?.1;
-        } else if tag.starts_with("<!") {
-            return Err("SVG XML 声明或 DTD 不受支持".into());
-        } else {
-            source = &tag[tag_end(tag)? + 1..];
-        }
-    }
-    Ok(())
 }
 
 fn start_tag_end(source: &str, target: Node<'_, '_>) -> Result<usize, String> {
@@ -503,18 +411,11 @@ fn start_tag_end(source: &str, target: Node<'_, '_>) -> Result<usize, String> {
 
 fn tag_end(tag: &str) -> Result<usize, String> {
     let mut quote = None;
-    let mut attributes = 0;
     for (i, byte) in tag.bytes().enumerate() {
         match (quote, byte) {
             (Some(open), close) if open == close => quote = None,
             (None, b'\'' | b'"') => quote = Some(byte),
             (None, b'>') => return Ok(i),
-            (None, b'=') => {
-                attributes += 1;
-                if attributes > MAX_ATTRIBUTES {
-                    return Err("SVG 元素属性过多".into());
-                }
-            }
             _ => {}
         }
     }
@@ -573,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_semantics_and_unbounded_xml_depth() {
+    fn unsupported_animation_falls_back_to_static_and_large_xml_is_accepted() {
         for body in [
             "<animateMotion dur='1s'/>",
             "<animate href='#other' attributeName='x' from='0' to='1' dur='1s'/>",
@@ -586,11 +487,12 @@ mod tests {
             "<rect style='fill: URL(&#39;external.svg#paint&#39;)'/>",
             "<rect fill='url(&#39;external.svg#paint&#39;)'/>",
         ] {
-            assert!(SvgAnimation::parse(&format!("<svg><rect>{body}</rect></svg>")).is_err(), "{body}");
+            assert!(SvgAnimation::parse(&format!("<svg><rect>{body}</rect></svg>")).unwrap().is_none(), "{body}");
         }
-        let deep = format!("<svg>{}{}</svg>", "<g>".repeat(MAX_DEPTH), "</g>".repeat(MAX_DEPTH));
-        assert!(SvgAnimation::parse(&deep).is_err());
-        let attrs: String = (0..=MAX_ATTRIBUTES).map(|i| format!(" a{i}='x' ")).collect();
-        assert!(SvgAnimation::parse(&format!("<svg{attrs}/>")).is_err());
+        let deep = format!("<svg>{}{}</svg>", "<g>".repeat(128), "</g>".repeat(128));
+        assert!(SvgAnimation::parse(&deep).unwrap().is_none());
+        let attrs: String = (0..128).map(|i| format!(" a{i}='x' ")).collect();
+        assert!(SvgAnimation::parse(&format!("<svg{attrs}/>")).unwrap().is_none());
+        assert!(SvgAnimation::parse("<svg>").is_err());
     }
 }

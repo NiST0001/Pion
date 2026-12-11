@@ -4,7 +4,7 @@
 //! the draft without retaining the retired review's write authority.
 use super::{Diff, DiffLine, FileRow, GitPanel, Source, Status, panel_style, relative};
 use crate::{activation::primary_activation,
-    agent_wire::{BUSINESS_PARAMS_BYTES, GIT_CONFLICT_TEXT_BYTES, git_conflict_path}, theme::NativePalette};
+    agent_wire::git_conflict_path, theme::NativePalette};
 use gpui::{ClickEvent, Context, Div, ElementId, Entity, EntityInputHandler, Focusable, FontWeight,
     Rgba, ScrollHandle, Subscription, Window, div, prelude::*, px, relative as fraction, rgb, rgba};
 use gpui_base::{Button, input::{InputAccessibility, InputBase, InputEditorStyle, InputEvent, Textarea, TextareaState}};
@@ -62,14 +62,8 @@ struct ConflictContent {
     #[serde(rename = "reviewReceipt")]
     review_receipt: Option<String>,
 }
-// Matches the host conflict projection cap, below the common Git read budget.
-const CONFLICT_JSON_BYTES: usize = 192 * 1024;
-
 impl ConflictContent {
     fn parse(value: Value) -> Option<Self> {
-        if !serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= CONFLICT_JSON_BYTES) {
-            return None;
-        }
         // Distinguish protocol nulls (no text for this side) from omitted or malformed fields.
         if !["base", "ours", "theirs", "working", "reviewReceipt"].iter().all(|key| value.get(*key).is_some())
             || !["base", "ours", "theirs"].iter().all(|key| value.get("stageModes").and_then(|modes| modes.get(*key)).is_some()) {
@@ -84,14 +78,11 @@ impl ConflictContent {
             || [(stages.base, &conflict.base), (stages.ours, &conflict.ours), (stages.theirs, &conflict.theirs)]
                 .into_iter().any(|(present, body)| (!present && body.is_some())
                     || (present && body.is_none() && !conflict.binary && !conflict.truncated))
-            || conflict.review_receipt.as_deref().is_some_and(|receipt| receipt.is_empty() || receipt.len() > 128
-                || receipt.contains('\0') || !conflict.can_choose_side() || conflict.binary || conflict.truncated || conflict.working.is_none()) {
+            || conflict.review_receipt.is_some() && (!conflict.can_choose_side() || conflict.binary || conflict.truncated || conflict.working.is_none()) {
             return None;
         }
         let fields = [&conflict.base, &conflict.ours, &conflict.theirs, &conflict.working];
-        let valid = fields.into_iter().all(|field| field.as_deref().is_none_or(|text| {
-            !conflict.binary && valid_conflict_text(text)
-        }));
+        let valid = fields.into_iter().all(|field| field.is_none() || !conflict.binary);
         valid.then_some(conflict)
     }
     fn can_choose_side(&self) -> bool {
@@ -129,10 +120,6 @@ impl Resolution {
     }
 }
 
-fn valid_conflict_text(text: &str) -> bool {
-    text.len() <= GIT_CONFLICT_TEXT_BYTES && !text.contains('\0')
-}
-
 fn confirm_args(mut args: Value) -> Value {
     args["confirmed"] = json!(true);
     args["sideEffectsConfirmed"] = json!(true);
@@ -140,7 +127,7 @@ fn confirm_args(mut args: Value) -> Value {
 }
 
 fn conflict_receipt(value: &Value) -> Option<Option<bool>> {
-    if value.as_object()?.len() != 3 || value["refreshRequired"] != true { return None; }
+    if value["refreshRequired"] != true { return None; }
     match value["outcome"].as_str()? {
         "completed" => value["changed"].as_bool().map(Some),
         "completed-review-unavailable" if value.get("changed").is_some_and(Value::is_null) => Some(None),
@@ -489,7 +476,7 @@ impl GitPanel {
     fn resolve_args(&self, path: &str, resolution: Resolution, content: Option<&str>) -> Option<Value> {
         let conflict = self.resolvable_conflict(path)?;
         match resolution {
-            Resolution::Content if conflict.can_edit() && content.is_some_and(valid_conflict_text) => {},
+            Resolution::Content if conflict.can_edit() && content.is_some() => {},
             Resolution::Ours | Resolution::Theirs if conflict.can_choose_side() && content.is_none() => {},
             _ => return None,
         }
@@ -508,20 +495,9 @@ impl GitPanel {
         Some(editor.input.read(cx).value())
     }
 
-    fn content_fits_request(&self, args: &Value) -> bool {
-        let scope = self.state.scope();
-        let Some(target) = &scope.target else { return false; };
-        // Reserve the maximum width of an actual G1 intent revision; the wire
-        // gate rechecks the real envelope. Escaped control bytes also count.
-        serde_json::to_vec(&json!({"domain":"git", "operation":"resolveConflict", "args":args,
-            "target": target.wire(scope.selection), "intentRevision":9_007_199_254_740_991u64}))
-            .is_ok_and(|bytes| bytes.len() <= BUSINESS_PARAMS_BYTES)
-    }
-
     fn propose_resolve(&mut self, path: &str, resolution: Resolution, cx: &mut Context<Self>) {
         let content = matches!(resolution, Resolution::Content).then(|| self.conflict_editor_text(path, cx)).flatten();
         let Some(args) = self.resolve_args(path, resolution, content.as_deref()) else { return; };
-        if content.is_some() && !self.content_fits_request(&args) { return; }
         self.propose_conflict_write("resolveConflict", args, cx);
     }
 
@@ -552,13 +528,12 @@ impl GitPanel {
             _ => return false,
         };
         self.resolve_args(path, strategy, content.as_deref()).as_ref() == Some(args)
-            && (content.is_none() || self.content_fits_request(args))
     }
 
     pub(super) fn receive_conflict_write(&mut self, operation: &str, value: &Value, error: bool, cx: &mut Context<Self>) {
-        if !error && operation == "resolveConflict" && *value == json!({
-            "outcome":"temporary-cleanup-unconfirmed", "changed":null, "refreshRequired":true
-        }) {
+        if !error && operation == "resolveConflict"
+            && value["outcome"] == "temporary-cleanup-unconfirmed"
+            && value.get("changed").is_some_and(Value::is_null) && value["refreshRequired"] == true {
             self.notice = Some("未执行暂存，临时文件清理未确认。请检查冲突文件所在目录的 .pion-merge-* 条目并刷新，勿直接重试。");
             return;
         }
@@ -776,22 +751,13 @@ impl GitPanel {
     fn review_conflict_editor(&self, editor: &ConflictEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let input = &editor.input;
         let text = input.read(cx).value();
-        let count = text.len();
-        let byte_fit = valid_conflict_text(&text);
-        let fits = self.resolve_args(&editor.path, Resolution::Content, Some(&text))
-            .is_some_and(|args| self.content_fits_request(&args));
+        let ready = self.resolve_args(&editor.path, Resolution::Content, Some(&text)).is_some();
         let focused = input.focus_handle(cx).is_focused(window);
         let colors = self.palette.colors();
         let contrast = self.palette == NativePalette::Contrast;
         let editor_path = editor.path.clone();
         let mut body = div().min_w_0().flex().flex_col().gap(px(5.))
-            .child(title("手动解决内容"))
-            .child(div().text_color(review_ink(self.palette, true)).child(format!("UTF-8：{count} / {GIT_CONFLICT_TEXT_BYTES} 字节 · 请求总预算 96 KiB")));
-        if !byte_fit {
-            body = body.child(if count > GIT_CONFLICT_TEXT_BYTES { "内容超出字节上限，请缩短后再提交。" } else { "内容含 NUL 字符，请移除后再提交。" });
-        } else if !fits {
-            body = body.child("JSON 转义及请求元数据计入总预算；请缩短内容后再提交。");
-        }
+            .child(title("手动解决内容"));
         body = if self.pending.is_some() {
             body.child(self.conflict_preview("review-waiting-draft", Some(&text), "空文件"))
         } else {
@@ -801,7 +767,7 @@ impl GitPanel {
                     d.border_1().border_color(review_ink(self.palette, false)).when(contrast, |d| d.border_2()))
                 .accessibility_label("手动解决冲突内容").child(Textarea::new(input)))
         };
-        body.child(actions().child(self.review_button("review-confirm-content", "核对并应用编辑…", !fits,
+        body.child(actions().child(self.review_button("review-confirm-content", "核对并应用编辑…", !ready,
             false, window, cx, move |this, window, cx| this.review_proposal(window, cx,
                 |this, cx| this.propose_resolve(&editor_path, Resolution::Content, cx))))
             .child(self.review_button("review-cancel-content", "放弃本地编辑", false, false, window, cx,
@@ -814,7 +780,6 @@ impl GitPanel {
             .child(match value {
                 None => missing.to_owned(),
                 Some("") => "空内容（0 字节）".to_owned(),
-                Some(text) if text.len() > GIT_CONFLICT_TEXT_BYTES => format!("本地编辑共 {} 字节，超出预览上限。", text.len()),
                 Some(text) => text.to_owned(),
             }))
     }
@@ -860,7 +825,7 @@ impl GitPanel {
         let pick = self.review_selection_enabled(s, d);
         let mut body = div().flex().flex_col().min_w_0().gap(px(5.));
         if d.binary { return body.child("二进制文件 · 无文本预览"); }
-        if d.truncated { body = body.child("差异预览已截断（至多 120 行 / 64 KiB）· 预览只读"); }
+        if d.truncated { body = body.child("差异预览已截断 · 预览只读"); }
         if d.lines.is_empty() {
             return body.child(div().text_color(muted).child("当前预览没有文本差异块。"));
         }

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -6,7 +5,6 @@ import type { LoadedMcpConfig, McpServerEntry } from '@earendil-works/pi-coding-
 import { capabilityEnabled, type CapabilityItem, type CapabilityPreferences } from '../../shared/capability-settings'
 import { capabilityResourceId } from '../capability-ids'
 
-const SDK_VERSION = '1.4.0'
 const require = createRequire(import.meta.url)
 const CONFIG_UNAVAILABLE = '无法只读解析当前版本的原生 MCP 配置；未启动服务器。'
 const CONFIG_INVALID = '部分原生 MCP 配置无效或读取失败，已跳过；未运行配置中的命令或认证。'
@@ -18,14 +16,11 @@ type McpRegistration = { name: string; extensionPath: string; config: { enabled?
 /** The root exports this type, not loadMcpConfig. Its exports map has an import
  * condition only: resolve the public IMPORT entry, then require the audited
  * absolute ESM file (Node >=22.19). Do not guess a public/internal subpath export.
- * Pinned config.js only reads/validates JSON; it never expands !command/env,
- * reads OAuth credentials, creates a manager, or imports the transport runtime.
- * A changed layout/version fails closed instead of falling back to a connection.
+ * config.js reads configuration without starting servers or authentication.
+ * The loader's actual export determines availability.
  */
 function readCanonicalConfiguration(options: ConfigOptions): LoadedMcpConfig {
   const dist = dirname(fileURLToPath(import.meta.resolve('@earendil-works/pi-coding-agent')))
-  const pkg = JSON.parse(readFileSync(join(dist, '..', 'package.json'), 'utf8')) as { version?: unknown }
-  if (pkg.version !== SDK_VERSION) throw new Error(CONFIG_UNAVAILABLE)
   const module = require(join(dist, 'extensions', 'mcp', 'config.js')) as {
     loadMcpConfig?: (options: ConfigOptions) => LoadedMcpConfig
   }
@@ -45,7 +40,7 @@ function mcpIdentity(entry: Pick<McpServerEntry, 'source' | 'scope' | 'name' | '
 function configurationItem(entry: McpServerEntry, cwd: string, preferences: CapabilityPreferences): CapabilityItem {
   const id = mcpIdentity(entry, cwd)
   return {
-    id, kind: 'mcp', name: entry.name.slice(0, 128), label: entry.name.slice(0, 128),
+    id, kind: 'mcp', name: entry.name, label: entry.name,
     description: entry.override ? '全局 MCP 服务器（可信项目覆盖）'
       : entry.scope === 'project' ? '可信项目 MCP 服务器' : '全局 MCP 服务器',
     origin: entry.scope === 'project' || entry.override ? 'project' : 'user',
@@ -106,7 +101,7 @@ export function capabilityMcpRegistrationItems<T extends McpRegistration>(
   return entries.map((entry) => {
     const id = mcpIdentity({ name: entry.name, source: entry.extensionPath, scope: 'extension' }, cwd)
     return {
-      id, kind: 'mcp', name: entry.name.slice(0, 128), label: entry.name.slice(0, 128),
+      id, kind: 'mcp', name: entry.name, label: entry.name,
       description: '扩展登记的原生 MCP 服务器', origin: 'extension', available: true,
       enabled: capabilityEnabled(preferences, id, 'mcp', entry.config.enabled !== false)
     }

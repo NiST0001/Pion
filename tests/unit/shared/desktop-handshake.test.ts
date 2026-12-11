@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import {
-  HANDSHAKE_MAX_FAMILIES,
-  HANDSHAKE_MAX_FAMILY_LENGTH,
-  HANDSHAKE_MAX_TEXT_UNITS,
-  HANDSHAKE_MAX_VERSIONS,
   negotiateDesktopHello,
   parseDesktopHello,
 } from '../../../src/shared/desktop-protocol/handshake'
@@ -54,19 +50,19 @@ describe('desktop candidate bootstrap handshake', () => {
     expect(parseDesktopHello(hello([offer(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)])).ok).toBe(true)
   })
 
-  it('bounds versions, families, text and requires distinct valid declared requirements', () => {
-    expect(parseDesktopHello(' '.repeat(HANDSHAKE_MAX_TEXT_UNITS + 1)).ok).toBe(false)
+  it('accepts former product quotas and requires distinct valid declared requirements', () => {
+    expect(parseDesktopHello(' '.repeat(1024 * 1024 + 1)).ok).toBe(false)
     expect(parseDesktopHello(hello([])).ok).toBe(false)
-    expect(parseDesktopHello(hello(Array.from({ length: HANDSHAKE_MAX_VERSIONS + 1 }, (_, i) => offer(i + 1)))).ok).toBe(false)
-    const many = ['control', ...Array.from({ length: HANDSHAKE_MAX_FAMILIES }, (_, i) => `f${i}`)]
+    expect(parseDesktopHello(hello(Array.from({ length: 65 }, (_, i) => offer(i + 1)))).ok).toBe(true)
+    const many = ['control', ...Array.from({ length: 65 }, (_, i) => `f${i}`)]
+    expect(parseDesktopHello(hello([offer(1, 0, many)])).ok).toBe(true)
     for (const invalid of [
-      offer(1, 0, many), offer(1, 0, ['control', 'control']), offer(1, 0, ['control'], ['control', 'control']),
-      offer(1, 0, ['control', 'a'.repeat(HANDSHAKE_MAX_FAMILY_LENGTH + 1)]),
+      offer(1, 0, ['control', 'control']), offer(1, 0, ['control'], ['control', 'control']),
       offer(1, 0, ['control', 'Bad']), offer(1, 0, ['control', '']), offer(1, 0, ['control', '\ud800']),
       offer(1, 0, ['control'], []), offer(1, 0, ['control', 'events'], ['events']),
       offer(1, 0, ['control'], ['control', 'events']),
     ]) expect(parseDesktopHello(hello([invalid])).ok).toBe(false)
-    expect(parseDesktopHello(hello([offer(1, 0, ['control', 'a'.repeat(HANDSHAKE_MAX_FAMILY_LENGTH)])])).ok).toBe(true)
+    expect(parseDesktopHello(hello([offer(1, 0, ['control', 'a'.repeat(129)])])).ok).toBe(true)
   })
 
   it('accepts only primitive JSON text and never accesses supplied objects', () => {

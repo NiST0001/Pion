@@ -10,15 +10,14 @@ import type { ToolPermissionCategory } from '../shared/types'
 import { validateQuestionSettings, type QuestionSettings } from '../shared/question-settings'
 import { parseDesktopJson } from '../shared/desktop-protocol/handshake'
 import {
-  GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK, GENERATED_IMAGE_TRANSFER_BYTES as IMAGE_LIMIT,
+  GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK,
   parseNativeGeneratedImageAppendProof, parseNativeTaskRuntimeSnapshot,
   type NativeGeneratedImageAppendProof, type NativeGeneratedImageTransfer, type NativeTaskRuntimeSnapshot,
   type PermissionRuntimeChannel, type PolicyExecutionRequest
 } from '../shared/desktop-protocol/policy-runtime'
 import { encodeFrame, FrameDecoder } from './frame-codec'
 
-const LIMIT = 16 * 1024
-const MAX_PENDING = 64
+const LIMIT = 1024 * 1024
 const categories = new Set(['read', 'write', 'shell', 'network', 'external'])
 function record(value: unknown): Record<string, any> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid policy frame')
@@ -28,18 +27,18 @@ function exact(value: Record<string, any>, keys: string[]): void {
   if (Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key))) throw new Error('Invalid policy schema')
 }
 function bounded(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0')
+  return typeof value === 'string' && value.length > 0 && !value.includes('\0')
 }
 function transport(stream: Duplex, receive: (value: Record<string, any>) => void, broken: () => void) {
   const decoder = new FrameDecoder(LIMIT)
   const utf8 = new TextDecoder('utf-8', { fatal: true })
-  let failed = false, queued = 0
+  let failed = false
   let tail = Promise.resolve()
   const fail = () => { if (!failed) { failed = true; broken(); stream.destroy() } }
   stream.on('error', fail); stream.on('close', fail); stream.on('end', fail)
   stream.on('data', (chunk: Buffer) => {
     try {
-      if (failed || chunk.length > 2 * (LIMIT + 4)) throw new Error('Policy input budget')
+      if (failed) throw new Error('Policy pipe closed')
       let offset = 0
       while (offset < chunk.length) {
         const part = decoder.read(chunk.subarray(offset)); offset += part.bytesRead
@@ -57,8 +56,6 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
       if (failed) return Promise.reject(new Error('Policy pipe closed'))
       let frame: Uint8Array
       try { frame = encodeFrame(Buffer.from(JSON.stringify(value)), LIMIT) } catch { fail(); return Promise.reject(new Error('Policy output budget')) }
-      if (queued + frame.length > 8 * LIMIT) { fail(); return Promise.reject(new Error('Policy output backpressure')) }
-      queued += frame.length
       const written = tail.then(() => new Promise<void>((done, reject) => {
         if (failed) { reject(new Error('Policy pipe closed')); return }
         stream.write(frame, error => {
@@ -66,7 +63,7 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
           try { onWritten?.(); done() } catch (cause) { reject(cause) }
         })
       }))
-      tail = written.finally(() => { queued -= frame.length })
+      tail = written
       void tail.catch(fail)
       return tail
     },
@@ -87,7 +84,7 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   const { generatedImageConsumer, generatedImageBind } = options
   let retired = false, exited = false, hello = false, lastId = 0
   let processClose: Promise<void> | undefined
-  // Bounded by the existing 512 admitted calls per pipe. Retain identity only.
+  // Retain original acknowledged call identities for this pipe.
   const acknowledgedImages = new Map<number, {
     runtimeId: string; toolCallId: string; acknowledgedAfterRequestId: number
   }>()
@@ -125,7 +122,7 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       return
     }
     exact(message, ['kind', 'id', 'method', 'params'])
-    if (message.kind !== 'request' || !Number.isSafeInteger(message.id) || message.id <= lastId || pending.size >= MAX_PENDING) throw new Error('Policy identity or budget')
+    if (message.kind !== 'request' || !Number.isSafeInteger(message.id) || message.id <= lastId) throw new Error('Policy identity')
     lastId = message.id
     const isImageRequest = typeof message.method === 'string' && message.method.startsWith('generatedImage.')
     if (isImageRequest) {
@@ -147,10 +144,10 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
         const d = record(p.details)
         exact(d, ['version', 'provider', 'requestedModel', 'resolvedModel', 'path', 'mimeType', 'byteLength', 'width', 'height', 'previewAvailable', 'operation', 'requestedSize', 'requestedQuality', 'referenceCount'])
         if (!bounded(p.runtimeId) || !bounded(p.toolCallId) || !bounded(p.cwd) || resolve(p.cwd) !== resolve(options.cwd)
-          || imageCalls.size >= 512 || typeof p.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.sha256)
+          || typeof p.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(p.sha256)
           || d.version !== 2 || d.provider !== 'openai-codex' || d.resolvedModel !== null || d.mimeType !== 'image/png'
           || !isCodexImageRequestModel(d.requestedModel) || !isCodexImageRequestSize(d.requestedSize) || !isCodexImageRequestQuality(d.requestedQuality)
-          || !Number.isSafeInteger(d.byteLength) || d.byteLength < 1 || d.byteLength > IMAGE_LIMIT
+          || !Number.isSafeInteger(d.byteLength) || d.byteLength < 1
           || !Number.isSafeInteger(d.width) || !Number.isSafeInteger(d.height) || d.width < 1 || d.height < 1
           || d.width > 4096 || d.height > 4096 || d.width * d.height > 16_000_000
           || typeof d.previewAvailable !== 'boolean' || !['generate', 'edit'].includes(d.operation)
@@ -228,16 +225,16 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       if (message.method !== 'execution.begin') throw new Error('Unknown policy operation')
       const p = record(message.params); exact(p, ['toolCallId', 'toolName', 'cwd', 'categories', ...(Object.hasOwn(p, 'permission') ? ['permission'] : [])])
       if (!bounded(p.toolCallId) || !bounded(p.toolName) || !bounded(p.cwd) || resolve(p.cwd) !== resolve(options.cwd)
-        || !Array.isArray(p.categories) || p.categories.length > 5 || new Set(p.categories).size !== p.categories.length
+        || !Array.isArray(p.categories) || new Set(p.categories).size !== p.categories.length
         || p.categories.some((category: unknown) => !categories.has(category as string))) throw new Error('Invalid execution scope')
       if (p.permission !== undefined) {
         const meta = record(p.permission)
         exact(meta, ['toolName', 'category', 'policyCategories', 'summary', 'detail', 'risks', 'canRemember', ...(Object.hasOwn(meta, 'subagent') ? ['subagent'] : [])])
         if (meta.toolName !== p.toolName || !categories.has(meta.category) || !Array.isArray(meta.policyCategories)
           || meta.policyCategories.length !== p.categories.length || meta.policyCategories.some((category: unknown) => !p.categories.includes(category))
-          || !bounded(meta.summary) || meta.summary.length > 180 || !bounded(meta.detail) || meta.detail.length > 4000
+          || !bounded(meta.summary) || !bounded(meta.detail)
           || typeof meta.canRemember !== 'boolean' || (meta.subagent !== undefined && typeof meta.subagent !== 'boolean')
-          || !Array.isArray(meta.risks) || meta.risks.length > 3 || meta.risks.some((risk: unknown) => !['outside-workspace', 'sensitive-path', 'destructive-command'].includes(risk as string))) throw new Error('Invalid permission receipt')
+          || !Array.isArray(meta.risks) || meta.risks.some((risk: unknown) => !['outside-workspace', 'sensitive-path', 'destructive-command'].includes(risk as string))) throw new Error('Invalid permission receipt')
       }
       if (!options.authorize) throw new Error('Policy authorization port unavailable')
       const authorization = await options.authorize(p as unknown as PolicyExecutionRequest, assertCurrent)
@@ -298,7 +295,6 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
 export function connectPermissionRuntimeChannel(stream: Duplex): { channel: PermissionRuntimeChannel; ready: Promise<void> } {
   let retired = false, id = 0, connected = false, generatedImages = false
   let imagePending = false
-  const imageRequestIds = new Set<number>()
   const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
   let yes!: () => void, no!: (error: Error) => void
   const ready = new Promise<void>((resolveReady, rejectReady) => { yes = resolveReady; no = rejectReady })
@@ -322,22 +318,19 @@ export function connectPermissionRuntimeChannel(stream: Duplex): { channel: Perm
   }, () => {
     retired = true; const error = new Error('Policy pipe disconnected')
     no(error)
-    // The original builtin callback/execute stays pending on unknown delivery.
-    // The parent releases its lease only after actual process/stdio exit.
-    for (const [requestId, request] of pending) if (!imageRequestIds.has(requestId)) { request.reject(error); pending.delete(requestId) }
+    for (const request of pending.values()) request.reject(error)
+    pending.clear()
   })
   void io.write({ kind: 'policy-hello', version: 1 }).catch(no)
   const request = async (method: string, params: unknown, ending = false): Promise<any> => {
     await ready
-    if ((retired && !ending) || pending.size >= MAX_PENDING || id === Number.MAX_SAFE_INTEGER) throw new Error('Policy channel unavailable')
+    if ((retired && !ending) || id === Number.MAX_SAFE_INTEGER) throw new Error('Policy channel unavailable')
     const requestId = ++id
-    // Unknown delivery of bytes keeps the original builtin callback pending.
-    if (method.startsWith('generatedImage.') && method !== 'generatedImage.bind') imageRequestIds.add(requestId)
     const result = new Promise<any>((resolveRequest, rejectRequest) => pending.set(requestId, { resolve: resolveRequest, reject: rejectRequest }))
     void io.write({ kind: 'request', id: requestId, method, params }).catch(error => {
-      if (!imageRequestIds.has(requestId)) { pending.get(requestId)?.reject(error); pending.delete(requestId) }
+      pending.get(requestId)?.reject(error); pending.delete(requestId)
     })
-    return result.finally(() => imageRequestIds.delete(requestId))
+    return result
   }
   return { ready, channel: {
     get generatedImagesEnabled() { return generatedImages },
@@ -356,9 +349,6 @@ export function connectPermissionRuntimeChannel(stream: Duplex): { channel: Perm
         const ack = await request('generatedImage.commit', { transferId })
         if (ack !== null) { io.fail(); throw new Error('Invalid generated image commit ACK') }
         return transferId
-      } catch (error) {
-        if (retired) await new Promise<never>(() => {})
-        throw error
       } finally { imagePending = false }
     },
     async bindGeneratedImage(proof) {

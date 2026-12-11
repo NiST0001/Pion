@@ -1,10 +1,6 @@
 /** Display-only, memory-only child sessions. These IDs are not SDK history IDs. */
 export const SUBAGENT_SESSION_WIDGET_KEY = 'pion-private-subagent-session-v1'
 export const SUBAGENT_SESSION_RETENTION_MS = 30 * 60_000
-export const SUBAGENT_SESSION_MAX_ROWS = 200
-export const SUBAGENT_SESSION_MAX_CHARS = 64 * 1024
-export const SUBAGENT_SESSION_MAX_PACKET_CHARS = 128 * 1024
-export const SUBAGENT_SESSION_MAX_RECORDS = 256
 export type SubagentSessionStatus = 'starting' | 'running' | 'cancelling' | 'completed' | 'failed' | 'aborted'
 export interface SubagentSessionRow {
   id: string

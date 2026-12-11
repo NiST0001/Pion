@@ -75,11 +75,6 @@ async function runBuild(label, file, argv, env, cwd, onLine, onClose) {
   checkInterrupted()
 }
 
-function binaryStamp(executable) {
-  const info = statSync(executable, { bigint: true, throwIfNoEntry: false })
-  return info?.isFile() ? `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : undefined
-}
-
 async function cargoBinary(build) {
   let artifact, ambiguous = false, finished = false
   await runBuild('Cargo', build.cargo, [...nativeCargoArguments(manifest), '--message-format=json-render-diagnostics'],
@@ -95,10 +90,11 @@ async function cargoBinary(build) {
       artifact = message
     }
   })
-  const stamp = artifact && finished && !ambiguous && binaryStamp(artifact.executable)
-  if (!stamp) throw new Error('Cargo: no unique current pion-native-dev executable reported')
+  if (!artifact || !finished || ambiguous || !statSync(artifact.executable).isFile()) {
+    throw new Error('Cargo: no unique current pion-native-dev executable reported')
+  }
   log(`Cargo: ready (${artifact.fresh ? 'incremental cache hit' : 'built'})`)
-  return { executable: artifact.executable, stamp }
+  return { executable: artifact.executable }
 }
 
 function localFile(path) {
@@ -109,7 +105,8 @@ function localFile(path) {
 
 function nodeInputSnapshot() {
   try { return nativeDevInputs(root) } catch (error) {
-    throw new Error(`Native Node build input check failed: ${error.message}`)
+    log(`Node backend: cache unavailable (${error.message}); rebuilding`)
+    return { skipReason: 'input snapshot unavailable' }
   }
 }
 
@@ -121,41 +118,12 @@ async function checkLocalChatDependencies() {
     throw new Error(`Local build dependency unavailable: ${nativeViteEntry}. ${error.message}\n${reinstall}`)
   }
 
-  function sdkCheckError(error) {
-    if (error.code === 'SDK_PATCH_PRISTINE') {
-      return new Error(`The Pi SDK host patch required for chat is missing. Apply it from this worktree:\n  cd -- ${worktree} && node scripts/apply-sdk-patches.mjs --sdk-dir ${sdkPath}\nThen retry your launch.`)
-    }
-    if (error.code === 'SDK_PATCH_MIXED') {
-      return new Error(`The Pi SDK host patch is incomplete. Reinstall the locked dependencies to restore both files.\n${reinstall}`)
-    }
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
-      return new Error(`Local Pi SDK dependency missing or incomplete: ${error.path ?? sdkPath}.\n${reinstall}`)
-    }
-    return new Error(`Pi SDK host patch check failed: ${error.message}`)
-  }
-
-  // Only the default sidecar uses this worktree's dependencies. Do not resolve through parent directories.
-  let sdk, patchEntry, configEntry
-  try {
-    sdk = nativeLocalDependency(root, sdkPath)
-    // Keep the byte preflight local even if a file inside the package is linked out.
-    for (const file of ['package.json', 'dist/modes/rpc/rpc-client.js', 'dist/modes/rpc/rpc-client.d.ts']) {
-      localFile(`${sdkPath}/${file}`)
-    }
-    patchEntry = localFile('scripts/apply-sdk-patches.mjs')
-    configEntry = localFile(`${sdkPath}/dist/config.js`)
-  } catch (error) { throw sdkCheckError(error) }
-
-  // Capture the inputs before the asynchronous patch check; report snapshot errors separately.
-  const inputs = nodeInputSnapshot()
-  try {
-    const { checkSdkPatch } = await import(pathToFileURL(patchEntry))
-    await checkSdkPatch(sdk)
-  } catch (error) { throw sdkCheckError(error) }
-  return { inputs, configEntry }
+  // Runtime keeps the SDK's fourth pipe; startup only requires its actual files.
+  for (const file of ['package.json', 'dist/modes/rpc/rpc-client.js']) localFile(`${sdkPath}/${file}`)
+  return { inputs: nodeInputSnapshot(), configEntry: localFile(`${sdkPath}/dist/config.js`) }
 }
 
-let stage, directories, inputs, cacheKey, esbuild, stageQuiescent = true, launched = false, cleanExit = false
+let stage, directories, inputs, cacheKey, esbuild, stageQuiescent = true, launched = false, appClosed = false
 const pending = []
 try {
   const runtimeConfig = nativeRuntimeConfig(root)
@@ -172,11 +140,12 @@ try {
   if (launch.binary && !existsSync(launch.binary)) throw new Error(`Explicit native binary missing: ${launch.binary}`)
   if (usesDefaultWorkspace || launch.mode === 'interactive' || launch.mode === 'read-only') requireNativeNodeVersion()
   if (usesDefaultWorkspace) {
-    log('SDK preflight: checking local dependencies and host patch')
+    log('SDK dependencies: checking local files')
     const checked = await checkLocalChatDependencies()
     inputs = checked.inputs
-    log('SDK preflight: ready')
-    esbuild = nativeEsbuildOverride(root, process.env.ESBUILD_BINARY_PATH)
+    log('SDK dependencies: ready')
+    try { esbuild = nativeEsbuildOverride(root, process.env.ESBUILD_BINARY_PATH) }
+    catch (error) { log(`${error.message}; using the installed esbuild`) }
     const skipReason = esbuild ? 'explicit ESBUILD_BINARY_PATH' : inputs.skipReason
     if (skipReason) log(`Node backend: bypassing cache (${skipReason})`)
     else cacheKey = inputs.snapshot
@@ -197,30 +166,25 @@ try {
     const cacheHit = !!cacheKey && restoreNativeDevCache(stage, cacheKey)
     if (!cacheHit) {
       stage.check()
-      const worker = 'await (await import(process.argv[1])).buildNativeDevStage(process.cwd(), process.argv[2], process.argv[3])'
+      const worker = 'await (await import(process.argv[1])).buildNativeDevStage(process.cwd(), process.argv[2])'
       stageQuiescent = false
       // Only a validated explicit esbuild override gets through the fixed build environment.
       const env = { PATH: '/usr/bin:/bin', HOME: stage.path, TMPDIR: stage.path, NODE_ENV: 'production', npm_config_offline: 'true' }
       if (esbuild) env.ESBUILD_BINARY_PATH = esbuild
       await runBuild('Node backend', node, ['--input-type=module', '--eval', worker,
-        new URL('./native-dev-cache.mjs', import.meta.url).href, stage.path, stage.identity], env,
+        new URL('./native-dev-cache.mjs', import.meta.url).href, stage.path], env,
       root, undefined, closed => { stageQuiescent = closed })
     }
     return { cacheHit, ...preparedNativeDevOutputs(stage, cacheKey, cacheHit) }
   })()
   pending.push(backend)
-  const [{ executable, stamp }, prepared] = await Promise.all(pending)
+  const [{ executable }, prepared] = await Promise.all(pending)
   checkInterrupted()
   if (prepared) {
     stage.check()
-    const checkInputs = () => {
-      if (nodeInputSnapshot().snapshot !== inputs.snapshot) throw new Error('Native Node inputs changed while preparing launch; retry')
-    }
-    checkInputs()
     let cacheUpdated = false
     if (prepared.publish) {
       try { cacheUpdated = prepared.publish() } catch { /* A private stage is already ready. */ }
-      checkInputs()
     }
     log(`Node backend: ready (${prepared.cacheHit ? 'cache hit' : cacheUpdated ? 'built and cached' : cacheKey ? 'built, cache unavailable' : 'built, uncached'})`)
     log('Using the regular Pion profile and Pi agent directory.')
@@ -239,16 +203,15 @@ try {
   ].includes(key)))
   checkInterrupted()
   stage?.check()
-  if (stamp && binaryStamp(executable) !== stamp) {
-    throw new Error('Cargo: executable changed while preparing launch; use a separate CARGO_TARGET_DIR for each active worktree')
-  }
   await new Promise((resolve, reject) => {
     app = spawn(executable, ['--node', node, '--sidecar', sidecar, ...catalogArgs, ...launch.argv], { cwd: root, env, stdio: 'inherit' })
     app.once('spawn', () => { launched = true })
     app.once('error', reject)
-    app.once('close', (code, signal) => code === 0 ? resolve() : reject(new Error(`GPUI exited: ${signal ?? code}`)))
+    app.once('close', (code, signal) => {
+      appClosed = true
+      code === 0 ? resolve() : reject(new Error(`GPUI exited: ${signal ?? code}`))
+    })
   })
-  cleanExit = true
   checkInterrupted()
 } catch (error) {
   log(error.message)
@@ -260,7 +223,7 @@ try {
   process.off('SIGINT', interrupt)
   process.off('SIGTERM', interrupt)
   if (stage) {
-    if (stageQuiescent && (!launched || cleanExit)) {
+    if (stageQuiescent && (!launched || appClosed)) {
       try { stage.remove() } catch (error) {
         log(`temporary build retained at ${stage.path}: ${error.message}`)
       }

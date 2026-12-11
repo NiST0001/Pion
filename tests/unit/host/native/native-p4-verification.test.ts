@@ -47,7 +47,7 @@ describe('native P4 verification domain (mock source regression)', () => {
   it('uses original APIs only after confirmed intent', async () => {
     const s = setup()
     await s.domain.request('verification.start', start, s.context)
-    expect(s.verification.start).toHaveBeenCalledWith(cwd, { kinds: ['test'], sessionPath: undefined })
+    expect(s.verification.start).toHaveBeenCalledWith(cwd, { kinds: ['test'], sessionPath: undefined }, undefined, expect.any(Function))
   })
   it('retains the actual Promise slot during retirement and cancellation', async () => {
     const s = setup()
@@ -61,7 +61,7 @@ describe('native P4 verification domain (mock source regression)', () => {
     await expect(s.domain.request('verification.start', start, s.context)).rejects.toThrow('pending')
     current = false
     finish(run)
-    await expect(pending).rejects.toThrow('retired')
+    await expect(pending).resolves.toEqual({ operationCompleted: true })
   })
   it('defers process/stdio unknown isolation to the original lifecycle guard after RPC returns', async () => {
     const s = setup()

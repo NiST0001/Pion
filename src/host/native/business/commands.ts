@@ -1,7 +1,7 @@
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 import type { SessionCommandInfo, SessionCommandTarget, PiChangelog } from '../../../shared/slash-command-protocol'
 import { isRetiredSlashCommand, RETIRED_SLASH_COMMAND_NOTICE } from '../../../shared/slash-commands'
-import { NATIVE_CHANGELOG_MAX_BYTES, NATIVE_P4_COMMAND_NAVIGATION as NAVIGATION, NATIVE_P4_COMMAND_OPERATIONS, nativeP4CommandCatalog, parseNativeP4CommandArgs, parseNativeP4Slash,
+import { NATIVE_P4_COMMAND_NAVIGATION as NAVIGATION, NATIVE_P4_COMMAND_OPERATIONS, nativeP4CommandCatalog, parseNativeP4CommandArgs, parseNativeP4Slash,
   sameNativeP4CommandScope, type NativeCommandChangelog, type NativeP4CommandScope, type NativeP4CommandResult } from '../../../shared/desktop-protocol/native-p4-commands'
 
 /** Captured synchronously from an ALREADY ACTIVE backend/client. The private
@@ -36,28 +36,15 @@ export interface NativeP4CommandBridge {
   renameSession(name: string, path?: string, intent?: { assertCurrent(): void; beforeMutation(): void; committed(): void }): Promise<void>
 }
 const display = (text: string, scope?: NativeP4CommandScope): NativeP4CommandResult => ({ status: 'display',
-  text: text.slice(0, 16000).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ''), ...(scope ? { scope } : {}) })
+  text, ...(scope ? { scope } : {}) })
 function projectChangelog({ version, markdown }: PiChangelog): NativeCommandChangelog {
-  if (!version || version.length > 128 || /[^\w.+-]/.test(version)) throw new Error('Invalid Pi version')
-  // Keep a UTF-8-safe prefix within the native reading surface's byte budget.
-  const bytes = Buffer.from(markdown.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, ''), 'utf8')
-  let end = Math.min(bytes.length, NATIVE_CHANGELOG_MAX_BYTES)
-  while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--
-  const text = bytes.toString('utf8', 0, end)
+  if (!version) throw new Error('Invalid Pi version')
+  const text = markdown
   if (!text.trim()) throw new Error('Empty Pi changelog')
-  return { version, markdown: text, truncated: end < bytes.length }
+  return { version, markdown: text, truncated: false }
 }
 const retiredCommand = (): NativeP4CommandResult => ({ status: 'unsupported', text: RETIRED_SLASH_COMMAND_NOTICE })
 const unavailable = (): NativeP4CommandResult => ({ status: 'unavailable', text: '当前已有后端或原选择未确认；未启动新后端。' })
-/** Publication is a settled positive fact even when its display intent retires.
- * Reject stale UI delivery while retaining that fact in the original operation error. */
-function assertCommandDisplayCurrent(name: string, result: string, check: () => void): void {
-  try { check() } catch (error) {
-    if (name === 'export') throw new Error(`已导出到 ${result}；显示所属意图已退休：${error instanceof Error ? error.message : 'owner retired'}`)
-    throw error
-  }
-}
-
 /** Composition adapter: there is currently no generic AgentBridge.executeDesktopCommand
  * API. Bind these actual public methods plus a private captured lease at the root. */
 export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBridge): NativeP4CommandsPorts['executeDesktopCommand'] {
@@ -70,16 +57,13 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
     const target: SessionCommandTarget = { cwd: lease.scope.cwd, sessionPath: lease.scope.sessionPath,
       sessionId: lease.scope.sessionId, backendId: lease.scope.backendId }
     // Existing Bridge reservation survives the actual Promise, including retirement.
-    return bridge.withSessionOperation(async () => {
+    const execute = async () => {
       check()
       let result: string
       switch (name) {
         case 'session': {
-          // Bind every stats RPC to the originally selected, idle existing client.
-          const idle = () => { check(); lease.assertIdle() }
-          idle()
-          const info = await bridge.getSessionCommandInfo(target, context.ownerId, idle)
-          idle()
+          const info = await bridge.getSessionCommandInfo(target, context.ownerId, check)
+          check()
           result = JSON.stringify(info)
           break
         }
@@ -97,14 +81,10 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
         case 'compact': lease.assertIdle(); await lease.compact(argument || undefined, context.assertCurrent); result = '压缩操作已收口。'; break
         default: throw new Error('Unsupported desktop command')
       }
-      // Successful mutations may intentionally change leaf/revision. The original
-      // Bridge enforces publication; outer context still rejects stale selection.
-      assertCommandDisplayCurrent(name, result, () => {
-        context.assertCurrent()
-        if (!['compact', 'name'].includes(name)) lease.assertCurrent()
-      })
+      if (name === 'session' || name === 'name' && !argument) check()
       return result
-    })
+    }
+    return name === 'session' || name === 'name' && !argument ? execute() : bridge.withSessionOperation(execute)
   }
 }
 
@@ -128,31 +108,32 @@ export async function executeNativeP4ComposerCommand(ports: NativeP4CommandsPort
   lease?.assertCurrent()
   const value = await domain.execute('execute', { rawSlash, ...(lease ? { scope: { ...lease.scope } } : {}) }, context)
   if (!value || typeof value !== 'object' || !('text' in value) || typeof value.text !== 'string'
-    || value.text.length > 16000 || !('status' in value) || !['display', 'unsupported', 'unavailable'].includes(String(value.status))) throw new Error('Invalid native command projection')
+    || !('status' in value) || !['display', 'unsupported', 'unavailable'].includes(String(value.status))) throw new Error('Invalid native command projection')
   return value as NativeP4CommandResult
 }
 
 export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit<NativeBusinessDomain, 'domain'> & { readonly domain: 'commands' } {
   let retired = false
-  let pending: Promise<unknown> | undefined
+  const pending = new Set<Promise<unknown>>()
+  let mutation: Promise<unknown> | undefined
+  const track = <T>(work: Promise<T>): Promise<T> => {
+    pending.add(work)
+    void work.then(() => pending.delete(work), () => pending.delete(work))
+    return work
+  }
   const catalog = () => nativeP4CommandCatalog({ clipboardAvailable: ports.clipboardAvailable })
   return {
     domain: 'commands', operations: NATIVE_P4_COMMAND_OPERATIONS, parse: parseNativeP4CommandArgs,
     retire() { retired = true },
-    async shutdown() { if (pending) await Promise.allSettled([pending]) },
+    async shutdown() { await Promise.allSettled([...pending]) },
     async execute(operation, raw, context): Promise<NativeP4CommandResult> {
       const args = parseNativeP4CommandArgs(operation, raw)
       const check = () => { context.assertCurrent(); if (retired) throw new Error('Command owner retired') }
       check()
       if (operation === 'prepare') {
-        if (pending) throw new Error('Command still pending')
         if (!ports.prepareExisting) return unavailable()
-        const work = ports.prepareExisting({ ...context, assertCurrent: check })
-        pending = work
-        try {
-          const lease = await work; check(); lease?.assertCurrent()
-          return lease ? { ...display(lease.statusText, { ...lease.scope }), commands: catalog() } : unavailable()
-        } finally { if (pending === work) pending = undefined }
+        const lease = await track(ports.prepareExisting({ ...context, assertCurrent: check })); check(); lease?.assertCurrent()
+        return lease ? { ...display(lease.statusText, { ...lease.scope }), commands: catalog() } : unavailable()
       }
       if (operation === 'list') {
         const lease = ports.captureExisting(context)
@@ -164,15 +145,12 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       }
       if (isRetiredSlashCommand(args.rawSlash!)) return retiredCommand()
       const parsed = parseNativeP4Slash(args.rawSlash!)!
-      if (pending) throw new Error('Command still pending')
-      if (/[\r\n\u2028\u2029\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(parsed.argument)) return display('命令参数含非法控制字符；原草稿与附件保留。')
       const entry = catalog().find(c => c.name === parsed.name)!
       if (parsed.name === 'copy' && ports.clipboardAvailable === false) return { status: 'unsupported', text: '当前宿主未提供系统剪贴板端口。' }
       if (entry.availability === 'unsupported') return { status: 'unsupported', text: `/${entry.name} 原生入口待接入；原草稿与附件保留。` }
       if (!['name', 'compact', 'export', 'model', 'thinking', 'login', 'logout', 'plan', 'yolo'].includes(parsed.name) && parsed.argument) return display('此命令无需参数；原草稿与附件保留。')
       const navigation = NAVIGATION[parsed.name]
       if (navigation) {
-        if (parsed.argument.length > 4096) return display('导航参数过长；原草稿与附件保留。')
         if (parsed.name === 'plan' && !['', 'on', 'start', 'exit', 'off'].includes(parsed.argument.toLowerCase())) return display('用法：/plan start 或 /plan exit')
         if (parsed.name === 'yolo' && !['', 'on', 'start', 'off', 'exit'].includes(parsed.argument.toLowerCase())) return display('用法：/yolo on 或 /yolo off')
         check()
@@ -186,17 +164,10 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       if (parsed.name === 'help') return { ...display('选择目录项、输入参数，再点击执行。'), commands: catalog() }
       if (parsed.name === 'credits') return display('Pion · MIT License。第三方依赖、字体和素材遵循各自许可；完整发行许可门继续保留。')
       if (parsed.name === 'changelog') {
-        if (/[\r\n\u2028\u2029\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(args.rawSlash!)) {
-          return display('命令参数含非法控制字符；原草稿与附件保留。')
-        }
         if (!ports.readChangelog || !context.target || args.scope) return unavailable()
-        const work = ports.readChangelog({ ...context, assertCurrent: check })
-        pending = work
-        try {
-          const value = await work
-          check()
-          return { ...display(`Pi SDK ${value.version}`), changelog: projectChangelog(value) }
-        } finally { if (pending === work) pending = undefined }
+        const value = await track(ports.readChangelog({ ...context, assertCurrent: check }))
+        check()
+        return { ...display(`Pi SDK ${value.version}`), changelog: projectChangelog(value) }
       }
       const lease = ports.captureExisting(context)
       if (!lease) return unavailable()
@@ -208,16 +179,17 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       // Every existing-runtime command, including reads, requires the exact scope
       // from a prior status reply. Composer routing obtains the same private scope.
       if (!args.scope || !sameNativeP4CommandScope(args.scope, lease.scope)) return unavailable()
-      const work = ports.executeDesktopCommand(args.rawSlash!, lease, { ...context, assertCurrent: check })
-      pending = work
+      const reading = parsed.name === 'session' || parsed.name === 'name' && !parsed.argument
+      if (!reading && mutation) throw new Error('Command still pending')
+      const work = track(ports.executeDesktopCommand(args.rawSlash!, lease, { ...context, assertCurrent: check }))
+      if (!reading) mutation = work
       try {
         const result = await work
-        assertCommandDisplayCurrent(parsed.name, result, check)
-        // Keep the complete typed SDK projection or reject it; never slice its JSON.
-        if (parsed.name === 'session') return result.length <= 16000 ? { status: 'display', text: result } : unavailable()
+        if (parsed.name === 'session' || parsed.name === 'name' && !parsed.argument) check()
+        if (parsed.name === 'session') return { status: 'display', text: result }
         return display(result)
       }
-      finally { if (pending === work) pending = undefined }
+      finally { if (mutation === work) mutation = undefined }
     }
   }
 }

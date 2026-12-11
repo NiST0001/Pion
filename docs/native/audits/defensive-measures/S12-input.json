@@ -1,0 +1,851 @@
+{
+  "id": "S12",
+  "name": "提供商插件终端共享服务",
+  "files": [
+    {
+      "file": "src/main/agent-runtime.ts",
+      "lines": 20,
+      "sha256": "d3a81468b3ac10975c1be9612257b85276866a9406308a9b522a8d8fbe4966ad",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 20,
+      "candidates": []
+    },
+    {
+      "file": "src/main/pi-runtime.ts",
+      "lines": 31,
+      "sha256": "267f24cd55ff61e7bfc83c2238c3d61640ae5cb255359b8733d455fee1822197",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 31,
+      "candidates": []
+    },
+    {
+      "file": "src/main/plugin-manager.ts",
+      "lines": 503,
+      "sha256": "b37c7f32e1502f1c5473498eaafe94b8b0e03b93b65f06b5e9872c2912c7a697",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 503,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const CLI_TIMEOUT_MS = 5 * 60 * 1000"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_BUFFER = 4 * 1024 * 1024"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('插件目录响应超过 4 MiB')"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!response.body) throw new Error('插件目录返回了空响应')"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('插件目录响应超过 4 MiB')"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('插件目录包含无效类型')"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('插件目录包含无效或过大的包信息')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/provider-auth.ts",
+      "lines": 258,
+      "sha256": "0264f5f29dea21a8a81da7a2f3f81888aac6f8f9a9f9448b6c3c39dde75f6bfe",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 16,
+      "start": 1,
+      "end": 258,
+      "candidates": [
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (models.length > 4096) throw new Error('可用模型目录过大')"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!normalizedId) throw new Error('请选择提供商')"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (authType !== 'api_key' && authType !== 'oauth') throw new Error('不支持的认证方式')"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!provider) throw new Error(`未知提供商：${normalizedId}`)"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!auth) throw new Error(`${provider.name} 不支持所选认证方式`)"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`${provider.name} 仅支持环境或系统凭据，无法在 Pion 中交互配置`)"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无法读取 Pi 安装设备 ID 设置，请检查全局设置后重试登录')"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(error instanceof CredentialSynchronizationError)) throw error"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw cancellation"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (settings.drainErrors().length) throw new Error('Settings write failed')"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw cancellation"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无法保存 Pi 安装设备 ID，请检查全局设置写入权限后重试登录')"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!normalizedId) throw new Error('请选择提供商')"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!runtime.getProvider(normalizedId)) throw new Error(`未知提供商：${normalizedId}`)"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(error instanceof CredentialSynchronizationError)) throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/provider-config.ts",
+      "lines": 245,
+      "sha256": "d2939a050c510b083d6669d74c1acdf61b124f4e06e11433134fbea27f8fad3d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 30,
+      "start": 1,
+      "end": 245,
+      "candidates": [
+        {
+          "line": 26,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTokens: number"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value) throw new Error(`${label} 顶层必须是 JSON 对象`)"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error instanceof SyntaxError) throw new Error(`${label} 不是有效的 JSON`)"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!input || typeof input !== 'object') throw new Error('提供商配置无效')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('提供商 ID 仅支持小写字母、数字、点、短横线和下划线')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!baseUrl || baseUrl.length > 2048) throw new Error('请输入有效的 API 地址')"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('API 地址必须是完整的 http:// 或 https:// URL')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('API 地址必须使用 http 或 https，且不能包含登录凭据')"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (parsedUrl.search || parsedUrl.hash) throw new Error('API 地址不能包含查询参数或片段')"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!SUPPORTED_APIS.has(input.api)) throw new Error('不支持的提供商 API 类型')"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(input.modelIds)) throw new Error('至少需要一个模型 ID')"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (modelIds.length === 0) throw new Error('至少需要一个模型 ID')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (modelIds.length > 32) throw new Error('一次最多添加 32 个模型')"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`模型 ID 无效：${modelId.slice(0, 40)}`)"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('上下文窗口必须是 1,024–10,000,000 之间的整数')"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const maxTokens = Number(input.maxTokens)"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isInteger(maxTokens) || maxTokens < 256 || maxTokens > contextWindow) {"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('最大输出必须是 256 以上且不超过上下文窗口的整数')"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('API 密钥格式无效')"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTokens,"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('models.json 的 providers 必须是 JSON 对象')"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`提供商 ${input.providerId} 已存在，请直接编辑 models.json`)"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTokens: input.maxTokens,"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('此提供商需要交互式认证，请使用提供商登录入口')"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Pi 已保存凭据，但认证状态同步失败；models.json 未更新，请刷新提供商状态后重试')"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Pi 凭据提交失败；models.json 未更新，凭据可能已保存，请检查 Pi 认证存储或使用提供商登录入口')"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!input.apiKey) throw error"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Pi 已保存凭据，但 models.json 写入失败；凭据未回滚，请检查配置后重试：${detail}`)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/provider-visibility.ts",
+      "lines": 131,
+      "sha256": "d3abc9f3db0f7ef460ffaddec118b9ec293ca60a5a046d2f022110459cae4353",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 18,
+      "start": 1,
+      "end": 131,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_FILE_BYTES = 64 * 1024"
+        },
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PROVIDERS = 256"
+        },
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PROVIDER_ID_LENGTH = 128"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return typeof value === 'string' && value.length <= MAX_PROVIDER_ID_LENGTH && /^[a-z0-9][a-z0-9._-]*(?![\\s\\S])/.test(value)"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('提供商显示设置无效')"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "limit"
+          ],
+          "text": "!Array.isArray(record.disabledProviderIds) || record.disabledProviderIds.length > MAX_PROVIDERS ||"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('提供商显示设置无效')"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.loadFailure && !retry) throw this.loadFailure.error"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!stat.isFile() || stat.size > MAX_FILE_BYTES) throw new Error('提供商显示设置文件无效或超过 64 KiB')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const buffer = Buffer.alloc(MAX_FILE_BYTES + 1)"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (length > MAX_FILE_BYTES) throw new Error('提供商显示设置文件超过 64 KiB')"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!validProviderId(providerId) || typeof enabled !== 'boolean') throw new Error('提供商显示参数无效')"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (next.size > MAX_PROVIDERS) throw new Error('隐藏的提供商数量超过上限')"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/system-notifications.ts",
+      "lines": 125,
+      "sha256": "8ad17d6264d109acc7998e4dbdc99730b2735ccc7b9877048dc8da4ca49a1930",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 125,
+      "candidates": []
+    },
+    {
+      "file": "src/main/terminal-service.ts",
+      "lines": 303,
+      "sha256": "0feabbfc5df2d73b633fc8b24f8947dde900b626bb28575b63019a0833c0c02b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 36,
+      "start": 1,
+      "end": 303,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCwd(cwd: string): void | Promise<void>"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_OUTPUT = 256 * 1024"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let start = Math.max(0, value.length - MAX_OUTPUT)"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_JOURNAL_SEGMENTS = 128"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_TERMINALS = 8"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_EXITED_SNAPSHOTS = 8"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertWorktreeDeletionIdle(cwd: string): void {"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.openingCount || this.opening.size) throw new Error('终端正在打开，不能删除工作树')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('相关终端尚未确认退出，请等待终端实际退出后删除工作树')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('终端服务已关闭')"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(owner) || owner < 0 || this.owners.has(owner) || this.ownerDisposals.has(owner)) throw new Error('终端 owner 已绑定或正在关闭')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOwner(owner)"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(after) || after < 0 || after > sequence) throw new Error('terminal.invalid-sequence')"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOwner(owner)"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOwner(owner)"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\\0')) throw new Error('终端需要有效的绝对项目路径')"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(await stat(directory)).isDirectory()) throw new Error('终端工作目录不存在')"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (guard) await guard.assertCwd(directory)"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "guard?.assertCurrent()"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOwner(owner)"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "guard?.assertCurrent()"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOwner(owner)"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if ([...this.entries.values(), ...this.closing.values()].filter((entry) => entry.owner === owner && entry.snapshot.exitCode === undefined).length >= MAX_TERMINALS) {"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('最多运行 8 个项目终端，请先结束不再使用的终端并等待退出')"
+        },
+        {
+          "line": 189,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (entry.pending.length > MAX_OUTPUT) { entry.pending = tail(entry.pending); entry.truncated = true }"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "limit"
+          ],
+          "text": "entry.replayTruncated ||= entry.truncated || output.length > MAX_OUTPUT"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "limit"
+          ],
+          "text": "while (entry.journal.length > MAX_JOURNAL_SEGMENTS || entry.journalLength > MAX_OUTPUT) {"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof data !== 'string' || data.length > 64 * 1024) throw new Error('终端输入过大')"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entry.snapshot.exitCode !== undefined) throw new Error('终端已经退出')"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "limit"
+          ],
+          "text": "for (const expired of exited.slice(0, -MAX_EXITED_SNAPSHOTS)) this.entries.delete(expired.snapshot.id)"
+        },
+        {
+          "line": 288,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertOwner(owner: number): void {"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('终端服务已关闭')"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!contents || contents.isDestroyed()) throw new Error('终端窗口已关闭')"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOwner(owner)"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entry || entry.owner !== owner) throw new Error('终端不存在或不属于此窗口')"
+        }
+      ]
+    }
+  ]
+}

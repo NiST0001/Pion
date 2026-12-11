@@ -174,6 +174,30 @@ fn context_upgrade_keeps_the_unpainted_sdk_restore_only_for_its_original_intent(
 }
 
 #[test]
+fn measured_jump_retargets_from_the_painted_offset_and_releases_input() {
+    use std::time::{Duration, Instant};
+    let now = Instant::now();
+    let clock = |ms| now + Duration::from_millis(ms);
+    let viewport = rect(0., 0., 400., 280.);
+    let step = |previous, ms, y, target| HistoryJumpMotion::step(previous, clock(ms),
+        point(px(0.), px(y)), px(target), viewport, 1.);
+    let (a, first) = step(None, 0, 0., -1200.);
+    assert_eq!(a, px(0.));
+    let (b, second) = step(first, 120, 0., -1200.);
+    assert!(b < a && b > px(-1200.));
+    let (c, _) = step(second, 120, f32::from(b), -1000.);
+    assert_eq!(b, c, "same-frame remeasurement starts at the displayed pose");
+    let (end, done) = step(second, 480, f32::from(b), -1000.);
+    assert_eq!(end, px(-1000.));
+    assert!(done.is_none());
+    let mut state = HistoryViewport { input_enabled: true, jump_motion: second,
+        placement: Some(HistoryPlacement::Jump { entry_id: "user".into() }), ..Default::default() };
+    assert!(!state.wheel_owns_scroll());
+    assert!(state.record_input(state.gesture.scope));
+    assert!(state.jump_motion.is_none() && state.placement.is_none() && state.wheel_owns_scroll());
+}
+
+#[test]
 fn queued_jump_survives_context_upgrade_only_for_the_same_sdk_user_and_source() {
     for change in ["same", "selection", "source", "source with equal rows", "missing user", "ambiguous user", "gesture", "host retirement"] {
         let (preview, mut full) = reading_publications();
@@ -1097,7 +1121,7 @@ fn restore_trials_keep_geometry_frozen_and_use_the_correct_clearance_reference()
                 let old = point(px(0.), px(-5.25));
                 window.with_absolute_element_offset(old, |window| {
                     let layouts = HistoryLayouts { measurements: &ms, origin: point(px(0.), window.pixel_snap(old.y)),
-                        width: px(100.), snapped_offset: window.pixel_snap_point(old) };
+                        width: px(100.), snapped_offset: window.pixel_snap_point(old), jump_step: None };
                     let frozen = layouts.bounds(0, window);
                     let resolve = |target, clip, max, window: &mut Window| history.resolve_reading_placement(
                         &target, &layouts, viewport, clip, old, px(max), window);

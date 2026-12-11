@@ -3,14 +3,21 @@ use super::*;
 use crate::gpu_types::GpuMaterial;
 use std::num::NonZeroU64;
 
+#[path = "layered_source_alpha.rs"]
+mod source_alpha;
+use source_alpha::pipeline as opaque_source_pipeline;
+
 const LIGHT_SUPPORT: &str = include_str!("shaders/light_support.wgsl");
 const UI_MATERIAL: &str = include_str!("shaders/ui_material.wgsl");
 const LENS_AREA: &str = include_str!("shaders/lens_area.wgsl");
 const LENS_ENTRY: &str = "lens_main";
 // The first vec4<u32> retains surface index, two reserved lanes, and media mode.
-// Two crop vec4s (32 B total), [x, y, width, height] in render pixels; zeros disable each crop.
+// Three crop vec4s, [x, y, width, height] in render pixels; zeros disable each crop.
 pub(super) const LENS_COMPOSER_CROP_OFFSET: u64 = 16;
-pub(super) const LENS_INPUT_SIZE: u64 = LENS_COMPOSER_CROP_OFFSET + 32;
+pub(super) const LENS_TOPBAR_CROP_OFFSET: u64 = LENS_COMPOSER_CROP_OFFSET + 16;
+pub(super) const LENS_FOREGROUND_CROP_OFFSET: u64 = LENS_TOPBAR_CROP_OFFSET + 16;
+pub(super) const LENS_COMPOSER_CLIP_OFFSET: u64 = LENS_FOREGROUND_CROP_OFFSET + 16;
+pub(super) const LENS_INPUT_SIZE: u64 = LENS_COMPOSER_CLIP_OFFSET + 16;
 const STYLE_SIZE: u64 = std::mem::size_of::<GpuUiStyle>() as u64;
 const UI_MATERIAL_SIZE: u64 = std::mem::size_of::<GpuUiMaterial>() as u64;
 const UI_LIGHT_STRIDE: u64 = std::mem::size_of::<GpuUiLight>() as u64;
@@ -60,6 +67,7 @@ impl LensRecipeKey {
 }
 
 pub(super) struct LensResolve {
+    format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
 }
@@ -68,6 +76,10 @@ pub(super) struct LensResolve {
 pub(super) struct LensPipelines {
     pub(super) compute: wgpu::ComputePipeline,
     pub(super) resolve: wgpu::RenderPipeline,
+    pub(super) capture: wgpu::RenderPipeline,
+    pub(super) opaque_source: wgpu::RenderPipeline,
+    pub(super) layered_resolve: wgpu::RenderPipeline,
+    format: wgpu::TextureFormat,
     optical_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
 }
@@ -112,6 +124,7 @@ fn frost_sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 pub(super) struct FrostPipelines {
     seed: wgpu::ComputePipeline,
+    seed_replay: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
     seed_layout: wgpu::BindGroupLayout,
     reduce_layout: wgpu::BindGroupLayout,
@@ -131,6 +144,16 @@ impl FrostPipelines {
             source: wgpu::ShaderSource::Wgsl(FROST_SOURCE.into()),
         });
         let seed = compute_pipeline(device, &seed_layout, &module, "frost_seed");
+        let replay_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("lens frost replay seed"), bind_group_layouts: &[Some(&seed_layout)], immediate_size: 0,
+        });
+        let seed_replay = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("lens frost replay seed"), layout: Some(&replay_layout), module: &module,
+            entry_point: Some("frost_seed"), cache: None,
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("FROST_REPLAY_SOURCE", 1.0)], ..Default::default()
+            },
+        });
         let reduce = compute_pipeline(device, &reduce_layout, &module, "frost_reduce");
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("lens frost linear clamp"),
@@ -141,7 +164,7 @@ impl FrostPipelines {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        Self { seed, reduce, seed_layout, reduce_layout, sampler }
+        Self { seed, seed_replay, reduce, seed_layout, reduce_layout, sampler }
     }
 }
 
@@ -160,6 +183,7 @@ pub(super) struct FrostFrame {
     seed_output: wgpu::TextureView,
     base_size: FrostSize,
     layers: u32,
+    replay_source: bool,
     reductions: Vec<(FrostSize, wgpu::BindGroup)>,
 }
 
@@ -177,7 +201,7 @@ impl FrostFrame {
     pub(super) fn new(device: &wgpu::Device, p: &FrostPipelines, size: FrostSize,
         uniform: &wgpu::Buffer, lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
     ) -> Self {
-        Self::new_with_replay(device, p, size, uniform, lens_input_uniform, background_view, background_view, 1)
+        Self::new_source(device, p, size, uniform, lens_input_uniform, background_view, background_view, 1, false)
     }
 
     /// Each layer has the wallpaper grid and mip count. Only the seed reads the
@@ -186,8 +210,15 @@ impl FrostFrame {
         uniform: &wgpu::Buffer, lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
         crop_view: &wgpu::TextureView, layers: u32,
     ) -> Self {
+        Self::new_source(device, p, size, uniform, lens_input_uniform, background_view, crop_view, layers, true)
+    }
+
+    fn new_source(device: &wgpu::Device, p: &FrostPipelines, size: FrostSize,
+        uniform: &wgpu::Buffer, lens_input_uniform: &wgpu::Buffer, background_view: &wgpu::TextureView,
+        crop_view: &wgpu::TextureView, layers: u32, replay_source: bool,
+    ) -> Self {
         use wgpu::BindingResource::{Sampler, TextureView};
-        assert!(size.0 > 0 && size.1 > 0 && (1..=2).contains(&layers));
+        assert!(size.0 > 0 && size.1 > 0 && (1..=3).contains(&layers));
         let sizes: Vec<_> = frost_sizes(size).collect();
         let base_size = sizes[0];
         let backdrop = device.create_texture(&wgpu::TextureDescriptor {
@@ -219,7 +250,7 @@ impl FrostFrame {
                 label: Some("lens frost reduction"), layout: &p.reduce_layout, entries: &entries,
             }))
         }).collect();
-        Self { source, backdrop: view(0, None), sampler: p.sampler.clone(), seed_output, base_size, layers, reductions }
+        Self { source, backdrop: view(0, None), sampler: p.sampler.clone(), seed_output, base_size, layers, replay_source, reductions }
     }
 
     pub(super) fn layers(&self) -> u32 { self.layers }
@@ -261,7 +292,7 @@ impl FrostFrame {
         let mut seed = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("lens frost seed"), timestamp_writes: seed_writes,
         });
-        seed.set_pipeline(&p.seed);
+        seed.set_pipeline(if self.replay_source { &p.seed_replay } else { &p.seed });
         seed.set_bind_group(0, &self.source, &[]);
         seed.dispatch_workgroups(self.base_size.0.div_ceil(8), self.base_size.1.div_ceil(4), self.layers);
         drop(seed);
@@ -294,12 +325,12 @@ impl LensPipelines {
 
     pub(super) fn share_resolve(&self) -> LensResolve {
         // Direct sight, coating, and display filtering use the same resolve.
-        LensResolve { pipeline: self.resolve.clone(), layout: self.resolve_layout.clone() }
+        LensResolve { format: self.format, pipeline: self.resolve.clone(), layout: self.resolve_layout.clone() }
     }
 
     pub(super) fn create_optics(device: &wgpu::Device, key: LensRecipeKey, resolve: LensResolve) -> Self {
         let LensRecipeKey { glass_reflections } = key;
-        let LensResolve { pipeline: resolve, layout: resolve_layout } = resolve;
+        let LensResolve { format, pipeline: resolve, layout: resolve_layout } = resolve;
         let c = wgpu::ShaderStages::COMPUTE;
         let read = wgpu::BufferBindingType::Storage { read_only: true };
         let uniform = wgpu::BufferBindingType::Uniform;
@@ -319,6 +350,7 @@ impl LensPipelines {
             buffer_entry(15, c, uniform, UI_MATERIAL_SIZE),
             buffer_entry(17, c, read, UI_LIGHT_STRIDE),
             buffer_entry(18, c, uniform, STYLE_SIZE),
+            texture_entry(19, c),
         ];
         let optical_layout = layout(device, optical_entries);
         let lens_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -337,10 +369,17 @@ impl LensPipelines {
                 ..Default::default()
             },
         });
-        Self { compute, resolve, optical_layout, resolve_layout }
+        let capture = Self::create_resolve_mode(device, wgpu::TextureFormat::Rgba16Float, 1).pipeline;
+        let layered_resolve = Self::create_resolve_mode(device, format, 2).pipeline;
+        let opaque_source = opaque_source_pipeline(device);
+        Self { compute, resolve, capture, opaque_source, layered_resolve, format, optical_layout, resolve_layout }
     }
 
     fn create_resolve(device: &wgpu::Device, format: wgpu::TextureFormat) -> LensResolve {
+        Self::create_resolve_mode(device, format, 0)
+    }
+
+    fn create_resolve_mode(device: &wgpu::Device, format: wgpu::TextureFormat, mode: u32) -> LensResolve {
         let f = wgpu::ShaderStages::FRAGMENT;
         let read = wgpu::BufferBindingType::Storage { read_only: true };
         let uniform = wgpu::BufferBindingType::Uniform;
@@ -380,7 +419,9 @@ impl LensPipelines {
             fragment: Some(wgpu::FragmentState {
                 module: &resolve_module,
                 entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("LAYERED_RESOLVE_MODE", f64::from(mode))], ..Default::default()
+                },
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: None,
@@ -393,7 +434,7 @@ impl LensPipelines {
             multiview_mask: None,
             cache: None,
         });
-        LensResolve { pipeline: resolve, layout: resolve_layout }
+        LensResolve { format, pipeline: resolve, layout: resolve_layout }
     }
 
     pub(super) fn optical_group(
@@ -434,6 +475,17 @@ impl LensPipelines {
         composer_view: &wgpu::TextureView,
         composer_frost: &FrostFrame,
     ) -> wgpu::BindGroup {
+        self.optical_group_layered(device, u, buffers, background, hdr, reflected, guide,
+            lens_input, material, lights, style, frost, composer_view, composer_frost, background)
+    }
+
+    pub(super) fn optical_group_layered(&self, device: &wgpu::Device, u: &wgpu::Buffer,
+        buffers: &SceneBuffers, background: &wgpu::TextureView, hdr: &wgpu::TextureView,
+        reflected: &wgpu::TextureView, guide: &wgpu::TextureView, lens_input: &wgpu::Buffer,
+        material: &wgpu::Buffer, lights: &wgpu::Buffer, style: &wgpu::Buffer,
+        frost: &FrostFrame, composer_view: &wgpu::TextureView, composer_frost: &FrostFrame,
+        previous_guide: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         use wgpu::BindingResource::{Buffer, Sampler, TextureView};
         let entries = [
             (0, u.as_entire_binding()),
@@ -458,6 +510,7 @@ impl LensPipelines {
             (15, material.as_entire_binding()),
             (17, lights.as_entire_binding()),
             (18, style.as_entire_binding()),
+            (19, TextureView(previous_guide)),
         ].into_iter()
             .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }).collect::<Vec<_>>();
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -522,6 +575,28 @@ mod tests {
         assert_eq!(FrostFrame::byte_size((3840, 2160)), Some(22_112_160));
         assert_eq!(FrostFrame::byte_size((1, u32::MAX)), Some(8 * (1u64 << 31) * 63 / 32));
         assert_eq!(FrostFrame::byte_size((u32::MAX, u32::MAX)), None);
+    }
+
+    #[test]
+    fn frost_source_specialization_preserves_uniform_and_dispatch() {
+        assert_eq!(LENS_INPUT_SIZE, 80);
+        let module = naga::front::wgsl::parse_str(FROST_SOURCE).unwrap();
+        let info = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty(),
+        ).validate(&module).unwrap();
+        let (_, source) = module.overrides.iter().find(|(_, value)|
+            value.name.as_deref() == Some("FROST_REPLAY_SOURCE")).unwrap();
+        assert!(matches!(module.global_expressions[source.init.unwrap()],
+            naga::Expression::Literal(naga::Literal::Bool(false))));
+        for replay in [false, true] {
+            let mut constants = naga::back::PipelineConstants::default();
+            constants.insert("FROST_REPLAY_SOURCE".into(), if replay { 1.0 } else { 0.0 });
+            let (specialized, _) = naga::back::pipeline_constants::process_overrides(
+                &module, &info, Some((naga::ShaderStage::Compute, "frost_seed")), &constants,
+            ).unwrap();
+            let seed = specialized.entry_points.iter().find(|ep| ep.name == "frost_seed").unwrap();
+            assert_eq!(seed.workgroup_size, [8, 4, 1]);
+        }
     }
 
     #[test]

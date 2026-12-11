@@ -1,16 +1,46 @@
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent'
-import { askUserTool, createAskUserTool } from '../../../src/main/agent/ask-user'
+import { askUserTool, createAskUserTool, readRuntimeQuestionSettings } from '../../../src/main/agent/ask-user'
 import { QUESTION_WAIT_WIDGET_KEY } from '../../../src/shared/question-settings'
 import { decodeQuestionCustomAnswer, encodeQuestionCustomAnswer } from '../../../src/shared/question-answer'
 
-afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks() })
+const files = vi.hoisted(() => ({ readFile: vi.fn() }))
+vi.mock('node:fs/promises', () => ({ readFile: files.readFile }))
+beforeEach(() => {
+  vi.stubEnv('PION_QUESTION_SETTINGS_FILE', '')
+  vi.stubEnv('PION_POLICY_OWNER_REQUIRED', '0')
+})
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); files.readFile.mockReset() })
 
 function context(hasUI = true) {
   const ui = { select: vi.fn<ExtensionToolContext['ui']['select']>(), input: vi.fn<ExtensionToolContext['ui']['input']>() }
   return { ui, ctx: { hasUI, ui, tools: [], executeTool: vi.fn(async () => { throw new Error('Unexpected tool delegation') }) } as unknown as ExtensionToolContext }
 }
 const question = '目标平台是什么？'
+
+it('shares the original settings read while preserving separate returned values', async () => {
+  vi.stubEnv('PION_POLICY_OWNER_REQUIRED', '0')
+  vi.stubEnv('PION_QUESTION_SETTINGS_FILE', '/fixture/question.json')
+  let finish!: (text: string) => void
+  files.readFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const first = readRuntimeQuestionSettings(), second = readRuntimeQuestionSettings()
+  expect(files.readFile).toHaveBeenCalledTimes(1)
+  finish(JSON.stringify({ timeoutMinutes: null }))
+  const a = await first, b = await second
+  expect(a).toEqual({ timeoutMinutes: null })
+  expect(b).toEqual(a)
+  expect(b).not.toBe(a)
+})
+
+it('allows more than eight explicit questions without a host rate window', async () => {
+  const { ui, ctx } = context()
+  const tool = createAskUserTool(async () => ({ timeoutMinutes: null }))
+  ui.input.mockResolvedValue('明确回答')
+  for (let index = 0; index < 12; index++) {
+    expect((await tool.execute(`q-${index}`, { question }, undefined, undefined, ctx)).details).toMatchObject({ status: 'answered', answer: '明确回答' })
+  }
+  expect(ui.input).toHaveBeenCalledTimes(12)
+})
 
 it('waits for an explicit choice and returns the original answer', async () => {
   const { ui, ctx } = context()

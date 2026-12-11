@@ -1,0 +1,2011 @@
+{
+  "id": "S25",
+  "name": "共享业务协议验证",
+  "files": [
+    {
+      "file": "src/shared/desktop-protocol/agent.ts",
+      "lines": 237,
+      "sha256": "6cd4e58c8fe08979f1d1676e2c8f6e67050f41f3cb2eeac348c8714bd35e3d01",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 237,
+      "candidates": [
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !fields(value.expected, ['layout', 'visibility'])) return false"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Object.values(visibility).some(visible => typeof visible !== 'boolean') || visibility.chat === false) return false"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { return false }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value)) return false"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!v || typeof v !== 'object' || Array.isArray(v)) return false"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| p.expectedRevision < 0 || !text(p.catalogueRevision, 512)) return false"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!optionalFields(value, [], ['kinds', 'sessionPath', 'sourceRunId', 'repairAttempt'])) return false"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Number.isSafeInteger(v.id) || v.id < 1 || !AGENT_METHODS.includes(v.method as AgentMethod)) throw new Error('Invalid agent request')"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { validateQuestionSettings(p); valid = fields(p, ['timeoutMinutes']) } catch { valid = false }"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!valid) throw new Error('Invalid agent parameters')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/handshake.ts",
+      "lines": 160,
+      "sha256": "ccd4ae613a73cd17c4f9f2c62c2b0dbb2203534e782250b927d76e6b37ceaa89",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 12,
+      "start": 1,
+      "end": 160,
+      "candidates": [
+        {
+          "line": 39,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function checkTokens(text: string, rules?: DesktopJsonTokenRules): boolean {"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (depth > 8 && !rules?.extraDepth?.(path)) throw new Error('depth')"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (keys.has(key)) throw new Error('duplicate')"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('number')"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { value(0); return true } catch { return false }"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value === null || typeof value !== 'object' || Array.isArray(value)) return false"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!exactObject(value, ['major', 'minor', 'supported', 'required'])) return false"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "!familyList(value.supported) || !familyList(value.required)) return false"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export function parseDesktopJson(input: unknown, maxTextUnits = HANDSHAKE_MAX_TEXT_UNITS,"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(maxTextUnits) || maxTextUnits < 1 || maxTextUnits > 1024 * 1024"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| typeof input !== 'string' || input.length > maxTextUnits) return { ok: false }"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return checkTokens(input, tokenRules?.(value)) ? { ok: true, value } : { ok: false }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-attachment-preview.ts",
+      "lines": 30,
+      "sha256": "b62bf8d122bc574118a14fa84e054277bf3536a72c8a46bf49c01919c9846e60",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 30,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_ATTACHMENT_PREVIEW_LIMITS = Object.freeze({"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const parsed = parseDesktopJson(raw, NATIVE_ATTACHMENT_PREVIEW_LIMITS.requestCharacters)"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Object.hasOwn(p, 'target') || !Object.hasOwn(p, 'id')) throw new Error('Invalid native attachment preview parameters')"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isNativeAttachmentId(record.id)) throw new Error('Invalid native attachment preview ID')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-attachments.ts",
+      "lines": 84,
+      "sha256": "5d432e4f3011feb8c3ca39deb7b7ec6962d5b99135f7302b9900d547d8ca05a0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 84,
+      "candidates": [
+        {
+          "line": 26,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_ATTACHMENT_LIMITS = Object.freeze({ count: 32, bytes: 8 * 1024 * 1024, encodedCharacters: 24 * 1024 * 1024, editGroups: 8 })"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNativeAttachmentIds(value: unknown): string[] {"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(value) || value.length > NATIVE_ATTACHMENT_LIMITS.count"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !value.every(isNativeAttachmentId) || new Set(value).size !== value.length) throw new Error('Invalid native attachment IDs')"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native attachment parameters')"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| /[\\x00-\\x1f\\x7f]/.test(record.path) || !nativeAttachmentMimeType(record.path)) throw new Error('Invalid native attachment path')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Number.isSafeInteger(transfer.byteLength) || transfer.byteLength! < 1 || transfer.byteLength! > NATIVE_ATTACHMENT_LIMITS.bytes"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| /\\s/.test(transfer.identity)) throw new Error('Invalid native clipboard transfer')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} else validateNativeAttachmentIds(record.ids)"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-business.ts",
+      "lines": 54,
+      "sha256": "e006df6285e789d4dd5014d593b0f369fb79e6cda523768b26462ef725a450c5",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 54,
+      "candidates": [
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| new TextEncoder().encode(raw).byteLength > NATIVE_BUSINESS_MAX_BYTES) throw invalid()"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!parsed.ok || parsed.value === null || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) throw invalid()"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| typeof p.intentRevision !== 'number' || !Number.isSafeInteger(p.intentRevision) || p.intentRevision <= 0) throw invalid()"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (depth > 8 || ++nodes > NATIVE_BUSINESS_MAX_NODES) throw invalid()"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype) throw invalid()"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (['__proto__', 'prototype', 'constructor', 'channel', 'ipcChannel', 'route', 'callback'].includes(key)) throw invalid()"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-clipboard.ts",
+      "lines": 67,
+      "sha256": "9ec79a3ebbea9287e74bce4446460204c82429b7e166c5dae67ed45c1c4ebebd",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 67,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Native clipboard receipt rejected') }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-command-diagnostics.ts",
+      "lines": 30,
+      "sha256": "fd40bb0cc0574ae798c7f8fc90e91a89a8bd42fa2ec16bd3ced25ca00b2dea98",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 30,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_DIAGNOSTICS_LIMIT = 6"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-conversation.ts",
+      "lines": 109,
+      "sha256": "f61084c80a435785663ec9413b48160135810a45718db6805c78ad884039e62d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 109,
+      "candidates": [
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native conversation parameters')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native conversation parameters')"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native conversation parameters')"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& source.target.selectionRevision === source.selectionRevision))) throw new Error('Invalid native catalog source')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native clipboard intent')"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (send && Object.hasOwn(p, 'attachmentIds')) validateNativeAttachmentIds(p.attachmentIds)"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (send && Object.hasOwn(p, 'referenceIds')) validateNativeTextReferenceIds(p.referenceIds)"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-display-invalidation.ts",
+      "lines": 22,
+      "sha256": "6192e7342989c53dbb3433c55da294e542187563cad2dfb2cd76e41bf0a811d4",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 22,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-display-settings.ts",
+      "lines": 46,
+      "sha256": "06500163ce89d1c920b384650ad9c59824f4f0b51e6a4942d0cfea3b8f82844d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 46,
+      "candidates": [
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.favorite.set parameters')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !isNativeDisplayPath(p.sessionPath) || typeof p.favorite !== 'boolean') throw new Error('Invalid display.favorite.set parameters')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof raw !== 'string') throw new Error('Invalid display.collections parameters')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.collections parameters')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid display.collections parameters')"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof raw !== 'string') throw new Error('Invalid display.read parameters')"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 0) throw new Error('Invalid display.read parameters')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-drafts.ts",
+      "lines": 69,
+      "sha256": "3bbfcbf384fcd8a496da4691a26be93927dec37835e11544353df68105ba37da",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 69,
+      "candidates": [
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Invalid native draft parameters') }"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNativeDraftKey(value: unknown): NativeDraftKey {"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const key = validateNativeDraftKey(p.key)"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeAttachmentIds(p.attachmentIds)"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeTextReferenceIds(p.referenceIds)"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const k = validateNativeDraftKey(key)"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-file-change.ts",
+      "lines": 23,
+      "sha256": "424c1d8b1cdccbc2812e59b3190037ce7bbd762b1e0c4a3e629c820bbf6e22bf",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 23,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-generated-images.ts",
+      "lines": 36,
+      "sha256": "a2a5840105c92a32552ce18cb6e16dcfd3ae83e2a31a776b7066989ee87e6f8c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 36,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Invalid native generated image request') }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-history.ts",
+      "lines": 166,
+      "sha256": "81d04d1b370208c853ea8c5b64184b17daa0d756279afa93dfc4b975f9c43449",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 166,
+      "candidates": [
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native history parameters')"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native history index cursor')"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native history index snapshot')"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native history anchor')"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native history transfer')"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native history context preview')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native history live probes')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-auth.ts",
+      "lines": 46,
+      "sha256": "4cb94ff34699632f9f6a803c67e925ef0607bf2e8db11755cbb60bd74baf9b36",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 46,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-capabilities.ts",
+      "lines": 82,
+      "sha256": "3a9a0bddfafb16231d510920a75a98228ad8053fad058331583b9143c7729e39",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 82,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function invalid(): never { throw new Error('Invalid native capabilities parameters') }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-commands.ts",
+      "lines": 89,
+      "sha256": "7680dcc57f4892654553659c53a06596d9178a6d565c0a4684b2fd8843224487",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 89,
+      "candidates": [
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid command arguments')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| typeof v.rawSlash !== 'string' || !v.rawSlash.length || (!parseNativeP4Slash(v.rawSlash) && !isRetiredSlashCommand(v.rawSlash))) throw new Error('Invalid native command')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !(s.leafId === null || (typeof s.leafId === 'string' && s.leafId.length > 0 && s.leafId.length <= 2048 && !/[\\x00-\\x1f\\x7f]/.test(s.leafId)))) throw new Error('Invalid command scope')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-git.ts",
+      "lines": 162,
+      "sha256": "d866dbd1ef91c7e2d2f2589faa03e1d035b72d600648981b3778897b48edc251",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 162,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_GIT_FILE_LIMIT = 512"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(args)) throw new Error('Invalid Git arguments')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| args.path.includes('\\\\') || args.path.split('/').some(p => !p || p === '.' || p === '..')))) throw new Error('Invalid Git conflict intent')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": ": ((args.strategy !== 'ours' && args.strategy !== 'theirs') || args.content !== null))) throw new Error('Invalid Git conflict strategy or content')"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (args.hunkId === null ? args.lineIds.length === 0 : !text(args.hunkId, 512) || args.lineIds.length !== 0)) throw new Error('Invalid Git selection intent')"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (rename && (args.cwd !== args.root || !branchName(args.newBranch) || args.newBranch === args.branch))) throw new Error('Invalid worktree intent')"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": ": (args.paths.length === 0 || args.message !== null))) throw new Error('Invalid confirmed Git mutation')"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsupported or invalid Git operation')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-models.ts",
+      "lines": 180,
+      "sha256": "da02e702138596459dcb48b4fbfb89c485e595111f0d9a052f681dc60511560b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 31,
+      "start": 1,
+      "end": 180,
+      "candidates": [
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { SUBAGENT_LIMITS, SUBAGENT_THINKING_LEVELS, validateSubagentModelSelection, type SubagentSettings } from '../subagents'"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTokens: number"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export type NativeP4SubagentSettings = Pick<SubagentSettings, keyof typeof SUBAGENT_LIMITS>"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid models arguments')"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) if (!('value' in descriptor)) throw new Error('Invalid models property')"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !value.length || value.length > max || /[\\s\\u0000-\\u001f\\u007f]/u.test(value)) throw new Error('Invalid model identity')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value.length > 32) throw new Error('Invalid thinking levels metadata')"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Reflect.ownKeys(args).length !== keys.length || keys.some(key => !Object.prototype.propertyIsEnumerable.call(args, key))) throw new Error('Invalid models fields')"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid models page offset')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof id !== 'string' || id.length !== 36 || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid auth device receipt')"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.hasOwn(args, 'runtimeActual') && args.runtimeActual !== true) throw new Error('Invalid runtime snapshot intent')"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.kind !== 'models' && args.kind !== 'thinking') throw new Error('Invalid models command')"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof args.value !== 'string' || args.value.length > 16000) throw new Error('Invalid auth reply')"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof args.visible !== 'boolean') throw new Error('Invalid provider visibility')"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "limit"
+          ],
+          "text": "exact(args, ['providerId', 'baseUrl', 'api', 'modelIds', 'contextWindow', 'maxTokens', 'reasoning', 'imageInput', 'authHeader'])"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof args.providerId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(args.providerId)) throw new Error('Invalid provider ID')"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(args.api as string)) throw new Error('Invalid provider API')"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof args.baseUrl !== 'string' || args.baseUrl.length > 2048) throw new Error('Invalid provider URL')"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { url = new URL(args.baseUrl) } catch { throw new Error('Invalid provider URL') }"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Invalid provider URL')"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(args.modelIds) || !args.modelIds.length || args.modelIds.length > 32) throw new Error('Invalid provider models')"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof args.contextWindow !== 'number' || !Number.isInteger(args.contextWindow) || args.contextWindow < 1024 || args.contextWindow > 10_000_000) throw new Error('Invalid context window')"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (typeof args.maxTokens !== 'number' || !Number.isInteger(args.maxTokens) || args.maxTokens < 256 || args.maxTokens > args.contextWindow) throw new Error('Invalid max tokens')"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for (const key of ['reasoning', 'imageInput', 'authHeader']) if (typeof args[key] !== 'boolean') throw new Error('Invalid provider capability')"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const keys = Object.keys(SUBAGENT_LIMITS) as (keyof NativeP4SubagentSettings)[]"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const { min, max } = SUBAGENT_LIMITS[key]"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof number !== 'number' || !Number.isInteger(number) || number < min || number > max) throw new Error(`Invalid subagent limit: ${key}`)"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const model = validateSubagentModelSelection(args.model)"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.thinking !== null && !SUBAGENT_THINKING_LEVELS.includes(args.thinking as never)) throw new Error('Invalid subagent thinking')"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.authType !== 'oauth' && args.authType !== 'api_key') throw new Error('Invalid provider auth type')"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "reject"
+          ],
+          "text": "default: throw new Error('Unsupported models operation')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-sessions.ts",
+      "lines": 178,
+      "sha256": "b6571ae9396c5ad03f8a47b7afc51015da6bd003cdcb7f1f9a2705a7c4cb4192",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 178,
+      "candidates": [
+        {
+          "line": 25,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid sessions arguments')"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Reflect.ownKeys(value).length !== keys.length || keys.some(key => !descriptors[key]?.enumerable || !('value' in descriptors[key]))) throw new Error('Invalid sessions arguments')"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const nextDraftRevisionFits = (v: unknown): boolean => typeof v === 'number' && integer(v, 0) && v < Number.MAX_SAFE_INTEGER"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !nextDraftRevisionFits(p.expectedDraftRevision)) throw new Error('Invalid rewind prepare intent')"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (operation === 'revert.recover' && !nextDraftRevisionFits(p.expectedDraftRevision))) throw new Error('Invalid rewind ticket intent')"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'revert') throw new Error('Rewind requires prepare and commit')"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (operation === 'rename' && (!id(value.name, 120) || !value.name.trim() || /[\\r\\n]/.test(value.name)))) throw new Error('Invalid explicit session mutation intent')"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation !== 'patch') throw new Error('Unsupported native sessions operation')"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value.expectedRevision !== 'number' || !Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0) throw new Error('Invalid organization revision')"
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const change = validateSessionOrganizationChange(value.change)"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (change.type === 'reorderFolders') throw new Error('Use complete sibling reorderItems')"
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (change.type === 'reorderItems' && change.expectedRevision !== value.expectedRevision) throw new Error('Conflicting organization revisions')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-tasks.ts",
+      "lines": 82,
+      "sha256": "3700dabbd83bf55c3690df4342d717a4f32a9af605cd2097fb1b5a9a03bc1825",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 82,
+      "candidates": [
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid tasks request')"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(args).length !== keys.length || keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid tasks arguments')"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (detail && (!validId(args.id) || !validId(args.backendId) || !Number.isSafeInteger(args.revision) || (args.revision as number) < 0)) throw new Error('Invalid tasks identity')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-usage.ts",
+      "lines": 33,
+      "sha256": "d714a061a4a706e30501f429d18b44b3753ad0b6ab56320c861fbb65be8dec26",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 33,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid usage arguments')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (operation === 'overview') return validateUsageOverviewQuery(record) ?? {}"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid usage operation or arguments')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p4-verification.ts",
+      "lines": 69,
+      "sha256": "533b88587c43a9e4971b257bed420af45c5ddf75ac820c419f5663750b09f0a1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 69,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxRepairAttempts?: number"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(nativeP4VerificationOperations as readonly string[]).includes(operation)) throw new Error('unsupported: verification operation')"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid verification args')"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "limit"
+          ],
+          "text": "...(policy ? ['autoRun', 'autoRepair', 'maxRepairAttempts', 'selectedKinds'] : [])"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!allowed.has(key) || !('value' in descriptor)) throw new Error('Invalid verification args field')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (detail && (!text(args.id, 256) || !Number.isSafeInteger(args.expectedRevision) || args.expectedRevision! < 0)) throw new Error('Exact source id/revision required')"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (mutation && !text(args.confirmedCwd, 4096)) throw new Error('Explicit cwd confirmation required')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((cancel || repair) && args.confirmedTargetId !== args.id) throw new Error('Explicit target confirmation required')"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| [...value].some(k => !kinds.includes(k))) throw new Error('Explicit verification kinds required')"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (start) checkKinds(args.kinds)"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(data).length < 2) throw new Error('Explicit verification policy patch required')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.hasOwn(data, key) && typeof args[key] !== 'boolean') throw new Error('Invalid verification policy toggle')"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (Object.hasOwn(data, 'maxRepairAttempts') && (!Number.isInteger(args.maxRepairAttempts)"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "|| args.maxRepairAttempts! < 0 || args.maxRepairAttempts! > 3)) throw new Error('Invalid repair limit')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (Object.hasOwn(data, 'selectedKinds')) checkKinds(args.selectedKinds)"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p5-plugins.ts",
+      "lines": 74,
+      "sha256": "70d1c1d89c23ac73d1ea3b4a5d6218f715f7069140f9e1fadaab9cc48b36fdf0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 74,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_PLUGIN_PAGE_LIMIT = 8"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('plugins.invalid-input')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!allowed || Object.keys(v).length !== allowed.length || Object.keys(v).some(k => !allowed.includes(k))) throw new Error('plugins.invalid-input')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const page = () => Number.isSafeInteger(v.offset) && Number(v.offset) >= 0 && Number.isSafeInteger(v.limit) && Number(v.limit) >= 1 && Number(v.limit) <= NATIVE_PLUGIN_PAGE_LIMIT"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!valid) throw new Error('plugins.invalid-input')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-p6-terminal.ts",
+      "lines": 68,
+      "sha256": "4dc198ed07d6e7ebd548c3f418b7b34bd94da19091c29472c7b291228bcba5d9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 68,
+      "candidates": [
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = (): never => { throw new Error('terminal.invalid-input') }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-project-picker.ts",
+      "lines": 22,
+      "sha256": "1591c2247dd7cfe7300853c8857dcd19f2484090380f9eef621a6e4c532f5b6a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 22,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid project picker path')"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Project picker requires a new draft target')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-queue.ts",
+      "lines": 96,
+      "sha256": "16249e9fcb2aa381f91333e80a1d2fe328bd810cccfa581d446e69cf0f3d7d3c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 96,
+      "candidates": [
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { isNativeAttachmentMimeType, NATIVE_ATTACHMENT_LIMITS } from './native-attachments'"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native queue parameters')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Array.isArray(value.attachments) || value.attachments.length > NATIVE_ATTACHMENT_LIMITS.count) {"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid retained queue edit')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| ids.has(item.id)) throw new Error('Invalid retained queue attachment')"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid retained queue attachment metadata')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-reading.ts",
+      "lines": 110,
+      "sha256": "752a504ba250ab92810e70546d69f8da747939d37fc780ff540510ff82038387",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 110,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_READING_LIMITS = Object.freeze({"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = (): never => { throw new Error('Invalid native reading metadata') }"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const path = (v: unknown): v is string => text(v, NATIVE_READING_LIMITS.pathUnits)"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& (text(v.entryId, NATIVE_READING_LIMITS.entryUnits) || (v.follow && v.entryId === null))"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& Math.abs(v.offset) <= NATIVE_READING_LIMITS.offsetPixels"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export function parseNativeReadingJson(input: unknown, maxBytes: number): unknown {"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (typeof input !== 'string' || input.length > maxBytes || new TextEncoder().encode(input).length > maxBytes) return fail()"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isFinite(number) || Math.abs(number) > Number.MAX_SAFE_INTEGER"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const p = parseNativeReadingJson(raw, NATIVE_READING_LIMITS.requestBytes)"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const p = parseNativeReadingJson(raw, NATIVE_READING_LIMITS.fileBytes)"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| p.records.length > NATIVE_READING_LIMITS.records) return fail()"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-references.ts",
+      "lines": 41,
+      "sha256": "6d53e057f93846150cbd0a4d28ce026fbb187cbd6ce6e9dc19b2a11791130748",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 41,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_REFERENCE_LIMITS = Object.freeze({ entries: 40, query: 256, path: 1024, outputBytes: 4 * 1024 * 1024, paths: 100000 })"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return safeText(value, NATIVE_REFERENCE_LIMITS.path) && value.length > 0"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native reference parameters')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !safeText(record.query, NATIVE_REFERENCE_LIMITS.query)"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "|| record.limit < 1 || record.limit > NATIVE_REFERENCE_LIMITS.entries) throw new Error('Invalid native reference parameters')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-remote-resources.ts",
+      "lines": 43,
+      "sha256": "3293560ba54e218c244e3858bf069ef897ab164080731ff37cd76f01a9eb9053",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 43,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_REMOTE_RESOURCE_LIMITS = Object.freeze({"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (typeof value !== 'string' || value.length === 0 || value.length > NATIVE_REMOTE_RESOURCE_LIMITS.urlCharacters"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| /%(?:0[0-9a-f]|1[0-9a-f]|7f|8[0-9a-f]|9[0-9a-f])/i.test(value)) throw new Error('Invalid remote resource URL')"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| url.hostname.endsWith('.')) throw new Error('Invalid remote resource URL')"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const parsed = parseDesktopJson(raw, NATIVE_REMOTE_RESOURCE_LIMITS.requestCharacters)"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Object.hasOwn(p, 'target') || !Object.hasOwn(p, 'url')) throw new Error('Invalid remote resource parameters')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAllowedExternalLink(record.url)) throw new Error('Invalid external URL')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-text-references.ts",
+      "lines": 56,
+      "sha256": "77863687961eda50c371ce203a94cb3fd69e1395ddb9add54bb04d90710e3a5a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 56,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_TEXT_REFERENCE_LIMITS = Object.freeze({ count: 32, bytes: 1024 * 1024, messageBytes: 24 * 1024 * 1024, groups: 8 })"
+        },
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES = 3 * NATIVE_TEXT_REFERENCE_LIMITS.bytes"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isNativeReferencePath(value)) return false"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNativeTextReferenceIds(value: unknown): string[] {"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(value) || value.length > NATIVE_TEXT_REFERENCE_LIMITS.count || !value.every(isNativeTextReferenceId)"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| new Set(value).size !== value.length) throw new Error('Invalid native text reference IDs')"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Object.keys(p).length !== 2 || !Object.hasOwn(p, 'target') || !Object.hasOwn(p, prepare ? 'path' : preview ? 'id' : 'ids')) throw new Error('Invalid native text reference parameters')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (prepare ? !isNativeTextReferencePath(record.path) : false) throw new Error('Invalid native text reference path')"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (preview && !isNativeTextReferenceId(record.id)) throw new Error('Invalid native text reference ID')"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (!prepare && !preview) validateNativeTextReferenceIds(record.ids)"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-text-transport.ts",
+      "lines": 62,
+      "sha256": "f582697f145f4c5d6bd5d8e6b35cd03c4acb252e821ecfcfe40335a355c4d7b8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 62,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function assertNativeTextUnicode(text: string): void {"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Text contains an unpaired UTF-16 surrogate; native text transfer requires valid Unicode. Transfer aborted without text replacement.')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateTextPayload(method: NativeTextOperation, params: unknown): Record<string, unknown> {"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid text payload')"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (t.cwd !== d.key.cwd || t.sessionPath !== d.key.sessionPath || t.sessionId !== d.key.sessionId) throw new Error('Invalid text target')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!exact(receipt, ['textReceipt']) || !nativeTextId(receipt.textReceipt)) throw new Error('Invalid text receipt')"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const original = validateTextPayload(method, { ...p, [field]: '' })"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!exact(p, ['operation', 'params']) || (p.operation !== 'conversation.send' && p.operation !== 'drafts.save')) throw new Error('Invalid text begin')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const original = validateTextPayload(p.operation, p.params)"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (original[textField(p.operation)] !== '' || Object.hasOwn(original, 'clipboard')) throw new Error('Invalid text begin')"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!exact(p, keys) || !nativeTextId(p.id)) throw new Error('Invalid text transfer')"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (method !== 'session.text.release' && !sequence(p.sequence)) throw new Error('Invalid text sequence')"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Buffer.byteLength(p.text, 'utf8') > NATIVE_TEXT_CHUNK_BYTES)) throw new Error('Invalid text chunk')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (method === 'session.text.append') assertNativeTextUnicode(p.text as string)"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-thinking-summary.ts",
+      "lines": 13,
+      "sha256": "a3b855194a7e916edad4580a02fbdd1c385691ee7efa68f1a1f0a4f005a65c4b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 13,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-tool-images.ts",
+      "lines": 11,
+      "sha256": "24c511f0ed523a278290ceb10be70c0b8617dab709104ce459d1a4e9a7755efc",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 11,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-tool-summary.ts",
+      "lines": 19,
+      "sha256": "e95457c83084c4160e2b98ba920d1310cfd2d59ff3525e49153e2590dfc9286a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 19,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-user-images.ts",
+      "lines": 18,
+      "sha256": "0d55769b6b5990e3573390ce979549d24045bc6e1810d4b46eaca68786ec7ab6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 18,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_USER_IMAGE_LIMITS = Object.freeze({ perMessage: 4, wireBytes: 96 * 1024 })"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/native-workspace.ts",
+      "lines": 78,
+      "sha256": "7fec62643dde352538fe3984dc474c393c16ba00226d475c4c1e05ce6b29ae56",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 78,
+      "candidates": [
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Number.isSafeInteger(p.offset) || p.offset < 0) throw new Error('Invalid project catalog parameters')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native workspace parameters')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/policy-runtime.ts",
+      "lines": 101,
+      "sha256": "687687fd08fe308c4e90d753a21424f61cc9739ca1ab819305498c31a45b5824",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 101,
+      "candidates": [
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "}) || proof.assistantEntryId === proof.toolResultEntryId) throw new Error('Invalid generated image append proof')"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Array.isArray(row.tasks) || row.tasks.length > 2048) throw new Error('Invalid native task receipt')"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| ids.has(String(task.id))) throw new Error('Invalid native task row')"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/desktop-protocol/profile.ts",
+      "lines": 42,
+      "sha256": "c81990deaa7963e32a6ff08a69c93983fc116ebc2e6fa166db6422b60e692d3b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 42,
+      "candidates": [
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !PROFILE_METHODS.includes(value.method as ProfileMethod)) throw new Error('Invalid desktop request')"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isThemeId(value.params)) throw new Error('Invalid desktop theme')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateQuestionSettings(value.params)"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if (value.params !== null) throw new Error('Invalid desktop request parameters')"
+        }
+      ]
+    }
+  ]
+}

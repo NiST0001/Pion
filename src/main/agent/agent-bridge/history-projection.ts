@@ -1,6 +1,5 @@
 import { resolve } from 'node:path'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
-import { stripComputerUseAgentImages } from '../../../shared/computer-use-agent'
 import { deriveSessionTaskRuns, taskHistorySnapshotFromEntry, taskHistorySnapshotFromResult, type SessionTaskHistoryEvent } from '../../../shared/task-history'
 import { messageText, messageThinking, messageTimestamp, messageToolCalls } from '../../../shared/types'
 import type { ForkMessageOption, SessionEntriesPage, SessionHistoryIndex, SessionTaskRun, WireEntry, WireMessage } from '../../../shared/types'
@@ -16,7 +15,7 @@ export function projectHistoryEntries(result: HistoryEntries): { entries: WireEn
   let branch: SessionEntry[] = []
   try { branch = sessionBranch(result.entries, result.leafId) } catch { /* Legacy full-tree reads retain unknown timing when ancestry is incomplete. */ }
   const timings = sessionTurnTimings(branch)
-  return { entries: result.entries.map(entry => projectAgentDisplay(toWireEntry(stripComputerUseAgentImages(entry), timings.get(entry.id)))), leafId: result.leafId }
+  return { entries: result.entries.map(entry => projectAgentDisplay(toWireEntry(entry, timings.get(entry.id)))), leafId: result.leafId }
 }
 
 export function projectHistoryIndex(target: string, entries: readonly SessionEntry[], leafId: string | null): SessionHistoryIndex {
@@ -127,8 +126,8 @@ export function projectHistoryPage(result: HistoryEntries, before: number | unde
   const toolResults = filterToolResults(branch, toolCallIds(entries))
 
   return {
-    entries: entries.map(entry => projectAgentDisplay(toWireEntry(stripComputerUseAgentImages(entry), timings.get(entry.id)))),
-    toolResults: toolResults.map(entry => projectAgentDisplay(toWireEntry(stripComputerUseAgentImages(entry)))),
+    entries: entries.map(entry => projectAgentDisplay(toWireEntry(entry, timings.get(entry.id)))),
+    toolResults: toolResults.map(entry => projectAgentDisplay(toWireEntry(entry))),
     start,
     end,
     total,

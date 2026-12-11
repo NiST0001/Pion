@@ -62,10 +62,15 @@ pub(super) struct GlassBudget {
 }
 
 pub(super) fn glass_budget(fixed: usize, marks: usize, cards: usize, bubbles: usize, bases: usize, raised: usize) -> GlassBudget {
-    // The fixed popup/control slots come from bounded arrays and the bottom
-    // button. Keep the original history-mark and sidebar-card reservations.
-    // Match the renderer and collector limit across all submitted lists.
-    let available = content_glass::MAX_LAYERS - fixed;
+    let requested = [fixed, marks, cards, bubbles, bases, raised].into_iter()
+        .fold(0usize, usize::saturating_add);
+    if requested <= content_glass::MAX_LAYERS {
+        // Every measured class fits: no parent/detail quota may drop a face.
+        return GlassBudget { marks, cards, bubbles, bases, raised };
+    }
+    // Over-capacity fallback only: keep the original navigation reservations
+    // and bounded parent/detail selection. Survivors retain prepaint order.
+    let available = content_glass::MAX_LAYERS.saturating_sub(fixed);
     let marks = marks.min(available);
     let cards = cards.min(available - marks);
     let content = available - marks - cards;
@@ -84,9 +89,9 @@ pub(super) fn single_popup<const N: usize>(patches: [Option<ChatGlassSurface>; N
     measured.next().is_none().then_some(patch)
 }
 
-pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 3]) -> [(Option<ChatGlassSurface>, f32); 4] {
-    let [project, media, menu] = popups;
-    [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62)]
+pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 4]) -> [(Option<ChatGlassSurface>, f32); 5] {
+    let [project, media, menu, preview] = popups;
+    [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62)]
 }
 
 pub(super) fn popup_replay_bounds(patch: ChatGlassSurface) -> Option<Bounds<Pixels>> {
@@ -97,8 +102,8 @@ pub(super) fn popup_replay_bounds(patch: ChatGlassSurface) -> Option<Bounds<Pixe
     (w > 0. && h > 0.).then(|| Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h))))
 }
 
-pub(super) fn layout_foreground(layers: &[(ChatGlassSurface, SurfaceLevel)], raised_limit: usize,
-    overlays: [(Option<ChatGlassSurface>, f32); 4],
+pub(super) fn layout_foreground<const N: usize>(layers: &[(ChatGlassSurface, SurfaceLevel)], raised_limit: usize,
+    overlays: [(Option<ChatGlassSurface>, f32); N],
 ) -> (impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone + '_, impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone + '_) {
     let raised = layers.iter().enumerate().filter_map(|(i, &(face, level))| level.depth().map(|z| (i, face, z, level)));
     let mut kept = Vec::new();
@@ -238,12 +243,29 @@ mod tests {
     }
 
     #[test]
+    fn history_preview_is_the_sole_popup_at_foreground_depth() {
+        let preview = ChatGlassSurface { surface: GlassSurface {
+            x: 66., y: 120., width: 280., height: 112., corner_radius: 6., viewport_width: 900., viewport_height: 680.,
+        }, clip: [0., 91., 900., 620.] };
+        let overlays = [None, None, None, Some(preview)];
+        assert_eq!(single_popup(overlays), Some(preview));
+        let front = foreground_faces(None, overlays);
+        assert_eq!(front[4], (Some(preview), 0.62));
+        let (normal, transcript) = layout_foreground(&[], 0, front);
+        assert_eq!(normal.collect::<Vec<_>>(), vec![(preview, 0.62, false)]);
+        assert_eq!(transcript.count(), 0);
+        let crop = popup_replay_bounds(preview).unwrap();
+        assert_eq!((crop.left(), crop.top(), crop.right(), crop.bottom()), (px(66.), px(120.), px(346.), px(232.)));
+        assert_eq!(single_popup([Some(preview), None, None, Some(preview)]), None);
+    }
+
+    #[test]
     fn popup_geometry_keeps_foreground_depth_without_a_unique_replay_and_keeps_its_clip() {
         let slash = ChatGlassSurface { surface: GlassSurface {
             x: 20., y: 20., width: 120., height: 78., corner_radius: 16., viewport_width: 256., viewport_height: 160.,
         }, clip: [32.25, 24.5, 160., 110.] };
         let menu = ChatGlassSurface { clip: [0., 0., 128., 160.], ..slash };
-        let overlays = [Some(slash), None, None];
+        let overlays = [Some(slash), None, None, None];
         assert_eq!(single_popup(overlays), Some(slash));
         let front = foreground_faces(None, overlays);
         assert_eq!(front.iter().filter(|(face, _)| face.is_some()).count(), 1);
@@ -252,7 +274,7 @@ mod tests {
         assert_eq!((crop.left(), crop.top(), crop.right(), crop.bottom()), (px(32.25), px(24.5), px(140.), px(98.)));
         assert!(popup_replay_bounds(ChatGlassSurface { clip: [140., 0., 256., 160.], ..slash }).is_none());
 
-        let conflict = [Some(slash), None, Some(menu)];
+        let conflict = [Some(slash), None, Some(menu), None];
         assert_eq!(single_popup(conflict), None);
         let front = foreground_faces(Some(slash), conflict);
         assert_eq!(front[0], (Some(slash), 0.36));
@@ -265,16 +287,51 @@ mod tests {
     }
 
     #[test]
-    fn content_glass_budget_keeps_legacy_reservations_and_room_for_parent_faces() {
-        let fixed = 3;
-        let budget = glass_budget(fixed, 18, 36, 40, 2, 64);
-        assert_eq!(budget, GlassBudget { marks: 18, cards: 36, bubbles: 2, bases: 2, raised: 3 });
-        assert_eq!(fixed + budget.marks + budget.cards + budget.bubbles + budget.bases + budget.raised, 64);
-        // Empty detail uses the prior ordinary budget; unused parent slots go to detail.
-        assert_eq!(glass_budget(fixed, 18, 36, 40, 0, 0).bubbles, 7);
-        assert_eq!(glass_budget(fixed, 18, 36, 1, 1, 64).raised, 5);
-        assert_eq!(glass_budget(fixed, 64, 64, 1, 1, 64),
-            GlassBudget { marks: 61, cards: 0, bubbles: 0, bases: 0, raised: 0 });
+    fn content_glass_budget_admits_all_classes_through_shared_capacity() {
+        assert_eq!(content_glass::MAX_LAYERS, 256);
+        assert_eq!(glass_budget(3, 18, 36, 40, 2, 64),
+            GlassBudget { marks: 18, cards: 36, bubbles: 40, bases: 2, raised: 64 });
+        // Strongly uneven parent/detail mixes still fit in their entirety.
+        for (bases, raised) in [(1, 192), (192, 1), (0, 193), (193, 0)] {
+            let budget = glass_budget(3, 18, 36, 6, bases, raised);
+            assert_eq!(budget, GlassBudget { marks: 18, cards: 36, bubbles: 6, bases, raised });
+            assert_eq!(3 + budget.marks + budget.cards + budget.bubbles + budget.bases + budget.raised,
+                content_glass::MAX_LAYERS);
+        }
+    }
+
+    #[test]
+    fn over_capacity_fallback_remains_bounded_without_claiming_complete_admission() {
+        let capacity = content_glass::MAX_LAYERS;
+        assert_eq!(glass_budget(3, capacity, capacity, 1, 1, capacity),
+            GlassBudget { marks: capacity - 3, cards: 0, bubbles: 0, bases: 0, raised: 0 });
+        let budget = glass_budget(3, 18, 36, capacity, 2, capacity);
+        assert_eq!(budget, GlassBudget { marks: 18, cards: 36, bubbles: 98, bases: 2, raised: 99 });
+        assert_eq!(3 + budget.marks + budget.cards + budget.bubbles + budget.bases + budget.raised, capacity);
+    }
+
+    #[test]
+    fn scrolling_visible_code_keeps_background_with_navigation_and_parent_faces() {
+        let patch = |y, height| ChatGlassSurface { surface: GlassSurface {
+            x: 500., y, width: 480., height, corner_radius: 8., viewport_width: 1200., viewport_height: 800.,
+        }, clip: [420., 91., 1200., 700.] };
+        // The old 64-slot navigation reservation removed one visible block.
+        // Both bubbles and both code blocks now fit and retain their scope/clip.
+        let budget = glass_budget(2, 40, 20, 2, 0, 2);
+        assert_eq!(budget, GlassBudget { marks: 40, cards: 20, bubbles: 2, bases: 0, raised: 2 });
+        for offset in [0., -150., -250.] {
+            let layers = [(patch(100. + offset, 300.), SurfaceLevel::TranscriptRaised),
+                (patch(420. + offset, 300.), SurfaceLevel::TranscriptRaised)];
+            assert!(layers.iter().all(|(face, _)| popup_replay_bounds(*face).is_some()),
+                "both original code blocks still intersect the actual viewport");
+            let (normal, transcript) = layout_foreground(&layers, budget.raised, [(None, 0.); 4]);
+            assert_eq!(normal.count(), 0);
+            let admitted: Vec<_> = transcript.collect();
+            assert_eq!(admitted, layers.map(|(face, _)| (face, 0.36, false)),
+                "scrolling preserves both measured backgrounds in their original order");
+        }
+        assert_eq!(glass_budget(2, 36, 20, 2, 0, 2).raised, 2,
+            "the same transcript is complete when four fewer rail marks are present");
     }
 
     #[test]
@@ -287,12 +344,16 @@ mod tests {
         let card = ChatGlassSurface { clip: [20., 20., 132., 83.], ..base };
         let layers = [(fragment, SurfaceLevel::TranscriptRaised), (base, SurfaceLevel::Base),
             (panel, SurfaceLevel::BodyRaised), (card, SurfaceLevel::BodyTranscriptRaised)];
-        let legacy = foreground_faces(Some(fragment), [None, Some(base), None]);
+        let legacy = foreground_faces(Some(fragment), [None, Some(base), None, None]);
         let fixed = legacy.iter().filter(|(face, _)| face.is_some()).count();
-        let budget = glass_budget(fixed, 59, 0, 0, 1, 3);
+        let budget = glass_budget(fixed, content_glass::MAX_LAYERS - 5, 0, 0, 1, 3);
         assert_eq!(budget.raised, 2);
         let mut accepted = None;
+        let complete = glass_budget(fixed, content_glass::MAX_LAYERS - 6, 0, 0, 1, 3);
+        assert_eq!(complete.raised, 3);
         for (layers, limit, expected_normal, expected_transcript) in [
+            (&layers[..], complete.raised, &[(panel, 0.36, true), (fragment, 0.36, false), (base, 0.62, false)][..],
+                &[(fragment, 0.36, false), (card, 0.36, true)][..]),
             (&layers[..], budget.raised, &[(panel, 0.36, true), (fragment, 0.36, false), (base, 0.62, false)][..], &[(card, 0.36, true)][..]),
             (&[][..], 0, &[(fragment, 0.36, false), (base, 0.62, false)][..], &[][..]),
         ] {

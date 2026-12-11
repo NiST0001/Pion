@@ -93,13 +93,7 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
   }
   function projectPreview(params: { target: NativeConversationTarget; id: string }, result: NativeGeneratedImagePreview) {
     const thumbnail = result.thumbnail
-    // The Store decoded/re-encoded and verified this independent PNG. Bound
-    // base64 separately from ordinary G1 metadata, without touching originals.
-    if (result.id !== params.id || thumbnail.mimeType !== 'image/png'
-      || !Number.isSafeInteger(thumbnail.width) || thumbnail.width < 1 || thumbnail.width > 512
-      || !Number.isSafeInteger(thumbnail.height) || thumbnail.height < 1 || thumbnail.height > 512
-      || typeof thumbnail.data !== 'string' || thumbnail.data.length > 128 * 1024
-      || !/^[A-Za-z0-9+/]*={0,2}$/.test(thumbnail.data)) fail()
+    // The private Store owns the codec result; G1 accounts for the actual frame.
     nativeDisplayPayload({ target: params.target, id: params.id, thumbnail: { ...thumbnail, data: '' } })
     return { target: params.target, id: params.id, thumbnail: { ...thumbnail } }
   }

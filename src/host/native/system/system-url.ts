@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { CommandRunner } from '../../../main/command-runner'
-import { isAllowedExternalLink } from '../../../shared/external-link'
+import type { CommandRunner } from '../../../main/command-runner'
+import { NativeSystemHelperRunner } from './helper-runner'
 
 /** Local helper request boundary only; browser/Portal/provider lifetime is independent. */
 export class NativeSystemUrlOpener {
@@ -11,7 +11,7 @@ export class NativeSystemUrlOpener {
   private readonly env: NodeJS.ProcessEnv
   private readonly executable: string
   constructor(executable: string | undefined, private readonly assertOwner: () => void,
-    private readonly runner = new CommandRunner(), environment: NodeJS.ProcessEnv = process.env) {
+    private readonly runner: Pick<CommandRunner, 'run' | 'cancel'> = new NativeSystemHelperRunner(), environment: NodeJS.ProcessEnv = process.env) {
     if (executable !== undefined && (!isAbsolute(executable) || executable.includes('\0'))) throw new Error('Explicit absolute external opener required')
     if (executable === undefined && process.platform !== 'linux') throw new Error('System external opener unavailable')
     this.executable = executable ?? 'xdg-open'
@@ -24,15 +24,14 @@ export class NativeSystemUrlOpener {
   }
   openExternal = (value: string, preDispatch: () => void): Promise<void> => {
     this.check(preDispatch)
-    if (this.pending.size) throw new Error('External opener operation pending')
-    if (!isAllowedExternalLink(value)) throw new Error('External URL invalid')
     const url = new URL(value)
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('External URL invalid')
     const id = randomUUID()
     const work = Promise.resolve().then(async () => {
       this.check(preDispatch)
       if (this.cancelled.has(id)) throw new Error('External opener cancelled before dispatch')
       const result = await this.runner.run(id, { executable: this.executable, args: [url.href], cwd: '/',
-        timeoutMs: 30_000, inheritEnv: false, captureOutput: false, env: this.env }, () => {})
+        timeoutMs: 0, inheritEnv: false, captureOutput: false, env: this.env }, () => {})
       this.check(preDispatch)
       if (result.closeReceipt?.version !== 1 || result.closeReceipt.boundary !== 'child-and-stdio-closed' || result.spawnError || result.cancelled || result.timedOut || result.exitCode !== 0) {
         throw new Error('External opener helper request failed')

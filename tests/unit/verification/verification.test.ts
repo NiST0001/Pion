@@ -90,6 +90,19 @@ describe('VerificationService', () => {
     expect(execute).not.toHaveBeenCalled()
   })
 
+  it('reloads repaired storage after a failed first read without overwriting the bad source', async () => {
+    const { root, stateFile } = await fixture()
+    await writeFile(stateFile, '{broken')
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const service = new VerificationService(stateFile, new FakeRunner([]))
+    await service.load()
+    expect(await readFile(stateFile, 'utf8')).toBe('{broken')
+    await writeFile(stateFile, JSON.stringify({ version: 1, policies: { [root]: { autoRun: true } }, runs: [] }))
+    await service.load()
+    expect(service.getPolicy(root).autoRun).toBe(true)
+    await expect(service.flush()).resolves.toBeUndefined()
+  })
+
   it('preserves non-missing storage read failures without publishing defaults', async () => {
     const { root, stateFile } = await fixture()
     await mkdir(stateFile)
@@ -250,18 +263,33 @@ describe('VerificationService', () => {
     expect(saved.runs).toEqual([expect.objectContaining({ id: run.id, state: 'passed' })])
   })
 
-  it('retains storage isolation when its owner reports an unknown close', async () => {
+  it('preserves extension fields through recovery and explicit policy saving', async () => {
+    const { root, stateFile } = await fixture()
+    await writeFile(stateFile, JSON.stringify({ version: 1, future: { keep: true },
+      policies: { [root]: { autoRun: false, futurePolicy: 8 } },
+      runs: [{ id: 'kept', cwd: root, state: 'passed', createdAt: 1, steps: [], futureRun: 'kept' }] }))
+    const service = new VerificationService(stateFile, new FakeRunner([]))
+    await service.load()
+    await service.setPolicy(root, { autoRun: true })
+    await service.shutdown()
+    const saved = JSON.parse(await readFile(stateFile, 'utf8'))
+    expect(saved.future).toEqual({ keep: true })
+    expect(saved.policies[resolve(root)]).toMatchObject({ autoRun: true, futurePolicy: 8 })
+    expect(saved.runs[0].futureRun).toBe('kept')
+  })
+
+  it('allows explicit saving after a settled failure carrying a legacy close tag', async () => {
     const { root, stateFile } = await fixture()
     const service = new VerificationService(stateFile, new FakeRunner([]))
     await service.load()
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const failure = Object.assign(new Error('filesystem close unknown'), { closeUnknown: true })
     vi.mocked(fs.rename).mockRejectedValueOnce(failure)
-    await expect(service.setPolicy(root, { autoRun: true })).rejects.toMatchObject({ closeUnknown: true, cause: failure })
-    await expect(service.flush()).rejects.toMatchObject({ closeUnknown: true, cause: failure })
-    await expect(service.start(root)).rejects.toMatchObject({ closeUnknown: true, cause: failure })
-    await expect(service.shutdown()).rejects.toMatchObject({ closeUnknown: true, cause: failure })
-    expect(fs.rename).toHaveBeenCalledOnce()
+    await expect(service.setPolicy(root, { autoRun: true })).rejects.toMatchObject({ cause: failure })
+    await expect(service.setPolicy(root, { autoRun: true })).resolves.toMatchObject({ autoRun: true })
+    await expect(service.flush()).resolves.toBeUndefined()
+    await expect(service.shutdown()).resolves.toBeUndefined()
+    expect(JSON.parse(await readFile(stateFile, 'utf8')).policies[resolve(root)].autoRun).toBe(true)
   })
 
   it('does not treat a command error result as proof of process close', async () => {

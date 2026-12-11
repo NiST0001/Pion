@@ -102,13 +102,12 @@ impl SlashModes {
 }
 
 impl Workspace {
-    fn slash_mode_ready(&self, selection: &Selection, origin: &Origin, cx: &App) -> bool {
-        self.slash_idle_saved_session(selection, cx) && !self.commands.pending() && !self.models.pending()
-            && !self.drafts.transaction_pending() && !self.media_active(cx) && !self.reference_preparing()
-            && !self.workbench_preclose_pending() && !self.rewind_holds_selection()
+    fn slash_mode_ready(&self, selection: &Selection, origin: &Origin, _cx: &App) -> bool {
+        self.chat.selection() == Some(selection) && selection.target.session_path.is_some()
+            && self.chat.status_can_mode() && !self.models.pending_at(selection.revision)
             && match origin {
                 Origin::Draft { .. } => true,
-                Origin::Status { mode } => self.chat.status_can_mode() && self.chat.current_mode() == Some(*mode),
+                Origin::Status { mode } => self.chat.current_mode() == Some(*mode),
             }
     }
 
@@ -216,7 +215,6 @@ impl Workspace {
             || !intent.scope.active || !self.workbench_scope_matches(Some(&intent.scope), true)
             || self.chat.selection() != Some(&intent.selection) || self.chat.selection_revision() != intent.selection.revision
             || !mode_backend_current(backend, self.chat.slash_mode_backend(), setter_admitted)
-            || self.media_active(cx) || self.reference_preparing() || self.rewind_holds_selection()
             || content.read(cx).active_backend_media_route(cx) != Some(intent.selection.route.as_str())
             || content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
         { return false; }
@@ -244,7 +242,7 @@ impl Workspace {
             Phase::Read(_) | Phase::ReadReady { .. } => focus_current && ready_to_set(),
             Phase::ConfirmPlanExit(..) => ready_to_set(),
             // The dispatched setter keeps its actual flight independent of the display.
-            Phase::Set(_) | Phase::SetReady => focus_current && !self.chat.busy() && !self.chat.mutation_pending(),
+            Phase::Set(_) | Phase::SetReady => focus_current,
         };
         let current = allowed && phase_current
             && self.mode_source_current(&op.intent, op.phase.setter_admitted(), content, window, cx);
@@ -307,6 +305,11 @@ impl Workspace {
         self.slash_modes.flight = None;
         let Some(Operation { intent, phase }) = self.slash_modes.operation.take() else { return; };
         if !reply.current { return; }
+        if matches!(phase, Phase::Set(_)) && reply.operation_completed() {
+            self.slash_modes.last_failure = None;
+            self.dirty = true;
+            return;
+        }
         let snapshot = (!reply.error).then(|| ModeSnapshot::parse(&reply.payload)).flatten()
             .filter(|mode| mode.active && mode.backend_id == intent.backend.0 && mode.conversation_mode().is_some());
         let Some(snapshot) = snapshot else {

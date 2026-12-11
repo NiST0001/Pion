@@ -701,6 +701,28 @@ const identityRows = (state: LiveSessionProjection) => state.snapshot('/project'
   .filter((event) => event.type === 'message_end').map(messageOf)
 
 describe('actual append message identity receipts', () => {
+  it('adopts scoped input and entry receipts beyond 4096 lifetime owners across run boundaries', () => {
+    const state = new LiveSessionProjection()
+    for (let index = 0; index < 4100; index++) {
+      state.record({ type: 'agent_start' })
+      const message = identityMessage(`lifetime-${index}`)
+      const end = { type: 'message_end', message }
+      state.record({ type: 'message_start', message }, identityScope)
+      state.record(end, identityScope)
+      state.record(identityReceipt(`lifetime-${index}`), identityScope)
+      expect(state.annotateEvent(end)).toMatchObject({ message: { _pionLiveEntryId: `disk-lifetime-${index}` } })
+      state.record({ type: 'agent_settled' })
+    }
+    expect(identityRows(state)).toEqual([expect.objectContaining({ _pionLiveEntryId: 'disk-lifetime-4099' })])
+    // Earlier ownership still rejects a conflicting entry after replay rows retire.
+    state.record({ type: 'agent_start' })
+    const message = identityMessage('fresh-source')
+    state.record({ type: 'message_start', message }, identityScope)
+    state.record({ type: 'message_end', message }, identityScope)
+    state.record(identityReceipt('fresh-source', 'disk-lifetime-0'), identityScope)
+    expect(identityRows(state)[0]._pionLiveEntryId).toBeUndefined()
+  })
+
   it('binds identical assistant rows solely by their source tokens without replay or accounting', () => {
     const state = new LiveSessionProjection()
     const ends: object[] = []

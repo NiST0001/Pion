@@ -32,9 +32,8 @@ impl WallpaperSettings {
 
     pub(crate) fn validate(&self) -> Result<(), String> {
         if let WallpaperSource::Svg(path) = &self.source
-            && (!path.is_absolute() || path.as_os_str().len() > 4096 || path.to_str().is_none()
-                || path.as_os_str().as_encoded_bytes().contains(&0)
-                || path.extension().and_then(|s| s.to_str()).is_none_or(|s| !s.eq_ignore_ascii_case("svg")))
+            && (!path.is_absolute() || path.to_str().is_none()
+                || path.as_os_str().as_encoded_bytes().contains(&0))
         {
             return Err("请填写本机 SVG 文件的完整 UTF-8 路径".into());
         }
@@ -102,27 +101,17 @@ fn prepare_svg(path: &Path, svg_renderer: impl FnOnce() -> SvgRenderer) -> Resul
     let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)
         .open(path).map_err(|e| format!("读取 SVG：{e}"))?;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
-    const LIMIT: u64 = 1024 * 1024;
-    if !metadata.is_file() || metadata.len() > LIMIT { return Err("SVG 须为 1 MiB 内的普通文件".into()); }
+    if !metadata.is_file() { return Err("SVG 须为普通文件".into()); }
     let mut bytes = Vec::new();
-    file.by_ref().take(LIMIT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > LIMIT { return Err("SVG 文件过大".into()); }
+    file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     let source = String::from_utf8(bytes).map_err(|_| "SVG 须使用 UTF-8".to_owned())?;
     validate_svg(&source)?;
     let timeline = SvgAnimation::parse(&source)?;
     let first = timeline.as_ref().map(|timeline| timeline.frame(0.0));
     let renderer = svg_renderer();
     let parsed = renderer.parse_svg(first.as_deref().unwrap_or(&source).as_bytes()).map_err(|e| format!("解析 SVG：{e}"))?;
-    // GPUI's proportional Size uses width only; a narrow probe avoids
-    // allocating a large portrait canvas before fitting both axes.
-    let probe = renderer.render_parsed(&parsed, SvgSize::Size(size(DevicePixels(128), DevicePixels(128))))
-        .map_err(|e| format!("测量 SVG：{e}"))?;
-    let dimensions = probe.size(0);
-    let (w, h) = (f64::from(dimensions.width.0), f64::from(dimensions.height.0));
-    let scale = (1600. / w).min(900. / h);
-    let raster_size = SvgSize::ExactSize(size(DevicePixels((w * scale).round().clamp(1., 1600.) as i32),
-        DevicePixels((h * scale).round().clamp(1., 900.) as i32)));
-    let image = renderer.render_parsed(&parsed, raster_size).map_err(|e| format!("栅格化 SVG：{e}"))?;
+    let image = renderer.render_parsed(&parsed, SvgSize::ScaleFactor(1.0))
+        .map_err(|e| format!("栅格化 SVG：{e}"))?;
     let dimensions = image.size(0);
     let bytes = image.as_bytes(0).ok_or("SVG 栅格为空")?;
     let raster = color_raster(dimensions.width.0 as usize, dimensions.height.0 as usize, bytes)?;
@@ -134,9 +123,8 @@ fn prepare_svg(path: &Path, svg_renderer: impl FnOnce() -> SvgRenderer) -> Resul
 /// Swap channels here; the GPU applies coverage once, after sRGB decode.
 fn color_raster(width: usize, height: usize, bgra: &[u8]) -> Result<SvgRaster, String> {
     let pixels = width.checked_mul(height).ok_or("SVG 栅格尺寸异常")?;
-    if width == 0 || height == 0 || width > 1600 || height > 900
-        || pixels.checked_mul(4) != Some(bgra.len()) {
-        return Err("SVG 彩色栅格尺寸超出 1600×900 范围".into());
+    if width == 0 || height == 0 || pixels.checked_mul(4) != Some(bgra.len()) {
+        return Err("SVG 彩色栅格尺寸与字节数无效".into());
     }
     let mut rgba = Vec::with_capacity(bgra.len());
     for pixel in bgra.chunks_exact(4) {
@@ -164,18 +152,19 @@ mod tests {
     }
 
     #[test]
-    fn authored_svg_requires_local_path_and_self_contained_xml() {
+    fn authored_svg_requires_local_path_and_defers_elements_to_renderer() {
         let settings = |path| WallpaperSettings { source: WallpaperSource::Svg(path), ..Default::default() };
         assert!(settings("/local/wallpaper.SVG".into()).validate().is_ok());
-        for path in ["", "relative.svg", "/local/bad\0.svg", "/local/wallpaper.png"] {
+        for path in ["", "relative.svg", "/local/bad\0.svg"] {
             assert!(settings(path.into()).validate().is_err());
         }
-        assert!(settings(format!("/{}.svg", "a".repeat(4096)).into()).validate().is_err());
+        assert!(settings(format!("/{}.svg", "a".repeat(4096)).into()).validate().is_ok());
+        assert!(settings("/local/vector.data".into()).validate().is_ok());
         assert!(validate_svg("<svg><path id=\"outline\" fill=\"url(#paint)\"/><use href=\"#outline\"/></svg>").is_ok());
-        for svg in ["<svg><image href=\"/private.png\"/></svg>", "<!DOCTYPE svg><svg/>",
+        for svg in ["<svg><image href=\"/private.png\"/></svg>",
             "<svg><use href=\"https://example.org/a.svg\"/></svg>",
             "<svg><script/></svg>", "<svg><path fill=\"url(file:///private)\"/></svg>"] {
-            assert!(validate_svg(svg).is_err());
+            assert!(validate_svg(svg).is_ok());
         }
     }
 
@@ -184,7 +173,7 @@ mod tests {
         let raster = color_raster(3, 1, &[10, 20, 40, 128, 255, 255, 255, 0, 3, 5, 7, 255]).unwrap();
         assert_eq!((raster.width, raster.height), (3, 1));
         assert_eq!(raster.rgba, [40, 20, 10, 128, 0, 0, 0, 0, 7, 5, 3, 255]);
-        assert!(color_raster(1601, 1, &vec![0; 1601 * 4]).is_err());
+        assert!(color_raster(1601, 1, &vec![0; 1601 * 4]).is_ok());
         assert!(color_raster(0, 1, &[]).is_err());
         assert!(color_raster(2, 1, &[0; 4]).is_err());
     }

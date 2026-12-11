@@ -133,7 +133,7 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
 
 /** Called with already duplicate-key-checked business args, not a second JSON parser. */
 export function parseNativeP4SessionsArgs(operation: string, args: unknown): NativeP4RevertArgs | NativeP4SessionsPatch | NativeP4SessionMutationArgs {
-  const id = (v: unknown, max: number): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0')
+  const id = (v: unknown, _max: number): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
   const integer = (v: unknown, min: number): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= min
   const nextDraftRevisionFits = (v: unknown): boolean => typeof v === 'number' && integer(v, 0) && v < Number.MAX_SAFE_INTEGER
   if (operation === 'snapshot' || operation === 'forkPoints' || operation === 'revert.status') { object(args, []); return {} }

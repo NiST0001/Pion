@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { questionSettingsFilePath, QuestionSettingsStore } from '../../../src/main/question-settings'
-import { DEFAULT_QUESTION_SETTINGS, parseQuestionWaitMetadata, validateQuestionSettings } from '../../../src/shared/question-settings'
+import { DEFAULT_QUESTION_SETTINGS, parseQuestionWaitMetadata, QUESTION_TIMEOUT_MAX_MS, validateQuestionSettings } from '../../../src/shared/question-settings'
 import { readRuntimeQuestionSettings } from '../../../src/main/agent/ask-user'
 
 const roots: string[] = []
@@ -17,19 +17,20 @@ it('uses the explicitly supplied userData directory for the settings path', () =
 
 it('validates defaults, finite boundaries and explicit unlimited without coercion', () => {
   expect(DEFAULT_QUESTION_SETTINGS).toEqual({ timeoutMinutes: 10 })
-  for (const timeoutMinutes of [1, 300, null]) expect(validateQuestionSettings({ timeoutMinutes })).toEqual({ timeoutMinutes })
-  for (const value of [undefined, null, [], {}, { timeoutMinutes: '10' }, { timeoutMinutes: 0 }, { timeoutMinutes: 301 },
-    { timeoutMinutes: 1.5 }, { timeoutMinutes: NaN }, { timeoutMinutes: Infinity }, { timeoutMinutes: 10, apiKey: 'secret' }]) {
+  for (const timeoutMinutes of [1, 300, 301, Math.floor(QUESTION_TIMEOUT_MAX_MS / 60_000), null]) expect(validateQuestionSettings({ timeoutMinutes })).toEqual({ timeoutMinutes })
+  for (const value of [undefined, null, [], {}, { timeoutMinutes: '10' }, { timeoutMinutes: 0 }, { timeoutMinutes: Math.floor(QUESTION_TIMEOUT_MAX_MS / 60_000) + 1 },
+    { timeoutMinutes: 1.5 }, { timeoutMinutes: NaN }, { timeoutMinutes: Infinity }]) {
     expect(() => validateQuestionSettings(value)).toThrow()
   }
+  expect(validateQuestionSettings({ timeoutMinutes: 10, apiKey: 'secret' })).toEqual({ timeoutMinutes: 10 })
 })
 
-it('projects only bounded private deadline metadata, without trusting it as an authentication boundary', () => {
+it('projects private timer-range deadline metadata, without trusting it as an authentication boundary', () => {
   const value = { version: 1, nonce: 'backend-nonce', toolCallId: 'call-1', phase: 'begin', timeoutMs: null }
   expect(parseQuestionWaitMetadata([JSON.stringify(value)])).toEqual(value)
   expect(parseQuestionWaitMetadata([JSON.stringify({ ...value, timeoutMs: 300 * 60_000 })])).toMatchObject({ timeoutMs: 300 * 60_000 })
-  for (const invalid of [{ ...value, timeoutMs: 0 }, { ...value, timeoutMs: 300 * 60_000 + 1 },
-    { ...value, toolCallId: 'x'.repeat(257) }, { ...value, nonce: '' }, { ...value, question: 'private' }, { ...value, phase: 'unknown' }]) {
+  for (const invalid of [{ ...value, timeoutMs: 0 }, { ...value, timeoutMs: QUESTION_TIMEOUT_MAX_MS + 1 },
+    { ...value, toolCallId: '' }, { ...value, nonce: '' }, { ...value, question: 'private' }, { ...value, phase: 'unknown' }]) {
     expect(parseQuestionWaitMetadata([JSON.stringify(invalid)])).toBeUndefined()
   }
   expect(parseQuestionWaitMetadata(['x'.repeat(2049)])).toBeUndefined()

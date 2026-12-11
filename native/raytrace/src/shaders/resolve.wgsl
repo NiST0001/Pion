@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+override LAYERED_RESOLVE_MODE: u32 = 0u;
 struct Uniforms {
     viewport: vec4u,
     look: vec4f,
@@ -17,7 +18,7 @@ struct Uniforms {
 @group(0) @binding(14) var<uniform> lens_source: LensInput;
 // Glass-only inputs: T+R with an optics key in alpha, surface guide, and R.
 // 0 = protected bevel/mixed footprint, 1 = exterior, 2..5 = flat structural owner.
-// 6..69 = flat chat owners; 3100..3163 are their frame-local guide IDs.
+// 6..261 = flat chat owners; 3100..3355 are their frame-local guide IDs.
 // Negative keys are also protected: [-2,-1] = joined rail, -3 = veto.
 // [-5,-4] carries mixed Oneiron composer coverage; reflection alpha has transient coverage.
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -172,7 +173,7 @@ fn antialias(p: vec2f, last: vec2i, base: vec4f, raw: CardinalHdr, reuse: bool,
     return clamp(mix(center,filtered,strength),vec3f(0.0),vec3f(1.0));
 }
 fn guide_material_id(p: vec2i) -> f32 {
-    // The fraction is reserved for the host's foreground replay coverage.
+    // The fraction packs independent Lower / Topbar / Foreground coverage digits.
     return floor(textureLoad(guide,p,0).w);
 }
 fn guide_hit(p: vec2i, id: f32) -> f32 {
@@ -290,7 +291,7 @@ fn composer_coat_donor(q: vec2i, key: f32) -> vec3f {
     }
     let id = guide_material_id(q);
     if (id == 3000.0) { return vec3f(1.0,0.0,1.0); }
-    if (id >= 3100.0 && id < 3164.0) { return vec3f(0.0,1.0,0.0); }
+    if (id >= f32(CHAT_GUIDE_BASE) && id < f32(CHAT_GUIDE_BASE + CHAT_CAPACITY)) { return vec3f(0.0,1.0,0.0); }
     if (id >= 3001.0 && id <= 3003.0) { return vec3f(0.0,0.0,-1.0); }
     return vec3f(0.0);
 }
@@ -339,7 +340,7 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
         return compose_coating(front,max(reflected,vec3f(0.0)),tint,min(1.0,total));
     }
     let reuse_center = reuse && key > 1.0 && all(guide_extent == vec2u(last+vec2i(1))) && all(vec2f(guide_p) == p);
-    if (id >= 3100.0 && id < 3164.0) {
+    if (id >= f32(CHAT_GUIDE_BASE) && id < f32(CHAT_GUIDE_BASE + CHAT_CAPACITY)) {
         let coating = bitcast<vec4f>(u.reserved0[0]);
         let opacity = clamp(coating.a,0.0,1.0);
         if (opacity <= 0.0) { return mapped; }
@@ -421,6 +422,18 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     let base_hdr = base.xyz;
     let key = base.w;
     let center = tone(base_hdr);
+    if (LAYERED_RESOLVE_MODE == 1u) {
+        // Intermediate captures stay exposure-before-linear. Each glass tap
+        // already received its own geometric coating in Screen.
+        if (lens_source.base.y != 6u) { return vec4f(base_hdr, base.w); }
+        let direct = lens_core(spot,pixel_width,aperture);
+        if (!any(direct.solid > vec3f(0.0)) && !(direct.coverage > 0.0)) { return base; }
+        let exposure = max(u.look.x,1.0e-7);
+        let dark = tone_exposed((base_hdr+direct.solid)*exposure);
+        let lit = tone_exposed((base_hdr+direct.solid+direct.tab)*exposure);
+        let mapped_direct = mix(dark,lit,direct.coverage);
+        return vec4f(filtered_glass_exposed(base_hdr*exposure,center,mapped_direct)/exposure,base.w);
+    }
     var mapped = center;
     // Key 1 is the uncovered backdrop. At native size, keep Dawn's snapped
     // faces exact while retaining the spatial filter on glass and other modes.
@@ -446,7 +459,8 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     }
     // Direct finite coverage is composed after the spatial glass filter.
     let exposure = max(u.look.x,0.0);
-    let core = lens_core(spot,pixel_width,aperture);
+    var core: LensCore;
+    if (LAYERED_RESOLVE_MODE == 0u) { core = lens_core(spot,pixel_width,aperture); }
     let exposed_front = core.solid*exposure;
     let exposed_tab = core.tab*exposure;
     let coverage = select(0.0,core.coverage,any(exposed_tab > vec3f(0.0)));
@@ -462,7 +476,9 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     // colors before area mixing. Clipping a coverage-scaled hot lamp would
     // prematurely saturate partial pixels. Encode the result only once.
     let front = DisplayCore(mapped,lit,exposed_front,exposed_tab,coverage);
-    mapped = coat(front,(p+vec2f(0.5))/vec2f(hdr_extent),p,last,key,native_pixel,reuse);
+    if (LAYERED_RESOLVE_MODE == 0u) {
+        mapped = coat(front,(p+vec2f(0.5))/vec2f(hdr_extent),p,last,key,native_pixel,reuse);
+    }
     if ((u.counts.w & 1u) != 0u) { mapped = srgb(mapped); }
     return vec4f(mapped,1.0);
 }

@@ -1,0 +1,677 @@
+{
+  "id": "S33",
+  "name": "Rust聊天布局阅读手势",
+  "files": [
+    {
+      "file": "native/gpui/src/chat_view.rs",
+      "lines": 3617,
+      "sha256": "7bf448d61ee97112421b6119e6b7fbdeb7c53e72943762a1dad7338380b02358",
+      "excluded": null,
+      "inlineTestSpans": 6,
+      "candidateSites": 67,
+      "start": 1,
+      "end": 3617,
+      "candidates": [
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if bot { return None; }"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return None; }"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(elapsed) = &mut self.replay else { return false; };"
+        },
+        {
+          "line": 596,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if id.is_empty() { return None; }"
+        },
+        {
+          "line": 709,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.accepts_physical_scroll() { return None; }"
+        },
+        {
+          "line": 763,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.latest_page || !self.accepts_physical_scroll() || self.edge_pending { return false; }"
+        },
+        {
+          "line": 781,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.latest_layout { return false; }"
+        },
+        {
+          "line": 788,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return false,"
+        },
+        {
+          "line": 801,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn retire(&mut self) {"
+        },
+        {
+          "line": 816,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.accepts_physical_scroll() || self.gesture.scope != scope { return false; }"
+        },
+        {
+          "line": 841,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !history_edge_near(measured.offset.y, measured.max_y, edge) { return None; }"
+        },
+        {
+          "line": 986,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.hover.retire();"
+        },
+        {
+          "line": 1024,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.on_route(false, route) || self.session_controls.as_ref() == Some(&controls) { return false; }"
+        },
+        {
+          "line": 1038,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.session_feedback.retire(control);"
+        },
+        {
+          "line": 1049,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.session_feedback.retire(control);"
+        },
+        {
+          "line": 1066,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let StatusAction::Session(control, generation) = action else { return false; };"
+        },
+        {
+          "line": 1067,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.session_control_current(control, generation).is_none() { return false; }"
+        },
+        {
+          "line": 1114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1130,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "crate::backend_interactions::QueueDrawer::retire(slot, cx);"
+        },
+        {
+          "line": 1131,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "CommandDrawer::retire(slot, cx);"
+        },
+        {
+          "line": 1151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.on_route(false, route) { return None; }"
+        },
+        {
+          "line": 1159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.on_route(false, route) { return false; }"
+        },
+        {
+          "line": 1160,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = self.backend.as_mut() else { return false; };"
+        },
+        {
+          "line": 1161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if backend.status_label.as_str() == label && backend.busy == busy { return false; }"
+        },
+        {
+          "line": 1168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.on_route(false, route) { return false; }"
+        },
+        {
+          "line": 1169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = self.backend.as_mut() else { return false; };"
+        },
+        {
+          "line": 1170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if backend.reading == reading { return false; }"
+        },
+        {
+          "line": 1203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if bot_mode || !self.on_route(false, route) { return false; }"
+        },
+        {
+          "line": 1262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return None; }"
+        },
+        {
+          "line": 1265,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if pending.gesture != state.gesture { return None; }"
+        },
+        {
+          "line": 1271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1361,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "state.retire();"
+        },
+        {
+          "line": 1378,
+          "kinds": [
+            "reject"
+          ],
+          "text": "(None, None) => return false,"
+        },
+        {
+          "line": 1379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "(Some(old), Some(new)) if old.same(new) => return false,"
+        },
+        {
+          "line": 1410,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.route != route { return false; }"
+        },
+        {
+          "line": 1411,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(scroll) = self.backend_scroll.get(&(self.bot_mode, self.route.clone())) else { return false; };"
+        },
+        {
+          "line": 1439,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.on_route(false, route) { return false; }"
+        },
+        {
+          "line": 1440,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(scroll) = self.backend_scroll.get(&(false, route.to_owned())) else { return false; };"
+        },
+        {
+          "line": 1455,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.route != route { return None; }"
+        },
+        {
+          "line": 1468,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if reading.version != Some(version) || !self.history_viewport.borrow().reading_painted { return None; }"
+        },
+        {
+          "line": 1475,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.on_route(false, route) { return None; }"
+        },
+        {
+          "line": 1478,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1493,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return false; }"
+        },
+        {
+          "line": 1533,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.route != route { return None; }"
+        },
+        {
+          "line": 1537,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if measured.viewport != scroll.bounds() || measured.offset != scroll.offset() { return None; }"
+        },
+        {
+          "line": 1545,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.route != route { return None; }"
+        },
+        {
+          "line": 1555,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.history_rail_state.borrow_mut().retire();"
+        },
+        {
+          "line": 1560,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.history_viewport.borrow_mut().retire();"
+        },
+        {
+          "line": 1582,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.backend.is_some() { return false; }"
+        },
+        {
+          "line": 1627,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.backend.is_some() || self.bot_mode { return false; }"
+        },
+        {
+          "line": 1630,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| key.is_some_and(|id| v.activity.get(id).is_none()) { return false; }"
+        },
+        {
+          "line": 1638,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.backend.is_some() { return false; }"
+        },
+        {
+          "line": 1640,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.show_record(key) { return false; }"
+        },
+        {
+          "line": 1646,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.backend.is_some() || self.bot_mode { return false; }"
+        },
+        {
+          "line": 1655,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "view.focus.retire(window, cx);"
+        },
+        {
+          "line": 1686,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if viewport.activity_turn == next { return false; }"
+        },
+        {
+          "line": 1699,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.history_viewport.borrow().generation != generation { return false; }"
+        },
+        {
+          "line": 1723,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if view.slash_detail == open { return false; }"
+        },
+        {
+          "line": 1765,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.hover.retire();"
+        },
+        {
+          "line": 1770,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.backend.is_some() || !self.ui_lights_enabled() { return false; }"
+        },
+        {
+          "line": 1773,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.hover.retire();"
+        },
+        {
+          "line": 1866,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let hover_changed = (mode_changed || receipt_changed || !wave_visible) && hover.retire();"
+        },
+        {
+          "line": 1904,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.markdown_links.as_deref() == scope.as_ref() { return false; }"
+        },
+        {
+          "line": 2115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 2125,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if state.generation != generation || !state.rail_visible || state.edge_pending { return None; }"
+        },
+        {
+          "line": 2395,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.rows.is_empty() { return None; }"
+        },
+        {
+          "line": 2624,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !state.record_input(self.scope) { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/chat_view/glass_frame.rs",
+      "lines": 167,
+      "sha256": "d620c1aaadf7c87018fade2435be414a9ca6f4eefffd13753412d82255159823",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 167,
+      "candidates": [
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/chat_view/history_rows.rs",
+      "lines": 578,
+      "sha256": "0d47714e5bd2e36dfa9331b50918f3c8a47b90844ce57d1656f1c3d37be6e6fd",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 578,
+      "candidates": [
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if Rc::ptr_eq(&self.rows, rows) && self.index == index && !self.dirty { return false; }"
+        },
+        {
+          "line": 327,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(index) = self.merge_index.unique(MergeRowKey::Message(*key)) else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/chat_view/measurements.rs",
+      "lines": 1184,
+      "sha256": "514ea3998af5a684428fc2234d36b9950a3d3de7ec96b12a75d3f2bca43dee5e",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 1184,
+      "candidates": [
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if Rc::ptr_eq(&self.rows, rows) { return false; }"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if span.is_empty() { return None; }"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.measurements.exact[i] { return None; }"
+        },
+        {
+          "line": 263,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.offset.y >= physical.y { return None; }"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return None; }"
+        },
+        {
+          "line": 328,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 338,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 349,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| viewport != preload.viewport || clip != preload.clip || width != measurements.width { return None; }"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if offset != preload.offset { return None; }"
+        },
+        {
+          "line": 367,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| clip.size.width <= px(0.) || clip.size.height <= px(0.) { return None; }"
+        },
+        {
+          "line": 579,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !paint_visible || history_row_relative_y(bounds, viewport, clip).is_none() { return false; }"
+        },
+        {
+          "line": 883,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if older.last().is_some_and(|&j| rows_at.top(j) - reference == y) { return None; }"
+        },
+        {
+          "line": 885,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.unique_sdk_user(id) != Some(i) || rows_at.measurements.next_gap(i..=end - 1).is_some() { return None; }"
+        },
+        {
+          "line": 991,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if unique(entry) != Some(j) || height <= px(0.) { return None; }"
+        },
+        {
+          "line": 1014,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !f32::from(*relative_y).is_finite() || *relative_y > px(0.) { return None; }"
+        },
+        {
+          "line": 1016,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !layouts.is_exact(index) { return None; }"
+        },
+        {
+          "line": 1021,
+          "kinds": [
+            "reject"
+          ],
+          "text": "HistoryPlacement::Top | HistoryPlacement::FollowBottom | HistoryPlacement::Jump { .. } | HistoryPlacement::Restore(_) => return None,"
+        },
+        {
+          "line": 1028,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !any_visible { return None; }"
+        },
+        {
+          "line": 1031,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if &actual_id != entry_id || (actual_y - requested).abs() > epsilon { return None; }"
+        }
+      ]
+    }
+  ]
+}

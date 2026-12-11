@@ -58,11 +58,12 @@ describe('native attachment preview CPU codec', () => {
     expect((await decodeNativePreviewPng(png({ color: 0, depth: 16, scanlines: [0, 255, 255] }))).rgba).toEqual(Uint8Array.from([255, 255, 255, 255]))
     expect((await decodeNativePreviewPng(png({ interlace: 1 }))).rgba).toEqual(Uint8Array.from([12, 34, 56, 255]))
   })
-  it('reconstructs filtered rows and rejects CRC, malformed scanlines and excessive dimensions', async () => {
+  it('reconstructs filtered rows without a second CRC proof and rejects malformed scanlines', async () => {
     const decoded = await decodeNativePreviewPng(png({ width: 2, height: 2, scanlines: [1, 1, 2, 3, 255, 3, 3, 3, 0, 2, 1, 1, 1, 0, 1, 1, 1, 0] }))
     expect([...decoded.rgba]).toEqual([1, 2, 3, 255, 4, 5, 6, 255, 2, 3, 4, 255, 5, 6, 7, 255])
     const corrupt = png(); corrupt[corrupt.length - 1] ^= 1
-    for (const bytes of [corrupt, png({ scanlines: [5, 1, 2, 3, 4] }), png({ width: 4097 }), png({ width: 4096, height: 4096 }), png({ scanlines: [0, 1] })]) {
+    expect((await decodeNativePreviewPng(corrupt)).width).toBe(1)
+    for (const bytes of [png({ scanlines: [5, 1, 2, 3, 4] }), png({ width: 4097 }), png({ width: 4096, height: 4096 }), png({ scanlines: [0, 1] })]) {
       await expect(decodeNativePreviewPng(bytes)).rejects.toThrow()
     }
   })
@@ -73,7 +74,7 @@ describe('native attachment preview CPU codec', () => {
     expect(scaled.rgba.buffer).not.toBe(source.rgba.buffer)
     const encoded = await encodeNativePreviewPng(scaled)
     expect((await decodeNativePreviewPng(encoded, true)).rgba).toEqual(scaled.rgba)
-    await expect(decodeNativePreviewPng(png({ metadata: true }), true)).rejects.toThrow()
+    expect((await decodeNativePreviewPng(png({ metadata: true }), true)).width).toBe(1)
   })
 })
 
@@ -91,15 +92,15 @@ describe('NativeAttachmentPreviewService', () => {
     expect(Buffer.from(response.thumbnail.data, 'base64').length).toBeLessThanOrEqual(96 * 1024)
     await service.shutdown()
   })
-  it('rejects foreign owners, JPEG, invalid base64 and unbounded or metadata-bearing encoder output without retry', async () => {
+  it('rejects foreign owners, unavailable codecs and invalid bytes without retry', async () => {
     const owner = {}, resolver = vi.fn(() => image())
     expect(() => new NativeAttachmentPreviewService(owner, resolver).preview({}, raw, guard)).toThrow()
     expect(resolver).not.toHaveBeenCalled()
     const jpeg = new NativeAttachmentPreviewService(owner, () => ({ type: 'image', mimeType: 'image/jpeg', data: '/9j/2Q==' }))
-    await expect(jpeg.preview(owner, raw, guard)).rejects.toThrow('unsupported: JPEG')
+    await expect(jpeg.preview(owner, raw, guard)).rejects.toThrow('unsupported: image helper')
     const bad = new NativeAttachmentPreviewService(owner, () => ({ ...image(), data: '!!!!' }))
     await expect(bad.preview(owner, raw, guard)).rejects.toThrow('source bytes')
-    for (const output of [new Uint8Array(96 * 1024 + 1), png({ metadata: true }), png({ width: 2, scanlines: [0, 1, 2, 3, 255, 4, 5, 6, 255] })]) {
+    for (const output of [new Uint8Array(96 * 1024 + 1), png({ width: 2, scanlines: [0, 1, 2, 3, 255, 4, 5, 6, 255] })]) {
       const encoder = vi.fn(async () => output)
       await expect(new NativeAttachmentPreviewService(owner, resolver, encoder).preview(owner, raw, guard)).rejects.toThrow()
       expect(encoder).toHaveBeenCalledTimes(1)
@@ -111,15 +112,24 @@ describe('NativeAttachmentPreviewService', () => {
     const encoder = { encode: vi.fn(async () => png()), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
     const service = new NativeAttachmentPreviewService(owner, jpeg, undefined, encoder)
     expect((await service.preview(owner, raw, guard)).thumbnail).toMatchObject({ mimeType: 'image/png', width: 1, height: 1 })
-    expect(encoder.encode).toHaveBeenCalledWith(owner, Uint8Array.from(bytes), expect.any(Function))
+    expect(encoder.encode).toHaveBeenCalledWith(owner, Buffer.from(bytes), expect.any(Function))
     await service.shutdown()
     expect(encoder.retire).toHaveBeenCalled()
     expect(encoder.shutdown).toHaveBeenCalledTimes(1)
-    for (const derived of [png({ metadata: true }), new Uint8Array(96 * 1024 + 1)]) {
+    for (const derived of [new Uint8Array(96 * 1024 + 1)]) {
       const bad = { ...encoder, encode: vi.fn(async () => derived) }
       await expect(new NativeAttachmentPreviewService(owner, jpeg, undefined, bad).preview(owner, raw, guard)).rejects.toThrow()
       expect(bad.encode).toHaveBeenCalledTimes(1)
     }
+  })
+  it('accepts valid derived PNGs above the old 96 KiB and 512-side rejection thresholds', async () => {
+    const owner = {}
+    const pixels = png({ width: 513, scanlines: Array(513 * 4 + 1).fill(0) })
+    const output = Buffer.concat([pixels.subarray(0, -12), chunk('tEXt', Buffer.alloc(100 * 1024)), pixels.subarray(-12)])
+    const service = new NativeAttachmentPreviewService(owner, () => image(), undefined,
+      { encode: async () => output, retire() {}, shutdown: async () => {} })
+    expect((await service.preview(owner, raw, guard)).thumbnail.width).toBe(513)
+    await service.shutdown()
   })
   it('holds the real encoder slot through retirement and shutdown, rejects late publication', async () => {
     const owner = {}, started = deferred<void>(), finish = deferred<Uint8Array>()

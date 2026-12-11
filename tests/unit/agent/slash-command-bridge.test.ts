@@ -16,8 +16,6 @@ vi.mock('../../../src/main/agent/utils', async (original) => ({
   ...await original<typeof import('../../../src/main/agent/utils')>(), pathExists: mocks.pathExists
 }))
 vi.mock('../../../src/main/agent/slash-command-files', () => ({
-  SessionCommandFileStateUnknownError: mocks.UnknownFileState,
-  SESSION_COMMAND_TEXT_MAX_BYTES: 1024 * 1024,
   readPiChangelog: mocks.readChangelog, sessionCommandExportPath: mocks.exportPath,
   sessionCommandJsonl: mocks.jsonl, writeSessionCommandJsonl: mocks.writeJsonl,
   publishSessionCommandExport: mocks.publish
@@ -190,11 +188,23 @@ describe('session slash-command bridge reads', () => {
     h.noModel()
   })
 
-  it('rejects a UTF-8 oversized response rather than copying or truncating it', async () => {
+  it('copies the complete UTF-8 response beyond the former text limit', async () => {
     const h = setup()
-    h.client.getLastAssistantText.mockResolvedValueOnce('中'.repeat(400_000))
-    await expect(h.bridge.copyLastAssistantText(h.target, owner)).rejects.toThrow('超过复制上限')
-    expect(mocks.clipboard).not.toHaveBeenCalled()
+    const text = '中'.repeat(400_000)
+    h.client.getLastAssistantText.mockResolvedValueOnce(text)
+    await expect(h.bridge.copyLastAssistantText(h.target, owner)).resolves.toBe(true)
+    expect(mocks.clipboard).toHaveBeenCalledExactlyOnceWith(text)
+  })
+
+  it('allows a new explicit copy while an earlier clipboard receipt remains pending', async () => {
+    const h = setup(), ack = deferred<void>()
+    mocks.clipboard.mockReturnValueOnce(ack.promise)
+    const first = h.bridge.copyLastAssistantText(h.target, owner)
+    await vi.waitFor(() => expect(mocks.clipboard).toHaveBeenCalledTimes(1))
+    await expect(h.bridge.copyLastAssistantText(h.target, owner)).resolves.toBe(true)
+    expect(mocks.clipboard).toHaveBeenCalledTimes(2)
+    ack.resolve()
+    await expect(first).resolves.toBe(true)
   })
 
   it.each(['window', 'frame', 'cwd', 'path', 'key', 'backend', 'client', 'backendId', 'generation', 'run'])
@@ -268,15 +278,15 @@ describe('session slash-command bridge reads', () => {
     expect(h.client.getSessionStats).not.toHaveBeenCalled()
   })
 
-  it('holds a read slot until the actual read settles, even after window/selection replacement', async () => {
+  it('tracks the original read without blocking a new selected-session read', async () => {
     const h = setup()
     const state = deferred<RpcState>()
     h.client.getState.mockReturnValueOnce(state.promise)
     const pending = h.bridge.getSessionCommandInfo(h.target, owner)
     const observed = expect(pending).rejects.toThrow('状态已变化')
     h.internals.sessionSelectionGeneration++
-    await expect(h.bridge.getSessionCommandInfo(h.target, owner)).rejects.toThrow('仍在读取')
-    expect(h.client.getState).toHaveBeenCalledTimes(1)
+    await expect(h.bridge.getSessionCommandInfo(h.target, owner)).resolves.toHaveProperty('sessionId', 'session-a')
+    expect(h.client.getState).toHaveBeenCalledTimes(3)
     state.resolve(h.state)
     await observed
     await expect(h.bridge.getSessionCommandInfo(h.target, owner)).resolves.toHaveProperty('sessionId', 'session-a')
@@ -306,20 +316,20 @@ describe('session slash-command bridge reads', () => {
     h.noModel()
   })
 
-  it('holds the changelog read slot until the actual Promise settles after owner replacement', async () => {
+  it('allows another changelog read while retaining late-owner rejection for the original read', async () => {
     const h = setup()
     const read = deferred<{ version: string; markdown: string }>()
     mocks.readChangelog.mockReturnValueOnce(read.promise)
     const result = h.bridge.getPiChangelog(owner)
     const observed = expect(result).rejects.toThrow('所属主窗口')
-    await expect(h.bridge.getPiChangelog(owner)).rejects.toThrow('仍在读取')
+    await expect(h.bridge.getPiChangelog(owner)).resolves.toHaveProperty('version', 'sdk-fixture')
     h.internals.win = { ...h.win }
-    await expect(h.bridge.getPiChangelog(owner)).rejects.toThrow('仍在读取')
-    expect(mocks.readChangelog).toHaveBeenCalledTimes(1)
+    await expect(h.bridge.getPiChangelog(owner)).resolves.toHaveProperty('version', 'sdk-fixture')
+    expect(mocks.readChangelog).toHaveBeenCalledTimes(3)
     read.resolve({ version: 'old', markdown: 'old' })
     await observed
     await expect(h.bridge.getPiChangelog(owner)).resolves.toHaveProperty('version', 'sdk-fixture')
-    expect(mocks.readChangelog).toHaveBeenCalledTimes(2)
+    expect(mocks.readChangelog).toHaveBeenCalledTimes(4)
     h.noModel()
   })
 
@@ -372,7 +382,7 @@ describe('explicit slash-command export', () => {
     h.noModel()
   })
 
-  it.each(['busy', 'pending-rpc', 'queue', 'other-operation', 'undo', 'ledger'])('rejects %s before filesystem work', async (condition) => {
+  it.each(['busy', 'pending-rpc', 'queue', 'other-operation', 'undo', 'ledger'])('exports while unrelated %s work retains its owner', async (condition) => {
     const h = setup()
     if (condition === 'busy') h.backend.busy = true
     if (condition === 'pending-rpc') h.backend.promptDispatch = { promise: new Promise(() => {}), runId: 'pending' }
@@ -380,21 +390,18 @@ describe('explicit slash-command export', () => {
     if (condition === 'other-operation') h.internals.sessionOperationsInFlight = 1
     if (condition === 'undo') h.internals.messageRevertInFlight = true
     if (condition === 'ledger') h.internals.runStore.hasUnsettledSessionRuns.mockReturnValue(true)
-    await expect(h.exportSession()).rejects.toThrow()
-    expect(h.client.getState).not.toHaveBeenCalled()
-    expect(mocks.publish).not.toHaveBeenCalled()
+    await expect(h.exportSession()).resolves.toBe(resolve(cwd, 'session-default.html'))
+    expect(mocks.publish).toHaveBeenCalledOnce()
   })
 
-  it('reserves synchronously, excludes undo and host mutations, and awaits the actual HTML RPC', async () => {
+  it('reserves synchronously, retains its scratch writer and permits independent host actions, and awaits the actual HTML RPC', async () => {
     const h = setup()
     const entered = deferred<void>(), exported = deferred<{ path: string }>()
     h.client.exportHtml.mockImplementationOnce(() => { entered.resolve(); return exported.promise })
     const pending = h.exportSession('explicit.html')
-    expect(h.internals.sessionCommandExportInFlight).toBe(true)
+    expect(h.backend.sessionExportPending).toBe(true)
     await entered.promise
-    await expect(h.bridge.withSessionOperation(() => { throw new Error('must not run') })).rejects.toThrow('正在导出')
-    await expect(h.bridge.revertMessage({ sessionPath, sessionId: 'session-a', entryId: 'user', expectedLeafId: null }, owner)).rejects.toThrow('正在导出')
-    expect(h.internals.sessionOperationsInFlight).toBe(1)
+    await expect(h.bridge.withSessionOperation(() => 'independent')).resolves.toBe('independent')
     expect(h.backend.historyMutation).not.toBe(true)
     expect(h.backend.sessionExportPending).toBe(true)
     exported.resolve({ path: scratch })
@@ -421,8 +428,6 @@ describe('explicit slash-command export', () => {
     const observed = expect(work).rejects.toThrow('Native intent retired')
     await entered.promise
     current = false
-    expect(h.internals.sessionOperationsInFlight).toBe(1)
-    expect(h.internals.sessionCommandExportInFlight).toBe(true)
     expect(h.backend.sessionExportPending).toBe(true)
     expect(h.backend.historyMutation).not.toBe(true)
     written.resolve()
@@ -463,8 +468,8 @@ describe('explicit slash-command export', () => {
     })
     const pending = h.exportSession()
     await entered.promise
-    await expect(h.exportSession()).rejects.toThrow('正在导出')
-    expect(h.internals.sessionOperationsInFlight).toBe(1)
+    await expect(h.exportSession()).rejects.toThrow('已有导出请求')
+    expect(h.backend.sessionExportPending).toBe(true)
     cleanup.resolve(resolve(cwd, 'session-default.html'))
     await pending
     expect(h.internals.sessionCommandExportInFlight).toBe(false)
@@ -478,7 +483,7 @@ describe('explicit slash-command export', () => {
     const observed = expect(pending).rejects.toThrow('状态已变化')
     await entered.promise
     h.internals.sessionSelectionGeneration += 2
-    expect(h.internals.sessionCommandExportInFlight).toBe(true)
+    expect(h.backend.sessionExportPending).toBe(true)
     exported.resolve({ path: scratch })
     await observed
     expect(h.internals.sessionCommandExportInFlight).toBe(false)
@@ -501,31 +506,31 @@ describe('explicit slash-command export', () => {
     h.noModel()
   })
 
-  it('keeps a decoded negative from another request isolated as an unknown export', async () => {
+  it('ends a returned export failure without blocking a later explicit export', async () => {
     const h = setup()
     h.client.exportHtml.mockImplementationOnce(async () => h.client.getData({
       type: 'response', id: 'req_99', command: 'export_html', success: false, error: 'EACCES: export denied'
     }))
-    await expect(h.exportSession()).rejects.toBeInstanceOf(mocks.UnknownFileState)
-    expect(h.internals.sessionCommandFilesUnknown).toBe(true)
-    await expect(h.exportSession()).rejects.toThrow('收尾未知')
-    expect(h.client.exportHtml).toHaveBeenCalledTimes(1)
+    await expect(h.exportSession()).rejects.toThrow('export denied')
+    expect(h.internals.sessionCommandFilesUnknown).toBe(false)
+    await expect(h.exportSession()).resolves.toBe(resolve(cwd, 'session-default.html'))
+    expect(h.client.exportHtml).toHaveBeenCalledTimes(2)
   })
 
   it.each(['EACCES: export denied', 'Timeout waiting for response', 'process gone', 'broken pipe'])
   ('isolates unknown scratch writers without blocking unrelated sessions or retrying (%s)', async (message) => {
     const h = setup()
     h.client.exportHtml.mockRejectedValueOnce(new Error(message))
-    await expect(h.exportSession()).rejects.toBeInstanceOf(mocks.UnknownFileState)
-    expect(h.internals.sessionCommandFilesUnknown).toBe(true)
+    await expect(h.exportSession()).rejects.toThrow(message)
+    expect(h.internals.sessionCommandFilesUnknown).toBe(false)
     expect(h.internals.sessionCommandExportInFlight).toBe(false)
     expect(h.backend.sessionExportPending).toBe(false)
     expect(h.backend.historyMutation).not.toBe(true)
     h.internals.sessionSelectionGeneration++
-    await expect(h.exportSession()).rejects.toThrow('收尾未知')
+    await expect(h.exportSession()).resolves.toBe(resolve(cwd, 'session-default.html'))
     await expect(h.bridge.withSessionOperation(() => 'normal session action')).resolves.toBe('normal session action')
     await expect(h.bridge.copyLastAssistantText(h.target, owner)).resolves.toBe(true)
-    expect(h.client.exportHtml).toHaveBeenCalledTimes(1)
+    expect(h.client.exportHtml).toHaveBeenCalledTimes(2)
   })
 
   it('keeps unknown close isolation export-local, while ordinary failure allows a later export', async () => {
@@ -536,7 +541,7 @@ describe('explicit slash-command export', () => {
     mocks.publish.mockRejectedValueOnce(new mocks.UnknownFileState('write handle close unknown'))
     await expect(h.exportSession('out.jsonl')).rejects.toThrow('close unknown')
     expect(h.internals.sessionCommandExportInFlight).toBe(false)
-    await expect(h.exportSession('other.jsonl')).rejects.toThrow('收尾未知')
+    await expect(h.exportSession('other.jsonl')).resolves.toBe(resolve(cwd, 'other.jsonl'))
     await expect(h.bridge.withSessionOperation(() => undefined)).resolves.toBeUndefined()
   })
 
@@ -597,16 +602,20 @@ describe('explicit slash-command export', () => {
     h.noModel()
   })
 
-  it.each(['invalid', 'oversized'])('rejects an %s full-tree response before export even if its first entry is a message', async (kind) => {
+  it.each(['invalid', 'oversized'])('handles an %s full-tree response without a count ceiling', async (kind) => {
     const h = setup()
     h.state.messageCount = 0
     const history = treeWithSavedMessage()
     if (kind === 'invalid') (history as { entries: unknown }).entries = null
     else history.entries.length = 100_001
     h.client.getEntries.mockResolvedValueOnce(history)
-    await expect(h.exportSession()).rejects.toThrow('会话树数据无效或超过 HTML 导出上限')
-    expect(h.client.exportHtml).not.toHaveBeenCalled()
-    expect(mocks.publish).not.toHaveBeenCalled()
+    if (kind === 'invalid') {
+      await expect(h.exportSession()).rejects.toThrow('会话树数据无效')
+      expect(h.client.exportHtml).not.toHaveBeenCalled()
+    } else {
+      await expect(h.exportSession()).resolves.toBe(resolve(cwd, 'session-default.html'))
+      expect(h.client.exportHtml).toHaveBeenCalledOnce()
+    }
     expect(h.internals.sessionCommandFilesUnknown).toBe(false)
     h.noModel()
   })
@@ -617,15 +626,14 @@ describe('explicit slash-command export', () => {
     const entered = deferred<void>(), exists = deferred<boolean>()
     mocks.pathExists.mockImplementationOnce(() => { entered.resolve(); return exists.promise })
     const pending = h.exportSession()
-    const observed = expect(pending).rejects.toThrow()
+    const observed = change === 'scope' ? expect(pending).rejects.toThrow() : expect(pending).resolves.toBe(resolve(cwd, 'session-default.html'))
     await entered.promise
     if (change === 'scope') h.internals.sessionSelectionGeneration++
     else h.backend.busy = true
+    h.client.getEntries.mockResolvedValueOnce(treeWithSavedMessage())
     exists.resolve(true)
     await observed
-    expect(h.client.getEntries).not.toHaveBeenCalled()
-    expect(h.client.exportHtml).not.toHaveBeenCalled()
-    expect(mocks.publish).not.toHaveBeenCalled()
+    expect(h.client.exportHtml).toHaveBeenCalledTimes(change === 'scope' ? 0 : 1)
     h.noModel()
   })
 
@@ -636,7 +644,8 @@ describe('explicit slash-command export', () => {
     const entered = deferred<void>(), history = deferred<RpcHistory>()
     h.client.getEntries.mockImplementationOnce(() => { entered.resolve(); return history.promise })
     const pending = h.exportSession()
-    const observed = expect(pending).rejects.toThrow()
+    const rejected = ['scope', 'client', 'sdk-session', 'sdk-path'].includes(change)
+    const observed = rejected ? expect(pending).rejects.toThrow() : expect(pending).resolves.toBe(resolve(cwd, 'session-default.html'))
     await entered.promise
     if (change === 'scope') h.internals.sessionSelectionGeneration++
     if (change === 'client') h.backend.client = {} as RpcClient
@@ -648,14 +657,12 @@ describe('explicit slash-command export', () => {
     if (change === 'sdk-streaming') h.state.isStreaming = true
     if (change === 'sdk-compacting') h.state.isCompacting = true
     if (change === 'sdk-pending') h.state.pendingMessageCount = 1
-    expect(h.internals.sessionCommandExportInFlight).toBe(true)
     expect(h.backend.sessionExportPending).toBe(true)
     expect(h.backend.historyMutation).not.toBe(true)
-    await expect(h.exportSession()).rejects.toThrow('正在导出')
+    await expect(h.exportSession()).rejects.toThrow()
     history.resolve(treeWithSavedMessage())
     await observed
-    expect(h.client.exportHtml).not.toHaveBeenCalled()
-    expect(mocks.publish).not.toHaveBeenCalled()
+    expect(h.client.exportHtml).toHaveBeenCalledTimes(rejected ? 0 : 1)
     expect(h.internals.sessionCommandExportInFlight).toBe(false)
     expect(h.backend.sessionExportPending).toBe(false)
     expect(h.internals.sessionCommandFilesUnknown).toBe(false)
@@ -668,7 +675,7 @@ describe('explicit slash-command export', () => {
     const entered = deferred<void>(), exported = deferred<{ path: string }>()
     h.client.exportHtml.mockImplementationOnce(() => { entered.resolve(); return exported.promise })
     const pending = h.exportSession()
-    const observed = expect(pending).rejects.toThrow('状态已变化')
+    const observed = expect(pending).resolves.toBe(resolve(cwd, 'session-default.html'))
     await entered.promise
     h.emit({ type: 'agent_start' })
     expect(h.internals.dispatchLifecycle(h.backend).generation).toBe(1)

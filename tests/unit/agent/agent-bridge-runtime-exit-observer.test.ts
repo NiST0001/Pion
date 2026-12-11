@@ -28,13 +28,13 @@ function fixture(pipes: number) {
     usageBackendId: 'usage-old' } as unknown as BackendRecord
   const pool = new BackendPool()
   pool.add(backend)
-  const markBackendGone = vi.fn(), revokeBackend = vi.fn()
+  const markBackendGone = vi.fn()
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
-    backendPool: pool, subagentSessionStore: { markBackendGone }, computerUseAgent: { revokeBackend }
+    backendPool: pool, subagentSessionStore: { markBackendGone }
   }) as AgentBridge
   const internal = bridge as unknown as { observeSubagentProcessExit(backend: BackendRecord): void }
   const observe = () => internal.observeSubagentProcessExit(backend)
-  return { child, client, backend, pool, markBackendGone, revokeBackend, observe }
+  return { child, client, backend, pool, markBackendGone, observe }
 }
 async function flush() { for (let i = 0; i < 10; i++) await Promise.resolve() }
 
@@ -49,7 +49,6 @@ it.each([3, 4])('observes the captured %i-pipe child through exit, every pipe cl
   // SDK stop may clear its handle before this captured child actually exits.
   h.client.process = null
   h.child.exit()
-  expect(h.revokeBackend).toHaveBeenCalledExactlyOnceWith('usage-old')
   expect(h.markBackendGone).toHaveBeenCalledExactlyOnceWith(h.backend.liveState!.backendId, false)
   h.child.stdio.slice(0, -1).forEach(pipe => { pipe.closed = true })
   await flush()
@@ -83,7 +82,6 @@ it('late old-child closure retires only its captured backend and leaves the repl
   pending.resolve()
   await flush()
   expect(h.markBackendGone.mock.calls).toEqual([[oldId, false], [oldId, true]])
-  expect(h.revokeBackend).toHaveBeenCalledExactlyOnceWith('usage-old')
   expect(h.pool.get(replacement.key)).toBe(replacement)
   expect(replacement.client.stop).not.toHaveBeenCalled()
 })
@@ -96,7 +94,6 @@ it.each([2, 5])('rejects an unreviewed %i-pipe process layout', async pipes => {
   h.child.exit(); h.child.close()
   await flush()
   expect(h.markBackendGone).not.toHaveBeenCalled()
-  expect(h.revokeBackend).not.toHaveBeenCalled()
 })
 
 it('retains unknown closure when an owned operation reports closeUnknown', async () => {

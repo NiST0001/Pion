@@ -2,13 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { link, mkdir, open, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
-/** Ordinary settled failures permit retry; explicit resource-owner uncertainty retains isolation. */
+/** A settled failure ends this operation; an unsettled operation keeps the queue occupied. */
 export function settleJsonQueue(operation: Promise<unknown>): Promise<void> {
-  const tail = operation.then(() => undefined, (error: unknown) => {
-    if (error && (error as { closeUnknown?: unknown }).closeUnknown === true) throw error
-  })
-  void tail.catch(() => undefined)
-  return tail
+  return operation.then(() => undefined, () => undefined)
 }
 
 /** Positive no-publish outcome: staged FD closed and cleanup completed. */
@@ -36,15 +32,14 @@ export async function writeAtomicJson(file: string, value: unknown, beforePublis
     try { beforePublish?.() } catch (error) { throw new AtomicJsonPrecommitError(error) }
     if (noReplace) {
       await link(temporary, file)
-      await unlink(temporary)
+      try { await unlink(temporary) } catch (error) {
+        console.warn('[pion] JSON published; staging cleanup failed:', error)
+      }
     } else await rename(temporary, file)
   } catch (error) {
     if (closed) {
       try { await unlink(temporary) } catch (cleanupError) {
         const failure = new AggregateError([error, cleanupError], `JSON staging cleanup failed: ${temporary}`, { cause: error })
-        if ([error, cleanupError].some((cause) => cause && (cause as { closeUnknown?: unknown }).closeUnknown === true)) {
-          Object.assign(failure, { closeUnknown: true })
-        }
         throw failure
       }
     }

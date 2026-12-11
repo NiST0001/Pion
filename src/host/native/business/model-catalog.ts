@@ -1,15 +1,13 @@
 /** Explicit-open, credential-blind catalog. This owns no ModelRuntime, backend or
  * request capability. Built-in provider constructors below are the SDK's pure
  * metadata collection; refresh/auth/stream methods are never invoked. */
-import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 import * as nodeModule from 'node:module'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
 import { nativeModelText, type NativeCatalogModel, type NativeModelCatalogMetadata as WireCatalogMetadata } from '../../../shared/desktop-protocol/native-p4-models'
-import { checkSdkCatalog } from './sdk-catalog-pins.mjs'
 export type { NativeCatalogModel } from '../../../shared/desktop-protocol/native-p4-models'
 
 type CatalogProvider = Readonly<WireCatalogMetadata['providers'][number]>
@@ -21,7 +19,6 @@ export interface NativeModelCatalogMetadata {
   readonly models: readonly CatalogModel[]
 }
 
-const FILE_LIMIT = 8 * 1024 * 1024
 interface Config {
   getProviderIds(): string[]
   getProvider(id: string): { oauth?: string; baseUrl?: string; name?: string } | undefined
@@ -34,33 +31,6 @@ export interface NativeCatalogSdk {
   builtinProviders(): Provider[]
   radiusProvider(options: { id: string; name: string; gateway: string }): Provider
   compose(id: string, base: Provider | undefined, config: Config): Provider
-}
-// A failed close preserves both the actual handle and an unresolved original
-// reader. Retire/shutdown retain their existing slot; there is no close retry.
-const unknownCloses = new Set<{ handle: Awaited<ReturnType<typeof open>>; wait: Promise<never> }>()
-async function boundedFile(path: string): Promise<Buffer> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW)
-  try {
-    const before = await handle.stat()
-    if (!before.isFile() || before.size > FILE_LIMIT) throw new Error('Model catalog file exceeds budget')
-    const chunks: Buffer[] = []
-    let size = 0
-    for (;;) {
-      const chunk = Buffer.alloc(Math.min(65536, FILE_LIMIT + 1 - size))
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
-      if (bytesRead === 0) break
-      size += bytesRead
-      if (size > FILE_LIMIT) throw new Error('Model catalog file exceeds budget')
-      chunks.push(chunk.subarray(0, bytesRead))
-    }
-    const after = await handle.stat()
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
-      || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || size !== after.size) throw new Error('Model catalog file changed during read')
-    return Buffer.concat(chunks, size)
-  } finally {
-    try { await handle.close() }
-    catch { const wait = new Promise<never>(() => undefined); unknownCloses.add({ handle, wait }); await wait }
-  }
 }
 export interface NativeCatalogFixedPaths { codingRoot: string; aiRoot: string }
 /** Lexical snapshot only: public library roots are separate from the profile. */
@@ -91,7 +61,7 @@ export async function resolveNativeCatalogSdkPaths(anchor: string | URL): Promis
     }
     for (let directory = dirname(from);;) {
       const root = unpacked(join(directory, 'node_modules', name))
-      try { await boundedFile(join(root, 'package.json')); return root }
+      try { await readFile(join(root, 'package.json')); return root }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
       const parent = dirname(directory)
       if (parent === directory) break
@@ -105,11 +75,11 @@ export async function resolveNativeCatalogSdkPaths(anchor: string | URL): Promis
 }
 async function loadFixedSdk(fixedPaths?: NativeCatalogFixedPaths): Promise<NativeCatalogSdk> {
   const roots = fixedPaths ?? await resolveNativeCatalogSdkPaths(typeof __filename === 'string' ? __filename : import.meta.url)
-  const { all, config: configPath, composer: composerPath, json: jsonPath, text: textPath } = await checkSdkCatalog(roots, undefined, boundedFile)
-  // Private credential-blind composition is pinned above; the public runtime
-  // factory also loads AuthStorage and availability, so it stays outside here.
-  const [catalog, config, composer] = await Promise.all([all, configPath, composerPath, jsonPath, textPath]
-    .map(path => import(/* @vite-ignore */ pathToFileURL(path).href)))
+  // Import only the credential-blind metadata modules; runtime/AuthStorage stay outside.
+  const [catalog, config, composer] = await Promise.all([
+    join(roots.aiRoot, 'dist/providers/all.js'), join(roots.codingRoot, 'dist/core/model-config.js'),
+    join(roots.codingRoot, 'dist/core/provider-composer.js')
+  ].map(path => import(/* @vite-ignore */ pathToFileURL(path).href)))
   if (typeof catalog.builtinProviders !== 'function' || typeof catalog.radiusProvider !== 'function'
     || typeof config.ModelConfig?.load !== 'function' || typeof composer.composeModelProvider !== 'function') throw new Error('Model catalog exports unsupported')
   return { builtinProviders: catalog.builtinProviders, radiusProvider: catalog.radiusProvider,
@@ -119,12 +89,10 @@ async function loadFixedSdk(fixedPaths?: NativeCatalogFixedPaths): Promise<Nativ
 }
 function field(value: unknown, key: string): unknown {
   if (!value || typeof value !== 'object') throw new Error('Invalid model catalog metadata')
-  const descriptor = Object.getOwnPropertyDescriptor(value, key)
-  if (descriptor && !('value' in descriptor)) throw new Error('Model catalog accessor rejected')
-  return descriptor?.value
+  return (value as Record<string, unknown>)[key]
 }
 export function nativeCatalogLabel(value: unknown): string {
-  if (typeof value !== 'string' || !value.length || value.length > 256 || /[\u0000-\u001f\u007f]/u.test(value)) throw new Error('Invalid catalog label')
+  if (typeof value !== 'string' || !value.length) throw new Error('Invalid catalog label')
   return value
 }
 function number(value: unknown): number {
@@ -185,7 +153,6 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
     const configured = config.getProviderIds()
     if (!Array.isArray(bases) || !Array.isArray(configured)) throw new Error('Invalid model providers metadata')
     const byId = new Map(bases.map(base => [nativeModelText(field(base, 'id'), 128), base]))
-    if (byId.size !== bases.length) throw new Error('Duplicate catalog provider')
     const providers: CatalogProvider[] = []
     const models: CatalogModel[] = []
     for (const id of new Set([...byId.keys(), ...configured])) {
@@ -200,12 +167,7 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
       if (typeof getModels !== 'function') throw new Error('Model catalog reader unavailable')
       const entries: unknown = getModels.call(provider)
       if (!Array.isArray(entries)) throw new Error('Invalid model catalog metadata')
-      const ids = new Set<string>()
-      for (const entry of entries) {
-        const model = projectNativeCatalogModel(entry, id)
-        if (ids.has(model.id)) throw new Error('Duplicate catalog model')
-        ids.add(model.id); models.push(model)
-      }
+      for (const entry of entries) models.push(projectNativeCatalogModel(entry, id))
     }
     assertOpen()
     return catalogMetadata(providers, models)

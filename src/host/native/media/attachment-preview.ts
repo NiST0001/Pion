@@ -1,9 +1,8 @@
 import { Buffer } from 'node:buffer'
 import { isAbsolute } from 'node:path'
 import type { ImageContent } from '../../../shared/types'
-import { decodeImageBase64 } from '../../../shared/tool-images'
 import {
-  NATIVE_ATTACHMENT_PREVIEW_LIMITS as L, NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES, parseNativeAttachmentPreviewParams,
+  NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES, parseNativeAttachmentPreviewParams,
   type NativeAttachmentPreviewResponse
 } from '../../../shared/desktop-protocol/native-attachment-preview'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
@@ -34,13 +33,14 @@ export async function deriveNativeAttachmentThumbnail(
   if (!image || image.type !== 'image') throw new Error('Invalid native attachment preview source')
   if (!(NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES as readonly string[]).includes(image.mimeType)) throw new Error('Native attachment preview unsupported image format')
   if (image.mimeType !== 'image/png' && !encodeImage) throw new Error('Native attachment preview unsupported: image helper unavailable')
-  const bytes = decodeImageBase64(image.data, L.sourceBytes)
-  if (!bytes) throw new Error('Invalid native attachment preview source bytes')
+  if (typeof image.data !== 'string') throw new Error('Invalid native attachment preview source bytes')
+  const bytes = Buffer.from(image.data, 'base64')
+  if (!bytes.length) throw new Error('Invalid native attachment preview source bytes')
   const raster = image.mimeType === 'image/png' && !encodeImage ? scaleNativePreview(await decodeNativePreviewPng(bytes)) : undefined
   checkedGuard()
   const encoded = raster ? await encoder(raster) : await encodeImage!(bytes, checkedGuard)
   checkedGuard()
-  if (!(encoded instanceof Uint8Array) || encoded.byteLength > L.bytes) throw new Error('Native attachment preview exceeds byte budget')
+  if (!(encoded instanceof Uint8Array)) throw new Error('Invalid native attachment preview bytes')
   const snapshot = Uint8Array.from(encoded)
   const verified = await decodeNativePreviewPng(snapshot, true)
   checkedGuard()

@@ -8,19 +8,23 @@ struct ChatHit {
     shape: LensShape,
     face: LensFace,
     id: u32,
-    mask: vec2u,
-    partial: vec2u,
-    authored_partial: vec2u,
+    mask: ChatMask,
+    partial: ChatMask,
+    authored_partial: ChatMask,
     scoped_partial: u32,
 }
 
 // Select the foreground suffix from the tile candidates without loading any
-// patch. WGSL extractBits handles empty and entire words (including 31/63).
-fn chat_mounted_mask(candidates: vec2u) -> vec2u {
+// patch. WGSL extractBits handles empty and entire words, including 255.
+fn chat_mounted_mask(candidates: ChatMask) -> ChatMask {
     let start = chat_foreground_start();
-    let low = min(start, 32u);
-    let high = start - low;
-    return candidates & ~vec2u(extractBits(0xffffffffu, 0u, low), extractBits(0xffffffffu, 0u, high));
+    var bits: ChatMask;
+    for (var word = 0u; word < CHAT_MASK_WORDS; word++) {
+        let base = word * 32u;
+        let count = min(start - min(start, base), 32u);
+        bits[word] = candidates[word] & ~extractBits(0xffffffffu, 0u, count);
+    }
+    return bits;
 }
 
 fn chat_foreground(slab: ChatPatch) -> bool {
@@ -43,32 +47,38 @@ fn chat_face(slab: ChatPatch, shape: LensShape, xy: vec2f) -> LensFace {
     return face;
 }
 
-// Each lane tests one descriptor against the whole workgroup footprint.
+// Each of 64 lanes tests up to four descriptors against the workgroup footprint.
 // This mask is transient; coverage and reverse paint order are still exact
 // per pixel. All lanes, including padded dispatch lanes, reach both barriers.
-var<workgroup> chat_tile_bits: array<atomic<u32>, 2>;
+var<workgroup> chat_tile_bits: array<atomic<u32>, CHAT_MASK_WORDS>;
+
+fn chat_tile_mask() -> ChatMask {
+    var bits: ChatMask;
+    for (var word = 0u; word < CHAT_MASK_WORDS; word++) { bits[word] = atomicLoad(&chat_tile_bits[word]); }
+    return bits;
+}
 
 fn chat_tile_test(lane: u32, lo: vec2f, hi: vec2f) {
-    if (lane < min(u.viewport.z, CHAT_CAPACITY)) {
-        let slab = u.chat_patches[lane];
+    for (var index = lane; index < min(u.viewport.z, CHAT_CAPACITY); index += 64u) {
+        let slab = u.chat_patches[index];
         let a = max(lo, max(slab.clip.xy, slab.center.xy - slab.half.xy));
         let b = min(hi, min(slab.clip.zw, slab.center.xy + slab.half.xy));
-        if (all(a < b)) { atomicOr(&chat_tile_bits[lane / 32u], 1u << (lane % 32u)); }
+        if (all(a < b)) { atomicOr(&chat_tile_bits[index / 32u], 1u << (index % 32u)); }
     }
 }
 
-fn chat_lens_hit(xy: vec2f, half_px: f32, candidates: vec2u) -> ChatHit {
+fn chat_lens_hit(xy: vec2f, half_px: f32, candidates: ChatMask) -> ChatHit {
     var hit: ChatHit;
     let a = xy - half_px;
     let b = xy + half_px;
     // Retain the first center owner for the guide, and only keep candidates
     // until a patch fully covers the footprint in reverse paint order.
     var mask = candidates;
-    while (any(mask != vec2u(0u))) {
-        let group = select(0u, 1u, mask.y != 0u);
-        let bit = firstLeadingBit(mask[group]);
-        mask[group] &= ~(1u << bit);
-        let id = group * 32u + bit;
+    loop {
+        let id = chat_mask_next(&mask);
+        if (id == CHAT_CAPACITY) { break; }
+        let group = id / 32u;
+        let bit = id % 32u;
         let slab = u.chat_patches[id];
         let lo = max(a, slab.clip.xy);
         let hi = min(b, slab.clip.zw);
@@ -107,19 +117,17 @@ fn chat_lens_hit(xy: vec2f, half_px: f32, candidates: vec2u) -> ChatHit {
 }
 
 // Resolve reverse paint order only after structural ownership is known.
-fn chat_sample_hit(xy: vec2f, candidates: vec2u) -> ChatHit {
+fn chat_sample_hit(xy: vec2f, candidates: ChatMask) -> ChatHit {
     var mask = candidates;
-    while (any(mask != vec2u(0u))) {
-        let group = select(0u, 1u, mask.y != 0u);
-        let bit = firstLeadingBit(mask[group]);
-        mask[group] &= ~(1u << bit);
-        let id = group * 32u + bit;
+    loop {
+        let id = chat_mask_next(&mask);
+        if (id == CHAT_CAPACITY) { break; }
         let slab = u.chat_patches[id];
         if (any(xy < slab.clip.xy) || any(xy >= slab.clip.zw)) { continue; }
         let shape = chat_shape(slab);
         let face = chat_face(slab, shape, xy);
         if (face.covered) {
-            return ChatHit(slab, shape, face, CHAT_GUIDE_BASE + id, vec2u(0u), vec2u(0u), vec2u(0u), 0u);
+            return ChatHit(slab, shape, face, CHAT_GUIDE_BASE + id, chat_mask_empty(), chat_mask_empty(), chat_mask_empty(), 0u);
         }
     }
     var miss: ChatHit;

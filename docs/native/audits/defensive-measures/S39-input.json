@@ -1,0 +1,508 @@
+{
+  "id": "S39",
+  "name": "Rust窗口帧生命周期",
+  "files": [
+    {
+      "file": "native/gpui/src/glass_window.rs",
+      "lines": 2172,
+      "sha256": "639d5257c08db91d8a897cec4328d126dca1c8559cdc8fb0d45c1eaddabf0f6b",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 31,
+      "start": 1,
+      "end": 2172,
+      "candidates": [
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.closing || self.error.is_some() { return false; }"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(edit) = edit else { return false; };"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Ok(true) => return false,"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(error) => { self.fail(error); return false; }"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.error.is_some() { return false; }"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.content_glass.borrow_mut().retire();"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.backend.is_none() || !window.is_window_active() || !window.is_visible() { return false; }"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if graphics.closing || graphics.panel.is_open() || picker.is_busy() || picker.closing() { return false; }"
+        },
+        {
+          "line": 404,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if root.sidebar != *owner || !root.chat_pane_visible(window) || root.context_page.is_some() { return None; }"
+        },
+        {
+          "line": 411,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !scope.active { return None; }"
+        },
+        {
+          "line": 418,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.workbench_child_open(cx) || gpui_base::active_focus_trap(window, cx).is_some() { return false; }"
+        },
+        {
+          "line": 644,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return false; }"
+        },
+        {
+          "line": 662,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".and_then(|backend| backend.workbench()).cloned() else { return false; };"
+        },
+        {
+          "line": 663,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.set_context_page(Some(Destination::Organizer), window, cx) { return false; }"
+        },
+        {
+          "line": 790,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 794,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 808,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1024,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| gpui_base::active_focus_trap(window, cx).is_some() { return false; }"
+        },
+        {
+          "line": 1296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"startup-once requires diagnostics without business paths or media\".into());"
+        },
+        {
+          "line": 1298,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.validate()?;"
+        },
+        {
+          "line": 1299,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if background.is_some() && video.is_some() { return Err(\"background image and video are mutually exclusive\".into()); }"
+        },
+        {
+          "line": 1785,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let mut early_budget = OWNER_PUMP_EARLY_BUDGET;"
+        },
+        {
+          "line": 1791,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if graphics.closing { return false; }"
+        },
+        {
+          "line": 1797,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1829,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = &mut this.backend else { return false; };"
+        },
+        {
+          "line": 1835,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = &mut this.backend else { return false; };"
+        },
+        {
+          "line": 1901,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !state.finished { return Err(\"GPUI event loop ended outside the resource shutdown gate\".into()); }"
+        },
+        {
+          "line": 1905,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const OWNER_PUMP_EARLY_BUDGET: u8 = 4;"
+        },
+        {
+          "line": 1920,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Some(true) => { *early_budget -= 1; return false; }"
+        },
+        {
+          "line": 1929,
+          "kinds": [
+            "limit"
+          ],
+          "text": "*early_budget = OWNER_PUMP_EARLY_BUDGET;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/frame_clock.rs",
+      "lines": 254,
+      "sha256": "a6385dcb9333de476f38016d4975b037aa3b794750ef5bb2f34076d8ce31b490",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 254,
+      "candidates": [
+        {
+          "line": 52,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "settings.validate()?;"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if !self.oneiron { self.content_glass.borrow_mut().retire(); }"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if !self.collect_content_glass(window) { self.content_glass.borrow_mut().retire(); }"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !svg_visible(window, &state) { return None; }"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !svg.needs_samples() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/graphics_frame.rs",
+      "lines": 593,
+      "sha256": "a0d0da00fb1526b19d5e9616fa62540f3b0011b67f80424be88d42c91d6eb849",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 593,
+      "candidates": [
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(error);"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"shared GPU identity changed; original resources retained\".into());"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = &self.error { return Err(error.clone()); }"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (hdr, guide, reflected) = renderer.transcript_planes().ok_or(\"missing accepted replay optics\")?;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/history_bottom_style.rs",
+      "lines": 126,
+      "sha256": "71f06411008406c8b41ecff320e2c2ade7ef76eb1f8199fae39a4f1ec5d7d4cb",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 126,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/glass_window/oneiron_home.rs",
+      "lines": 85,
+      "sha256": "ae20b20792b5118545b3a86900f22d636c91e20657f8a5a69daa39e65251a826",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 85,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if count == 0 { self.oneiron_recents = Recents::default(); return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/page_motion.rs",
+      "lines": 216,
+      "sha256": "ff4f7ebd3302e9b4d27abe1dde93a9690283a76a13e5dd78ac52874ccd21f0da",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 216,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/glass_window/present_rate.rs",
+      "lines": 78,
+      "sha256": "2994d2ca9936b05dbb86214008afd537f83e5970a5164c405478d894ea8300ad",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 78,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if elapsed < Duration::from_secs(2) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/project_picker.rs",
+      "lines": 187,
+      "sha256": "a36b5d06422c5b4d19b85f69a9b48a6212c784a21e250b6f21dcc94eac60262b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 187,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/glass_window/reflection_task.rs",
+      "lines": 131,
+      "sha256": "f276a5ca343d3e66e40e7bfd29a752cd96daaf1246ed1bc29e917f2dd634bcfc",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 131,
+      "candidates": [
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid global reflection switch\".into());"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/replay_layout.rs",
+      "lines": 415,
+      "sha256": "7aa0df67aa30610e5c96d14e0d5c48f103f7837dc6ccf4f5c86f29832c100be5",
+      "excluded": null,
+      "inlineTestSpans": 3,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 415,
+      "candidates": [
+        {
+          "line": 67,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if requested <= content_glass::MAX_LAYERS {"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let available = content_glass::MAX_LAYERS.saturating_sub(fixed);"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/root_render.rs",
+      "lines": 465,
+      "sha256": "47350624d2bad4fedc0046b26ce54c50b7234b0f49c71acefd0e19016738df31",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 465,
+      "candidates": [
+        {
+          "line": 221,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if !media_visible { view.retire(window, cx); }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/shutdown.rs",
+      "lines": 186,
+      "sha256": "3521199539c47078417d0103335fb0e8d58d734f0c2f853bb7563cee5b4d23f1",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 186,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "state.content_glass.borrow_mut().retire();"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/glass_window/startup.rs",
+      "lines": 121,
+      "sha256": "56434352aa8e9624b2a9cce39621af61cb909f36340d1fa8c15c8719b3dca86a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 121,
+      "candidates": []
+    }
+  ]
+}

@@ -1,0 +1,1950 @@
+{
+  "scopeId": "S15",
+  "coverage": [
+    {
+      "file": "src/host/agent-host.ts",
+      "start": 1,
+      "end": 29,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "26": "ordinary"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；1候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/agent-pipe.ts",
+      "start": 1,
+      "end": 476,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "19": "S15-012",
+        "20": "S15-013",
+        "29": "ordinary",
+        "33": "S15-012",
+        "36": "S15-012",
+        "37": "S15-012",
+        "51": "ordinary",
+        "52": "S15-015",
+        "92": "S15-011",
+        "93": "S15-011",
+        "96": "S15-010",
+        "150": "S15-012",
+        "151": "S15-012",
+        "152": "S15-012",
+        "161": "S15-012",
+        "169": "S15-015",
+        "180": "S15-012",
+        "200": "S15-013",
+        "219": "S15-013",
+        "287": "S15-014",
+        "295": "S15-017",
+        "301": "S15-016",
+        "331": "S15-016",
+        "352": "S15-017",
+        "358": "S15-010",
+        "360": "S15-010",
+        "368": "S15-010",
+        "373": "S15-010",
+        "378": "S15-010",
+        "383": "S15-011",
+        "384": "S15-011",
+        "394": "S15-011",
+        "407": "S15-010",
+        "418": "S15-013",
+        "422": "S15-013",
+        "452": "S15-011",
+        "457": "S15-011",
+        "459": "ordinary",
+        "461": "S15-011"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；39候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/agent-read-only.ts",
+      "start": 1,
+      "end": 24,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "10": "S15-003",
+        "21": "S15-003"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；2候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/agent-runtime.ts",
+      "start": 1,
+      "end": 73,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "16": "S15-004",
+        "18": "S15-004",
+        "20": "S15-004",
+        "44": "S15-005",
+        "51": "S15-004",
+        "53": "S15-004",
+        "55": "S15-004",
+        "57": "S15-004",
+        "58": "S15-004",
+        "60": "S15-004",
+        "63": "S15-004",
+        "65": "S15-004"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；12候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/agent-sdk-paths.ts",
+      "start": 1,
+      "end": 18,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "6": "S15-002"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；1候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/agent-service.ts",
+      "start": 1,
+      "end": 1332,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "109": "S15-002",
+        "122": "S15-003",
+        "126": "S15-003",
+        "129": "S15-003",
+        "132": "S15-003",
+        "138": "ordinary",
+        "140": "S15-019",
+        "145": "ordinary",
+        "148": "S15-006",
+        "149": "S15-006",
+        "157": "S15-020",
+        "158": "S15-020",
+        "167": "S15-043",
+        "175": "S15-043",
+        "207": "S15-006",
+        "213": "S15-006",
+        "218": "S15-006",
+        "222": "S15-006",
+        "229": "S15-026",
+        "231": "S15-026",
+        "232": "S15-026",
+        "236": "S15-026",
+        "237": "S15-026",
+        "238": "S15-026",
+        "245": "S15-022",
+        "250": "S15-022",
+        "251": "S15-020",
+        "262": "S15-022",
+        "265": "S15-022",
+        "266": "S15-022",
+        "267": "S15-022",
+        "282": "S15-023",
+        "321": "S15-006",
+        "323": "S15-006",
+        "326": "S15-006",
+        "330": "S15-006",
+        "332": "S15-006",
+        "364": "S15-024",
+        "365": "S15-024",
+        "369": "S15-024",
+        "370": "S15-024",
+        "376": "S15-025",
+        "382": "S15-025",
+        "393": "S15-025",
+        "405": "S15-025",
+        "408": "S15-025",
+        "413": "S15-025",
+        "416": "S15-025",
+        "428": "S15-025",
+        "432": "S15-025",
+        "434": "S15-025",
+        "441": "S15-025",
+        "444": "S15-025",
+        "447": "S15-026",
+        "455": "S15-026",
+        "457": "S15-026",
+        "459": "S15-026",
+        "462": "S15-026",
+        "467": "S15-026",
+        "472": "S15-027",
+        "473": "S15-027",
+        "483": "S15-025",
+        "486": "S15-025",
+        "489": "S15-025",
+        "490": "S15-025",
+        "493": "S15-025",
+        "494": "S15-025",
+        "507": "S15-027",
+        "518": "S15-006",
+        "528": "S15-028",
+        "535": "S15-028",
+        "537": "S15-022",
+        "538": "S15-022",
+        "540": "S15-022",
+        "541": "S15-022",
+        "544": "S15-022",
+        "545": "S15-022",
+        "546": "S15-022",
+        "547": "S15-022",
+        "548": "S15-022",
+        "574": "S15-031",
+        "576": "S15-030",
+        "578": "S15-030",
+        "579": "S15-030",
+        "584": "S15-027",
+        "595": "S15-031",
+        "597": "S15-031",
+        "600": "S15-031",
+        "603": "S15-031",
+        "604": "S15-031",
+        "609": "S15-031",
+        "614": "S15-031",
+        "617": "S15-031",
+        "621": "S15-031",
+        "622": "S15-031",
+        "629": "S15-022",
+        "633": "S15-022",
+        "635": "S15-022",
+        "641": "S15-031",
+        "644": "S15-031",
+        "645": "S15-031",
+        "649": "S15-031",
+        "652": "S15-031",
+        "653": "S15-031",
+        "655": "S15-031",
+        "662": "S15-032",
+        "664": "S15-032",
+        "665": "S15-032",
+        "666": "S15-032",
+        "668": "ordinary",
+        "678": "S15-006",
+        "690": "S15-006",
+        "696": "S15-006",
+        "702": "S15-033",
+        "709": "S15-033",
+        "715": "S15-033",
+        "719": "S15-033",
+        "720": "S15-033",
+        "723": "S15-033",
+        "739": "S15-003",
+        "757": "S15-034",
+        "759": "S15-034",
+        "760": "S15-034",
+        "790": "S15-036",
+        "791": "S15-036",
+        "799": "S15-036",
+        "801": "S15-036",
+        "816": "S15-022",
+        "819": "S15-022",
+        "827": "S15-037",
+        "835": "S15-022",
+        "837": "S15-022",
+        "841": "S15-023",
+        "852": "S15-038",
+        "855": "S15-038",
+        "856": "S15-038",
+        "858": "S15-039",
+        "859": "S15-039",
+        "862": "S15-039",
+        "863": "S15-039",
+        "864": "S15-039",
+        "872": "S15-039",
+        "877": "S15-039",
+        "893": "S15-039",
+        "894": "S15-039",
+        "902": "S15-039",
+        "906": "S15-039",
+        "911": "S15-039",
+        "912": "ordinary",
+        "919": "S15-011",
+        "920": "S15-011",
+        "921": "S15-011",
+        "932": "S15-026",
+        "956": "S15-040",
+        "957": "S15-040",
+        "958": "S15-040",
+        "959": "S15-040",
+        "965": "S15-040",
+        "966": "S15-040",
+        "967": "S15-040",
+        "972": "S15-041",
+        "975": "S15-041",
+        "978": "S15-041",
+        "979": "S15-041",
+        "981": "S15-041",
+        "982": "S15-041",
+        "984": "S15-041",
+        "991": "S15-041",
+        "1002": "S15-031",
+        "1004": "S15-031",
+        "1005": "S15-031",
+        "1012": "S15-042",
+        "1013": "S15-042",
+        "1014": "S15-042",
+        "1055": "S15-021",
+        "1060": "S15-006",
+        "1071": "S15-043",
+        "1076": "S15-043",
+        "1089": "S15-043",
+        "1090": "S15-043",
+        "1093": "S15-043",
+        "1111": "S15-024",
+        "1122": "S15-027",
+        "1123": "S15-027",
+        "1128": "S15-027",
+        "1142": "S15-027",
+        "1161": "S15-027",
+        "1178": "S15-044",
+        "1179": "S15-044",
+        "1190": "S15-044",
+        "1195": "S15-044",
+        "1197": "S15-044",
+        "1198": "ordinary",
+        "1220": "S15-003",
+        "1221": "S15-003",
+        "1226": "S15-003",
+        "1227": "S15-003",
+        "1242": "S15-045",
+        "1245": "S15-045",
+        "1246": "S15-045",
+        "1249": "S15-045",
+        "1250": "S15-045",
+        "1251": "S15-045",
+        "1259": "S15-025",
+        "1261": "S15-025",
+        "1273": "S15-006",
+        "1276": "S15-006",
+        "1308": "ordinary",
+        "1311": "S15-006"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；209候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/agent-sidecar-options.ts",
+      "start": 1,
+      "end": 33,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "15": "S15-002",
+        "17": "S15-002",
+        "19": "S15-002",
+        "23": "S15-003",
+        "25": "S15-003",
+        "28": "S15-002"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；6候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/agent-sidecar.ts",
+      "start": 1,
+      "end": 19,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "11": "S15-009"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；1候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/connection-owner.ts",
+      "start": 1,
+      "end": 32,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "9": "S15-006",
+        "10": "S15-006",
+        "21": "S15-006",
+        "26": "S15-006"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；4候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/dev-sidecar.mjs",
+      "start": 1,
+      "end": 74,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "17": "S15-056",
+        "39": "S15-056",
+        "57": "S15-056"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；3候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/event-sink.ts",
+      "start": 1,
+      "end": 6,
+      "status": "reviewed",
+      "candidateDisposition": {},
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；0候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/frame-codec.ts",
+      "start": 1,
+      "end": 124,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "2": "S15-007",
+        "5": "S15-007",
+        "6": "S15-007",
+        "7": "S15-007",
+        "20": "S15-008",
+        "22": "S15-008",
+        "28": "S15-008",
+        "33": "S15-007",
+        "34": "S15-007",
+        "36": "S15-007",
+        "37": "S15-007",
+        "60": "ordinary",
+        "67": "S15-007",
+        "68": "S15-007",
+        "69": "ordinary",
+        "73": "S15-007",
+        "84": "S15-007",
+        "99": "ordinary",
+        "105": "S15-007",
+        "108": "S15-007",
+        "113": "S15-007",
+        "114": "S15-007"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；22候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/policy-client.ts",
+      "start": 1,
+      "end": 27,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "10": "S15-046",
+        "21": "S15-046",
+        "24": "S15-046"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；3候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/policy-pipe.ts",
+      "start": 1,
+      "end": 403,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "13": "ordinary",
+        "20": "S15-047",
+        "21": "S15-047",
+        "24": "S15-047",
+        "28": "S15-047",
+        "34": "S15-047",
+        "38": "S15-047",
+        "42": "S15-047",
+        "48": "S15-047",
+        "59": "S15-047",
+        "60": "S15-047",
+        "79": "S15-050",
+        "99": "S15-049",
+        "116": "S15-048",
+        "117": "S15-048",
+        "122": "S15-048",
+        "123": "S15-048",
+        "128": "S15-048",
+        "132": "S15-048",
+        "139": "S15-049",
+        "143": "S15-049",
+        "145": "S15-050",
+        "153": "S15-050",
+        "159": "S15-050",
+        "160": "S15-050",
+        "161": "S15-050",
+        "163": "S15-050",
+        "174": "S15-050",
+        "178": "S15-050",
+        "186": "S15-050",
+        "190": "S15-050",
+        "192": "S15-050",
+        "201": "S15-050",
+        "218": "S15-052",
+        "224": "S15-052",
+        "225": "S15-052",
+        "226": "S15-052",
+        "228": "S15-049",
+        "232": "S15-049",
+        "240": "S15-049",
+        "242": "S15-049",
+        "244": "S15-049",
+        "276": "S15-049",
+        "281": "S15-049",
+        "287": "S15-049",
+        "309": "S15-053",
+        "311": "S15-053",
+        "316": "S15-053",
+        "318": "S15-053",
+        "323": "S15-051",
+        "332": "S15-053",
+        "345": "S15-050",
+        "350": "S15-050",
+        "354": "S15-050",
+        "357": "S15-050",
+        "360": "S15-051",
+        "361": "ordinary",
+        "365": "S15-050",
+        "370": "S15-050",
+        "377": "S15-053",
+        "379": "S15-053",
+        "383": "S15-053",
+        "387": "S15-053",
+        "391": "S15-053",
+        "393": "S15-053",
+        "394": "S15-053"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；66候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/profile-paths.ts",
+      "start": 1,
+      "end": 33,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "21": "S15-002"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；1候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/profile-pipe.ts",
+      "start": 1,
+      "end": 107,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "20": "S15-054",
+        "21": "S15-054",
+        "22": "S15-054",
+        "23": "S15-054",
+        "30": "S15-054",
+        "36": "S15-054",
+        "40": "S15-054",
+        "41": "S15-054",
+        "50": "S15-054",
+        "55": "S15-054",
+        "57": "S15-054",
+        "63": "S15-054",
+        "65": "S15-054",
+        "79": "S15-054",
+        "90": "S15-054",
+        "94": "S15-054",
+        "97": "S15-054"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；17候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/profile-service.ts",
+      "start": 1,
+      "end": 41,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "11": "S15-055",
+        "15": "S15-055",
+        "28": "S15-055",
+        "34": "S15-055"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；4候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/profile-settings.ts",
+      "start": 1,
+      "end": 21,
+      "status": "reviewed",
+      "candidateDisposition": {},
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；0候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/profile-sidecar.ts",
+      "start": 1,
+      "end": 20,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "9": "S15-009"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；1候选逐一映射；输入SHA256匹配。"
+    },
+    {
+      "file": "src/host/sdk-host-patch-error.ts",
+      "start": 1,
+      "end": 8,
+      "status": "reviewed",
+      "candidateDisposition": {},
+      "unreviewedRanges": [],
+      "notes": "完整读取生产段；0候选逐一映射；输入SHA256匹配。"
+    }
+  ],
+  "mechanisms": [
+    {
+      "id": "S15-001",
+      "title": "宿主剪贴板私有来源契约",
+      "file": "src/host/agent-host.ts",
+      "line": 14,
+      "endLine": 29,
+      "symbol": "AgentHostServices",
+      "trigger": "Bridge 请求系统能力",
+      "action": "要求组合入口注入根与来源回调",
+      "blastRadius": "能力端口",
+      "release": "类型契约，无锁",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "iface",
+      "notes": "接口自身无运行拒绝；26行候选归ordinary，实际检查在agent-service.ts:229-237。"
+    },
+    {
+      "id": "S15-002",
+      "title": "显式路径与启动CLI重复校验",
+      "file": "src/host/agent-sidecar-options.ts",
+      "line": 7,
+      "endLine": 33,
+      "symbol": "parseAgentSidecarOptions",
+      "trigger": "缺参、重复/未知选项、目录根未成对、非绝对或NUL",
+      "action": "启动前抛错；service和SDK/profile描述器重复词法检查",
+      "blastRadius": "当次 sidecar 初始化",
+      "release": "修正参数后显式新启动",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "path",
+      "notes": "位置：agent-service.ts:108-145；agent-sdk-paths.ts:4-15；profile-paths.ts:19-33；agent-sidecar.ts:11；profile-sidecar.ts:7-11。TTY限定独立列。"
+    },
+    {
+      "id": "S15-003",
+      "title": "只读模式多层白名单与禁SDK/系统helper",
+      "file": "src/host/agent-read-only.ts",
+      "line": 4,
+      "endLine": 23,
+      "symbol": "AGENT_READ_ONLY_METHODS/createReadOnlyAgentRuntime",
+      "trigger": "显式readOnly或非法模式值",
+      "action": "10方法白名单；pipe拒绝operation-read-only；service再拒绝；SDK工厂抛错；禁helper与剪贴板",
+      "blastRadius": "该只读连接能力范围",
+      "release": "重启为交互模式；单次方法拒绝持续可读",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "readonly",
+      "notes": "位置agent-pipe.ts:409-416；agent-service.ts:120-132,150-157,224-238,928,739,852,1221,1227；CLI:23-25。它是显式只读产品入口，与普通SDK调用失败分开。"
+    },
+    {
+      "id": "S15-004",
+      "title": "启动文件/哈希/补丁与退休预检",
+      "file": "src/host/agent-runtime.ts",
+      "line": 16,
+      "endLine": 69,
+      "symbol": "createNodeAgentRuntime/createClient/start",
+      "trigger": "文件非regular/无权限、hash错误、缺pionHostVersion、stop先到",
+      "action": "阻止start；stop永久退休该client；didNotSpawn仅标记调用原start之前",
+      "blastRadius": "该SDK client启动",
+      "release": "新client；原client stop后无再start",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.js:26-90 读取：SDK原start含already-started和spawn；static pionHostVersion:1与onHostPipe为安装补丁，host再做文件/hash预检。"
+      ],
+      "family": "runtime",
+      "notes": "nodeSha256为可选；agent-service.ts:225未传，因此该组合的哈希分支休眠。文件/补丁检查正常启用。未验证安装补丁等同原版SDK。"
+    },
+    {
+      "id": "S15-005",
+      "title": "SDK未知模型哨兵归一",
+      "file": "src/host/agent-runtime.ts",
+      "line": 37,
+      "endLine": 48,
+      "symbol": "client.getState",
+      "trigger": "model所有unknown/零值严格匹配",
+      "action": "归一model为undefined",
+      "blastRadius": "单次State显示/后续准入",
+      "release": "下次实际State",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "sentinel",
+      "notes": "已读SDK public RpcClient.getState仅getData；未读pi-agent-core DEFAULT_MODEL定义，哨兵精确来源待核。"
+    },
+    {
+      "id": "S15-006",
+      "title": "连接退休与真实pending收口",
+      "file": "src/host/connection-owner.ts",
+      "line": 1,
+      "endLine": 32,
+      "symbol": "ConnectionOwner",
+      "trigger": "连接退休、异步返回后owner变化",
+      "action": "拒新run和旧成功发布；真实Promise单独登记，drain等真实settle",
+      "blastRadius": "该连接全部请求",
+      "release": "owner无复活；真实pending收口后drain完成",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "owner",
+      "notes": "失败Promise自身从pending删除，无普通失败锁存。service invokeOwned与多处owner.assertCurrent复用此机制；退休与取消底层业务区分。"
+    },
+    {
+      "id": "S15-007",
+      "title": "帧长度格式与终态decoder",
+      "file": "src/host/frame-codec.ts",
+      "line": 1,
+      "endLine": 124,
+      "symbol": "FrameDecoder/encodeFrame",
+      "trigger": "非法上限、空/超长帧、截断、终态后read",
+      "action": "抛错；read格式错误永久failed，finish终态",
+      "blastRadius": "此decoder/当前连接",
+      "release": "新decoder",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "frame",
+      "notes": "MAX16MiB通用上限；Agent实例1MiB、Profile16KiB、Policy16KiB。EOF partial单独报truncated。"
+    },
+    {
+      "id": "S15-008",
+      "title": "跨realm内部槽与SharedArrayBuffer拒绝",
+      "file": "src/host/frame-codec.ts",
+      "line": 11,
+      "endLine": 30,
+      "symbol": "ownedView",
+      "trigger": "非Uint8Array、共享buffer、伪造属性",
+      "action": "用内建getter读取真实槽并拒绝",
+      "blastRadius": "单次encode/read；read再触发decoder failed",
+      "release": "合法输入或新decoder",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "slots",
+      "notes": "补漏：此层超出4字节帧格式，防调用方覆盖属性和跨realm共享内存；普通Node管道Buffer亦经过。"
+    },
+    {
+      "id": "S15-009",
+      "title": "私有管道及日志隔离入口",
+      "file": "src/host/agent-sidecar.ts",
+      "line": 5,
+      "endLine": 19,
+      "symbol": "main",
+      "trigger": "TTY输入/输出或main失败",
+      "action": "拒TTY；console日志转stderr；失败销毁管道并exitCode1",
+      "blastRadius": "该sidecar进程",
+      "release": "显式重新启动",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "tty",
+      "notes": "profile-sidecar.ts:7-19同类TTY拒绝；无自动重启。"
+    },
+    {
+      "id": "S15-010",
+      "title": "主pipe握手、身份及参数错误升级退休",
+      "file": "src/host/agent-pipe.ts",
+      "line": 357,
+      "endLine": 407,
+      "symbol": "serveAgentPipe input loop",
+      "trigger": "5秒握手超时；协商/accept错；UTF8/帧/参数解析错；request id回退",
+      "action": "异常越过单次result处理进入finally，retire全service并shutdown",
+      "blastRadius": "整业务连接及全部页面；已发请求停止发布",
+      "release": "新sidecar连接",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js:602-638：JSON解析错误输出parse失败后return，command异常输出对应request失败；未在这些普通错误分支退出。",
+        "node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.js:479-502：getData失败只throw当前调用。"
+      ],
+      "family": "handshake",
+      "notes": "重点：agent-pipe.ts:406 parseAgentRequest处于单请求错误处理之外；src/shared/desktop-protocol/agent.ts:151-228连合法envelope的业务参数错误也throw，故普通参数错误同样扩大到全连接。deadline在accept后、openService前清除，初始化耗时不计此5秒。"
+    },
+    {
+      "id": "S15-011",
+      "title": "主pipe EOF、shutdown尾字节与输出finish屏障",
+      "file": "src/host/agent-pipe.ts",
+      "line": 92,
+      "endLine": 98,
+      "symbol": "physicalClosed/shutdownWork/finally",
+      "trigger": "输入end/close或输出close；shutdown后尾字节；无shutdown EOF",
+      "action": "documentClosed+retire；只有shutdown完成且输出finish才stopped；finally等shutdown和tail",
+      "blastRadius": "连接、显示与资源收尾",
+      "release": "原service.shutdown真实完成；异常无stopped",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "eof",
+      "notes": "位置383-403,453-475。input end即physicalClosed，即使未截断也退休；EOF和普通SDK错误分开。finishing阶段仅drain原始输入以显露EOF。"
+    },
+    {
+      "id": "S15-012",
+      "title": "主pipe三类输出预算与FIFO失败退休",
+      "file": "src/host/agent-pipe.ts",
+      "line": 18,
+      "endLine": 37,
+      "symbol": "writeInOrder",
+      "trigger": "data/receipt/hint分区超限或output.write失败",
+      "action": "retire全连接；尾链保持reject",
+      "blastRadius": "整连接",
+      "release": "新连接",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "outbudget",
+      "notes": "4MiB总预算；RECEIPT为32真实槽、1未派发拒绝、1 stopped预留；hint512B；heldBytes含image+stripped双份；write活动槽计入。位置147-194。单纯普通RPC投影拥塞另见局部失败。"
+    },
+    {
+      "id": "S15-013",
+      "title": "28普通槽+4交互预留及单一拒绝槽",
+      "file": "src/host/agent-pipe.ts",
+      "line": 196,
+      "endLine": 226,
+      "symbol": "writeRefusal/refuse/inFlight",
+      "trigger": "普通inFlight>=28；权限/提问/clipboard ACK>=32",
+      "action": "返回operation-busy，不派发；拒绝最多一笔在写、一笔parser等待",
+      "blastRadius": "当次请求/后续parser背压",
+      "release": "真实write callback或retire；inFlight在结果链finally释放",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "concurrency",
+      "notes": "位置418-450；stopping仅clipboard.ack继续，其他operation-stopping；只读拒绝也复用单槽。长pending占真实槽；已结束普通失败无永久lock。"
+    },
+    {
+      "id": "S15-014",
+      "title": "已排队读回收与当前请求投影失败",
+      "file": "src/host/agent-pipe.ts",
+      "line": 100,
+      "endLine": 145,
+      "symbol": "loseRead/makeRoom/enqueue",
+      "trigger": "输出不足、旧publication、可选图片失效、投影编码失败",
+      "action": "只对未写读去图片/失败回包；canReuse=false；优先旧读后正常读；元数据可替代replay",
+      "blastRadius": "当次及被回收的读请求，不自动重发SDK",
+      "release": "回包写完释放；下次明确读",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": [
+        "git diff HEAD -- src/host/agent-pipe.ts：当前工作树扩展nested info metadata及事件恢复；原有读回收也见该文件HEAD上下文。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "readreclaim",
+      "notes": "位置229-291。所有已派发请求projectionFailure.onBudget=true，含mutation；此处失败仅传输显示，不撤销已执行动作。stateWithoutReplay保真实phase/target，events=[]并标truncated/_pionReplayOmitted。"
+    },
+    {
+      "id": "S15-015",
+      "title": "历史发布时复核来源及终块写出凭证",
+      "file": "src/host/agent-pipe.ts",
+      "line": 50,
+      "endLine": 53,
+      "symbol": "retiredRead/writeInOrder",
+      "trigger": "写入槽到达时history publication过期或旧图片guard错",
+      "action": "旧读改operation-failed；旧图片改stripped；终块仅实际write成功publishedLast",
+      "blastRadius": "当前历史传输/复用基线",
+      "release": "新明确历史读取",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "historywrite",
+      "notes": "位置161-177,240-273；服务响应对象私有WeakMap认来源。未深入history-transfer实现，外层行为已核。"
+    },
+    {
+      "id": "S15-016",
+      "title": "可重建事件合并失效提示",
+      "file": "src/host/agent-pipe.ts",
+      "line": 293,
+      "endLine": 355,
+      "symbol": "queueEvent/flushDirty/publish",
+      "trigger": "可恢复域事件编码失败或data拥塞",
+      "action": "合并domains提示；最多2 hint槽；保持原sequence；AgentState可先降metadata",
+      "blastRadius": "显示缓存失效，连接保活",
+      "release": "当前State/权限/提问/Auth读取恢复；无SDK重发",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "working-tree",
+      "originEvidence": [
+        "git diff HEAD -- src/host/agent-pipe.ts 增加native-display-invalidation导入、512B hint、queuedEvents、dirtyDomains与publish恢复。",
+        "src/shared/desktop-protocol/native-display-invalidation.ts:6-24 已完整读取。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "eventrecovery",
+      "notes": "域1 AgentEvent/Status/State/Sessions/RunningSessions/UnreadSessions/Tree；2 ToolPermissionRequests；4 ExtensionUiRequests；8 ModelProviderAuthState。AgentTree虽映射1，但service eventChannels未准入。"
+    },
+    {
+      "id": "S15-017",
+      "title": "域0事件交付失败升级全连接退休",
+      "file": "src/host/agent-pipe.ts",
+      "line": 293,
+      "endLine": 355,
+      "symbol": "publish domains===0",
+      "trigger": "domain0事件无空间或编码失败；sequence达到MAX_SAFE_INTEGER",
+      "action": "优先把排队可恢复显示改提示；仍失败就retire全连接",
+      "blastRadius": "全部业务页面；原资源沿shutdown",
+      "release": "新连接",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "working-tree",
+      "originEvidence": [
+        "agent-pipe.ts:300,352；native-display-invalidation.ts:23 default0；agent-service.ts:102-107,292-315,465,553,584。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "eventzero",
+      "notes": "完整可达0清单：pion:git-snapshot、pion:verification-runs、pion:verification-log（service白名单）；pion:native-clipboard（clipboard.ts:99直接publish）；pion:native-generated-image（generated-image-service.ts:207直接publish）。任意未来未知channel默认0；当前白名单外legacy推送在service被静默过滤。sequence溢出本身适用于所有域且不可恢复。"
+    },
+    {
+      "id": "S15-018",
+      "title": "普通SDK/业务失败只结算当前请求",
+      "file": "src/host/agent-pipe.ts",
+      "line": 427,
+      "endLine": 450,
+      "symbol": "result.then rejection",
+      "trigger": "同步service准入异常或异步业务/SDK拒绝",
+      "action": "operation-failed当前ID；clipboard真实closeUnknown另码；finally减inFlight",
+      "blastRadius": "单个请求，连接持续",
+      "release": "该响应完成；后续明确操作",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js:628-637单命令catch响应；rpc-client.js:498-505 getData仅抛当前调用。"
+      ],
+      "family": "requestfailure",
+      "notes": "与406行参数解析、domain0事件、预算硬溢出及IO/EOF退休严格区分。enqueueSmall本身失败仍进入retire。"
+    },
+    {
+      "id": "S15-019",
+      "title": "启动路径身份一次锚定",
+      "file": "src/host/agent-service.ts",
+      "line": 115,
+      "endLine": 146,
+      "symbol": "openAgentService",
+      "trigger": "既有SDK/userData别名；目录失读或SDK root非目录",
+      "action": "realpath固定；ENOENT允许新根；其余失败初始化",
+      "blastRadius": "当前service启动",
+      "release": "修正路径后新service",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "servicepaths",
+      "notes": "没有profile-wide lease；启动不会创建SDK根。词法重复检查归path。"
+    },
+    {
+      "id": "S15-020",
+      "title": "系统能力平台、可用性与禁通用外链",
+      "file": "src/host/agent-service.ts",
+      "line": 132,
+      "endLine": 158,
+      "symbol": "system services composition",
+      "trigger": "剪贴板nonce/平台错误；无明确系统端口",
+      "action": "禁剪贴板配置；Bridge通用openExternal总拒；OAuth/普通opener独立",
+      "blastRadius": "对应系统能力，启动配置错误可使初始化失败",
+      "release": "提供有效配置或专属原生端口",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "syscap",
+      "notes": "229-238 clipboard只接受私有copy invocation；notification闭包校验原Bridge来源。实际opener默认Linux可用，未误记成全平台都要求显式helper。"
+    },
+    {
+      "id": "S15-021",
+      "title": "服务事件白名单与Auth分流/来源活性",
+      "file": "src/host/agent-service.ts",
+      "line": 102,
+      "endLine": 107,
+      "symbol": "surface.webContents.send/events",
+      "trigger": "非eventChannels、owner退休、Auth旧facade、冲突readback事件",
+      "action": "丢弃白名单外与旧owner事件；Auth走global白名单；question列表剔除provider-auth；冲突readback抑制未核快照",
+      "blastRadius": "对应显示事件",
+      "release": "新有效事件/专属Auth响应",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "eventfilter",
+      "notes": "位置176-180,292-316,1052-1055；provider-auth混用question.resolve明确拒绝。白名单过滤属隐式丢弃，补漏。"
+    },
+    {
+      "id": "S15-022",
+      "title": "验证/Git写复用信任和mutation门",
+      "file": "src/host/agent-service.ts",
+      "line": 245,
+      "endLine": 270,
+      "symbol": "verification.setMutationGuard",
+      "trigger": "项目未trusted、共享工作树mutation/verification/PTY忙",
+      "action": "阻本次验证/Git写/repair；cancel例外",
+      "blastRadius": "该操作；shared lane归Bridge",
+      "release": "真实pending结束或用户信任确认",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": [
+        "git show main:src/main/agent/agent-bridge.ts:1214-1217已有withSessionOperation；当前service把验证写接入同Bridge。",
+        "当前service.ts:262-268,541-548,629-637,816-821。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "verification",
+      "notes": "worktree字面历史目录拒绝和Git冲突额外登记另列。未读main完整Git mutation实现，精确等价性留unresolved。"
+    },
+    {
+      "id": "S15-023",
+      "title": "插件HOME词法及可写能力门",
+      "file": "src/host/agent-service.ts",
+      "line": 277,
+      "endLine": 285,
+      "symbol": "PluginManager homeDir",
+      "trigger": "HOME缺失/相对/NUL或runtime不可用",
+      "action": "插件scope读取抛错；mutationAvailable=false",
+      "blastRadius": "插件操作",
+      "release": "有效HOME与runtime；无重试锁",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "pluginhome",
+      "notes": "位置841-846；当前nativeRuntimeAvailable仍由PluginManager提供，未审其内部。"
+    },
+    {
+      "id": "S15-024",
+      "title": "项目目录/picker文档活性门",
+      "file": "src/host/agent-service.ts",
+      "line": 362,
+      "endLine": 371,
+      "symbol": "assertProjectCatalog/assertProjectPicker",
+      "trigger": "document关闭、只读无catalog、owner退休",
+      "action": "阻当前目录/picker请求",
+      "blastRadius": "目录/跨项目选择",
+      "release": "有效连接与文档",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "catalogowner",
+      "notes": "位置1110-1113,1242,1249；projectCatalog真实close还进入整体shutdown。"
+    },
+    {
+      "id": "S15-025",
+      "title": "会话输入/选择与外部mutation来源",
+      "file": "src/host/agent-service.ts",
+      "line": 376,
+      "endLine": 445,
+      "symbol": "invokeConversation/assertConversationInput",
+      "trigger": "readOnly/documentClosed；选择变化；expectedBackend变化",
+      "action": "阻当前prepare/send/resume/abort；复用Bridge原withSessionOperation和lease",
+      "blastRadius": "当前会话操作",
+      "release": "真实操作收口或新有效选择",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "conversation",
+      "notes": "位置483-500,641-656,1240-1270；queue send要求sendGuard；已用nativeConversation时legacyMutations在937行被拒，防两路写同会话。fallback YOLO只传false（403行附近），legacy独立明确set保p.enabled。"
+    },
+    {
+      "id": "S15-026",
+      "title": "copy原对象/epoch/高水位/一次请求/ACK门",
+      "file": "src/host/agent-service.ts",
+      "line": 229,
+      "endLine": 237,
+      "symbol": "executeCommand /copy",
+      "trigger": "非原conversation.send、旧document/epoch、重复request、requestId回退",
+      "action": "拒copy；AsyncLocalStorage持原request/source；ACK绕owner.run但核原document",
+      "blastRadius": "对应copy，可能等UI ACK",
+      "release": "原broker事实ACK或document关闭；未知仍归broker",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "clipboard",
+      "notes": "位置447-469,930-936。高水位在调用execute前推进，即使普通execute失败该request仍被消费；下次新明确request可用。"
+    },
+    {
+      "id": "S15-027",
+      "title": "媒体引用归属/同步重绑/回滚与预览裁切",
+      "file": "src/host/agent-service.ts",
+      "line": 472,
+      "endLine": 482,
+      "symbol": "reference/attachment routes",
+      "trigger": "选中target变化、错误opaque ID、canonical草稿绑定改变、preview超过字节预算",
+      "action": "核selection并同步重绑；失败沿原Store；引用预览按UTF8限额截断",
+      "blastRadius": "当次媒体/引用请求",
+      "release": "真实操作结束；明确重试",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "media",
+      "notes": "507-508 queue原图retain；1120-1170,1174-1208；引用预览字节预算非总文件预算，正文仅显式preview返回。底层附件Store未在S15审计范围。"
+    },
+    {
+      "id": "S15-028",
+      "title": "历史工作流路径字面保护",
+      "file": "src/host/agent-service.ts",
+      "line": 525,
+      "endLine": 539,
+      "symbol": "assertExternalGitIdle",
+      "trigger": "路径组件名等于.pion-workflow-worktrees或位于userData/workflow-worktrees",
+      "action": "拒绝Git/worktree mutation（即使同名普通路径）",
+      "blastRadius": "该Git写/工作树删除",
+      "release": "变更路径/实现；无时间锁",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "legacyroot",
+      "notes": "独立于verification/PTY真实pending；按目录名字拒绝为额外产品保护，SDK来源未核。"
+    },
+    {
+      "id": "S15-029",
+      "title": "Git冲突事件额外1/8 JSON阈值",
+      "file": "src/host/agent-service.ts",
+      "line": 549,
+      "endLine": 555,
+      "symbol": "publishConflictSnapshot",
+      "trigger": "JSON event大于NATIVE_GIT_CONFLICT_JSON_BYTES/8或文档关闭",
+      "action": "静默跳过push，依显式刷新",
+      "blastRadius": "冲突状态显示事件",
+      "release": "明确status刷新或下次小快照",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "gitpush",
+      "notes": "补漏，未被候选词法命中。source mutation实际结果与此push分开。"
+    },
+    {
+      "id": "S15-030",
+      "title": "撤销媒体pending及容量前置",
+      "file": "src/host/agent-service.ts",
+      "line": 575,
+      "endLine": 581,
+      "symbol": "createNativeSessionRewind.assertMedia",
+      "trigger": "任意textReferences.hasPending或附件容量不足",
+      "action": "拒本次rewind",
+      "blastRadius": "撤销操作",
+      "release": "真实media准备结束/容量释放",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "rewind",
+      "notes": "此处核真实媒体准备与容量；这里只静态核接线，原撤销内部不在范围。"
+    },
+    {
+      "id": "S15-031",
+      "title": "业务选择incarnation/模型view/receipt核验",
+      "file": "src/host/agent-service.ts",
+      "line": 585,
+      "endLine": 656,
+      "symbol": "refreshNativeSelectionReceipt/assertBusinessTarget",
+      "trigger": "A→B→A、viewEpoch变化、receipt失效",
+      "action": "生成/复用私有选择凭证；旧回执拒发布；models用selectionInstance+modelView",
+      "blastRadius": "当前业务视图/回执",
+      "release": "新有效选择；models同view保持连续",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "selection",
+      "notes": "604-622 ownerId必须1；1001-1006 model publication旧选择转NativeBusinessPublicationRetiredError。"
+    },
+    {
+      "id": "S15-032",
+      "title": "SDK冷目录metadata/hash/version检查",
+      "file": "src/host/agent-service.ts",
+      "line": 659,
+      "endLine": 668,
+      "symbol": "readSdkMetadata",
+      "trigger": "package.version缺失或checkSdkCatalog失败",
+      "action": "拒about/diagnostics读取；失败清Promise缓存可再读",
+      "blastRadius": "相关设置读取",
+      "release": "下次明确读；无永久失败锁",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "catalogpin",
+      "notes": "checkSdkCatalog内部未读；确切SDK pins来源unresolved。启动runtime的pionHostVersion门与此分开。"
+    },
+    {
+      "id": "S15-033",
+      "title": "模型目标后二次backend/target核验",
+      "file": "src/host/agent-service.ts",
+      "line": 701,
+      "endLine": 725,
+      "symbol": "models.captureExisting",
+      "trigger": "target/backend与捕获时不符；lease不符",
+      "action": "拒写或返回null（冷读）；expectedBackend非null的capture失败降null",
+      "blastRadius": "本次模型控制",
+      "release": "新有效lease/明确选择",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "model",
+      "notes": "context/target多次核验；无SDK修改值相等验证。addProvider为空apiKey另属产品接线。"
+    },
+    {
+      "id": "S15-034",
+      "title": "计划/YOLO三层lease/mutation与idle proof",
+      "file": "src/host/agent-service.ts",
+      "line": 749,
+      "endLine": 773,
+      "symbol": "captureModeControl/mutate",
+      "trigger": "缺assertMutable、lease/选择/lane失效或运行非idle",
+      "action": "调用前拒；先使本地mode回执失效，成功后记录SDK结果",
+      "blastRadius": "本次mode控制与相关显示回执",
+      "release": "新真实lease/SDK状态；无自动重发",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "mode",
+      "notes": "共享模式业务来自main；原生额外conversation lane与回执记账在此。"
+    },
+    {
+      "id": "S15-035",
+      "title": "任务历史信任过滤",
+      "file": "src/host/agent-service.ts",
+      "line": 775,
+      "endLine": 787,
+      "symbol": "tasks.rowHistoryAllowed",
+      "trigger": "项目未trusted",
+      "action": "任务行历史显示资格false",
+      "blastRadius": "任务历史显示",
+      "release": "项目信任变更",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "tasktrust",
+      "notes": "补漏：仅读历史也套trusted；getRunTelemetry等实际服务语义另在Bridge。"
+    },
+    {
+      "id": "S15-036",
+      "title": "Git冲突读写额外根/登记/工作树集合一致门",
+      "file": "src/host/agent-service.ts",
+      "line": 789,
+      "endLine": 810,
+      "symbol": "git domain execute",
+      "trigger": "readOnly/document闭、args.root!=target.cwd、main项目未登记、双次worktree JSON不等",
+      "action": "连readConflict也拒；captureNativeMembership替换context guard",
+      "blastRadius": "该冲突读取/写入",
+      "release": "有效登记/稳定集合后的明确操作",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "gitconflict",
+      "notes": "既核target又projects.list、listWorktrees(project)、listWorktrees(main)、JSON全等和membership；SDK原生无此GUI登记语义的证据未查，精确起源unresolved。"
+    },
+    {
+      "id": "S15-037",
+      "title": "会话整理列表cwd逐行复核",
+      "file": "src/host/agent-service.ts",
+      "line": 823,
+      "endLine": 830,
+      "symbol": "sessions.listSessions",
+      "trigger": "任一session.projectCwd!=请求cwd",
+      "action": "整次列表map抛错",
+      "blastRadius": "本次列表",
+      "release": "新完整有效列表",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "sessioncwd",
+      "notes": "补漏：单行不符扩大为整次列表失败；未自动退休连接。"
+    },
+    {
+      "id": "S15-038",
+      "title": "长正文传输归属与16KiB下载门",
+      "file": "src/host/agent-service.ts",
+      "line": 852,
+      "endLine": 856,
+      "symbol": "NativeTextTransport/routes",
+      "trigger": "readOnly/documentClosed、target/草稿CAS来源变化；正文>16KiB",
+      "action": "拒text请求；大文本下载凭证替代inline；conversation.send/drafts.save重复parseAgentRequest",
+      "blastRadius": "单次文本传输/稿",
+      "release": "该传输或新有效来源",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "text",
+      "notes": "位置940-949,995-997,1041-1047,1170-1172；queue.edit只owner guard而非选择guard。"
+    },
+    {
+      "id": "S15-039",
+      "title": "service级真实资源收尾与普通共享错误仅warning",
+      "file": "src/host/agent-service.ts",
+      "line": 857,
+      "endLine": 914,
+      "symbol": "retire/shutdown/settleShared",
+      "trigger": "关窗/retire/初始化失败",
+      "action": "retire全adapter；并行stop、producer与owner drain再Store；收集rejected阻shutdown完成",
+      "blastRadius": "该service资源与stopped凭证",
+      "release": "实际Promise收口；closing缓存结果",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "shutdown",
+      "notes": "共享Store普通关闭错误console.warn；显式closeUnknown重抛；native独立shutdown普通reject也AggregateError。初始化settings和toolPermissions失败阻连接；verification.load失败仅warn。closing rejected后无重新shutdown。未观察真实资源运行。"
+    },
+    {
+      "id": "S15-040",
+      "title": "诊断空args与intent高水位/回执",
+      "file": "src/host/agent-service.ts",
+      "line": 951,
+      "endLine": 970,
+      "symbol": "NATIVE_DIAGNOSTICS_OPERATION",
+      "trigger": "缺receipt/target、args非空、intentRevision回退或selection变化",
+      "action": "拒该只读诊断；高水位先推进后读",
+      "blastRadius": "诊断请求",
+      "release": "新更高intent；无自动重读",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "diagnostics",
+      "notes": "对同步private read亦多次receipt/assertBusinessTarget复核，独立于真实mutation busy。"
+    },
+    {
+      "id": "S15-041",
+      "title": "会话效果原context/take/ACK/单槽高水位",
+      "file": "src/host/agent-service.ts",
+      "line": 971,
+      "endLine": 1000,
+      "symbol": "SESSION_EFFECT_OPERATIONS",
+      "trigger": "pending、intent回退、无retained effectId、target不符",
+      "action": "拒take/ACK；保原mutation context至ACK；finally释放单槽",
+      "blastRadius": "该效果操作/媒体移交",
+      "release": "真实execute finally；ACK成功删context",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "effects",
+      "notes": "effectHighWater执行前推进，单次失败仍消费intent；新intent可重试。take传长文本沿text download。"
+    },
+    {
+      "id": "S15-042",
+      "title": "远程资源单一真实操作槽与selection核验",
+      "file": "src/host/agent-service.ts",
+      "line": 1008,
+      "endLine": 1028,
+      "symbol": "resources.preview/open",
+      "trigger": "remoteOperations.size非0或target变化",
+      "action": "拒本次资源操作；private decoder关闭后才删除set",
+      "blastRadius": "资源预览/打开",
+      "release": "实际shutdown完成（finally await reject会跳过delete）",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "remote",
+      "notes": "普通preview本体失败且shutdown成功会释放；resource.shutdown拒绝时该set仍残留，后续所有preview/open被pending消息拒绝，是需关注的失败后锁存。未深读resource.shutdown，是否某种普通失败可触发尚未核实。"
+    },
+    {
+      "id": "S15-043",
+      "title": "历史图片选择/document/snapshot双路准入",
+      "file": "src/host/agent-service.ts",
+      "line": 1067,
+      "endLine": 1107,
+      "symbol": "session.history routes",
+      "trigger": "transfer/index snapshot来源不属当前selection；非选中或只读",
+      "action": "带transfer错直接拒；legacy非选中降文字；图片guard文档闭则拒",
+      "blastRadius": "历史该请求/可选图片",
+      "release": "新有效snapshot/selection",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "historymedia",
+      "notes": "普通history与readonly adapter分流；媒体资格依私有selection guard，peer revision仅作关联。getHistoryReader懒加载，SDK snapshot原Bridge持有。"
+    },
+    {
+      "id": "S15-044",
+      "title": "剪贴板图片目录证明与closeUnknown标记",
+      "file": "src/host/agent-service.ts",
+      "line": 1174,
+      "endLine": 1209,
+      "symbol": "attachments.importClipboard",
+      "trigger": "无window nonce、document关、directoryProof失败或Store报告closeUnknown",
+      "action": "拒当次导入；closeUnknown映射专门operation-close-unknown",
+      "blastRadius": "剪贴板图片能力/当前请求",
+      "release": "真实Store收尾；普通错误后新操作",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "clipimport",
+      "notes": "1193-1197沿directoryProof/checkDirectories重复核路径；底层Store关锁行为未深读，外层无统一SDK失败永久锁。"
+    },
+    {
+      "id": "S15-045",
+      "title": "跨项目选择源epoch/修订/登记重复核验",
+      "file": "src/host/agent-service.ts",
+      "line": 1237,
+      "endLine": 1255,
+      "symbol": "project.select",
+      "trigger": "无旧target、同cwd、viewEpoch不符、修订未增、incarnation变化",
+      "action": "拒新选择；verifySelection核项目登记",
+      "blastRadius": "该跨项目导航",
+      "release": "新有效选择意图",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "projectswitch",
+      "notes": "普通conversation.select不经过这额外project.select路径。"
+    },
+    {
+      "id": "S15-046",
+      "title": "权限分类到execute参数对象/摘要绑定",
+      "file": "src/host/policy-client.ts",
+      "line": 5,
+      "endLine": 27,
+      "symbol": "recordPermissionIntent/takePermissionIntent",
+      "trigger": "PION_POLICY_OWNER_REQUIRED=1且无原对象/id或name/cwd/digest变化",
+      "action": "消费前删除ID；不符拒执行；有风险/codemode/ComputerUse强制canRemember=false",
+      "blastRadius": "当前工具执行",
+      "release": "新的真实tool admission；旧ID单次消费",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": [
+        "git show main:src/main/tool-permissions.ts:653-671：既有forced risks/codemode、canRemember与session/project options。",
+        "policy-client.ts新增WeakMap同对象与sha256消费；main无src/host路径；ComputerUse额外forced精确来源待核。"
+      ],
+      "sdkEvidence": [
+        "SDK tool_call/execute事件与对象是否保证同引用尚未读到对应实现；记录为unresolved。"
+      ],
+      "family": "policyintent",
+      "notes": "摘要180/detail4000截断属显示格式；forced拒长期记住属额外权限产品规则，非SDK原始机制。"
+    },
+    {
+      "id": "S15-047",
+      "title": "policy格式/输入/输出拥塞失败销毁通道",
+      "file": "src/host/policy-pipe.ts",
+      "line": 20,
+      "endLine": 72,
+      "symbol": "transport/record/exact/bounded",
+      "trigger": "16KiB frame、chunk>2*(LIMIT+4)、queued>128KiB、JSON/schema/UTF8/IO错",
+      "action": "fail锁存、broken回调、stream.destroy；所有策略操作受影响",
+      "blastRadius": "该captured backend第四pipe",
+      "release": "原通道无重启；新pipe/进程",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "policytransport",
+      "notes": "只有同步receive的外层schema错误全pipe；Promise内execution.begin等参数错仅ok:false，不应混称全pipe退休。bounded字符串4096/NUL、exact多余键拒绝。"
+    },
+    {
+      "id": "S15-048",
+      "title": "policy握手/序号/64pending/图片串行",
+      "file": "src/host/policy-pipe.ts",
+      "line": 114,
+      "endLine": 133,
+      "symbol": "attachPolicyOwnerPipe receive",
+      "trigger": "hello版本错、id非递增、pending>=64、并行image请求",
+      "action": "外层throw触发transport.fail，退休owner",
+      "blastRadius": "整个policy pipe/backend权限入口",
+      "release": "新captured pipe",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "policyadmit",
+      "notes": "pending保到response实际write callback；普通request operation rejection只ok:false；client请求>=64在332行本地throw，未直接io.fail。"
+    },
+    {
+      "id": "S15-049",
+      "title": "execution begin权限原意图+真实lease保至end/进程退出",
+      "file": "src/host/policy-pipe.ts",
+      "line": 228,
+      "endLine": 248,
+      "symbol": "execution.begin/end/confirmProcessExit",
+      "trigger": "cwd/categories/permission格式错误、无authorize、授权变更",
+      "action": "当次ok:false；正常begin向ToolPermissionStore登记lease；disconnect不release",
+      "blastRadius": "对应工具；断线保lease影响策略修改/收尾",
+      "release": "execution.end或confirmProcessExit等pending并释放",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": [
+        "main:src/main/tool-permissions.ts:637-686已有deny、forced与授权后重新读policy；第四pipe lease移交为当前host实现。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "policylease",
+      "notes": "该SDK执行真正未结束与普通已结束失败分开；confirmedProcessExit:285-294保child exit+stdio由调用者提供，S15未核其调用链。execution.end在assertCurrent之前允许实际lease收尾。"
+    },
+    {
+      "id": "S15-050",
+      "title": "生图传输一次调用/512寿命配额/校验/正向ACK",
+      "file": "src/host/policy-pipe.ts",
+      "line": 88,
+      "endLine": 204,
+      "symbol": "generatedImage.begin/chunk/commit/bind",
+      "trigger": "消费者缺失、image已有、call重复或累计512、cwd/型号/尺寸/bytes/path/hash/PNG/chunk/sequence/proof不符",
+      "action": "operation内返回ok:false；分配byteLength缓冲；成功commit等write callback清零，bind单次消费凭证",
+      "blastRadius": "仅生图发布与关联链路",
+      "release": "commit真实write或confirmProcessExit释放image；imageCalls仅pipe重建清空",
+      "classification": "extra-policy",
+      "activity": "explicit-tool",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "imagevalidate",
+      "notes": "512为累计已准入调用数量，imageCalls只add不delete；4096边/16M像素/ref<=5；传输字节IMAGE_LIMIT导入值未展开，标范围未核；PNG额外完整校验复用main png-validation。commit业务拒绝且响应写成也清缓冲；begin后chunk拒绝不clear image，该pipe后续begin仍lane unavailable。"
+    },
+    {
+      "id": "S15-051",
+      "title": "生图断线保原Promise及显式never等待",
+      "file": "src/host/policy-pipe.ts",
+      "line": 322,
+      "endLine": 361,
+      "symbol": "connectPermissionRuntimeChannel/publishGeneratedImage",
+      "trigger": "generatedImage begin/chunk/commit写入/回包期间policy断线或已retired后异常",
+      "action": "broken故意不reject imageRequestIds；publish catch retired时await无resolve的Promise；imagePending finally永远不到",
+      "blastRadius": "原生图builtin callback、真实SDK execute与上游关闭等待",
+      "release": "本Promise源码无释放入口；通常需整个child实际退出",
+      "classification": "extra-policy",
+      "activity": "explicit-tool",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "imageforever",
+      "notes": "显式never是用户重点。pending image request即使IO已失败仍持有；普通非image请求断线会reject并delete；bind未加入imageRequestIds，bind断线可reject，不走publish的never。若publish在retired后遭本地channel unavailable，也进入never，故覆盖超出仅已写入未知交付。"
+    },
+    {
+      "id": "S15-052",
+      "title": "任务快照cwd/runtime/revision过滤及问题设置验证",
+      "file": "src/host/policy-pipe.ts",
+      "line": 207,
+      "endLine": 226,
+      "symbol": "nativeTasks.publish/questions.get",
+      "trigger": "cwd不符、runtime改变、revision不增；问题参数非null/返回格式错",
+      "action": "operation拒绝；任务旧快照拒覆盖；null明确清源",
+      "blastRadius": "当前快照/设置读",
+      "release": "有效递增快照/null reset；显式重新读",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "policynative",
+      "notes": "client:385-391收到无效settings/ACK调用io.fail，全pipe退休；owner普通provider拒绝仅ok:false。"
+    },
+    {
+      "id": "S15-053",
+      "title": "policy客户端严格响应/ACK与retire/ending例外",
+      "file": "src/host/policy-pipe.ts",
+      "line": 298,
+      "endLine": 341,
+      "symbol": "connectPermissionRuntimeChannel request/receive",
+      "trigger": "陌生reply ID、字段/schema错、invalid execution lease/ACK",
+      "action": "io.fail导致全pipe；正常ok:false只拒当次；retire拒新，execution.end可ending",
+      "blastRadius": "当前policy channel；普通拒绝单次",
+      "release": "新pipe；普通拒绝后新明确请求",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "policyreply",
+      "notes": "377-394；generatedImage发布异常另有never；channel.shutdown只await tail后stream.end，未自己证明进程exit。"
+    },
+    {
+      "id": "S15-054",
+      "title": "独立Profile pipe同类握手/参数/EOF全连接门",
+      "file": "src/host/profile-pipe.ts",
+      "line": 14,
+      "endLine": 107,
+      "symbol": "serveProfilePipe",
+      "trigger": "5秒握手（含openService）、chunk/帧/UTF8/协商/参数/id/EOF/尾字节错误",
+      "action": "finally retire+shutdown；单service.request失败仅operation-failed",
+      "blastRadius": "独立Profile连接；不运行SDK",
+      "release": "新连接；真实stores shutdown",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "profilepipe",
+      "notes": "无Agent32槽/4MiB队列；串行await write自然背压；handshake timer直到ready写后清，比Agent覆盖更广；shutdown等输出finish。"
+    },
+    {
+      "id": "S15-055",
+      "title": "Profile Store真实drain与aggregate错误",
+      "file": "src/host/profile-service.ts",
+      "line": 8,
+      "endLine": 35,
+      "symbol": "openProfileService/shutdown",
+      "trigger": "退休或Store shutdown拒绝",
+      "action": "owner拒新；等pending；任一Store拒绝聚合失败；closing缓存",
+      "blastRadius": "该Profile服务关闭",
+      "release": "真实pending完成；closing失败无重开",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": [
+        "profile-settings.ts:1-21显式import原main App/Theme/Subagent/Question/SessionOrganization Store。原Store实现本轮未全读。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "profilestore",
+      "notes": "profile-settings.ts注释仍称exclusive writer admission，当前profile-service没有实现profile-wide lease；注释不计机制。"
+    },
+    {
+      "id": "S15-056",
+      "title": "诊断端点canonical字节/小预算与截止",
+      "file": "src/host/dev-sidecar.mjs",
+      "line": 5,
+      "endLine": 74,
+      "symbol": "consume/fail",
+      "trigger": "非完全canonical hello/shutdown、4KiB帧、缓冲>2*(limit+4)、5秒握手/停止截止、EOF",
+      "action": "failed永久锁存；stdin destroy/stdout end、exitCode1",
+      "blastRadius": "独立diagnostic sidecar",
+      "release": "显式新进程",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": [
+        "当前文件为原生 host 适配；git ls-tree main src/host 无该目录。该路径缺失本身仅证明路径差异；具体共享规则来源另见 sdkEvidence/notes。"
+      ],
+      "sdkEvidence": [
+        "未读取对应 SDK 实现；此条描述已读 host 源码，未据此断言 SDK 无同类规则。"
+      ],
+      "family": "diagnosticpipe",
+      "notes": "无SDK/profile访问；canonical拒合法JSON空格/字段次序替代。运行定位为diagnostics显式入口。"
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "S15-U01",
+      "topic": "SDK DEFAULT_MODEL哨兵定义",
+      "references": [
+        "src/host/agent-runtime.ts:40-45"
+      ],
+      "status": "unresolved",
+      "reason": "仅核public RpcClient.getState；未读pi-agent-core实际DEFAULT_MODEL定义，精确SDK来源未核。"
+    },
+    {
+      "id": "S15-U02",
+      "topic": "政策intent对象身份及private pipe全部调用者",
+      "references": [
+        "src/host/policy-client.ts:9-25",
+        "src/host/policy-pipe.ts:285-294"
+      ],
+      "status": "unresolved",
+      "reason": "S15分配生产段已全读；SDK扩展tool_call到execute是否保持同对象、confirmProcessExit所有调用者的实际exit/stdio证据未完整追读。"
+    },
+    {
+      "id": "S15-U03",
+      "topic": "导入helper内部与历史来源精确同构",
+      "references": [
+        "src/host/agent-service.ts:665,1014-1027,1193-1197",
+        "src/host/policy-pipe.ts:153"
+      ],
+      "status": "unresolved",
+      "reason": "checkSdkCatalog、remote.shutdown拒绝类型、directoryProof、IMAGE_LIMIT数值及全部main Git门未深入；只描述分配文件明确行为，未声称底层普通失败会触发closeUnknown。"
+    },
+    {
+      "id": "S15-U04",
+      "topic": "所有规则的逐提交来源追溯",
+      "references": [
+        "main@2c4e063db548c7868587cecee28667823642adcc",
+        "HEAD@42742fa5de34f9124d4b4e5bb5e47ab04b3b3fb6"
+      ],
+      "status": "unresolved",
+      "reason": "main无src/host是路径证据；已核main权限forced与sessionOperation、工作树事件恢复diff及安装SDK1.4.0 public RPC对照。其余native-added指当前原生适配位置，未据路径缺失推断共享policy由迁移首创。未归因具体LLM作者。"
+    }
+  ],
+  "summary": {
+    "files": 20,
+    "segments": 20,
+    "reviewedFiles": 20,
+    "partialFiles": 0,
+    "candidates": 392,
+    "mappedCandidates": 392,
+    "mechanismCount": 56,
+    "familyCount": 56,
+    "implementationCandidateCount": 377,
+    "ordinaryCandidateCount": 15,
+    "unresolvedCount": 4,
+    "unreviewedProductionRanges": 0,
+    "scope": "完整S15分配生产段，只读；不扩写生产/旧审计。",
+    "mostSevere": [
+      "合法业务envelope的参数parse错误也退整条主pipe。",
+      "域0 Git/Verification/clipboard/generated-image交付失败仍退全连接；域1/2/4/8显示可恢复。",
+      "policy生图断线保pending且显式never，无源码内释放该Promise；累计512生图调用配额与失败后残留image分开计。"
+    ],
+    "validation": "只做源码读取、git只读对照、SHA256与输出JSON静态完整性校验；未执行test/build/GUI/SDK/认证/网络/真实资料。"
+  }
+}

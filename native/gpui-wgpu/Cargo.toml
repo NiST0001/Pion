@@ -37,6 +37,8 @@ bench-support = [
     "dep:image",
 ]
 default = []
+# Explicit same-device integration fixture; keeps the backend production graph independent.
+raytrace-test-support = ["dep:pion-raytrace-lab"]
 font-kit = ["dep:font-kit"]
 test-support = [
     "gpui/test-support",
@@ -100,6 +102,11 @@ features = [
 ]
 optional = true
 default-features = false
+
+# Cargo tests patched packages from the native root through an explicit feature.
+[dependencies.pion-raytrace-lab]
+path = "../raytrace"
+optional = true
 
 [dependencies.itertools]
 version = "0.14.0"

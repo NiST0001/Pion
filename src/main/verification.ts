@@ -99,6 +99,7 @@ function normalizePolicy(cwd: string, value?: Partial<VerificationPolicy>): Veri
     ? value.selectedKinds.filter((kind): kind is VerificationKind => KINDS.includes(kind as VerificationKind))
     : [...KINDS]
   return {
+    ...value,
     cwd: resolve(cwd),
     autoRun: value?.autoRun === true,
     autoRepair: value?.autoRepair === true,
@@ -116,6 +117,7 @@ function normalizeRun(value: unknown): VerificationRun | null {
   const state = run.state === 'queued' || run.state === 'running' ? 'interrupted' : run.state
   if (!state || !Array.isArray(run.steps)) return null
   return {
+    ...run,
     id: run.id,
     cwd: resolve(run.cwd),
     sessionPath: run.sessionPath ? resolve(run.sessionPath) : undefined,
@@ -142,17 +144,14 @@ function normalizeRun(value: unknown): VerificationRun | null {
 }
 
 class VerificationStorageWriteError extends Error {
-  readonly closeUnknown?: true
-
   constructor(cause: unknown) {
     super(`验证存储保存失败，已保留现场：${cause instanceof Error ? cause.message : String(cause)}`, { cause })
-    if ((cause as { closeUnknown?: boolean } | null)?.closeUnknown === true) this.closeUnknown = true
   }
 }
 
 function settledFailure(error: unknown): unknown {
   // Current command receipts supersede a prior bounded stop's unknown flag.
-  if (!(error instanceof VerificationStorageWriteError) && (error as { closeUnknown?: boolean } | null)?.closeUnknown === true) {
+  if ((error as { closeUnknown?: boolean } | null)?.closeUnknown === true) {
     return Object.assign(new Error(error instanceof Error ? error.message : String(error)), { cause: error })
   }
   return error
@@ -199,6 +198,7 @@ export class VerificationService {
   private sink: HostEventSink | null = null
   private loading?: Promise<void>
   private storageError?: Error
+  private storageExtensions: Record<string, unknown> = {}
   private logSequence = 0
   private writeTimer: ReturnType<typeof setTimeout> | null = null
   private writeQueue: Promise<void> = Promise.resolve()
@@ -238,7 +238,10 @@ export class VerificationService {
     try {
       let source: string
       try { source = await readFile(this.filePath, 'utf8') } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          this.storageError = undefined
+          return
+        }
         throw error
       }
       const parsed = JSON.parse(source) as Partial<VerificationFile> | null
@@ -255,13 +258,16 @@ export class VerificationService {
         if (!run || runs.has(run.id)) throw new Error('验证记录无效或重复')
         runs.set(run.id, run)
       }
+      this.storageExtensions = Object.fromEntries(Object.entries(parsed).filter(([key]) => !['version', 'policies', 'runs'].includes(key)))
       for (const [cwd, policy] of policies) this.policies.set(cwd, policy)
       for (const [id, run] of runs) this.runs.set(id, run)
     } catch {
       this.storageError = new Error('验证存储读取失败，已保留原文件并停止后续写入')
       console.error('[pion] verification storage unavailable:', this.storageError)
+      this.loading = undefined
       return
     }
+    this.storageError = undefined
     await this.persist()
   }
 
@@ -806,6 +812,7 @@ export class VerificationService {
 
   private save(policies = this.policies, assertCurrent?: () => void): Promise<void> {
     const payload: VerificationFile = {
+      ...this.storageExtensions,
       version: 1,
       policies: Object.fromEntries(policies),
       runs: [...this.runs.values()].sort((left, right) => left.createdAt - right.createdAt)
@@ -824,7 +831,6 @@ export class VerificationService {
       return save()
     }).catch((error: unknown) => {
       const failure = error instanceof VerificationStorageWriteError ? error : new VerificationStorageWriteError(error)
-      if (failure.closeUnknown) this.storageError = failure
       throw failure
     })
     this.writeQueue = write.then(() => undefined, (error) => {

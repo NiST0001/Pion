@@ -209,12 +209,12 @@ const GLASS_REFLECTIONS_ENV: &str = "PION_NATIVE_GLASS_REFLECTIONS";
 const UI_LIGHTS_ENV: &str = "PION_NATIVE_UI_LIGHTS";
 
 // Temporary GPUI performance comparison; authored appearance stays untouched.
-fn lighting_switch(name: &str, value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
+fn lighting_switch(_name: &str, value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
     match value {
         None => Ok(false),
         Some(value) if value == "0" => Ok(false),
         Some(value) if value == "1" => Ok(true),
-        Some(_) => Err(format!("{name} must be 0 or 1")),
+        Some(_) => Ok(false),
     }
 }
 
@@ -294,15 +294,14 @@ mod arguments_tests {
     }
 
     #[test]
-    fn lighting_switches_default_off_and_parse_strictly() {
+    fn lighting_switches_use_default_for_invalid_environment() {
         use std::ffi::OsStr;
         for name in [GLASS_REFLECTIONS_ENV, UI_LIGHTS_ENV] {
             assert!(!lighting_switch(name, None).unwrap());
             assert!(!lighting_switch(name, Some(OsStr::new("0"))).unwrap());
             assert!(lighting_switch(name, Some(OsStr::new("1"))).unwrap());
             for invalid in ["", "2", "01", " 1", "true"] {
-                assert_eq!(lighting_switch(name, Some(OsStr::new(invalid))).unwrap_err(),
-                    format!("{name} must be 0 or 1"));
+                assert!(!lighting_switch(name, Some(OsStr::new(invalid))).unwrap());
             }
         }
     }

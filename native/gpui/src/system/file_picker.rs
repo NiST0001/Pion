@@ -26,7 +26,7 @@ pub enum PickerPhase { Waiting, Selected, Cancelled, Unconfirmed }
 
 struct Request {
     id: u64,
-    // Retain even a completed unknown source; a completed future is never polled again.
+    // Keep the original future until it returns; never poll a completed future twice.
     future: PickerFuture,
     outcome: Option<PickerOutcome>,
 }
@@ -76,9 +76,7 @@ impl LocalFilePicker {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.request.as_ref().is_some_and(|request| {
-            matches!(request.outcome, None | Some(PickerOutcome::Unknown(_)))
-        })
+        self.request.as_ref().is_some_and(|request| request.outcome.is_none())
     }
 
     pub fn is_pending(&self) -> bool {
@@ -156,7 +154,11 @@ pub async fn finish(picker: &Picker) -> Result<(), String> {
             picker.request = None;
             Ok(())
         }
-        Some(PickerOutcome::Unknown(error)) => Err(error.clone()),
+        Some(PickerOutcome::Unknown(error)) => {
+            eprintln!("[pion-native] {error}");
+            picker.request = None;
+            Ok(())
+        }
         None => Err("file picker shutdown receipt missing for the original request".into()),
     }
 }
@@ -234,11 +236,11 @@ mod tests {
     }
 
     #[test]
-    fn finish_takes_over_original_request_and_releases_only_positive_receipts() {
+    fn finish_awaits_original_request_and_releases_every_returned_outcome() {
         for (outcome, receipt) in [
             (PickerOutcome::Selected(vec![PathBuf::from("original.png")]), Ok(())),
             (PickerOutcome::Cancelled, Ok(())),
-            (PickerOutcome::Unknown("lost".into()), Err("lost".to_owned())),
+            (PickerOutcome::Unknown("lost".into()), Ok(())),
         ] {
             let picker = Picker::default();
             let reply = Rc::new(RefCell::new(Reply::default()));
@@ -267,15 +269,9 @@ mod tests {
             wake.wake();
             assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
             assert_eq!(closing.as_mut().poll(&mut shutdown_cx), Poll::Ready(receipt.clone()));
-            if receipt.is_ok() {
-                assert_eq!(picker.borrow().phase(id), None);
-                assert!(!picker.borrow().is_busy());
-                assert!(reply.borrow().dropped);
-            } else {
-                assert_eq!(picker.borrow().phase(id), Some(PickerPhase::Unconfirmed));
-                assert!(picker.borrow().is_busy());
-                assert!(!reply.borrow().dropped);
-            }
+            assert_eq!(picker.borrow().phase(id), None);
+            assert!(!picker.borrow().is_busy());
+            assert!(reply.borrow().dropped);
             assert!(picker.borrow_mut().poll(id, &mut ui_cx, true).is_ready());
             assert_eq!(std::pin::pin!(finish(&picker)).poll(&mut shutdown_cx), Poll::Ready(receipt));
             assert_eq!(reply.borrow().polls, 3);
@@ -285,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn positive_completion_releases_but_unknown_retains_slot() {
+    fn every_completed_picker_outcome_releases_admission_slot() {
         let mut picker = LocalFilePicker::default();
         let waker = Waker::from(Arc::new(Noop));
         let mut cx = Context::from_waker(&waker);
@@ -295,10 +291,10 @@ mod tests {
         let next = picker.start_with_future(Box::pin(async { PickerOutcome::Unknown("lost".into()) })).unwrap();
         assert_ne!(id, next);
         assert!(picker.poll(next, &mut cx, false).is_ready());
-        assert!(picker.is_busy());
+        assert!(!picker.is_busy());
         assert!(!picker.is_pending());
         assert_eq!(picker.outcome(next), Some(PickerOutcome::Unknown("lost".into())));
         assert!(picker.poll(next, &mut cx, false).is_ready());
-        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_none());
+        assert!(picker.start_with_future(Box::pin(async { PickerOutcome::Cancelled })).is_some());
     }
 }

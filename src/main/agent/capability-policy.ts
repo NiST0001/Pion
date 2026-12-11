@@ -4,7 +4,7 @@ import type {
   RegisteredTool, SettingsManager, Skill, ToolDefinition, ToolInfo
 } from '@earendil-works/pi-coding-agent'
 import {
-  CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_MAX_CHARS, PI_CORE_TOOL_NAMES,
+  CAPABILITY_RUNTIME_COMMAND, PI_CORE_TOOL_NAMES,
   capabilityEnabled, type CapabilityItem, type CapabilityPreferences, type CapabilityRuntimeNotice
 } from '../../shared/capability-settings'
 import { PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../shared/capabilities'
@@ -15,7 +15,7 @@ import { sessionMode } from './wire'
 const CORE = new Set<string>(PI_CORE_TOOL_NAMES)
 const PLAN_READ_ONLY = new Set<string>(PLAN_READ_ONLY_BUILTIN_TOOL_NAMES)
 const DEFAULT_TOOLS = ['read', 'bash', 'edit', 'write']
-const PION_TOOLS = new Set(['pion_task', 'pion_ask_user', 'pion_subagents', 'pion_generate_image', 'pion_computer_observe', 'pion_computer_act'])
+const PION_TOOLS = new Set(['pion_task', 'pion_ask_user', 'pion_subagents', 'pion_generate_image'])
 const RESOURCE_KEYS = ['packages', 'extensions', 'skills', 'prompts', 'themes'] as const
 const TOOL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 type Loadout = ReturnType<typeof createPionNativeLoadoutBoundary>
@@ -56,13 +56,12 @@ export function immutableCapabilityPreferences(preferences: CapabilityPreference
 function isCore(tool: Tool): boolean {
   return CORE.has(tool.name) && tool.sourceInfo.source === 'builtin' && tool.sourceInfo.path === `builtin:${tool.name}`
 }
-function publicText(value: string, length: number): string { return value.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, length) }
 function toolItem(tool: Tool, preferences: CapabilityPreferences, available: boolean, inherited: boolean): CapabilityItem {
   const origin = isCore(tool) ? 'pi' : PION_TOOLS.has(tool.name) ? 'pion'
     : tool.name.startsWith('mcp__') ? 'mcp' : 'extension'
   return {
     id: `tool:${tool.name}`, kind: tool.name === 'pion_subagents' ? 'subagent' : 'tool',
-    name: publicText(tool.name, 128), label: publicText(tool.name, 128), origin,
+    name: tool.name, label: tool.name, origin,
     // Never copy a tool's arbitrary description/schema/configuration into IPC.
     description: origin === 'pi' ? 'Pi 内置编码工具' : origin === 'pion' ? 'Pion 内置工具' : '扩展或 MCP 登记的工具',
     enabled: capabilityEnabled(preferences, `tool:${tool.name}`, 'tool', inherited), available,
@@ -70,33 +69,24 @@ function toolItem(tool: Tool, preferences: CapabilityPreferences, available: boo
   }
 }
 
-/** A bounded whitelist projection, not a transport for raw resource metadata. */
+/** Public metadata projection; raw resource configuration stays private. */
 export function capabilityRuntimeDescription(notice: CapabilityRuntimeNotice): string {
   const result: CapabilityRuntimeNotice = { version: 1, revision: notice.revision, runtimeId: notice.runtimeId,
     cwd: notice.cwd, ...(notice.sessionPath ? { sessionPath: notice.sessionPath } : {}),
-    subagentsEnabled: notice.subagentsEnabled, items: [], notices: notice.notices.slice(0, 64).map((text) => publicText(text, 512)) }
-  let remaining = CAPABILITY_RUNTIME_MAX_CHARS - JSON.stringify(result).length - 128
+    subagentsEnabled: notice.subagentsEnabled, items: [], notices: [...notice.notices] }
   const seen = new Set<string>()
   for (const item of notice.items) {
     if (seen.has(item.id) || !/^(?:tool:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|(?:extension|mcp|skill):[a-f0-9]{64})$/.test(item.id)) continue
     if (!['tool', 'mcp', 'skill', 'extension', 'subagent'].includes(item.kind) ||
         !['pi', 'pion', 'user', 'project', 'extension', 'mcp'].includes(item.origin)) continue
     const row: CapabilityItem = { id: item.id, kind: item.kind, origin: item.origin,
-      name: publicText(item.name, 128), label: publicText(item.label, 128), description: publicText(item.description, 512),
+      name: item.name, label: item.label, description: item.description,
       enabled: item.enabled === true, available: item.available === true,
-      ...(item.unavailableReason ? { unavailableReason: publicText(item.unavailableReason, 256) } : {}) }
-    const size = JSON.stringify(row).length + 1
-    if (size > remaining || result.items.length >= 1024) {
-      result.notices.push('能力目录超过单次回执上限，部分条目已省略。')
-      break
-    }
-    remaining -= size
+      ...(item.unavailableReason ? { unavailableReason: item.unavailableReason } : {}) }
     seen.add(item.id)
     result.items.push(row)
   }
-  const description = JSON.stringify(result)
-  if (description.length > CAPABILITY_RUNTIME_MAX_CHARS) throw new Error('能力运行时回执超过上限')
-  return description
+  return JSON.stringify(result)
 }
 
 /** Immutable desired switches intersect the SDK ceiling. SDK tools/excludeTools
@@ -165,7 +155,7 @@ export function createCapabilityPolicy(options: {
     const tool = { name: entry.definition.name, sourceInfo: entry.sourceInfo,
       exposure: entry.definition.exposure ?? 'direct', defaultActive: entry.definition.defaultActive }
     // Complete registrations define the initial execution ceiling; receipt
-    // projection limits apply only when serializing metadata for display.
+    // public metadata is projected separately from execution filtering.
     known.set(tool.name, tool)
     return allowed(tool)
   }
@@ -201,7 +191,7 @@ export function createCapabilityPolicy(options: {
   const skillsOverride: NonNullable<ResourceOptions['skillsOverride']> = (base) => {
     const skills = base.skills.filter((skill) => {
       const id = capabilityResourceId('skill', resolve(skill.filePath))
-      if (discoveredSkills.size < 4096 || discoveredSkills.has(id)) discoveredSkills.set(id, skill)
+      discoveredSkills.set(id, skill)
       return capabilityEnabled(preferences, id, 'skill')
     })
     scheduleNotice()

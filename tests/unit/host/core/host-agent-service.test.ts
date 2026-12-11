@@ -48,6 +48,30 @@ it('reports cached status without opening SDK or taking a profile-wide lease', a
   } finally { await service.shutdown().catch(() => {}) }
 })
 
+it('keeps SDK events while omitting unused native tree and run push channels', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-native-event-channels-')); roots.push(root)
+  const bind = AgentBridge.prototype.bind
+  let surface: Parameters<AgentBridge['bind']>[0] | undefined
+  const bound = vi.spyOn(AgentBridge.prototype, 'bind').mockImplementation(function (this: AgentBridge, ...args) {
+    surface = args[0]
+    return bind.apply(this, args)
+  })
+  const publish = vi.fn()
+  let service: Awaited<ReturnType<typeof openAgentService>> | undefined
+  try {
+    service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'unopened-sdk'),
+      nodeExecutable: join(root, 'absent-node'), runtimeEntry: join(root, 'absent-runtime') }, publish)
+    publish.mockClear()
+    for (const channel of [IPC_EVENTS.AgentTree, IPC_EVENTS.AgentRunCheckpoint, IPC_EVENTS.AgentRunTelemetry]) {
+      surface!.webContents.send(channel, { unused: 'fixture' })
+    }
+    expect(publish).not.toHaveBeenCalled()
+    surface!.webContents.send(IPC_EVENTS.AgentEvent, { type: 'agent_start' })
+    expect(publish).toHaveBeenCalledWith(IPC_EVENTS.AgentEvent, { type: 'agent_start' })
+    await expect(lstat(join(root, 'unopened-sdk'))).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally { await service?.shutdown(); bound.mockRestore() }
+})
+
 it.each([true, false])('host owns native scoped-event opt-in for readOnly=%s without opening SDK', async readOnly => {
   const root = await mkdtemp(join(tmpdir(), 'pion-native-scoped-service-')); roots.push(root)
   const sdkAgentDir = join(root, 'unopened-sdk')
@@ -88,14 +112,23 @@ it.skipIf(process.platform === 'win32')('binds a symlinked Pi root and preserves
   } finally { await service?.shutdown(); bound.mockRestore() }
 })
 
-it('registers private reference and bounded preview schemas while preserving the eight-method read-only gate', () => {
+it('registers private reference and bounded preview schemas while preserving the explicit read-only method set', () => {
   const target = { cwd: '/project', sessionPath: null, sessionId: null, selectionRevision: 1 }
   const requests = [
     { method: 'references.prepare', params: { target, path: 'src/index.ts' } },
     { method: 'references.release', params: { target, ids: ['reference-00000000-0000-4000-8000-000000000001'] } },
     { method: 'attachments.preview', params: { target, id: 'attachment-00000000-0000-4000-8000-000000000001' } }
   ]
-  expect(AGENT_READ_ONLY_METHODS).toHaveLength(8)
+  const readOnlyMethods = [
+    'display.read', 'display.collections', 'control.status', 'session.list', 'session.state',
+    'session.entries', 'session.history.page', 'session.history.index', 'permission.pending', 'question.pending'
+  ]
+  expect([...AGENT_READ_ONLY_METHODS].sort()).toEqual([...readOnlyMethods].sort())
+  for (const method of readOnlyMethods) expect(isAgentReadOnlyMethod(method)).toBe(true)
+  for (const method of ['conversation.select', 'conversation.send', 'agent.send', 'agent.queue',
+    'session.new', 'session.switch', 'permission.respond', 'question.respond', 'business.request']) {
+    expect(isAgentReadOnlyMethod(method)).toBe(false)
+  }
   for (const request of requests) {
     const wire = { kind: 'request', id: 1, ...request }
     expect(parseAgentRequest(JSON.stringify(wire))).toEqual(wire)
@@ -206,6 +239,7 @@ it.each(['send', 'queue'] as const)('preserves resolved %s acceptance during own
   const info = { sessionId: 'fixture-session', sessionFile: join(root, 'session.jsonl'),
     liveState: { backendId: 'fixture-backend', cwd: root, sessionPath: join(root, 'session.jsonl') } }
   const receipts: unknown[] = []
+  const prepare = vi.spyOn(AgentBridge.prototype, 'prepareNativeConversation').mockResolvedValue(info as never)
   const create = nativeConversation.createNativeConversationService
   const spies = [
     vi.spyOn(nativeConversation, 'createNativeConversationService').mockImplementation(deps => {
@@ -216,7 +250,7 @@ it.each(['send', 'queue'] as const)('preserves resolved %s acceptance during own
     }),
     vi.spyOn(AgentBridge.prototype, 'start').mockResolvedValue(),
     vi.spyOn(AgentBridge.prototype, 'newSession').mockResolvedValue(),
-    vi.spyOn(AgentBridge.prototype, 'prepareNativeConversation').mockResolvedValue(info as never),
+    prepare,
     vi.spyOn(AgentBridge.prototype, 'getNativeConversationState').mockResolvedValue(info as never),
     vi.spyOn(AgentBridge.prototype, 'getSessionInfo').mockResolvedValue(info as never),
     vi.spyOn(AgentBridge.prototype, 'getProjectTrust').mockReturnValue({ decision: 'trusted' } as never),
@@ -224,7 +258,11 @@ it.each(['send', 'queue'] as const)('preserves resolved %s acceptance during own
     vi.spyOn(AgentBridge.prototype, 'setMode').mockResolvedValue()
   ]
   let service: Awaited<ReturnType<typeof openAgentService>> | undefined
-  const dispatch = vi.spyOn(AgentBridge.prototype, kind).mockImplementation(async () => { service!.retire() })
+  const dispatch = vi.spyOn(AgentBridge.prototype, kind).mockImplementation(async (_message, _images, _guard, onAccepted, onInvoked) => {
+    onInvoked?.()
+    onAccepted?.()
+    service!.retire()
+  })
   try {
     service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'sdk'),
       nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
@@ -235,12 +273,30 @@ it.each(['send', 'queue'] as const)('preserves resolved %s acceptance during own
     expect(dispatch).toHaveBeenCalledOnce()
     await service.shutdown()
     service = undefined
-    dispatch.mockRejectedValue(new Error('actual RPC rejection'))
+    dispatch.mockImplementation(async (_message, _images, _guard, _onAccepted, onInvoked) => {
+      // Match Bridge's actual SDK invocation receipt before an RPC rejects.
+      onInvoked?.()
+      throw new Error('actual RPC rejection')
+    })
     service = await openAgentService({ userData: join(root, 'profile-failure'), sdkAgentDir: join(root, 'sdk-failure'),
       nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
     await service.request({ kind: 'request', id: 3, method: 'conversation.select', params: { target } })
     expect(await service.request({ kind: 'request', id: 4, method: 'conversation.send',
       params: { target, message: 'synthetic failure', mode: 'build', kind } })).toMatchObject({ phase: 'unknown', errorCode: 'dispatch-unknown' })
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    await service.shutdown()
+    service = undefined
+
+    // A preparation error ends before either send/queue or its invocation receipt.
+    prepare.mockClear().mockRejectedValue(new Error('local preparation failed'))
+    service = await openAgentService({ userData: join(root, 'profile-preparation'), sdkAgentDir: join(root, 'sdk-preparation'),
+      nodeExecutable: join(root, 'node'), runtimeEntry: join(root, 'entry') }, () => {})
+    await service.request({ kind: 'request', id: 5, method: 'conversation.select', params: { target } })
+    expect(await service.request({ kind: 'request', id: 6, method: 'conversation.send',
+      params: { target, message: 'synthetic preparation failure', mode: 'build', kind } }))
+      .toMatchObject({ phase: 'not-sent', errorCode: 'preparation-failed' })
+    expect(prepare).toHaveBeenCalledOnce()
+    expect(dispatch).toHaveBeenCalledTimes(2)
   } finally {
     await service?.shutdown()
     dispatch.mockRestore()
@@ -383,13 +439,18 @@ it('completes shutdown after a settled shared-service save failure', async () =>
   } finally { await service.shutdown().catch(() => {}); failure.mockRestore(); warning.mockRestore() }
 })
 
-it('accepts only the bounded domain method schemas', () => {
+it.each([
+  ['git.status', { cwd: '/repo', extra: true }],
+  ['verification.start', { cwd: '/repo', options: { command: 'rm' } }]
+])('accepts unknown domain parameter keys (%s)', (method, params) => {
+  expect(parseAgentRequest(JSON.stringify({ kind: 'request', id: 1, method, params })).params).toEqual(params)
+})
+
+it('validates known domain values and keeps retired workflows unavailable', () => {
   const parse = (method: string, params: unknown) => parseAgentRequest(JSON.stringify({ kind: 'request', id: 1, method, params }))
   expect(parse('verification.start', { cwd: '/repo', options: { kinds: ['test'], sessionPath: '/s', repairAttempt: 0 } }).method).toBe('verification.start')
   for (const [method, params] of [
-    ['git.status', { cwd: '/repo', extra: true }],
     ['verification.start', { cwd: '/repo', options: { kinds: ['shell'] } }],
-    ['verification.start', { cwd: '/repo', options: { command: 'rm' } }],
     ['verification.discover', { cwd: '/repo', force: 'yes' }],
     ['workflow.list', null],
     ['workflow.create', { cwd: '/repo', goal: 'Implement' }],

@@ -79,6 +79,7 @@ pub struct HistoryLive {
     /// Exact live render key -> admitted publication slot, rebuilt on structural publication.
     published_live: Frozen<BTreeMap<u64, usize>>,
     thinking_summaries: Frozen<BTreeMap<EntryId, ThinkingSummary>>,
+    costs: Frozen<BTreeMap<EntryId, pion_native_dev::chat_state::MessageCost>>,
     assistant_errors: Frozen<BTreeMap<EntryId, &'static str>>,
     tool_groups: Frozen<Vec<ToolActivityGroup>>,
     /// Result SDK ID -> call ID -> unique published group slot (None on conflict).
@@ -138,7 +139,7 @@ impl HistoryLive {
             display_revision: 0,
             last_changed_card_root: None,
             published_live: Frozen::default(),
-            thinking_summaries: Frozen::default(),
+            thinking_summaries: Frozen::default(), costs: Frozen::default(),
             assistant_errors: Frozen::default(),
             tool_groups: Frozen::default(),
             tool_image_anchors: Frozen::default(),
@@ -284,7 +285,7 @@ impl HistoryLive {
             published: Frozen::default(), publication_prepared: false, worker_deltas: None,
             publication_deltas: None, display_revision: self.display_revision,
             last_changed_card_root: self.last_changed_card_root, published_live: self.published_live.clone(),
-            thinking_summaries: self.thinking_summaries.clone(), assistant_errors: self.assistant_errors.clone(),
+            thinking_summaries: self.thinking_summaries.clone(), costs: self.costs.clone(), assistant_errors: self.assistant_errors.clone(),
             tool_groups: self.tool_groups.clone(), tool_image_anchors: self.tool_image_anchors.clone(),
             times: self.times.clone(), user_images: self.user_images.clone(), tool_images: self.tool_images.clone(),
             keys: self.keys.clone(), disk_keys: self.disk_keys.clone(), live_keys: self.live_keys.clone(),
@@ -386,6 +387,7 @@ impl HistoryLive {
         }
         swap(&mut self.published_live, &mut other.published_live);
         swap(&mut self.thinking_summaries, &mut other.thinking_summaries);
+        swap(&mut self.costs, &mut other.costs);
         swap(&mut self.assistant_errors, &mut other.assistant_errors);
         swap(&mut self.times, &mut other.times);
         swap(&mut self.keys, &mut other.keys);
@@ -407,6 +409,7 @@ impl HistoryLive {
         let retired_rows = self.retired_group_rows();
         let (stamp, dirty, display, groups_retired, serial) = (self.live_stamp, self.live_dirty,
             self.display_revision, self.groups_retired, self.serial);
+        let costs = self.costs.clone();
         let (published_live, summaries, errors, groups, anchors, times) = (self.published_live.clone(),
             self.thinking_summaries.clone(), self.assistant_errors.clone(), self.tool_groups.clone(),
             self.tool_image_anchors.clone(), self.times.clone());
@@ -425,6 +428,7 @@ impl HistoryLive {
             work.published = retired_rows;
             work.published_live = published_live;
             work.thinking_summaries = summaries;
+            work.costs = costs;
             work.assistant_errors = errors;
             work.tool_groups = groups;
             work.tool_image_anchors = anchors;
@@ -517,6 +521,7 @@ impl HistoryLive {
         }
     }
     pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.assistant_errors.get(id).copied() }
+    pub fn message_cost(&self, id: &EntryId) -> Option<pion_native_dev::chat_state::MessageCost> { self.costs.get(id).copied() }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
     pub fn display_revision(&self) -> u64 { self.display_revision }
     pub(super) fn transport_ticket(&self) -> u64 { self.disk.transport_ticket() }
@@ -957,6 +962,7 @@ impl HistoryLive {
         if freeze_rows { return; }
         let old_keys = std::mem::take(&mut self.keys);
         let old_summaries = std::mem::take(&mut self.thinking_summaries);
+        let old_costs = std::mem::take(&mut self.costs);
         let old_errors = std::mem::take(&mut self.assistant_errors);
         self.published_live = Frozen::default();
         let mut published = Vec::with_capacity(placed.len());
@@ -979,6 +985,10 @@ impl HistoryLive {
                 if let Some(detail) = detail { self.assistant_errors.insert(entry.id.clone(), detail); }
                 // The placement supplies the admitted live row, including when
                 // the verified join renamed its ID or kept the disk reply body.
+                let live_cost = live_id.and_then(|id| live_chat?.message_cost(id));
+                if let Some(cost) = live_cost.or_else(|| self.disk.message_cost(&entry.id)) {
+                    self.costs.insert(entry.id.clone(), cost);
+                }
                 let live_summary = live_id.and_then(|id| live_chat?.thinking_summary(id));
                 let disk_summary = match &entry.id {
                     EntryId::Sdk(id) if disk_index.contains_key(id.as_str()) => self.disk.thinking_summary(&entry.id),
@@ -1026,7 +1036,7 @@ impl HistoryLive {
         self.disk_keys
             .retain(|id, _| disk_index.contains_key(id.as_str()) || live_ids.contains(id.as_str()));
         if *self.published != published || self.keys != old_keys || self.thinking_summaries != old_summaries
-            || self.assistant_errors != old_errors { self.display_revision += 1; }
+            || self.assistant_errors != old_errors || self.costs != old_costs { self.display_revision += 1; }
         self.published = published.into();
         self.publication_prepared = true;
         self.publish_tool_groups(&placed_live);
@@ -1131,7 +1141,7 @@ fn combine_tool_receipts(disk: &ToolCallReceipt, live: &ToolCallReceipt) -> Opti
 fn id(value: &Value) -> Option<&str> {
     value
         .as_str()
-        .filter(|id| !id.is_empty() && !id.contains('\0') && id.encode_utf16().count() <= 512)
+        .filter(|id| !id.is_empty())
 }
 
 /// `_pionLiveEntryId` is an older UI association and can originate in text/time

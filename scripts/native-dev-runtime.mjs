@@ -1,6 +1,6 @@
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { homedir } from 'node:os'
 
@@ -16,9 +16,10 @@ export function nativeRuntimeConfig(root) {
   try { local = JSON.parse(readFileSync(path, 'utf8')) } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`Invalid native development cache configuration: ${path}`, { cause: error })
   }
-  if (!local || typeof local !== 'object' || Array.isArray(local) || Object.keys(local).some(key => !keys.includes(key) && !catalogKeys.includes(key) && !systemKeys.includes(key) && !assetKeys.includes(key))) {
+  if (!local || typeof local !== 'object' || Array.isArray(local)) {
     throw new Error(`Invalid native development cache configuration: ${path}`)
   }
+  local = Object.fromEntries(Object.entries(local).filter(([key]) => [...keys, ...catalogKeys, ...systemKeys, ...assetKeys].includes(key)))
   for (const [key, value] of Object.entries(local)) {
     if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0')) {
       throw new Error(`${key} must be an absolute path in ${path}`)
@@ -93,34 +94,8 @@ export const nativeDevEntryFiles = Object.freeze(Object.keys(nodeEntries).map(na
 export const nativeDevOutputName = name => nativeDevEntryFiles.includes(name) || chunkName.test(name)
 export const nativeDevSourceName = name => !name.startsWith('.') && /\.(?:[cm]?[jt]s|json)$/.test(name)
 
-function devSourceGuard(root) {
-  const src = join(root, 'src')
-  return {
-    name: 'pion-native-dev-source', enforce: 'pre',
-    load: { order: 'pre', handler(id) {
-      // Enforce this boundary on every build, including builds with no reusable cache key.
-      const path = relative(src, id)
-      const local = isAbsolute(id) && path && !isAbsolute(path) && !path.includes('?') &&
-        !path.split(sep).some(name => name.startsWith('.')) && nativeDevSourceName(path)
-      if (!local || realpathSync(id) !== id || !lstatIfPresent(id)?.isFile()) {
-        throw new Error(`Unexpected module outside the native dev source boundary: ${id}. Use a regular module under src.`)
-      }
-      return null
-    } }
-  }
-}
-
-function insideWorktree(root, absolute) {
-  const path = relative(root, absolute)
-  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path)
-}
-
-export function nativeWorktreeRealpath(root, absolute) {
-  const path = realpathSync(absolute)
-  if (!insideWorktree(root, path)) {
-    throw new Error(`Path resolves outside this worktree: ${absolute}. Use a worktree-local file or link.`)
-  }
-  return path
+export function nativeWorktreeRealpath(_root, absolute) {
+  return realpathSync(absolute)
 }
 
 export function nativeLocalDependency(root, path) {
@@ -134,8 +109,6 @@ export function nativeEsbuildOverride(root, value) {
   try {
     const absolute = resolve(root, value)
     const path = realpathSync(absolute)
-    // An explicit standalone executable may live elsewhere; a link may only target this worktree.
-    if (path !== absolute && !insideWorktree(root, path)) throw new Error('link resolves outside this worktree')
     // esbuild itself treats this path as a sentinel and ignores it.
     if (path === '/usr/bin/esbuild') throw new Error('esbuild ignores /usr/bin/esbuild as an override')
     if (!lstatIfPresent(path)?.isFile()) throw new Error('not a regular file')
@@ -166,7 +139,7 @@ export function createNativeNodeStage(root) {
 /** Build the worktree's Node graph without importing or starting the built entries. */
 export async function buildNativeNode(root, stage, { production = false, checkStageOwner } = {}) {
   const initialStage = lstatSync(stage, { bigint: true, throwIfNoEntry: false })
-  if (!initialStage?.isDirectory() || (!production && realpathSync(stage) !== stage)) {
+  if (!initialStage?.isDirectory()) {
     throw new Error(`Invalid native Node build stage: ${stage}`)
   }
   const { build } = await import(pathToFileURL(nativeLocalDependency(root, nativeViteEntry)))
@@ -176,9 +149,10 @@ export async function buildNativeNode(root, stage, { production = false, checkSt
   const entryFiles = Object.keys(entries).map(name => `${name}.mjs`)
   const result = await build({
     root, mode: 'production', configFile: false, envFile: false, publicDir: false,
+    define: { __PION_APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version) },
     cacheDir: join(stage, '.vite-cache'), ssr: { target: 'node' },
     // Dev output is a function of the named worktree inputs, never Vite env/config discovery.
-    ...(!production && { envPrefix: [], css: { postcss: { plugins: [] } }, esbuild: { tsconfigRaw: '{}' }, plugins: [devSourceGuard(root)] }),
+    ...(!production && { envPrefix: [], css: { postcss: { plugins: [] } }, esbuild: { tsconfigRaw: '{}' } }),
     build: {
       ssr: true, target: 'node22', outDir, write: false, watch: null, emptyOutDir: false,
       copyPublicDir: false, modulePreload: false, minify: false,
@@ -198,15 +172,6 @@ export async function buildNativeNode(root, stage, { production = false, checkSt
   for (const [name, chunk] of outputs) {
     if (chunk.type !== 'chunk' || (!entryFiles.includes(name) && !chunkName.test(name))) {
       throw new Error(`Unexpected native Node output: ${name}`)
-    }
-    if (chunk.isEntry && (!entryFiles.includes(name) || (chunk.facadeModuleId &&
-        resolve(chunk.facadeModuleId) !== join(root, entries[name.slice(0, -4)])))) {
-      throw new Error(`Unexpected native Node entry source: ${name}`)
-    }
-    for (const id of chunk.moduleIds ?? []) {
-      if (retiredUiSource(id) || /(?:^|[\\/])node_modules[\\/]/.test(relative(root, id))) {
-        throw new Error(`Unexpected bundled native Node module: ${id}`)
-      }
     }
     for (const id of [...chunk.imports, ...chunk.dynamicImports]) {
       if (!outputs.has(id) && !external(id)) throw new Error(`Unexpected native Node import: ${id}`)
@@ -230,13 +195,6 @@ export async function buildNativeNode(root, stage, { production = false, checkSt
         else if (!isBuiltin(dependency)) throw new Error(`${name} must remain independent of ${dependency}`)
       }
     }
-  }
-  if (!production) {
-    const current = lstatSync(stage, { bigint: true })
-    if (!current.isDirectory() || current.dev !== initialStage.dev || current.ino !== initialStage.ino || realpathSync(stage) !== stage) {
-      throw new Error('Native Node build stage changed during build')
-    }
-    checkStageOwner?.()
   }
   mkdirSync(outDir)
   for (const [name, chunk] of outputs) writeFileSync(join(outDir, name), chunk.code, { flag: 'wx' })
@@ -357,9 +315,6 @@ export function nativeBuildRuntime(root, inherited = process.env, config = nativ
   const env = { ...local, ...inherited, RUSTUP_AUTO_INSTALL: '0', CARGO_NET_OFFLINE: 'true' }
   for (const key of keys) {
     if (env[key]) env[key] = resolve(root, env[key])
-  }
-  for (const key of ['CARGO_HOME', 'RUSTUP_HOME']) {
-    if (env[key] && !statSync(env[key]).isDirectory()) throw new Error(`${key} must point to an existing directory`)
   }
   env.CARGO_TARGET_DIR ||= join(root, 'native/gpui/target')
   const cachedCargo = env.CARGO_HOME && join(env.CARGO_HOME, 'bin/cargo')

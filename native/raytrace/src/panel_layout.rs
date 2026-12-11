@@ -15,7 +15,7 @@ impl Category {
     }
 }
 
-pub const SECTION_COUNT: usize = 8;
+pub const SECTION_COUNT: usize = 9;
 
 pub struct Section {
     pub id: usize,
@@ -36,6 +36,7 @@ const RENDER: &[Section] = &[
     Section { id: 5, label: "清晰度", controls: &[Sharpen] },
     Section { id: 6, label: "抗锯齿", controls: &[AntiAlias, AaStrength, AaThreshold, AaRadius] },
     Section { id: 7, label: "效果", controls: &[UiLights, GlassReflections] },
+    Section { id: 8, label: "采样质量", controls: &[BlurQuality] },
 ];
 
 pub fn sections(category: Category) -> &'static [Section] {

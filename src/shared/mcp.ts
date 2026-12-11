@@ -5,8 +5,6 @@ export const MCP_STATUS_SDK_VERSION = '1.4.0'
 export const MCP_STATUS_INTERVAL_MS = 3_000
 export const MCP_STATUS_QUERY_DEADLINE_MS = 2_000
 export const MCP_STATUS_STALE_MS = 12_000
-export const MCP_STATUS_MAX_BYTES = 64 * 1024
-export const MCP_STATUS_MAX_SERVERS = 128
 
 export type McpServerState = 'connecting' | 'connected' | 'disconnected' | 'needs-auth' | 'failed' | 'closed' | 'starting' | 'disabled'
 export type McpExposure = 'codemode' | 'deferred' | 'direct' | 'hidden'
@@ -56,10 +54,10 @@ const STATES: readonly string[] = ['connecting', 'connected', 'disconnected', 'n
 const EXPOSURES: readonly string[] = ['codemode', 'deferred', 'direct', 'hidden']
 const REASONS: readonly string[] = ['initializing', 'query-busy', 'query-timeout', 'query-failed', 'unsupported-format', 'unsupported-sdk',
   'no-command-context', 'no-backend', 'backend-stopped', 'scope-mismatch', 'waiting-status', 'stale-status', 'invalid-notice']
-const namePattern = /^[A-Za-z0-9_-]{1,128}$/
+const namePattern = /^[A-Za-z0-9_-]+$/
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const counter = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-export const mcpScopeString = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 8192 && !/[\u0000-\u001f\u007f]/.test(value)
+export const mcpScopeString = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && !/[\u0000-\u001f\u007f]/.test(value)
 
 export function unavailableMcpStatus(reason: McpStatusReason, availability: McpAvailability = 'unavailable'): McpObservedStatus {
   return { availability, phase: 'unavailable', reason, servers: [], diagnosticsOmitted: false }
@@ -70,7 +68,7 @@ export function projectMcpObservedStatus(value: unknown): McpObservedStatus | un
   if (!record(value) || typeof value.availability !== 'string' || !['native', 'replaced', 'inactive', 'unavailable'].includes(value.availability)
     || typeof value.phase !== 'string' || !['ready', 'waiting', 'unavailable'].includes(value.phase)
     || (value.reason !== undefined && (typeof value.reason !== 'string' || !REASONS.includes(value.reason)))
-    || typeof value.diagnosticsOmitted !== 'boolean' || !Array.isArray(value.servers) || value.servers.length > MCP_STATUS_MAX_SERVERS) return undefined
+    || typeof value.diagnosticsOmitted !== 'boolean' || !Array.isArray(value.servers)) return undefined
   if ((value.availability !== 'native' || value.phase !== 'ready') && value.servers.length !== 0) return undefined
   if (value.availability === 'unavailable' && value.phase === 'ready') return undefined
   const names = new Set<string>()
@@ -82,7 +80,7 @@ export function projectMcpObservedStatus(value: unknown): McpObservedStatus | un
     const namespace = source.name.replace(/-/g, '_')
     if (names.has(namespace)) return undefined
     names.add(namespace)
-    if (source.state === 'connected' ? !counter(source.toolCount) || source.toolCount > 1_000_000 : source.toolCount !== undefined) return undefined
+    if (source.state === 'connected' ? !counter(source.toolCount) : source.toolCount !== undefined) return undefined
     servers.push({ name: source.name, state: source.state as McpServerState, exposure: source.exposure as McpExposure,
       ...(source.state === 'connected' ? { toolCount: source.toolCount as number } : {}) })
   }
@@ -92,10 +90,9 @@ export function projectMcpObservedStatus(value: unknown): McpObservedStatus | un
 /** SDK 1.4.0 format only. Bounds apply to our projection, NOT SDK string construction. */
 export function parseNativeMcpStatus(text: unknown): McpObservedStatus {
   const bad = () => unavailableMcpStatus('unsupported-format', 'native')
-  if (typeof text !== 'string' || text.length === 0 || text.length > MCP_STATUS_MAX_BYTES
-    || new TextEncoder().encode(text).length > MCP_STATUS_MAX_BYTES) return bad()
+  if (typeof text !== 'string' || text.length === 0) return bad()
   const lines = text.split('\n')
-  if (lines.length > 512 || lines.some((line) => line.length > 4096 || /\r/.test(line))) return bad()
+  if (lines.some((line) => /\r/.test(line))) return bad()
   if (lines.length === 1 && /^No MCP servers configured\. Add them to .+[\\/]mcp\.json or \.pi\/mcp\.json\.$/.test(text)) {
     return { availability: 'native', phase: 'ready', servers: [], diagnosticsOmitted: false }
   }
@@ -112,8 +109,8 @@ export function parseNativeMcpStatus(text: unknown): McpObservedStatus {
       diagnosticsOmitted = true
       continue
     }
-    const match = /^([A-Za-z0-9_-]{1,128}): (connecting|connected, ([0-9]{1,7}) tools|disconnected, reconnects on next call|needs sign-in, run \/mcp login ([A-Za-z0-9_-]{1,128})|failed|closed|starting|disabled) \((codemode|deferred|direct|hidden)\)$/.exec(line)
-    if (!match || servers.length >= MCP_STATUS_MAX_SERVERS) return bad()
+    const match = /^([A-Za-z0-9_-]+): (connecting|connected, ([0-9]+) tools|disconnected, reconnects on next call|needs sign-in, run \/mcp login ([A-Za-z0-9_-]+)|failed|closed|starting|disabled) \((codemode|deferred|direct|hidden)\)$/.exec(line)
+    if (!match) return bad()
     const [, name, formatted, count, loginName, exposure] = match
     const namespace = name.replace(/-/g, '_')
     if (names.has(namespace) || (loginName && loginName !== name)) return bad()
@@ -122,7 +119,7 @@ export function parseNativeMcpStatus(text: unknown): McpObservedStatus {
       : formatted.startsWith('disconnected, ') ? 'disconnected'
         : loginName ? 'needs-auth' : formatted as McpServerState
     const toolCount = count === undefined ? undefined : Number(count)
-    if (toolCount !== undefined && (!counter(toolCount) || toolCount > 1_000_000 || String(toolCount) !== count)) return bad()
+    if (toolCount !== undefined && (!counter(toolCount) || String(toolCount) !== count)) return bad()
     servers.push({ name, state, exposure: exposure as McpExposure, ...(toolCount !== undefined ? { toolCount } : {}) })
     errorAllowed = state !== 'connected' && state !== 'needs-auth'
   }
@@ -131,12 +128,11 @@ export function parseNativeMcpStatus(text: unknown): McpObservedStatus {
 
 /** Private RPC widget, versioned and bounded before JSON parsing. No raw fallback. */
 export function readMcpStatusNotice(lines: unknown): McpStatusNotice | undefined {
-  if (!Array.isArray(lines) || lines.length !== 1 || typeof lines[0] !== 'string' || /[\r\n]/.test(lines[0])
-    || lines[0].length > MCP_STATUS_MAX_BYTES || new TextEncoder().encode(lines[0]).length > MCP_STATUS_MAX_BYTES) return undefined
+  if (!Array.isArray(lines) || lines.length !== 1 || typeof lines[0] !== 'string' || /[\r\n]/.test(lines[0])) return undefined
   try {
     const value: unknown = JSON.parse(lines[0])
     if (!record(value) || value.version !== MCP_STATUS_PROTOCOL_VERSION || !mcpScopeString(value.runtimeId)
-      || value.runtimeId.length > 128 || !counter(value.revision) || value.revision === 0 || !mcpScopeString(value.cwd)
+      || !counter(value.revision) || value.revision === 0 || !mcpScopeString(value.cwd)
       || (value.sessionPath !== undefined && !mcpScopeString(value.sessionPath))) return undefined
     const status = projectMcpObservedStatus(value)
     return status ? { ...status, version: MCP_STATUS_PROTOCOL_VERSION, runtimeId: value.runtimeId,

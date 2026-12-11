@@ -1,23 +1,23 @@
 import { randomUUID } from 'node:crypto'
 import { VERSION, type ExtensionAPI, type ExtensionCommandContext, type ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import {
-  MCP_STATUS_INTERVAL_MS, MCP_STATUS_MAX_BYTES, MCP_STATUS_QUERY_DEADLINE_MS, MCP_STATUS_PROTOCOL_VERSION,
+  MCP_STATUS_INTERVAL_MS, MCP_STATUS_PROTOCOL_VERSION,
   MCP_STATUS_SDK_VERSION, MCP_STATUS_WIDGET_KEY, mcpScopeString, parseNativeMcpStatus, unavailableMcpStatus
 } from '../../shared/mcp'
 import type { McpObservedStatus, McpStatusNotice } from '../../shared/mcp'
 
 type NativeHandler = Parameters<ExtensionAPI['registerCommand']>[1]['handler']
-/** Shared by this RPC owner across SDK session replacements. No queue. */
+/** Compatibility shape for existing host composition; reads have no busy admission gate. */
 export interface McpStatusReadSlot { busy: boolean }
 export interface McpStatusObserverOptions {
   createContext: () => ExtensionCommandContext | undefined
-  slot: McpStatusReadSlot
+  slot?: McpStatusReadSlot
   /** Dependency injection for mock compatibility tests, never user configuration. */
   sdkVersion?: string
 }
 
 /** No manager, config loader, transport, prompt or tools are created by this observer. */
-export function createMcpStatusObserver({ createContext, slot, sdkVersion = VERSION }: McpStatusObserverOptions): {
+export function createMcpStatusObserver({ createContext, sdkVersion = VERSION }: McpStatusObserverOptions): {
   wrapNative: (factory: ExtensionFactory) => ExtensionFactory
   extension: ExtensionFactory
 } {
@@ -29,17 +29,12 @@ export function createMcpStatusObserver({ createContext, slot, sdkVersion = VERS
   let nativeActive = false
   let nativeHandler: NativeHandler | undefined
   let timer: ReturnType<typeof setInterval> | undefined
-  let deadline: ReturnType<typeof setTimeout> | undefined
-  let timedOut = false
 
   const halt = (): void => {
     running = false
     ++generation
     if (timer) clearInterval(timer)
-    if (deadline) clearTimeout(deadline)
     timer = undefined
-    deadline = undefined
-    // Do not clear slot.busy: an unresolved SDK pending still owns the slot.
   }
   const commandSource = (pi: ExtensionAPI): 'native' | 'replaced' | 'inactive' => {
     const command = pi.getCommands().find((item) => item.name === 'mcp' && item.source === 'extension')
@@ -58,7 +53,6 @@ export function createMcpStatusObserver({ createContext, slot, sdkVersion = VERS
       const value: McpStatusNotice = { ...status, version: MCP_STATUS_PROTOCOL_VERSION, runtimeId, revision: nextRevision,
         cwd, ...(sessionPath !== undefined ? { sessionPath } : {}) }
       const line = JSON.stringify(value)
-      if (line.length > MCP_STATUS_MAX_BYTES || new TextEncoder().encode(line).length > MCP_STATUS_MAX_BYTES) return
       revision = nextRevision
       ctx.ui.setWidget(MCP_STATUS_WIDGET_KEY, [line])
     } catch { /* No raw errors or stale context callbacks are sent or logged. */ }
@@ -86,23 +80,10 @@ export function createMcpStatusObserver({ createContext, slot, sdkVersion = VERS
       }
     } catch { return }
     const context = ctx
-    if (slot.busy) {
-      publish(context, timedOut ? unavailableMcpStatus('query-timeout', 'native')
-        : { availability: 'native', phase: 'waiting', reason: 'query-busy', servers: [], diagnosticsOmitted: false }, captured)
-      return
-    }
-    slot.busy = true
-    timedOut = false
     let collecting = true
     let notifications = 0
     let result: McpObservedStatus | undefined
     const valid = (): boolean => collecting && running && captured === generation && nativeActive
-    deadline = setTimeout(() => {
-      if (!valid()) return
-      timedOut = true
-      collecting = false
-      publish(context, unavailableMcpStatus('query-timeout', 'native'), captured)
-    }, MCP_STATUS_QUERY_DEADLINE_MS)
     try {
       // Audited builtin:mcp only reads mode, awaits pending, then notifies once.
       await nativeHandler!('', { mode: context.mode, ui: { notify: (text, level) => {
@@ -118,10 +99,6 @@ export function createMcpStatusObserver({ createContext, slot, sdkVersion = VERS
       if (valid()) publish(context, unavailableMcpStatus('query-failed', 'native'), captured)
     } finally {
       collecting = false
-      // A new generation may already have a different timer; clear this read's
-      // deadline only while it still belongs to the captured generation.
-      if (generation === captured && deadline) { clearTimeout(deadline); deadline = undefined }
-      slot.busy = false
     }
   }
   return {
@@ -160,7 +137,6 @@ export function createMcpStatusObserver({ createContext, slot, sdkVersion = VERS
       pi.on('session_start', () => {
         halt()
         running = true
-        timedOut = false
         // Host startup is not held by existing MCP handshake/auth waits.
         void tick(pi)
         timer = setInterval(() => { void tick(pi) }, MCP_STATUS_INTERVAL_MS)

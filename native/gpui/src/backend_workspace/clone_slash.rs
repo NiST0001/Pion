@@ -55,12 +55,8 @@ impl Workspace {
         Some(true)
     }
 
-    fn clone_source_busy(&self, cx: &App) -> bool {
-        self.slash_modes.busy() || self.commands.pending() || self.chat.mutation_pending()
-            || self.chat.busy()
-            || self.chat.queue_lines().is_some_and(|queue| !queue.is_empty()) || self.panel.read(cx).resolution_pending()
-            || self.media.is_busy() || self.reference_preparing() || self.removed.is_some()
-            || self.rewind_pending() || self.workbench_destination_pending()
+    fn clone_source_busy(&self, _cx: &App) -> bool {
+        self.workbench_destination_pending()
     }
 
     pub(crate) fn clone_drawer_current(&self, cx: &App) -> bool {

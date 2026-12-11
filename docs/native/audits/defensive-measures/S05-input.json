@@ -1,0 +1,1537 @@
+{
+  "id": "S05",
+  "name": "Bridge分段5",
+  "files": [
+    {
+      "file": "src/main/agent/agent-bridge.ts",
+      "lines": 8418,
+      "sha256": "b69d13558cfbb27c3e087f8966871ebcb518acb3836b5058ca705755e0059285",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 869,
+      "start": 5601,
+      "end": 7000,
+      "candidates": [
+        {
+          "line": 5610,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelection()"
+        },
+        {
+          "line": 5612,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 5613,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionLoadAllowed(sessionPath ?? undefined)"
+        },
+        {
+          "line": 5625,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| resolve(backend.cwd) !== target.cwd) throw new Error('Native session source retired or unavailable')"
+        },
+        {
+          "line": 5632,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native session source identity changed')"
+        },
+        {
+          "line": 5648,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.getPendingExtensionUiRequests().some(item => item.sessionPath === sessionPath)) throw new Error('Native session source pending')"
+        },
+        {
+          "line": 5666,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "idle(); assertCurrent()"
+        },
+        {
+          "line": 5667,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error('Native rewind source pending')"
+        },
+        {
+          "line": 5669,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "idle(); assertCurrent()"
+        },
+        {
+          "line": 5672,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| entry?.type !== 'message' || entry.message.role !== 'user') throw new Error('Native rewind entry or leaf changed')"
+        },
+        {
+          "line": 5676,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (mutationUsed || proof.cwd !== target.cwd) throw new Error('Native rewind lease unavailable')"
+        },
+        {
+          "line": 5678,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "idle(); assertCurrent()"
+        },
+        {
+          "line": 5684,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'revert') throw new Error('Native rewind requires a prepared snapshot')"
+        },
+        {
+          "line": 5685,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (mutationUsed) throw new Error('Native session mutation lease already used')"
+        },
+        {
+          "line": 5689,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5690,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error('Native session source pending')"
+        },
+        {
+          "line": 5694,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guarded = { ...hooks, assertCurrent: () => { guard(); hooks.assertCurrent() },"
+        },
+        {
+          "line": 5698,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args.destinationCwd) throw new Error('Registered migration destination required')"
+        },
+        {
+          "line": 5705,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.expectedLeafId !== undefined && args.expectedLeafId !== history.leafId) throw new Error('Native source leaf changed')"
+        },
+        {
+          "line": 5708,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => { idle(); hooks.assertCurrent() },"
+        },
+        {
+          "line": 5712,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args.entryId) throw new Error('Actual fork entry required')"
+        },
+        {
+          "line": 5725,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| backend!.controlDispatchPromises?.size) throw new Error('Native session source is pending')"
+        },
+        {
+          "line": 5740,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5741,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 5745,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| resolve(backend.cwd) !== hooks.source.cwd || !this.usageLedger) throw new Error('Actual archived native source required')"
+        },
+        {
+          "line": 5747,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'migrate' && (!destination || targetCwd !== destination || targetCwd === hooks.source.cwd)) throw new Error('Distinct exact migration destination required')"
+        },
+        {
+          "line": 5750,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (dirname(source) !== this.sessionDirFor(hooks.source.cwd) || targetPath === source) throw new Error('Native session bucket mismatch')"
+        },
+        {
+          "line": 5752,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (removals.has(source) || (targetPath && removals.has(targetPath))) throw new Error('Native session file pending')"
+        },
+        {
+          "line": 5767,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5773,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5774,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(source) !== source) throw new Error('Native source path rebound')"
+        },
+        {
+          "line": 5777,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || stamp(before) !== stamp(await stat(source))) throw new Error('Native source stamp changed')"
+        },
+        {
+          "line": 5781,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (header.type !== 'session' || header.id !== hooks.source.sessionId || header.cwd !== hooks.source.cwd) throw new Error('Native source header changed')"
+        },
+        {
+          "line": 5783,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5785,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| await realpath(source) !== source) throw new Error('Native source stamp retired')"
+        },
+        {
+          "line": 5786,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5791,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(targetPath)"
+        },
+        {
+          "line": 5792,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ([...this.backendPool.values()].some(other => other !== backend && other.sessionPath === targetPath)) throw new Error('Native destination writer occupied')"
+        },
+        {
+          "line": 5796,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5797,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(targetDir) !== targetDir) throw new Error('Native destination directory rebound')"
+        },
+        {
+          "line": 5830,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| stamp(await resources.stage.stat()) !== publishedStamp || stamp(await stat(targetPath)) !== publishedStamp) throw new Error('Published native session changed')"
+        },
+        {
+          "line": 5838,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| await realpath(targetPath) !== targetPath || stamp(await stat(targetPath)) !== publishedStamp) throw new Error('Native destination stamp retired')"
+        },
+        {
+          "line": 5845,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (targetPath && (await realpath(targetPath) !== targetPath || stamp(await stat(targetPath)) !== publishedStamp)) throw new Error('Native destination stamp retired')"
+        },
+        {
+          "line": 5846,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "hooks.assertCurrent()"
+        },
+        {
+          "line": 5897,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 5912,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeIntent?: { proof: NativeMessageRevertProof; assertCurrent(): void; backend: BackendRecord; client: BackendRecord['client'] }"
+        },
+        {
+          "line": 5914,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.win || this.win.webContents.id !== ownerId) throw new Error('只允许所属主窗口撤销消息')"
+        },
+        {
+          "line": 5915,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 5920,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !request.expectedLeafId || request.expectedLeafId.length > 200))) throw new Error('无效的消息撤销参数')"
+        },
+        {
+          "line": 5926,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| backend.sessionPath !== target) throw new Error('请等待所选会话就绪后再撤销')"
+        },
+        {
+          "line": 5941,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('请等待运行、压缩及收尾完成，并清空排队消息后再撤销')"
+        },
+        {
+          "line": 5945,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeIntent?.assertCurrent()"
+        },
+        {
+          "line": 5951,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话已切换，未撤销消息')"
+        },
+        {
+          "line": 5962,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 5964,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) throw new Error('会话状态已变化，请刷新后重试')"
+        },
+        {
+          "line": 5966,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 5970,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (history.leafId !== request.expectedLeafId || position < 0) throw new Error('会话分支已变化，请刷新后重试')"
+        },
+        {
+          "line": 5975,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 5989,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 6006,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 6042,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.quarantineBackendStop(backend, [target])"
+        },
+        {
+          "line": 6052,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 6093,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.branchDeletionInFlight) throw new Error('正在删除分支，请稍后重试')"
+        },
+        {
+          "line": 6094,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.sessionMigrationInFlight) throw new Error('正在迁移会话，请稍后重试')"
+        },
+        {
+          "line": 6098,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (generation !== this.sessionSelectionGeneration) throw new Error('Native conversation selection changed')"
+        },
+        {
+          "line": 6105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native conversation history identity changed')"
+        },
+        {
+          "line": 6136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const assertOpen = () => { if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭') }"
+        },
+        {
+          "line": 6137,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen()"
+        },
+        {
+          "line": 6139,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "(path, guard) => this.openCurrentSessionSource(path, () => { guard(); assertOpen() }))"
+        },
+        {
+          "line": 6141,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen()"
+        },
+        {
+          "line": 6142,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionLoadAllowed(path)"
+        },
+        {
+          "line": 6146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话来源已变化')"
+        },
+        {
+          "line": 6176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return withListedSessionOpen(sessionPath, assertCurrent, path => this.assertSessionLoadAllowed(path), openSource)"
+        },
+        {
+          "line": 6204,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6207,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(backend.sessionPath)"
+        },
+        {
+          "line": 6208,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.historyStopFailed) throw new Error('旧 Agent 退出状态未知，请重启 Pion 后再操作此会话')"
+        },
+        {
+          "line": 6209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.capability?.applyPromise || backend.capability?.quarantined) throw new Error('能力应用仍在收尾或状态未知，未停止或重启后端')"
+        },
+        {
+          "line": 6232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sessionPath !== nativeIntent.source.sessionPath) throw new Error('Native deletion source changed')"
+        },
+        {
+          "line": 6236,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (removals.has(target)) throw new Error('会话删除仍在处理，请稍后重试')"
+        },
+        {
+          "line": 6249,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(target)"
+        },
+        {
+          "line": 6252,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(target)"
+        },
+        {
+          "line": 6255,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话已重新启用，未删除')"
+        },
+        {
+          "line": 6283,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6291,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| nativeIntent.source.cwd !== resolve(manager.getCwd()))) throw new Error('Native copy source header changed')"
+        },
+        {
+          "line": 6292,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeIntent?.sourceLeafId !== undefined && nativeIntent.sourceLeafId !== leafId) throw new Error('Native copy source leaf changed')"
+        },
+        {
+          "line": 6294,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertUsageSelection(selection)"
+        },
+        {
+          "line": 6295,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionLoadAllowed(target)"
+        },
+        {
+          "line": 6296,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeIntent?.assertCurrent()"
+        },
+        {
+          "line": 6301,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertUsageSelection(selection, path)"
+        },
+        {
+          "line": 6320,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6327,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| nativeIntent.source.cwd !== resolve(manager.getCwd()))) throw new Error('Native fork source header changed')"
+        },
+        {
+          "line": 6328,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeIntent?.sourceLeafId !== undefined && nativeIntent.sourceLeafId !== manager.getLeafId()) throw new Error('Native fork source leaf changed')"
+        },
+        {
+          "line": 6329,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertUsageSelection(selection)"
+        },
+        {
+          "line": 6330,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeIntent?.assertCurrent()"
+        },
+        {
+          "line": 6332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& entry.type === 'message' && entry.message.role === 'user')) throw new Error('Native fork entry is outside current branch')"
+        },
+        {
+          "line": 6344,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertUsageSelection(selection, result.path)"
+        },
+        {
+          "line": 6359,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionLoadAllowed(path)"
+        },
+        {
+          "line": 6390,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionLoadAllowed(target)"
+        },
+        {
+          "line": 6449,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async setYoloMode(enabled: boolean, nativeGuard?: { assertCurrent(): void; assertIdle(ownBusy?: boolean): void }): Promise<void> {"
+        },
+        {
+          "line": 6450,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard?.assertIdle()"
+        },
+        {
+          "line": 6453,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!key) throw new Error('没有活动会话')"
+        },
+        {
+          "line": 6470,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6471,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.win?.webContents.id !== ownerId) throw new Error('只允许所属主窗口切换子代理')"
+        },
+        {
+          "line": 6472,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof enabled !== 'boolean' || typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) throw new Error('子代理开关参数无效')"
+        },
+        {
+          "line": 6474,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!backend) throw new Error('会话尚未就绪')"
+        },
+        {
+          "line": 6475,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')"
+        },
+        {
+          "line": 6476,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.subagentsModePending) throw new Error('子代理开关正在切换')"
+        },
+        {
+          "line": 6484,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.dispatchLifecycle(backend).generation !== generation) throw new Error('会话运行状态已改变，请重试')"
+        },
+        {
+          "line": 6485,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.activeKey !== backend.key || state.sessionId !== sessionId) throw new Error('会话已切换，请重试')"
+        },
+        {
+          "line": 6486,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.capability?.quarantined || backend.capability?.applyPromise) throw new Error('能力运行时尚未确认可用')"
+        },
+        {
+          "line": 6490,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.dispatchLifecycle(backend).generation !== generation) throw new Error('会话已切换，请重试')"
+        },
+        {
+          "line": 6491,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!capabilityEnabled(preferences, 'tool:pion_subagents', 'subagent')) throw new Error('子代理已在全局能力设置中关闭')"
+        },
+        {
+          "line": 6493,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (enabled && (backend.busy || backend.compacting || state.isStreaming || state.isCompacting)) throw new Error('请等待当前执行完成后开启子代理')"
+        },
+        {
+          "line": 6494,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (enabled && this.desiredModes.get(backend.key) === 'plan') throw new Error('计划模式不启用编码子代理')"
+        },
+        {
+          "line": 6496,
+          "kinds": [
+            "reject"
+          ],
+          "text": ": !commands.some((command) => command.name === 'pion-subagents')) throw new Error('当前运行时不支持已确认来源的内置子代理')"
+        },
+        {
+          "line": 6509,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async setMode(mode: AgentMode, nativeGuard?: { assertCurrent(): void; assertIdle(ownBusy?: boolean): void; ownsBackend(): boolean }): Promise<void> {"
+        },
+        {
+          "line": 6510,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard?.assertIdle()"
+        },
+        {
+          "line": 6512,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6514,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!key) throw new Error('没有活动会话')"
+        },
+        {
+          "line": 6520,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')"
+        },
+        {
+          "line": 6522,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard?.assertIdle()"
+        },
+        {
+          "line": 6524,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const currentState = await backend.client.getState().catch(error => { if (nativeGuard) throw error; return null })"
+        },
+        {
+          "line": 6525,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard?.assertIdle()"
+        },
+        {
+          "line": 6526,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 6527,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6530,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| currentState.pendingMessageCount)) throw new Error('Native mode state unverified')"
+        },
+        {
+          "line": 6540,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前会话正在运行，请等待完成或中止后再切换工作模式')"
+        },
+        {
+          "line": 6544,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard?.assertCurrent()"
+        },
+        {
+          "line": 6546,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard?.assertIdle(true)"
+        },
+        {
+          "line": 6547,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 6548,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeGuard && !backend.capability?.planCommandPath) throw new Error('Native plan source unverified')"
+        },
+        {
+          "line": 6551,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Pion 计划模式未加载')"
+        },
+        {
+          "line": 6555,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard.assertCurrent()"
+        },
+        {
+          "line": 6556,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 6565,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard.assertCurrent()"
+        },
+        {
+          "line": 6567,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 6585,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private nativeExistingModelSnapshot?: { assertCurrent(): void; models: { provider: string; id: string }[] }"
+        },
+        {
+          "line": 6591,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { snapshot.assertCurrent() } catch { return null }"
+        },
+        {
+          "line": 6597,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6599,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { backend = this.existingNativeBackend(target) } catch { assertCurrent(); return null }"
+        },
+        {
+          "line": 6607,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6636,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!projection) throw new Error('Generated image branch unavailable')"
+        },
+        {
+          "line": 6638,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6639,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6642,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| backend.liveState !== projection || projection.revision !== revision) throw new Error('Generated image branch changed')"
+        },
+        {
+          "line": 6645,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 6646,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.sessionFile !== scope.sessionPath || state.sessionId !== scope.sessionId) throw new Error('Generated image session changed')"
+        },
+        {
+          "line": 6648,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 6649,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const before = await client.getState(); checkState(before)"
+        },
+        {
+          "line": 6650,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await client.getEntries(); check()"
+        },
+        {
+          "line": 6651,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const after = await client.getState(); checkState(after)"
+        },
+        {
+          "line": 6652,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (before.messageCount !== after.messageCount) throw new Error('Generated image branch changed')"
+        },
+        {
+          "line": 6655,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const current = await client.getEntries(); check()"
+        },
+        {
+          "line": 6657,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Generated image branch changed')"
+        },
+        {
+          "line": 6676,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6683,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6712,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6718,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| JSON.stringify(this.getProjectTrust(cwd)) !== trust) throw new Error('Native mode target retired')"
+        },
+        {
+          "line": 6724,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6726,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.providerMutationInFlight || this.providerReloading || this.newSessionInFlight) throw new Error('Native mode control target inactive')"
+        },
+        {
+          "line": 6727,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (capability && capabilityNeedsApplication(backend)) throw new Error('Native mode control requires capability idle')"
+        },
+        {
+          "line": 6730,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertActive()"
+        },
+        {
+          "line": 6734,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (capability && capabilityNeedsApplication(backend))) throw new Error('Native mode control requires actual idle')"
+        },
+        {
+          "line": 6737,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof enabled !== 'boolean' || pending) throw new Error('Native mode control unavailable')"
+        },
+        {
+          "line": 6738,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 6740,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle()"
+        },
+        {
+          "line": 6744,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertActive()"
+        },
+        {
+          "line": 6757,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 6758,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return { assertCurrent: check, assertMutable: () => assertIdle(), read: () => {"
+        },
+        {
+          "line": 6759,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 6770,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertNativeCommandTarget(backend: BackendRecord): void {"
+        },
+        {
+          "line": 6772,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 6777,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native command host mutation pending')"
+        },
+        {
+          "line": 6783,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6790,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { lease.assertCurrent() } catch { assertCurrent(); return null }"
+        },
+        {
+          "line": 6791,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return { ...lease, assertCurrent: () => { assertCurrent(); lease.assertCurrent() },"
+        },
+        {
+          "line": 6792,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle: ownControl => { assertCurrent(); lease.assertIdle(ownControl) },"
+        },
+        {
+          "line": 6794,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const beforeMutation = () => { assertOperationCurrent(); assertCurrent() }"
+        },
+        {
+          "line": 6801,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6820,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(); this.assertNativeCommandTarget(backend)"
+        },
+        {
+          "line": 6827,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.providerMutationInFlight || this.providerReloading || this.newSessionInFlight) throw new Error('Native command target retired')"
+        },
+        {
+          "line": 6830,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 6831,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.sessionId !== sessionId || state.sessionFile !== path) throw new Error('Native command SDK header changed')"
+        },
+        {
+          "line": 6833,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 6835,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const entries = await client.getEntries(); check()"
+        },
+        {
+          "line": 6838,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const verified = await client.getEntries(); check()"
+        },
+        {
+          "line": 6841,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| state.messageCount !== after.messageCount) throw new Error('Native command branch changed during prepare')"
+        },
+        {
+          "line": 6843,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (after.messageCount !== final.messageCount) throw new Error('Native command branch changed during prepare')"
+        },
+        {
+          "line": 6847,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 6856,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (capability && capabilityNeedsApplication(backend))) throw new Error('Native command requires actual idle')"
+        },
+        {
+          "line": 6864,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const operationCheck = () => { assertOperationCurrent(); check() }"
+        },
+        {
+          "line": 6866,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending) throw new Error('Native command still pending')"
+        },
+        {
+          "line": 6868,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (final.isStreaming !== false || final.isCompacting !== false || final.pendingMessageCount !== 0) throw new Error('Native command SDK idle unverified')"
+        },
+        {
+          "line": 6872,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.isStreaming !== false || current.isCompacting !== false || current.pendingMessageCount !== 0) throw new Error('Native command SDK idle unverified')"
+        },
+        {
+          "line": 6875,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| JSON.stringify(sessionBranch(currentEntries.entries, currentEntries.leafId)) !== JSON.stringify(verifiedBranch)) throw new Error('Native compact branch changed')"
+        },
+        {
+          "line": 6877,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (last.isStreaming !== false || last.isCompacting !== false || last.pendingMessageCount !== 0) throw new Error('Native command SDK idle unverified')"
+        },
+        {
+          "line": 6886,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); (this.nativeCommandReceipts ??= new WeakMap()).set(backend, lease)"
+        },
+        {
+          "line": 6894,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6900,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6903,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| backend.cwd !== cwd || backend.sessionPath !== path || backend.capability?.applyPromise) throw new Error('Session preferences retired')"
+        },
+        {
+          "line": 6910,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.sessionId !== target.sessionId || state.sessionFile !== path) throw new Error('Session preferences identity changed')"
+        },
+        {
+          "line": 6939,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6956,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 6957,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ownsBackend()) throw new Error('Native model target retired')"
+        },
+        {
+          "line": 6959,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        },
+        {
+          "line": 6961,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.sessionId !== sessionId || state.sessionFile !== path) throw new Error('Native model identity unverified')"
+        },
+        {
+          "line": 6964,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        },
+        {
+          "line": 6965,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const state = await client.getState(); assertLease(); assertIdentity(state)"
+        },
+        {
+          "line": 6966,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const catalogue = await client.getAvailableModels(); assertLease()"
+        },
+        {
+          "line": 6971,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        },
+        {
+          "line": 6978,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        },
+        {
+          "line": 6981,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        },
+        {
+          "line": 6987,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const state = await client.getState(); assertLease(); assertIdentity(state)"
+        },
+        {
+          "line": 6992,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        },
+        {
+          "line": 6997,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        },
+        {
+          "line": 6999,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLease()"
+        }
+      ]
+    }
+  ]
+}

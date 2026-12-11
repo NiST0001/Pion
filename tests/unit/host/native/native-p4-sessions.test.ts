@@ -45,6 +45,19 @@ describe('native P4 metadata sessions domain', () => {
     expect(f.organization.update).not.toHaveBeenCalled()
     expect(f.listSessions).toHaveBeenCalledWith(cwd)
   })
+  it('preserves a completed organization write when its display owner retires after publication', async () => {
+    const f = fixture()
+    const ctx = context()
+    let live = true
+    ctx.assertCurrent = () => { if (!live) throw new Error('display retired') }
+    f.organization.update.mockImplementationOnce(async change => {
+      const next = applySessionOrganizationChange(f.state(), change)
+      live = false
+      return next
+    })
+    await expect(f.domain.execute('patch', patch(0, { type: 'createFolder', cwd, id: 'new', name: 'Folder' }), ctx))
+      .resolves.toMatchObject({ organization: { revision: 1 } })
+  })
   it('passes local patches to original Store and preserves unrelated cwd and fields', async () => {
     const f = fixture({ version: 1, revision: 2,
       folders: [{ id: 'foreign', cwd: other, name: 'Other' }], sessions: [{ cwd, path, archived: true, title: 'Saved' }] })
@@ -269,12 +282,12 @@ describe('native P4 source session leases', () => {
     expect(await request).toMatchObject({ phase: 'accepted', displayCurrent: false })
     await shutdown; expect(f.record).toHaveBeenCalledTimes(1)
   })
-  it('keeps rejected actual invocation unknown and refuses replay even after a refresh', async () => {
+  it('reports a rejected invocation locally and permits the next explicit action', async () => {
     const f = sourceFixture(); f.invoke.mockRejectedValueOnce(new Error('RPC result unknown'))
     expect(await f.domain.execute('copy', intent, context())).toMatchObject({ phase: 'unknown' })
     await f.domain.execute('snapshot', {}, context())
-    await expect(f.domain.execute('copy', intent, context())).rejects.toThrow('unknown')
-    expect(f.invoke).toHaveBeenCalledTimes(1)
+    await expect(f.domain.execute('copy', intent, context())).resolves.toMatchObject({ phase: 'accepted' })
+    expect(f.invoke).toHaveBeenCalledTimes(2)
   })
 })
 

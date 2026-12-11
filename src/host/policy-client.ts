@@ -9,8 +9,8 @@ function digest(input: unknown): string { return createHash('sha256').update(JSO
 export function recordPermissionIntent(event: { toolCallId: string; toolName: string; input: unknown }, ctx: { cwd: string }, request?: Omit<Permission, 'canRemember'>) {
   if (!event.input || typeof event.input !== 'object' || typeof event.toolCallId !== 'string' || !event.toolCallId) throw new Error('Missing actual SDK tool admission')
   const entries = intents.get(event.input) ?? new Map()
-  const forced = request && (request.risks.length > 0 || request.toolName === 'codemode' || request.toolName === 'pion_computer_observe' || request.toolName === 'pion_computer_act')
-  entries.set(event.toolCallId, { name: event.toolName, cwd: ctx.cwd, digest: digest(event.input), permission: request ? { ...request, summary: request.summary.slice(0, 180), detail: request.detail.slice(0, 4000), canRemember: !forced,
+  const forced = request && (request.risks.length > 0 || request.toolName === 'codemode')
+  entries.set(event.toolCallId, { name: event.toolName, cwd: ctx.cwd, digest: digest(event.input), permission: request ? { ...request, canRemember: !forced,
     subagent: event.toolCallId.startsWith('subagent-') } : undefined })
   intents.set(event.input, entries)
 }

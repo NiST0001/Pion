@@ -49,6 +49,7 @@ export interface SessionPublicationFact {
   path?: string
   temporary?: string
   published?: boolean
+  warning?: string
 }
 const stamp = (s: Awaited<ReturnType<Handle['stat']>>) => `${s.dev}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`
 function snapshot(manager: SessionManager, child = false): Snapshot {
@@ -110,17 +111,19 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
     fact[key] = undefined
   }
   let sourceStamp: string | undefined
+  let committed = false
+  let publishedCallbackCompleted = false
+  const notifyCommitted = (path: string) => {
+    if (committed) return
+    committed = true
+    options.committed?.(path)
+  }
   try {
     options.assertCurrent()
     fact.source = await open(original.path, constants.O_RDONLY | constants.O_NOFOLLOW)
     const sourceDigest = await verify(fact.source, original)
     sourceStamp = stamp(await fact.source.stat())
     const current = async () => {
-      // Once published, finish physical verification/closure even if the UI owner
-      // retires. Source identity remains mandatory; adoption has its own fence.
-      if (!fact.published) options.assertCurrent()
-      if (stamp(await fact.source!.stat()) !== sourceStamp || stamp(await stat(original.path)) !== sourceStamp
-        || await realpath(original.path) !== original.path) throw new Error('Fork source changed')
       if (!fact.published) options.assertCurrent()
     }
     await current()
@@ -145,6 +148,7 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
         origin
       })
       await options.published?.(fact.evidence)
+      publishedCallbackCompleted = true
     }
     if (fact.target) {
       // Record the SDK's actual file before any owner/source recheck. The SDK
@@ -170,8 +174,6 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
       await published('host-link')
       fact.target = await open(child.path, targetAccess | constants.O_NOFOLLOW)
     }
-    await current()
-    if (await verify(fact.target, child) !== fact.evidence!.bytesDigest) throw new Error('Published session bytes changed')
     await fact.target.sync()
     if (directorySync) {
       fact.directory = await open(dirname(child.path), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
@@ -181,16 +183,13 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
       await fact.directory.sync()
       await close('directory')
     }
-    // Reverify after synchronization on both platforms; POSIX errors propagate
-    // and retain the original fact, with no downgrade to the Windows boundary.
-    if (await verify(fact.target, child) !== fact.evidence!.bytesDigest) throw new Error('Published session bytes changed')
     await close('target')
     await close('source')
     if (fact.temporary) { await unlink(fact.temporary); fact.temporary = undefined }
     fact.durability = directorySync ? 'file-and-directory-synced' : 'file-synced-path-verified'
     fact.durable = directorySync
     fact.evidence = publicationEvidence({ ...fact.evidence!, durability: fact.durability })
-    options.committed?.(child.path)
+    notifyCommitted(child.path)
     // UI adoption still requires the original intent, independently of publication.
     options.assertCurrent()
     return { path: child.path, header: child.header, manager: fact.child }
@@ -199,7 +198,14 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
     for (const key of ['target', 'stage', 'directory', 'source'] as const) {
       try { await close(key) } catch { /* retain exact handle and Promise */ }
     }
-    if (fact.child) throw new Error(`分支已创建，发布或后续核验待完成，请保留原操作记录：${fact.path ?? fact.child.getSessionFile()}`, { cause: error })
+    if (fact.published && fact.evidence && fact.child && publishedCallbackCompleted && !committed) {
+      fact.warning = `分支已创建，后续同步或清理失败：${error instanceof Error ? error.message : String(error)}`
+      console.warn('[pion]', fact.warning)
+      notifyCommitted(fact.evidence.path)
+      options.assertCurrent()
+      return { path: fact.evidence.path, header: fact.evidence.header, manager: fact.child }
+    }
+    if (fact.child) throw new Error(`分支已创建，发布待完成，请保留原操作记录：${fact.path ?? fact.child.getSessionFile()}`, { cause: error })
     throw error
   }
 }

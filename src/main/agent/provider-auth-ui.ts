@@ -12,7 +12,6 @@ import type {
 import { isNativeP4UserCode } from '../../shared/desktop-protocol/native-p4-auth'
 import type { PendingRequestStore } from './pending-requests'
 import type { ProviderAuthOperation } from './types'
-import { EXTENSION_UI_TIMEOUT_MS } from './constants'
 import { safeExternalUrl } from './utils'
 
 interface ProviderAuthUiOptions {
@@ -82,7 +81,7 @@ export class ProviderAuthUi {
     if (!challenge || challenge.receipt !== receipt) throw new Error('认证请求已过期')
     const request = challenge.request
     if (request.method !== 'input' && request.method !== 'select') throw new Error('认证回复无效')
-    if (typeof response.value !== 'string' || response.value.length > 256000
+    if (typeof response.value !== 'string'
       || (request.method === 'select' && !request.options?.includes(response.value))) throw new Error('认证回复无效')
     const pending = this.options.pendingRequests.clearProviderAuthUiRequest(request.id)
     if (!pending || pending.request !== receipt) throw new Error('认证请求已过期')
@@ -132,7 +131,7 @@ export class ProviderAuthUi {
       source: 'provider-auth',
       scope: 'global',
       createdAt,
-      timeoutAt: createdAt + EXTENSION_UI_TIMEOUT_MS
+      timeoutAt: null
     }
     return new Promise<ExtensionUiResponse>((resolveResponse, rejectResponse) => {
       let settled = false
@@ -155,15 +154,10 @@ export class ProviderAuthUi {
       const removeAbortListener = (): void => {
         for (const signal of activeSignals) signal.removeEventListener('abort', abort)
       }
-      const timeout = setTimeout(() => {
-        const pending = this.options.pendingRequests.clearProviderAuthUiRequest(id)
-        pending?.resolve({ cancelled: true })
-      }, EXTENSION_UI_TIMEOUT_MS)
       this.options.pendingRequests.addProviderAuthUi(id, {
         request,
         operationId,
         resolve: settle,
-        timeout,
         removeAbortListener
       })
       this.observeSource()
@@ -179,15 +173,15 @@ export class ProviderAuthUi {
     this.retireDeviceCode(operation)
     const display = (value: string) => code ? value.replaceAll(code, '••••') : value
     const base = {
-      title: display(`${providerName} · ${prompt.message}`).slice(0, 4_000),
-      placeholder: 'placeholder' in prompt && prompt.placeholder ? display(prompt.placeholder).slice(0, 500) : undefined
+      title: display(`${providerName} · ${prompt.message}`),
+      placeholder: 'placeholder' in prompt && prompt.placeholder ? display(prompt.placeholder) : undefined
     }
     if (prompt.type === 'select') {
       const optionIds = new Map<string, string>()
-      const options = prompt.options.slice(0, 200).map((option) => {
+      const options = prompt.options.map((option) => {
         const baseLabel = display(option.description
           ? `${option.label} — ${option.description}`
-          : option.label).slice(0, 4_000)
+          : option.label)
         let label = baseLabel
         let suffix = 2
         while (optionIds.has(label)) label = `${baseLabel} (${suffix++})`
@@ -206,7 +200,7 @@ export class ProviderAuthUi {
       }
       if (!('value' in response)) throw new Error('提供商认证返回了无效选择')
       const selected = optionIds.get(response.value)
-      if (!selected) throw new Error('提供商认证返回了未知选择')
+      if (selected === undefined) throw new Error('提供商认证返回了未知选择')
       return selected
     }
 
@@ -245,14 +239,14 @@ export class ProviderAuthUi {
     if (event.type === 'info') {
       // Device verification already has its own link; progress/info may echo the code.
       if (this.#device) return
-      const links = (event.links ?? []).slice(0, 8).flatMap((link) => {
+      const links = (event.links ?? []).flatMap((link) => {
         const url = safeExternalUrl(link.url)
-        return url ? [{ url, label: link.label?.slice(0, 200) }] : []
+        return url ? [{ url, label: link.label }] : []
       })
       this.setState({
         ...base,
         phase: 'waiting',
-        message: event.message.slice(0, 8_000),
+        message: event.message,
         links: links.length > 0 ? links : base.links
       })
       return
@@ -265,7 +259,7 @@ export class ProviderAuthUi {
       this.setState({
         ...base,
         phase: 'waiting',
-        message: (!replaced && event.instructions?.slice(0, 8_000)) || '请在浏览器中完成登录。',
+        message: (!replaced && event.instructions) || '请在浏览器中完成登录。',
         url: url ?? undefined,
         links: url ? [{ url, label: '打开登录页面' }] : replaced ? [] : base.links
       })
@@ -298,7 +292,7 @@ export class ProviderAuthUi {
     if (!this.#device) this.setState({
       ...base,
       phase: 'waiting',
-      message: event.message.slice(0, 8_000)
+      message: event.message
     })
   }
 

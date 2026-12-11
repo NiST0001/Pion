@@ -1,0 +1,770 @@
+{
+  "id": "S02",
+  "name": "Bridge分段2",
+  "files": [
+    {
+      "file": "src/main/agent/agent-bridge.ts",
+      "lines": 8418,
+      "sha256": "b69d13558cfbb27c3e087f8966871ebcb518acb3836b5058ca705755e0059285",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 869,
+      "start": 1401,
+      "end": 2800,
+      "candidates": [
+        {
+          "line": 1415,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !this.win || this.win.isDestroyed?.() || this.win.webContents.isDestroyed?.() || this.win.webContents.id !== document.windowId) throw new ComputerUseAgentProtocolError('scope-revoked')"
+        },
+        {
+          "line": 1418,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 1424,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& receipt.runId === runId && receipt.backendId === backendId && !receipt.parentId)) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1432,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| receipt.computerUseSource.toolCallId !== request.toolCallId) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1434,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRequestCurrent()"
+        },
+        {
+          "line": 1436,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (request.operation === 'watch') assertRequestCurrent() // Watch starts after its synchronous registration."
+        },
+        {
+          "line": 1441,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRequestCurrent()"
+        },
+        {
+          "line": 1443,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!model || model.provider !== request.provider || model.id !== request.modelId || !model.input?.includes('image')) throw new ComputerUseAgentProtocolError('model-unavailable')"
+        },
+        {
+          "line": 1445,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| typeof state.sessionId !== 'string' || !state.sessionId || state.sessionId.length > 256) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1449,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| identity.sessionPath !== sessionPath || identity.sessionId !== state.sessionId)) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !identity || identity.client !== client || identity.runtimeId !== source.runtimeId || identity.sessionPath !== sessionPath || identity.sessionId !== state.sessionId)) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1465,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "|| [...watches.values()].filter(watch => !watch.released).length >= COMPUTER_USE_AGENT_LIMITS.maxRequests) throw new ComputerUseAgentProtocolError('busy')"
+        },
+        {
+          "line": 1476,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (completed <= COMPUTER_USE_AGENT_LIMITS.maxRequests) break"
+        },
+        {
+          "line": 1493,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCleanupCurrent()"
+        },
+        {
+          "line": 1494,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const denied = (): never => { throw new ComputerUseAgentProtocolError('source-unverified') }"
+        },
+        {
+          "line": 1499,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCleanupCurrent()"
+        },
+        {
+          "line": 1500,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (registrations.get(backend) !== watches || watches!.get(request.requestId) !== registration || !registration.cleanup) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1526,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertCurrent()"
+        },
+        {
+          "line": 1546,
+          "kinds": [
+            "limit"
+          ],
+          "text": "createdAt, timeoutAt: createdAt + TOOL_PERMISSION_TIMEOUT_MS }"
+        },
+        {
+          "line": 1547,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const timeout = setTimeout(() => { this.clearToolPermissionRequest(id) }, TOOL_PERMISSION_TIMEOUT_MS)"
+        },
+        {
+          "line": 1555,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isComputerUseAgentTitle((event as { title?: unknown }).title)) return false"
+        },
+        {
+          "line": 1562,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "watch.cleanup.assertWatchNotInstalled()"
+        },
+        {
+          "line": 1573,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertWorktreeMutationAvailable(): void {"
+        },
+        {
+          "line": 1574,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 1579,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertNativeGitMutationReady(cwd: string): void {"
+        },
+        {
+          "line": 1580,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.includes('\\0')) throw new Error('Exact native Git cwd required')"
+        },
+        {
+          "line": 1582,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (rules.write === 'deny' || rules.shell === 'deny' || rules.external === 'deny') throw new Error('Native Git mutation denied by current policy')"
+        },
+        {
+          "line": 1583,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Native Git project is untrusted')"
+        },
+        {
+          "line": 1584,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertWorktreeMutationAvailable()"
+        },
+        {
+          "line": 1589,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native Git requires actual Agent lifecycle idle')"
+        },
+        {
+          "line": 1601,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native Git requires all backends, queues and checkpoints idle')"
+        },
+        {
+          "line": 1604,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.runStore.hasUnsettledCwdRuns(cwd)) throw new Error('Native Git run ledger is unsettled')"
+        },
+        {
+          "line": 1607,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertHistoryAvailable(allowCapabilityInteraction = false): void {"
+        },
+        {
+          "line": 1608,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')"
+        },
+        {
+          "line": 1609,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!allowCapabilityInteraction && this.capabilitySettings && [...this.backendPool.values()].some(backend => backend.capability?.applyPromise)) throw new Error('能力开关正在应用，请稍后重试')"
+        },
+        {
+          "line": 1610,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.sessionCommandExportInFlight) throw new Error('正在导出会话，请稍后重试')"
+        },
+        {
+          "line": 1611,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.sessionMigrationInFlight) throw new Error('正在迁移会话，请稍后重试')"
+        },
+        {
+          "line": 1614,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.nativeGitMutationLease && !ownNativeMutation) throw new Error('Native Git mutation pending')"
+        },
+        {
+          "line": 1615,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.branchDeletionInFlight && !ownNativeMutation) throw new Error('正在删除分支，请稍后重试')"
+        },
+        {
+          "line": 1616,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.messageRevertInFlight) throw new Error('正在撤销消息，请稍后重试')"
+        },
+        {
+          "line": 1619,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertSessionNotQuarantined(sessionPath?: string): void {"
+        },
+        {
+          "line": 1621,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')"
+        },
+        {
+          "line": 1625,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertSessionLoadAllowed(sessionPath?: string): void {"
+        },
+        {
+          "line": 1626,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(sessionPath)"
+        },
+        {
+          "line": 1628,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('正在归档并删除会话，请稍后重试')"
+        },
+        {
+          "line": 1636,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable(allowCapabilityInteraction)"
+        },
+        {
+          "line": 1649,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(this.activeSessionPath ?? backend?.sessionPath)"
+        },
+        {
+          "line": 1650,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend?.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')"
+        },
+        {
+          "line": 1651,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend?.capability?.applyPromise || backend?.capability?.quarantined) throw new Error('能力开关应用中或实际收尾未知，后端保持隔离')"
+        },
+        {
+          "line": 1686,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!win || win.webContents.id !== ownerId) throw new Error('只允许所属主窗口读取 MCP 状态')"
+        },
+        {
+          "line": 1823,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertNativeNotificationRequest(request: ToolPermissionRequest, context: NotificationSessionContext): void {"
+        },
+        {
+          "line": 1831,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native notification request retired')"
+        },
+        {
+          "line": 1895,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (errors.length) throw new AggregateError(errors, 'Agent 存储初始化失败')"
+        },
+        {
+          "line": 1906,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void {"
+        },
+        {
+          "line": 1914,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 1923,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (errors.length) throw Object.assign(new AggregateError(errors, 'Agent 宿主服务关闭未核验'), { closeUnknown })"
+        },
+        {
+          "line": 2020,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Agent 交互请求已失效')"
+        },
+        {
+          "line": 2029,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPipe()"
+        },
+        {
+          "line": 2031,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工具执行所属 Agent 已退休')"
+        },
+        {
+          "line": 2034,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertScope()"
+        },
+        {
+          "line": 2041,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "return () => { assertScope(); if (this.policyEpoch !== epoch) throw new Error('工具执行授权已过期') }"
+        },
+        {
+          "line": 2046,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工具执行权限元数据缺失或归属不匹配')"
+        },
+        {
+          "line": 2049,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertScope()"
+        },
+        {
+          "line": 2051,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (input.categories.some(category => rules[category] === 'deny')) throw new Error('工具权限策略已拒绝执行')"
+        },
+        {
+          "line": 2056,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (yolo && computerUse) throw new Error('YOLO 模式拒绝 ComputerUse')"
+        },
+        {
+          "line": 2070,
+          "kinds": [
+            "limit"
+          ],
+          "text": "createdAt, timeoutAt: createdAt + TOOL_PERMISSION_TIMEOUT_MS"
+        },
+        {
+          "line": 2076,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}, TOOL_PERMISSION_TIMEOUT_MS)"
+        },
+        {
+          "line": 2085,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!result.allowed) throw new Error('工具执行未获授权')"
+        },
+        {
+          "line": 2089,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertScope()"
+        },
+        {
+          "line": 2091,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工具执行授权已过期')"
+        },
+        {
+          "line": 2101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无效的工具权限决定')"
+        },
+        {
+          "line": 2104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!pending) throw new Error('工具权限请求已结束')"
+        },
+        {
+          "line": 2109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('目录外、敏感路径和高风险操作只能单次允许')"
+        },
+        {
+          "line": 2117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工具权限请求已结束或所属会话已关闭')"
+        },
+        {
+          "line": 2121,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "try { assertPending() } catch (error) { this.clearToolPermissionRequest(requestId); throw error }"
+        },
+        {
+          "line": 2122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!backend) throw new Error('发起请求的 Agent 会话已关闭')"
+        },
+        {
+          "line": 2135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工具权限请求已结束')"
+        },
+        {
+          "line": 2139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('发起请求的 Agent 会话已关闭')"
+        },
+        {
+          "line": 2144,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPending()"
+        },
+        {
+          "line": 2166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!request) throw new Error('交互请求已结束')"
+        },
+        {
+          "line": 2167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!response || typeof response !== 'object') throw new Error('无效的交互响应')"
+        },
+        {
+          "line": 2174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无效的交互响应')"
+        },
+        {
+          "line": 2187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!valid) throw new Error('无效的交互响应')"
+        },
+        {
+          "line": 2200,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('发起请求的 Agent 会话已关闭')"
+        },
+        {
+          "line": 2209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof event !== 'object' || event === null) return false"
+        },
+        {
+          "line": 2222,
+          "kinds": [
+            "reject"
+          ],
+          "text": ") return false"
+        },
+        {
+          "line": 2240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!request.title.startsWith(TOOL_PERMISSION_MARKER)) return false"
+        },
+        {
+          "line": 2244,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!parsed) throw new Error('权限请求元数据无效')"
+        },
+        {
+          "line": 2257,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const timeoutMs = Math.min("
+        },
+        {
+          "line": 2258,
+          "kinds": [
+            "limit"
+          ],
+          "text": "Math.max(typeof request.timeout === 'number' ? request.timeout : TOOL_PERMISSION_TIMEOUT_MS, 1_000),"
+        },
+        {
+          "line": 2259,
+          "kinds": [
+            "limit"
+          ],
+          "text": "TOOL_PERMISSION_TIMEOUT_MS"
+        },
+        {
+          "line": 2274,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutAt: createdAt + timeoutMs"
+        },
+        {
+          "line": 2281,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}, timeoutMs + 250)"
+        },
+        {
+          "line": 2301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof event !== 'object' || event === null) return false"
+        },
+        {
+          "line": 2313,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source.type !== 'extension_ui_request') return false"
+        },
+        {
+          "line": 2314,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['select', 'confirm', 'input', 'editor'].includes(source.method ?? '')) return false"
+        },
+        {
+          "line": 2347,
+          "kinds": [
+            "limit"
+          ],
+          "text": ": EXTENSION_UI_TIMEOUT_MS"
+        },
+        {
+          "line": 2352,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const timeoutMs = question ? question.timeoutMs"
+        },
+        {
+          "line": 2353,
+          "kinds": [
+            "limit"
+          ],
+          "text": ": Math.min(Math.max(requestedTimeout, 1_000), EXTENSION_UI_TIMEOUT_MS)"
+        },
+        {
+          "line": 2365,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutAt: timeoutMs === null ? null : createdAt + timeoutMs,"
+        },
+        {
+          "line": 2368,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const timeout = timeoutMs === null ? undefined : setTimeout(() => {"
+        },
+        {
+          "line": 2382,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}, timeoutMs)"
+        },
+        {
+          "line": 2485,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 2487,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无效的项目信任设置')"
+        },
+        {
+          "line": 2493,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.capability?.quarantined) throw new Error('能力应用收尾未知，未重建项目信任后端')"
+        },
+        {
+          "line": 2495,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.isStreaming) throw new Error('项目中仍有 Agent 正在运行，请先等待完成或中止运行')"
+        },
+        {
+          "line": 2576,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('该消息已开始派发，不能作为未发送消息重发')"
+        }
+      ]
+    }
+  ]
+}

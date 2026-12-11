@@ -15,9 +15,41 @@ pub(super) struct Oneiron {
     hover: [ScalarTransition; 4],
     displayed: [f32; 4],
     selection_fades: [model::SelectionFade; 4 + PROFILE_TABS.len()],
+    indicator_motion: Rc<RefCell<IndicatorMotion>>,
+}
+
+#[derive(Default)]
+struct IndicatorMotion {
+    target: Option<usize>,
+    x: ScalarTransition,
+    width: ScalarTransition,
+    gain: f32,
+}
+
+impl IndicatorMotion {
+    fn sample(&mut self, slot: usize, bounds: Bounds<Pixels>, now: f64, snap: bool, gain: f32) -> (Bounds<Pixels>, bool) {
+        let (x, width) = (bounds.left().as_f32(), bounds.size.width.as_f32());
+        if self.target.is_none() || snap {
+            self.x = ScalarTransition::new(x);
+            self.width = ScalarTransition::new(width);
+        } else {
+            // Retarget from this instant's displayed position, including a rapid reversal.
+            self.x.retarget(now, x, 0.24);
+            self.width.retarget(now, width, 0.24);
+        }
+        self.target = Some(slot);
+        self.gain = self.gain.max(gain);
+        (Bounds::new(point(px(self.x.sample(now)), bounds.top()),
+            gpui::size(px(self.width.sample(now)), bounds.size.height)),
+            self.x.active(now) || self.width.active(now))
+    }
 }
 
 impl Oneiron {
+    pub(super) fn retire_indicator(&mut self) {
+        *self.indicator_motion.borrow_mut() = IndicatorMotion::default();
+    }
+
     pub(super) fn retire_hover(&mut self) {
         self.hover = Default::default();
         self.displayed = Default::default();
@@ -37,6 +69,7 @@ impl TopbarView {
         // Route changes keep the in-flight fade; changing the shell style retires it.
         if enabled != self.oneiron.enabled {
             self.oneiron.selection_fades = Default::default();
+            *self.oneiron.indicator_motion.borrow_mut() = IndicatorMotion::default();
             self.oneiron.retire_hover();
             self.tab_hover = Default::default();
             self.tab_hover_displayed = Default::default();
@@ -132,20 +165,37 @@ impl TopbarView {
         let (selection, animating) = self.oneiron.selection_fades[slot].advance(now, selected, !lit || self.reduced_motion);
         if animating { window.request_animation_frame(); }
         let gain = if lit { selection } else { 0. };
+        let emit = lit && self.ui_lights;
+        let motion = self.oneiron.indicator_motion.clone();
+        if !emit { *motion.borrow_mut() = IndicatorMotion::default(); }
+        let snap = self.reduced_motion;
         let state = self.shared.clone();
         let fallback = selected && !lit;
         let forced = self.forced;
         let indicator = canvas(move |bounds, window, _| {
             let mut state = state.borrow_mut();
-            if let Some(glass) = state.glass {
-                let clip = window.content_mask().bounds.intersect(&Bounds::new(
-                    point(px(glass.x), px(glass.y)), gpui::size(px(glass.width), px(glass.height))));
+            if selected && emit {
+                let mut motion = motion.borrow_mut();
+                let (Some(glass), Some(clip)) = (state.glass, state.glass_clip) else {
+                    *motion = IndicatorMotion::default();
+                    return;
+                };
+                // Destination eligibility follows its own visible tab; travel
+                // across Home / scroller / Settings follows the outer bar clip.
+                let destination = bounds.intersect(&window.content_mask().bounds);
+                if destination.size.width <= destination.size.height || destination.is_empty() {
+                    *motion = IndicatorMotion::default();
+                    return;
+                }
+                let (bounds, moving) = motion.sample(slot, destination, now, snap, gain);
+                if moving { window.request_animation_frame(); }
+                state.animating |= moving;
                 state.lights.extend(indicator_light(slot, bounds, clip,
-                    [glass.viewport_width, glass.viewport_height], gain));
+                    [glass.viewport_width, glass.viewport_height], glass.y + glass.height, motion.gain));
             }
         }, move |bounds, _, window, _| {
             if fallback { window.paint_quad(gpui::fill(bounds, rgb(if forced { 0xffffff } else { 0xef7e3f }))); }
-        }).absolute().left(px(inset)).right(px(inset)).bottom(px(22.)).h(px(2.));
+        }).absolute().left(px(inset)).right(px(inset)).bottom(px(0.)).h(px(2.));
         (selection, indicator)
     }
 }
@@ -154,6 +204,24 @@ pub(super) fn selected_title_ink(base: gpui::Rgba, selection: f32) -> gpui::Rgba
     let mut near_white = rgb(0xfffaf4);
     near_white.a = selection;
     base.blend(near_white)
+}
+
+#[cfg(test)]
+#[test]
+fn indicator_slide_reverses_from_current_position_and_reduced_motion_snaps() {
+    let bounds = |x, width| Bounds::new(point(px(x), px(89.)), gpui::size(px(width), px(2.)));
+    let mut motion = IndicatorMotion::default();
+    assert_eq!(motion.sample(0, bounds(20., 48.), 0., false, 1.).0.left(), px(20.));
+    motion.sample(4, bounds(140., 72.), 0.1, false, 0.);
+    let midpoint = motion.sample(4, bounds(140., 72.), 0.22, false, 0.).0;
+    assert!(midpoint.left() > px(20.) && midpoint.left() < px(140.));
+    let reversed = motion.sample(0, bounds(20., 48.), 0.22, false, 0.).0;
+    assert_eq!(midpoint, reversed);
+    assert_eq!(motion.gain, 1.);
+    assert_eq!(motion.sample(0, bounds(20., 48.), 0.46, false, 1.).0, bounds(20., 48.));
+    let (snap, active) = motion.sample(4, bounds(140., 72.), 0.47, true, 1.);
+    assert_eq!(snap, bounds(140., 72.));
+    assert!(!active);
 }
 
 #[cfg(test)]
@@ -173,14 +241,87 @@ fn selection_brightens_tab_and_link_ink_without_changing_opacity() {
     }
 }
 
-fn indicator_light(slot: usize, bounds: Bounds<Pixels>, clip: Bounds<Pixels>, viewport: [f32; 2], gain: f32) -> Option<UiLight> {
+fn indicator_light(slot: usize, bounds: Bounds<Pixels>, clip: Bounds<Pixels>, viewport: [f32; 2], bottom: f32, gain: f32) -> Option<UiLight> {
     let radius = bounds.size.height * 0.5;
-    let y = (bounds.top() + radius).as_f32();
+    let y = bottom - radius.as_f32();
     let (l, r) = (bounds.left() + radius, bounds.right() - radius);
     if !(r > l && radius > px(0.)) { return None; }
     UiLight::graded_segment(9040 + slot as u64, [l.as_f32(), y], [r.as_f32(), y], viewport,
         [1., 0.23, 0.025], bounds.size.height.as_f32(), [1.65 * gain; 2])?
         .clipped_to([clip.left().as_f32(), clip.top().as_f32(), clip.right().as_f32(), clip.bottom().as_f32()])
+        .map(UiLight::upward)
+}
+
+#[cfg(test)]
+#[test]
+fn indicator_crosses_real_nav_regions_without_losing_its_source() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let shared = TopbarState::default();
+        let win = cx.open_window(gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)), gpui::size(px(680.), px(480.))))),
+            ..Default::default()
+        }, |window, cx| {
+            let dock = DockHandle::default();
+            dock.use_profile();
+            cx.new(|cx| {
+                let mut view = TopbarView::new(window, cx, shared.clone(), false, dock,
+                    Box::new(|_, _, _| {}), Box::new(|_, _, _| panic!("unexpected close")));
+                view.headless_presented = true;
+                view.set_oneiron(true, true, false, cx);
+                view.set_oneiron_navigation(Rc::new(|_, _, _, _| {}), cx);
+                view
+            })
+        }).unwrap();
+        gpui::AnyWindowHandle::from(win).update(cx, |root, window, cx| {
+            let tabs = root.downcast::<TopbarView>().ok().unwrap();
+            let lights_enabled = std::cell::Cell::new(true);
+            let scroll = std::cell::Cell::new(None);
+            let mut draw = |time: f64, home: bool, settings: bool| {
+                tabs.update(cx, |tabs, cx| {
+                    tabs.set_ui_lights_enabled(lights_enabled.get(), cx);
+                    if let Some(x) = scroll.take() { tabs.tab_scroll.set_offset(point(px(x), px(0.))); }
+                    tabs.started = Instant::now() - Duration::from_secs_f64(time);
+                    tabs.set_oneiron(true, home, false, cx);
+                    tabs.advance(window, false, false, settings, cx);
+                    cx.notify();
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                shared.borrow().lights.clone()
+            };
+            draw(0., true, false);
+            let home = draw(0.5, true, false);
+            assert_eq!(home.len(), 1);
+            let first = draw(1., false, false);
+            assert_eq!(first.len(), 1, "target scroll clip retired the traveling Home-to-Chat light");
+            assert_eq!(first[0].center, home[0].center);
+            let middle = draw(1.12, false, false);
+            assert_eq!(middle.len(), 1);
+            let chat = draw(1.3, false, false);
+            assert_eq!(chat.len(), 1);
+            assert!(home[0].center[0] < middle[0].center[0] && middle[0].center[0] < chat[0].center[0]);
+            let start = draw(2., false, true);
+            assert_eq!(start.len(), 1, "Settings must retain the same traveling source");
+            assert_eq!(start[0].center, chat[0].center);
+            assert_eq!(draw(2.12, false, true).len(), 1);
+            assert_eq!(draw(2.3, false, true).len(), 1);
+            draw(3., false, false);
+            assert_eq!(draw(3.3, false, false).len(), 1);
+            scroll.set(Some(-1000.));
+            assert!(draw(3.4, false, false).is_empty(), "a fully scrolled-out destination must retire the light");
+            lights_enabled.set(false);
+            scroll.set(Some(0.));
+            assert!(draw(3.5, false, false).is_empty(), "lights-off keeps text feedback without lamp work");
+            assert!(tabs.read(cx).oneiron.indicator_motion.borrow().target.is_none());
+            for light in home.into_iter().chain(first).chain(middle).chain(chat).chain(start) {
+                assert_eq!(light.center[1] + 1., TOPBAR_HEIGHT);
+                eprintln!("TOPBAR_NAV center={:?} shape={:?}", light.center, light.shape);
+            }
+        }).unwrap();
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
 }
 
 #[cfg(test)]
@@ -188,15 +329,15 @@ fn indicator_light(slot: usize, bounds: Bounds<Pixels>, clip: Bounds<Pixels>, vi
 fn indicator_uses_the_measured_stroke_and_clips_the_finite_source() {
     let bounds = Bounds::new(point(px(20.), px(67.)), gpui::size(px(48.), px(2.)));
     let clip = Bounds::new(point(px(30.), px(0.)), gpui::size(px(100.), px(91.)));
-    let lamp = indicator_light(4, bounds, clip, [200., 160.], 1.).unwrap();
-    assert_eq!(lamp.center, [21., 68.]);
+    let lamp = indicator_light(4, bounds, clip, [200., 160.], 91., 1.).unwrap();
+    assert_eq!(lamp.center, [21., 90.]);
     assert_eq!(lamp.power, 1.65);
-    assert!(matches!(lamp.shape, pion_raytrace_lab::ui_material::UiLightShape::ClippedSegment {
-        end: [67., 68.], stroke: 2., clip: [30., 0., 130., 91.], ..
+    assert!(matches!(lamp.shape, pion_raytrace_lab::ui_material::UiLightShape::UpwardSegment {
+        end: [67., 90.], stroke: 2., clip: Some([30., 0., 130., 91.]), ..
     }));
-    assert!(indicator_light(4, bounds, clip, [200., 160.], 0.).is_none());
+    assert!(indicator_light(4, bounds, clip, [200., 160.], 91., 0.).is_none());
     let outside = Bounds::new(point(px(80.), px(0.)), gpui::size(px(100.), px(91.)));
-    assert!(indicator_light(4, bounds, outside, [200., 160.], 1.).is_none());
+    assert!(indicator_light(4, bounds, outside, [200., 160.], 91., 1.).is_none());
 }
 
 fn wordmark(compact: bool, ink: gpui::Rgba, accent: gpui::Rgba) -> impl IntoElement {

@@ -1,0 +1,1669 @@
+{
+  "id": "S22",
+  "name": "生图传输和发布",
+  "files": [
+    {
+      "file": "src/main/agent/codex-image-transport.ts",
+      "lines": 497,
+      "sha256": "8b13561568172deab643dfc1082a544fa9d061704b1c5f588dcb37c51351eef5",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 96,
+      "start": 1,
+      "end": 497,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "CODEX_IMAGE_MODEL_OPTIONS, MAX_IMAGE_REFERENCES, MAX_IMAGE_REFERENCE_BYTES,"
+        },
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "MAX_IMAGE_REFERENCE_TOTAL_BYTES, MAX_IMAGE_REFERENCE_TOTAL_PIXELS,"
+        },
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "MAX_IMAGE_REQUEST_DIMENSION, MAX_IMAGE_REQUEST_PIXELS,"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const CODEX_IMAGE_TIMEOUT_MS = 5 * 60_000"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_CODEX_IMAGE_JSON_BYTES = 24 * 1024 * 1024"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_GENERATED_IMAGE_BYTES = 16 * 1024 * 1024"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_GENERATED_IMAGE_DIMENSION = 4096"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_GENERATED_IMAGE_PIXELS = 16_000_000"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_PROMPT_LENGTH = 16_000"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_ERROR_BODY_BYTES = 16 * 1024"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs?: number"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "export function checkedImageTimeout(value = CODEX_IMAGE_TIMEOUT_MS): number {"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(value) || value < 1 || value > CODEX_IMAGE_TIMEOUT_MS) throw new Error('图片请求超时必须在 1 毫秒至 5 分钟之间。')"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function checkImageAbort(signal: AbortSignal): void {"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted) throw imageAbortError(signal)"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export function createImageAbortScope(parent: AbortSignal | undefined, timeoutMs: number): ImageAbortScope {"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "const deadline = checkedImageTimeout(timeoutMs)"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "limit"
+          ],
+          "text": "async function readBoundedBody(response: Response, signal: AbortSignal, maxBytes: number): Promise<string> {"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (length && /^\\d+$/.test(length) && Number(length) > maxBytes) {"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new CodexImageError('protocol', '图片服务响应超过安全大小限制。')"
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!response.body) throw new CodexImageError('protocol', '图片服务返回了空响应。')"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const bytes = Buffer.allocUnsafe(maxBytes)"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (++reads > 65_536) throw new CodexImageError('protocol', '图片服务响应分片过多，已停止读取。')"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (chunk.value.byteLength > maxBytes - used) throw new CodexImageError('protocol', '图片服务响应超过安全大小限制。')"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const RATE_LIMIT_CODES = new Set(['rate_limit', 'rate_limit_error', 'rate_limit_exceeded'])"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const SAFE_EDIT_ERROR_CODES = new Set([...QUOTA_CODES, ...ENTITLEMENT_CODES, ...RATE_LIMIT_CODES, ...UNSUPPORTED_MODEL_CODES])"
+        },
+        {
+          "line": 211,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (status === 429 || (status < 500 && codes.some((code) => RATE_LIMIT_CODES.has(code)))) return new CodexImageError('rate_limit', `Codex 图片生成请求过于频繁，请稍后由用户决定是否重试。${suffix}`)"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!bytes.byteLength || bytes.byteLength > MAX_GENERATED_IMAGE_BYTES) throw new CodexImageError('protocol', '生成的原图超过 16 MiB 安全限制。')"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: MAX_GENERATED_IMAGE_DIMENSION, maxPixels: MAX_GENERATED_IMAGE_PIXELS,"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!dimensions) throw new CodexImageError('protocol', '图片服务未返回有效静态 PNG，或原图尺寸超过 4096 像素/边、1600 万像素限制。')"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertGeneratedPngData(bytes, dimensions) }"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch { throw new CodexImageError('protocol', '图片服务返回的 PNG 数据不完整、损坏或超过解码安全限制。') }"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateImagePrompt(prompt: unknown): asserts prompt is string {"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > MAX_IMAGE_PROMPT_LENGTH) throw new Error(`图片提示词不能为空，且不得超过 ${MAX_IMAGE_PROMPT_LENGTH} 个字符。`)"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offset >= bytes.length) return false"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entropyBytes) return false"
+        },
+        {
+          "line": 263,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offset + 2 > bytes.length || bytes[offset++] !== 0xff) return false"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offset >= bytes.length) return false"
+        },
+        {
+          "line": 270,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (marker === 0xd8 || marker === 0 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) return false"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offset + 2 > bytes.length) return false"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (length < 2 || length > bytes.length - offset) return false"
+        },
+        {
+          "line": 276,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (frame || hasScan || length < 8) return false"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| view.getUint16(offset + 5) !== dimensions.width) return false"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (sampling & 15) < 1 || (sampling & 15) > 4 || bytes[start + 2] > 3) return false"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!frame || length < 6) return false"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (count < 1 || count > components.size || length !== 6 + 2 * count) return false"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!components.has(id) || selected.has(id) || (tables >> 4) > 3 || (tables & 15) > 3) return false"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (start > stop || stop > 63 || (approximation >> 4) > 13 || (approximation & 15) > 13) return false"
+        },
+        {
+          "line": 308,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (frame !== 0xc2 && (start !== 0 || stop !== 63 || approximation !== 0)) return false"
+        },
+        {
+          "line": 310,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| ((approximation >> 4) !== 0 && (approximation >> 4) !== (approximation & 15) + 1))) return false"
+        },
+        {
+          "line": 314,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (length !== 4) return false // DRI"
+        },
+        {
+          "line": 316,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false // DHT, DQT, COM and APPn have bounded segment envelopes."
+        },
+        {
+          "line": 320,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ArrayBuffer.isView(value) || !(value instanceof Uint8Array)) throw new Error('参考图片快照必须包含 Uint8Array 字节。')"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { throw new Error('参考图片快照字节不可读取。') }"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!bytes.byteLength || bytes.byteLength > MAX_IMAGE_REFERENCE_BYTES) throw new Error('每张参考图片必须非空且不超过 8 MiB。')"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "limit"
+          ],
+          "text": "bytes: Uint8Array, mimeType: 'image/png' | 'image/jpeg', remainingPixels = MAX_IMAGE_REFERENCE_TOTAL_PIXELS"
+        },
+        {
+          "line": 344,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') throw new Error('参考图片仅支持 PNG/JPEG。')"
+        },
+        {
+          "line": 346,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: MAX_IMAGE_REQUEST_DIMENSION, maxPixels: MAX_IMAGE_REQUEST_PIXELS,"
+        },
+        {
+          "line": 349,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!dimensions) throw new Error('参考图片格式无效、MIME 不符或超过 4096 像素/边、1600 万像素限制。')"
+        },
+        {
+          "line": 352,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (dimensions.width * dimensions.height > remainingPixels) throw new Error('参考图片总像素不能超过 1600 万。')"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertGeneratedPngData(view, dimensions) }"
+        },
+        {
+          "line": 355,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch { throw new Error('参考 PNG 数据不完整、损坏或超过解码安全限制。') }"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('参考 JPEG 结构不完整或不受支持；必须以完整 EOI 结束。')"
+        },
+        {
+          "line": 365,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Object.keys(value).some((key) => !allowed.includes(key))) throw new Error(message)"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateImagePrompt(prompt)"
+        },
+        {
+          "line": 383,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Array.isArray(references) || references.length > MAX_IMAGE_REFERENCES) throw new Error('参考图片快照必须是至多 5 张图片的数组。')"
+        },
+        {
+          "line": 386,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reference.mimeType !== 'image/png' && reference.mimeType !== 'image/jpeg') throw new Error('参考图片仅支持 PNG/JPEG。')"
+        },
+        {
+          "line": 389,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (totalBytes > MAX_IMAGE_REFERENCE_TOTAL_BYTES) throw new Error('参考图片总字节数不能超过 16 MiB。')"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const dimensions = inspectReferenceImage(snapshot, reference.mimeType, MAX_IMAGE_REFERENCE_TOTAL_PIXELS - totalPixels)"
+        },
+        {
+          "line": 394,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (dimensions.width !== reference.width || dimensions.height !== reference.height) throw new Error('参考图片快照尺寸与实际字节不符。')"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(body, 'utf8') > MAX_CODEX_IMAGE_JSON_BYTES) throw new Error('图片请求 JSON 超过 24 MiB 安全限制。')"
+        },
+        {
+          "line": 411,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "const timeoutMs = checkedImageTimeout(options.timeoutMs)"
+        },
+        {
+          "line": 414,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (inFlight) throw new CodexImageError('protocol', '此后端仍有未结束的图片认证、请求或响应读取，请等待实际收尾。')"
+        },
+        {
+          "line": 418,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const scope = createImageAbortScope(parentSignal, timeoutMs)"
+        },
+        {
+          "line": 424,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 430,
+          "kinds": [
+            "limit"
+          ],
+          "text": "resolved = await options.getAuth({ signal: new AbortController().signal, minOAuthValidityMs: CODEX_IMAGE_TIMEOUT_MS })"
+        },
+        {
+          "line": 432,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 433,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new CodexImageError('login', '无法刷新 Codex 登录，请在设置中重新登录 OpenAI Codex。')"
+        },
+        {
+          "line": 435,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 438,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!token || !accountId) throw new CodexImageError('login', '请先在设置中登录 OpenAI Codex 订阅账号；此工具不使用 API key 或付费 API 回退。')"
+        },
+        {
+          "line": 456,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 461,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new CodexImageError('protocol', '图片服务返回了重定向，已拒绝跟随其他地址。')"
+        },
+        {
+          "line": 465,
+          "kinds": [
+            "limit"
+          ],
+          "text": "try { body = await readBoundedBody(response, signal, MAX_ERROR_BODY_BYTES) }"
+        },
+        {
+          "line": 466,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "catch { checkImageAbort(signal) }"
+        },
+        {
+          "line": 467,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw providerFailure(response.status, body, [token, accountId, prompt], requestedModel, editing)"
+        },
+        {
+          "line": 471,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new CodexImageError('protocol', '图片服务未返回 JSON 图片响应。')"
+        },
+        {
+          "line": 473,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const body = await readBoundedBody(response, signal, MAX_CODEX_IMAGE_JSON_BYTES)"
+        },
+        {
+          "line": 476,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch { throw new CodexImageError('protocol', '图片服务返回了无效 JSON。') }"
+        },
+        {
+          "line": 478,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(data) || data.length !== 1 || !data[0] || typeof data[0] !== 'object') throw new CodexImageError('protocol', '图片服务没有返回单张 PNG；不会下载外部图片地址。')"
+        },
+        {
+          "line": 480,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const bytes = decodeImageBase64(encoded, MAX_GENERATED_IMAGE_BYTES)"
+        },
+        {
+          "line": 481,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!bytes) throw new CodexImageError('protocol', '图片服务返回了无效 base64，或原图超过 16 MiB 安全限制。')"
+        },
+        {
+          "line": 483,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 491,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new CodexImageError(safe.kind, `${safe.message}${dispatched ? ` ${UNCERTAIN_USAGE}` : ''}`)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/generated-image-bridge-receipt.ts",
+      "lines": 86,
+      "sha256": "d96c0076677b18e3424503b8ec19285e0107a21494e202ec296fe7aaf3a8c5a6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 86,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "entries: SessionEntry[]; leafId: string | null; assertCurrent(): void"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = () => { guard(); assertCurrent() }"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const current = () => { check(); branchCurrent() }"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (transferId !== undefined || !Number.isSafeInteger(nonce) || nonce < 1) throw new Error('Invalid generated image transfer identity')"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Generated image append source unverified')"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!leafId) return false"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ids.has(entry.id)) return false"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entry.type === 'context_edit' && (entry.targetId === binding.assistantEntryId || entry.targetId === binding.resultEntryId)) return false"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (assistant !== -1 || entry.id !== binding.assistantEntryId || part.name !== TOOL) return false"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result !== -1 || entry.id !== binding.resultEntryId || message.toolName !== TOOL || message.isError !== false) return false"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/generated-image-bytes.ts",
+      "lines": 13,
+      "sha256": "3c3df1e16055d6795f47d8ef59f5dbe81c164a6b2a7d7128d71675058cda17c2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 13,
+      "candidates": [
+        {
+          "line": 1,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { GENERATED_PNG_VALIDATION_LIMITS } from './png-validation'"
+        },
+        {
+          "line": 6,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ArrayBuffer.isView(value) || !(value instanceof Uint8Array)) throw new Error('Invalid generated PNG bytes')"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (view.byteLength < 57 || view.byteLength > GENERATED_PNG_VALIDATION_LIMITS.maxBytes) throw new Error('Invalid generated PNG byte size')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/generated-image-provenance.ts",
+      "lines": 169,
+      "sha256": "5232a2428ce47e0d0728ea9d3f180330df5a46e8c607621ee3d16846d5ffdbb9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 169,
+      "candidates": [
+        {
+          "line": 49,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const matches = () => checks.every(check => check())"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/image-generation.ts",
+      "lines": 514,
+      "sha256": "2be46457553a0dadf2319e07208aff3ca6a7eba5b6c4e06710b6fa0e34ccb6d2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 514,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "MAX_IMAGE_REFERENCES, MAX_IMAGE_REFERENCE_PATH_LENGTH, resolveCodexImageRequestModel,"
+        },
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { decodeImageBase64, inspectRasterImage, MAX_TOOL_IMAGE_BASE64_LENGTH, MAX_TOOL_IMAGE_BYTES, MAX_TOOL_IMAGE_DIMENSION } from '../../shared/tool-images'"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "createImageAbortScope, inspectGeneratedPng, MAX_IMAGE_PROMPT_LENGTH, validateImagePrompt,"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "limit"
+          ],
+          "text": "prompt: Type.String({ minLength: 1, maxLength: MAX_IMAGE_PROMPT_LENGTH, description: 'Image generation or edit instruction. References must be explicit project-relative files, never inline image data or remote URLs.' }),"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "limit"
+          ],
+          "text": "path: Type.String({ minLength: 1, maxLength: 1024, description: 'Required workspace-relative .png output path, using / separators. Creates controlled parent directories; never overwrites an existing file.' }),"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "limit"
+          ],
+          "text": "size: Type.Optional(Type.String({ maxLength: 9, pattern: '^(?:auto|[1-9][0-9]{0,3}x[1-9][0-9]{0,3})$',"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "limit"
+          ],
+          "text": "referenced_image_paths: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: MAX_IMAGE_REFERENCE_PATH_LENGTH }), {"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxItems: MAX_IMAGE_REFERENCES,"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/image-inputs.ts",
+      "lines": 302,
+      "sha256": "b75bbf38287e692fcabc569586fcde34129e82bec5d1c52f65afdc29a1cafa8c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 62,
+      "start": 1,
+      "end": 302,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "MAX_IMAGE_REFERENCE_BYTES, MAX_IMAGE_REFERENCE_TOTAL_BYTES, MAX_IMAGE_REFERENCE_TOTAL_PIXELS,"
+        },
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "MAX_IMAGE_REQUEST_DIMENSION, validateImageReferencePaths"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { checkImageAbort(signal) }"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Number.isSafeInteger(constants.O_NONBLOCK) || constants.O_NONBLOCK <= 0) throw new ImageInputError('flags')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (dev === undefined || ino === undefined || dev <= 0n || ino <= 0n) throw new ImageInputError(kind)"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !isAbsolute(value.cwd) || !isAbsolute(value.root) || /\\x00/.test(value.cwd + value.root) || !value.rootIdentity) throw new ImageInputError('root')"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isFile() || stat.isDirectory() || stat.isSymbolicLink()) throw new ImageInputError('file')"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (size === undefined || size < 1n || size > BigInt(MAX_IMAGE_REFERENCE_BYTES)) throw new ImageInputError('bytes')"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (mtimeNs === undefined || ctimeNs === undefined) throw new ImageInputError('file')"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertFile(stat: ImageInputFileStat, expected?: FileSnapshot): FileSnapshot {"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (expected && !sameFile(snapshot, expected)) throw new ImageInputError('changed')"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isDirectory() || stat.isSymbolicLink()) throw new ImageInputError(kind)"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (expected && !sameIdentity(current, expected)) throw new ImageInputError(kind)"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!samePath(resolve(await files.realpath(path)), path)) throw new ImageInputError(kind)"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sameIdentity(before, after)) throw new ImageInputError(kind)"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async function checkRoot(files: ImageInputFileSystem, root: CapturedRoot, signal: AbortSignal): Promise<void> {"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!samePath(resolve(await files.realpath(root.cwd)), root.root)) throw new ImageInputError('root')"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!withinRoot(root.root, path)) throw new ImageInputError('paths')"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const file = assertFile(await files.lstat(path), expected?.file)"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!samePath(resolve(await files.realpath(path)), path)) throw new ImageInputError('file')"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertFile(await files.lstat(path), file)"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkRoot(files, root, signal)"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_READ_OPERATIONS = 65_536"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (code === 'EINVAL' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'ENOSYS') throw new ImageInputError('flags')"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 204,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 205,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const opened = assertFile(await handle.stat(), before.file)"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 211,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (++reads > MAX_READ_OPERATIONS) throw new ImageInputError('read')"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!result || !Number.isSafeInteger(result.bytesRead) || result.bytesRead < 1 || result.bytesRead > length) throw new ImageInputError('read')"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!end || end.bytesRead !== 0) throw new ImageInputError('read')"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertFile(await handle.stat(), opened)"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch { throw new ImageInputError('close') }"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (before.file.size > MAX_IMAGE_REFERENCE_TOTAL_BYTES - totalBytes) throw new ImageInputError('bytes')"
+        },
+        {
+          "line": 250,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const remainingPixels = MAX_IMAGE_REFERENCE_TOTAL_PIXELS - totalPixels"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: MAX_IMAGE_REQUEST_DIMENSION, maxPixels: remainingPixels,"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!dimensions) throw new ImageInputError('raster')"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { normalized = validateImageReferencePaths(paths) }"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch { throw new ImageInputError('paths') }"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkImageAbort(signal)"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readerOperationInFlight) throw new ImageInputError('busy')"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".catch((error: unknown) => { throw safeError(error, signal) })"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { throw safeError(error, signal) }"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/png-validation.ts",
+      "lines": 351,
+      "sha256": "b744f5a461290afaa4a03ba9ed111243bd91ef3d5eb558933a22ae93eb98e444",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 40,
+      "start": 1,
+      "end": 351,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PNG_BYTES = 16 * 1024 * 1024"
+        },
+        {
+          "line": 7,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_DIMENSION = 4096"
+        },
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PIXELS = 16_000_000"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_INFLATED_BYTES = 128 * 1024 * 1024"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_METADATA_STREAM_BYTES = 1024 * 1024"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_METADATA_TOTAL_BYTES = 4 * 1024 * 1024"
+        },
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_METADATA_CHUNKS = 64"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const GENERATED_PNG_VALIDATION_LIMITS = Object.freeze({"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxBytes: MAX_PNG_BYTES, maxDimension: MAX_DIMENSION, maxPixels: MAX_PIXELS,"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxInflatedBytes: MAX_INFLATED_BYTES, maxMetadataStreamBytes: MAX_METADATA_STREAM_BYTES,"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxMetadataTotalBytes: MAX_METADATA_TOTAL_BYTES, maxMetadataChunks: MAX_METADATA_CHUNKS"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export type GeneratedPngValidationLimits = { readonly [Key in keyof typeof GENERATED_PNG_VALIDATION_LIMITS]: number }"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Invalid generated PNG: ${reason}`)"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "limit"
+          ],
+          "text": "type RasterLimits = Pick<GeneratedPngValidationLimits, 'maxDimension' | 'maxPixels' | 'maxInflatedBytes'>"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "function assertDimensions(width: number, height: number, limits: RasterLimits = GENERATED_PNG_VALIDATION_LIMITS): void {"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| width > limits.maxDimension || height > limits.maxDimension || width * height > limits.maxPixels) invalid('dimensions exceed the original-image limits')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertDimensions(width, height, limits)"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "limit"
+          ],
+          "text": "function inflateComplete(data: Buffer, maxOutputLength: number, label: string, allocationLimit = MAX_INFLATED_BYTES): Buffer {"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!data.length || maxOutputLength < 1 || maxOutputLength > allocationLimit) invalid(`${label} has an invalid inflate budget`)"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "limit"
+          ],
+          "text": "result = inflateSync(data, { maxOutputLength, info: true }) as unknown as typeof result"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Buffer.isBuffer(result.buffer) || result.buffer.length > maxOutputLength"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const remaining = Math.min(MAX_METADATA_STREAM_BYTES, MAX_METADATA_TOTAL_BYTES - budget.bytes)"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertMetadata(type: string, data: Buffer, budget: MetadataBudget): void {"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (++budget.chunks > MAX_METADATA_CHUNKS) invalid('too many text/profile metadata chunks')"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (languageEnd < 0 || translatedEnd < 0 || translatedEnd - languageStart > MAX_METADATA_STREAM_BYTES) invalid('invalid iTXt header')"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertScanlines(data: Buffer, passes: Pass[], header: Header, paletteEntries: number): void {"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "function assertSampleValues(data: Buffer, maxValue: number): void {"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (data.readUInt16BE(offset) > maxValue) invalid('ancillary sample exceeds the IHDR bit depth')"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "export function assertGeneratedPngData(bytes: Uint8Array, dimensions: { width: number; height: number }, limits: RasterLimits = GENERATED_PNG_VALIDATION_LIMITS): void {"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertDimensions(dimensions.width, dimensions.height, limits)"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (bytes.byteLength < 57 || bytes.byteLength > MAX_PNG_BYTES) invalid('invalid original-image byte size')"
+        },
+        {
+          "line": 285,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSampleValues(data, 2 ** header.bitDepth - 1)"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSampleValues(data, 2 ** header.bitDepth - 1)"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const maxBits = header.colorType === 3 ? 8 : header.bitDepth"
+        },
+        {
+          "line": 308,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (length !== samples || data.some((value) => value < 1 || value > maxBits)) invalid('invalid sBIT')"
+        },
+        {
+          "line": 322,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertMetadata(type, data, metadataBudget)"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertMetadata(type, data, metadataBudget)"
+        },
+        {
+          "line": 336,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 1 || expectedBytes > limits.maxInflatedBytes) invalid('raster exceeds the decode allocation budget')"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const scanlines = inflateComplete(compressed, expectedBytes, 'IDAT', limits.maxInflatedBytes)"
+        },
+        {
+          "line": 349,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertScanlines(scanlines, passes, header, paletteEntries)"
+        }
+      ]
+    }
+  ]
+}

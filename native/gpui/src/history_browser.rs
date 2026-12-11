@@ -436,6 +436,7 @@ impl HistoryBrowser {
                 self.error = Some("invalid history window"); return false;
             }
             self.chat.apply_history_summaries(projected.thinking_summaries, source_changed);
+            self.chat.apply_history_costs(projected.costs, source_changed);
             self.chat.replace_history_errors(projected.assistant_errors);
             if source_changed {
                 self.index_pager = None;
@@ -539,6 +540,7 @@ impl HistoryBrowser {
     pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.display_chat().assistant_error(id) }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&crate::chat_state::ThinkingSummary> { self.display_chat().thinking_summary(id) }
     pub fn render_key(&self, id: &EntryId) -> Option<u64> { self.display_chat().render_key(id) }
+    pub fn message_cost(&self, id: &EntryId) -> Option<crate::chat_state::MessageCost> { self.display_chat().message_cost(id) }
     pub fn message_time(&self, id: &EntryId) -> Option<&crate::conversation_time::MessageTime> { self.display_chat().message_time(id) }
     pub fn turn_time(&self, id: &EntryId) -> Option<&crate::conversation_time::TurnTiming> { self.chat.turn_time(id) }
     pub fn history_tool_calls(&self) -> &[ToolCallReceipt] {

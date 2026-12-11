@@ -8,11 +8,8 @@ export function validateSubagentModelSelection(value: unknown): SubagentModelSel
   if (value === null) return null
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('子代理模型格式无效')
   const input = value as Record<string, unknown>
-  if (!Object.prototype.hasOwnProperty.call(input, 'provider') || !Object.prototype.hasOwnProperty.call(input, 'id')
-    || Object.keys(input).some((key) => key !== 'provider' && key !== 'id')) throw new Error('子代理模型仅接受 provider 和 id')
-  const valid = (text: unknown, max: number): text is string => typeof text === 'string'
-    && text.length > 0 && text.length <= max && !/[\s\u0000-\u001f\u007f]/u.test(text)
-  if (!valid(input.provider, 128) || !valid(input.id, 256)) throw new Error('子代理模型 provider/id 无效')
+  const valid = (text: unknown): text is string => typeof text === 'string' && text.length > 0
+  if (!valid(input.provider) || !valid(input.id)) throw new Error('子代理模型 provider/id 无效')
   return { provider: input.provider, id: input.id }
 }
 
@@ -32,12 +29,11 @@ export interface SubagentSettings {
   defaultThinkingLevel?: SubagentThinkingLevel | null
 }
 
-export const SUBAGENT_LIMITS = {
-  maxParallel: { min: 1, max: 100 },
-  timeoutMinutes: { min: 1, max: 300 },
-  maxTurns: { min: 1, max: 1000 },
-  maxResultChars: { min: 1000, max: 32000 }
-} as const
+export const SUBAGENT_SETTING_KEYS = ['maxParallel', 'timeoutMinutes', 'maxTurns', 'maxResultChars'] as const
+export function validSubagentSetting(key: typeof SUBAGENT_SETTING_KEYS[number], value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    && (key !== 'timeoutMinutes' || value * 60_000 <= 0x7fffffff)
+}
 
 export const DEFAULT_SUBAGENTS_ENABLED = true
 
@@ -49,12 +45,9 @@ export function validateSubagentSettings(value: unknown): SubagentSettings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('子代理设置格式无效')
   const input = value as Record<string, unknown>
   const result = { ...DEFAULT_SUBAGENT_SETTINGS }
-  for (const key of Object.keys(SUBAGENT_LIMITS) as (keyof typeof SUBAGENT_LIMITS)[]) {
+  for (const key of SUBAGENT_SETTING_KEYS) {
     const number = input[key]
-    const { min, max } = SUBAGENT_LIMITS[key]
-    if (typeof number !== 'number' || !Number.isInteger(number) || number < min || number > max) {
-      throw new Error(`子代理参数 ${key} 必须是 ${min}–${max} 之间的整数`)
-    }
+    if (!validSubagentSetting(key, number)) throw new Error(`子代理参数 ${key} 无效`)
     result[key] = number
   }
   result.defaultModel = input.defaultModel === undefined ? null : validateSubagentModelSelection(input.defaultModel)

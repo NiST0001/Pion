@@ -93,19 +93,21 @@ it('keeps default owner opted out and rejects altered SHA before source consumpt
   expect(calls).toBe(0)
   await native.owner.confirmProcessExit()
 })
-it('keeps original publication pending on EOF instead of acknowledging or replaying it', async () => {
+it('rejects publication delivery on EOF while retaining the admitted save and avoiding replay', async () => {
   let entered!: () => void, finish!: () => void
   const admitted = new Promise<void>(resolve => { entered = resolve })
   const gate = new Promise<void>(resolve => { finish = resolve })
-  let calls = 0, settled = false
-  const f = await fixture(() => async () => { calls++; entered(); await gate })
+  let calls = 0, saved = false
+  const f = await fixture(() => async () => { calls++; entered(); await gate; saved = true })
   const source = await image()
-  void f.client.publishGeneratedImage!(source.header, source.bytes).then(() => { settled = true }, () => { settled = true })
+  const publication = f.client.publishGeneratedImage!(source.header, source.bytes)
+  const rejected = expect(publication).rejects.toThrow('disconnected')
   await admitted
   f.clientStream.destroy(); await tick()
-  expect(settled).toBe(false)
+  await rejected
+  expect(saved).toBe(false)
   finish(); await tick(); await tick()
-  expect(settled).toBe(false)
+  expect(saved).toBe(true)
   expect(calls).toBe(1)
   await f.owner.confirmProcessExit()
 })

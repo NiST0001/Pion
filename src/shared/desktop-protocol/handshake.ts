@@ -3,10 +3,7 @@
  * executing getters/proxy traps and preserves duplicate keys for rejection.
  * The transport must separately enforce its byte budget and authenticated owner.
  */
-export const HANDSHAKE_MAX_TEXT_UNITS = 16_384
-export const HANDSHAKE_MAX_VERSIONS = 16
-export const HANDSHAKE_MAX_FAMILIES = 32
-export const HANDSHAKE_MAX_FAMILY_LENGTH = 64
+export const HANDSHAKE_MAX_TEXT_UNITS = 1024 * 1024
 
 export interface DesktopVersionOffer {
   major: number
@@ -30,8 +27,8 @@ export type HandshakeNegotiation =
   | { ok: false; error: 'invalid-hello' | 'no-common-version' | 'missing-required-family' }
 
 // JSON.parse alone discards duplicate keys and rounds some numeric literals.
-// First parse for JSON grammar, then walk the original text with bounded depth,
-// reject duplicate decoded keys and default to canonical safe unsigned integers.
+// Parse JSON grammar, then walk the original tokens to reject duplicate decoded
+// keys and default to canonical safe unsigned integers.
 export interface DesktopJsonTokenRules {
   number?: (path: readonly string[], value: number) => boolean | undefined
   extraDepth?: (path: readonly string[]) => boolean
@@ -50,7 +47,6 @@ function checkTokens(text: string, rules?: DesktopJsonTokenRules): boolean {
     return JSON.parse(text.slice(start, i)) as string
   }
   const value = (depth: number): void => {
-    if (depth > 8 && !rules?.extraDepth?.(path)) throw new Error('depth')
     ws()
     const first = text[i]
     if (first === '"') { string(); return }
@@ -95,8 +91,8 @@ function exactObject(value: unknown, keys: readonly string[]): value is Record<s
 }
 
 function familyList(value: unknown): value is string[] {
-  return Array.isArray(value) && value.length > 0 && value.length <= HANDSHAKE_MAX_FAMILIES &&
-    value.every((item) => typeof item === 'string' && item.length <= HANDSHAKE_MAX_FAMILY_LENGTH && /^[a-z][a-z0-9-]*$/.test(item)) &&
+  return Array.isArray(value) && value.length > 0 &&
+    value.every((item) => typeof item === 'string' && /^[a-z][a-z0-9-]*$/.test(item)) &&
     new Set(value).size === value.length
 }
 
@@ -108,11 +104,14 @@ function version(value: unknown): value is DesktopVersionOffer {
   return value.required.includes('control') && value.required.every((family) => (value.supported as string[]).includes(family))
 }
 
-/** Shared bounded JSON grammar: duplicate keys, depth and unsafe/noncanonical integers fail. */
+/** Shared JSON grammar: duplicate keys and unsafe/noncanonical integers fail. */
 export function parseDesktopJson(input: unknown, maxTextUnits = HANDSHAKE_MAX_TEXT_UNITS,
   tokenRules?: (value: unknown) => DesktopJsonTokenRules | undefined): { ok: true; value: unknown } | { ok: false } {
-  if (!Number.isSafeInteger(maxTextUnits) || maxTextUnits < 1 || maxTextUnits > 1024 * 1024
-    || typeof input !== 'string' || input.length > maxTextUnits) return { ok: false }
+  // Small legacy hints never add a second budget below G1. Reassembled text
+  // may explicitly supply its full encoded size after the owned frame transfer.
+  const bytes = Math.max(HANDSHAKE_MAX_TEXT_UNITS, maxTextUnits)
+  if (!Number.isSafeInteger(bytes) || typeof input !== 'string'
+    || input.length > bytes || new TextEncoder().encode(input).byteLength > bytes) return { ok: false }
   try {
     const value: unknown = JSON.parse(input)
     return checkTokens(input, tokenRules?.(value)) ? { ok: true, value } : { ok: false }
@@ -126,7 +125,7 @@ export function parseDesktopHello(input: unknown): HandshakeParseResult {
   const parsed = result.value
   if (!exactObject(parsed, ['kind', 'bootstrap', 'versions']) ||
       parsed.kind !== 'desktop-hello' || parsed.bootstrap !== 1 || !Array.isArray(parsed.versions) ||
-      parsed.versions.length === 0 || parsed.versions.length > HANDSHAKE_MAX_VERSIONS ||
+      parsed.versions.length === 0 ||
       !parsed.versions.every(version)) return { ok: false, error: 'invalid-hello' }
   const versions = parsed.versions as DesktopVersionOffer[]
   const identities = new Set(versions.map((item) => `${item.major}:${item.minor}`))

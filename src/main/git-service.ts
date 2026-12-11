@@ -75,6 +75,8 @@ export class GitService {
   private sink: HostEventSink | null = null
   private sinkEpoch = {}
   private readonly statusCache = new Map<string, GitWorkspaceSnapshot>()
+  private readonly displayedDiffs = new Map<string, { snapshotId: string; statusId: string | undefined; patch: string; worktree?: string }>()
+  private readonly snapshotObjects = new WeakMap<GitWorkspaceSnapshot, { index: Buffer; worktree: Map<string, string> }>()
   private readonly fingerprintCache = new Map<string, { signature: string; digest: string }>()
   private readonly pending = new Set<Promise<unknown>>()
   private closing = false
@@ -175,9 +177,11 @@ export class GitService {
     const indexState = await runGitBuffer(root, ['ls-files', '--stage', '-z'])
     const statusRaw = statusBuffer.toString('utf8')
     const parsed = parsePorcelainV2(statusRaw)
+    const worktree = new Map<string, string>()
     const worktreeFingerprint = await this.fingerprintWorktree(
       root,
-      parsed.files.filter((file) => file.unstaged).map((file) => file.path)
+      parsed.files.filter((file) => file.unstaged).map((file) => file.path),
+      worktree
     )
     const snapshotId = createHash('sha256')
       .update(parsed.head ?? 'unborn')
@@ -219,11 +223,13 @@ export class GitService {
     }
     if (this.statusCache.size >= 16) this.statusCache.clear()
     this.statusCache.set(root, snapshot)
+    this.snapshotObjects.set(snapshot, { index: indexState, worktree })
     return snapshot
   }
 
   private async getDiffInternal(cwd: string, path: string, scope: GitDiffScope): Promise<GitFileDiff> {
-    const snapshot = await this.getStatusInternal(cwd)
+    const snapshot = await this.targetSnapshot(cwd, '', [path])
+    const statusId = this.statusCache.get(snapshot.root)?.snapshotId
     const file = snapshot.files.find((candidate) => candidate.path === path)
     if (!file) throw new Error('文件已不在 Git 变更列表中')
     safeRepoPath(snapshot.root, path)
@@ -234,6 +240,14 @@ export class GitService {
     } else {
       patch = await this.rawDiff(snapshot.root, path, scope, false)
     }
+    const key = JSON.stringify([snapshot.root, path, scope])
+    const previous = this.displayedDiffs.get(key)
+    snapshot.snapshotId = previous && previous.statusId === statusId
+      ? previous.patch === patch ? previous.snapshotId : randomUUID()
+      : statusId ?? randomUUID()
+    const worktree = new Map<string, string>()
+    if (scope === 'unstaged') await this.fingerprintWorktree(snapshot.root, [path], worktree)
+    this.displayedDiffs.set(key, { snapshotId: snapshot.snapshotId, statusId, patch, worktree: worktree.get(path) })
     const parsed = parseUnifiedDiff(patch, snapshot.snapshotId, path, scope)
     parsed.oldPath = file.oldPath
     if (file.kind === 'untracked') parsed.selectable = false
@@ -242,15 +256,15 @@ export class GitService {
   }
 
   private async stagePathsInternal(cwd: string, snapshotId: string, paths: string[], nativeGuard?: () => Promise<void>): Promise<GitWorkspaceSnapshot> {
-    const snapshot = await this.assertSnapshot(cwd, snapshotId)
+    const snapshot = await this.targetSnapshot(cwd, snapshotId, paths)
     const selected = this.validatePaths(snapshot, paths, (file) => file.unstaged)
     await nativeGuard?.()
     await runGitBuffer(snapshot.root, ['add', '-A', '--', ...selected])
-    return this.changedSnapshot(snapshot.root)
+    return this.changedTargetSnapshot(snapshot)
   }
 
   private async unstagePathsInternal(cwd: string, snapshotId: string, paths: string[], nativeGuard?: () => Promise<void>): Promise<GitWorkspaceSnapshot> {
-    const snapshot = await this.assertSnapshot(cwd, snapshotId)
+    const snapshot = await this.targetSnapshot(cwd, snapshotId, paths)
     const selected = this.validatePaths(snapshot, paths, (file) => file.staged)
     await nativeGuard?.()
     if (snapshot.head) {
@@ -258,15 +272,24 @@ export class GitService {
     } else {
       await runGitBuffer(snapshot.root, ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...selected])
     }
-    return this.changedSnapshot(snapshot.root)
+    return this.changedTargetSnapshot(snapshot)
   }
 
   private async discardPathsInternal(cwd: string, snapshotId: string, paths: string[], nativeDiscard?: {
     guard(): Promise<void>
     unlinkUntracked(root: string, path: string): Promise<void>
   }): Promise<GitWorkspaceSnapshot> {
-    const snapshot = await this.assertSnapshot(cwd, snapshotId)
+    const snapshot = await this.targetSnapshot(cwd, snapshotId, paths)
     const selected = this.validatePaths(snapshot, paths, (file) => file.unstaged && !file.conflicted)
+    const displayed = this.statusCache.get(snapshot.root)
+    const original = displayed?.snapshotId === snapshotId ? this.snapshotObjects.get(displayed)?.worktree : undefined
+    const current = new Map<string, string>()
+    await this.fingerprintWorktree(snapshot.root, selected, current)
+    for (const path of selected) {
+      const diff = this.displayedDiffs.get(JSON.stringify([snapshot.root, path, 'unstaged']))
+      const expected = diff?.snapshotId === snapshotId ? diff.worktree : original?.get(path)
+      if (!expected || expected !== current.get(path)) throw new Error(`所选文件内容已变化，请刷新后重试：${path}`)
+    }
     for (const path of selected) {
       const file = snapshot.files.find((candidate) => candidate.path === path) as GitFileStatus
       if (nativeDiscard) await nativeDiscard.guard()
@@ -277,11 +300,11 @@ export class GitService {
         await runGitBuffer(snapshot.root, ['restore', '--worktree', '--', path])
       }
     }
-    return this.changedSnapshot(snapshot.root)
+    return this.changedTargetSnapshot(snapshot)
   }
 
   private async applySelectionInternal(request: GitSelectionRequest, nativeGuard?: () => Promise<void>): Promise<GitWorkspaceSnapshot> {
-    const snapshot = await this.assertSnapshot(request.cwd, request.snapshotId)
+    const snapshot = await this.targetSnapshot(request.cwd, request.snapshotId, [request.path])
     const file = snapshot.files.find((candidate) => candidate.path === request.path)
     if (!file) throw new Error('文件状态已变化，请刷新后重试')
     if (file.kind === 'untracked' || file.conflicted) throw new Error('此文件只支持整文件操作')
@@ -295,7 +318,11 @@ export class GitService {
 
     const forwardScope: GitDiffScope = request.action === 'unstage' ? 'staged' : 'unstaged'
     const forwardPatch = await this.rawDiff(snapshot.root, request.path, forwardScope, false)
-    const forward = parseUnifiedDiff(forwardPatch, snapshot.snapshotId, request.path, forwardScope)
+    const displayed = this.displayedDiffs.get(JSON.stringify([snapshot.root, request.path, forwardScope]))
+    if (displayed?.snapshotId !== request.snapshotId || displayed.patch !== forwardPatch) {
+      throw new Error('所选文件差异已变化，请刷新后重试')
+    }
+    const forward = parseUnifiedDiff(forwardPatch, request.snapshotId, request.path, forwardScope)
     if (!forward.selectable) throw new Error('此差异不支持 hunk/行级操作')
     const selectedLines = request.lineIds?.length
       ? forward.hunks.flatMap((hunk) => hunk.lines).filter((line) => request.lineIds?.includes(line.id))
@@ -319,11 +346,22 @@ export class GitService {
     await runGitBuffer(snapshot.root, [...applyArgs.slice(0, 1), '--check', ...applyArgs.slice(1)], { input: patch })
     await nativeGuard?.()
     await runGitBuffer(snapshot.root, applyArgs, { input: patch })
-    return this.changedSnapshot(snapshot.root)
+    return this.changedTargetSnapshot(snapshot)
   }
 
   private async commitInternal(cwd: string, snapshotId: string, message: string, nativeGuard?: () => Promise<void>): Promise<GitCommitResult> {
-    const snapshot = await this.assertSnapshot(cwd, snapshotId)
+    const root = resolve(await runGitText(resolve(cwd), ['rev-parse', '--show-toplevel']))
+    const snapshot = this.statusCache.get(root)
+    const objects = snapshot && this.snapshotObjects.get(snapshot)
+    if (!snapshot || snapshot.snapshotId !== snapshotId || !objects) throw new Error('提交预览已失效，请刷新后重试')
+    const [head, index] = await settleAll([
+      runGitText(root, ['rev-parse', '--verify', 'HEAD']).catch(error => {
+        if (snapshot.head) throw error
+        return null
+      }),
+      runGitBuffer(root, ['ls-files', '--stage', '-z'])
+    ])
+    if (head !== snapshot.head || !index.equals(objects.index)) throw new Error('HEAD 或暂存区已变化，请刷新后重试')
     const normalized = message.trim()
     if (!normalized) throw new Error('提交说明不能为空')
     if (normalized.length > 10_000) throw new Error('提交说明过长')
@@ -335,8 +373,9 @@ export class GitService {
       timeoutMs: 10 * 60_000,
       env: { GIT_EDITOR: 'true' }
     })
-    const commit = await runGitText(snapshot.root, ['rev-parse', 'HEAD'])
-    return { commit, summary: output, snapshot: await this.changedSnapshot(snapshot.root) }
+    // Commit already succeeded; a failed follow-up read leaves its hash unknown.
+    const commit = await runGitText(snapshot.root, ['rev-parse', 'HEAD']).catch(() => '')
+    return { commit, summary: output, snapshot: await this.changedTargetSnapshot(snapshot) }
   }
 
   private async readConflictInternal(cwd: string, path: string, nativeReadWorking?: NativeConflictWorkingRead): Promise<GitConflictContent> {
@@ -448,6 +487,33 @@ export class GitService {
     return this.changedSnapshot(snapshot.root)
   }
 
+  private async targetSnapshot(cwd: string, snapshotId: string, paths: string[]): Promise<GitWorkspaceSnapshot> {
+    const root = resolve(await runGitText(resolve(cwd), ['rev-parse', '--show-toplevel']))
+    const selected = [...new Set(paths)]
+    if (!selected.length) throw new Error('请选择文件')
+    for (const path of selected) safeRepoPath(root, path)
+    const parsed = parsePorcelainV2((await runGitBuffer(root, [
+      'status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--', ...selected
+    ])).toString('utf8'))
+    return {
+      ...parsed, root, snapshotId, operation: 'none', capturedAt: Date.now(),
+      stagedCount: parsed.files.filter(file => file.staged).length,
+      unstagedCount: parsed.files.filter(file => file.unstaged).length,
+      conflictCount: parsed.files.filter(file => file.conflicted).length
+    }
+  }
+
+  private async changedTargetSnapshot(target: GitWorkspaceSnapshot): Promise<GitWorkspaceSnapshot> {
+    // The Git write has succeeded; an optional display refresh cannot undo it.
+    const previous = this.statusCache.get(target.root) ?? target
+    try {
+      return await this.changedSnapshot(target.root)
+    } catch {
+      this.statusCache.delete(target.root)
+      return previous
+    }
+  }
+
   private async assertSnapshot(cwd: string, expected: string): Promise<GitWorkspaceSnapshot> {
     const snapshot = await this.getStatusInternal(cwd)
     if (snapshot.snapshotId !== expected) throw new Error('工作区已发生变化，请刷新审查内容后重试')
@@ -518,7 +584,7 @@ export class GitService {
     ].join('\n')
   }
 
-  private async fingerprintWorktree(root: string, paths: string[]): Promise<string> {
+  private async fingerprintWorktree(root: string, paths: string[], contents?: Map<string, string>): Promise<string> {
     if (this.fingerprintCache.size > 20_000) this.fingerprintCache.clear()
     const aggregate = createHash('sha256')
     for (const path of [...paths].sort()) {
@@ -542,9 +608,11 @@ export class GitService {
           digest = file.digest('hex')
           this.fingerprintCache.set(key, { signature, digest })
         }
+        contents?.set(path, `${stat.mode}:${digest}`)
         aggregate.update(path).update('\0').update(signature).update('\0').update(digest).update('\0')
       } catch (error) {
         if (!isMissing(error)) throw error
+        contents?.set(path, 'missing')
         aggregate.update(path).update('\0missing\0')
       }
     }

@@ -67,12 +67,11 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
 } {
   let retired = false
   let pending: Promise<unknown> | undefined
-  let unknown = false
   const journal: NativeP4SessionSourceFact[] = []
   const effects = new Map<string, { effect: NativeP4SessionRetainedEffect; guard(): void; ready: boolean; taking: boolean;
     selectionEpoch: number; selectionIntent: number; takenTarget?: NativeConversationTarget }>()
   const capture = (context: NativeBusinessContext, assertCurrent: () => void) => {
-    if (retired || pending || unknown) throw new Error('Native session source closed, pending or unknown')
+    if (retired || pending) throw new Error('Native session source closed or pending')
     context.assertCurrent()
     assertCurrent()
     const receipt = ports.currentSelection()
@@ -109,7 +108,6 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
   return {
     mutations,
     availableMutations(context, assertCurrent) {
-      if (unknown) return []
       try { capture(context, assertCurrent); return mutations }
       catch { context.assertCurrent(); assertCurrent(); return [] }
     },
@@ -123,9 +121,9 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
       }))
     },
     capture(operation, args, context, assertCurrent) {
-      if (operation === 'revert' || !mutations.includes(operation) || unknown || args.confirmed !== true
+      if (operation === 'revert' || !mutations.includes(operation) || args.confirmed !== true
         || (operation === 'rename' && (typeof args.name !== 'string' || !args.name.trim()
-          || args.name.length > 120 || /[\r\n\0]/.test(args.name)))
+))
         || (operation === 'fork' && !args.entryId)
         || (operation === 'migrate' && (!ports.validateDestination || !args.destinationCwd))) throw new Error('Native session mutation unavailable')
       const lease = capture(context, assertCurrent)
@@ -139,7 +137,7 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
         invoke() {
           if (used) return Promise.reject(new Error('Native session lease already invoked'))
           used = true
-          if (pending || unknown) return Promise.reject(new Error('Native session source pending or unknown'))
+          if (pending) return Promise.reject(new Error('Native session source pending'))
           let invoked = false, committed = false, completed = false
           let warning: string | undefined
           let createdPath: string | null = null
@@ -232,7 +230,6 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
               ...(warning ? { warning } : {}),
               ...(projection ? { effect: projection } : {}) }
           }).then(outcome => {
-            if (outcome.phase === 'unknown' || (committed && !completed)) unknown = true
             const fact = Object.freeze({ operation, selectionEpoch, selectionIntent,
               phase: outcome.phase, retainedEffect: effect, completed, createdPath,
               ...(publication ? { publicationPhase: 'published' as const, publication } : {}) })
@@ -300,7 +297,6 @@ export function createNativeP4SessionSource(ports: NativeP4SessionSourceDependen
     async shutdown() {
       retired = true
       await pending?.then(() => undefined, () => undefined)
-      if (unknown) throw new Error('Native session file/FD completion unknown; preserve profile isolation')
     }
   }
 }

@@ -1,0 +1,2021 @@
+{
+  "id": "S41",
+  "name": "Rust历史索引投影与轨道",
+  "files": [
+    {
+      "file": "native/gpui/src/chat_state.rs",
+      "lines": 723,
+      "sha256": "1eb6398f1f88034d1c7a563c4b81cb0fd1c8c54bba858a81daaffe124a5144a3",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 37,
+      "start": 1,
+      "end": 723,
+      "candidates": [
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if message[\"role\"].as_str() != Some(\"assistant\") { return None; }"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if receipt.as_object()?.len() != 3 { return None; }"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if text.len() > 8 * 1024 { return None; }"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if message[\"role\"].as_str() != Some(\"assistant\") || message.get(\"parentToolCallId\").is_some_and(|v| !v.is_null()) { return None; }"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !scope.valid() { return Err(\"invalid display scope\"); }"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.serial = self.serial.checked_add(1).ok_or(\"display serial exhausted\")?; Ok(self.serial)"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (index + 1 == self.entries.len() && self.has_newer) { return None; }"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if scope != &self.scope || !self.entries.iter().any(|entry| &entry.id == id && entry.role == Role::User) { return false; }"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if scope != &self.scope { return Err(\"stale display batch\"); }"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if batch.len() > 2048 || batch.iter().map(|(_, entry)| entry.text.len()).try_fold(0usize, |total, bytes| total.checked_add(bytes)).is_none_or(|bytes| bytes > 1024 * 1024) {"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"display batch budget\");"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !staged.apply_live(scope, revision, entry)? { return Err(\"stale display batch\"); }"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !next.valid() || !self.scope.same_session(&next) { return Err(\"different session needs its own display state\"); }"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if next.selection <= self.scope.selection { return Err(\"selection epoch must advance\"); }"
+        },
+        {
+          "line": 266,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let gesture = self.gesture.checked_add(1).ok_or(\"gesture exhausted\")?;"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.pending.len() >= 8 { return Err(\"history requests still pending\"); }"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.pending.get(&ticket.token) != Some(ticket) { return Err(\"unknown history receipt\"); }"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_reuse_history(accepted) { return Err(\"history window changed\"); }"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.history_error = Some(HistoryError::InvalidSnapshot); return Err(\"invalid history window\");"
+        },
+        {
+          "line": 329,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if old.role != incoming.role { self.history_error = Some(HistoryError::InvalidSnapshot); return Err(\"entry role conflict\"); }"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.history_error = Some(HistoryError::InvalidSnapshot); return Err(\"history anchor order conflict\");"
+        },
+        {
+          "line": 378,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "None => { serial = serial.checked_add(1).ok_or(\"display serial exhausted\")?; serial },"
+        },
+        {
+          "line": 395,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if revision == 0 || !entry.valid() { return Err(\"invalid live entry\"); }"
+        },
+        {
+          "line": 398,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if old.role != entry.role { return Err(\"entry role conflict\"); }"
+        },
+        {
+          "line": 408,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let local = self.live_revision.checked_add(1).ok_or(\"display revision exhausted\")?;"
+        },
+        {
+          "line": 409,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let render_key = if existing.is_none() { Some(self.serial.checked_add(1).ok_or(\"display serial exhausted\")?) } else { None };"
+        },
+        {
+          "line": 421,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(live, EntryId::Live(_)) || !matches!(sdk, EntryId::Sdk(_)) || !sdk.valid() { return Err(\"invalid binding receipt\"); }"
+        },
+        {
+          "line": 422,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let key = self.render_keys.get(live).copied().ok_or(\"missing live render identity\")?;"
+        },
+        {
+          "line": 423,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let local = self.live_revision.checked_add(1).ok_or(\"display revision exhausted\")?;"
+        },
+        {
+          "line": 424,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let mut entry = self.entries.iter().find(|entry| &entry.id == live).cloned().ok_or(\"missing live identity\")?;"
+        },
+        {
+          "line": 429,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if history.role != entry.role { return Err(\"binding role conflict\"); }"
+        },
+        {
+          "line": 457,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if anchor.as_ref().is_some_and(|a| !a.offset.is_finite() || !a.entry.valid()) { return Err(\"invalid reading anchor\"); }"
+        },
+        {
+          "line": 458,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let gesture = self.gesture.checked_add(1).ok_or(\"gesture exhausted\")?;"
+        },
+        {
+          "line": 465,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.gesture = self.gesture.checked_add(1).ok_or(\"gesture exhausted\")?;"
+        },
+        {
+          "line": 476,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !self.entries.iter().any(|entry| entry.id == ticket.anchor.entry) { return None; }"
+        },
+        {
+          "line": 480,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.restore_target(ticket).is_none() { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/conversation_state.rs",
+      "lines": 365,
+      "sha256": "e45c3bcb8c8fe0481ee46ea1b4185e9fe5015db70afeaa9fb36f38dd0f00b175",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 365,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.valid() { return None; }"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(path) = self.session_path.as_deref() else { return false; };"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let SendOutcome::Accepted(Some(target)) = outcome else { return false; };"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if epoch != receipt.epoch || *current != receipt.target { return false; }"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(history) = target.history_target() else { return false; };"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.ready() { return false; }"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if epoch != receipt.epoch || self.attempt.as_ref() != Some(receipt) { return false; }"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if name == RETIRED_SLASH_NAME { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/conversation_time.rs",
+      "lines": 114,
+      "sha256": "f77be8f5200cd0c54e5a4395f6d7afd86bf85e1ebd27152bf07324a1931fa3ac",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 114,
+      "candidates": [
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(outcome, \"completed\" | \"failed\" | \"aborted\" | \"ended\") { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/history_browser.rs",
+      "lines": 1069,
+      "sha256": "1c3f899bffa0b4b018ac79b1bc48de7dd0980cf9913924c7ee95ab057f6be46b",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 47,
+      "start": 1,
+      "end": 1069,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const LIMIT: u64 = 80;"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid history target\");"
+        },
+        {
+          "line": 185,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.continuation_root() != Some(root) { return None; }"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if epoch == 0 || selection == 0 || selection > SAFE_INTEGER { return Err(\"invalid history generation\"); }"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (self.closed && epoch == current.connection) { return Err(\"stale history selection\"); }"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some(live) = self.live.as_mut() { live.retire(); }"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if let Some(pending) = &mut self.pending { pending.retired = true; }"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if let Some(pending) = &mut self.pending { pending.retired = true; }"
+        },
+        {
+          "line": 236,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some(live) = self.live.as_mut() { live.retire(); }"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.active || self.closed { return Err(\"history view inactive\"); }"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.pending.is_some() { return Err(\"history request still pending\"); }"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ticket == 0 || ticket <= self.last_ticket { return Err(\"stale history ticket\"); }"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.source_refresh && !latest && !refresh { return Err(\"history source refresh required\"); }"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !latest && !self.loaded() { return Err(\"history page required\"); }"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "HistoryAction::Continue => return Err(\"no history continuation\"),"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "reject"
+          ],
+          "text": "HistoryAction::Older => Some(self.cursor.as_ref().filter(|c| c.start > 0).ok_or(\"no older page\")?.start),"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let c = self.cursor.as_ref().filter(|c| c.end < c.total).ok_or(\"no newer page\")?;"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "limit"
+          ],
+          "text": "Some(c.total.min(c.end.saturating_add(LIMIT)))"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let index = self.index.as_ref().ok_or(\"history index required\")?;"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let landmark = index.landmarks.iter().find(|item| &item.entry_id == entry_id).ok_or(\"unknown history entry\")?;"
+        },
+        {
+          "line": 263,
+          "kinds": [
+            "limit"
+          ],
+          "text": "Some(index.total.min(landmark.entry_index.saturating_add(LIMIT)))"
+        },
+        {
+          "line": 266,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let revision = if latest || refresh { None } else { Some(self.revision.clone().ok_or(\"history source required\")?) };"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "limit"
+          ],
+          "text": "else { json!({\"target\":target,\"sourceRevision\":revision,\"before\":before,\"limit\":LIMIT}) };"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !text(entry_id, 512) { return Err(\"invalid history anchor\"); }"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let cursor = self.cursor.as_ref().ok_or(\"history page required\")?;"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "limit"
+          ],
+          "text": "HistoryAction::ScrollOlder if cursor.start > 0 => Ok(cursor.end.saturating_sub(LIMIT / 2)),"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "limit"
+          ],
+          "text": "HistoryAction::ScrollNewer if cursor.end < cursor.total => Ok(cursor.total.min(cursor.end.saturating_add(LIMIT / 2))),"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.active || self.closed || self.pending() || !self.loaded() { return false; }"
+        },
+        {
+          "line": 300,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Ok(end) = self.overlap_end(action) else { return false; };"
+        },
+        {
+          "line": 302,
+          "kinds": [
+            "limit"
+          ],
+          "text": "(end.saturating_sub(LIMIT)..end).contains(position))"
+        },
+        {
+          "line": 324,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if let Some(p) = self.pending.as_mut().filter(|p| p.request.ticket == ticket) { p.retired = true; }"
+        },
+        {
+          "line": 344,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.owns_response(&response) { return false; }"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.finish_failed(&pending, \"retired history response\"); return false;"
+        },
+        {
+          "line": 351,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(_) => { self.finish_failed(&pending, \"history read failed\"); return false; }"
+        },
+        {
+          "line": 364,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 394,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pending.revision.as_deref(), before, LIMIT, &value) {"
+        },
+        {
+          "line": 398,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.finish_failed(&pending, \"invalid history page\"); return false;"
+        },
+        {
+          "line": 405,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.finish_failed(&pending, \"history branch changed\"); return false;"
+        },
+        {
+          "line": 417,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.finish_failed(&pending, \"history anchor unavailable\"); return false;"
+        },
+        {
+          "line": 436,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.error = Some(\"invalid history window\"); return false;"
+        },
+        {
+          "line": 497,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::Stale);"
+        },
+        {
+          "line": 501,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::InvalidSource);"
+        },
+        {
+          "line": 507,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let backend = info[\"liveState\"][\"backendId\"].as_str().ok_or(LiveError::InvalidSource)?;"
+        },
+        {
+          "line": 516,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::Stale);"
+        },
+        {
+          "line": 518,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.live.as_mut().ok_or(LiveError::InvalidSource)?.accept_event(&scope, &mut self.chat, event)"
+        },
+        {
+          "line": 588,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if let Some(pending) = &mut self.pending { pending.retired = true; }"
+        },
+        {
+          "line": 639,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.complete || !self.active || self.closed { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/history_browser/complete.rs",
+      "lines": 575,
+      "sha256": "87dbad3ff32bee60da4db1f42ae8d635c6efb37a863db33216e08f1be9001a8b",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 31,
+      "start": 1,
+      "end": 575,
+      "candidates": [
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if part[\"type\"] != \"toolCall\" || !root_tool(part) { return None; }"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if end > self.raw.len() { return Err(\"invalid history prefix\"); }"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !continuing && self.transfer.is_some() { return Err(\"history transfer still pending\"); }"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"complete history navigation is local\");"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let transfer = self.transfer.as_ref().ok_or(\"no history continuation\")?;"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !installed { return Err(\"retired complete history\"); }"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 236,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(preview) = &work.context_preview else { return false; };"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if preview.root != ticket || preview.chat.scope() != self.chat.scope() { return false; }"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.continuation_root() != Some(root) || !self.has_context_preview_from(root) { return None; }"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.context_index_retired || self.retained_context_index().is_some() { return Err(index); }"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if receipt.as_object().is_none_or(|object| object.len() != 7) { return Err(\"invalid history transfer\"); }"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let snapshot = receipt[\"snapshotId\"].as_str().filter(|id| crate::agent_wire::history_snapshot_id(id)).ok_or(\"invalid history snapshot\")?;"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(\"invalid history base\"),"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let number = |field: &str| receipt[field].as_u64().filter(|value| *value <= SAFE_INTEGER).ok_or(\"invalid history transfer cursor\");"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let done = receipt[\"done\"].as_bool().ok_or(\"invalid history transfer completion\")?;"
+        },
+        {
+          "line": 304,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let transfer = self.transfer.as_mut().ok_or(\"missing history transfer state\")?;"
+        },
+        {
+          "line": 308,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid history context receipt\");"
+        },
+        {
+          "line": 312,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if page.cursor.total > total { return Err(\"invalid history context range\"); }"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid history context window\");"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if prefix > 0 && base.is_none() { return Err(\"unverified history prefix\"); }"
+        },
+        {
+          "line": 336,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid history transfer range\");"
+        },
+        {
+          "line": 338,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let transfer = self.transfer.as_ref().ok_or(\"missing history transfer state\")?;"
+        },
+        {
+          "line": 342,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"history snapshot changed\");"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if first && offset != prefix { return Err(\"invalid history prefix offset\"); }"
+        },
+        {
+          "line": 349,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"history transfer branch changed\");"
+        },
+        {
+          "line": 351,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let raw = raw_page[\"entries\"].as_array().ok_or(\"invalid history transfer entries\")?;"
+        },
+        {
+          "line": 374,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if base.as_deref() != self.revision.as_deref() { return Err(\"unverified history prefix\"); }"
+        },
+        {
+          "line": 376,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or(\"missing complete history base\")?;"
+        },
+        {
+          "line": 386,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"duplicate history transfer entry\");"
+        },
+        {
+          "line": 440,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid complete history\");"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/history_index.rs",
+      "lines": 351,
+      "sha256": "52c0e884977c0be1fec2c23026da01799e6b8034e9e889f65ebeee9c88bd6aa5",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 31,
+      "start": 1,
+      "end": 351,
+      "candidates": [
+        {
+          "line": 18,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const DATE_LIMIT: f64 = 8_640_000_000_000_000.0;"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let EntryId::Sdk(id) = &row.id else { return None; };"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(IndexError::InvalidExpectation);"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if frame.len().saturating_sub(4) > RESPONSE_BYTES { return Err(IndexError::Budget); }"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let envelope = value.as_object().ok_or(IndexError::InvalidEnvelope)?;"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let target = envelope.get(\"target\").and_then(Value::as_object).ok_or(IndexError::InvalidEnvelope)?;"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(IndexError::TargetMismatch);"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".filter(|s| text(s, 512, false)).ok_or(IndexError::MissingSourceRevision)?;"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if source_revision != revision { return Err(IndexError::SourceRevisionMismatch); }"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let index = envelope.get(\"index\").and_then(Value::as_object).ok_or(IndexError::InvalidIndex)?;"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(IndexError::TargetMismatch);"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let total = index.get(\"totalEntries\").and_then(integer).ok_or(IndexError::InvalidIndex)?;"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(IndexError::InvalidIndex),"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if total != cursor.total || leaf_id != cursor.leaf_id { return Err(IndexError::CursorMismatch); }"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let raw = index.get(\"landmarks\").and_then(Value::as_array).ok_or(IndexError::InvalidIndex)?;"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if raw.len() as u64 > total { return Err(IndexError::InvalidIndex); }"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let item = item.as_object().ok_or(IndexError::InvalidLandmark)?;"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".filter(|s| text(s, 512, false)).ok_or(IndexError::InvalidLandmark)?;"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ids.insert(id) { return Err(IndexError::DuplicateEntryId); }"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let entry_index = item.get(\"entryIndex\").and_then(integer).ok_or(IndexError::InvalidLandmark)?;"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ordinal = item.get(\"ordinal\").and_then(integer).ok_or(IndexError::InvalidLandmark)?;"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(IndexError::InvalidLandmark);"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".filter(|s| text(s, SNIPPET_UNITS, true)).ok_or(IndexError::InvalidLandmark)?;"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "limit"
+          ],
+          "text": "Some(value) => Some(value.as_f64().filter(|n| n.is_finite() && n.abs() <= DATE_LIMIT)"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or(IndexError::InvalidLandmark)?),"
+        },
+        {
+          "line": 205,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.get(\"indexPage\").is_none() { return Err(IndexError::InvalidIndex); }"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "page.get(\"start\").and_then(integer).ok_or(IndexError::InvalidIndex)?,"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "reject"
+          ],
+          "text": "page.get(\"end\").and_then(integer).ok_or(IndexError::InvalidIndex)?,"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "page.get(\"total\").and_then(integer).ok_or(IndexError::InvalidIndex)?,"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(IndexError::InvalidIndex),"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return Err(IndexError::InvalidIndex); }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/history_projection.rs",
+      "lines": 1168,
+      "sha256": "f615d0026cde7d56cc2a7c0b5679357abb788790f48cabe19a44a14a0c1865d6",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 52,
+      "start": 1,
+      "end": 1168,
+      "candidates": [
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((scheme, rest)) = value.split_once(\"://\") else { return false; };"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub(crate) const TOOL_LIMIT: usize = 2048;"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(name, \"read\" | \"edit\" | \"write\") { return None; }"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_frame_budget(envelope)?;"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "limit"
+          ],
+          "text": "collect_tool_receipts_bounded(entries, physical, TOOL_LIMIT, false, true)"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if seen_calls.len() > limit { return Err(ProjectionError::Budget); }"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if calls.len() > limit { return Err(ProjectionError::Budget); }"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if results.len() > limit { return Err(ProjectionError::Budget); }"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ambiguous.contains(&call.call_id) { return false; }"
+        },
+        {
+          "line": 263,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !root_tool(message) || !message[\"content\"].as_array().is_some_and(Vec::is_empty) { return None; }"
+        },
+        {
+          "line": 372,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ambiguous.contains(call_id) { return None; }"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| descriptor[\"kind\"] != \"inline\" { return None; }"
+        },
+        {
+          "line": 388,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 390,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if name == Some(\"pion_generate_image\") || assistant == result { return None; }"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let object = receipt.as_object().ok_or(())?;"
+        },
+        {
+          "line": 444,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let fields = receipt[\"fields\"].as_array().ok_or(())?;"
+        },
+        {
+          "line": 447,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| fields.is_empty() || fields.len() > 8 { return Err(()); }"
+        },
+        {
+          "line": 450,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let field = field.as_str().ok_or(())?;"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !seen.insert(field) || (field != \"thinking\" && !value.get(field).is_some_and(Value::is_string)) { return Err(()); }"
+        },
+        {
+          "line": 473,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !root_tool(message) { return None; }"
+        },
+        {
+          "line": 486,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 492,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn check_frame_budget(value: &Value) -> Result<()> {"
+        },
+        {
+          "line": 497,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.0 = self.0.checked_sub(bytes.len()).ok_or(io::ErrorKind::WriteZero)?;"
+        },
+        {
+          "line": 504,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if remaining.0 == crate::agent_wire::FRAME_BYTES { return Err(ProjectionError::Budget); }"
+        },
+        {
+          "line": 513,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_frame_budget(&value).map_err(|_| \"history transfer frame budget\")?;"
+        },
+        {
+          "line": 515,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or(\"missing history transfer\")?;"
+        },
+        {
+          "line": 531,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let end = integer(&self.page()[\"total\"]).ok_or(ProjectionError::InvalidPage)?;"
+        },
+        {
+          "line": 564,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(ProjectionError::InvalidExpectation);"
+        },
+        {
+          "line": 567,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "PageInput::Direct(value) => { check_frame_budget(value)?; (value, false, false) }"
+        },
+        {
+          "line": 570,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !transfer && value.get(\"context\").is_some() { return Err(ProjectionError::InvalidEnvelope); }"
+        },
+        {
+          "line": 571,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let envelope = value.as_object().ok_or(ProjectionError::InvalidEnvelope)?;"
+        },
+        {
+          "line": 572,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let target = envelope.get(\"target\").and_then(Value::as_object).ok_or(ProjectionError::InvalidEnvelope)?;"
+        },
+        {
+          "line": 577,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(ProjectionError::TargetMismatch);"
+        },
+        {
+          "line": 580,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".filter(|s| bounded_string(s, 512)).ok_or(ProjectionError::MissingSourceRevision)?;"
+        },
+        {
+          "line": 582,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(ProjectionError::SourceRevisionMismatch);"
+        },
+        {
+          "line": 584,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let page = envelope.get(\"page\").filter(|p| p.is_object()).ok_or(ProjectionError::InvalidPage)?;"
+        },
+        {
+          "line": 585,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let entries = page[\"entries\"].as_array().ok_or(ProjectionError::InvalidPage)?;"
+        },
+        {
+          "line": 586,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let tools = page[\"toolResults\"].as_array().ok_or(ProjectionError::InvalidPage)?;"
+        },
+        {
+          "line": 587,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let start = integer(&page[\"start\"]).ok_or(ProjectionError::InvalidPage)?;"
+        },
+        {
+          "line": 588,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let end = integer(&page[\"end\"]).ok_or(ProjectionError::InvalidPage)?;"
+        },
+        {
+          "line": 589,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let total = integer(&page[\"total\"]).ok_or(ProjectionError::InvalidPage)?;"
+        },
+        {
+          "line": 592,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(ProjectionError::InvalidPage);"
+        },
+        {
+          "line": 594,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if end != expected_before.unwrap_or(total) { return Err(ProjectionError::CursorMismatch); }"
+        },
+        {
+          "line": 597,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(ProjectionError::CursorMismatch);"
+        },
+        {
+          "line": 602,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(ProjectionError::InvalidPage),"
+        },
+        {
+          "line": 604,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(page[\"mode\"].as_str(), Some(\"build\" | \"plan\")) { return Err(ProjectionError::InvalidPage); }"
+        },
+        {
+          "line": 605,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if page.get(\"taskSnapshot\").is_some_and(|tasks| !tasks.is_array()) { return Err(ProjectionError::InvalidPage); }"
+        },
+        {
+          "line": 630,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ids.insert(id) { return Err(ProjectionError::DuplicateEntryId); }"
+        },
+        {
+          "line": 722,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "bytes = bytes.checked_add(text.len() + summary.as_ref().map_or(0, |value| value.text.len())).ok_or(ProjectionError::Budget)?;"
+        },
+        {
+          "line": 723,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if text.len() > 256 * 1024 || bytes > 1024 * 1024 { return Err(ProjectionError::Budget); }"
+        },
+        {
+          "line": 737,
+          "kinds": [
+            "limit"
+          ],
+          "text": "(false, _, _) => collect_tool_receipts_bounded(entries, true, TOOL_LIMIT, true, true)?,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/history_rail.rs",
+      "lines": 976,
+      "sha256": "6349f0d8a6d7665045d63a26c505c3c2d3f217a29b5d5201a3dce492ff97cd39",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 976,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const LIMIT: usize = 40;"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_SLOT_GAP: f32 = 4.;"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let maximum = prefs.history_nav_max_visible.map_or(LIMIT, |n| n.clamp(8, 120) as usize);"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if limit < 2 || width < TRACK_WIDTH { return None; }"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let gap = ((available - slots) / gaps).clamp(0., wanted_gap.unwrap_or(MAX_SLOT_GAP));"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if power <= 0. || stroke <= 0. || face.width <= 2. * inset { return None; }"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if clip.size.width <= px(0.) || clip.size.height <= px(0.) { return None; }"
+        },
+        {
+          "line": 365,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.preferences == *preferences { return false; }"
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(super) fn retire(&mut self) {"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/live_projection.rs",
+      "lines": 1089,
+      "sha256": "a637d9e21a10a52e2b72c2998a66c159eea022adf27fc0fc48e200248c2f22bb",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 53,
+      "start": 1,
+      "end": 1089,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "use crate::history_projection::{collect_tool_receipts, root_tool, tool_id, tool_path, tool_detail, tool_summary, ToolCallReceipt, TOOL_LIMIT};"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const TEXT_LIMIT: usize = 256 * 1024;"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let backend = identity(&state[\"backendId\"]).ok_or(LiveError::InvalidSource)?;"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| state[\"sessionPath\"].as_str() != Some(path) { return Err(LiveError::InvalidSource); }"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let version = revision(&state[\"revision\"]).ok_or(LiveError::InvalidSource)?;"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let events = state[\"events\"].as_array().filter(|v| v.len() <= 2048).ok_or(LiveError::Budget)?;"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if next.backend_id != self.backend_id || next.revision < self.revision { return Err(LiveError::Stale); }"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| source[\"sessionPath\"].as_str() != Some(self.path.as_str()) { return Err(LiveError::InvalidSource); }"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let version = revision(&source[\"revision\"]).filter(|v| *v > self.revision).ok_or(LiveError::Stale)?;"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let id = identity(&entry[\"id\"]).ok_or(LiveError::InvalidEvent)?;"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if event[\"entry\"][\"data\"][\"entryId\"].as_str() != Some(id) { return Err(LiveError::IdentityConflict); }"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_display_receipts(entry)?;"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}).take(TOOL_LIMIT + 1).collect();"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.entries.contains(&entry) || self.entries.len() >= TOOL_LIMIT { return Ok(()); }"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_display_receipts(value: &Value) -> Result<()> {"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "_ => validate_display_receipts(child)?,"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Value::Array(array) => for child in array { validate_display_receipts(child)?; },"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !bounded(&backend_id, 512) { return Err(LiveError::InvalidSource); }"
+        },
+        {
+          "line": 292,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 298,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if receipt.is_error.zip(execution.is_error).is_some_and(|(a, b)| a != b) { return None; }"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "limit"
+          ],
+          "text": "} else if self.execution.len() < TOOL_LIMIT {"
+        },
+        {
+          "line": 352,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "pub fn retire(&mut self) { self.retired = true; }"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.retired { return Err(LiveError::Retired); }"
+        },
+        {
+          "line": 355,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if scope != &self.scope || display.scope() != scope { return Err(LiveError::Stale); }"
+        },
+        {
+          "line": 359,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::InvalidSource);"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "revision(&metadata[\"revision\"]).ok_or(LiveError::InvalidSource)"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::Stale);"
+        },
+        {
+          "line": 372,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let backend = info[\"liveState\"][\"backendId\"].as_str().ok_or(LiveError::InvalidSource)?;"
+        },
+        {
+          "line": 387,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if version <= self.revision { return Err(LiveError::Stale); }"
+        },
+        {
+          "line": 389,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_display_receipts(event)?;"
+        },
+        {
+          "line": 404,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if info[\"sessionFile\"].as_str() != Some(self.scope.session_path.as_str()) { return Err(LiveError::InvalidSource); }"
+        },
+        {
+          "line": 405,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if version < self.revision { return Err(LiveError::Stale); }"
+        },
+        {
+          "line": 409,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_display_receipts(info)?;"
+        },
+        {
+          "line": 410,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let events = state[\"events\"].as_array().filter(|e| e.len() <= 2048).ok_or(LiveError::InvalidEvent)?;"
+        },
+        {
+          "line": 413,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::InvalidEvent);"
+        },
+        {
+          "line": 438,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.serial = self.serial.checked_add(1).ok_or(LiveError::Budget)?;"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.rows.len() >= 2048 { return Err(LiveError::Budget); }"
+        },
+        {
+          "line": 453,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let row = self.rows.get(key).ok_or(LiveError::InvalidEvent)?;"
+        },
+        {
+          "line": 456,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.display_revision = self.display_revision.checked_add(1).ok_or(LiveError::Budget)?;"
+        },
+        {
+          "line": 470,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& &r.identity != &self.rows[key].identity) { return Err(LiveError::IdentityConflict); }"
+        },
+        {
+          "line": 471,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let row = self.rows.get_mut(key).ok_or(LiveError::InvalidEvent)?;"
+        },
+        {
+          "line": 539,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(error) => return Err(error),"
+        },
+        {
+          "line": 576,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.rows[&key].role != role { return Err(LiveError::IdentityConflict); }"
+        },
+        {
+          "line": 579,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if row.entry_input_id.as_deref().is_some_and(|old| old != input) { return Err(LiveError::IdentityConflict); }"
+        },
+        {
+          "line": 599,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.tool_claims.values().map(Vec::len).sum::<usize>() - prior + calls.len() <= TOOL_LIMIT"
+        },
+        {
+          "line": 600,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& self.conflicting_claims.len() + conflicts.len() <= TOOL_LIMIT {"
+        },
+        {
+          "line": 620,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }"
+        },
+        {
+          "line": 660,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let delta = sub[\"delta\"].as_str().ok_or(LiveError::InvalidEvent)?;"
+        },
+        {
+          "line": 661,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if row.text.len().saturating_add(delta.len()) > TEXT_LIMIT { return Err(LiveError::Budget); }"
+        },
+        {
+          "line": 674,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let sdk = identity(&entry[\"id\"]).ok_or(LiveError::InvalidEvent)?;"
+        },
+        {
+          "line": 686,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.rows[&key].role != role { return Err(LiveError::IdentityConflict); }"
+        }
+      ]
+    }
+  ]
+}

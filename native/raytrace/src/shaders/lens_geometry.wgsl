@@ -2,7 +2,7 @@
 // Shared finite glass geometry and structural seats for optics and resolve.
 struct Primitive { a: vec4f, b: vec4f, data: vec4u }
 struct Material { base: vec4f, emission: vec4f, optical: vec4f, absorption: vec4f }
-struct LensInput { base: vec4u, crop: vec4u, topbar_crop: vec4u }
+struct LensInput { base: vec4u, crop: vec4u, topbar_crop: vec4u, foreground_crop: vec4u, composer_clip: vec4f }
 const LENS_VIEW: vec3f = vec3f(0.0, 0.0, 1.0);
 const LENS_CAMERA_Z: f32 = 2.5;
 const LENS_Z_EPS: f32 = 1.0e-6;
@@ -86,6 +86,18 @@ fn lens_side_gradient(a: vec2f, shape: LensShape) -> vec2f {
     if (shape.clipped) {
         let q = a - shape.half_size.xy;
         let diagonal = (q.x + q.y + shape.corner) * inverseSqrt(2.0);
+        // Shade the straight/diagonal junction with a finite normal blend.
+        // lens_face calls this only inside the authored bevel: the exact
+        // half-plane distance still owns height, silhouette and coverage.
+        // Keep each plane unchanged outside this local junction band.
+        let width = min(shape.edge * 0.75, shape.corner * 0.25);
+        if (width > 0.0) {
+            let sides = vec3f(q, diagonal);
+            let nearest = max(max(q.x, q.y), diagonal);
+            let weight = smoothstep(vec3f(0.0), vec3f(1.0),
+                clamp(vec3f(1.0) + (sides - nearest) / width, vec3f(0.0), vec3f(1.0)));
+            return normalize(weight.xy + vec2f(weight.z * inverseSqrt(2.0)));
+        }
         if (diagonal > max(q.x, q.y)) { return vec2f(inverseSqrt(2.0)); }
         return select(vec2f(1.0, 0.0), vec2f(0.0, 1.0), q.y > q.x);
     }

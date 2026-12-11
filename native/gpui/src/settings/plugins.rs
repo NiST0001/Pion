@@ -1,7 +1,7 @@
 //! Retained P5 plugin store. The sidecar owns every effect and the actual drain.
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{ClickEvent, Context, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, Pixels, ScrollHandle, Window, div, prelude::*, px, rgb};
+use gpui::{ClickEvent, Context, ElementId, Entity, EntityInputHandler, EventEmitter, Focusable, Pixels, ScrollHandle, Window, div, prelude::*, px};
 use gpui_base::{Button, input::InputState};
 use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, p4_models::panel_style, theme::NativePalette};
 use serde::Deserialize;
@@ -10,6 +10,33 @@ use serde_json::{Value, json};
 #[cfg(test)]
 #[path = "plugins_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "plugins_auto_read_tests.rs"]
+mod auto_read_tests;
+
+#[cfg(test)]
+mod pending_read_tests {
+    use super::*;
+    #[test]
+    fn reopen_waits_for_original_installed_slot_then_reads_once() {
+        let mut state = PluginState::new(Rc::new(Cell::new(0)));
+        let active = BusinessScope { target: None, selection: 1, active: true, epoch: 7 };
+        state.set_scope(active.clone());
+        let original = state.outgoing.iter().find(|r| r.params["operation"] == "installed").unwrap().ticket;
+        state.outgoing.clear();
+        state.set_scope(BusinessScope { active: false, ..active.clone() });
+        state.set_scope(active);
+        assert!(state.installed_queued);
+        assert!(!state.outgoing.iter().any(|r| r.params["operation"] == "installed"));
+        state.rejected(original);
+        let next = state.outgoing.iter().find(|r| r.params["operation"] == "installed").unwrap().ticket;
+        assert_ne!(next, original);
+        assert!(!state.installed_queued);
+        state.outgoing.clear();
+        state.rejected(next);
+        assert!(!state.outgoing.iter().any(|r| r.params["operation"] == "installed"));
+    }
+}
 
 const PAGE: usize = 8;
 const FILTERS: [&str; 8] = ["all", "extension", "skill", "theme", "prompt", "package", "installed", "not-installed"];
@@ -18,11 +45,11 @@ const LABELS: [&str; 8] = ["全部", "扩展", "技能", "主题", "提示词", 
 fn global_scope(scope: BusinessScope) -> BusinessScope {
     BusinessScope { target: None, selection: 1, ..scope }
 }
-fn text(s: &str, max: usize) -> bool {
-    s.len() <= max && !s.bytes().any(|b| b < 32 || b == 127)
+fn text(s: &str, _max: usize) -> bool {
+    !s.contains('\0')
 }
 fn id(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+    !s.is_empty() && !s.contains('\0')
 }
 fn source(s: &str) -> bool { !s.is_empty() && text(s, 2048) }
 
@@ -83,21 +110,13 @@ impl Page {
     fn matches(&self, collection: Collection, offset: usize, snapshot: Option<&str>) -> bool {
         self.collection == collection && self.offset == offset && id(&self.snapshot_id)
             && snapshot.is_none_or(|id| id == self.snapshot_id)
-            && self.items.len() <= PAGE && self.items.len() <= self.total.saturating_sub(offset)
+            && self.items.len() <= self.total.saturating_sub(offset)
             && (offset >= self.total || !self.items.is_empty())
             && self.items.iter().all(|row| source(&row.source) && text(&row.name, 2048)
                 && text(&row.description, 512) && text(&row.r#type, 64))
     }
 }
-#[derive(Deserialize)]
-struct Confirmation { ticket: String, action: Action, source: String, scope: UserScope, risk: String }
-impl Confirmation {
-    fn matches(&self, action: Action, source: &str, scope: Option<&UserScope>) -> bool {
-        self.action == action && self.source == source && id(&self.ticket) && self.scope.valid()
-            && scope.is_none_or(|scope| scope.id == self.scope.id)
-            && !self.risk.is_empty() && text(&self.risk, 512)
-    }
-}
+struct MutationIntent { action: Action, source: String }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Outcome { Succeeded, Failed, Unknown, Partial }
@@ -106,12 +125,12 @@ enum Outcome { Succeeded, Failed, Unknown, Partial }
 struct Operation { operation_id: String, state: Outcome, source: String, action: Action, warning: Option<String> }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
-enum Payload { Snapshot(Snapshot), Page(Page), Confirmation(Confirmation), Mutation(Operation), Opened { source: String } }
+enum Payload { Snapshot(Snapshot), Page(Page), Mutation(Operation), Opened { source: String } }
 
 #[derive(Clone, Copy)]
 enum Lane { Catalog, Installed, Status, Mutation, Open }
 impl Lane { const ALL: [Self; 5] = [Self::Catalog, Self::Installed, Self::Status, Self::Mutation, Self::Open]; }
-struct Flight { request: BusinessRequest, applying: Option<Confirmation>, view_revision: u64 }
+struct Flight { request: BusinessRequest, mutation: Option<MutationIntent>, view_revision: u64 }
 struct Port { wire: BusinessPanelState, flight: Option<Flight> }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View { Catalog, Installed, Manual }
@@ -122,9 +141,10 @@ struct PluginState {
     ports: [Port; 5], scope: BusinessScope, verified_scope: Option<UserScope>,
     snapshot: Option<Snapshot>, snapshot_current: bool, snapshot_queued: bool, catalog: Option<Page>, installed: Option<Page>,
     installed_verified: bool, catalog_status: Option<&'static str>, installed_error: bool,
-    confirmation: Option<Confirmation>, operation: Option<Operation>,
+    local_catalog_queued: bool, installed_queued: bool,
+    operation: Option<Operation>,
     // A lost receipt does not prove failure. Recover its exact host ID via a local snapshot.
-    unresolved: Option<(Confirmation, Option<String>)>,
+    unresolved: Option<(MutationIntent, Option<String>)>,
     status_error: Option<&'static str>, view: View,
     applied_query: String, filter: usize, revision: u64, view_revision: u64,
 }
@@ -135,7 +155,7 @@ impl PluginState {
             ports: std::array::from_fn(|_| Port { wire: BusinessPanelState::new("plugins", tickets.clone()), flight: None }),
             scope: global_scope(BusinessScope { target: None, epoch: 0, selection: 0, active: false }), verified_scope: None,
             snapshot: None, snapshot_current: false, snapshot_queued: false, catalog: None, installed: None, installed_verified: false, catalog_status: None, installed_error: false,
-            confirmation: None, operation: None, unresolved: None, status_error: None,
+            operation: None, unresolved: None, status_error: None, local_catalog_queued: false, installed_queued: false,
             view: View::Catalog,
             applied_query: String::new(), filter: 0, revision: 0, view_revision: 0,
         }
@@ -158,19 +178,45 @@ impl PluginState {
             self.status_error = None;
         }
         self.scope = next;
-        self.confirmation = None;
         self.installed_verified = false;
         self.snapshot_current = false;
         self.snapshot_queued = false;
         for port in &mut self.ports { port.wire.set_scope(self.scope.clone()); }
-        // Page entry does not fetch or read installed configuration.
-        if self.scope.active { self.read_snapshot(); }
+        // Page admission reads local configuration and retained catalog only.
+        self.local_catalog_queued = false;
+        self.installed_queued = false;
+        if self.scope.active { self.refresh(); }
         self.update();
     }
-    fn send(&mut self, lane: Lane, op: &str, args: Value, applying: Option<Confirmation>) {
+    fn refresh(&mut self) {
+        if !self.scope.active { return; }
+        self.read_snapshot();
+        self.installed_queued = true;
+        self.local_catalog_queued = true;
+        self.flush_local_catalog();
+    }
+    fn switch_view(&mut self, view: View) {
+        if self.view == view { return; }
+        self.view = view;
+        self.view_revision = self.view_revision.saturating_add(1);
+        self.refresh();
+        self.update();
+    }
+    fn flush_local_catalog(&mut self) {
+        if self.installed_queued && self.scope.active && !self.busy(Lane::Installed) && !self.busy(Lane::Mutation) {
+            self.installed_queued = false;
+            self.installed_request(0);
+        }
+        if self.local_catalog_queued && self.scope.active && !self.busy(Lane::Catalog) && !self.busy(Lane::Installed) {
+            self.local_catalog_queued = false;
+            self.send(Lane::Catalog, "catalog", json!({"refresh":false,"offset":0,"limit":PAGE,
+                "query":self.applied_query,"filter":FILTERS[self.filter],"snapshotId":null}), None);
+        }
+    }
+    fn send(&mut self, lane: Lane, op: &str, args: Value, mutation: Option<MutationIntent>) {
         let port = &mut self.ports[lane as usize];
         let Some(request) = port.wire.request(op, args) else { return; };
-        port.flight = Some(Flight { request: request.clone(), applying, view_revision: self.view_revision });
+        port.flight = Some(Flight { request: request.clone(), mutation, view_revision: self.view_revision });
         self.outgoing.push(request);
         self.update();
     }
@@ -182,6 +228,7 @@ impl PluginState {
     }
     fn flush_snapshot(&mut self) {
         if self.snapshot_queued && !self.busy(Lane::Status) { self.read_snapshot(); }
+        self.flush_local_catalog();
     }
     fn can_dispatch(&self, request: &BusinessRequest) -> bool {
         self.ports.iter().any(|p| p.wire.can_dispatch(request)
@@ -234,19 +281,21 @@ impl PluginState {
         }) else { return; };
         let args = &flight.request.params["args"];
         let payload = (!reply.error).then(|| serde_json::from_value::<Payload>(reply.payload).ok()).flatten();
-        if let Some(confirmed) = flight.applying {
-            // Same-owner mutation facts are distinct from page publication. A hidden page
-            // discards confirmation and reads, yet preserves the original operation receipt.
+        if let Some(intent) = flight.mutation {
+            // Retain the admitted mutation receipt even after page retirement.
             if self.scope.epoch == response.connection_epoch {
                 self.installed_verified = false;
-                self.catalog_status = Some("包配置可能已变更，请重新读取状态。");
+                self.catalog_status = None;
                 let previous = self.snapshot.as_ref().and_then(|s| s.mutation_operation_id.clone());
                 match payload {
-                    Some(Payload::Mutation(record)) if Self::operation_matches(&record, confirmed.action, &confirmed.source, None)
+                    Some(Payload::Mutation(record)) if Self::operation_matches(&record, intent.action, &intent.source, None)
                         && previous.as_deref() != Some(&record.operation_id) => self.operation = Some(record),
-                    _ => self.unresolved = Some((confirmed, previous)),
+                    _ => self.unresolved = Some((intent, previous)),
                 }
-                if self.scope.active { self.read_snapshot(); }
+                if self.scope.active {
+                    if self.operation.as_ref().is_some_and(|r| matches!(r.state, Outcome::Succeeded)) { self.refresh(); }
+                    else { self.read_snapshot(); }
+                }
             }
             self.update();
             return;
@@ -277,19 +326,17 @@ impl PluginState {
                 if args["refresh"] == true { self.read_snapshot(); }
                 true
             }
-            ("installed", Some(Payload::Page(mut page))) if page.matches(Collection::Installed, offset, None)
+            ("installed", Some(Payload::Page(mut page))) if page.matches(Collection::Installed, offset,
+                args["snapshotId"].as_str())
                 && page.items.iter().all(|row| row.installed == Some(true)) => {
                 page.retain_offsets(self.installed.as_ref());
                 self.installed = Some(page);
                 self.installed_verified = true;
                 self.installed_error = false;
-                self.read_snapshot(); // Captures changed catalog identity; does not refetch it.
-                true
-            }
-            ("prepare", Some(Payload::Confirmation(prepared))) if args["action"] == prepared.action.wire()
-                && args["source"].as_str().is_some_and(|s| prepared.matches(prepared.action, s, self.verified_scope.as_ref())) => {
-                self.verified_scope = Some(prepared.scope.clone());
-                self.confirmation = Some(prepared);
+                if args["snapshotId"].is_null() {
+                    self.read_snapshot(); // Captures changed catalog identity; does not refetch it.
+                    self.local_catalog_queued = true;
+                }
                 true
             }
             ("operation", Some(Payload::Mutation(record))) if self.operation_id() == args["operationId"].as_str()
@@ -309,7 +356,7 @@ impl PluginState {
                 Lane::Catalog => self.catalog_status = Some("目录读取失败或快照已更换；保留旧目录。"),
                 Lane::Installed => { self.installed_verified = false; self.installed_error = true; },
                 Lane::Status => self.status_error = Some("状态读取失败；保留已有记录。"),
-                Lane::Mutation => self.status_error = Some("准备变更失败；尚未派发安装或移除。"),
+                Lane::Mutation => self.status_error = Some("插件变更失败；保留已有记录。"),
                 Lane::Open => self.status_error = Some("外链打开失败。"),
             }
         }
@@ -333,23 +380,21 @@ impl PluginState {
         self.snapshot.as_ref().filter(|_| self.snapshot_current)?.catalog_state.id.as_deref()
     }
     fn catalog_request(&mut self, refresh: bool, offset: usize, filter: usize, query: String) {
-        let snapshot = if refresh { None } else if let Some(id) = self.catalog_id() { Some(id.to_owned()) } else { return; };
+        let snapshot = if refresh { None } else { self.catalog_id().map(str::to_owned) };
         if !text(&query, 256) { self.status_error = Some("搜索内容过长或包含控制字符。"); self.update(); return; }
         self.send(Lane::Catalog, "catalog", json!({"refresh":refresh,"offset":offset,"limit":PAGE,"query":query,"filter":FILTERS[filter],"snapshotId":snapshot}), None);
     }
     fn installed_request(&mut self, offset: usize) {
-        self.send(Lane::Installed, "installed", json!({"offset":offset,"limit":PAGE}), None);
+        let snapshot = (offset > 0).then(|| self.installed.as_ref().map(|p| p.snapshot_id.clone())).flatten();
+        self.installed_page_request(offset, snapshot);
+    }
+    fn installed_page_request(&mut self, offset: usize, snapshot: Option<String>) {
+        self.send(Lane::Installed, "installed", json!({"offset":offset,"limit":PAGE,"snapshotId":snapshot}), None);
     }
     fn prepare(&mut self, action: Action, exact: String) {
-        if !self.mutation_allowed() || self.confirmation.is_some() { return; }
-        if !source(&exact) { self.status_error = Some("请输入有效的完整来源。"); self.update(); return; }
-        self.send(Lane::Mutation, "prepare", json!({"action":action.wire(),"source":exact}), None);
-    }
-    fn confirm(&mut self) {
         if !self.mutation_allowed() { return; }
-        if let Some(confirmation) = self.confirmation.take() {
-            self.send(Lane::Mutation, "apply", json!({"ticket":confirmation.ticket,"confirmed":true}), Some(confirmation));
-        }
+        if !source(&exact) { self.status_error = Some("请输入有效的完整来源。"); self.update(); return; }
+        self.send(Lane::Mutation, "prepare", json!({"action":action.wire(),"source":exact}), Some(MutationIntent { action, source: exact }));
     }
     fn query_operation(&mut self, id: &str) {
         self.send(Lane::Status, "operation", json!({"operationId":id}), None);
@@ -358,18 +403,19 @@ impl PluginState {
 
 pub struct PluginsPanel {
     state: PluginState,
-    query: Entity<InputState>, manual: Entity<InputState>, palette: NativePalette, scroll: [ScrollHandle; 4],
+    query: Entity<InputState>, manual: Entity<InputState>, palette: NativePalette, scroll: [ScrollHandle; 3],
     topbar_inset: Pixels,
+    input_enabled: bool,
 }
 impl EventEmitter<BusinessRequest> for PluginsPanel {}
 impl PluginsPanel {
     pub fn new(tickets: Rc<Cell<u64>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             state: PluginState::new(tickets),
-            query: cx.new(|cx| InputState::new(window, cx).placeholder("搜索插件目录")),
+            query: cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、描述或来源")),
             manual: cx.new(|cx| InputState::new(window, cx).placeholder("精确 npm / Git / 本地包来源")),
             palette: NativePalette::default(),
-            scroll: std::array::from_fn(|_| ScrollHandle::default()), topbar_inset: px(0.),
+            scroll: std::array::from_fn(|_| ScrollHandle::default()), topbar_inset: px(0.), input_enabled: true,
         }
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
@@ -380,17 +426,27 @@ impl PluginsPanel {
     }
     fn apply_state(&mut self, cx: &mut Context<Self>, action: impl FnOnce(&mut PluginState)) {
         let revision = self.state.revision;
-        let had_confirmation = self.state.confirmation.is_some();
         action(&mut self.state);
-        if !had_confirmation && self.state.confirmation.is_some() { self.scroll[3].set_offset(gpui::Point::default()); }
         for request in self.state.outgoing.drain(..) { cx.emit(request); }
         if revision != self.state.revision { cx.notify(); }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         self.apply_state(cx, |state| state.set_scope(scope));
     }
+    /// Same-page explicit settings navigation uses this local-only refresh.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.apply_state(cx, PluginState::refresh);
+    }
+    /// Focus admission is independent of page lifetime and retained requests/drafts.
+    pub fn set_input_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.input_enabled == enabled { return; }
+        self.input_enabled = enabled;
+        self.query.update(cx, |input, cx| input.set_disabled(!enabled, cx));
+        self.manual.update(cx, |input, cx| input.set_disabled(!enabled, cx));
+        cx.notify();
+    }
     pub(crate) fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.state.scope.active || self.state.confirmation.is_some() { return false; }
+        if !self.state.scope.active || !self.input_enabled { return false; }
         let input = match self.state.view {
             View::Catalog => &self.query,
             View::Manual => &self.manual,
@@ -405,10 +461,16 @@ impl PluginsPanel {
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) { self.apply_state(cx, |state| state.receive(response)); }
     fn button(&self, id: impl Into<ElementId>, label: &'static str, disabled: bool, cx: &Context<Self>,
         action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Button {
-        let revision = self.state.revision;
+        let revision = self.state.view_revision;
+        let epoch = self.state.scope.epoch;
+        let page_id = match self.state.view { View::Catalog => self.state.catalog.as_ref(), View::Installed => self.state.installed.as_ref(), View::Manual => None }
+            .map(|page| (page.snapshot_id.clone(), page.offset));
         crate::workbench_controls::button(id, label, self.palette).disabled(disabled)
             .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
-                if disabled || !panel.state.scope.active || panel.state.revision != revision || !window.is_window_active()
+                let current_page = match panel.state.view { View::Catalog => panel.state.catalog.as_ref(), View::Installed => panel.state.installed.as_ref(), View::Manual => None }
+                    .map(|page| (page.snapshot_id.clone(), page.offset));
+                if disabled || !panel.input_enabled || !panel.state.scope.active || panel.state.view_revision != revision
+                    || panel.state.scope.epoch != epoch || current_page != page_id || !window.is_window_active()
                     || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some() { return; }
                 panel.state.status_error = None;
                 action(panel, cx);
@@ -419,32 +481,25 @@ impl PluginsPanel {
 
 impl Render for PluginsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_2().p_3();
+        let mut body = div().flex().flex_col().gap_4().p_4()
+            .child(panel_style::settings_header("插件", "管理当前 Agent 用户级扩展与资源。官方目录仅在明确获取时联网。", self.palette));
         let state = &self.state;
-        let scroll = if state.confirmation.is_some() { 3 } else { state.view as usize };
+        let scroll = state.view as usize;
         let scroller = div().id(("plugins-scroll", scroll)).size_full().flex().flex_col().overflow_y_scroll()
             .track_scroll(&self.scroll[scroll]);
         if !state.scope.active { return scroller; }
         let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, body));
         let controls = || div().flex().flex_wrap().gap_2().items_center();
         if let Some(error) = state.status_error { body = body.child(error); }
-        if let Some(confirm) = &state.confirmation {
-            return finish(body.child(format!("确认{}插件", confirm.action.label()))
-                .child(format!("精确来源：{}", confirm.source)).child(format!("作用域：当前 Agent 用户级 · {}", confirm.scope.label))
-                .child(confirm.risk.clone()).child("安装可能执行第三方代码；变更会修改用户级包配置。")
-                .child(controls()
-                    .child(self.button("plugins-confirm", "确认变更", !state.mutation_allowed(), cx, |p, cx| p.apply_state(cx, PluginState::confirm)))
-                    .child(self.button("plugins-cancel", "取消", false, cx, |p, cx| p.apply_state(cx, |s| { s.confirmation = None; s.update(); })))));
-        }
         let mut mode = controls();
         for (view, label) in [(View::Catalog, "目录"), (View::Installed, "已安装"), (View::Manual, "手工来源")] {
             mode = mode.child(self.button(("plugins-mode", view as usize), label, false, cx, move |p, cx| p.apply_state(cx, |s| {
-                if s.view != view { s.view = view; s.view_revision = s.view_revision.saturating_add(1); s.update(); }
+                s.switch_view(view);
             }))
                 .selected(state.view == view));
         }
         let status_busy = state.busy(Lane::Status);
-        body = body.child(mode.child(self.button("plugins-snapshot", "读取缓存状态", status_busy, cx, |p, cx| p.apply_state(cx, PluginState::read_snapshot))));
+        body = body.child(mode);
         if let Some(record) = &state.operation {
             let outcome = match record.state { Outcome::Succeeded => "已完成", Outcome::Failed => "失败", Outcome::Unknown => "结果未知", Outcome::Partial => "部分完成" };
             body = body.child(format!("{} · {} · {} · {}", record.action.label(), outcome, record.source, record.operation_id));
@@ -457,7 +512,8 @@ impl Render for PluginsPanel {
         } else if state.snapshot.as_ref().is_some_and(|s| s.mutation_state == MutationState::Unknown) {
             body = body.child("变更结果未知；保留原操作记录，暂停新变更。");
         }
-        if let Some(id) = state.operation_id().map(str::to_owned) {
+        if let Some(id) = state.operation_id().filter(|_| state.unresolved.is_some()
+            || state.operation.as_ref().is_some_and(|r| matches!(r.state, Outcome::Unknown | Outcome::Partial))).map(str::to_owned) {
             body = body.child(self.button("plugins-operation", "查询原操作", status_busy, cx, move |p, cx| {
                 p.apply_state(cx, |s| s.query_operation(&id));
             }));
@@ -465,17 +521,17 @@ impl Render for PluginsPanel {
         let catalog = state.view == View::Catalog;
         let available = state.snapshot.as_ref().map(|s| &s.available);
         match state.view {
-            View::Manual => return finish(body.child("仅修改当前 Agent 用户级包配置。")
+            View::Manual => return finish(body.child(panel_style::settings_card("手工来源", "仅修改当前 Agent 用户级包配置；安装和移除均需核对精确来源。", self.palette, cx)
                 .when(available.is_some_and(|a| !a.mutation), |e| e.child("包变更当前不可用。"))
                 .child(panel_style::input(&self.manual, self.palette, cx)).child(controls().children([Action::Install, Action::Uninstall].map(|action| {
                     self.button(("plugins-manual", action as usize), action.label(), !state.mutation_allowed(), cx, move |p, cx| {
                         let value = p.manual.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.prepare(action, value));
                     })
-                })))),
+                }))))),
             View::Catalog => {
                 let busy = state.busy(Lane::Catalog);
-                let can_cache = !busy && state.catalog_id().is_some();
+                let can_cache = !busy;
                 let catalog_state = state.snapshot.as_ref().map(|s| &s.catalog_state);
                 if let Some(message) = state.catalog_status { body = body.child(message); }
                 if catalog_state.is_some_and(|s| s.state == ReadState::Error) {
@@ -483,11 +539,11 @@ impl Render for PluginsPanel {
                 }
                 if catalog_state.is_some_and(|s| s.stale) { body = body.child("目录缓存已过期。"); }
                 body = body.child(panel_style::input(&self.query, self.palette, cx)).child(controls()
-                    .child(self.button("plugins-search", "读取 / 搜索缓存", !can_cache, cx, |p, cx| {
+                    .child(self.button("plugins-search", "搜索", !can_cache, cx, |p, cx| {
                         let query = p.query.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.catalog_request(false, 0, s.filter, query));
                     }))
-                    .child(self.button("plugins-refresh", "刷新官方目录", busy || !available.is_some_and(|a| a.catalog), cx, |p, cx| {
+                    .child(self.button("plugins-refresh", "获取官方目录", busy || !available.is_some_and(|a| a.catalog), cx, |p, cx| {
                         let query = p.query.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.catalog_request(true, 0, s.filter, query));
                     })))
@@ -499,10 +555,10 @@ impl Render for PluginsPanel {
                     })));
             }
             View::Installed => {
-                body = body.child(self.button("plugins-installed", "读取已安装", state.busy(Lane::Installed) || state.busy(Lane::Mutation)
-                    || !available.is_some_and(|a| a.installed), cx, |p, cx| p.apply_state(cx, |s| s.installed_request(0))));
                 if state.installed_error {
-                    body = body.child("读取失败；安装状态未知，保留上次记录。");
+                    body = body.child(panel_style::settings_hint("读取失败；安装状态未知，保留上次记录。", self.palette))
+                        .child(self.button("plugins-installed-retry", "重试", state.busy(Lane::Installed) || state.busy(Lane::Mutation)
+                            || !available.is_some_and(|a| a.installed), cx, |p, cx| p.apply_state(cx, PluginState::refresh)));
                 } else if !state.installed_verified && state.installed.is_some() {
                     body = body.child("上次读取");
                 }
@@ -519,9 +575,8 @@ impl Render for PluginsPanel {
             }
             for (index, item) in page.items.iter().enumerate() {
                 let installed = item.installed.filter(|_| badges);
-                let mut row = div().flex().flex_col().gap_2().p_2()
-                    .when(self.palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(self.palette.colors().border)))
-                    .child(item.name.clone()).child(item.description.clone()).child(format!("{} · {}", item.r#type, item.source))
+                let mut row = panel_style::settings_card(&item.name, &item.description, self.palette, cx)
+                    .child(panel_style::settings_hint(&format!("{} · {}", item.r#type, item.source), self.palette))
                     .when_some(installed, |row, installed| row.child(if installed { "已安装" } else { "未安装" }));
                 if let Some(downloads) = item.downloads { row = row.child(format!("下载量：{downloads}")); }
                 let mut actions = controls();
@@ -532,7 +587,7 @@ impl Render for PluginsPanel {
                         move |p, cx| p.apply_state(cx, |s| s.prepare(action, exact.clone()))));
                 } else if exact_catalog {
                     let exact = item.source.clone();
-                    actions = actions.child(self.button(("plugins-package-install", index), "准备安装", !state.mutation_allowed(), cx,
+                    actions = actions.child(self.button(("plugins-package-install", index), "安装", !state.mutation_allowed(), cx,
                         move |p, cx| p.apply_state(cx, |s| s.prepare(Action::Install, exact.clone()))));
                 }
                 if catalog {
@@ -554,13 +609,16 @@ impl Render for PluginsPanel {
             };
             let paging = move |p: &mut Self, offset, cx: &mut Context<Self>| p.apply_state(cx, |s| {
                 if catalog { s.catalog_request(false, offset, s.filter, s.applied_query.clone()); }
-                else { s.installed_request(offset); }
+                else { s.installed_page_request(offset, s.installed.as_ref().map(|p| p.snapshot_id.clone())); }
             });
             let prev = page.previous_offsets.last().copied().unwrap_or(0);
             body = body.child(controls()
                 .child(self.button("plugins-prev", "上一页", busy || page.offset == 0, cx, move |p, cx| paging(p, prev, cx)))
                 .child(self.button("plugins-next", "下一页", busy || end >= page.total, cx, move |p, cx| paging(p, end, cx)))
                 .child(format!("当前页 {} 项 · 总计 {} 项", page.items.len(), page.total)));
+        }
+        if catalog && state.catalog.is_none() && !state.busy(Lane::Catalog) && !state.busy(Lane::Installed) {
+            body = body.child(panel_style::settings_hint("本地暂无目录缓存。可点「获取官方目录」浏览官方资源，或使用手工来源。", self.palette));
         }
         finish(body)
     }

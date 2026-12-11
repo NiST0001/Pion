@@ -88,9 +88,6 @@ impl Workspace {
         window: &mut Window, cx: &App) -> bool {
         exposed && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
             && self.active && self.chat.workbench_source(source, revision)
-            && self.pending_jump.is_none() && !self.drafts.is_pending() && !self.drafts.transaction_pending()
-            && !self.commands.pending() && !self.media_active(cx)
-            && !self.reference_preparing() && self.removed.is_none() && !self.panel.read(cx).resolution_pending()
     }
 
     fn workbench_draft(&self, source: &Selection, revision: u64, exposed: bool,
@@ -120,9 +117,7 @@ impl Workspace {
     pub(super) fn workbench_switch_ready(&self, source: &Selection, revision: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> bool {
         self.workbench_navigation_ready(source, revision, exposed, window, cx)
-            && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false)
-                || view.backend_draft_has_preedit(window, cx))
-            && !self.panel.update(cx, |view, cx| view.question_composing(window, cx))
+            && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
     }
 
     /// Ordinary archive navigation must use the exact discovered identity and
@@ -259,7 +254,7 @@ impl Workspace {
                         if retired || !self.drafts.can_stage_destination(&next)
                             || self.chat.workbench_session_route(&next.target).as_deref() != Some(&next.route) { return None; }
                         let payload = take.taken(response?)?;
-                        let text = payload["text"].as_str().filter(|s| !s.contains('\0'))?;
+                        let text = payload["text"].as_str()?;
                         let media = DraftMedia::parse(&payload["attachments"], &json!([]))?;
                         let ack_ticket = self.workbench_ticket()?;
                         let current = self.workbench_draft(&guard.source, next.revision, exposed, content, window, cx);

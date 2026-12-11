@@ -23,7 +23,7 @@ const object = (value: unknown): Record<string, unknown> | undefined =>
 const clock = (value: unknown): value is number => typeof value === 'number'
   && Number.isFinite(value) && value > 0 && Number.isFinite(new Date(value).getTime())
 const identity = (value: unknown): value is string => typeof value === 'string'
-  && value.length > 0 && value.length <= 512 && !value.includes('\0')
+  && value.length > 0
 
 /** Display-only evidence. Preserve real clocks, including a wall-clock rollback. */
 export function parseTurnTiming(raw: unknown): TurnTiming | undefined {

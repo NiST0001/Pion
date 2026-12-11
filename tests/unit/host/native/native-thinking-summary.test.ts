@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { LiveSessionProjection } from '../../../../src/main/agent/live-session-state'
-import { NATIVE_THINKING_SUMMARY as field, NATIVE_THINKING_SUMMARY_BYTES } from '../../../../src/shared/desktop-protocol/native-thinking-summary'
+import { NATIVE_THINKING_SUMMARY as field } from '../../../../src/shared/desktop-protocol/native-thinking-summary'
 import { IPC_EVENTS } from '../../../../src/shared/ipc'
 import { responsesDisplaySummary } from '../../../../src/shared/responses-display-summary'
 
@@ -15,9 +15,9 @@ const assistant = (part = summaryPart('Public summary')) => ({ role: 'assistant'
 const eventFrame = (value: unknown) => ({ kind: 'event', sequence: 1, channel: IPC_EVENTS.AgentEvent, value })
 
 describe('native reasoning summary transport', () => {
-  it('accepts only explicit Responses summary_text, with a bounded Unicode prefix', () => {
-    const text = '🙂'.repeat(NATIVE_THINKING_SUMMARY_BYTES)
-    expect(responsesDisplaySummary(assistant(summaryPart(text)))).toEqual({ source: 'openai-responses', text: text.slice(0, NATIVE_THINKING_SUMMARY_BYTES / 2), partial: true })
+  it('accepts complete explicit Responses summary_text without clipping Unicode', () => {
+    const text = '🙂'.repeat(10000)
+    expect(responsesDisplaySummary(assistant(summaryPart(text)))).toEqual({ source: 'openai-responses', text, partial: false })
     expect(responsesDisplaySummary({ ...assistant(), provider: 'openai-codex', api: 'openai-codex-responses' }))
       .toEqual({ source: 'openai-codex-responses', text: 'Public summary', partial: false })
     expect(responsesDisplaySummary(assistant(summaryPart('', []))))

@@ -3,7 +3,8 @@ import type { QuestionSettingsStore } from '../../../main/question-settings'
 import type { CapabilitySettingsUpdate } from '../../../shared/capability-settings'
 import type { QuestionSettings } from '../../../shared/question-settings'
 import { NATIVE_P4_CAPABILITY_OPERATIONS, parseNativeP4CapabilityArgs, type NativeP4ModeMutationArgs, type NativeP4PolicyResetArgs, type NativeP4PolicySetArgs } from '../../../shared/desktop-protocol/native-p4-capabilities'
-import type { NativeBusinessContext, NativeBusinessDomain } from './types'
+import { publishNativeBusinessWrite, type NativeBusinessContext, type NativeBusinessDomain } from './types'
+import { nativeBusinessLane } from './registry'
 
 /** Composition supplies the already configured Bridge and its existing Store.
  * CapabilitySettingsStore remains owned/configured by Bridge. No SDK factory here.
@@ -29,31 +30,51 @@ export interface NativeP4CapabilitiesPorts {
   bridge: Pick<AgentBridge, 'getCapabilitySettings' | 'updateCapabilitySettings' | 'setNativeToolPermissionPolicy'>
   readPolicy: AgentBridge['readNativeToolPermissionPolicy']
   questions?: Pick<QuestionSettingsStore, 'get' | 'set'>
+  trust?: {
+    get(cwd: string): ReturnType<AgentBridge['getProjectTrust']> | Promise<ReturnType<AgentBridge['getProjectTrust']>>
+    set(cwd: string, trusted: boolean | null, guard?: () => void): ReturnType<AgentBridge['setProjectTrust']>
+  }
+}
+function parseArgs(operation: string, raw: unknown) {
+  if (operation === 'trust.get' || operation === 'trust.set') {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid-trust-args')
+    if (Object.getPrototypeOf(raw) !== Object.prototype && Object.getPrototypeOf(raw) !== null) throw new Error('invalid-trust-args')
+    const descriptors = Object.getOwnPropertyDescriptors(raw)
+    if (Reflect.ownKeys(raw).some(key => typeof key !== 'string' || !('value' in descriptors[key]))) throw new Error('invalid-trust-args')
+    const args = raw as Record<string, unknown>
+    const keys = Object.keys(descriptors)
+    if (operation === 'trust.get' ? keys.length !== 0
+      : keys.length !== 1 || keys[0] !== 'trusted' || (typeof args.trusted !== 'boolean' && args.trusted !== null)) throw new Error('invalid-trust-args')
+    return args
+  }
+  return parseNativeP4CapabilityArgs(operation, raw)
 }
 export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPorts): NativeBusinessDomain {
   let retired = false
   const pending = new Set<Promise<unknown>>()
-  let mutation: Promise<unknown> | undefined
+  const mutations = new Map<string, Promise<unknown>>()
   const guard = (ctx: NativeBusinessContext) => {
     if (retired) throw new Error('owner-retired')
     ctx.assertCurrent()
   }
   return {
-    domain: 'capabilities', operations: NATIVE_P4_CAPABILITY_OPERATIONS,
-    parse: parseNativeP4CapabilityArgs,
+    domain: 'capabilities', operations: [...NATIVE_P4_CAPABILITY_OPERATIONS, 'trust.get', 'trust.set'],
+    parse: parseArgs,
     execute(operation, raw, ctx) {
       // Defense in depth for direct composition callers; capture immutable data.
-      const args = parseNativeP4CapabilityArgs(operation, raw)
+      const args = parseArgs(operation, raw)
       guard(ctx)
       const target = ctx.target
-      if (!target) throw new Error('exact-target-required')
-      const cwd = target.cwd
-      const writing = ['update', 'policy.set', 'policy.reset', 'question.set', 'yolo.set', 'plan.set'].includes(operation)
-      if (writing && mutation) throw new Error('operation-pending')
+      const global = ['question.get', 'question.set', 'snapshot', 'update'].includes(operation)
+      if (!target && !global) throw new Error('exact-target-required')
+      const cwd = target?.cwd as string
+      const writing = ['update', 'policy.set', 'policy.reset', 'question.set', 'trust.set', 'yolo.set', 'plan.set'].includes(operation)
+      const lane = nativeBusinessLane('capabilities', operation, target)
+      if (writing && mutations.has(lane)) throw new Error('operation-pending')
       const run = async () => {
         guard(ctx)
         let result: unknown
-        try { switch (operation) {
+        switch (operation) {
           case 'mode.get':
           case 'yolo.set':
           case 'plan.set': {
@@ -74,11 +95,16 @@ export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPort
               if (operation === 'yolo.set') await lease.setYolo(mutationArgs.enabled)
               if (operation === 'plan.set') await lease.setPlan(mutationArgs.enabled)
             }
-            result = readCurrent()
-            break
+            return mutationArgs ? publishNativeBusinessWrite(readCurrent) : readCurrent()
           }
-          case 'snapshot': result = await ports.bridge.getCapabilitySettings(cwd, () => guard(ctx)); break
-          case 'update': result = await ports.bridge.updateCapabilitySettings({ ...(args as Omit<CapabilitySettingsUpdate, 'cwd'>), cwd }, () => guard(ctx)); break
+          case 'trust.get':
+          case 'trust.set':
+            if (!ports.trust) return { supported: false, reason: 'not-supported', operation }
+            result = operation === 'trust.get' ? await ports.trust.get(cwd)
+              : await ports.trust.set(cwd, (args as { trusted: boolean | null }).trusted, () => guard(ctx))
+            break
+          case 'snapshot': result = await ports.bridge.getCapabilitySettings(target?.cwd, () => guard(ctx)); break
+          case 'update': result = await ports.bridge.updateCapabilitySettings({ ...(args as Omit<CapabilitySettingsUpdate, 'cwd'>), cwd: target?.cwd }, () => guard(ctx)); break
           // Delegate partial merges/reset to the same policy owner as approvals.
           // No per-request approval op or canRemember/risk bypass is exposed.
           case 'policy.get': result = await ports.readPolicy(cwd, () => guard(ctx)); break
@@ -95,14 +121,14 @@ export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPort
             if (!ports.questions) return { supported: false, reason: 'not-supported', operation }
             result = await ports.questions.set(args as QuestionSettings, () => guard(ctx)); break
           default: throw new Error('not-supported')
-        } } catch (error) { guard(ctx); throw error }
-        guard(ctx)
+        }
+        if (!writing) guard(ctx)
         return result
       }
       const promise = run()
       pending.add(promise)
-      if (writing) mutation = promise
-      const clear = () => { pending.delete(promise); if (mutation === promise) mutation = undefined }
+      if (writing) mutations.set(lane, promise)
+      const clear = () => { pending.delete(promise); if (mutations.get(lane) === promise) mutations.delete(lane) }
       void promise.then(clear, clear)
       return promise
     },

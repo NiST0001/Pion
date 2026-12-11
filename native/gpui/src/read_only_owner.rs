@@ -21,8 +21,8 @@ pub struct ReadOnlyOwner {
     epoch:u64,state:OwnerState,client:Option<ReadOnlyClient>,retired:bool,mode:AgentMode,
     pending:BTreeMap<u64,ReadMethod>,queued:Vec<OwnerEvent>,failure:Option<&'static str>,
     history_wake:Option<HistoryWake>,
-    // A failed close keeps the conservative pending indication, even after its thread ended.
-    close_observed:bool,clean_close:bool,
+    // Actual unverified close retains pending; completed failure keeps only its error.
+    close_observed:bool,clean_close:bool,close_failure:Option<crate::agent_client::CloseFailure>,
 }
 impl ReadOnlyOwner {
     /// Pure metadata: no filesystem, environment, threads, defaults or child process.
@@ -30,7 +30,7 @@ impl ReadOnlyOwner {
     pub fn new_interactive(epoch:u64)->Self {Self::with_mode(epoch,AgentMode::Interactive)}
     fn with_mode(epoch:u64,mode:AgentMode)->Self {
         Self {epoch,state:OwnerState::Dormant,client:None,retired:false,mode,pending:BTreeMap::new(),
-            queued:Vec::new(),failure:None,history_wake:None,close_observed:false,clean_close:false}
+            queued:Vec::new(),failure:None,history_wake:None,close_observed:false,clean_close:false,close_failure:None}
     }
     /// Attach the ordinary GPUI pump before connect. This port only carries hints.
     pub fn attach_history_wake(&mut self)->Option<HistoryWakeReceiver> {
@@ -128,8 +128,9 @@ impl ReadOnlyOwner {
             self.failure=Some(code);
             self.queued.push(OwnerEvent::Fault {epoch:self.epoch,code});
         }
+        // Only actual connection/start/close failures reach this path.
+        // Ordinary response and display failures settle through their own tickets.
         self.state=OwnerState::Failed;
-        self.request_shutdown();
     }
     fn receive(&mut self,event:ClientEvent) {
         match event {
@@ -143,14 +144,14 @@ impl ReadOnlyOwner {
             },
             ClientEvent::Response(response)=>{
                 if response.connection_epoch!=self.epoch || self.pending.get(&response.ticket)!=Some(&response.method) {
-                    self.fault("owner response identity mismatch");return;
+                    eprintln!("[pion-native] ignored response outside its owner ticket");return;
                 }
                 self.pending.remove(&response.ticket);
                 if let Some(client)=&self.client {client.settle_owner_requests(1);}
                 if !self.retired || response.method==AgentMethod::ClipboardAck {self.queued.push(OwnerEvent::Response(response));}
             },
             ClientEvent::Rejected {ticket}=>{
-                if self.pending.remove(&ticket).is_none() {self.fault("owner rejection identity mismatch");return;}
+                if self.pending.remove(&ticket).is_none() {return;}
                 if let Some(client)=&self.client {client.settle_owner_requests(1);}
                 if !self.retired {self.queued.push(OwnerEvent::Rejected {ticket});}
             },
@@ -159,7 +160,7 @@ impl ReadOnlyOwner {
                 if !self.retired || clipboard {self.queued.push(OwnerEvent::Domain(event));}
             },
             ClientEvent::Fault {epoch,code} if epoch==self.epoch=>self.fault(code),
-            _=>self.fault("owner event identity mismatch"),
+            _=>{},
         }
     }
     /// Nonblocking and bounded per turn; drain remains available after retirement/hiding.
@@ -195,7 +196,14 @@ impl ReadOnlyOwner {
                         self.queued.push(OwnerEvent::Closed {epoch:self.epoch});
                     },
                     Ok(_)=>self.fault("owner close identity mismatch"),
-                    Err(error)=>self.fault(error.code),
+                    Err(error)=>{
+                        self.clean_close=error.completion_observed();
+                        if self.clean_close {
+                            if let Some(client)=&self.client {client.settle_owner_requests(self.pending.len());}
+                            self.pending.clear();
+                        }
+                        self.fault(error.code);self.close_failure=Some(error);
+                    },
                 }
             }
         }
@@ -403,6 +411,17 @@ mod tests {
         assert!(owner.connect(paths).is_err());assert!(!owner.is_pending());assert!(owner.finish_blocking().is_err());
     }
     #[test]
+    fn old_responses_leave_current_tickets_and_owner_usable() {
+        let mut owner=ReadOnlyOwner::new(8);owner.state=OwnerState::Ready;
+        owner.pending.insert(21,ReadMethod::Status);
+        owner.receive(ClientEvent::Response(Response {connection_epoch:7,ticket:21,id:1,
+            method:ReadMethod::Status,result:Ok(Value::Null)}));
+        owner.receive(ClientEvent::Rejected {ticket:20});
+        assert_eq!(owner.pending.get(&21),Some(&ReadMethod::Status));
+        assert_eq!(owner.state(),OwnerState::Ready);
+        assert!(owner.poll().is_empty());
+    }
+    #[test]
     fn retirement_drains_matching_response_without_publishing_body() {
         let mut owner=ReadOnlyOwner::new(8);owner.state=OwnerState::Ready;
         owner.pending.insert(21,ReadMethod::Status);owner.request_shutdown();
@@ -411,7 +430,7 @@ mod tests {
         assert!(owner.pending.is_empty());assert!(owner.poll().is_empty());
         owner.receive(ClientEvent::Response(Response {connection_epoch:9,ticket:21,id:1,
             method:ReadMethod::Status,result:Ok(Value::Null)}));
-        assert_eq!(owner.state(),OwnerState::Failed);
-        assert!(matches!(owner.poll().as_slice(),[OwnerEvent::Fault {epoch:8,..}]));
+        assert_eq!(owner.state(),OwnerState::Ready);
+        assert!(owner.poll().is_empty());
     }
 }

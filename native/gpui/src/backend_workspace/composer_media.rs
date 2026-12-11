@@ -32,7 +32,7 @@ const LOCAL_REFERENCE_ROWS: u64 = 0;
 impl Workspace {
     pub(super) fn media_selection(&self) -> Option<&Selection> {
         self.chat.selection().filter(|s| self.active && self.chat.interactive()
-            && self.chat.draft_selection_ready() && !self.drafts.transaction_pending()
+            && self.chat.draft_selection_ready() && !self.drafts.transaction_pending_for(s)
             && self.drafts.editor_ready(s) && self.owner.borrow().state() == OwnerState::Ready)
     }
 
@@ -49,7 +49,6 @@ impl Workspace {
             if owner.connection_epoch() != self.chat.epoch() || owner.mode() != AgentMode::Interactive { return None; }
         }
         if self.media_dialog.read(cx).is_open() || self.reference_preparing() || self.removed.is_some()
-            || self.commands.pending() || self.slash_modes.busy() || self.chat.mutation_pending()
         { return None; }
         let selection = self.media_selection()?.clone();
         if selection.route != target.route || selection.revision != target.selection { return None; }
@@ -103,7 +102,7 @@ impl Workspace {
         let Some(context) = self.media_context(content, window, cx).filter(|c|
             c.selection.route == event.route && c.selection.revision == event.selection && c.draft == event.draft)
         else { return; };
-        if self.commands.pending() || self.reference_preparing() || self.removed.is_some()
+        if self.reference_preparing() || self.removed.is_some()
             || content.read(cx).backend_media(&context.selection.route, cx).is_none_or(|base| {
                 if event.dropped { self.media.prepare_drop(context, base, event.paths.clone()).is_err() }
                 else { self.media.prepare(context, base, event.paths.clone()).is_err() }
@@ -191,11 +190,12 @@ impl Workspace {
 
     pub(super) fn reference_preparing(&self) -> bool {
         matches!(self.reference_request, Some((InlineReferenceAction::Choose(..), _))) && self.references.pending()
+            && self.reference_scope.as_ref().is_some_and(|(selection, ..)| self.chat.selection() == Some(selection))
     }
 
     pub(super) fn reference_selection(&self, content: &Entity<MainView>, cx: &App) -> Option<&Selection> {
-        self.media_selection().filter(|s| !self.commands.pending()
-            && !self.media_active(cx) && content.read(cx).active_backend_media_route(cx) == Some(s.route.as_str()))
+        self.media_selection().filter(|s|
+            !self.media_active(cx) && content.read(cx).active_backend_media_route(cx) == Some(s.route.as_str()))
     }
 
     pub fn retire_inline_references(&mut self, cx: &mut App) {
@@ -311,11 +311,12 @@ impl Workspace {
 
     pub(super) fn reference_owner_event(&mut self, event: &OwnerEvent, allowed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         let was_pending = self.references.pending();
+        let tracked = self.references.has_pending();
         let context_event = matches!(event, OwnerEvent::Response(r) if matches!(r.method, Method::ReferencesList | Method::ReferencesPrepare))
             || matches!(event, OwnerEvent::Rejected { .. });
         let retired = matches!(event, OwnerEvent::Closed { .. } | OwnerEvent::Fault { .. });
         if retired { self.retire_inline_references(cx); }
-        if !retired && (!context_event || !was_pending) { return; }
+        if !retired && (!context_event || !tracked) { return; }
         self.sync_inline_references(allowed && !retired, true, content, window, cx);
         let current = self.reference_scope.as_ref().filter(|_| !self.reference_cancelled)
             .map(|(selection, draft, trigger)| (selection, draft, trigger));
@@ -377,15 +378,19 @@ impl Workspace {
             MediaEvent::Prepared { context, media, selected, failure, paste, retired, unused } => {
                 let route = &context.selection.route;
                 let count = media.attachments.len() + media.references.len();
-                let authorized = !paste || (!retired && paste_allowed && self.rich_paste.as_ref().is_some_and(|target|
-                    self.paste_context(target, content, window, cx).as_ref() == Some(&context)));
+                let current_source = self.chat.selection() == Some(&context.selection);
+                let authorized = !retired && current_source && (!paste || (paste_allowed && self.rich_paste.as_ref().is_some_and(|target|
+                    self.paste_context(target, content, window, cx).as_ref() == Some(&context))));
                 let applied = authorized && count > 0 && content.update(cx, |view, cx| {
                     let Some(mut next) = view.backend_media(route, cx) else { return false; };
                     next.append(media.clone(), &context.draft.text)
                         && view.replace_backend_media(route, &context.draft, &next, window, cx)
                 });
                 if paste {
-                    self.rich_paste = None;
+                    if self.rich_paste.as_ref().is_some_and(|target| target.route == context.selection.route
+                        && target.selection == context.selection.revision && target.draft == context.draft) {
+                        self.rich_paste = None;
+                    }
                     let rejected = if applied { DraftMedia::default() } else { media };
                     // These exact receipts were never published to an editor/journal.
                     // Keep them when the original selection no longer authorizes release.
@@ -402,15 +407,17 @@ impl Workspace {
                     self.dirty = true;
                     return;
                 }
-                self.notice = if !applied { Some("附件未加入 · 已有草稿保留") }
-                    else if failure.is_some() || count != selected { Some("已加入部分文件 · 其余文件未加入") }
-                    else { None };
+                if current_source {
+                    self.notice = if !applied { Some("附件未加入 · 已有草稿保留") }
+                        else if failure.is_some() || count != selected { Some("已加入部分文件 · 其余文件未加入") }
+                        else { None };
+                }
             }
             MediaEvent::Preview { context, id, result } => {
-                if let Some(request) = self.preview.take().filter(|r| r.snapshot() == &context.selection
+                if self.preview.as_ref().is_some_and(|r| r.snapshot() == &context.selection
                     && r.media_version() == context.draft.revision
                     && matches!(r.action(), MediaDialogAction::Preview(selected) if selected == &id))
-                {
+                    && let Some(request) = self.preview.take() {
                     self.media_dialog.update(cx, |view, cx| match result {
                         Ok(image) => view.set_preview(&request, image, window, cx),
                         Err(_) => view.set_error(&request, "快照预览暂不可用，草稿已保留。", cx),

@@ -100,11 +100,28 @@ impl FooterLayout {
 }
 use crate::business_workbench::Destination;
 const SECTIONS: [&str; 3] = ["通用", "外观", "关于"];
-const BUSINESS_SECTIONS: [(&str, Destination); 5] = [
+// Keep stored/host section indices independent from the visual grouping.
+const BUSINESS_SECTIONS: [(&str, Destination); 11] = [
     ("模型", Destination::Models), ("工具与能力", Destination::Capabilities),
     ("插件", Destination::Plugins), ("使用总览", Destination::Usage),
-    ("提供商", Destination::Providers),
+    ("提供商", Destination::Providers), ("会话", Destination::Session),
+    ("子代理", Destination::Subagents), ("项目安全", Destination::Security),
+    ("AI 提问", Destination::Questions), ("通知", Destination::Notifications),
+    ("诊断", Destination::Diagnostics),
 ];
+const LOCAL_SETTINGS_ORDER: [(usize, Option<&str>); 3] = [
+    (0, None), (1, None), (2, None),
+];
+const BUSINESS_SETTINGS_ORDER: [(usize, Option<&str>); 14] = [
+    (0, Some("基础偏好")), (1, None), (8, None),
+    (3, Some("模型与代理")), (7, None), (9, None),
+    (4, Some("工具与安全")), (10, None), (11, None), (12, None),
+    (5, Some("管理与信息")), (6, None), (13, None), (2, None),
+];
+
+fn settings_navigation(business: bool) -> &'static [(usize, Option<&'static str>)] {
+    if business { &BUSINESS_SETTINGS_ORDER } else { &LOCAL_SETTINGS_ORDER }
+}
 
 pub fn section_title(section: usize) -> &'static str {
     if let Some(title) = SECTIONS.get(section) { return title; }
@@ -113,12 +130,22 @@ pub fn section_title(section: usize) -> &'static str {
 }
 
 pub(crate) fn section_destination(section: usize) -> Option<Destination> {
-    section.checked_sub(SECTIONS.len()).and_then(|index| BUSINESS_SECTIONS.get(index)).map(|&(_, destination)| destination)
+    match section {
+        0 => Some(Destination::General),
+        1 => Some(Destination::Appearance),
+        2 => Some(Destination::About),
+        _ => section.checked_sub(SECTIONS.len()).and_then(|index| BUSINESS_SECTIONS.get(index)).map(|&(_, destination)| destination),
+    }
 }
 
 pub(crate) fn destination_section(destination: Destination) -> usize {
-    SECTIONS.len() + BUSINESS_SECTIONS.iter().position(|&(_, page)| page == destination)
-        .expect("settings destination")
+    match destination {
+        Destination::General => 0,
+        Destination::Appearance => 1,
+        Destination::About => 2,
+        _ => SECTIONS.len() + BUSINESS_SECTIONS.iter().position(|&(_, page)| page == destination)
+            .expect("settings destination"),
+    }
 }
 
 pub struct SidebarView {
@@ -140,6 +167,7 @@ pub struct SidebarView {
     row_menu: Option<session_menu::RowMenu>,
     row_press: Option<(tree::Row, gpui::Point<gpui::Pixels>)>,
     settings_scroll: SmoothScrollHandle,
+    pub(super) display_preferences: pion_native_dev::p7_display::Preferences,
     motion: SidebarMotion,
     pending: pending_view::PendingView,
     unread: Option<footer_unread::UnreadSummary>,
@@ -167,6 +195,7 @@ impl SidebarView {
             session_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             row_menu: None, row_press: None,
             settings_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
+            display_preferences: Default::default(),
             motion: SidebarMotion::new(SidebarMode::Sessions),
             pending: pending_view::PendingView::new(cx), unread: None,
             clock: MotionClock::default(), started: Instant::now(), now: 0.0,
@@ -404,11 +433,11 @@ impl SidebarView {
         self.motion.advance(self.now, self.reduced);
         let flight = self.motion.is_animating();
         for (mode, handle) in [(SidebarMode::Sessions, &self.session_scroll), (SidebarMode::Settings, &self.settings_scroll)] {
-            handle.set_animation_enabled(!self.reduced && running && !flight && self.motion.mode() == mode
+            handle.set_animation_enabled(!self.reduced && running && (self.motion.mode() == mode || self.motion.destination() == mode)
                 && (mode != SidebarMode::Sessions || !marks_blocked));
         }
         let pending_motion = self.advance_pending(window, cx);
-        let list = running && !flight && !marks_blocked && self.motion.mode() == SidebarMode::Sessions;
+        let list = running && !marks_blocked && (self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions);
         let tool_motion = self.project.advance_feedback(self.now, self.oneiron && list && !self.reduced);
         let active = flight || pending_motion || tool_motion;
         let mut shared = self.shared.borrow_mut();
@@ -433,7 +462,7 @@ impl SidebarView {
     }
 
     fn settings_section_count(&self) -> usize {
-        SECTIONS.len() + if self.shared.borrow().settings_business { BUSINESS_SECTIONS.len() } else { 0 }
+        settings_navigation(self.shared.borrow().settings_business).len()
     }
 
     /// Root checks window, composer and picker first. The flight keeps its latest target.
@@ -633,10 +662,34 @@ mod tests {
     }
 
     #[test]
+    fn settings_navigation_orders_all_business_pages_without_changing_indices() {
+        let local = super::settings_navigation(false);
+        assert_eq!(local.iter().map(|&(section, _)| section).collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(local.iter().all(|&(_, group)| group.is_none()));
+        let business = super::settings_navigation(true);
+        let mut sections = business.iter().map(|&(section, _)| section).collect::<Vec<_>>();
+        assert_eq!(sections.last(), Some(&2));
+        sections.sort_unstable();
+        assert_eq!(sections, (0..super::SECTIONS.len() + super::BUSINESS_SECTIONS.len()).collect::<Vec<_>>());
+        assert_eq!(business.iter().filter(|&&(_, group)| group.is_some()).count(), 4);
+        // Motion uses the display ordinal; button identity and host requests use section.
+        for (visible, &(section, _)) in business.iter().enumerate() {
+            assert_eq!(business[visible].0, super::destination_section(super::section_destination(section).unwrap()));
+        }
+        assert_eq!([3, 4, 5, 6, 7].map(super::section_title), ["模型", "工具与能力", "插件", "使用总览", "提供商"]);
+    }
+
+    #[test]
     fn settings_sections_have_stable_titles() {
         assert_eq!([0, 1, 2].map(super::section_title), ["通用", "外观", "关于"]);
         assert_eq!(super::section_title(usize::MAX), "通用");
-        assert!([0, 1, 2, usize::MAX].into_iter().all(|section| super::section_destination(section).is_none()));
+        assert_eq!([0, 1, 2].map(super::section_destination), [
+            Some(super::Destination::General), Some(super::Destination::Appearance), Some(super::Destination::About),
+        ]);
+        assert_eq!(super::section_destination(usize::MAX), None);
+        for section in 0..super::SECTIONS.len() {
+            assert_eq!(super::destination_section(super::section_destination(section).unwrap()), section);
+        }
         for (index, (title, destination)) in super::BUSINESS_SECTIONS.into_iter().enumerate() {
             let section = super::SECTIONS.len() + index;
             assert_eq!(super::section_title(section), title);
@@ -674,9 +727,8 @@ impl Render for SidebarView {
         if session_content.is_none() { self.row_press = None; }
         let region = || div().absolute().left(px(0.0)).right(px(0.0)).top(px(layout.content_top))
             .h(px(layout.content_bottom - layout.content_top));
-        let flight = self.motion.is_animating();
         let scroll_region = |id: &'static str, mode, handle: &SmoothScrollHandle, content: gpui::Div| {
-            let blocked = !self.running || flight || self.motion.mode() != mode
+            let blocked = !self.running || (self.motion.mode() != mode && self.motion.destination() != mode)
                 || (mode == SidebarMode::Sessions && self.session_marks_blocked);
             let cancel = handle.clone();
             region().capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
@@ -686,21 +738,35 @@ impl Render for SidebarView {
             scroll_region("sidebar-sessions-scroll", SidebarMode::Sessions, &self.session_scroll, content));
         let show_settings = self.motion.mode() == SidebarMode::Settings || self.motion.destination() == SidebarMode::Settings;
         let section = self.shared.borrow().section;
-        let mut choices = div().flex().flex_col().w_full();
-        let count = self.settings_section_count();
-        for index in 0..count {
+        let mut choices = div().flex().flex_col().w_full().px(px(12.)).pb(px(20.)).gap(px(4.));
+        let navigation = settings_navigation(self.shared.borrow().settings_business);
+        let count = navigation.len();
+        for (visible_index, &(index, group)) in navigation.iter().enumerate() {
             let title = section_title(index);
-            let pose = self.motion.pose(SidebarMode::Settings, index, count, extent);
+            let pose = self.motion.pose(SidebarMode::Settings, visible_index, count, extent);
+            if let Some(group) = group {
+                choices = choices.child(div().relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
+                    .w_full().flex_shrink_0().pt(px(if visible_index == 0 { 4. } else { 18. })).pb(px(6.)).pl(px(14.))
+                    .text_size(px(12.)).text_color(rgb(if forced { 0xffffff } else { 0xa69f95 }))
+                    .opacity(pose.opacity).child(group));
+            }
             let selected = index == section;
-            let ink = rgb(if forced || selected { 0xffffff } else { 0xe8f4f5 });
-            choices = choices.child(Button::new(("settings-section", index)).relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
-                .w_full().h(px(34.0)).flex_shrink_0().pl(px(14.0)).border_0().justify_start().text_color(ink)
+            let enabled = show_settings && self.running && pose.opacity > 0. && !self.panel_open;
+            let ink = rgb(if forced || selected { 0xffffff } else { 0xd7d1c7 });
+            let id: gpui::ElementId = ("settings-section", index).into();
+            let button = Button::new(id.clone()).relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
+                .w_full().min_w(px(0.)).h(px(46.0)).flex_shrink_0().px(px(14.0)).rounded(px(7.))
+                .border_0().justify_start().text_size(px(17.)).text_color(ink)
                 .opacity(pose.opacity).whitespace_nowrap().overflow_hidden()
                 .when(selected, |b| b.font_weight(gpui::FontWeight::SEMIBOLD))
-                .disabled(!pose.interactive || self.panel_open).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)))
+                .disabled(!enabled).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)));
+            let palette = if forced { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::TerracottaDark };
+            choices = choices.child(crate::p4_models::panel_style::panel_feedback(
+                button, id, u64::from(show_settings), enabled, selected, palette, window, cx,
+            )
                 .accessibility_label(if selected { format!("{title}，已选中") } else { title.to_owned() })
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.panel_open || this.motion.is_animating() || this.motion.mode() != SidebarMode::Settings { return; }
+                    if this.panel_open || (this.motion.mode() != SidebarMode::Settings && this.motion.destination() != SidebarMode::Settings) { return; }
                     this.shared.borrow_mut().settings_section_request = Some(index);
                     cx.notify(); window.refresh();
                 })).child(title));

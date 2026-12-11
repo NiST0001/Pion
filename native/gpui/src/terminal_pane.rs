@@ -4,7 +4,7 @@ use std::{cell::Cell, ops::Range, rc::Rc, time::Instant};
 use gpui::{prelude::*, *};
 use pion_native_dev::{agent_wire::{AgentMethod, AgentMode}, read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
 
-use crate::{backend_terminal::{Availability, TerminalModel}, p6_terminal_state::{MAX_DATA, Size, key}, theme::NativePalette};
+use crate::{backend_terminal::{Availability, TerminalModel}, p6_terminal_state::{Size, key}, theme::NativePalette};
 
 #[path = "terminal_paint.rs"]
 mod paint;
@@ -112,7 +112,7 @@ impl Render for TerminalPane {
             }),
         };
         let palette = if self.forced { NativePalette::Contrast } else { Default::default() };
-        let available = self.enabled && self.model.availability == Availability::Ready && cwd.is_some();
+        let available = self.enabled && matches!(self.model.availability, Availability::Ready | Availability::Failed) && cwd.is_some();
         let active = session.is_some_and(|s| !s.vt.closed);
         let expected = self.scope.clone();
         let mut header = div().flex().gap_2().items_center().px_2().flex_none()
@@ -128,7 +128,7 @@ impl Render for TerminalPane {
                         cx.notify();
                     }
                 })));
-        } else if self.model.availability == Availability::Ready {
+        } else if matches!(self.model.availability, Availability::Ready | Availability::Failed) {
             header = header.child(crate::workbench_controls::button("terminal-open", "打开终端", palette)
                 .disabled(!available || self.model.opening())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -202,7 +202,7 @@ impl EntityInputHandler for TerminalPane {
         self.input(text, window, cx);
     }
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.can_input(window) && text.len() <= MAX_DATA { self.marked = text.to_owned(); cx.notify(); }
+        if self.can_input(window) { self.marked = text.to_owned(); cx.notify(); }
     }
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_input(window) && let Some(text) = item.text()

@@ -31,3 +31,32 @@ it('holds queued reads and shutdown until the shared writer actually settles', a
   expect({ saved, read, closed }).toEqual({ saved: true, read: true, closed: true })
   expect(readFile).toHaveBeenCalledTimes(2)
 })
+
+it('round-trips disk extension fields while returning the canonical CAS snapshot', async () => {
+  const stored = { version: 1, revision: 4, future: { keep: true },
+    folders: [{ id: 'f', cwd: '/project', name: 'F', futureFolder: 7 }],
+    sessions: [{ cwd: '/project', path: '/session', folderId: 'f', futureSession: 'kept' }] }
+  vi.mocked(readFile).mockResolvedValue(JSON.stringify(stored))
+  vi.mocked(writeAtomicJson).mockResolvedValue(undefined)
+  const store = new SessionOrganizationStore(() => '/organization.json')
+  await expect(store.get()).resolves.not.toHaveProperty('future')
+  const next = await store.update({ type: 'deleteFolder', id: 'f' }, undefined, 4)
+  expect(next.revision).toBe(5)
+  expect(writeAtomicJson).toHaveBeenLastCalledWith('/organization.json', {
+    version: 1, revision: 5, future: { keep: true }, folders: [],
+    sessions: [{ cwd: '/project', path: '/session', futureSession: 'kept' }]
+  }, expect.any(Function))
+  await expect(store.update({ type: 'deleteFolder', id: 'f' }, undefined, 3)).rejects.toThrow('Organization changed')
+})
+
+it('allows explicit reread after bad JSON and a settled tagged publication failure', async () => {
+  vi.mocked(readFile).mockResolvedValueOnce('{broken')
+  const store = new SessionOrganizationStore(() => '/organization.json')
+  await expect(store.get()).rejects.toThrow()
+  vi.mocked(readFile).mockResolvedValue(JSON.stringify({ version: 1, revision: 0, folders: [], sessions: [] }))
+  vi.mocked(writeAtomicJson).mockRejectedValueOnce(Object.assign(new Error('closed failure'), { closeUnknown: true }))
+  const change = { type: 'createFolder', id: 'f', cwd: '/project', name: 'F' }
+  await expect(store.update(change)).rejects.toThrow('closed failure')
+  await expect(store.update(change)).resolves.toMatchObject({ revision: 1 })
+  await expect(store.shutdown()).resolves.toBeUndefined()
+})

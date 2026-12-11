@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, resolve, relative, sep } from 'node:path'
 import { validateImageReferencePaths, type GeneratedImageDetails } from '../../../shared/image-generation'
 import {
-  NATIVE_GENERATED_IMAGE_LIMITS as L, type NativeGeneratedImageMetadata,
+  type NativeGeneratedImageMetadata,
   type NativeGeneratedImagePreview, type NativeGeneratedImageReference, type NativeGeneratedImageBinding
 } from '../../../shared/native-generated-images'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
@@ -52,7 +52,6 @@ interface Entry {
 export class NativeGeneratedImageStore {
   private retired = false
   private entries = new Map<string, Entry>()
-  private bytes = 0
   private pending = new Set<Promise<unknown>>()
   constructor(private readonly owner: object, private readonly claim: NativeGeneratedImageClaimer) {}
   private check(owner: object, guard: () => void): void {
@@ -75,14 +74,12 @@ export class NativeGeneratedImageStore {
     const [path] = validateImageReferencePaths([details.path])
     const canonical = relative(source.cwd, resolve(source.cwd, path))
     if (!canonical || canonical.startsWith(`..${sep}`) || canonical === '..' || isAbsolute(canonical)) throw new Error('Invalid generated image path')
-    if (this.entries.size >= L.entries || this.bytes + bytes.byteLength > L.retainedBytes) throw new Error('Generated image retention budget exceeded')
     this.check(owner, guard)
     source.assertCurrent()
     const metadata: NativeGeneratedImageMetadata = { id: randomUUID(), width: details.width, height: details.height,
       byteLength: bytes.byteLength, requestedModel: details.requestedModel, resolvedModel: null }
     this.entries.set(metadata.id, { source: { assertCurrent: source.assertCurrent, toolCallId: source.toolCallId,
       verifyBinding: source.verifyBinding }, details, bytes, metadata, path })
-    this.bytes += bytes.byteLength
     return { ...metadata }
   }
   private entry(owner: object, id: string, guard: () => void): Entry {
@@ -121,11 +118,9 @@ export class NativeGeneratedImageStore {
       const raster = scaleNativePreview(await decodeNativePreviewPng(entry.bytes))
       this.entry(owner, id, guard)
       const encoded = await encodeNativePreviewPng(raster)
-      const verified = await decodeNativePreviewPng(encoded, true)
-      if (verified.width !== raster.width || verified.height !== raster.height || encoded.byteLength > 96 * 1024) throw new Error('Invalid generated preview')
       this.entry(owner, id, guard)
-      const preview: NativeGeneratedImagePreview = { id, thumbnail: { mimeType: 'image/png', width: verified.width,
-        height: verified.height, data: Buffer.from(encoded).toString('base64') } }
+      const preview: NativeGeneratedImagePreview = { id, thumbnail: { mimeType: 'image/png', width: raster.width,
+        height: raster.height, data: Buffer.from(encoded).toString('base64') } }
       entry.preview = preview
       return { id, thumbnail: { ...preview.thumbnail } }
     })
@@ -139,16 +134,14 @@ export class NativeGeneratedImageStore {
     return { id, path: entry.path, mimeType: 'image/png' }
   }
   release(owner: object, id: string, guard: () => void): void {
-    const entry = this.entry(owner, id, guard)
+    this.entry(owner, id, guard)
     if (this.pending.size) throw new Error('Generated image preview pending')
     this.entries.delete(id)
-    this.bytes -= entry.bytes.byteLength
   }
   retire(): void { this.retired = true }
   async shutdown(): Promise<void> {
     this.retire()
     await Promise.allSettled([...this.pending])
     this.entries.clear()
-    this.bytes = 0
   }
 }

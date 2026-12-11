@@ -4,6 +4,7 @@ import { NATIVE_USER_APPEND_ENTRY, NATIVE_USER_APPEND_ENV, nativeUserAppendStart
 import { createConversationTiming } from '../../../src/main/agent/conversation-timing'
 import { LiveSessionProjection } from '../../../src/main/agent/live-session-state'
 import { createMessageIdentities } from '../../../src/main/agent/message-identities'
+import { PION_MESSAGE_IDENTITY_TYPE } from '../../../src/shared/message-identities'
 
 const user = () => ({ role: 'user' as const, timestamp: 42, content: [
   { type: 'text' as const, text: 'same text' }, { type: 'image' as const, mimeType: 'image/png', data: 'sdk-image-bytes' }
@@ -87,6 +88,30 @@ function connectDisplay(h: ReturnType<typeof fakeSdk>, nativeDisplay = true) {
 }
 
 describe('native SDK append display lane', () => {
+  it('keeps native user appends and scoped SDK receipts working after 4096 lifetime identity owners', () => {
+    const h = fakeSdk(), d = connectDisplay(h)
+    for (let index = 0; index < 4100; index++) {
+      d.projection.record({ type: 'agent_start' })
+      const inputId = `assistant-${index}`, entryId = `assistant-entry-${index}`
+      const message = { role: 'assistant', content: 'answer', _pionEntryInputId: inputId }
+      const end = { type: 'message_end', message }
+      d.projection.record({ type: 'message_start', message }, h.scope)
+      d.projection.record(end, h.scope)
+      d.projection.record({ type: 'entry_appended', entry: { type: 'custom', id: `identity-${index}`,
+        customType: PION_MESSAGE_IDENTITY_TYPE, data: { version: 1, ...h.scope, inputId, entryId, role: 'assistant' } } }, h.scope)
+      expect(d.projection.annotateEvent(end)).toMatchObject({ message: { _pionLiveEntryId: entryId } })
+      d.projection.record({ type: 'agent_settled' })
+    }
+    h.emit({ type: 'agent_start' })
+    const entryId = h.accept(user())
+    expect(d.pushed).toHaveLength(1)
+    expect(d.state()).toMatchObject([{ type: 'message_start', message: { _pionNativeEntryId: entryId,
+      _pionEntryInputId: d.pushed[0]._pionEntryInputId } }])
+    d.admit(d.receipts[0])
+    expect(d.pushed).toHaveLength(1)
+    expect(h.actualAppend).toHaveBeenCalledTimes(1)
+  })
+
   it('delivers two equal SDK inputs before streaming with real entry IDs, and retains timing through aborted settlement', () => {
     const h = fakeSdk(), d = connectDisplay(h)
     h.emit({ type: 'agent_start' }); h.emit({ type: 'turn_start' })

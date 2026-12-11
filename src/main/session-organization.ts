@@ -27,17 +27,28 @@ export class SessionOrganizationStore {
     return result
   }
 
-  private async read(path: string): Promise<SessionOrganization> {
+  private async read(path: string): Promise<{ value: SessionOrganization; stored: Record<string, unknown> }> {
     let content: string
     try { content = await readFile(path, 'utf8') } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, revision: 0, folders: [], sessions: [] }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { value: { version: 1, revision: 0, folders: [], sessions: [] }, stored: {} }
       throw error
     }
-    return validateSessionOrganization(JSON.parse(content))
+    const stored = JSON.parse(content) as Record<string, unknown>
+    // Disk extension fields round-trip separately from the public canonical snapshot.
+    const select = (value: unknown, keys: string[]) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+      return Object.fromEntries(Object.entries(value).filter(([key]) => keys.includes(key)))
+    }
+    const value = validateSessionOrganization({
+      ...select(stored, ['version', 'revision', 'folders', 'sessions']) as object,
+      folders: Array.isArray(stored?.folders) ? stored.folders.map(entry => select(entry, ['id', 'cwd', 'name', 'parentId', 'collapsed', 'order'])) : stored?.folders,
+      sessions: Array.isArray(stored?.sessions) ? stored.sessions.map(entry => select(entry, ['cwd', 'path', 'folderId', 'archived', 'title', 'order'])) : stored?.sessions
+    })
+    return { value, stored }
   }
 
   get(): Promise<SessionOrganization> {
-    return this.serial(() => this.read(this.path()))
+    return this.serial(async () => (await this.read(this.path())).value)
   }
 
   shutdown(): Promise<void> {
@@ -51,15 +62,22 @@ export class SessionOrganizationStore {
     return this.serial(async () => {
       assertCurrent()
       const path = this.path()
-      const current = await this.read(path)
+      const { value: current, stored } = await this.read(path)
       assertCurrent()
       if (expectedRevision !== undefined && current.revision !== expectedRevision) {
         throw new Error('Organization changed; refresh before saving')
       }
       const next = applyValidatedSessionOrganizationChange(current, change)
       assertCurrent()
-      await writeAtomicJson(path, next, assertCurrent)
-      assertCurrent()
+      const folders = new Map((stored.folders as Record<string, unknown>[] | undefined)?.map(entry => [entry.id, entry]))
+      const sessions = new Map((stored.sessions as Record<string, unknown>[] | undefined)?.map(entry => [JSON.stringify([entry.cwd, entry.path]), entry]))
+      const extensions = (entry: Record<string, unknown> | undefined, known: string[]) =>
+        Object.fromEntries(Object.entries(entry ?? {}).filter(([key]) => !known.includes(key)))
+      await writeAtomicJson(path, {
+        ...stored, ...next,
+        folders: next.folders.map(entry => ({ ...extensions(folders.get(entry.id), ['id', 'cwd', 'name', 'parentId', 'collapsed', 'order']), ...entry })),
+        sessions: next.sessions.map(entry => ({ ...extensions(sessions.get(JSON.stringify([entry.cwd, entry.path])), ['cwd', 'path', 'folderId', 'archived', 'title', 'order']), ...entry }))
+      }, assertCurrent)
       return next
     })
   }

@@ -1,0 +1,3011 @@
+{
+  "id": "S21",
+  "name": "Node附件系统与helper",
+  "files": [
+    {
+      "file": "src/host/native/media/attachment-preview-codec.ts",
+      "lines": 141,
+      "sha256": "e8a3bd8ed7772faf97a9e7fa1d38cd1ae421e87509cc3e81f2bcf2cae9a33bba",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 141,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_ATTACHMENT_PREVIEW_LIMITS as L } from '../../../shared/desktop-protocol/native-attachment-preview'"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const invalid = (): never => { throw new Error('Invalid native attachment preview PNG') }"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: thumbnailOnly ? L.dimension : Number.MAX_SAFE_INTEGER,"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxPixels: thumbnailOnly ? L.dimension ** 2 : Number.MAX_SAFE_INTEGER, allowCompressedPngMetadata: true"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertGeneratedPngData(bytes, dimensions, thumbnailOnly ? undefined : {"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: Number.MAX_SAFE_INTEGER,"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxPixels: Math.floor(bufferConstants.MAX_LENGTH / 4),"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxInflatedBytes: bufferConstants.MAX_LENGTH,"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "limit"
+          ],
+          "text": "inflate(packed, { maxOutputLength: expected, info: true }, (error, result) => {"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (png.length > L.bytes) throw new Error('Native attachment preview exceeds byte budget')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/attachment-preview.ts",
+      "lines": 99,
+      "sha256": "74d6bac4ee8ec4ddd20deed25d0837f26d4c5fae2fa5e91f47e809918e6e8413",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 99,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "NATIVE_ATTACHMENT_PREVIEW_LIMITS as L, NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES, parseNativeAttachmentPreviewParams,"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkedGuard()"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!image || image.type !== 'image') throw new Error('Invalid native attachment preview source')"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES as readonly string[]).includes(image.mimeType)) throw new Error('Native attachment preview unsupported image format')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (image.mimeType !== 'image/png' && !encodeImage) throw new Error('Native attachment preview unsupported: image helper unavailable')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!bytes) throw new Error('Invalid native attachment preview source bytes')"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkedGuard()"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkedGuard()"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(encoded instanceof Uint8Array) || encoded.byteLength > L.bytes) throw new Error('Native attachment preview exceeds byte budget')"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkedGuard()"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (raster && (verified.width !== raster.width || verified.height !== raster.height)) throw new Error('Native attachment preview dimensions changed')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native attachment preview service')"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(owner: object, guard: NativeAttachmentPreviewGuard): void {"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (owner !== this.owner || this.retired || typeof guard !== 'function') throw new Error('Native attachment preview owner retired')"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired) throw new Error('Native attachment preview owner retired')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(target.cwd) || (target.sessionPath !== null && !isAbsolute(target.sessionPath))) throw new Error('Invalid native attachment preview target')"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.pending) throw new Error('Native attachment preview operation pending')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const checkedGuard = () => this.check(owner, guard)"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkedGuard()"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true; this.jpegEncoder?.retire() }"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/attachments.ts",
+      "lines": 336,
+      "sha256": "79e99c5eb13912ba82ddc3e651932364a3ae2032620066306e5050fdd743ff59",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 47,
+      "start": 1,
+      "end": 336,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "NATIVE_ATTACHMENT_LIMITS as LIMITS, isNativeClipboardNonce, isNativeAttachmentMimeType, nativeAttachmentMimeType,"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Native attachment operation rejected') }"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > LIMITS.bytes) fail()"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(owner: object, guard: NativeAttachmentGuard): void {"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| scoped.length + images.length > LIMITS.count"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| scoped.reduce((n, e) => n + e.encoded, messageLength) + images.reduce((n, e) => n + e.encoded, 0) > LIMITS.encodedCharacters"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| this.entries.size + images.length > LIMITS.editGroups * LIMITS.count"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| [...this.entries.values(), ...images].reduce((n, e) => n + e.encoded, 0) > LIMITS.editGroups * LIMITS.encodedCharacters) fail()"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native attachment FD closure unconfirmed')"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if ([...this.entries.values()].filter(entry => sameScope(entry.scope, scope)).length >= LIMITS.count"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| this.entries.size >= LIMITS.editGroups * LIMITS.count) fail()"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { throw new Error(this.unknownClose ? 'Native attachment FD closure unconfirmed' : 'Native attachment preparation rejected') }"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 196,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertProfile()"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native clipboard image import rejected')"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selected = validateNativeAttachmentIds(ids)"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| entries.reduce((n, entry) => n + entry.encoded, messageLength) > LIMITS.encodedCharacters) fail()"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 246,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(images) || images.length > LIMITS.count || this.imported.size >= LIMITS.editGroups) fail()"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(messageLength) || messageLength < 0 || images.reduce((n, image) => n + (typeof image?.data === 'string' ? image.data.length : LIMITS.encodedCharacters + 1), messageLength) > LIMITS.encodedCharacters) fail()"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const bytes = decodeImageBase64(image.data, LIMITS.bytes)"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 278,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "selectIds: ids === undefined ? undefined : () => validateNativeAttachmentIds(ids),"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (destination.length > LIMITS.count || destination.reduce((n, entry) => n + entry.encoded, 0) > LIMITS.encodedCharacters) fail()"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "beforeCommit: () => this.check(owner, guard),"
+        },
+        {
+          "line": 288,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const result = validateNativeAttachmentIds(ids).map(id => {"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRewindCapacity(owner: object, scopeValue: NativeConversationTarget, snapshots: readonly NativeAttachmentSnapshot[],"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 309,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(snapshots) || snapshots.length > LIMITS.count) fail()"
+        },
+        {
+          "line": 314,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !(snapshot.bytes instanceof Uint8Array) || snapshot.bytes.length < 1 || snapshot.bytes.length > LIMITS.bytes"
+        },
+        {
+          "line": 319,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true }"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 329,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknownClose) throw new Error('Native attachment FD closure unconfirmed')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/generated-image-service.ts",
+      "lines": 225,
+      "sha256": "387044fe32583e54790dad248da15af866b84fa12c72d4fd89c341fcb90e5de9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 225,
+      "candidates": [
+        {
+          "line": 9,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner: { assertCurrent(): void }"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected(target: NativeConversationTarget): () => void"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Native generated image source rejected') }"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const owner = (): void => { ports.owner.assertCurrent(); if (retired) fail() }"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selectedGuard = ports.assertSelected(intent)"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (boundPending) throw new Error('Generated image branch query pending')"
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "match.proof.assertCurrent()"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "match?.proof.assertCurrent()"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "before.assertCurrent()"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "before.assertCurrent()"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "before.assertCurrent(); after.assertCurrent()"
+        },
+        {
+          "line": 211,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "function retire(): void { retired = true; store.retire() }"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/generated-images.ts",
+      "lines": 155,
+      "sha256": "adaca7266ec8d645176a1edd51b7d071e0fd43366997a0456e968a71149a2eb9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 28,
+      "start": 1,
+      "end": 155,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "NATIVE_GENERATED_IMAGE_LIMITS as L, type NativeGeneratedImageMetadata,"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(owner: object, guard: () => void): void {"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (owner !== this.owner || this.retired) throw new Error('Generated image owner retired')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired) throw new Error('Generated image owner retired')"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!source) throw new Error('Generated image source unverified')"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "source.assertCurrent()"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertGeneratedPngData(bytes, { width: details.width, height: details.height })"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| details.byteLength !== bytes.byteLength || !isAbsolute(source.cwd)) throw new Error('Invalid generated image source')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const [path] = validateImageReferencePaths([details.path])"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!canonical || canonical.startsWith(`..${sep}`) || canonical === '..' || isAbsolute(canonical)) throw new Error('Invalid generated image path')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.entries.size >= L.entries || this.bytes + bytes.byteLength > L.retainedBytes) throw new Error('Generated image retention budget exceeded')"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "source.assertCurrent()"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entry) throw new Error('Generated image unavailable')"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "entry.source.assertCurrent()"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const check = () => { if (this.entry(owner, id, guard) !== entry) throw new Error('Generated image source retired') }"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => { check(); proof.assertCurrent() }"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.pending.size) throw new Error('Generated image preview pending')"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (verified.width !== raster.width || verified.height !== raster.height || encoded.byteLength > 96 * 1024) throw new Error('Invalid generated preview')"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.pending.size) throw new Error('Generated image preview pending')"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true }"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/jpeg-preview-worker.ts",
+      "lines": 127,
+      "sha256": "c93b1ab55fe2ec70021d0378e4e5ca198c40608fc56b808c6d20ae8006c05240",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 127,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_ATTACHMENT_PREVIEW_LIMITS as L } from '../../../shared/desktop-protocol/native-attachment-preview'"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!owner || typeof owner !== 'object') throw new Error('Invalid JPEG preview owner')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid JPEG preview executable path')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(owner: object, guard: () => void): void {"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (owner !== this.owner || this.retired || typeof guard !== 'function') throw new Error('JPEG preview owner retired')"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired) throw new Error('JPEG preview owner retired')"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.executablePath || process.platform !== 'linux') throw new Error('Native attachment preview unsupported: JPEG helper unavailable')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.pending) throw new Error('JPEG preview operation pending')"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > L.sourceBytes) throw new Error('Invalid JPEG preview source budget')"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failure || !exitOk || !outputEnded) throw new Error('JPEG preview helper failed')"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| receipt.readUInt32BE(4) !== source.length) throw new Error('Invalid JPEG preview receipt')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| size === 0 || size > L.bytes || receipt.length !== size + 20) throw new Error('Invalid JPEG preview receipt budget')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid JPEG preview PNG receipt')"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true; this.stop?.() }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/references.ts",
+      "lines": 172,
+      "sha256": "cf864a94a9b2da33ca92b318eb2d01e90c84b958adbb1091c68fad03ce7b347f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 21,
+      "start": 1,
+      "end": 172,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "isNativeReferencePath, NATIVE_REFERENCE_LIMITS as LIMITS, parseNativeReferenceParams,"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function rejected(): never { throw new Error('Native reference listing rejected') }"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw Object.assign(new Error('Native references unsupported: local Git project required'), { code: 'unsupported' })"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(owner: object, guard: () => void): void {"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "limit"
+          ],
+          "text": "cwd: target.cwd, timeoutMs: 15000,"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (bytes > LIMITS.outputBytes) throw new Error('Native reference output budget exceeded')"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native reference command closure unconfirmed')"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native reference command closure unconfirmed')"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (result.timedOut || result.cancelled || bytes > LIMITS.outputBytes) rejected()"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (paths.length > LIMITS.paths) rejected()"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true }"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknownClose) throw new Error('Native reference command closure unconfirmed')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/remote-resources.ts",
+      "lines": 282,
+      "sha256": "bb6698b42d1050b0364436e10f1d1a8597520b18d9f29c56ed3d6462cdf0451f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 47,
+      "start": 1,
+      "end": 282,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "NATIVE_REMOTE_RESOURCE_LIMITS as L, parseNativeRemoteResourceParams, parseNativeRemoteResourceUrl,"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (isIP(address) !== 6 || address.includes('%') || address.includes('.')) return false"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!owner || typeof owner !== 'object') throw new Error('Invalid native remote resource owner')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(owner: object, guard: NativeRemoteResourceGuard): void {"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (owner !== this.owner || this.retired || typeof guard !== 'function') throw new Error('Native remote resource owner retired')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired) throw new Error('Native remote resource owner retired')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native remote resource target')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.pending) throw new Error('Native remote resource operation pending')"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const checkedGuard = (): void => this.check(owner, guard)"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.retired = true"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.ports.jpegEncoder?.retire()"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const check = (): void => { checkedGuard(); if (cancelled) throw failure() }"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| a.family !== isIP(a.address))) throw failure()"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: L.sourceDimension, maxPixels: L.sourcePixels, allowCompressedPngMetadata: true"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "})) throw failure()"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raster && !this.ports.jpegEncoder) throw new Error('Native remote JPEG preview helper unavailable')"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(encoded instanceof Uint8Array) || encoded.length === 0 || encoded.length > L.bytes) throw failure()"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (raster && (verified.width !== raster.width || verified.height !== raster.height)) throw failure()"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(target.cwd) || (target.sessionPath !== null && !isAbsolute(target.sessionPath))) throw failure()"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.pending) throw new Error('Native remote resource operation pending')"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!opener) throw new Error('Native remote link opener unavailable')"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = (): void => this.check(owner, guard)"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (declaredSize !== undefined && declaredSize !== size)) throw failure()"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "latch"
+          ],
+          "text": "failed = true"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "latch"
+          ],
+          "text": "incoming.on('close', () => { responseClosed = true; if (!responseEnded) failed = true; finish() })"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| incoming.headers['set-cookie'] !== undefined) throw failure()"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (types.length !== 1 || lengths.length > 1) throw failure()"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (type !== 'image/png' && type !== 'image/jpeg') throw failure()"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!/^[1-9][0-9]{0,7}$/.test(length)) throw failure()"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (declaredSize > L.sourceBytes) throw failure()"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "limit"
+          ],
+          "text": "method: 'GET', agent: false, maxHeaderSize: 16 * 1024,"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "limit"
+          ],
+          "text": "request.maxHeadersCount = 32"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "latch"
+          ],
+          "text": "else { failed = true; requestClosed = true; finish() }"
+        },
+        {
+          "line": 270,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void {"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "this.retired = true; this.stop?.(); this.ports.jpegEncoder?.retire(); this.ports.externalOpener?.retire()"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/scope-rebind.ts",
+      "lines": 34,
+      "sha256": "ceddc1d627982a778562945b2246cfc9635e29bf8ff2cebd2883b282db737e29",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 34,
+      "candidates": [
+        {
+          "line": 28,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertBudget([...existing, ...moving])"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/media/text-references.ts",
+      "lines": 256,
+      "sha256": "6c193c9cc0245ae20ec6ccce61fe4bba0c841dd49bf3e1e2f8bf2fd5865a4ea8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 49,
+      "start": 1,
+      "end": 256,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "NATIVE_TEXT_REFERENCE_LIMITS as LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES, parseNativeTextReferenceParams, validateNativeTextReferenceIds,"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Native text reference operation rejected') }"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 0 || stat.size > LIMITS.bytes"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(owner: object, guard: NativeTextReferenceGuard): void {"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (all.length > LIMITS.groups * LIMITS.count || scoped.length > LIMITS.count"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| all.reduce((n, entry) => n + entry.cost, 0) > LIMITS.groups * LIMITS.messageBytes"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| scoped.reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const canonical = await this.files.realpath(path); check()"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const before = await this.files.lstat(canonical); check()"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "handle = await this.files.open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); check()"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const opened = await handle.stat(); check()"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const { bytesRead } = await handle.read(bytes, position, length, position); check()"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const eof = await handle.read(new Uint8Array(1), 0, 1, position); check()"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const afterFd = await handle.stat(); check()"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const afterPath = await this.files.lstat(canonical); check()"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const afterCanonical = await this.files.realpath(path); check()"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const finalFd = await handle.stat(); check()"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native text reference FD closure unconfirmed')"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (this.entries.size >= LIMITS.groups * LIMITS.count"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| [...this.entries.values()].filter(entry => sameScope(entry.scope, scope)).length >= LIMITS.count) fail()"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = () => this.check(owner, guard)"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const bytes = await this.read(resolve(scope.cwd, params.path), check); check()"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.budget(scope, [entry]); check()"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { throw new Error(this.unknownClosures.size ? 'Native text reference FD closure unconfirmed' : 'Native text reference preparation rejected') }"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selected = validateNativeTextReferenceIds(ids)"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(parts.join('\\n\\n'), 'utf8') > LIMITS.messageBytes) fail()"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "selectIds: ids === undefined ? undefined : () => validateNativeTextReferenceIds(ids),"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (destination.length > LIMITS.count || destination.reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "beforeCommit: () => this.check(owner, guard),"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 189,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selected = validateNativeTextReferenceIds(ids)"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const result = validateNativeTextReferenceIds(ids).map(id => {"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 208,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(snapshots) || snapshots.length > LIMITS.count) fail()"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(owner, guard)"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true }"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknownClosures.size) throw new Error('Native text reference FD closure unconfirmed')"
+        },
+        {
+          "line": 250,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/system/clipboard.ts",
+      "lines": 142,
+      "sha256": "84bb03cca4e0b70af0ebea554cd43b64afb9f87650d2fdc3792ced0198ca19b8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 142,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = (): never => { throw new Error('Native clipboard operation rejected') }"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.owner.assertCurrent(); source.assertCurrent(); this.owner.assertCurrent()"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.owner.assertCurrent(); source.assertCurrent()"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired || pending.cancelled) throw new Error('Native clipboard dispatch retired')"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true; this.cancelCurrent() }"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/system/display-settings.ts",
+      "lines": 375,
+      "sha256": "7c486ae6a09c9a2176e25a6e4a0d7e7ad9f954759520cf46e3f937abf136bc2d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 60,
+      "start": 1,
+      "end": 375,
+      "candidates": [
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { parseNativeDockEdit, NATIVE_DISPLAY_LIMITS, parseNativeDisplayDocument, projectRendererDisplay, nativeDisplayResponse, type NativeDisplayResponse } from '../../../shared/native-display-settings'"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid display preferences')"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Object.keys(patch).length) throw new Error('Empty display preferences patch')"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!valid) throw new Error('Invalid display preference field')"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid native preferences')"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify(make([value])), 'utf8') > 16 * 1024) throw new Error('Display sort field exceeds transport budget')"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Favorite target is no longer a canonical session')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(records)) throw new Error('Invalid native favorites')"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native favorite record')"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (map.has(key)) throw new Error('Duplicate native favorite target')"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true; this.snapshot = undefined }"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return this.closing ??= this.tail.then(() => { if (this.unknown) throw this.unknown.error })"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknown) throw this.unknown.error"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(this.file) || this.file.includes('\\0')) throw new Error('Explicit native display file required')"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > BigInt(NATIVE_DISPLAY_LIMITS.fileBytes)) throw new Error('Invalid native display file/budget')"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stamp(before, first) || !first.isFile() || first.nlink !== 1n) throw new Error('Native display read identity changed')"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const buffer = Buffer.alloc(Math.min(64 * 1024, NATIVE_DISPLAY_LIMITS.fileBytes + 1 - length))"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (length > NATIVE_DISPLAY_LIMITS.fileBytes) throw new Error('Native display file exceeds budget')"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stamp(first, last) || !stamp(last, after) || after.nlink !== 1n || !after.isFile() || BigInt(length) !== last.size) throw new Error('Native display read snapshot changed')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknown) throw this.unknown.error"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired || !snapshot) throw new Error('Display read required')"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (snapshot.scoped?.cwd !== params.cwd || snapshot.scoped.id !== params.snapshotId) throw new Error('Favorite snapshot retired')"
+        },
+        {
+          "line": 211,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if (params.snapshotId !== snapshot.id) throw new Error('Display snapshot retired')"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (params.offset > source.length) throw new Error('Invalid display collection offset')"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!items.length) throw new Error('Display collection item exceeds budget')"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired || this.snapshot !== snapshot) throw new Error('Display snapshot retired')"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknown) throw this.unknown.error"
+        },
+        {
+          "line": 246,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired || !this.writable || !snapshot || this.snapshot !== snapshot) throw new Error('Display read required')"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "guard(); await assertOwned(); guard()"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify(document, null, 2) + '\\n') > NATIVE_DISPLAY_LIMITS.fileBytes) throw new Error('Native display file exceeds budget')"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Display file changed; reload before saving')"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!edit || Object.keys(edit).length !== 2 || !Object.hasOwn(edit, 'expected')) throw new Error('Invalid display layout edit')"
+        },
+        {
+          "line": 288,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknown) throw this.unknown.error"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired || !this.writable || !snapshot || this.snapshot !== snapshot) throw new Error('Layout read required')"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isDeepStrictEqual(edit.expected, { layout, visibility })) throw new Error('Display layout changed')"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify(document, null, 2) + '\\n') > NATIVE_DISPLAY_LIMITS.fileBytes) throw new Error('Native display file exceeds budget')"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired || this.snapshot !== snapshot) throw new Error('Display snapshot retired')"
+        },
+        {
+          "line": 309,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 313,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Display file changed; reload before saving')"
+        },
+        {
+          "line": 316,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknown) throw this.unknown.error"
+        },
+        {
+          "line": 334,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| snapshot.scoped?.id !== params.snapshotId || snapshot.scoped.cwd !== params.cwd) throw new Error('Favorite snapshot retired')"
+        },
+        {
+          "line": 337,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify(next, null, 2) + '\\n') > NATIVE_DISPLAY_LIMITS.fileBytes) throw new Error('Native display file exceeds budget')"
+        },
+        {
+          "line": 351,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertOwned()"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Display file changed; reload before saving')"
+        },
+        {
+          "line": 368,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/system/node-pty-loader.d.mts",
+      "lines": 8,
+      "sha256": "0a38a58e6a040c18fbefadc5a31980f344363ac302ad01a0ebe1b0d720f657c7",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 8,
+      "candidates": []
+    },
+    {
+      "file": "src/host/native/system/node-pty-loader.mjs",
+      "lines": 201,
+      "sha256": "d4db4978a67a9ebc9ed5436a13ba36213909f6b1d13d5ed32896305a923da732",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 47,
+      "start": 1,
+      "end": 201,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const maxFile = 64 * 1024 * 1024"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const maxTotal = 256 * 1024 * 1024"
+        },
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const maxManifest = 256 * 1024"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNodePtyIdentity(identity, expected = identity) {"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Explicit Node version/modules ABI/platform/arch/sha256 identity required')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (identityKeys.some(key => identity[key] !== expected[key])) throw new Error('Node identity/ABI mismatch')"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNodePtyExecutable(executable, platform) {"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['linux', 'darwin', 'win32'].includes(platform)) throw new Error('Unknown target platform')"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Node executable must be an explicit target-platform absolute path')"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "value.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Invalid manifest relative path')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNodePtyManifest(manifest, expected) {"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "manifest.files.length < 3 || manifest.files.length > 2048) throw new Error('Invalid node-pty manifest')"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyIdentity(manifest.node, expected)"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native directory differs from explicit target platform/arch')"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "limit"
+          ],
+          "text": "!Number.isSafeInteger(file.size) || file.size < 0 || file.size > maxFile ||"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "!hashPattern.test(file.sha256) || typeof file.executable !== 'boolean') throw new Error('Invalid file/hash budget')"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "!name.startsWith(`${nativeDirectory}/`)) throw new Error('File outside prepared runtime layout')"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (names.has(name.toLowerCase())) throw new Error('Duplicate/case-colliding runtime path')"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (total > maxTotal || required.some(name => !manifest.files.some(file => file.path === name))) throw new Error('Missing runtime file or total byte budget exceeded')"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || before.size > limit) throw new Error('Expected bounded regular file')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!held.isFile() || held.dev !== before.dev || held.ino !== before.ino || held.size !== before.size) throw new Error('File changed before reading')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size || stat.mtimeMs !== before.mtimeMs)) throw new Error('File changed while reading')"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const bytes = await regularBytes(path, maxManifest)"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (expectedSha256 !== undefined && manifestSha256 !== expectedSha256) throw new Error('Manifest sha256 mismatch')"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return { ...snapshot, manifest: validateNodePtyManifest(JSON.parse(snapshot.bytes.toString('utf8')), identity) }"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "path.split(/[\\\\/]/).some(part => part.toLowerCase() === 'node_modules')) throw new Error('Private addonRoot must be an absolute path outside shared node_modules')"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(await lstat(current)).isDirectory()) throw new Error('Runtime parent must be a real directory')"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export async function checkNativeNodePty(options) {"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyIdentity(options.identity)"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return checkPreparedNodePty(options)"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async function checkPreparedNodePty({ addonRoot, identity, manifestSha256 }, selected) {"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(await lstat(addonRoot)).isDirectory()) throw new Error('Explicit private addonRoot directory required')"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const manifest = selected ? validateNodePtyManifest(snapshot.manifest, identity) : snapshot.manifest"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else if (!entry.isFile() || (name !== 'manifest.json' && !listed.has(name))) throw new Error('Unlisted runtime file or symlink')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const content = await regularBytes(path, maxFile)"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (content.length !== file.size || digest(content) !== file.sha256) throw new Error(`Runtime sha256/size mismatch: ${file.path}`)"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (identity.platform !== 'win32' && file.executable && ((await lstat(path)).mode & 0o111) === 0) throw new Error('Runtime helper missing executable mode')"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const pkg = JSON.parse((await regularBytes(join(addonRoot, 'package.json'), maxManifest)).toString('utf8'))"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pkg.name !== 'node-pty' || pkg.version !== manifest.packageVersion || pkg.main !== manifest.entry || pkg.type === 'module') throw new Error('node-pty JS package identity mismatch')"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "await realpath(process.execPath) !== await realpath(nodeExecutable)) throw new Error('Active Node identity/ABI mismatch')"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (digest(await regularBytes(nodeExecutable, maxTotal)) !== identity.sha256) throw new Error('Active Node executable sha256 mismatch')"
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const checked = await checkPreparedNodePty({ addonRoot, identity, manifestSha256 }, selected)"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyIdentity(identity)"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyExecutable(nodeExecutable, identity.platform)"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(addonRoot) || addonRoot.includes('\\0')) throw new Error('Explicit private node-pty root required')"
+        },
+        {
+          "line": 196,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyIdentity(identity)"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyExecutable(nodeExecutable, identity.platform)"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/system/node-pty.ts",
+      "lines": 3,
+      "sha256": "45f828d89558c4ee17f5f14edddaf62fd6878f4e3af0b8ec079492a42920a5af",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 3,
+      "candidates": []
+    },
+    {
+      "file": "src/host/native/system/notification-settings.ts",
+      "lines": 35,
+      "sha256": "847e10dc4e438d198bae1e383e9b25522d280343a606c2cffb438845bc77936e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 35,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid native notification settings arguments')"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native notification settings operation')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (context.target !== null) throw new Error('Notification settings require a global target')"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('Invalid native notification settings operation')"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/system/notifications.ts",
+      "lines": 143,
+      "sha256": "fd6224476f3af735947e8dd661d85a9bb77ea83c0ced47ed1237023a261dcc44",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 143,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs?: number"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/system/system-url.ts",
+      "lines": 62,
+      "sha256": "97d3a2e16d2ffa2e77f7883e56bf609130de7d9c268c6d30e4e8ac3108a94a0b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 16,
+      "start": 1,
+      "end": 62,
+      "candidates": [
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (executable !== undefined && (!isAbsolute(executable) || executable.includes('\\0'))) throw new Error('Explicit absolute external opener required')"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (executable === undefined && process.platform !== 'linux') throw new Error('System external opener unavailable')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(preDispatch: () => void): void {"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired) throw new Error('External opener retired')"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOwner(); preDispatch()"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(preDispatch)"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.pending.size) throw new Error('External opener operation pending')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAllowedExternalLink(value)) throw new Error('External URL invalid')"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(preDispatch)"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.cancelled.has(id)) throw new Error('External opener cancelled before dispatch')"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs: 30_000, inheritEnv: false, captureOutput: false, env: this.env }, () => {})"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(preDispatch)"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('External opener helper request failed')"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void {"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.retired = true"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    }
+  ]
+}

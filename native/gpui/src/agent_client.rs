@@ -57,7 +57,10 @@ impl CloseReceipt {
     pub fn pending_at_shutdown(&self)->usize {self.pending_at_shutdown}
 }
 #[derive(Debug)]
-pub struct CloseFailure {pub epoch:u64,pub pid:Option<u32>,pub code:&'static str}
+pub struct CloseFailure {pub epoch:u64,pub pid:Option<u32>,pub code:&'static str, completed:bool, _child:Option<Box<Child>>}
+impl CloseFailure {
+    pub fn completion_observed(&self)->bool { self.completed }
+}
 struct ReadCommand {method:ReadMethod,params:Value,ticket:u64,clipboard:Option<(&'static str,Vec<u8>)>}
 enum CommandEntry {
     Owner(ReadCommand),
@@ -76,10 +79,10 @@ impl WriteFrame {
         }
     }
 }
-fn queue_frame(tx:&Option<SyncSender<WriteFrame>>,bytes:Vec<u8>,kind:WriteKind)->bool {
-    tx.as_ref().is_some_and(|tx|tx.try_send(WriteFrame {bytes,kind}).is_ok())
+fn queue_frame(tx:&Option<mpsc::Sender<WriteFrame>>,bytes:Vec<u8>,kind:WriteKind)->bool {
+    tx.as_ref().is_some_and(|tx|tx.send(WriteFrame {bytes,kind}).is_ok())
 }
-fn queue_write(tx:&Option<SyncSender<WriteFrame>>,bytes:Vec<u8>,control:bool)->bool {
+fn queue_write(tx:&Option<mpsc::Sender<WriteFrame>>,bytes:Vec<u8>,control:bool)->bool {
     queue_frame(tx,bytes,if control {WriteKind::Control} else {WriteKind::Ordinary})
 }
 
@@ -95,30 +98,28 @@ impl GuardianWake {
     }
 }
 struct CommandLane {
-    tx:SyncSender<CommandEntry>,wake:GuardianWake,closing:Arc<AtomicBool>,pending:Arc<AtomicUsize>,
+    tx:mpsc::Sender<CommandEntry>,wake:GuardianWake,closing:Arc<AtomicBool>,pending:Arc<AtomicUsize>,
 }
 impl CommandLane {
-    fn channel(capacity:usize)->(Arc<Self>,Receiver<CommandEntry>,Receiver<()>) {
-        let (tx,rx)=mpsc::sync_channel(capacity);
+    fn channel()->(Arc<Self>,Receiver<CommandEntry>,Receiver<()>) {
+        let (tx,rx)=mpsc::channel();
         let (wake,hints)=mpsc::sync_channel(1);
         (Arc::new(Self {tx,wake:GuardianWake(wake),closing:Arc::new(AtomicBool::new(false)),
             pending:Arc::new(AtomicUsize::new(0))}),rx,hints)
     }
     fn enqueue(&self,entry:CommandEntry)->Result<(),&'static str> {
-        self.tx.try_send(entry).map_err(|_|"agent command admission failed")?;
+        self.tx.send(entry).map_err(|_|"agent command admission failed")?;
         self.wake.signal();Ok(())
     }
 }
 
-fn request_limit(method:AgentMethod)->usize {if method==AgentMethod::ClipboardAck {32} else {28}}
-/// One slot in the owner's existing admission budget. Once committed, only
+/// One original request in the owner's actual pending count. Once committed, only
 /// explicit settlement releases the slot; losing a reply receiver (or an
 /// unverified guardian exit) leaves actual pending conservative.
 struct PendingSlot {count:Arc<AtomicUsize>,release_on_drop:bool}
 impl PendingSlot {
-    fn reserve(count:&Arc<AtomicUsize>,method:AgentMethod)->Result<Self,&'static str> {
-        count.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<request_limit(method)).then_some(n+1))
-            .map_err(|_|"owner request admission")?;
+    fn reserve(count:&Arc<AtomicUsize>,_method:AgentMethod)->Result<Self,&'static str> {
+        count.fetch_add(1,Ordering::AcqRel);
         Ok(Self {count:count.clone(),release_on_drop:true})
     }
     fn commit(&mut self) {self.release_on_drop=false;}
@@ -258,7 +259,7 @@ impl ReadOnlyClient {
         paths.validate()?;
         if mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some() || paths.node_pty_root.is_some() || paths.notification_executable.is_some()) {return Err("read-only system executable forbidden");}
         if epoch==0 {return Err("missing connection epoch");}
-        let (commands,rx,hints)=CommandLane::channel(32);
+        let (commands,rx,hints)=CommandLane::channel();
         let (tx,events)=mpsc::sync_channel(8);
         let (close_tx,closed)=mpsc::sync_channel(1);
         let stop=commands.closing.clone();let wake=commands.wake.clone();
@@ -386,7 +387,10 @@ fn publish_reply(tx:&SyncSender<ClientEvent>,method:AgentMethod,event:ClientEven
         && let Some(wake)=history_wake {wake.signal();}
     true
 }
-fn failure(epoch:u64,pid:Option<u32>,code:&'static str)->CloseFailure {CloseFailure {epoch,pid,code}}
+fn failure(epoch:u64,pid:Option<u32>,code:&'static str)->CloseFailure {CloseFailure {epoch,pid,code,completed:false,_child:None}}
+fn before_spawn_failure(epoch:u64,code:&'static str)->CloseFailure {
+    CloseFailure {completed:true,..failure(epoch,None,code)}
+}
 #[allow(clippy::too_many_arguments)]
 fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<CommandEntry>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,mode:AgentMode,
     history_wake:Option<Arc<HistoryWakeSender>>,wake:GuardianWake,hints:Receiver<()>)
@@ -394,10 +398,10 @@ fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<CommandEntry>,events:Sync
     // Before Child::spawn there is no process/stdio receipt to issue; preserve
     // the original pid=None startup failures, including an already-retired start.
     for path in [&paths.node,&paths.entry,&paths.runtime_entry] {
-        if closing.load(Ordering::SeqCst){return Err(failure(epoch,None,"start retired"));}
-        if !fs::metadata(path).is_ok_and(|m|m.is_file()){return Err(failure(epoch,None,"explicit regular executable/entry required"));}
+        if closing.load(Ordering::SeqCst){return Err(before_spawn_failure(epoch,"start retired"));}
+        if !fs::metadata(path).is_ok_and(|m|m.is_file()){return Err(before_spawn_failure(epoch,"explicit regular executable/entry required"));}
     }
-    if closing.load(Ordering::SeqCst){return Err(failure(epoch,None,"start retired"));}
+    if closing.load(Ordering::SeqCst){return Err(before_spawn_failure(epoch,"start retired"));}
     let mut command=Command::new(&paths.node);
     configure_environment(&mut command,&paths,mode,std::env::vars_os());
     configure_command(&mut command,&paths,mode);
@@ -409,21 +413,22 @@ fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<CommandEntry>,events:Sync
     } else {None};
     let mut child=command
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|_|failure(epoch,None,"node spawn failed"))?;
+        .map_err(|_|before_spawn_failure(epoch,"node spawn failed"))?;
     let pid=child.id();
     let panic_closing=closing.clone();
     let failed=Arc::new(AtomicBool::new(false));
-    // A failed I/O worker setup must not drop an unreaped child. Unknown stays owned.
+    // Keep each actual I/O worker outside the unwind scope so recovery can join it.
+    let mut workers = Vec::new();
     let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
     let started=publish(&events,ClientEvent::Started {epoch,pid});
     let mut stdin=child.stdin.take().expect("piped stdin");
     let mut stdout=child.stdout.take().expect("piped stdout");
     let mut stderr=child.stderr.take().expect("piped stderr");
     let (io_tx,io_rx)=mpsc::sync_channel(8);
-    let (writer_tx,writer_rx)=mpsc::sync_channel::<WriteFrame>(32);
+    let (writer_tx,writer_rx)=mpsc::channel::<WriteFrame>();
     let write_failed=failed.clone();
     let write_events=io_tx.clone();let write_closing=closing.clone();let write_wake=wake.clone();
-    let writer=thread::spawn(move || {
+    workers.push(thread::spawn(move || {
         let mut clean=true;
         for frame in writer_rx {
             if !frame.allowed(write_closing.load(Ordering::SeqCst),write_failed.load(Ordering::SeqCst)) {continue;}
@@ -431,9 +436,9 @@ fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<CommandEntry>,events:Sync
         }
         drop(stdin);
         write_wake.publish_io(&write_events,IoEvent::WriterEnd(clean));
-    });
+    }));
     let stdout_events=io_tx.clone();let stdout_wake=wake.clone();
-    let reader=thread::spawn(move || {
+    workers.push(thread::spawn(move || {
         let mut decoder=FrameDecoder::default(); let mut parsing=true; let mut buf=[0u8;4096];
         let eof=loop {
             match stdout.read(&mut buf) {
@@ -449,18 +454,18 @@ fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<CommandEntry>,events:Sync
         };
         let clean=eof && parsing && decoder.finish().is_ok();
         drop(stdout);stdout_wake.publish_io(&stdout_events,IoEvent::StdoutEnd(clean));
-    });
+    }));
     let stderr_events=io_tx.clone();
-    let err_reader=thread::spawn(move || {
+    workers.push(thread::spawn(move || {
         // Drain, never publish raw sidecar stderr, paths, payloads or credentials.
         let mut buf=[0u8;4096]; let eof=loop {
             match stderr.read(&mut buf) {Ok(0)=>break true,Ok(_)=>{},
                 Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>{},Err(_)=>break false}
         };
         drop(stderr);wake.publish_io(&stderr_events,IoEvent::StderrEnd(eof));
-    });
+    }));
     drop(io_tx);
-    supervise(&mut child,epoch,pid,commands,events,closing,failed.clone(),io_rx,hints,Some(writer_tx),writer,reader,err_reader,!started,mode,clipboard,history_wake.as_deref())
+    supervise(&mut child,epoch,pid,commands,events,closing,failed.clone(),io_rx,hints,Some(writer_tx),&mut workers,!started,mode,clipboard,history_wake.as_deref())
     }));
     match outcome {
         Ok(result)=>result,
@@ -468,26 +473,19 @@ fn own(paths:ReadOnlyPaths,epoch:u64,commands:Receiver<CommandEntry>,events:Sync
             failed.store(true,Ordering::SeqCst);
             panic_closing.store(true,Ordering::SeqCst);
             drop(child.stdin.take());drop(child.stdout.take());drop(child.stderr.take());
-            reap_and_hold_unverified_io(&mut child)
+            let reaped = child.wait().is_ok();
+            for worker in workers.drain(..) { let _ = worker.join(); }
+            let mut error = failure(epoch,Some(pid),if reaped {"guardian panicked; child and I/O ended"} else {"guardian panicked; child wait failed"});
+            error.completed = reaped;
+            if !reaped { error._child = Some(Box::new(child)); }
+            Err(error)
         }
     }
-}
-/// Unwinding may have detached I/O JoinHandles. Child exit alone leaves those joins
-/// unknown: reap without kill, then retain the guardian and its receipt sender forever.
-/// The owner's blocking shutdown barrier must keep waiting, including after unpark.
-fn reap_and_hold_unverified_io(child:&mut Child)->! {
-    loop {
-        match child.try_wait() {
-            Ok(Some(_))=>break,
-            _=>thread::sleep(Duration::from_millis(50)),
-        }
-    }
-    loop {thread::park();}
 }
 #[allow(clippy::too_many_arguments)]
 fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,events:SyncSender<ClientEvent>,closing:Arc<AtomicBool>,
-    failed:Arc<AtomicBool>,io:Receiver<IoEvent>,hints:Receiver<()>,mut writer_tx:Option<SyncSender<WriteFrame>>,
-    writer:JoinHandle<()>,reader:JoinHandle<()>,err_reader:JoinHandle<()>,mut bad:bool,mode:AgentMode,
+    failed:Arc<AtomicBool>,io:Receiver<IoEvent>,hints:Receiver<()>,mut writer_tx:Option<mpsc::Sender<WriteFrame>>,
+    workers:&mut Vec<JoinHandle<()>>,mut bad:bool,mode:AgentMode,
     clipboard:Option<(PathBuf,String)>,history_wake:Option<&HistoryWakeSender>)
     ->Result<CloseReceipt,CloseFailure> {
     let reply=|method,event|publish_reply(&events,method,event,history_wake,&closing);
@@ -503,6 +501,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,
     let mut namespace:Option<Namespace>=None;
     let mut staged:Option<(u64,Staged)>=None;
     let mut sequence=0u64;
+    let mut display_sequence=0u64;
     let mut text_transfers=text_transport::Transport::default();
     let mut history_pending=BTreeMap::new();
     loop {
@@ -592,33 +591,44 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,
                     if !closing.load(Ordering::SeqCst) && !publish(&events,ClientEvent::Ready {epoch}){bad=true;}
                 },
                 Ok(Incoming::Stopped)=>{stopped=true;writer_tx.take();},
+                Ok(Incoming::ResponseChunk | Incoming::EventChunk)=>{},
                 Ok(Incoming::Response(response))=>{
                     if let Some(reply)=history_pending.remove(&response.id) {
                         if response.connection_epoch!=epoch || response.method!=reply.method
-                            || response.ticket!=HISTORY_WIRE_TICKET {bad=true;continue;}
+                            || response.ticket!=HISTORY_WIRE_TICKET {reply.settle(Err("history response identity mismatch"));continue;}
                         reply.settle(Ok(HistoryReadResponse {connection_epoch:response.connection_epoch,
                             id:response.id,result:response.result}));
                         continue;
                     }
-                    let response=if closing.load(Ordering::SeqCst) {text_transfers.retire_response(response)} else {
+                    let mut response=if closing.load(Ordering::SeqCst) {text_transfers.retire_response(response)} else {
                         match text_transfers.receive(&mut wire,response) {
-                            Ok(text_transport::Action::Frame(frame))=>{if !queue_write(&writer_tx,frame,false){bad=true;}continue;},
-                            Ok(text_transport::Action::Response(response))=>response,
-                            Err(_)=>{bad=true;continue;},
+                            text_transport::Action::Frame(frame)=>{if !queue_write(&writer_tx,frame,false){bad=true;}continue;},
+                            text_transport::Action::Response(response)=>response,
                         }
                     };
                     if response.method==AgentMethod::AttachmentsImportClipboard {
-                        if response.result.as_ref().is_err_and(|code| !matches!(code.as_str(),
-                            "operation-failed" | "operation-busy" | "operation-stopping" | "operation-read-only"))
-                            || !staged.as_ref().is_some_and(|(ticket,_)| *ticket==response.ticket) {
-                            bad=true;continue;
-                        }
-                        let (_,file)=staged.take().expect("matched transfer");
-                        if namespace.as_ref().expect("created namespace").remove(&file).is_err(){bad=true;continue;}
+                        if staged.as_ref().is_some_and(|(ticket,_)| *ticket==response.ticket) {
+                            let (_,file)=staged.take().expect("matched transfer");
+                            if namespace.as_ref().expect("created namespace").remove(&file).is_err(){bad=true;continue;}
+                        } else {response.result=Err("clipboard response identity mismatch".into());}
                     }
                     if !reply(response.method,ClientEvent::Response(response)){bad=true;}
                 },
-                Ok(event@Incoming::Event {..})=>if !publish(&events,ClientEvent::Domain(event)){bad=true;},
+                Ok(event@Incoming::Event {sequence,..})=>{
+                    if sequence > display_sequence.saturating_add(1) {
+                        let hint=Incoming::Event {connection_epoch:epoch,sequence,channel:"pion:display-invalidated".into(),
+                            value:serde_json::json!({"domains":127})};
+                        if !publish(&events,ClientEvent::Domain(hint)){bad=true;}
+                    }
+                    display_sequence=sequence;
+                    if !publish(&events,ClientEvent::Domain(event)){bad=true;}
+                },
+                Err("stale response" | "stale event" | "unknown response" | "unknown message" | "unknown channel") if wire.accepting_messages()=>{},
+                Err(_) if wire.accepting_messages()=>{
+                    let hint=Incoming::Event {connection_epoch:epoch,sequence:display_sequence,
+                        channel:"pion:display-invalidated".into(),value:serde_json::json!({"domains":127})};
+                    if !publish(&events,ClientEvent::Domain(hint)){bad=true;}
+                },
                 Err(_)=>{let _=publish(&events,ClientEvent::Fault {epoch,code:"protocol retired"});bad=true;},
             },
             Ok(IoEvent::Frame(_))=>{},
@@ -641,7 +651,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,
         }
     }
     closing.store(true,Ordering::SeqCst);
-    let joined=[writer.join(),reader.join(),err_reader.join()].into_iter().all(|r|r.is_ok());
+    let joined=workers.drain(..).map(|worker|worker.join()).fold(true,|clean,result| result.is_ok() && clean);
     if !bad && stopped && history_pending.is_empty() && exit.is_some_and(|s|s.success())
         && stdout_end==Some(true) && stderr_end==Some(true) && writer_end==Some(true) && joined {
         if let Some(namespace)=namespace {
@@ -653,7 +663,9 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,
     }else{
         let code=if !joined {"I/O join unverified"} else if !exit.is_some_and(|s|s.success()) {"child exit unsuccessful"}
             else if !stopped {"stop acknowledgement missing"} else {"read-only transport close unverified"};
-        Err(failure(epoch,Some(pid),code))
+        let mut error = failure(epoch,Some(pid),code);
+        error.completed = exit.is_some() && stdout_end.is_some() && stderr_end.is_some() && writer_end.is_some();
+        Err(error)
     }
 }
 
@@ -797,7 +809,7 @@ mod tests {
     }
     #[test]
     fn retired_blocking_close_drains_burst_and_waits_for_actual_guardian_end() {
-        let (commands,_rx,_hints)=CommandLane::channel(1);
+        let (commands,_rx,_hints)=CommandLane::channel();
         let (tx,events)=mpsc::sync_channel(8);
         let (close_tx,closed)=mpsc::sync_channel(1);
         let stop=commands.closing.clone();
@@ -820,7 +832,7 @@ mod tests {
     }
     #[test]
     fn close_receipt_waits_for_actual_guardian_join_and_is_delivered_once() {
-        let (commands,_rx,_hints)=CommandLane::channel(1);
+        let (commands,_rx,_hints)=CommandLane::channel();
         let (_events_tx,events)=mpsc::sync_channel(1);
         let (_closed_tx,closed)=mpsc::sync_channel(1);
         let (release_tx,release_rx)=mpsc::sync_channel(1);
@@ -836,7 +848,7 @@ mod tests {
     }
     #[test]
     fn missing_guardian_receipt_is_failure_after_join() {
-        let (commands,_rx,_hints)=CommandLane::channel(1);
+        let (commands,_rx,_hints)=CommandLane::channel();
         let (_events_tx,events)=mpsc::sync_channel(1);
         let (closed_tx,closed)=mpsc::sync_channel(1);drop(closed_tx);
         let guardian=thread::spawn(||{});
@@ -847,25 +859,31 @@ mod tests {
         assert!(client.guardian.is_none());assert!(client.try_closed().is_none());
     }
     #[test]
-    fn panic_recovery_source_keeps_unknown_io_owned_after_reap() {
-        // Inspect policy without panicking, starting a child, or parking a test worker.
+    fn queued_requests_and_pre_child_failures_have_no_artificial_pending_gate() {
+        let (lane,commands,_)=CommandLane::channel();
+        for ticket in 1..=100 {
+            lane.enqueue(CommandEntry::Owner(ReadCommand {method:AgentMethod::Status,params:Value::Null,ticket,clipboard:None})).unwrap();
+        }
+        assert_eq!(commands.try_iter().count(),100);
+        assert!(before_spawn_failure(7,"spawn failed").completion_observed());
+        assert!(!failure(7,None,"guardian receipt unavailable").completion_observed());
+        assert!(!failure(7,Some(100),"child wait unknown").completion_observed());
+    }
+    #[test]
+    fn panic_recovery_joins_original_io_without_artificial_parking() {
         let source=include_str!("agent_client.rs");
-        let recovery=source.split("fn reap_and_hold_unverified_io(child:&mut Child)->! {").nth(1).unwrap()
-            .split("#[allow(clippy::too_many_arguments)]").next().unwrap();
-        assert!(recovery.contains("child.try_wait()"));
-        assert!(recovery.contains("Ok(Some(_))=>break"));
-        assert!(recovery.contains("loop {thread::park();}"));
-        assert!(!recovery.contains("return"));
-        assert!(!recovery.contains(".kill("));
         let panic_branch=source.split("match outcome {").nth(1).unwrap()
-            .split("/// Unwinding").next().unwrap();
-        assert!(panic_branch.contains("panic_closing.store(true,Ordering::SeqCst)"));
-        assert!(panic_branch.contains("reap_and_hold_unverified_io(&mut child)"));
-        assert!(!panic_branch.contains("failure("));
+            .split("fn supervise(").next().unwrap();
+        assert!(panic_branch.contains("child.wait()"));
+        assert!(panic_branch.contains("workers.drain(..)"));
+        assert!(panic_branch.contains("worker.join()"));
+        assert!(panic_branch.contains("error._child = Some(Box::new(child))"));
+        assert!(!panic_branch.contains("thread::park()"));
+        assert!(!panic_branch.contains(".kill("));
     }
     #[test]
     fn default_client_rejects_mutation_before_enqueue_and_interactive_retirement_still_blocks() {
-        let (commands,rx,_hints)=CommandLane::channel(1);
+        let (commands,rx,_hints)=CommandLane::channel();
         let (_events_tx,events)=mpsc::sync_channel(1);
         let (_closed_tx,closed)=mpsc::sync_channel(1);
         let mut client=ReadOnlyClient {commands,events,closed,

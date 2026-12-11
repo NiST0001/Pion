@@ -10,7 +10,11 @@ export class BackendPool {
   private readonly records = new Map<string, BackendRecord>()
   private readonly order: string[] = []
   private readonly starts = new Map<string, Promise<BackendRecord>>()
-  private queue: Promise<void> = Promise.resolve()
+  private readonly startCwds = new Map<string, string>()
+
+  hasPendingStartForCwd(cwd: string): boolean {
+    return [...this.startCwds.values()].includes(cwd)
+  }
 
   get size(): number {
     return this.records.size
@@ -52,7 +56,7 @@ export class BackendPool {
     this.records.clear()
     this.order.length = 0
     this.starts.clear()
-    this.queue = Promise.resolve()
+    this.startCwds.clear()
   }
 
   pendingStarts(): Promise<BackendRecord>[] {
@@ -74,7 +78,6 @@ export class BackendPool {
           && !backend.historyMutation
           && !backend.sessionExportPending
           && !backend.capability?.applyPromise
-          && !backend.capability?.quarantined
           && (!backend.capability || backend.capability.state === 'applied')
           && !backend.promptDispatch
           && !backend.steeringDispatchPromises?.size
@@ -89,33 +92,36 @@ export class BackendPool {
           && !backend.runCompletionPromise
         )
       })
-      if (!victim) throw new Error('后台运行会话已达上限，请等待一个会话完成后再打开新会话')
+      if (!victim) return
       console.log('[pion] evicting oldest session backend:', victim)
       await stopBackend(victim)
     }
   }
 
-  /** Serialize backend starts so concurrent selections cannot exceed the pool limit. */
+  /** Deduplicate the same backend; independent targets may start concurrently. */
   startWithLimit(
     key: string,
     createBackend: () => Promise<BackendRecord>,
     isStopping: () => boolean,
-    stopBackend: (key: string) => Promise<void>
+    _stopBackend: (key: string) => Promise<void>,
+    cwd?: string
   ): Promise<BackendRecord> {
     const existing = this.starts.get(key)
     if (existing) return existing
 
-    const start = this.queue.then(async () => {
+    const start = Promise.resolve().then(async () => {
       if (isStopping()) throw new Error('agent 正在停止')
-      await this.evictOldest(key, stopBackend)
       return createBackend()
     })
     this.starts.set(key, start)
+    if (cwd) this.startCwds.set(key, cwd)
     const clear = (): void => {
-      if (this.starts.get(key) === start) this.starts.delete(key)
+      if (this.starts.get(key) === start) {
+        this.starts.delete(key)
+        this.startCwds.delete(key)
+      }
     }
     void start.then(clear, clear)
-    this.queue = start.then(() => undefined, () => undefined)
     return start
   }
 }

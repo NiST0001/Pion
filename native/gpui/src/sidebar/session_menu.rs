@@ -64,6 +64,13 @@ struct Source {
     registered: bool,
 }
 
+impl Source {
+    fn same_row(&self, other: &Self) -> bool {
+        self.epoch == other.epoch && self.workspace == other.workspace
+            && self.route == other.route && self.target == other.target
+    }
+}
+
 struct Item { action: Action, focus: FocusHandle, hover: ScalarTransition }
 
 pub(super) struct RowMenu {
@@ -79,7 +86,8 @@ pub(super) struct RowMenu {
 
 impl SidebarView {
     fn row_menu_allowed(&mut self, window: &Window, cx: &gpui::App) -> bool {
-        self.session_rows_enabled() && !self.project_dialog_open()
+        self.mounted && !self.panel_open
+            && (self.motion.mode() == super::SidebarMode::Sessions || self.motion.destination() == super::SidebarMode::Sessions) && !self.project_dialog_open()
             && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
     }
 
@@ -117,9 +125,8 @@ impl SidebarView {
         let local = source.target.session_path.is_none();
         let background_draft = local && self.tree.selected() != Some(key);
         let blocked = self.chat_pointer_blocked(window, cx, !background_draft);
-        if blocked && !background_draft { return false; }
-        // Right-clicking an unselected draft during composition leaves the
-        // editor focused. Clicks still reach the menu without moving focus.
+        // Browsing preserves an occupied editor's focus. Actual navigation and
+        // writes recheck their original owners when an action is activated.
         let preserve_focus = blocked;
         let history = (!local && self.project.task_history_available).then(||
             RootView::row_task_history(&cx.entity(), window, cx, &source.target.cwd, &source.route)).flatten()
@@ -175,9 +182,6 @@ impl SidebarView {
             Some((menu.items.get(index)?.action, menu.row.clone(), menu.source.clone(), menu.history.clone(), menu.selection.clone())));
         self.dismiss_row_menu(window, cx);
         let Some((action, Row::Session { key, name, .. }, source, history, selection)) = captured else { return; };
-        let background_discard = action == Action::Session(SessionMenuOperation::DiscardLocalDraft)
-            && self.tree.selected() != Some(&key);
-        if !background_discard && self.chat_pointer_blocked(window, cx, true) { return; }
         match action {
             Action::Open => {
                 if self.request_session_chat(&key) { cx.notify(); window.refresh(); }
@@ -195,7 +199,7 @@ impl SidebarView {
     }
 
     fn menu_source_current(&self, menu: &RowMenu) -> bool {
-        menu.selection == self.project.row_selected_owner && self.row_menu_source(&menu.row).as_ref() == Some(&menu.source)
+        self.row_menu_source(&menu.row).is_some_and(|source| source.same_row(&menu.source))
     }
 
     pub(crate) fn row_menu_open(&self) -> bool { self.row_menu.is_some() }
@@ -211,7 +215,7 @@ impl SidebarView {
         else { frame.child(overlay_glass_layer(glass, CORNER)) }
     }
 
-    pub(crate) fn row_menu_overlay(&mut self, blocked: bool, glass: &OverlayGlass, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn row_menu_overlay(&mut self, _blocked: bool, glass: &OverlayGlass, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         glass.set(None);
         let allowed = self.row_menu_allowed(window, cx);
         let menu = self.row_menu.as_ref()?;
@@ -220,7 +224,7 @@ impl SidebarView {
         let count = menu.items.len() as f32;
         let item_height = ((size.height - px(HEADER_HEIGHT + 2. * (EDGE + PADDING))) / count).min(px(ITEM_HEIGHT));
         let height = px(HEADER_HEIGHT + 2. * PADDING) + item_height * count;
-        if blocked || !allowed || width < px(84.) || item_height < px(18.)
+        if !allowed || width < px(84.) || item_height < px(18.)
             || (if menu.preserve_focus { window.focused(cx) != menu.restore }
                 else { !menu.items.iter().any(|item| item.focus.is_focused(window)) })
             || !self.menu_source_current(menu) {
@@ -279,6 +283,21 @@ impl SidebarView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_browsing_keeps_exact_row_across_registration_refresh() {
+        let source = Source { epoch: 7, workspace: "/work".into(), route: "row".into(),
+            target: ConversationTarget { cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()) },
+            registered: true };
+        let mut refreshed = source.clone();
+        refreshed.registered = false;
+        assert!(source.same_row(&refreshed));
+        refreshed.target.session_id = Some("replacement".into());
+        assert!(!source.same_row(&refreshed));
+        refreshed = source.clone();
+        refreshed.epoch += 1;
+        assert!(!source.same_row(&refreshed));
+    }
 
     #[test]
     fn context_menu_flips_and_stays_within_small_viewports() {

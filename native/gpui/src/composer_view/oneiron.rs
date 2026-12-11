@@ -113,16 +113,16 @@ pub(super) fn shell(bounds: ComposerBounds, forced: bool, floating: bool, focus:
     div().relative().w_full().min_w_0().flex_none().max_h_full().flex().flex_col().overflow_hidden()
         .when(floating, |d| d.block_mouse_except_scroll())
         .child(canvas(move |measured, window, _| {
-            let admitted = measured.size.width > px(1.) && measured.size.height > px(1.);
-            *bounds.borrow_mut() = admitted.then(|| super::ComposerMeasurement {
+            let measurement = super::ComposerMeasurement {
                 bounds: measured,
-                clip: measured.intersect(&window.content_mask().bounds)
-                    .intersect(&Bounds::new(point(px(0.), px(0.)), window.viewport_size())),
+                clip: measured,
                 over_transcript: false,
                 corner_radius: cut_length(measured.size.width, measured.size.height).as_f32(),
                 corner_gain: 0.,
-            });
-            admitted
+            }.clipped(window.content_mask().bounds,
+                Bounds::new(point(px(0.), px(0.)), window.viewport_size()));
+            *bounds.borrow_mut() = measurement;
+            measurement.is_some()
         }, move |measured, admitted, window: &mut Window, _: &mut App| {
             if !admitted { return; }
             if forced {
@@ -214,7 +214,7 @@ impl Element for FloatingConversation {
             if let Some(navigation) = &mut self.navigation { navigation.paint(window, cx); }
         };
         if let Some(face) = measured.filter(|m| m.over_transcript) {
-            gpui_wgpu::paint_transcript_glass(window, face.bounds, underlay);
+            gpui_wgpu::paint_transcript_glass(window, face.clip, underlay);
         } else {
             underlay(window);
         }

@@ -88,11 +88,11 @@ impl GraphicsState {
             .map_err(|error| format!("背景已应用，保存失败：{error}"))
     }
     pub(super) fn moving(&self) -> bool {
-        self.video.is_none() && self.active && !self.paused && !self.closing && !self.preferences.reduced_motion
+        self.video.is_none() && !self.paused && !self.closing && !self.preferences.reduced_motion
             && !self.preferences.forced_colors && self.renderer.as_ref().is_some_and(Renderer::motion_running)
     }
     fn media_playing(&self) -> bool {
-        self.renderer.is_some() && self.active && !self.paused && !self.closing && !self.preferences.reduced_motion && !self.preferences.forced_colors
+        self.renderer.is_some() && !self.paused && !self.closing && !self.preferences.reduced_motion && !self.preferences.forced_colors
     }
     fn poll_video(&mut self) -> Result<(), String> {
         if self.closing { return Ok(()); }
@@ -247,7 +247,6 @@ fn schedule_svg(window: &Window, cx: &App, graphics: &Graphics) {
     }).detach();
 }
 
-fn svg_visible(window: &Window, state: &GraphicsState) -> bool {
+fn svg_visible(_window: &Window, state: &GraphicsState) -> bool {
     state.reported_frame && state.error.is_none() && state.media_playing()
-        && window.is_visible() && window.is_window_active()
 }

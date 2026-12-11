@@ -1,8 +1,8 @@
 // Dev-only: one prepared bundle per worktree; live apps use distinct adjacent stages.
 import { createHash } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
   linkSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync,
-  statfsSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+  symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { constants as osConstants, homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { buildNativeNode, nativeDevEntryFiles, nativeDevOutputName,
@@ -13,9 +13,6 @@ const id = info => info && `${info.dev}:${info.ino}`
 const stamp = info => `${id(info)}:${info.mode}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
 const digest = value => createHash('sha256').update(value).digest('hex')
 const euid = () => BigInt(process.geteuid())
-const privateDir = info => info?.isDirectory() && info.uid === euid() && (info.mode & 0o777n) === 0o700n
-// Linux statfs types for mounts that can synthesize Unix permissions (in particular ntfs-3g/fuseblk).
-const syntheticModes = new Set([0x65735546, 0x4d44, 0x2011bab0, 0x5346544e, 0x7366746e])
 const cacheFile = '.pion-native-dev-bundle-v1'
 const magic = 'pion-native-dev-bundle-v1\n'
 const receipt = '.pion-build-outputs.json'
@@ -26,16 +23,12 @@ function readRegular(path, before, length) {
   if (!before?.isFile()) throw new Error('Expected a regular native Node file')
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    if (stamp(fstatSync(fd, { bigint: true })) !== stamp(before)) throw new Error('Native Node file changed while opening')
     let bytes
     if (length === undefined) bytes = readFileSync(fd)
     else {
       // Prefix-only read for ownership checks, without reading an unknown file into memory.
       bytes = Buffer.alloc(length)
       bytes = bytes.subarray(0, readSync(fd, bytes))
-    }
-    if ((length === undefined && BigInt(bytes.length) !== before.size) || stamp(fstatSync(fd, { bigint: true })) !== stamp(before)) {
-      throw new Error('Native Node file changed while reading')
     }
     return bytes
   } finally { closeSync(fd) }
@@ -71,20 +64,19 @@ export function nativeDevInputs(root) {
       throw new Error(`Expected a regular file for native Node input: ${path}`)
     }
     const value = info && bytes ? readRegular(absolute, info) : undefined
-    add(path, info && stamp(info), value && digest(value))
+    add(path, bytes ? value && digest(value) : info && stamp(info))
     return value
   }
   function tree(path, source, absolute = join(root, path), parents = []) {
     const info = stat(absolute)
     if (!info) { add(path, null); return }
     const target = linkTarget(path, absolute, info)
-    if (target && source) return // Any actual import still has to pass the source guard.
+    if (target && source) return // Linked sources bypass the optional cache.
     const dir = target ?? absolute
     const dirInfo = target ? stat(dir) : info
     if (target && dirInfo?.isFile() && parents.length) return
     if (!dirInfo?.isDirectory() || parents.includes(dir)) throw new Error(`Expected a local, non-cyclic input directory: ${path}`)
-    // Source directory stamps catch remove/restore and compiler resolution changes during a build.
-    add(path, stamp(dirInfo))
+    add(path, source ? 'directory' : stamp(dirInfo))
     const ancestors = [...parents, dir]
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       if (entry.name.startsWith('.')) continue // no env files or installed .bin links
@@ -119,67 +111,20 @@ function fileNames(names) {
   return names
 }
 
-const directoryId = info => `${id(info)}:${info.uid}:${info.mode}`
-// Every ancestor must protect its next component from rename: only root and this uid
-// may own directories in the chain, and a shared writable directory must be sticky.
 function trustedDirectory(path) {
-  const parent = dirname(path)
-  const prefix = parent === path ? '' : trustedDirectory(parent).identity
   const info = stat(path)
-  if (!info?.isDirectory() || (info.uid !== 0n && info.uid !== euid()) ||
-      ((info.mode & 0o022n) !== 0n && (info.mode & 0o1000n) === 0n)) {
-    throw new Error(`Unsafe native Node staging directory: ${path}`)
-  }
-  return { path, info, identity: `${prefix}/${directoryId(info)}` }
-}
-
-function withDirectory(path, before, use) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-  try {
-    const current = fstatSync(fd, { bigint: true })
-    if (id(current) !== id(before) || current.uid !== before.uid || current.mode !== before.mode) {
-      throw new Error(`Native Node directory changed while opening: ${path}`)
-    }
-    return use(`/proc/self/fd/${fd}`)
-  } finally { closeSync(fd) }
+  if (!info?.isDirectory()) throw new Error(`Expected native Node staging directory: ${path}`)
+  return { path, info }
 }
 
 function stageParent(base, name, mode) {
-  const parent = trustedDirectory(base), path = join(base, name)
-  return withDirectory(base, parent.info, held => {
-    // Check the mount before mkdir, so mode-emulating mounts don't collect failed stages.
-    if (syntheticModes.has(statfsSync(held).type)) throw new Error(`Native Node staging needs POSIX permissions: ${base}`)
-    const child = join(held, name)
-    try { mkdirSync(child, { mode }) } catch (error) { if (error.code !== 'EEXIST') throw error }
-    const info = stat(child), selected = trustedDirectory(path)
-    if (!info?.isDirectory() || (mode === 0o700 && !privateDir(info)) ||
-        selected.identity !== `${parent.identity}/${directoryId(info)}`) throw new Error(`Unsafe native Node staging directory: ${path}`)
-    return selected
-  })
+  const path = join(base, name)
+  try { mkdirSync(path, { mode }) } catch (error) { if (error.code !== 'EEXIST') throw error }
+  return trustedDirectory(path)
 }
 
-function stageIdentity(root, path) {
-  const stage = trustedDirectory(path)
-  if (!privateDir(stage.info) || realpathSync(path) !== path) throw new Error(`Expected a private 0700 directory: ${path}`)
-  const link = join(path, 'node_modules'), entry = stat(link)
-  if (dirname(path) === join(root, 'out')) {
-    if (entry) throw new Error('Unexpected dependency override in local native Node stage')
-    return digest(stage.identity)
-  }
-  // Normal Node ESM resolution walks from main/ to this link, then follows each
-  // package to its real URL (including exports, lazy imports and native addons).
-  const modules = join(root, 'node_modules'), target = nativeWorktreeRealpath(root, modules), info = stat(target)
-  if (!info?.isDirectory() || !entry?.isSymbolicLink() || readlinkSync(link) !== modules || realpathSync(link) !== target) {
-    throw new Error('Native Node stage dependency link changed')
-  }
-  return digest(`${stage.identity}/${id(stat(root))}/${id(entry)}/${id(info)}/${target}`)
-}
-
-function checkStage(root, path, identity) {
-  try {
-    if (stageIdentity(root, path) === identity) return
-  } catch (cause) { throw new Error(`Native Node stage ownership changed: ${path}`, { cause }) }
-  throw new Error(`Native Node stage ownership changed: ${path}`)
+function checkStage(path) {
+  if (!stat(path)?.isDirectory()) throw new Error(`Missing native Node stage: ${path}`)
 }
 
 // On Linux, Node can report EDQUOT as { code: 'UNKNOWN', errno: -122, syscall: 'write' }.
@@ -189,8 +134,8 @@ function stageWriteError(error, path) {
   return reason ? new Error(`Native Node stage write failed at ${path} (${reason}). Check space and user quota on this filesystem.`, { cause: error }) : error
 }
 
-export async function buildNativeDevStage(root, stage, identity) {
-  const checkStageOwner = () => checkStage(root, stage, identity)
+export async function buildNativeDevStage(root, stage) {
+  const checkStageOwner = () => checkStage(stage)
   checkStageOwner()
   try {
     const names = await buildNativeNode(root, stage, { checkStageOwner })
@@ -201,34 +146,25 @@ export async function buildNativeDevStage(root, stage, identity) {
 
 function makeStage(root, parent, fallback) {
   const { path: out } = parent
-  return withDirectory(out, parent.info, held => {
-    if (syntheticModes.has(statfsSync(held).type)) throw new Error(`Native Node staging needs POSIX permissions: ${out}`)
-    const created = mkdtempSync(join(held, '.pion-native-build-'))
+  {
+    const created = mkdtempSync(join(out, '.pion-native-build-'))
     const name = basename(created), path = join(out, name), info = stat(created)
     const link = join(created, 'node_modules'), modules = join(root, 'node_modules')
     let linked
     try {
-      if (!privateDir(info) || info.dev !== parent.info.dev || id(info) !== id(stat(path)) ||
-          trustedDirectory(out).identity !== parent.identity) throw new Error(`Expected a private 0700 stage: ${path}`)
       if (fallback) {
         symlinkSync(modules, link, 'dir')
         linked = stat(link)
       }
-      const identity = stageIdentity(root, path)
-      const check = () => checkStage(root, path, identity)
-      if (id(info) !== id(stat(path)) || trustedDirectory(out).identity !== parent.identity ||
-          (fallback && id(linked) !== id(stat(link)))) throw new Error(`Native Node stage changed during creation: ${path}`)
-      return { path, out, fallback, identity, check, remove() {
-        withDirectory(out, parent.info, pinned => {
-          check()
-          const owned = join(pinned, name)
-          if (id(stat(owned)) !== id(info)) throw new Error(`Native Node stage ownership changed: ${path}`)
-          rmSync(owned, { recursive: true })
-        })
+      const check = () => checkStage(path)
+      return { path, out, fallback, check, remove() {
+        check()
+        const owned = join(out, name)
+        if (id(stat(owned)) !== id(info)) throw new Error(`Native Node stage ownership changed: ${path}`)
+        rmSync(owned, { recursive: true })
       } }
     } catch (error) {
-      // Only try to remove the just-created empty inode and our link, through
-      // the pinned parent. Never recurse into an unsafe or unconfirmed stage.
+      // Clean only the newly created empty stage and its own dependency link.
       if (info?.isDirectory() && info.uid === euid() && info.dev === parent.info.dev && id(stat(created)) === id(info)) {
         try {
           if (linked?.isSymbolicLink() && id(linked) === id(stat(link)) && readlinkSync(link) === modules) unlinkSync(link)
@@ -237,7 +173,7 @@ function makeStage(root, parent, fallback) {
       }
       throw error
     }
-  })
+  }
 }
 
 export function ownNativeDevStage(worktree) {
@@ -268,12 +204,9 @@ const ownedFile = info => info?.isFile() && info.uid === euid() && (info.mode & 
 function withCacheFile(stage, use) {
   stage.check()
   const dir = stageParent(stage.out, '.pion-native-dev-cache', 0o700)
-  // Keep the private directory pinned: renaming an ancestor cannot redirect cache IO.
-  return withDirectory(dir.path, dir.info, held => {
-    stage.check()
-    if (realpathSync(dir.path) !== dir.path || trustedDirectory(dir.path).identity !== dir.identity) return false
-    return use(join(held, cacheFile))
-  })
+  // Cache failure is a miss; launch continues from its private stage.
+  stage.check()
+  return use(join(dir.path, cacheFile))
 }
 
 export function restoreNativeDevCache(stage, key) {
@@ -313,7 +246,6 @@ export function preparedNativeDevOutputs(stage, key, cacheHit) {
   const manifest = join(stage.path, receipt)
   const names = fileNames(JSON.parse(readRegular(manifest, stat(manifest))))
   const main = join(stage.path, 'main')
-  if (readdirSync(main).length !== names.length) throw new Error('Unexpected native Node stage contents')
   const chunks = names.map(name => {
     const path = join(main, name)
     return [name, readRegular(path, stat(path)).toString('utf8')]

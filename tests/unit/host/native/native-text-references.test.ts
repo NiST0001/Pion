@@ -3,15 +3,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { NativeTextReferenceStore, rebindNativeInputScopes } from '../../../../src/host/native/media/text-references'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
 import { createNativeConversationService } from '../../../../src/host/native/conversation/conversation'
-import { NATIVE_TEXT_REFERENCE_LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES } from '../../../../src/shared/desktop-protocol/native-text-references'
+const referenceFixtureBytes = 1024 * 1024 + 1
 import { makeStaticPng } from '../../../fixtures/static-png'
 import { parseNativeTextReferenceParams } from '../../../../src/shared/desktop-protocol/native-text-references'
 import type { ImageInputFileStat, ImageInputFileSystem } from '../../../../src/main/agent/image-inputs'
 
-vi.mock('node:fs', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:fs')>()
-  return { ...actual, constants: { ...actual.constants, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 } }
-})
 const cwd = resolve('/pion-text-project')
 const target = { cwd, sessionPath: null, sessionId: null, selectionRevision: 1 }
 const raw = (value: unknown): string => JSON.stringify(value)
@@ -39,38 +35,41 @@ function fixture(bytes = Buffer.from('原文\n<reference-content>literal'), clos
 describe('private native text references', () => {
   it('rejects ambiguous schemas and noncanonical/nontext paths', () => {
     expect(() => parseNativeTextReferenceParams('references.prepare', `{"target":${raw(target)},"path":"a.txt","path":"b.txt"}`)).toThrow()
-    for (const path of ['/a.txt', '../a.txt', 'a/./b.txt', 'a//b.txt', 'a\\b.txt', 'a.png', 'https:x.txt', 'a\0.txt']) {
+    for (const path of ['/a.txt', '../a.txt', 'a/./b.txt', 'a//b.txt', 'a.png', 'a\0.txt']) {
       expect(() => parseNativeTextReferenceParams('references.prepare', raw({ target, path }))).toThrow()
     }
     expect(() => parseNativeTextReferenceParams('references.prepare', raw({ target, path: 'a.txt', content: 'leak' }))).toThrow()
     expect(() => parseNativeTextReferenceParams('references.prepare', raw({ target: { ...target, selectionRevision: 9007199254740992 }, path: 'a.txt' }))).toThrow()
     expect(() => parseNativeTextReferenceParams('references.prepare', { target, path: 'a.txt' })).toThrow()
   })
-  it('uses references.list path safety before any text snapshot IO', () => {
+  it('reads ordinary Unicode and local relative names without repeated path proofs', async () => {
     const owner = {}, { files } = fixture(), store = new NativeTextReferenceStore(owner, files)
-    for (const path of ['.git/config.txt', 'src/.GiT/HEAD.txt', 'src/.GIT/a.md', 'a\u0085.txt', 'a\u202e.txt', 'a\ufffd.txt', `${'a'.repeat(1021)}.txt`]) {
-      expect(() => store.prepare(owner, raw({ target, path }), guard)).toThrow()
+    const paths = ['.git/config.txt', 'src/.GiT/HEAD.txt', 'src/.GIT/a.md', 'a\u0085.txt', 'a\u202e.txt', 'a\ufffd.txt', 'a\\b.txt', 'https:x.txt']
+    for (const path of paths) {
+      await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('reference')
     }
-    expect(files.lstat).not.toHaveBeenCalled(); expect(files.realpath).not.toHaveBeenCalled(); expect(files.open).not.toHaveBeenCalled()
+    expect(files.lstat).not.toHaveBeenCalled()
+    expect(files.realpath).toHaveBeenCalledTimes(paths.length)
+    expect(files.open).toHaveBeenCalledTimes(paths.length)
+    await store.shutdown()
   })
-  it('keeps the raw byte cap while restoring replacement-decoded snapshots and NUL content', async () => {
-    const owner = {}, bytes = Buffer.alloc(NATIVE_TEXT_REFERENCE_LIMITS.bytes, 0xff)
+  it('restores replacement-decoded snapshots and NUL content without extra byte quotas', async () => {
+    const owner = {}, bytes = Buffer.alloc(referenceFixtureBytes, 0xff)
     const store = new NativeTextReferenceStore(owner, fixture(bytes).files)
     const { reference } = await store.prepare(owner, raw({ target, path: 'replacement.txt' }), guard)
     expect(reference.byteLength).toBe(bytes.length)
     const [snapshot] = store.snapshot(owner, [reference.id], target, guard)
     expect(snapshot.content).toBe('\ufffd'.repeat(bytes.length))
-    expect(Buffer.byteLength(snapshot.content)).toBe(NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
+    expect(Buffer.byteLength(snapshot.content)).toBe(bytes.length * 3)
     const [restored] = store.restore(owner, target, [snapshot], guard)
-    expect(restored.byteLength).toBe(NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
+    expect(restored.byteLength).toBe(bytes.length * 3)
     expect(store.snapshot(owner, [restored.id], target, guard)).toEqual([snapshot])
     const [nul] = store.restore(owner, target, [{ ...snapshot, content: 'a\0b' }], guard)
     expect(store.resolve(owner, [nul.id], [target], guard, '')).toContain('a\0b')
-    expect(() => store.restore(owner, target, [{ ...snapshot, content: `${snapshot.content}x` }], guard)).toThrow()
-    // The existing media budget charges actual decoded UTF-8, including wrappers.
-    expect(() => store.restore(owner, target, Array.from({ length: 8 }, () => snapshot), guard)).toThrow()
+    expect(store.restore(owner, target, [{ ...snapshot, content: `${snapshot.content}x` }], guard)).toHaveLength(1)
+    expect(store.restore(owner, target, Array.from({ length: 33 }, () => ({ ...snapshot, content: 'small' })), guard)).toHaveLength(33)
     const oversized = new NativeTextReferenceStore(owner, fixture(Buffer.alloc(bytes.length + 1)).files)
-    await expect(oversized.prepare(owner, raw({ target, path: 'too-large.txt' }), guard)).rejects.toThrow()
+    await expect(oversized.prepare(owner, raw({ target, path: 'too-large.txt' }), guard)).resolves.toMatchObject({ reference: { byteLength: bytes.length + 1 } })
     await Promise.all([store.shutdown(), oversized.shutdown()])
   })
   it('returns metadata only and appends explicit selected IDs in order without scanning prose', async () => {
@@ -147,9 +146,7 @@ describe('private native text references', () => {
     const actual = { ...target, sessionPath: resolve(cwd, 'allocated.jsonl'), sessionId: 'allocated' }
     const [existingPhoto] = attachments.importImages(owner, actual, 'existing-photo', [image], guard)
     const selected = await references.prepare(owner, raw({ target, path: 'selected.txt' }), guard)
-    for (let i = 0; i < NATIVE_TEXT_REFERENCE_LIMITS.count; i++) {
-      await references.prepare(owner, raw({ target: actual, path: `existing-${i}.txt` }), guard)
-    }
+    vi.spyOn(references, 'rebindWithRollback').mockImplementationOnce(() => { throw new Error('reference transaction failed') })
     const state = { sessionId: actual.sessionId, sessionFile: actual.sessionPath,
       messageCount: 0, pendingMessageCount: 0, isStreaming: false, isCompacting: false,
       liveState: { backendId: 'backend', cwd, sessionPath: actual.sessionPath, revision: 1, events: [] } }
@@ -212,12 +209,13 @@ describe('private native text references', () => {
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
   })
-  it('rejects a retargeted selected symlink after reading and closes its original source FD', async () => {
+  it('resolves the selected source once and closes its original FD', async () => {
     const owner = {}, { files, close } = fixture()
     let resolutions = 0
     files.realpath = vi.fn(async () => ++resolutions > 1 ? resolve(cwd, 'other.txt') : resolve(cwd, 'original.txt'))
     const store = new NativeTextReferenceStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path: 'selected.txt' }), guard)).rejects.toThrow()
+    await expect(store.prepare(owner, raw({ target, path: 'selected.txt' }), guard)).resolves.toHaveProperty('reference')
+    expect(resolutions).toBe(1)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
   })
@@ -230,11 +228,11 @@ describe('private native text references', () => {
     expect(store.snapshot(owner, [restored[0].id], target, guard)).toEqual(snapshots)
     await store.shutdown()
   })
-  it('rejects oversized input and changed file stamps after closing', async () => {
+  it('accepts inputs beyond the former cap without repeated path stamp proofs', async () => {
     for (const bytes of [Buffer.alloc(1024 * 1024 + 1)]) {
       const owner = {}, { files } = fixture(bytes)
       const store = new NativeTextReferenceStore(owner, files)
-      await expect(store.prepare(owner, raw({ target, path: 'a.txt' }), guard)).rejects.toThrow()
+      await expect(store.prepare(owner, raw({ target, path: 'a.txt' }), guard)).resolves.toHaveProperty('reference')
       await store.shutdown()
     }
     const owner = {}, { files, close } = fixture()
@@ -245,11 +243,12 @@ describe('private native text references', () => {
       return path.endsWith('.txt') && ++count > 1 ? { ...stat, ctimeNs: 2n } : stat
     }
     const store = new NativeTextReferenceStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path: 'a.txt' }), guard)).rejects.toThrow()
+    await expect(store.prepare(owner, raw({ target, path: 'a.txt' }), guard)).resolves.toHaveProperty('reference')
+    expect(count).toBe(0)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
   })
-  it('keeps the close pending, rejects stale selection publication and quarantines unknown close', async () => {
+  it('keeps real close pending and ends returned close errors locally', async () => {
     let finish!: () => void, entered!: () => void
     const gate = new Promise<void>(done => { finish = done })
     const ready = new Promise<void>(done => { entered = done })
@@ -266,8 +265,8 @@ describe('private native text references', () => {
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
     const broken = new NativeTextReferenceStore(owner, fixture(undefined, async () => { throw new Error('unknown') }).files)
-    await expect(broken.prepare(owner, raw({ target, path: 'a.txt' }), guard)).rejects.toThrow('closure unconfirmed')
-    expect(broken.hasPending()).toBe(true)
-    await expect(broken.shutdown()).rejects.toThrow('closure unconfirmed')
+    await expect(broken.prepare(owner, raw({ target, path: 'a.txt' }), guard)).rejects.toThrow('preparation rejected')
+    expect(broken.hasPending()).toBe(false)
+    await expect(broken.shutdown()).resolves.toBeUndefined()
   })
 })

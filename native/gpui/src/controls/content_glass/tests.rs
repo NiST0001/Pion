@@ -15,12 +15,26 @@ fn face(x: f32, side: f32) -> ChatGlassSurface {
 }
 
 #[test]
-fn bounded_admission_keeps_parents_and_large_visible_layers_in_order() {
+fn full_capacity_keeps_every_measured_class_clip_and_order() {
+    assert_eq!(MAX_LAYERS, 256);
+    let mut snapshot = Snapshot::default();
+    let levels = [SurfaceLevel::Base, SurfaceLevel::Raised, SurfaceLevel::BodyRaised,
+        SurfaceLevel::TranscriptRaised, SurfaceLevel::BodyTranscriptRaised];
+    let original: Vec<_> = (0..MAX_LAYERS).map(|i| {
+        let patch = face(i as f32 * 3., 4.);
+        (ChatGlassSurface { clip: [patch.surface.x + 0.5, 0., 1200., 800.], ..patch }, levels[i % levels.len()])
+    }).collect();
+    for &(face, level) in &original { snapshot.push(face, level); }
+    assert_eq!(snapshot.scratch, original);
+}
+
+#[test]
+fn over_capacity_fallback_keeps_parents_and_large_visible_layers_in_order() {
     let mut snapshot = Snapshot::default();
     let original: Vec<_> = (0..MAX_LAYERS).map(|i| {
         let side = match i { 11 => 1., 23 => 2., _ => 4. };
         let level = if i % 2 == 0 { SurfaceLevel::Raised } else { SurfaceLevel::TranscriptRaised };
-        (face(i as f32 * 5., side), level)
+        (face(i as f32 * 3., side), level)
     }).collect();
     for &(face, level) in &original { snapshot.push(face, level); }
     let base = (face(0., 320.), SurfaceLevel::Base);

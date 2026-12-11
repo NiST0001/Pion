@@ -66,8 +66,7 @@ async function harness(persisted = false) {
     return { cancelled: false }
   }
   const client = {
-    // Use the real pinned decoder: generic mocked Error messages are NOT SDK
-    // negative response receipts and must remain unknown/quarantined.
+    // Exercise the pinned SDK decoder as well as ordinary settled RPC errors.
     getData: (RpcClient.prototype as unknown as { getData(response: unknown): unknown }).getData,
     getState: vi.fn(async () => ({ ...state, model: { ...state.model } })), getCommands: vi.fn(async () => commands()),
     switchSession: vi.fn(replace), newSession: vi.fn(async () => {
@@ -146,7 +145,7 @@ describe('capability Bridge read and source receipts', () => {
     }
     expect(retirement).toHaveBeenCalledTimes(70)
     expect(h.client.switchSession).toHaveBeenCalledTimes(70)
-    expect(h.backend.capability?.quarantined).not.toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     await h.runStore.flush()
   })
 
@@ -318,10 +317,27 @@ describe('capability Bridge control rejection receipts', () => {
     pending.resolve()
     await rejected
     expect(h.backend.controlDispatchPromises?.size).toBe(0)
-    expect(h.backend.capability?.quarantined).not.toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     await h.save()
     await h.waitApply()
     expect(h.backend.capability?.state).toBe('applied')
+  })
+
+  it('releases a settled control even with a legacy closeUnknown tag', async () => {
+    const h = await harness()
+    const client = h.backend.client
+    h.client.setModel.mockRejectedValueOnce(Object.assign(new Error('control resource close unknown'), { closeUnknown: true }))
+    await expect(h.bridge.setModel('missing', 'model')).rejects.toThrow('control resource close unknown')
+    expect(h.backend.controlDispatchPromises?.size).toBe(0)
+    expect(h.backend.client).toBe(client)
+    expect(h.pool.get(h.backend.key)).toBe(h.backend)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
+    await h.save()
+    await h.waitApply()
+    expect(h.backend.capability?.appliedRevision).toBe(1)
+    expect(h.client.newSession).not.toHaveBeenCalled()
+    expect(h.client.switchSession).toHaveBeenCalledTimes(1)
+    expect(h.client.prompt).not.toHaveBeenCalled()
   })
 
   it('does not lock the project after the SDK rejects an empty idle compaction', async () => {
@@ -329,10 +345,10 @@ describe('capability Bridge control rejection receipts', () => {
     h.client.compact.mockImplementationOnce(async () => h.negative('compact', 'Nothing to compact (session too small)'))
     await expect(h.bridge.compactNow()).rejects.toThrow('Nothing to compact')
     expect(h.backend.controlDispatchPromises?.size).toBe(0)
-    expect(h.backend.capability?.quarantined).not.toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
   })
 
-  it.each(['unbranded-known', 'transport', 'sdk-unknown'])('keeps an unknown invoked failure quarantined (%s)', async (kind) => {
+  it.each(['unbranded-known', 'transport', 'sdk-unknown'])('releases a settled control failure and allows an explicit later apply (%s)', async (kind) => {
     const h = await harness()
     h.client.setModel.mockImplementationOnce(async () => {
       if (kind === 'sdk-unknown') return h.negative('set_model', 'Unknown runtime cleanup failure')
@@ -340,10 +356,11 @@ describe('capability Bridge control rejection receipts', () => {
     })
     await expect(h.bridge.setModel('missing', 'model')).rejects.toThrow()
     expect(h.backend.controlDispatchPromises?.size).toBe(0)
-    expect(h.backend.capability?.quarantined).toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     await h.save()
     await h.waitApply()
-    expect(h.client.newSession).not.toHaveBeenCalled()
+    expect(h.client.newSession).toHaveBeenCalledTimes(1)
+    expect(h.backend.capability).toMatchObject({ state: 'applied', appliedRevision: 1 })
   })
 })
 
@@ -362,7 +379,7 @@ describe('queue admission and verification repair receipts', () => {
     commands.resolve(h.commands())
     expect(await result).toMatchObject({ name: 'AbortError' })
     expect(h.client.prompt).not.toHaveBeenCalled()
-    expect(h.backend.capability?.quarantined).not.toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     expect(h.backend.busy).toBe(false)
     await h.runStore.flush()
   })
@@ -534,7 +551,7 @@ describe('capability Bridge true-idle application', () => {
     await h.save()
     await h.waitApply()
     expect(h.backend.capability).toMatchObject({ state: 'applied', appliedRevision: 1, notice: { runtimeId: 'runtime-1' } })
-    expect(h.backend.capability?.quarantined).not.toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     expect(h.bridge.getStatus()).toMatchObject({ phase: 'running', error: expect.stringContaining('模型偏好保存失败') })
     await h.bridge.send('healthy runtime')
     expect(h.client.prompt).toHaveBeenCalledWith('healthy runtime', [])
@@ -547,7 +564,7 @@ describe('capability Bridge true-idle application', () => {
     expect(saveModel).toHaveBeenLastCalledWith(h.state.sessionFile,
       { provider: 'exact-provider', modelId: 'exact-model' }, expect.any(Function))
     expect(h.backend.capability).toMatchObject({ state: 'applied', appliedRevision: 2, error: undefined })
-    expect(h.backend.capability?.quarantined).not.toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     expect(h.bridge.getStatus().error).toBeUndefined()
     await h.runStore.flush()
   })
@@ -563,7 +580,7 @@ describe('capability Bridge true-idle application', () => {
     await h.save()
     await h.waitApply()
     expect(h.backend.capability).toMatchObject({ state: 'failed', appliedRevision: 0, retiredRuntimeIds: [] })
-    expect(h.backend.capability?.quarantined).not.toBe(true)
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     expect(h.backend.capability?.notice).toBe(oldNotice)
     expect(h.backend.capability?.commands).toBe(oldCommands)
     expect(h.backend.capability?.catalogue).toBe(oldCatalogue)
@@ -631,12 +648,14 @@ describe('capability Bridge true-idle application', () => {
     h.client.getCommands.mockResolvedValue(old)
     await h.save()
     await h.waitApply()
-    expect(h.backend.capability).toMatchObject({ state: 'failed', appliedRevision: 0, quarantined: true })
+    expect(h.backend.capability).toMatchObject({ state: 'failed', appliedRevision: 0 })
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
+    expect(h.backend.capability?.applyPromise).toBeUndefined()
     expect(h.client.switchSession).toHaveBeenCalledTimes(1)
     expect(h.client.prompt).not.toHaveBeenCalled()
   })
 
-  it('retains the real apply promise and isolates replacement failure instead of claiming applied or retrying', async () => {
+  it.each([false, true])('retains actual apply pending and releases settled legacy-tagged errors (%s)', async (closeUnknown) => {
     const h = await harness(true)
     const retirement = vi.spyOn(h.bridge, 'retireRuntimeSources')
     const replacement = deferred<{ cancelled: boolean }>()
@@ -648,18 +667,25 @@ describe('capability Bridge true-idle application', () => {
     await h.save()
     // The reserved applyPromise can still be awaiting real FS preparation.
     await replacing.promise
-    expect(h.backend.capability?.applyPromise).toBeDefined()
-    await expect(h.bridge.newSession()).rejects.toThrow('应用')
+    const actualApply = h.backend.capability?.applyPromise
+    expect(actualApply).toBeDefined()
+    await expect(h.bridge.setModel('other', 'model')).rejects.toThrow('应用')
+    await h.bridge.getCapabilitySettings(h.cwd)
+    expect(h.backend.capability?.applyPromise).toBe(actualApply)
+    expect(h.backend.capability?.state).not.toBe('applied')
+    expect(h.client.switchSession).toHaveBeenCalledTimes(1)
     expect(h.client.prompt).not.toHaveBeenCalled()
-    replacement.reject(new Error('RPC timeout; actual shutdown unknown'))
+    replacement.reject(Object.assign(new Error('replacement failed'), closeUnknown ? { closeUnknown: true } : {}))
     await h.waitApply()
-    expect(retirement).toHaveBeenCalledExactlyOnceWith(h.backend, false)
-    expect(h.backend.capability).toMatchObject({ state: 'failed', appliedRevision: 0, quarantined: true })
+    expect(h.backend.capability?.applyPromise).toBeUndefined()
+    expect(h.backend.capability).toMatchObject({ state: 'failed', appliedRevision: 0 })
+    expect(retirement).not.toHaveBeenCalled()
+    expect(h.backend.capability).not.toHaveProperty('quarantined')
     await h.save()
     await h.bridge.getCapabilitySettings(h.cwd)
     await h.waitApply()
-    expect(h.client.switchSession).toHaveBeenCalledTimes(1)
-    expect(h.backend.capability?.state).toBe('failed')
+    expect(h.client.switchSession).toHaveBeenCalledTimes(2)
+    expect(h.backend.capability).toMatchObject({ state: 'applied', appliedRevision: 2 })
   })
 
   it('keeps presets one-shot and global subagents separate from the session preference', async () => {

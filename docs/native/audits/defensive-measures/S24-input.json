@@ -1,0 +1,1652 @@
+{
+  "id": "S24",
+  "name": "启动构建缓存许可工具",
+  "files": [
+    {
+      "file": "dev.sh",
+      "lines": 126,
+      "sha256": "af915084eea9fce38bf3c25025efa841120dda688367714672d651e67c36a04d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 126,
+      "candidates": []
+    },
+    {
+      "file": "scripts/apply-sdk-patches.mjs",
+      "lines": 96,
+      "sha256": "80db5e4f8007ee3c2f816a92388726b60d4245296b31b772affb8d89b8b44de9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 96,
+      "candidates": [
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsupported SDK package or version')"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (digest(pristine) !== file.hash) throw new Error(`Unknown SDK file: ${file.name}`)"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (patched.split(before).length !== 2) throw new Error(`Unexpected SDK layout: ${file.name}`)"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw mixed(`Partially patched SDK file: ${file.name}`)"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (states.some((entry) => entry.state !== states[0].state)) throw mixed('SDK files are partially patched')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export async function checkSdkPatch(sdkDir, expectedVersion, readBytes) {"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw Object.assign(new Error('Pion SDK host patch is not applied'), { code: 'SDK_PATCH_PRISTINE' })"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else throw new Error(usage)"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkSdkPatch(resolveSdkDir())"
+        }
+      ]
+    },
+    {
+      "file": "scripts/build-native.mjs",
+      "lines": 60,
+      "sha256": "695428bdd2964aeeb1571f6af96e3dc158b93d3572b896c8cc9f2cad1730ddae",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 60,
+      "candidates": [
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (code !== 0) throw new Error(`Cargo exited: ${signal ?? code}`)"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (stat && !stat.isFile()) throw new Error(`Unsafe build output: ${file}`)"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.length && !nodeOnly) throw new Error('Unknown argument; see --help')"
+        }
+      ]
+    },
+    {
+      "file": "scripts/dev-native.mjs",
+      "lines": 272,
+      "sha256": "7e44cf991c916ece057b8e619615d6e9b0dbc797d726c00de071bffadb3db21e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 28,
+      "start": 1,
+      "end": 272,
+      "candidates": [
+        {
+          "line": 31,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function checkInterrupted() {"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (interrupted) throw new Error(`Launch interrupted by ${interrupted}`)"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInterrupted()"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!child.pid) return false"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error.code === 'ESRCH') return false"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`${label}: ${spawnError?.message ?? (code !== 0 ? `exited ${signal ?? code}` : 'process group exit unconfirmed')}`)"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInterrupted()"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stamp) throw new Error('Cargo: no unique current pion-native-dev executable reported')"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!statSync(file).isFile()) throw new Error(`Expected a regular file: ${file}`)"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Native Node build input check failed: ${error.message}`)"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async function checkLocalChatDependencies() {"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Local build dependency unavailable: ${nativeViteEntry}. ${error.message}\\n${reinstall}`)"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { throw sdkCheckError(error) }"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkSdkPatch(sdk)"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { throw sdkCheckError(error) }"
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (launch.binary && !existsSync(launch.binary)) throw new Error(`Explicit native binary missing: ${launch.binary}`)"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const checked = await checkLocalChatDependencies()"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInterrupted()"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage.check()"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInterrupted()"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage.check()"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nodeInputSnapshot().snapshot !== inputs.snapshot) throw new Error('Native Node inputs changed while preparing launch; retry')"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInputs()"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInputs()"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInterrupted()"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage?.check()"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Cargo: executable changed while preparing launch; use a separate CARGO_TARGET_DIR for each active worktree')"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkInterrupted()"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-dev-cache.mjs",
+      "lines": 346,
+      "sha256": "92f99da474559e9a6ce01f3c0239594aa46f6f007479a72c3c9c0783759f57bf",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 48,
+      "start": 1,
+      "end": 346,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const maxBundleBytes = 32 * 1024 * 1024"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before?.isFile()) throw new Error('Expected a regular native Node file')"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (stamp(fstatSync(fd, { bigint: true })) !== stamp(before)) throw new Error('Native Node file changed while opening')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native Node file changed while reading')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!targetInfo?.isDirectory() && !targetInfo?.isFile()) throw new Error(`Expected a regular file or directory for linked input: ${path}`)"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Expected a regular file for native Node input: ${path}`)"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!dirInfo?.isDirectory() || parents.includes(dir)) throw new Error(`Expected a local, non-cyclic input directory: ${path}`)"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!gitdir) throw new Error('Invalid .git worktree marker; check the Git worktree registration')"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native Node output receipt')"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Unsafe native Node staging directory: ${path}`)"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Native Node directory changed while opening: ${path}`)"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (syntheticModes.has(statfsSync(held).type)) throw new Error(`Native Node staging needs POSIX permissions: ${base}`)"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { mkdirSync(child, { mode }) } catch (error) { if (error.code !== 'EEXIST') throw error }"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "selected.identity !== `${parent.identity}/${directoryId(info)}`) throw new Error(`Unsafe native Node staging directory: ${path}`)"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!privateDir(stage.info) || realpathSync(path) !== path) throw new Error(`Expected a private 0700 directory: ${path}`)"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entry) throw new Error('Unexpected dependency override in local native Node stage')"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native Node stage dependency link changed')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function checkStage(root, path, identity) {"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (cause) { throw new Error(`Native Node stage ownership changed: ${path}`, { cause }) }"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Native Node stage ownership changed: ${path}`)"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const checkStageOwner = () => checkStage(root, stage, identity)"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkStageOwner()"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkStageOwner()"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { throw stageWriteError(error, stage) }"
+        },
+        {
+          "line": 205,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (syntheticModes.has(statfsSync(held).type)) throw new Error(`Native Node staging needs POSIX permissions: ${out}`)"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject"
+          ],
+          "text": "trustedDirectory(out).identity !== parent.identity) throw new Error(`Expected a private 0700 stage: ${path}`)"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = () => checkStage(root, path, identity)"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "reject"
+          ],
+          "text": "(fallback && id(linked) !== id(stat(link)))) throw new Error(`Native Node stage changed during creation: ${path}`)"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (id(stat(owned)) !== id(info)) throw new Error(`Native Node stage ownership changed: ${path}`)"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat(modules)?.isDirectory()) throw new Error(`Expected this worktree's node_modules directory: ${modules}`)"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(base) || resolve(base) !== base) throw new Error(`Expected an absolute canonical staging base: ${base}`)"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`No safe private native Node stage/cache location. Set TMPDIR to an existing private POSIX directory. ${failures.join('; ')}`)"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage.check()"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage.check()"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (realpathSync(dir.path) !== dir.path || trustedDirectory(dir.path).identity !== dir.identity) return false"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!ownedFile(info) || info.size > BigInt(maxBundleBytes)) return"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { return false }"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!outputs) return false"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage.check()"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { throw stageWriteError(error, path) }"
+        },
+        {
+          "line": 310,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage.check()"
+        },
+        {
+          "line": 316,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readdirSync(main).length !== names.length) throw new Error('Unexpected native Node stage contents')"
+        },
+        {
+          "line": 327,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (prior && (!ownedFile(prior) || !readRegular(path, prior, magic.length).equals(Buffer.from(magic)))) return false"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(archive) > maxBundleBytes) return false"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "stage.check()"
+        },
+        {
+          "line": 336,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ownedFile(current) || stamp(current) !== stamp(prior)) return false"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-dev-runtime.mjs",
+      "lines": 369,
+      "sha256": "d62f079676e9a3fdaecc38de2aa4659b77ea0dac8f83efd064dff79b09dbc8dc",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 46,
+      "start": 1,
+      "end": 369,
+      "candidates": [
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error.code !== 'ENOENT') throw new Error(`Invalid native development cache configuration: ${path}`, { cause: error })"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Invalid native development cache configuration: ${path}`)"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`${key} must be an absolute path in ${path}`)"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`catalogCodingRoot and catalogAiRoot must be paired in ${path}`)"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`backgroundImage and backgroundVideo are mutually exclusive in ${path}`)"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('catalogCodingRoot and catalogAiRoot must be paired absolute paths')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\\0')) throw new Error(`${key} must be an absolute path`)"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Unexpected module outside the native dev source boundary: ${id}. Use a regular module under src.`)"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Path resolves outside this worktree: ${absolute}. Use a worktree-local file or link.`)"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (path !== absolute && !insideWorktree(root, path)) throw new Error('link resolves outside this worktree')"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (path === '/usr/bin/esbuild') throw new Error('esbuild ignores /usr/bin/esbuild as an override')"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lstatIfPresent(path)?.isFile()) throw new Error('not a regular file')"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Invalid ESBUILD_BINARY_PATH ${JSON.stringify(value)}: ${error.message}. Set it to a local executable file or unset it.`)"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Native workspace requires Node >= 22.19 for the Pi SDK; found ${process.versions.node}`)"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { mkdirSync(path) } catch (error) { if (error.code !== 'EEXIST') throw error }"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lstatIfPresent(path)?.isDirectory()) throw new Error(`Expected a local build directory without symlinks: ${path}`)"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Invalid native Node build stage: ${stage}`)"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (outputs.size !== result.output.length) throw new Error('Duplicate native Node output')"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryFiles.some(name => !outputs.get(name)?.isEntry)) throw new Error('Missing native Node entry output')"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Unexpected native Node output: ${name}`)"
+        },
+        {
+          "line": 205,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Unexpected native Node entry source: ${name}`)"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Unexpected bundled native Node module: ${id}`)"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!outputs.has(id) && !external(id)) throw new Error(`Unexpected native Node import: ${id}`)"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Native Node build stripped ${name} exports`)"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else if (!isBuiltin(dependency)) throw new Error(`${name} must remain independent of ${dependency}`)"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native Node build stage changed during build')"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Missing native Node build directory: ${main}`)"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lstatIfPresent(file)?.isFile()) throw new Error(`Missing or unsafe native Node build output: ${file}`)"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!agentDir || agentDir.includes('\\0') || !isAbsolute(userData)) throw new Error('Invalid Pion workspace directories')"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['dots', 'media'].includes(backgroundMode)) throw new Error('--background-mode requires dots or media')"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\\0')) throw new Error(`${flag} requires an explicit absolute path`)"
+        },
+        {
+          "line": 293,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('Unsupported or duplicate native launch argument')"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (probe && businessRequested) throw new Error('Diagnostic probe excludes business paths and --interactive')"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (missing.length) throw new Error(`Complete explicit workspace paths required; missing ${missing.join(', ')}`)"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (diagnostics && (probe || businessRequested)) throw new Error('--diagnostics excludes --probe-only, business paths and --interactive')"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (probe && mediaFlags.some(flag => values.has(flag))) throw new Error('Diagnostic probe excludes background media and helpers')"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (probe && values.has('--ui-preferences')) throw new Error('Diagnostic probe excludes UI preferences')"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (config.backgroundImage !== undefined && config.backgroundVideo !== undefined) throw new Error('backgroundImage and backgroundVideo are mutually exclusive')"
+        },
+        {
+          "line": 308,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (values.has('--background-image') && values.has('--background-video')) throw new Error('background image and video are mutually exclusive')"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (explicitMedia && selectedBackground !== 'media') throw new Error('Explicit background media and helpers require media mode')"
+        },
+        {
+          "line": 319,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!video && (values.has('--ffmpeg') || values.has('--ffprobe'))) throw new Error('video helpers require background video')"
+        },
+        {
+          "line": 320,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (image === undefined && video === undefined) throw new Error('media mode requires an explicit background image or video')"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\\0')) throw new Error(`${flag} requires an absolute path`)"
+        },
+        {
+          "line": 328,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (preferences !== undefined && (typeof preferences !== 'string' || !isAbsolute(preferences) || preferences.includes('\\0'))) throw new Error('uiPreferences must be an absolute path')"
+        },
+        {
+          "line": 334,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('PION_NATIVE_EXTERNAL_OPENER must be an absolute path')"
+        },
+        {
+          "line": 363,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (env[key] && !statSync(env[key]).isDirectory()) throw new Error(`${key} must point to an existing directory`)"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-license.mjs",
+      "lines": 171,
+      "sha256": "96b53c1ac2b7c639cd0c36cd5cd98e35f5121b1912573da1e37dea4b1ca7c2ab",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 171,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = message => { throw new Error(`License evidence: ${message}`) }"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (!ref || !text(ref.path) || !checksum(ref.sha256)) fail('Invalid evidence reference')"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (c.ecosystem === 'cargo' && !checksum(c.checksum)) fail('Cargo checksum required')"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (!dep || !text(dep.name) || !text(dep.version) || !text(dep.license) || (ecosystem === 'cargo' && !checksum(dep.checksum))) fail('Invalid dependency identity')"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-node-pty-cli.mjs",
+      "lines": 5,
+      "sha256": "93dd158562d146c498cb2a7ef4310d27e7c9d377c35b8462a253417eafdf33cb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 5,
+      "candidates": []
+    },
+    {
+      "file": "scripts/native-node-pty.d.mts",
+      "lines": 30,
+      "sha256": "2208afa50df3bdef6d83a58966d5896b67d5a1f1ae75b9d59d6cd5d580209799",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 30,
+      "candidates": [
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNodePtyIdentity(identity: unknown, expected?: NativeNodePtyIdentity): NativeNodePtyIdentity"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNodePtyExecutable(executable: string, platform: NativeNodePtyIdentity['platform']): string"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNodePtyManifest(manifest: unknown, expected: NativeNodePtyIdentity): NativeNodePtyManifest"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function checkNativeNodePty(options: NativeNodePtyOptions): Promise<{"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-node-pty.mjs",
+      "lines": 95,
+      "sha256": "24bbf7eb12e30567f2c541567d1dd06321bf2b75760b2156f93c57280a763fae",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 20,
+      "start": 1,
+      "end": 95,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "checkNativeNodePty, containedFile, digest, maxFile, maxTotal, privateRoot,"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyExecutable(executable, platform)"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (platform !== process.platform || arch !== process.arch) throw new Error('Node probe requires matching host target; cross-target execution refused')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const before = await regularBytes(executable, maxTotal)"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "limit"
+          ],
+          "text": "{ env, encoding: 'utf8', maxBuffer: 16384, shell: false })"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!before.equals(await regularBytes(executable, maxTotal))) throw new Error('Node executable changed during probe')"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyIdentity(identity)"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (identity.platform !== platform || identity.arch !== arch) throw new Error('Probed Node target mismatch')"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNodePtyIdentity(identity)"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\\0')) throw new Error('Explicit absolute sourceRoot/addonRoot/manifest required')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (destination === source || destination.startsWith(source + '/') || destination.startsWith(source + '\\\\')) throw new Error('Private addonRoot must be separate from source')"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const content = await regularBytes(await containedFile(source, file.path), maxFile)"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (content.length !== file.size || digest(content) !== file.sha256) throw new Error(`Candidate sha256/size mismatch: ${file.path}`)"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return checkNativeNodePty({ addonRoot, identity, manifestSha256 })"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args[i].startsWith('--') || Object.hasOwn(result, key)) throw new Error('Invalid/duplicate argument')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!names.has(key) || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error('Invalid argument')"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "if (['probe', 'prepare', 'check'].filter(key => result[key]).length !== 1) throw new Error('Select --probe (exec metadata only), --prepare (stage existing bytes only), or --check (hash only); builds and require smoke are separate authorized operations')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(result).some(key => !allowed.includes(key))) throw new Error('Argument belongs to another operation')"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args.identity || !isAbsolute(args.identity)) throw new Error('--identity requires an absolute metadata JSON path')"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ": checkNativeNodePty({ addonRoot: args['addon-root'], identity })"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-notice-audit.mjs",
+      "lines": 46,
+      "sha256": "2194f7884f3ac2f6429e9b30dcff070b488b9280125fdeae4b0b80aadb4da259",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 46,
+      "candidates": [
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('License evidence: unresolved redistribution scope: wayland-protocols-plasma@0.3.12 KDE blur XML (LGPL-2.1-or-later) and generated bindings')"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`License evidence: missing pinned notice for ${id}: ${description}`)"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`License evidence: missing layer-shell attribution for ${id}`)"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-performance-cli.mjs",
+      "lines": 46,
+      "sha256": "eafd8cf3969f46b754312e983d973c3d46618c4a7f0efc89740ba5710006aad0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 46,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['--pid', '--case', '--config', '--output', '--samples', '--interval-ms', '--format'].includes(args[i]) || !args[i + 1] || flags.has(args[i])) throw new Error('invalid CLI flags');"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for (const k of ['--pid', '--case', '--config', '--output', '--samples', '--interval-ms']) if (!flags.has(k)) throw new Error('explicit PID/case/config/new output/window required');"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!/^[1-9]\\d*$/.test(flags.get('--pid')) || !Number.isSafeInteger(pid) || !Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(interval) || interval < 1) throw new Error('invalid sampling window');"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['json', 'md'].includes(format)) throw new Error('invalid format');"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!injected.fs && process.platform !== 'linux') throw new Error('Linux proc collector unavailable');"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (config.caseId !== flags.get('--case') || config.root?.pid !== pid) throw new Error('config identity mismatch');"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-performance.mjs",
+      "lines": 190,
+      "sha256": "30a4ed0ffc87294b514b13fe6366e7619eeb7225a4ba7bca435955f2fa26a5dc",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 28,
+      "start": 1,
+      "end": 190,
+      "candidates": [
+        {
+          "line": 3,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !/^[A-Za-z0-9_.:+/-]{1,160}$/.test(value)) throw new Error(`invalid ${name}`);"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!match) throw new Error('invalid stat');"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const integer = (s) => { if (!/^\\d+$/.test(s ?? '')) throw new Error('invalid stat integer'); return BigInt(s); };"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!positive(pid) || !Number.isSafeInteger(ppid)) throw new Error('invalid pid');"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateMetadata(input) {"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['gpui', 'electron'].includes(input?.frontend) || !['prototype', 'component', 'business'].includes(input?.scope)) throw new Error('invalid frontend/scope');"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(input.windowSize) || input.windowSize.length !== 2 || !input.windowSize.every(positive) || !Number.isFinite(input.scale) || input.scale <= 0) throw new Error('invalid geometry');"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const left = validateMetadata(a.metadata), right = validateMetadata(b.metadata);"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!window || !Number.isFinite(window.startMs) || !Number.isFinite(window.endMs) || window.endMs <= window.startMs) throw new Error('finite window required');"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(values) || values.some(v => !Number.isFinite(v) || v < 0)) throw new Error('invalid samples');"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!markKinds.includes(mark.kind) || mark.caseId !== caseId || mark.clockDomain !== clockDomain || !Number.isFinite(mark.atMs) || !Number.isFinite(mark.capturedAtMs) || mark.capturedAtMs < mark.atMs) throw new Error('invalid mark');"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sources[mark.kind].includes(mark.source)) throw new Error('invalid mark source');"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (r.caseId !== caseId || !['gpuAllocator', 'rustFrame', 'clipboard', 'profile', 'stdio', 'helperFS'].includes(r.kind) || !['observed', 'unknown', 'missing'].includes(r.state) || !Number.isFinite(r.capturedAtMs)) throw new Error('invalid receipt');"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!units.includes(r.unit) || (r.value !== undefined && (!Number.isFinite(r.value) || r.value < 0))) throw new Error('invalid receipt measurement');"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytesRead > limit) throw new Error('read budget exceeded');"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!fs || typeof clock !== 'function' || !positive(root?.pid) || !/^\\d+$/.test(root?.starttime ?? '')) throw new Error('explicit identity/fs/clock required');"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const meta = validateMetadata(metadata); token(caseId, 'caseId');"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!positive(r.pid) || !/^\\d+$/.test(r.starttime) || !['root', 'node', 'sdk', 'worker', 'pty', 'helper'].includes(r.role)) throw new Error('invalid declared role');"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (busy || retired) throw new Error('collector busy/closed');"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { const s = await stat(pid); if (s.pid !== pid) throw new Error('identity mismatch'); census.set(pid, s); }"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!same(parseProcStat(await readHeld(handle, 8192)), s)) throw new Error('identity changed');"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (seen.has(ancestor.pid)) throw new Error('ancestry cycle'); seen.add(ancestor.pid);"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ancestor || (held.has(ancestor.pid) && !same(held.get(ancestor.pid).identity, ancestor)) || !same(await stat(ancestor.pid), ancestor)) throw new Error('ancestry changed');"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!same(await stat(rootIdentity.pid), rootStat) || !same(after, s) || !same(heldAfter, s)) throw new Error('identity changed');"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "limit"
+          ],
+          "text": "row.cpu = ticks && delta !== null && delta >= 0n && delta <= BigInt(Number.MAX_SAFE_INTEGER) && elapsedMs > 0 ? { state: 'observed', deltaTicks: delta.toString(), elapsedMs, clkTck: ticks, singleCorePercent: Number(delta) / ticks.value / (elapsedMs / 1000) * 1"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) throw new Error('invalid clock');"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true;"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof output !== 'string' || !output || !['json', 'md'].includes(format)) throw new Error('explicit output/format required');"
+        }
+      ]
+    },
+    {
+      "file": "scripts/native-webview-audit.mjs",
+      "lines": 187,
+      "sha256": "484648d0fe2fa99385d5bdeb8e14f109a80f012bc9525890299cec54e50d6ced",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 12,
+      "start": 1,
+      "end": 187,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!categories.includes(item.category)) throw new Error('Explicit source classification required')"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ast.parseDiagnostics.length) throw new Error(`Source syntax unavailable: ${item.path}`)"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(cargo.packages) || !Array.isArray(cargo.resolve?.nodes)) throw new Error('Cargo package/features resolve snapshot required')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!pkg || !Array.isArray(node.features)) throw new Error('Incomplete Cargo resolution')"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof pkg.name !== 'string' || typeof pkg.version !== 'string') throw new Error('Node package identity required')"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { checked = await checkNativeCandidate(root) }"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sha256(bytes) !== file.sha256) throw new Error('Candidate changed during audit')"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(snapshot.pid) || snapshot.pid < 1 || !snapshot.capturedAt || !Array.isArray(snapshot.mappings) || typeof snapshot.executable !== 'string') throw new Error('Runtime snapshot pid/time/executable/mappings required')"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ([snapshot.executable, ...snapshot.mappings].some(value => typeof value !== 'string')) throw new Error('Runtime mapping identity must be text')"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(pid) || pid < 1) throw new Error('Explicit positive PID required')"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (start(statBefore) !== start(statAfter)) throw new Error('PID incarnation changed')"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.length !== 0 && (args.length !== 2 || args[0] !== '--config' || !isAbsolute(args[1]))) throw new Error('Usage: native-webview-audit.mjs [--config /absolute/audit-input.json]')"
+        }
+      ]
+    }
+  ]
+}

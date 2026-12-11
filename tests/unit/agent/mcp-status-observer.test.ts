@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMcpExtension, type ExtensionAPI, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
 import { createMcpStatusObserver, type McpStatusReadSlot } from '../../../src/main/agent/mcp-status-observer'
 import {
-  MCP_STATUS_INTERVAL_MS, MCP_STATUS_MAX_BYTES, MCP_STATUS_QUERY_DEADLINE_MS, MCP_STATUS_WIDGET_KEY, readMcpStatusNotice
+  MCP_STATUS_INTERVAL_MS, MCP_STATUS_WIDGET_KEY, readMcpStatusNotice
 } from '../../../src/shared/mcp'
 
 type NativeHandler = Parameters<ExtensionAPI['registerCommand']>[1]['handler']
@@ -239,43 +239,40 @@ describe('audited native status path and bounded publication', () => {
     expect(h.nativeHandler.mock.calls.map(([args]) => args)).toEqual(['', '', ''])
   })
 
-  it('bounds incoming text and outgoing serialized scope bytes', async () => {
+  it('publishes large scope metadata without a host byte cap and keeps parser errors local', async () => {
     const text = Array.from({ length: 128 }, (_, index) => `${`s${index}`.padEnd(128, 'x')}: connected, 7 tools (hidden)`).join('\n')
     const h = setup({ cwd: '界'.repeat(8192), handler: async (_args, ctx) => { ctx.ui.notify(text, 'info') } })
     h.setSessionPath('界'.repeat(8192))
     await h.start()
-    expect(h.setWidget).not.toHaveBeenCalled()
+    expect(h.setWidget).toHaveBeenCalledOnce()
     h.setSessionPath(sessionPath)
-    h.nativeHandler.mockImplementation(async (_args, ctx) => { ctx.ui.notify('x'.repeat(MCP_STATUS_MAX_BYTES + 1), 'info') })
+    h.nativeHandler.mockImplementation(async (_args, ctx) => { ctx.ui.notify('x'.repeat(64 * 1024 + 1), 'info') })
     await vi.advanceTimersByTimeAsync(MCP_STATUS_INTERVAL_MS)
-    expect(h.latest()).toMatchObject({ reason: 'unsupported-format', revision: 1, servers: [] })
+    const latest = JSON.parse(h.setWidget.mock.calls.at(-1)![1]![0])
+    expect(latest).toMatchObject({ reason: 'unsupported-format', revision: 2, servers: [] })
   })
 })
 
 describe('pending handler ownership and retired notification windows', () => {
-  it('times out collection while holding the original pending slot and ignores late notify', async () => {
+  it('reads again while earlier SDK status promises remain pending', async () => {
     const pending = deferred()
-    let notify!: ExtensionCommandContext['ui']['notify']
-    const h = setup({ handler: async (_args, ctx) => { notify = ctx.ui.notify; await pending.promise; notify(statusText, 'info') } })
+    const h = setup()
     await h.start()
-    expect(h.slot.busy).toBe(true)
-    await vi.advanceTimersByTimeAsync(MCP_STATUS_QUERY_DEADLINE_MS)
-    expect(h.latest()).toMatchObject({ reason: 'query-timeout', servers: [] })
-    notify(statusText, 'info')
-    await vi.advanceTimersByTimeAsync(6_000)
-    expect(h.nativeHandler).toHaveBeenCalledTimes(1)
-    expect(h.slot.busy).toBe(true)
+    expect(h.latest()).toMatchObject(ready)
+    h.nativeHandler.mockImplementation(async (_args, ctx) => { await pending.promise; ctx.ui.notify(statusText, 'info') })
+    await vi.advanceTimersByTimeAsync(MCP_STATUS_INTERVAL_MS)
     const count = h.setWidget.mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(h.latest()).toMatchObject(ready)
+    expect(h.setWidget.mock.calls.length).toBe(count)
+    expect(h.nativeHandler.mock.calls.length).toBeGreaterThan(2)
     pending.resolve()
     await flush()
     expect(h.slot.busy).toBe(false)
-    expect(h.setWidget).toHaveBeenCalledTimes(count)
-    h.nativeHandler.mockImplementation(async (_args, ctx) => { ctx.ui.notify(statusText, 'info') })
-    await vi.advanceTimersByTimeAsync(MCP_STATUS_INTERVAL_MS)
     expect(h.latest()).toMatchObject(ready)
   })
 
-  it('retains one actual slot across SDK replacement until the retired handler settles', async () => {
+  it('reads replacement status while retaining the retired handler promise', async () => {
     const slot: McpStatusReadSlot = { busy: false }
     const pending = deferred()
     const old = setup({ slot, handler: async (_args, ctx) => { await pending.promise; ctx.ui.notify(statusText, 'info') } })
@@ -283,10 +280,10 @@ describe('pending handler ownership and retired notification windows', () => {
     old.cleanup()
     const next = setup({ slot })
     await next.start()
-    expect(next.latest()).toMatchObject({ reason: 'query-busy', servers: [] })
+    expect(next.latest()).toMatchObject(ready)
     await vi.advanceTimersByTimeAsync(6_000)
     expect(old.nativeHandler).toHaveBeenCalledTimes(1)
-    expect(next.nativeHandler).not.toHaveBeenCalled()
+    expect(next.nativeHandler).toHaveBeenCalled()
     pending.resolve()
     await flush()
     expect(old.setWidget).not.toHaveBeenCalled()
@@ -303,7 +300,6 @@ describe('pending handler ownership and retired notification windows', () => {
     await h.start()
     let closed = false
     const closing = h.shutdownNative().then(() => { closed = true })
-    expect(h.slot.busy).toBe(true)
     await vi.advanceTimersByTimeAsync(30_000)
     expect(closed).toBe(false)
     pending.resolve()

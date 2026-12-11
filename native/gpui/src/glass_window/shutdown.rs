@@ -74,7 +74,9 @@ async fn drain(owner: &Graphics, cx: &AsyncApp) {
         let mut state = owner.borrow_mut();
         (state.picker.clone(), state.gpu_device.clone().zip(state.gpu_errors.clone()), state.gpu_identity_changed, state.window.is_some(), state.video.take())
     };
-    for outcome in [window, store] { report(owner, &mut receipts, outcome.map(|()| None), false); }
+    // These calls have returned. Keep their error visible without inventing a
+    // pending window/UI-store resource; GPU and helper receipts follow below.
+    for outcome in [window, store] { report(owner, &mut receipts, Ok(outcome.err()), false); }
 
     // The portal reply needs the foreground loop. Keep it live alongside GPU and
     // video draining, before explicit quit and its bounded on_app_quit phase.

@@ -19,8 +19,6 @@ const RENAME_DISPLAY: &str = "已提交会话名称。";
 const COPIED: &str = "已复制最后一条助手正文。";
 const NO_REPLY: &str = "当前分支暂无助手正文。";
 const COMPACTED: &str = "压缩操作已收口。";
-// Keep in sync with NATIVE_CHANGELOG_MAX_BYTES on the host wire.
-const CHANGELOG_MAX_BYTES: usize = 16_000;
 const CLIPBOARD_CHANNEL: &str = "pion:native-clipboard";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -142,24 +140,24 @@ impl Command {
         let arg = tail.trim_matches(slash_space);
         let optional = || (!arg.is_empty()).then(|| arg.to_owned());
         Ok(Some(match name.to_ascii_lowercase().as_str() {
-            "model" if arg.is_empty() || (within(arg, 4096) && !arg.chars().any(slash_space)
+            "model" if arg.is_empty() || (!arg.chars().any(slash_space)
                 && arg.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())) => Self::Model(optional()),
             "thinking" if matches!(arg, "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") => Self::Thinking(optional()),
-            "name" if within(arg, 120) => Self::Name(optional()),
+            "name" => Self::Name(optional()),
             "session" if arg.is_empty() => Self::Session,
             "debug" if arg.is_empty() => Self::Debug,
             "hotkeys" if arg.is_empty() => Self::Hotkeys,
             "settings" if arg.is_empty() => Self::Settings,
             "trust" if arg.is_empty() => Self::Trust,
-            "login" if within(arg, 4096) && !arg.chars().any(char::is_control) => Self::Login(optional()),
+            "login" if !arg.chars().any(char::is_control) => Self::Login(optional()),
             "logout" if arg.is_empty() => Self::Logout,
             "stats" if arg.is_empty() => Self::Stats,
             "copy" if arg.is_empty() => Self::Copy,
             "export" => Self::Export(export_argument(arg).ok_or(invalid)?),
-            "compact" if within(arg, 4096) => Self::Compact(optional()),
+            "compact" => Self::Compact(optional()),
             "changelog" if arg.is_empty() => Self::Changelog,
-            "model" | "thinking" | "name" | "session" | "settings" | "trust" | "login" | "logout" |
-            "stats" | "copy" | "compact" | "changelog" | "debug" | "hotkeys" => return Err(invalid),
+            "model" | "thinking" | "session" | "settings" | "trust" | "login" | "logout" |
+            "stats" | "copy" | "changelog" | "debug" | "hotkeys" => return Err(invalid),
             _ => return Err("此斜杠命令未开放，草稿已保留。"),
         }))
     }
@@ -184,6 +182,10 @@ impl Command {
         }
     }
 
+    fn writer(&self) -> bool {
+        matches!(self, Self::Name(Some(_)) | Self::Export(_) | Self::Compact(_))
+    }
+
     fn needs_idle_saved_session(&self) -> bool {
         matches!(self, Self::Name(_) | Self::Session | Self::Copy | Self::Export(_) | Self::Compact(_))
     }
@@ -197,11 +199,9 @@ fn export_argument(arg: &str) -> Option<Option<String>> {
         [first @ (b'\'' | b'"'), .., last] if first == last => &arg[1..arg.len()-1],
         _ => arg,
     };
-    (!path.is_empty() && within(path, 4096) && path.trim_matches(slash_space) == path
+    (!path.is_empty() && path.trim_matches(slash_space) == path
         && !path.chars().any(char::is_control)).then(|| Some(path.to_owned()))
 }
-
-fn within(text: &str, limit: usize) -> bool { text.encode_utf16().take(limit + 1).count() <= limit }
 
 // Match JavaScript trim/\s for classification, notably BOM and excluding NEL.
 // Multiline/control input stays classified as a command but is rejected above.
@@ -223,6 +223,7 @@ impl CopyApply {
     }
 }
 struct Flight {
+    request_id: u64,
     ticket: u64,
     selection: Selection,
     command: Command,
@@ -254,25 +255,36 @@ pub struct BackendCommands {
     tickets: Rc<Cell<u64>>,
     epoch: u64,
     document: Option<ClipboardDocument>,
-    flight: Option<Flight>,
+    flights: Vec<Flight>,
 }
 impl BackendCommands {
     /// One adapter per owner. Use the same owner and ticket counter as chat.
     pub fn new(owner: Rc<RefCell<ReadOnlyOwner>>, tickets: Rc<Cell<u64>>) -> Self {
         let epoch = owner.borrow().connection_epoch();
-        Self { owner, tickets, epoch, document: None, flight: None }
+        Self { owner, tickets, epoch, document: None, flights: Vec::new() }
     }
 
-    /// Independent of visibility. Include in the parent's conflicting-operation
-    /// and close barriers; keep pumping the owner after display retirement.
-    pub fn pending(&self) -> bool { self.flight.is_some() }
+    /// Actual RPC drain summary, independently of visibility. Source writers
+    /// use writer_pending; display retirement keeps pumping the original owner.
+    pub fn pending(&self) -> bool { !self.flights.is_empty() }
+    pub fn ticket_pending(&self, ticket: u64) -> bool { self.flights.iter().any(|flight| flight.request_id == ticket) }
+    pub fn writer_pending(&self, selection: &Selection) -> bool {
+        self.flights.iter().any(|flight| same_source(&flight.selection, selection) && flight.command.writer())
+    }
 
-    pub fn owner_joined(&mut self) { self.flight = None; self.document = None; }
+    pub fn owner_joined(&mut self) { self.flights.clear(); self.document = None; }
 
     /// Call when selection or command surface intent is retired, including hide
     /// or close without a selection change. Showing it again does not revive it.
     pub fn retire_display(&mut self) {
-        if let Some(flight) = &mut self.flight {
+        for flight in &mut self.flights {
+            flight.retired = true;
+            if let Some(copy) = &mut flight.copy { copy.state.retire_intent(); }
+        }
+    }
+
+    pub fn retire_display_for(&mut self, ticket: u64) {
+        for flight in self.flights.iter_mut().filter(|flight| flight.request_id == ticket) {
             flight.retired = true;
             if let Some(copy) = &mut flight.copy { copy.state.retire_intent(); }
         }
@@ -289,10 +301,12 @@ impl BackendCommands {
             Ok(None) => return NotCommand,
             Err(notice) => return Blocked(notice),
         };
-        if self.pending() { return Blocked("上一条命令仍在处理，草稿已保留。"); }
         let unavailable = Blocked("当前会话暂不可执行此命令，草稿已保留。");
         let Some(admission) = admission else { return unavailable; };
         let selection = admission.selection;
+        if command.writer() && self.writer_pending(selection) {
+            return Blocked("此会话的写入仍在处理，草稿已保留。");
+        }
         let target = &selection.target;
         if selection.route.is_empty() || !(1..=SAFE_INTEGER).contains(&selection.revision)
             || !target.valid() || !Path::new(&target.cwd).is_absolute()
@@ -328,7 +342,7 @@ impl BackendCommands {
                 "target":target.wire(selection.revision), "intentRevision":ticket, "args":{}}))
         } else { (METHOD, send_params(&command, selection)) };
         if owner.request(method, params, ticket).is_err() { return unavailable; }
-        self.flight = Some(Flight { ticket, selection: selection.clone(), command, retired: false,
+        self.flights.push(Flight { request_id: ticket, ticket, selection: selection.clone(), command, retired: false,
             preparing_copy, copy: None, result: None });
         Pending(ticket)
     }
@@ -336,16 +350,49 @@ impl BackendCommands {
     /// Forward only this owner's events in order, including after UI retirement.
     /// `current` also fences original editor revision, IME and window ownership.
     /// `idle_saved_session` is rechecked before the second phase of Copy.
+    #[cfg(test)]
     pub fn owner_event(&mut self, event: &OwnerEvent, current: Option<&Selection>, idle_saved_session: bool,
         cx: &mut gpui::App) -> Option<CommandOutcome> {
         self.owner_event_with(event, current, idle_saved_session, |state, value, current| state.apply(value, current, cx))
     }
 
+    /// Route a captured root command independently of other source intents.
+    pub fn owner_event_for(&mut self, ticket: u64, event: &OwnerEvent, current: Option<&Selection>,
+        idle_saved_session: bool, cx: &mut gpui::App,
+    ) -> Option<CommandOutcome> {
+        self.owner_event_for_with(Some(ticket), event, current, idle_saved_session,
+            |state, value, current| state.apply(value, current, cx))
+    }
+
+    #[cfg(test)]
     fn owner_event_with(&mut self, event: &OwnerEvent, current: Option<&Selection>, idle_saved_session: bool,
+        apply: impl FnMut(&mut NativeClipboard, &Value, Option<&ClipboardRequestContext>) -> Result<Value, &'static str>,
+    ) -> Option<CommandOutcome> {
+        self.owner_event_for_with(None, event, current, idle_saved_session, apply)
+    }
+
+    fn owner_event_for_with(&mut self, ticket: Option<u64>, event: &OwnerEvent, current: Option<&Selection>, idle_saved_session: bool,
         mut apply: impl FnMut(&mut NativeClipboard, &Value, Option<&ClipboardRequestContext>) -> Result<Value, &'static str>,
     ) -> Option<CommandOutcome> {
-        if self.flight.as_ref().is_some_and(|f| current != Some(&f.selection)) { self.retire_display(); }
-        let mut flight = self.flight.take()?;
+        let mut outcome = None;
+        for mut flight in std::mem::take(&mut self.flights) {
+            if ticket.is_some_and(|ticket| ticket != flight.request_id) {
+                self.flights.push(flight);
+                continue;
+            }
+            if current != Some(&flight.selection) {
+                flight.retired = true;
+                if let Some(copy) = &mut flight.copy { copy.state.retire_intent(); }
+            }
+            let result = self.flight_event(flight, event, idle_saved_session, &mut apply);
+            if outcome.is_none() { outcome = result; }
+        }
+        outcome
+    }
+
+    fn flight_event(&mut self, mut flight: Flight, event: &OwnerEvent, idle_saved_session: bool,
+        apply: &mut impl FnMut(&mut NativeClipboard, &Value, Option<&ClipboardRequestContext>) -> Result<Value, &'static str>,
+    ) -> Option<CommandOutcome> {
         let epoch = self.epoch;
         if matches!(event, OwnerEvent::Closed { epoch: closed } if *closed == epoch) {
             return (!flight.retired).then_some(CommandOutcome::Unknown);
@@ -417,7 +464,7 @@ impl BackendCommands {
                 return (!flight.retired).then(|| finalize_copy(flight.copy.as_ref(), result));
             }
         }
-        self.flight = Some(flight);
+        self.flights.push(flight);
         None
     }
 
@@ -438,6 +485,8 @@ impl BackendCommands {
         Some(())
     }
 }
+
+fn same_source(a: &Selection, b: &Selection) -> bool { a.target == b.target }
 
 fn next_ticket(tickets: &Cell<u64>) -> Option<u64> {
     let ticket = tickets.get().checked_add(1).filter(|n| *n <= SAFE_INTEGER)?;
@@ -468,12 +517,12 @@ fn prepared_copy(flight: &Flight, value: &Value) -> bool {
         && value["target"] == target && value["domain"] == "commands" && value["operation"] == "prepare"
         && value["intentRevision"].as_u64() == Some(flight.ticket)
         && exact(payload, &["status", "text", "scope", "commands"]) && payload["status"] == "display"
-        && payload["text"].as_str().is_some_and(|s| !s.is_empty() && within(s, 16000))
+        && payload["text"].as_str().is_some_and(|s| !s.is_empty())
         && exact(scope, &["cwd", "sessionPath", "sessionId", "selectionRevision", "backendId", "revision", "leafId"])
         && ["cwd", "sessionPath", "sessionId", "selectionRevision"].iter().all(|&k| scope[k] == target[k])
-        && scope["backendId"].as_str().is_some_and(|id| !id.is_empty() && within(id, 16000) && !id.chars().any(char::is_control))
+        && scope["backendId"].as_str().is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_control))
         && safe_count(&scope["revision"]).is_some()
-        && (scope["leafId"].is_null() || scope["leafId"].as_str().is_some_and(|id| !id.is_empty() && within(id, 2048) && !id.chars().any(char::is_control)))
+        && (scope["leafId"].is_null() || scope["leafId"].as_str().is_some_and(|id| !id.is_empty() && !id.chars().any(char::is_control)))
 }
 
 fn finalize_copy(copy: Option<&CopyApply>, result: CommandOutcome) -> CommandOutcome {
@@ -502,7 +551,7 @@ fn project(command: &Command, selection: &Selection, value: &Value) -> Option<Co
     }
     if !exact(value, &["target", "phase", "errorCode", "command"]) { return None; }
     let body = &value["command"];
-    let text = body["text"].as_str().filter(|s| within(s, 16000))?;
+    let text = body["text"].as_str()?;
     match body["status"].as_str()? {
         "unsupported" if exact(body, &["status", "text"]) && !text.is_empty() => return Some(CommandOutcome::Unsupported),
         "unavailable" if exact(body, &["status", "text"]) && !text.is_empty() => {
@@ -563,8 +612,8 @@ fn project(command: &Command, selection: &Selection, value: &Value) -> Option<Co
             if !exact(log, &["version", "markdown", "truncated"]) { return None; }
             let version = log["version"].as_str()?;
             let markdown = log["markdown"].as_str()?;
-            if version.is_empty() || version.len() > 128 || !version.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.+-".contains(&c))
-                || text != format!("Pi SDK {version}") || markdown.trim().is_empty() || markdown.len() > CHANGELOG_MAX_BYTES
+            if version.is_empty() || !version.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.+-".contains(&c))
+                || text != format!("Pi SDK {version}") || markdown.trim().is_empty()
                 || markdown.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) { return None; }
             Some(CommandOutcome::Changelog(Changelog {
                 version: version.to_owned(), markdown: markdown.to_owned(), truncated: log["truncated"].as_bool()?,
@@ -587,7 +636,7 @@ fn project(command: &Command, selection: &Selection, value: &Value) -> Option<Co
 
 fn display_name(text: &str) -> Option<String> {
     // Plain text only. Keep even a legacy multiline name within a single UI row.
-    within(text, 4096).then(|| text.chars().map(|c| {
+    Some(text.chars().map(|c| {
         if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }
     }).collect())
 }
@@ -632,6 +681,34 @@ mod tests {
         json!({"target":selection.target.wire(selection.revision),"phase":"not-sent","errorCode":"native-command","command":body})
     }
 
+    #[test]
+    fn consumers_final_commands_keep_independent_source_flights_and_real_writer_ownership() {
+        let a = selection();
+        let mut b = a.clone(); b.target.session_path = Some("/other.jsonl".into());
+        let owner = Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(7)));
+        let mut commands = BackendCommands::new(owner, Rc::new(Cell::new(30)));
+        for (ticket, source, command) in [(10, a.clone(), Command::Name(Some("new".into()))),
+            (11, b.clone(), Command::Export(None)), (12, a.clone(), Command::Debug)] {
+            commands.flights.push(Flight { request_id: ticket, ticket, selection: source, command,
+                retired:false, preparing_copy:false, copy:None, result:None });
+        }
+        assert!(commands.writer_pending(&a) && commands.writer_pending(&b));
+        assert!(!Command::Name(None).writer() && !Command::Copy.writer() && !Command::Debug.writer());
+        commands.retire_display_for(10);
+        assert!(commands.writer_pending(&a)); // Display retirement keeps the actual writer.
+        let event = OwnerEvent::Rejected { ticket:10 };
+        let result = commands.owner_event_for_with(Some(10), &event, Some(&a), true,
+            |_, _, _| panic!("no OS call"));
+        assert!(result.is_none());
+        assert!(!commands.writer_pending(&a) && commands.writer_pending(&b));
+        assert!(commands.ticket_pending(11) && commands.ticket_pending(12));
+        let result = commands.owner_event_for_with(Some(12), &OwnerEvent::Rejected { ticket:12 }, Some(&a), true,
+            |_, _, _| panic!("no OS call"));
+        assert_eq!(result, Some(CommandOutcome::Debug(None)));
+        assert!(commands.ticket_pending(11));
+        assert!(Command::parse(&format!("/name {}", "x".repeat(17000))).is_ok());
+        assert!(Command::parse(&format!("/export /{}", "x".repeat(5000))).is_ok());
+    }
     #[test]
     fn export_parsing_and_command_wire_have_no_side_effect_options() {
         let s = selection();
@@ -687,8 +764,10 @@ mod tests {
             let context = ClipboardRequestContext { owner_epoch: 7, document_id: "11234567-89ab-4def-8123-456789abcdef".into(), request_id: 20 };
             let mut state = NativeClipboard::new(7, context.document_id.clone()).unwrap();
             assert!(state.capture_request(context.clone()));
-            commands.flight = Some(Flight { ticket: 20, selection: s.clone(), command: Command::Copy, retired: false,
+            commands.flights.push(Flight { request_id: 17, ticket: 20, selection: s.clone(), command: Command::Copy, retired: false,
                 preparing_copy: false, copy: Some(CopyApply { context, state, ack: Some(Ack::Waiting { ticket: 21, submitted: true }) }), result: None });
+            assert!(commands.ticket_pending(17));
+            assert!(!commands.ticket_pending(20));
             if retired { commands.retire_display(); }
             let mut pump = |event: OwnerEvent| commands.owner_event_with(&event, Some(&s), true, |_, _, _| panic!("no OS call"));
             let result = projected(&s, json!({"status":"display","text":COPIED}));

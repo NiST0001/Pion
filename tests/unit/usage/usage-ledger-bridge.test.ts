@@ -78,7 +78,7 @@ async function expectPublishedChild(h: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe('AgentBridge usage ledger integration', () => {
-  it.each([false, true])('waits for actual collection before unlink, preserving source on rejection (%s)', async (rejectCapture) => {
+  it.each([false, true])('waits for actual collection before unlink and keeps ordinary failure ancillary (%s)', async (rejectCapture) => {
     const h = await fixture()
     const archive = deferred()
     const failure = new Error('ledger persistence failed')
@@ -94,9 +94,10 @@ describe('AgentBridge usage ledger integration', () => {
       expect(settled).toBe(false)
       if (rejectCapture) {
         archive.reject(failure)
-        expect(await observed).toEqual({ error: failure })
-        await expect(readFile(h.path, 'utf8')).resolves.toBe(h.transcript)
-        expect(h.fields.refreshSidebarSessions).not.toHaveBeenCalled()
+        expect(await observed).toEqual({ value: { activeSessionChanged: false } })
+        await expect(readFile(h.path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(h.fields.refreshSidebarSessions).toHaveBeenCalledOnce()
+        expect(h.fields.status).toMatchObject({ error: expect.stringContaining('用量采集失败') })
       } else {
         archive.resolve()
         expect(await observed).toEqual({ value: { activeSessionChanged: false } })
@@ -109,7 +110,7 @@ describe('AgentBridge usage ledger integration', () => {
     }
   })
 
-  it('blocks starts and pending-start deletion while usage archival owns the path', async () => {
+  it('holds the exact path during collection and ignores unrelated pending starts', async () => {
     const h = await fixture()
     const archive = deferred()
     h.captureSession.mockReturnValue(archive.promise)
@@ -122,8 +123,8 @@ describe('AgentBridge usage ledger integration', () => {
     }
     await expect(guarded.createBackend(h.path, h.root, h.path)).rejects.toThrow('归档并删除')
     archive.resolve()
-    expect(await deletion).toEqual(expect.objectContaining({ message: '会话已重新启用，未删除' }))
-    await expect(readFile(h.path, 'utf8')).resolves.toBe(h.transcript)
+    expect(await deletion).toEqual({ activeSessionChanged: false })
+    await expect(readFile(h.path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
     expect(() => guarded.assertSessionLoadAllowed(h.path)).not.toThrow()
   })
 

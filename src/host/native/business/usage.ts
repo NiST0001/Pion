@@ -4,7 +4,7 @@ import type { UsageOverview, UsageOverviewQuery } from '../../../shared/usage-ov
 import type { TokenUsage } from '../../../shared/operations'
 import { NATIVE_P4_USAGE_OPERATIONS, parseNativeP4UsageArgs,
   type NativeP4UsageOverview, type NativeP4UsageSettings } from '../../../shared/desktop-protocol/native-p4-usage'
-import type { NativeBusinessContext, NativeBusinessDomain } from './types'
+import { publishNativeBusinessWrite, type NativeBusinessContext, type NativeBusinessDomain } from './types'
 
 export interface NativeP4UsagePorts {
   /** The composition's existing global ledger; getOverview owns full collection and dedup/projection. */
@@ -73,14 +73,16 @@ export function createNativeP4UsageDomain(ports: NativeP4UsagePorts): NativeP4Us
     if (operation === 'setStartDay') {
       if (!ports.preference) throw new Error('Persistent usage preference unavailable')
       await ports.preference.saveStartDay((args as { startDay: number }).startDay, () => assertLive(context))
-      assertLive(context)
+      return publishNativeBusinessWrite(settings)
     }
     if (operation === 'setBackgroundCollection') {
       await ports.settings.setUsageBackgroundCollectionEnabled((args as { enabled: boolean }).enabled, () => assertLive(context))
       // Apply only after real persistence. Even if publication retires meanwhile, the
       // already-accepted saved setting and the owning collector remain consistent.
-      if (!retired) ports.ledger.setBackgroundCollectionEnabled(ports.settings.usageBackgroundCollectionEnabled)
-      assertLive(context)
+      return publishNativeBusinessWrite(() => {
+        if (!retired) ports.ledger.setBackgroundCollectionEnabled(ports.settings.usageBackgroundCollectionEnabled)
+        return settings()
+      })
     }
     return settings()
   }
@@ -89,11 +91,15 @@ export function createNativeP4UsageDomain(ports: NativeP4UsagePorts): NativeP4Us
     parse: parseNativeP4UsageArgs,
     initialize() {
       if (retired) return Promise.reject(new Error('Usage domain retired'))
-      return initialization ??= track((async () => {
+      if (initialization) return initialization
+      const work = track((async () => {
         await ports.settings.load()
         if (retired) throw new Error('Usage domain retired')
         ports.ledger.setBackgroundCollectionEnabled(ports.settings.usageBackgroundCollectionEnabled)
       })())
+      initialization = work
+      void work.catch(() => { if (initialization === work) initialization = undefined })
+      return work
     },
     execute(operation, args, context) { return track(execute(operation, args, context)) },
     retire() { retired = true },

@@ -3,7 +3,7 @@ struct Params {
     encode_srgb: u32,
     foreground_id: u32,
     atlas_y: u32,
-    pad0: u32,
+    source_band: u32,
     pad1: u32,
     pad2: u32,
 }
@@ -24,23 +24,16 @@ fn vs_glass(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4f {
 @fragment
 fn fs_glass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(position.xy);
-    let key = textureLoad(hdr, pixel, 0).w;
-    var remaining = 0.0;
     let owner = textureLoad(guide, pixel, 0).w;
-    // The integer part still reports the center receiver. A foreground source,
-    // or Composer replay through Raised, marks the area already in the underlay.
-    let coverage = 2.0 * fract(owner);
-    if coverage > 0.0 && coverage <= 1.0 {
-        remaining = 1.0 - coverage;
-    } else if params.foreground_id != 0u { discard; }
-    else if key >= -5.0 && key <= -4.0 {
-        let composer = -4.0 - key;
-        if composer == 0.0 { discard; }
-        // T already integrates both the refracted composer taps and the sharp
-        // wallpaper taps. Only the share owned by a different glass still needs
-        // ordinary GPUI paint. R.rgb and the direct-light result are untouched.
-        remaining = min(1.0 - composer, textureLoad(reflected, pixel, 0).a);
-    } else if owner != 3000.0 { discard; }
+    // The three base-five digits carry independent 2x2 coverage counts.
+    // Never remove sharp ink using another source's coverage.
+    let packed = u32(round(256.0 * fract(owner)));
+    var divisor = 1u;
+    if params.source_band == 2u { divisor = 5u; }
+    if params.source_band == 4u { divisor = 25u; }
+    let count = (packed / divisor) % 5u;
+    if count == 0u { discard; }
+    let remaining = 1.0 - f32(count) * 0.25;
 
     let p = pixel - vec2i(params.crop_origin) + vec2i(0, i32(params.atlas_y));
     let before = textureLoad(before_transcript, p, 0);

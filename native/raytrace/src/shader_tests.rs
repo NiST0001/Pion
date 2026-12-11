@@ -207,7 +207,7 @@ fn active_shaders_parse_and_validate() {
     assert_float_lane(&module, "Uniforms", "glass_optics", offset_of!(GpuUniforms, glass_optics));
     assert_struct_span(&module, "UiStyle", size_of::<GpuUiStyle>());
     // Optics appends the measured descriptors immediately after the shared header.
-    let lens_bytes = size_of::<GpuUniforms>() + 64 * 48;
+    let lens_bytes = size_of::<GpuUniforms>() + 256 * 48;
     assert_eq!(crate::renderer::LENS_UNIFORM_SIZE, lens_bytes);
     assert_struct_span(&module, "Uniforms", lens_bytes);
     assert_struct_span(&module, "ChatPatch", 48);
@@ -218,7 +218,7 @@ fn active_shaders_parse_and_validate() {
     assert_eq!(patches.offset as usize, size_of::<GpuUniforms>());
     assert!(matches!(module.types[patches.ty].inner,
         naga::TypeInner::Array { stride: 48, size: naga::ArraySize::Constant(count), .. }
-        if count.get() == 64));
+        if count.get() == 256));
     let lens_entry = module.entry_points.iter().find(|entry| entry.name == "lens_main").unwrap();
     assert_eq!(lens_entry.stage, naga::ShaderStage::Compute);
     assert!(!module.global_variables.iter().any(|(_, v)| v.name.as_deref() == Some("lamp_cache")));
@@ -254,7 +254,7 @@ fn active_shaders_parse_and_validate() {
     }
 }
 
-fn assert_lens_input(module: &naga::Module, binding: u32) {
+pub(crate) fn assert_lens_input(module: &naga::Module, binding: u32) {
     use naga::{AddressSpace, Scalar, ScalarKind, TypeInner, VectorSize};
     let input = module.global_variables.iter().find_map(|(_, var)| {
         var.binding.as_ref().filter(|b| b.group == 0 && b.binding == binding).map(|_| var)
@@ -263,13 +263,14 @@ fn assert_lens_input(module: &naga::Module, binding: u32) {
     let TypeInner::Struct { members, span } = &module.types[input.ty].inner else {
         panic!("lens input must be a struct");
     };
-    assert_eq!(*span, 48);
-    assert_eq!(members.len(), 3);
-    for (member, (name, offset)) in members.iter().zip([("base", 0), ("crop", 16), ("topbar_crop", 32)]) {
+    assert_eq!(*span, 80);
+    assert_eq!(members.len(), 5);
+    for (member, (name, offset)) in members.iter().zip([("base", 0), ("crop", 16), ("topbar_crop", 32),
+        ("foreground_crop", 48), ("composer_clip", 64)]) {
         assert_eq!(member.name.as_deref(), Some(name));
         assert_eq!(member.offset, offset);
         assert_eq!(module.types[member.ty].inner, TypeInner::Vector {
-            size: VectorSize::Quad, scalar: Scalar { kind: ScalarKind::Uint, width: 4 },
+            size: VectorSize::Quad, scalar: Scalar { kind: if name == "composer_clip" { ScalarKind::Float } else { ScalarKind::Uint }, width: 4 },
         });
     }
 }
@@ -279,7 +280,10 @@ fn composer_crop_follows_only_visible_transmission_taps() {
     let shared = include_str!("shaders/lens_background.wgsl");
     let sharp = shared.split_once("fn lens_background_texel(").unwrap().1
         .split_once("fn lens_background(p:").unwrap().0;
-    assert!(sharp.contains("select(lens_source.crop, lens_source.topbar_crop, topbar)"));
+    assert!(shared.contains("select(lens_source.crop, lens_source.topbar_crop, band == SOURCE_TOPBAR)"));
+    assert!(shared.contains("if (band == SOURCE_FOREGROUND) { return lens_source.foreground_crop; }"));
+    assert!(shared.contains("lens_source.crop.w + lens_source.topbar_crop.w"));
+    assert!(shared.contains("return i32(countOneBits(mask & (band - 1u)))"));
     assert!(sharp.contains("all(q >= vec2i(0)) && all(q < vec2i(crop.zw))"));
     assert!(sharp.contains("return textureLoad(raster_background, p, 0).rgb;"));
     assert_eq!(sharp.matches("lens_background_texel(").count(), 4);
@@ -287,7 +291,7 @@ fn composer_crop_follows_only_visible_transmission_taps() {
     let screen = include_str!("shaders/lens_screen.wgsl");
     assert!(screen.contains("fn screen_band("));
     assert!(screen.contains("hit.owner == 3003u && screen_inside_crop(pixel, lens_source.topbar_crop)"));
-    assert!(screen.contains("guide.w += 0.5 * clamp(foreground_replay_weight"));
+    assert!(screen.contains("guide.w += (lower_count + 5.0 * topbar_count + 25.0 * foreground_count) / 256.0"));
     assert!(screen.contains("key = round((COMPOSER_MIX - clamp(composer_weight"));
 }
 
@@ -311,15 +315,19 @@ fn transcript_scope_precedes_paint_ownership_and_clips_finite_light_paths() {
 fn replay_frost_seeds_and_samples_each_band_in_its_own_layer() {
     let frost = include_str!("shaders/lens_frost.wgsl");
     assert!(frost.contains("texture_storage_2d_array<rgba16float, write>"));
-    assert!(frost.contains("let topbar = mask == 2u || group.z == 1u"));
-    assert!(frost.contains("let crop = select(lower, bar, topbar)"));
+    assert!(frost.contains("override FROST_REPLAY_SOURCE: bool = false"));
+    assert!(frost.contains("let use_atlas = FROST_REPLAY_SOURCE &&"));
+    assert!(frost.contains("remaining &= remaining - 1u"));
+    assert!(frost.contains("let band = remaining & (0u - remaining)"));
+    assert!(frost.contains("lens_source.foreground_crop"));
     assert!(frost.contains("textureStore(out_scene, gid.xy, gid.z"));
     assert!(frost.contains("frost_input(low, gid.z)"));
     let shader = include_str!("shaders/lens_screen.wgsl");
-    assert!(shader.contains("band == SOURCE_TOPBAR && (mask & SOURCE_LOWER) != 0u"));
-    assert!(shader.contains("screen_frost_four(composer_frost, layer"));
+    assert!(shader.contains("band != SOURCE_WALL && (mask & band) != 0u"));
+    assert!(shader.contains("let layer = lens_band_layer(mask, band)"));
+    assert!(shader.contains("screen_frost(composer_frost, layer"));
     let host = include_str!("renderer_transcript.rs");
-    assert!(host.contains("(true, true) => Self::Both"));
+    assert!(host.contains("FOREGROUND") && host.contains("count_ones()"));
     assert!(host.contains("checked_mul(u64::from(self.layers()))"));
 }
 
@@ -328,7 +336,7 @@ fn oneiron_topbar_omits_only_the_lower_straight_rear_wall_band() {
     let source = include_str!("shaders/lens_screen.wgsl");
     assert!(source.contains("hit.owner == 3003u && xy.y < hit.primitive.a.y"));
     assert!(source.contains("normal.y < 0.0 && abs(normal.x) < 1.0e-5"));
-    assert!(source.contains("if (bevel > 0.0 && !lower_bar)"));
+    assert!(source.contains("if (!lower_bar)"));
 }
 
 

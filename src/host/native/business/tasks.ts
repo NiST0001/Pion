@@ -25,11 +25,10 @@ export interface NativeP4TasksPorts {
 const equal = (a: NativeP4TaskScope, b: NativeP4TaskScope) => a.cwd === b.cwd && a.sessionPath === b.sessionPath
   && a.sessionId === b.sessionId && a.backendId === b.backendId && a.usageBackendId === b.usageBackendId && a.revision === b.revision
 const unavailable = (reason: 'scope-unverified' | 'not-retained' | 'source-unavailable'): NativeP4TaskResult => ({ status: 'unavailable', reason })
-const text = (value: string, max: number) => value.slice(0, max)
 function task(task: SessionTask): SessionTask {
-  return { id: task.id, title: text(task.title, 512), status: task.status,
-    ...(task.activeForm === undefined ? {} : { activeForm: text(task.activeForm, 512) }),
-    ...(task.description === undefined ? {} : { description: text(task.description, 4096) }) }
+  return { id: task.id, title: task.title, status: task.status,
+    ...(task.activeForm === undefined ? {} : { activeForm: task.activeForm }),
+    ...(task.description === undefined ? {} : { description: task.description }) }
 }
 function run(value: RunOperation): NativeP4Run {
   return { id: value.id, revision: value.revision, state: value.state, kind: value.kind,
@@ -37,9 +36,9 @@ function run(value: RunOperation): NativeP4Run {
     agentStartedAt: value.agentStartedAt, settledAt: value.settledAt,
     usage: { input: value.usage.input, output: value.usage.output, cacheRead: value.usage.cacheRead,
       cacheWrite: value.usage.cacheWrite, reasoning: value.usage.reasoning, total: value.usage.total, costUsd: value.usage.costUsd },
-    tools: value.tools.slice(0, 200).map(tool => ({ toolCallId: tool.toolCallId, name: text(tool.name, 256), state: tool.state,
+    tools: value.tools.map(tool => ({ toolCallId: tool.toolCallId, name: tool.name, state: tool.state,
       startedAt: tool.startedAt, endedAt: tool.endedAt, durationMs: tool.durationMs, isError: tool.isError })),
-    toolsTruncated: value.tools.length > 200 }
+    toolsTruncated: false }
 }
 function summary(s: SubagentSessionSummary): SubagentSessionSummary {
   return { id: s.id, backendId: s.backendId, runtimeId: s.runtimeId, parentToolCallId: s.parentToolCallId,
@@ -107,7 +106,7 @@ export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusi
       recheck()
       if (operation.endsWith('.detail') && (args.backendId !== scope.backendId || args.revision !== scope.revision)) throw new Error('Stale tasks detail')
       if (operation === 'snapshot' || operation === 'run.detail') {
-        const runs = ports.getRunTelemetry({ cwd: scope.cwd, sessionPath: scope.sessionPath, metricsOnly: true, limit: 100 })
+        const runs = ports.getRunTelemetry({ cwd: scope.cwd, sessionPath: scope.sessionPath, metricsOnly: true })
           .filter(r => r.cwd === scope.cwd && r.sessionPath === scope.sessionPath && r.sessionId === scope.sessionId
             && !!scope.usageBackendId && r.usageBackendId === scope.usageBackendId && isRunMetricsCandidate(r)).sort(compareMetricsRuns)
         recheck()
@@ -119,7 +118,7 @@ export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusi
         recheck()
         if (snapshot && !equal(scope, snapshot.scope)) return unavailable('source-unavailable')
         return { scope, taskState: snapshot ? 'available' : 'unavailable', ...(snapshot ? { tasks: snapshot.tasks.map(task) } : {}),
-          runs: runs.slice(0, 50).map(run), runsState: scope.usageBackendId ? 'available' : 'unavailable', metricsWindow: 'existing-backend-only',
+          runs: runs.map(run), runsState: scope.usageBackendId ? 'available' : 'unavailable', metricsWindow: 'existing-backend-only',
           ...(persistedDisplay ? { persistedDisplay: { ...persistedDisplay, tasks: persistedDisplay.tasks.map(task) } } : {}) }
       }
       // Original Bridge APIs own TTL, visibility, capacity and private receipt gates.

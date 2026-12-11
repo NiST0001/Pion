@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc};
 
 use super::{CapabilitiesPanel, controls};
-use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope}, theme::NativePalette};
+use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope, PanelReadQueue}, theme::NativePalette};
 
 struct Snapshot {
     enabled: bool,
@@ -33,6 +33,7 @@ impl Snapshot {
 
 pub(super) struct NotificationSettings {
     wire: BusinessPanelState,
+    reads: PanelReadQueue,
     request: Option<(BusinessRequest, Option<bool>)>,
     data: Option<Snapshot>,
     error: Option<&'static str>,
@@ -40,14 +41,13 @@ pub(super) struct NotificationSettings {
 }
 impl NotificationSettings {
     pub(super) fn new(tickets: Rc<Cell<u64>>) -> Self {
-        Self { wire: BusinessPanelState::new("notifications", tickets), request: None,
+        Self { wire: BusinessPanelState::new("notifications", tickets), reads: PanelReadQueue::new(), request: None,
             data: None, error: None, stamp: Rc::new(()) }
     }
     pub(super) fn set_scope(&mut self, scope: &BusinessScope) {
         let scope = BusinessScope { target: None, selection: 1, epoch: scope.epoch, active: scope.active };
         if self.wire.scope() != &scope {
-            self.data = None;
-            self.error = None;
+            if self.wire.scope().epoch != scope.epoch { self.data = None; self.error = None; self.reads.retire(); }
             self.stamp = Rc::new(());
             self.wire.set_scope(scope);
         }
@@ -56,25 +56,40 @@ impl NotificationSettings {
     pub(super) fn receive(&mut self, response: &Response) -> bool {
         let Some(reply) = self.wire.receive(response) else { return false; };
         let expected = self.request.take().and_then(|(_, want)| want);
-        if reply.current {
+        let queued = !self.reads.is_empty();
+        let planned = self.reads.settled(!reply.error);
+        if reply.current && (!queued || planned || reply.operation == "completion.set") {
             self.data = (!reply.error).then(|| Snapshot::parse(&reply.payload)).flatten()
                 .filter(|snapshot| expected.is_none_or(|want| want == snapshot.enabled));
-            self.error = self.data.is_none().then_some("通知设置未获确认，请重新读取");
+            self.error = self.data.is_none().then_some("通知设置未获确认，请重试");
+            if self.error.is_some() { self.reads.retire(); }
         }
         true
     }
     pub(super) fn rejected(&mut self, ticket: u64) -> bool {
         if !self.request.as_ref().is_some_and(|(request, _)| request.ticket == ticket) { return false; }
-        let (request, _) = self.request.take().unwrap();
-        if self.wire.can_dispatch(&request) { self.error = Some("通知设置请求未进入传输"); }
+        let (request, want) = self.request.take().unwrap();
+        let queued = !self.reads.is_empty();
+        let planned = self.reads.settled(false);
+        if self.wire.can_dispatch(&request) && (!queued || planned || want.is_some()) { self.error = Some("通知设置请求未进入传输"); }
         self.wire.rejected(ticket);
         true
     }
     pub(super) fn owner_closed(&mut self, epoch: u64) {
         self.wire.owner_closed(epoch);
-        if !self.wire.busy() { self.request = None; }
+        if !self.wire.busy() { self.request = None; self.reads.settled(false); }
         if self.wire.scope().epoch == epoch {
             self.set_scope(&BusinessScope { active: false, ..self.wire.scope().clone() });
+        }
+    }
+    pub(super) fn refresh(&mut self, cx: &mut Context<CapabilitiesPanel>) {
+        self.reads.restart([("settings", json!({}))]);
+        self.pump(cx);
+    }
+    pub(super) fn pump(&mut self, cx: &mut Context<CapabilitiesPanel>) {
+        if let Some(request) = self.reads.next(&mut self.wire) {
+            self.request = Some((request.clone(), None));
+            cx.emit(request); cx.notify();
         }
     }
     fn submit(&mut self, want: Option<bool>) -> Option<BusinessRequest> {
@@ -99,12 +114,11 @@ impl NotificationSettings {
                     }
                 }))
         };
-        let mut section = div().flex().flex_col().gap_2().pb_2()
-            .when(palette == NativePalette::Contrast, |d| d.border_b_1().border_color(rgb(colors.border)))
-            .child("系统通知")
+        let mut section = crate::p4_models::panel_style::settings_card("系统通知", "会话完成与权限提醒", palette, cx)
             .child("权限提醒由启动时显式配置的 Linux 通知 helper 启用，需回 Pion 手动确认。通知和回复摘要可能在锁屏或系统通知中心显示敏感信息。")
-            .child(action("notifications-refresh", "读取通知设置与状态", None, cx));
-        if let Some(error) = self.error { section = section.child(div().text_color(rgb(colors.warm)).child(error)); }
+            ;
+        if let Some(error) = self.error { section = section.child(div().text_color(rgb(colors.warm)).child(error))
+            .child(controls::button("notifications-retry", "重试", palette).disabled(self.wire.busy()).on_click(cx.listener(|pane, _, _, cx| pane.notifications.refresh(cx)))); }
         if let Some(data) = &self.data {
             section = section
                 .child(if data.configured { "已显式配置 helper · 权限提醒启用 · 点击唤回不可用" } else { "通知投递不可用 · 未配置 helper 或平台不受支持" })

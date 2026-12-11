@@ -205,7 +205,7 @@ it.each(['completed', 'aborted', 'failed'] as const)('includes independent usage
   expect(h.dispose).toHaveBeenCalledOnce()
 })
 
-it('bounds the independent usage-entry dedupe window', async () => {
+it('deduplicates independent usage entries for the entire child lifetime', async () => {
   const h = setup()
   let notify!: (event: AgentSessionEvent) => void
   mocks.create.mockImplementationOnce(async () => ({ session: {
@@ -215,12 +215,12 @@ it('bounds the independent usage-entry dedupe window', async () => {
     prompt: async () => {
       for (let n = 0; n < 4097; n++) notify({ type: 'entry_appended', entry: usageEntry(String(n)) })
       notify({ type: 'entry_appended', entry: usageEntry('4096') })
-      // The oldest ID is evicted, rather than growing memory without a bound.
+      // The oldest actual entry still counts only once.
       notify({ type: 'entry_appended', entry: usageEntry('0') })
     }
   } }))
   const result = await h.run({ name: 'worker', task: 'inspect' }, new AbortController().signal, () => {})
-  expect(result.usage?.totalTokens).toBe(4098 * 10)
+  expect(result.usage?.totalTokens).toBe(4097 * 10)
 })
 
 function displayObserver(): SubagentSessionObserver {

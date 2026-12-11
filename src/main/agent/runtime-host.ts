@@ -22,8 +22,6 @@ import { capabilityResourceSettings, createCapabilityPolicy, immutableCapability
 import { claimBuiltinGeneratedImage, createImageGenerationTool } from './image-generation'
 import { createGeneratedImageProvenance, type GeneratedImageAppendProof } from './generated-image-provenance'
 import { GENERATED_IMAGE_CHUNK_BYTES } from '../../shared/desktop-protocol/policy-runtime'
-import { createComputerUseAgentChannel, createComputerUseTools } from './computer-use'
-import { createComputerUseModelGate, type ComputerUseModelGate } from './computer-use-model-gate'
 import { createMcpStatusObserver, type McpStatusReadSlot } from './mcp-status-observer'
 import { createSubagentControl, createSubagentRunner } from './subagents'
 import { createSubagentSessionPublisher, type SubagentSessionPublisher } from './subagent-session-observer'
@@ -77,7 +75,6 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
   // keeps its slot until it really settles, without blocking ordinary startup.
   const mcpReadSlot: McpStatusReadSlot = { busy: false }
   let previousSubagentPublisher: SubagentSessionPublisher | undefined
-  let previousComputerUseGate: ComputerUseModelGate | undefined
   let previousNativeClose: ReturnType<typeof createPionNativeMcpCloseBarrier> | undefined
   let previousCapabilityPolicy: ReturnType<typeof createCapabilityPolicy> | undefined
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
@@ -98,7 +95,6 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       async getQuestionSettings() { assertPolicyEpoch(); const value = await policy.getQuestionSettings(); assertPolicyEpoch(); return value },
       retire: () => {}, shutdown: async () => {}
     } : undefined
-    previousComputerUseGate?.retire()
     previousSubagentPublisher?.halt()
     previousCapabilityPolicy?.retire()
     // SDK swallows lifecycle-handler errors. Check the previous native MCP's
@@ -122,12 +118,6 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
         publish: proof => { assertPolicyEpoch(); return policy.bindGeneratedImage!(proof) } })
       : undefined
     const timing = createConversationTiming(runtimeId)
-    const computerUseNonce = process.env.PION_COMPUTER_USE_AGENT_NONCE
-    let computerUseGate: ComputerUseModelGate
-    let computerUse: ReturnType<typeof createComputerUseTools>
-    const computerUseCurrent = () => previousComputerUseGate === computerUseGate && !!parent
-    const computerUseChannel = createComputerUseAgentChannel({ runtimeId, nonce: computerUseNonce,
-      createContext: () => parent?.extensionRunner?.createCommandContext(), isCurrent: computerUseCurrent })
     // SDK replacement fences every old display callback before creating the
     // next runtime. Capture the real RPC command context only at tool execute.
     const subagentPublisher = createSubagentSessionPublisher({
@@ -185,32 +175,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     // Only the resource loader keeps the read-only resource-list facade. Model,
     // session and user settings retain their original public manager/receiver.
     services.settingsManager = settingsManager
-    // Install at the actual runtime boundary before AgentSession constructs its
-    // streamFn, ModelRegistry, compaction/summaries and idle cache warmer. Keep
-    // the gate even when development tools are disabled: restored screenshot
-    // history must not silently regain ordinary model egress.
-    // Keep only the compiled image tool's delayed Codex OAuth resolver outside
-    // the history facade. Its independent Images request carries no SDK history;
-    // ordinary model/summary/compaction services below must retain the gate.
     const imageModelRuntime = services.modelRuntime
-    computerUseGate = createComputerUseModelGate(imageModelRuntime, {
-      runtimeId, sessionManager, settingsManager,
-      isCurrent: computerUseCurrent,
-      authorize: (model, signal) => computerUse.authorizeEgress(model, signal),
-      assertObservation: computerUseChannel.assertObservation,
-      watch: (model, signal) => {
-        const request = computerUseChannel.watch(model, signal)
-        return { watchRequestId: request.watchRequestId, isAcknowledged: request.isAcknowledged,
-          result: request.result.then(response => ({ scopeRevision: response.scopeRevision! })) }
-      },
-      unwatch: async (model, watchRequestId) => { await computerUseChannel('unwatch', model, { watchRequestId }) }
-    })
-    previousComputerUseGate = computerUseGate
-    services.modelRuntime = computerUseGate.models
-    computerUse = createComputerUseTools({ runtimeId, nonce: computerUseNonce,
-      enabled: process.env.PION_COMPUTER_USE_AGENT_DEVELOPMENT === '1' && !!computerUseNonce,
-      sessionManager, getSession: () => parent, getModels: () => services.modelRuntime,
-      channel: computerUseChannel, gate: computerUseGate, isCurrent: computerUseCurrent })
     const patterns = settingsManager.getEnabledModels()
     const scope = patterns?.length
       ? await resolveModelScopeWithDiagnostics(patterns, services.modelRuntime, { signal: AbortSignal.timeout(15_000) })
@@ -238,7 +203,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
           chunks: Math.ceil(source.bytes.byteLength / GENERATED_IMAGE_CHUNK_BYTES), details: source.details }, source.bytes)
         if (typeof transferId === 'number') correlate(transferId)
       } } : {})
-    }), ...computerUse.tools]
+    })]
     const toolOptions = capabilityPolicy?.initialize(customTools, defaultTools,
       () => services.resourceLoader.getSkills().skills)
     const created = await createAgentSessionFromServices({
@@ -258,7 +223,6 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     models = services.modelRuntime
     identities.attach(parent)
     timing.attach(parent)
-    computerUse.attach(parent)
     generatedImages?.attach(parent)
     return { ...created, services, diagnostics: [...services.diagnostics, ...scope.diagnostics] }
   }

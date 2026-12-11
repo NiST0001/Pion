@@ -15,6 +15,9 @@ const UI_EMITTER_PLANE_Z: f32 = 0.495;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UiLightShape {
     Disc { radius: f32 },
+    /// Topbar source: emit only toward world +Y, bounded by the source's bottom edge.
+    UpwardSegment { end: [f32; 2], stroke: f32, end_ratio: f32, clip: Option<[f32; 4]> },
+    UpwardRoundedTrapezoid { top_width: f32, bottom_width: f32, height: f32, radius: f32 },
     Ring { radius: f32, stroke: f32 },
     Segment { end: [f32; 2], stroke: f32 },
     /// Uniform capsule on a bracket above the 3000 chamfer. Clip only its emitting area.
@@ -56,7 +59,7 @@ pub(crate) struct GpuUiLight {
     /// two lanes are bottom half-width and either stand-off (sharp) or fillet
     /// radius (rounded; positive for the topbar mount, negative otherwise).
     position: [f32; 4],
-    /// Kind, radius/segment profile/trapezoid top half-width,
+    /// Integer kind plus an optional 0.25 upward emission tag; radius/segment profile/trapezoid top half-width,
     /// stroke/trapezoid half-height, and reciprocal logical viewport height.
     /// Negative capsule profile = uniform composer corner; magnitude caps its stand-off in world Z.
     shape: [f32; 4],
@@ -135,8 +138,36 @@ impl UiLight {
         })
     }
 
+    /// Explicit topbar emission tag, independent of light IDs and preferences.
+    pub fn upward(mut self) -> Self {
+        self.shape = match self.shape {
+            UiLightShape::Segment { end, stroke } => UiLightShape::UpwardSegment { end, stroke, end_ratio: 1.0, clip: None },
+            UiLightShape::GradedSegment { end, stroke, end_ratio } => UiLightShape::UpwardSegment { end, stroke, end_ratio, clip: None },
+            UiLightShape::ClippedSegment { end, stroke, faded: false, clip } => UiLightShape::UpwardSegment { end, stroke, end_ratio: 1.0, clip: Some(clip) },
+            UiLightShape::ClippedGradedSegment { end, stroke, end_ratio, clip } => UiLightShape::UpwardSegment { end, stroke, end_ratio, clip: Some(clip) },
+            UiLightShape::RoundedTrapezoid { top_width, bottom_width, height, radius } => UiLightShape::UpwardRoundedTrapezoid { top_width, bottom_width, height, radius },
+            shape => shape,
+        };
+        self
+    }
+
+    fn unrestricted_upward(self) -> Option<Self> {
+        let shape = match self.shape {
+            UiLightShape::UpwardSegment { end, stroke, end_ratio, clip } => match (end_ratio == 1.0, clip) {
+                (true, None) => UiLightShape::Segment { end, stroke },
+                (true, Some(clip)) => UiLightShape::ClippedSegment { end, stroke, faded: false, clip },
+                (false, None) => UiLightShape::GradedSegment { end, stroke, end_ratio },
+                (false, Some(clip)) => UiLightShape::ClippedGradedSegment { end, stroke, end_ratio, clip },
+            },
+            UiLightShape::UpwardRoundedTrapezoid { top_width, bottom_width, height, radius } => UiLightShape::RoundedTrapezoid { top_width, bottom_width, height, radius },
+            _ => return None,
+        };
+        Some(Self { shape, ..self })
+    }
+
     /// Actual tangent fillet radius in logical pixels; zero for other shapes.
     pub fn trapezoid_corner_radius(self) -> f32 {
+        if let Some(light) = self.unrestricted_upward() { return light.trapezoid_corner_radius(); }
         let UiLightShape::RoundedTrapezoid { top_width, bottom_width, height, radius } = self.shape else { return 0.0; };
         if ![top_width, bottom_width, height, radius].into_iter().all(f32::is_finite)
             || !(top_width > 0.0 && bottom_width > top_width && height > 0.0 && radius > 0.0) { return 0.0; }
@@ -152,6 +183,7 @@ impl UiLight {
 
     /// Supporting sharp vertices in logical coordinates, from top-left clockwise.
     pub fn trapezoid_corners(self) -> Option<[[f32; 2]; 4]> {
+        if let Some(light) = self.unrestricted_upward() { return light.trapezoid_corners(); }
         let (top_width, bottom_width, height) = match self.shape {
             UiLightShape::Trapezoid { top_width, bottom_width, height } |
             UiLightShape::RoundedTrapezoid { top_width, bottom_width, height, .. } => (top_width, bottom_width, height),
@@ -193,6 +225,7 @@ impl UiLight {
     /// Keep source geometry and its fade origin intact, while hiding sources with
     /// no visible area. The renderer only receives actual viewport candidates.
     pub fn clipped_to(mut self, clip: [f32; 4]) -> Option<Self> {
+        if let Some(light) = self.unrestricted_upward() { return light.clipped_to(clip).map(Self::upward); }
         let [left, top, right, bottom] = clip;
         if !clip.into_iter().all(f32::is_finite) || left >= right || top >= bottom { return None; }
         let [x, y] = self.center;
@@ -288,6 +321,12 @@ impl UiLight {
     }
 
     pub(crate) fn gpu(self) -> Result<GpuUiLight, String> {
+        if let Some(light) = self.unrestricted_upward() {
+            let mut gpu = light.gpu()?;
+            // Fractional kind bit preserves the 64-byte ABI and every geometric lane.
+            gpu.shape[0] += 0.25;
+            return Ok(gpu);
+        }
         let finite = self.center.into_iter().chain(self.viewport).chain(self.color).chain([self.power]).all(f32::is_finite);
         if !finite || self.viewport.into_iter().any(|v| v <= 0.0) || self.color.into_iter().any(|v| v < 0.0) || self.power < 0.0 {
             return Err("invalid UI light".into());
@@ -449,6 +488,31 @@ mod composer_lamp_mount_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upward_tag_preserves_finite_shape_profile_clip_and_gpu_abi() {
+        use super::*;
+        let viewport = [200., 160.];
+        let segment = UiLight::graded_segment(13, [20., 90.], [80., 90.], viewport,
+            UI_GOLD, 2., [1.65, 0.5]).unwrap();
+        let clip = [30., 0., 70., 91.];
+        let clipped = segment.clipped_to(clip).unwrap();
+        let tab = UiLight::topbar_tab(60., [0., 91.], viewport, 80.).unwrap();
+        for lamp in [segment, clipped, tab] {
+            let ordinary = lamp.gpu().unwrap();
+            let upward = lamp.upward().gpu().unwrap();
+            assert_eq!(upward.shape[0], ordinary.shape[0] + 0.25);
+            assert_eq!(upward.shape[1..], ordinary.shape[1..]);
+            assert_eq!(upward.position, ordinary.position);
+            assert_eq!(upward.params, ordinary.params);
+            assert_eq!(upward.color, ordinary.color);
+            assert_eq!(lamp.upward().upward(), lamp.upward());
+        }
+        assert_eq!(segment.upward().clipped_to(clip), Some(clipped.upward()));
+        assert_eq!(tab.upward().trapezoid_corners(), tab.trapezoid_corners());
+        assert_eq!(std::mem::size_of::<GpuUiLight>(), 64);
+        // A colliding ID alone has no emission-direction meaning.
+        assert_eq!(UiLight { id: 9044, ..segment }.gpu().unwrap().shape[0], 2.);
+    }
     use super::*;
 
     #[test]

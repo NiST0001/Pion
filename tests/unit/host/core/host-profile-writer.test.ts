@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, readFile, rm, symlink, writeFile, type FileHandle } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rename, rm, symlink, writeFile, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -30,26 +30,36 @@ it('refuses the same directory and its alias until actual drain and marker close
   await next.release(async () => {})
 })
 
-it('retains a marker on failed service drain and never guesses it stale', async () => {
+it('retains a marker on failed drain and permits a later explicit release', async () => {
   const lease = await ProfileWriter.acquire(join(await root(), 'profile'))
   await expect(lease.release(async () => { throw new Error('unknown worker') })).rejects.toThrow('unknown worker')
   await expect(ProfileWriter.acquire(lease.userData)).rejects.toMatchObject({ code: 'EEXIST' })
+  await lease.assertOwned()
+  await lease.release(async () => {})
+  await expect(lstat(lease.lockPath)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('quarantines changed marker contents rather than removing them', async () => {
+it('preserves a replacement marker owned by another inode', async () => {
   const lease = await ProfileWriter.acquire(join(await root(), 'profile'))
-  await writeFile(lease.lockPath, 'changed by fixture')
-  await expect(lease.assertOwned()).rejects.toThrow('identity changed')
-  await expect(lease.release(async () => {})).rejects.toThrow('state unknown')
-  expect(await readFile(lease.lockPath, 'utf8')).toBe('changed by fixture')
+  const handle = (lease as unknown as { handle: FileHandle }).handle
+  try {
+    await rename(lease.lockPath, lease.lockPath + '.original')
+    await writeFile(lease.lockPath, 'changed by fixture')
+    await expect(lease.assertOwned()).rejects.toThrow('identity changed')
+    await expect(lease.release(async () => {})).rejects.toThrow('identity changed')
+    expect(await readFile(lease.lockPath, 'utf8')).toBe('changed by fixture')
+  } finally { await handle.close() }
 })
 
-it('retains the marker on an unknown actual close', async () => {
+it('reports a settled close failure once and permits explicit marker release', async () => {
   const lease = await ProfileWriter.acquire(join(await root(), 'profile'))
   const handle = (lease as unknown as { handle: FileHandle }).handle
   const close = vi.spyOn(handle, 'close').mockRejectedValueOnce(new Error('fixture close unknown'))
   try {
     await expect(lease.release(async () => {})).rejects.toThrow('release unverified')
     await expect(ProfileWriter.acquire(lease.userData)).rejects.toMatchObject({ code: 'EEXIST' })
+    await lease.release(async () => {})
+    expect(close).toHaveBeenCalledOnce()
+    await expect(lstat(lease.lockPath)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally { close.mockRestore(); await handle.close() } // Fixture knows the mock never closed its FD.
 })

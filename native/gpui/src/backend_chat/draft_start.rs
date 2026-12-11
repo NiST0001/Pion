@@ -234,7 +234,7 @@ mod tests {
         chat.select_new_draft(route).unwrap();
         let scope = chat.selection().unwrap().clone();
         assert!(chat.draft_start_armed());
-        assert!(!chat.model_runtime_pending() && !chat.advance_draft_start());
+        assert!(!chat.advance_draft_start());
         let (method, _, select) = wire.borrow_mut().pop_front().unwrap();
         assert_eq!(method, Method::ConversationSelect);
         let reply = |method, ticket, result| OwnerEvent::Response(Response { id: ticket, ticket, method, result, connection_epoch: 1 });
@@ -242,14 +242,14 @@ mod tests {
         let (trust_method, _, trust) = wire.borrow_mut().pop_front().unwrap();
         let (policy_method, _, policy) = wire.borrow_mut().pop_front().unwrap();
         assert_eq!((trust_method, policy_method), (Method::TrustGet, Method::PolicyGet));
-        assert!(chat.model_runtime_pending() && !chat.advance_draft_start());
+        assert!(!chat.advance_draft_start());
         chat.handle_event(reply(trust_method, trust, Err("operation-failed".into())));
         assert!(chat.can_retry_draft_start() && chat.pending.contains_key(&policy));
         assert_eq!(chat.error(), Some("project trust read failed"));
         assert!(chat.draft_start_allows_send()); // Send keeps its independent admission gates.
         chat.handle_event(reply(policy_method, policy, Ok(json!({"cwd":"/project","source":"default",
             "rules":{"read":"ask","write":"deny","shell":"deny","network":"deny","external":"deny"}}))));
-        assert!(chat.pending.is_empty() && !chat.model_runtime_pending() && !chat.advance_draft_start());
+        assert!(chat.pending.is_empty() && !chat.advance_draft_start());
         assert!(wire.borrow().is_empty());
 
         assert!(chat.gates_need_retry() && !chat.can_send());

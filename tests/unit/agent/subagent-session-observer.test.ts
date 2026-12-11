@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { SubagentSessionStore } from '../../../src/main/agent/subagent-session-store'
 import { createSubagentSessionPublisher } from '../../../src/main/agent/subagent-session-observer'
-import { SUBAGENT_SESSION_MAX_PACKET_CHARS, SUBAGENT_SESSION_RETENTION_MS, SUBAGENT_SESSION_WIDGET_KEY, type SubagentSessionNotice } from '../../../src/shared/subagent-sessions'
+import { SUBAGENT_SESSION_RETENTION_MS, SUBAGENT_SESSION_WIDGET_KEY, type SubagentSessionNotice } from '../../../src/shared/subagent-sessions'
 
 afterEach(() => vi.useRealTimers())
 function setup() {
@@ -9,7 +9,6 @@ function setup() {
   const setWidget = vi.fn((key: string, lines: string[]) => {
     expect(key).toBe(SUBAGENT_SESSION_WIDGET_KEY)
     expect(lines).toHaveLength(1)
-    expect(lines[0].length).toBeLessThanOrEqual(SUBAGENT_SESSION_MAX_PACKET_CHARS)
     packets.push(JSON.parse(lines[0]))
   })
   const ctx = { mode: 'rpc', cwd: '/project', sessionManager: { getSessionId: () => 'real-parent-id', getSessionFile: () => '/session.jsonl' }, ui: { setWidget } }
@@ -141,17 +140,16 @@ it('only projects tool text and never args, details, structured content, image o
   expect(JSON.stringify(h.last())).not.toContain('secret')
 })
 
-it('bounds rows, fields, aggregate characters and escaped JSON with explicit truncation', async () => {
+it('publishes complete rows, fields and escaped JSON without software truncation', async () => {
   const h = await setup()
-  for (let n = 0; n < 500; n++) {
+  for (let n = 0; n < 210; n++) {
     h.observer.event({ type: 'tool_execution_end', toolCallId: `call-${n}`, toolName: 'bash',
       result: { content: [{ type: 'text', text: '\u0000'.repeat(9000) }] } })
   }
   h.observer.finish('completed')
-  expect(h.last().truncated).toBe(true)
-  expect(h.last().rows.length).toBeLessThanOrEqual(200)
-  expect(h.last().rows.every((row) => row.text.length <= 8192)).toBe(true)
-  expect(h.last().rows.reduce((n, row) => n + row.text.length + row.id.length + (row.toolName?.length ?? 0), 0)).toBeLessThanOrEqual(64 * 1024)
+  expect(h.last().truncated).toBe(false)
+  expect(h.last().rows).toHaveLength(210)
+  expect(h.last().rows.every((row) => row.text === '\u0000'.repeat(9000))).toBe(true)
 })
 
 it('shutdown publishes cancelling rather than a false terminal and fences all late callbacks', async () => {
@@ -205,7 +203,7 @@ it('display failures and malformed/hostile content never throw into execution', 
 })
 
 
-it('publishes store-accepted packets at identity/tool/text bounds without truncating identity', async () => {
+it('publishes complete store-accepted packets with long identities and text', async () => {
   const store = new SubagentSessionStore()
   const cwd = 'c'.repeat(4096), path = 'p'.repeat(4096), nonce = 'n'.repeat(256)
   const parent = 's'.repeat(256), call = 't'.repeat(256)
@@ -231,20 +229,19 @@ it('publishes store-accepted packets at identity/tool/text bounds without trunca
     observer.finish('completed')
     expect(received.length).toBeGreaterThanOrEqual(2)
     for (const { notice, snapshot } of received) {
-      expect(JSON.stringify(notice).length).toBeLessThanOrEqual(128 * 1024)
-      expect(notice.rows.reduce((n, row) => n + row.id.length + row.kind.length + row.text.length
-        + (row.toolName?.length ?? 0) + (row.state?.length ?? 0), 0)).toBeLessThanOrEqual(64 * 1024)
       expect(snapshot).toMatchObject({ revision: notice.revision, rows: notice.rows })
     }
     expect(received.at(-2)!.notice.rows.slice(-2).map((row) => row.state)).toEqual(['running', 'running'])
     expect(last!.rows.slice(-2).map((row) => row.state)).toEqual(['completed', 'completed'])
     expect(last).toMatchObject({ cwd, parentSessionPath: path, nonce, parentSessionId: parent, parentToolCallId: call })
     expect(last!.rows.length).toBeGreaterThan(0)
-    expect(last!.rows.reduce((n, row) => n + row.id.length + row.text.length + (row.toolName?.length ?? 0), 0)).toBeLessThanOrEqual(65536)
+    expect(last!.rows).toHaveLength(222)
+    expect(last!.rows[0].text).toHaveLength(8192)
+    expect(last!.truncated).toBe(false)
   } finally { publisher.halt(); store.dispose() }
 })
 
-it.each(['', 'x'.repeat(257), 'bad\0identity'])('rejects invalid identity %j before publication', (invalid) => {
+it.each(['', 'bad\0identity'])('rejects invalid identity %j before publication', (invalid) => {
   const setWidget = vi.fn()
   const make = (nonce = 'nonce', cwd = '/project', parent = 'parent', path: string | undefined = '/session') => {
     const ctx = { mode: 'rpc', cwd, sessionManager: { getSessionId: () => parent, getSessionFile: () => path }, ui: { setWidget } }
@@ -253,7 +250,7 @@ it.each(['', 'x'.repeat(257), 'bad\0identity'])('rejects invalid identity %j bef
   expect(make(invalid).begin({ name: 'worker' }, 'call')).toBeUndefined()
   expect(make('nonce', '/project', invalid).begin({ name: 'worker' }, 'call')).toBeUndefined()
   expect(make().begin({ name: 'worker' }, invalid)).toBeUndefined()
-  for (const badPath of ['', 'x'.repeat(4097), 'bad\0path']) {
+  for (const badPath of ['', 'bad\0path']) {
     expect(make('nonce', badPath).begin({ name: 'worker' }, 'call')).toBeUndefined()
     expect(make('nonce', '/project', 'parent', badPath).begin({ name: 'worker' }, 'call')).toBeUndefined()
   }
@@ -262,11 +259,14 @@ it.each(['', 'x'.repeat(257), 'bad\0identity'])('rejects invalid identity %j bef
 
 it('falls back for invalid display names and rejects invalid tool identities without clipping', async () => {
   const h = await setup()
-  for (const name of ['', 'x'.repeat(81), 'bad\0name']) {
+  for (const name of ['']) {
     h.publisher.begin({ name }, 'call')!.finish('failed')
     expect(h.last().name).toBe('子代理')
   }
-  for (const invalid of ['', 'x'.repeat(257), 'bad\0tool']) {
+  const longName = 'long\0name'.repeat(100)
+  h.publisher.begin({ name: longName }, 'call')!.finish('completed')
+  expect(h.last().name).toBe(longName)
+  for (const invalid of ['', 'bad\0tool']) {
     h.observer.event({ type: 'tool_execution_start', toolCallId: invalid, toolName: 'read' })
     h.observer.event({ type: 'tool_execution_start', toolCallId: 'call', toolName: invalid })
   }
@@ -275,7 +275,7 @@ it('falls back for invalid display names and rejects invalid tool identities wit
   h.publisher.halt()
 })
 
-it('retains 256 display slots until true terminal TTL, never evicts active/cancelling children', () => {
+it('admits children beyond the previous slot quota throughout the lifecycle', () => {
   let now = 0
   const ctx = { mode: 'rpc', cwd: '/project', sessionManager: { getSessionId: () => 'parent', getSessionFile: () => undefined },
     ui: { setWidget: vi.fn() } }
@@ -285,13 +285,13 @@ it('retains 256 display slots until true terminal TTL, never evicts active/cance
   first.cancelling() // Display closure does not invent execution settlement.
   first.finish('failed')
   for (let n = 1; n < 256; n++) publisher.begin({ name: 'worker' }, 'call')!.cancelling()
-  expect(publisher.begin({ name: 'overflow' }, 'call')).toBeUndefined()
+  expect(publisher.begin({ name: 'overflow' }, 'call')).toBeDefined()
   now = SUBAGENT_SESSION_RETENTION_MS - 1
   first.finish('completed') // A repeated finish cannot renew the original deadline.
-  expect(publisher.begin({ name: 'early' }, 'call')).toBeUndefined()
+  expect(publisher.begin({ name: 'early' }, 'call')).toBeDefined()
   now++
   expect(publisher.begin({ name: 'replacement' }, 'call')).toBeDefined()
-  expect(publisher.begin({ name: 'still-full' }, 'call')).toBeUndefined()
+  expect(publisher.begin({ name: 'another' }, 'call')).toBeDefined()
   publisher.halt()
 })
 

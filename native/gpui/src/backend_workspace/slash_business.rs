@@ -12,10 +12,27 @@ impl CommandView {
     }
 }
 
+pub(super) enum CommandOrigin {
+    Composer,
+    Settings(pion_native_dev::business_wire::BusinessScope),
+}
+
 pub(super) struct CommandIntent {
     pub(super) selection: Selection,
     pub(super) draft: DraftReceipt,
+    pub(super) origin: CommandOrigin,
     view: CommandView,
+}
+
+/// Display selection and actual root lifetime are independent. Taking one
+/// completion leaves every other source's captured callback untouched.
+fn take_command_root(intents: &mut std::collections::BTreeMap<u64, CommandIntent>,
+    displayed: &mut Option<u64>, ticket: u64,
+) -> Option<(CommandIntent, bool)> {
+    let intent = intents.remove(&ticket)?;
+    let current = *displayed == Some(ticket);
+    if current { *displayed = None; }
+    Some((intent, current))
 }
 
 impl Workspace {
@@ -34,35 +51,33 @@ impl Workspace {
         } else if !draft.attachment_ids.is_empty() || !draft.reference_ids.is_empty() {
             Some("此命令无需附件或引用，草稿已保留。")
         } else { None };
-        let busy = self.commands.pending() || self.chat.mutation_pending()
-            || self.media.is_busy() || self.reference_preparing() || self.removed.is_some();
         self.command_notice = notice.map(str::to_owned);
         self.dirty = true;
-        Some(notice.is_none() && !busy)
+        Some(notice.is_none())
     }
 
-    pub(super) fn slash_idle_saved_session(&self, selection: &Selection, cx: &App) -> bool {
-        self.chat.selection() == Some(selection) && selection.target.session_path.is_some()
-            && self.chat.can_send() && !self.chat.mutation_pending()
-            && !self.panel.read(cx).resolution_pending()
-            && self.chat.queue_lines().is_some_and(|items| items.is_empty())
+    pub(super) fn slash_saved_source_current(&self, selection: &Selection) -> bool {
+        self.active && self.chat.draft_selection_ready()
+            && self.chat.selection() == Some(selection) && selection.target.session_path.is_some()
     }
 
     pub(super) fn submit_slash_business(&mut self, text: &str, selection: Selection, view: CommandView,
-        draft: DraftReceipt, cx: &App,
+        draft: DraftReceipt, _cx: &App,
     ) -> CommandSubmission {
         self.pending_command_pane = None;
-        let idle_saved_session = self.slash_idle_saved_session(&selection, cx);
+        let idle_saved_session = self.slash_saved_source_current(&selection);
         // draft_selection_ready is the accepted conversation.select receipt;
         // BackendChat sent its own epoch as that request's viewEpoch.
         let submission = self.commands.submit(text, Some(CommandAdmission {
             selection: &selection, idle_saved_session, trusted: self.chat.trusted(),
             view: (view.0, view.1), view_epoch: self.chat.epoch(),
         }));
-        if matches!(submission, CommandSubmission::Pending(_)) {
+        if let CommandSubmission::Pending(ticket) = submission {
             self.retire_model_display();
             self.command_notice = None;
-            self.command_draft = Some(CommandIntent { selection, draft, view });
+            self.command_reading_visibility = None;
+            self.command_draft = Some(ticket);
+            self.command_intents.insert(ticket, CommandIntent { selection, draft, view, origin: CommandOrigin::Composer });
             self.sync_selection_hold();
         }
         submission
@@ -76,6 +91,9 @@ impl Workspace {
             || self.owner.borrow().state() != OwnerState::Ready || !self.chat.draft_selection_ready()
             || self.chat.selection() != Some(&intent.selection)
         { return false; }
+        if let CommandOrigin::Settings(source) = &intent.origin {
+            return self.settings_command_source_current(source, cx);
+        }
         composer_input_allowed && self.media_context(content, window, cx)
             .is_some_and(|ctx| ctx.draft == intent.draft && ctx.selection == intent.selection)
     }
@@ -83,29 +101,52 @@ impl Workspace {
     pub(super) fn recheck_slash_intent(&mut self, composer_input_allowed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App,
     ) -> bool {
-        let intent = self.command_draft.as_ref().or_else(|| self.pending_command_pane.as_ref().map(|(intent, _)| intent));
-        if let Some(intent) = intent
-            && !self.slash_intent_current(intent, composer_input_allowed, content, window, cx)
-        {
-            self.retire_command_display();
-            return true;
+        let retired: Vec<_> = self.command_intents.iter().filter_map(|(ticket, intent)|
+            (!self.slash_intent_current(intent, composer_input_allowed, content, window, cx)).then_some(*ticket)
+        ).collect();
+        let mut changed = false;
+        for ticket in retired {
+            self.commands.retire_display_for(ticket);
+            if self.command_draft == Some(ticket) {
+                self.command_draft = None;
+                self.command_reading_visibility = None;
+                self.command_notice = None;
+                changed = true;
+            }
         }
-        false
+        if self.pending_command_pane.as_ref().is_some_and(|(intent, _)|
+            !self.slash_intent_current(intent, composer_input_allowed, content, window, cx)) {
+            self.pending_command_pane = None;
+            changed = true;
+        }
+        changed
     }
 
     pub(super) fn slash_owner_event(&mut self, event: &OwnerEvent, composer_input_allowed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App,
-    ) -> Option<CommandOutcome> {
-        if !self.commands.pending() { return None; }
+    ) -> Vec<(CommandIntent, bool, CommandOutcome)> {
         self.recheck_slash_intent(composer_input_allowed, content, window, cx);
-        let current = self.command_draft.as_ref().map(|intent| &intent.selection);
-        let idle = current.is_some_and(|selection| self.slash_idle_saved_session(selection, cx));
-        let outcome = self.commands.owner_event(event, current, idle, cx);
-        if !self.commands.pending() {
-            self.sync_selection_hold();
-            if outcome.is_none() && self.command_draft.take().is_some() { self.command_notice = None; }
+        let tickets: Vec<_> = self.command_intents.keys().copied().collect();
+        let mut outcomes = Vec::new();
+        for ticket in tickets {
+            let intent = &self.command_intents[&ticket];
+            let current = self.slash_intent_current(intent, composer_input_allowed, content, window, cx)
+                .then_some(&intent.selection);
+            let idle = current.is_some_and(|selection| self.slash_saved_source_current(selection));
+            let outcome = self.commands.owner_event_for(ticket, event, current, idle, cx);
+            if !self.commands.ticket_pending(ticket) {
+                let (intent, displayed) = take_command_root(&mut self.command_intents, &mut self.command_draft, ticket)
+                    .expect("captured command root");
+                if let Some(outcome) = outcome {
+                    outcomes.push((intent, displayed, outcome));
+                } else if displayed {
+                    self.command_reading_visibility = None;
+                    self.command_notice = None;
+                }
+            }
         }
-        outcome
+        self.sync_selection_hold();
+        outcomes
     }
 
     /// Consume immediately after polling, before any competing root navigation.
@@ -117,3 +158,7 @@ impl Workspace {
         self.slash_intent_current(&intent, composer_input_allowed, content, window, cx).then_some(pane)
     }
 }
+
+#[cfg(test)]
+#[path = "command_roots_tests.rs"]
+mod tests;

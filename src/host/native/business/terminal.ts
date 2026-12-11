@@ -50,10 +50,6 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
     if (replay.offset < replay.data.length) {
       replay.token = randomUUID(); cursor = replay.token
       replays.set(terminalId, replay)
-      // Match the core's 8 live + 8 exited bound; stale LRU receipts never
-      // accumulate across natural-exit/reopen cycles. Eviction is explicit:
-      // an old cursor fails and the caller starts a fresh reset replay.
-      if (replays.size > 16) replays.delete(replays.keys().next().value!)
     }
     return { kind: 'output', terminalId, sequence: replay.sequence, data, reset: initial && replay.reset,
       lostOutput: initial && replay.lostOutput, exitCode: replay.exitCode, cursor }
@@ -75,7 +71,6 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
         },
         assertCurrent: () => { live(context); capturedCwd?.() }
       })
-      live(context)
       return { kind: 'opened', terminal: summary(terminal) }
     }
     const terminalId = (args as { terminalId: string }).terminalId
@@ -106,7 +101,6 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
     }
     await ports.service.closeAndWait(ports.ownerId, terminalId)
     replays.delete(terminalId)
-    live(context)
     return { kind: 'closed', terminalId }
   }
   return {
@@ -129,7 +123,7 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
       if (lanes.has(key)) throw new Error('terminal.pending')
       lanes.add(key)
       const task = run(operation as NativeTerminalOperation, parsed, context)
-        .then(result => { live(context); return result })
+        .then(result => { if (operation === 'read' || operation === 'snapshot') live(context); return result })
         .finally(() => { lanes.delete(key) })
       pending.add(task)
       void task.then(() => pending.delete(task), () => pending.delete(task))

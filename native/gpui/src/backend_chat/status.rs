@@ -91,12 +91,13 @@ impl BackendChat {
     pub(crate) fn status_thinking(&self) -> Option<&'static str> { self.status()?.level }
 
     pub(crate) fn status_can_mode(&self) -> bool {
-        if !self.selected_on_host() || self.mutation_pending() || self.busy() { return false; }
+        if !self.selected_on_host() { return false; }
         let Some(scope) = self.selection() else { return false; };
         if scope.target.session_path.is_none() {
-            return self.drafts.get(&scope.route) == Some(&scope.target) && self.admission.attempt.is_none();
+            return self.drafts.get(&scope.route) == Some(&scope.target);
         }
-        self.can_send() && self.status().is_some_and(|s| s.active && s.mode == self.current_mode())
+        self.slash_mode_backend().is_some() && self.current_mode().is_some()
+            && self.status().is_some_and(|s| s.active && s.mode == self.current_mode())
     }
 
     pub(crate) fn status_can_think(&self) -> bool {
@@ -109,6 +110,39 @@ impl BackendChat {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mode_controls_ignore_unrelated_rpc_queue_and_run_gates() {
+        use super::super::{LiveSource, Pending, Selection};
+        use pion_native_dev::{conversation_state::ConversationTarget, read_only_owner::ReadOnlyOwner};
+        use std::{cell::RefCell, rc::Rc};
+        let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(7))), "/work".into()).unwrap();
+        let scope = Selection { route: "session".into(), revision: 1, target: ConversationTarget {
+            cwd: "/work".into(), session_path: Some("/sdk/session".into()), session_id: Some("session".into()),
+        } };
+        chat.history_test_wire = Some(super::super::history_load_tests::TestWire::default());
+        chat.revision = 1;
+        chat.selected = Some(scope.clone());
+        chat.admission.selected = true;
+        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true });
+        chat.runtime_mode = Some(ConversationMode::Build);
+        chat.runtime_status = RuntimeStatus::parse(&json!({"nativeControls":{"active":true,"mode":"build"}}));
+        chat.streaming = Some(true);
+        let mut other = scope.clone();
+        other.route = "other".into();
+        other.target.session_path = Some("/sdk/other".into());
+        chat.pending.insert(10, Pending { method: super::super::Method::ConversationSend, scope: Some(other), visibility: 0,
+            anchor: None, explicit_history: false, history_retired: false, runtime_changed: false });
+        assert!(chat.mutation_pending() && chat.busy());
+        assert!(!chat.can_send());
+        assert!(chat.queue_lines().is_none());
+        assert!(chat.status_can_mode());
+        chat.live = None;
+        assert!(!chat.status_can_mode());
+        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true });
+        chat.admission.selected = false;
+        assert!(!chat.status_can_mode());
+    }
 
     #[test]
     fn status_does_not_guess_mode_or_thinking_level() {

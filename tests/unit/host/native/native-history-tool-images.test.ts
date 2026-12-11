@@ -46,7 +46,9 @@ it('projects independent pixels only on the exact selected result page, even wit
         thumbnail: { mimeType: 'image/png', width: 1, height: 1, data: expect.any(String) } }] })
   }
   expect(projected.value.page.entries[3].message[NATIVE_TOOL_IMAGES]).toEqual({ version: 1, assistantEntryId: 'a', kind: 'generated-unavailable' })
-  expect(projected.value.page.entries[4].message).not.toHaveProperty(NATIVE_TOOL_IMAGES)
+  expect(projected.value.page.entries[4].message[NATIVE_TOOL_IMAGES]).toEqual({ version: 1,
+    kind: 'inline', assistantEntryId: 'a', omitted: 0, items: [{ partIndex: 0,
+      thumbnail: { mimeType: 'image/png', width: 1, height: 1, data: expect.any(String) } }] })
   expect(JSON.stringify(projected)).not.toContain(data)
   expect(JSON.stringify(projected)).not.toContain('opaque text')
   expect(JSON.stringify(project(projected))).not.toContain(NATIVE_TOOL_IMAGES) // serialized lookalike

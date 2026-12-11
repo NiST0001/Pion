@@ -15,8 +15,8 @@ export interface NativeGeneratedImageTransfer {
   chunks: number
   details: GeneratedImageDetails
 }
-export const GENERATED_IMAGE_CHUNK_BYTES = 6 * 1024
-export const GENERATED_IMAGE_TRANSFER_BYTES = 16 * 1024 * 1024
+/** Base64 payload plus its transaction envelope fits one G1 frame. */
+export const GENERATED_IMAGE_CHUNK_BYTES = Math.floor((1024 * 1024 - 1024) / 4) * 3
 
 /** FD3-only proof for a positively acknowledged byte transfer on the same pipe. */
 export interface NativeGeneratedImageAppendProof {
@@ -33,11 +33,11 @@ export function parseNativeGeneratedImageAppendProof(input: unknown): NativeGene
   const proof = input as NativeGeneratedImageAppendProof
   const textKeys = ['runtimeId', 'toolCallId', 'sessionPath', 'sessionId', 'assistantEntryId', 'toolResultEntryId'] as const
   if (!proof || typeof proof !== 'object' || Array.isArray(proof)
-    || Object.keys(proof).length !== textKeys.length + 1 || !Object.hasOwn(proof, 'transferId')
+    || !Object.hasOwn(proof, 'transferId')
     || !Number.isSafeInteger(proof.transferId) || proof.transferId < 1
     || textKeys.some(key => {
       const value = proof[key]
-      return !Object.hasOwn(proof, key) || typeof value !== 'string' || value.length === 0 || value.length > 4096 || value.includes('\0')
+      return !Object.hasOwn(proof, key) || typeof value !== 'string' || value.length === 0 || value.includes('\0')
     }) || proof.assistantEntryId === proof.toolResultEntryId) throw new Error('Invalid generated image append proof')
   return { ...proof }
 }
@@ -55,20 +55,18 @@ export interface NativeTaskRuntimeSnapshot {
 
 export function parseNativeTaskRuntimeSnapshot(input: unknown): NativeTaskRuntimeSnapshot {
   const row = input as NativeTaskRuntimeSnapshot
-  const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0')
+  const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0
   if (!row || typeof row !== 'object' || Array.isArray(row)
-    || Object.keys(row).sort().join(',') !== 'cwd,leafId,revision,runtimeId,sessionId,sessionPath,tasks'
     || !text(row.runtimeId) || !text(row.cwd) || !text(row.sessionPath) || !text(row.sessionId)
     || (row.leafId !== null && !text(row.leafId)) || !Number.isSafeInteger(row.revision) || row.revision < 1
-    || !Array.isArray(row.tasks) || row.tasks.length > 2048) throw new Error('Invalid native task receipt')
+    || !Array.isArray(row.tasks)) throw new Error('Invalid native task receipt')
   const ids = new Set<string>()
   for (const task of row.tasks) {
     if (!task || typeof task !== 'object' || Array.isArray(task)
-      || Object.keys(task).some(key => !['id', 'title', 'status', 'activeForm', 'description'].includes(key))
       || !(typeof task.id === 'string' ? text(task.id) : Number.isSafeInteger(task.id))
       || !text(task.title) || !['pending', 'in_progress', 'completed', 'deleted'].includes(task.status)
-      || (task.activeForm !== undefined && (typeof task.activeForm !== 'string' || task.activeForm.length > 4096))
-      || (task.description !== undefined && (typeof task.description !== 'string' || task.description.length > 8192))
+      || (task.activeForm !== undefined && (typeof task.activeForm !== 'string'))
+      || (task.description !== undefined && (typeof task.description !== 'string'))
       || ids.has(String(task.id))) throw new Error('Invalid native task row')
     ids.add(String(task.id))
   }

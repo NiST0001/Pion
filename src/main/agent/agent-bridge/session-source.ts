@@ -19,11 +19,8 @@ export interface PendingSessionSourceStat {
 }
 
 // Bridge owns the maps and retires sources during session mutations.
-export function openCachedSessionManager(sessionPath: string, managers: Map<string, SessionManager>, signatures: Map<string, string>,
-  assertNotQuarantined: (path: string) => void): SessionManager {
+export function openCachedSessionManager(sessionPath: string, managers: Map<string, SessionManager>, signatures: Map<string, string>): SessionManager {
   const target = resolve(sessionPath)
-  // Even SDK open() can migrate/repair a file; do not treat it as read-only.
-  assertNotQuarantined(target)
   const cached = managers.get(target)
   if (cached) return cached
   const manager = SessionManager.open(target)
@@ -33,11 +30,10 @@ export function openCachedSessionManager(sessionPath: string, managers: Map<stri
 }
 
 export async function openCurrentSessionSource(sessionPath: string, managers: Map<string, SessionManager>, signatures: Map<string, string>,
-  stats: Map<string, PendingSessionSourceStat>, assertNotQuarantined: (path: string) => void,
+  stats: Map<string, PendingSessionSourceStat>,
   assertSourceCurrent?: () => void): Promise<OpenSource> {
   assertSourceCurrent?.()
   const target = resolve(sessionPath)
-  assertNotQuarantined(target)
   // Share the actual stat and keep its observation reachable until each
   // admitted waiter has consumed it, so deletion can retire the observation.
   let pending = stats.get(target)
@@ -49,7 +45,6 @@ export async function openCurrentSessionSource(sessionPath: string, managers: Ma
   try {
     const file = await pending.read
     // SDK open can migrate/repair. Recheck owner and deletion immediately before it.
-    assertNotQuarantined(target)
     assertSourceCurrent?.()
     if (pending.removed) throw new Error('会话不存在')
     const cached = managers.get(target)
@@ -60,7 +55,6 @@ export async function openCurrentSessionSource(sessionPath: string, managers: Ma
     const signature = `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`
     if (cached && cachedSignature === signature) return { manager: cached, signature }
     const manager = SessionManager.open(target)
-    assertNotQuarantined(target)
     assertSourceCurrent?.()
     if (pending.removed) throw new Error('会话不存在')
     // Keep the pre-open stamp. SDK migration or an external writer may change
@@ -111,7 +105,7 @@ export function selectExistingNativeBackend<T extends { cwd: string; sessionPath
 ): T | null {
   if (target === null || (target?.sessionPath === null && target?.sessionId === null)) return null
   const valid = (value: unknown): value is string => typeof value === 'string'
-    && value.length > 0 && value.length <= 16_000 && !value.includes('\0')
+    && value.length > 0 && !value.includes('\0')
   if (!target || !valid(target.cwd) || !isAbsolute(target.cwd)
     || !valid(target.sessionPath) || !isAbsolute(target.sessionPath) || !valid(target.sessionId)
     || resolve(target.cwd) !== target.cwd || resolve(target.sessionPath) !== target.sessionPath) {

@@ -89,7 +89,7 @@ fn inline(node: &Node, definitions: &Definitions<'_>) -> Inline {
             let link = matches!(node, Node::Link(_) | Node::LinkReference(_));
             for child in children { visit(child, style, text, styles, links, code, definitions, inside_link || link); }
             if !inside_link && text[start..].chars().any(|c| !c.is_whitespace())
-                && let Some(url) = destination.and_then(MarkdownUrl::parse)
+                && let Some(url) = destination.map(|url| MarkdownUrl(url.into()))
             {
                 links.push((start..text.len(), url));
             }
@@ -361,12 +361,12 @@ fn code_copy_button(inline: &Inline, action: MarkdownLinkAction, forced: bool,
             let _keep_identity = &identity;
             match event {
                 ClickEvent::Mouse(click) if click.down.button == MouseButton::Left
-                    && click.up.button == MouseButton::Left && !click.down.first_mouse
+                    && click.up.button == MouseButton::Left
                     && !selection.as_ref().is_some_and(|selection| selection.suppress_link(click)) => {},
                 ClickEvent::Keyboard(_) => {},
                 _ => return,
             }
-            if cx.has_active_drag() { return; }
+            if cx.has_active_drag() || !window.is_visible() || !window.is_window_active() { return; }
             cx.stop_propagation();
             (action.activate)(MarkdownActivation::CopyCode(text.clone()), window, cx);
         })
@@ -384,7 +384,7 @@ fn link_text(label: AnyElement, layout: gpui::TextLayout, links: Rc<LinkSpans>, 
     let click = move |event: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
         let gpui::ClickEvent::Mouse(click) = event else { return; };
         if click.down.button != click.up.button || !matches!(click.up.button, gpui::MouseButton::Left | gpui::MouseButton::Middle)
-            || click.down.first_mouse || cx.has_active_drag()
+            || !window.is_visible() || !window.is_window_active() || cx.has_active_drag()
             || selection.as_ref().is_some_and(|selection| selection.suppress_link(click)) { return; }
         let (Ok(down), Ok(up)) = (layout.index_for_position(click.down.position), layout.index_for_position(click.up.position)) else { return; };
         if selection.is_some() && click.up.button == gpui::MouseButton::Left && down != up { return; }
@@ -451,7 +451,7 @@ mod tests {
         let blocks = parse("中 [**猫**](https://example.org/a#b), [ref][id], [bad](https://me@example.org), `https://example.org`, ![alt](https://example.org/preview)\n\n[id]: http://example.org/r");
         let Block::Text(_, _, inline) = &blocks[0] else { panic!("expected prose"); };
         let spans: Vec<_> = inline.links.iter().map(|(range, url)| (&inline.text[range.clone()], url.0.as_ref())).collect();
-        assert_eq!(spans, [("猫", "https://example.org/a#b"), ("ref", "http://example.org/r")]);
+        assert_eq!(spans, [("猫", "https://example.org/a#b"), ("ref", "http://example.org/r"), ("bad", "https://me@example.org")]);
     }
 
     #[test]

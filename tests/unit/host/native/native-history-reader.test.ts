@@ -234,8 +234,9 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(response.page.entries.map(value => value.id)).toEqual(['hidden', 'a1'])
     expect(response.page.entries[0]).toEqual({ type: 'custom', id: 'hidden', parentId: 'u1', timestamp: header.timestamp })
     expect(response.page.entries).toHaveLength(response.page.end - response.page.start)
-    expect(response.page.entries[1]!.message).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'answer' }], timestamp: 1767225601000.5 })
-    expect(JSON.stringify(response)).not.toMatch(/widget|private|usage|source"|toolCall|discarded/)
+    expect(response.page.entries[1]!.message).toEqual({ role: 'assistant', content: [{ type: 'text', text: 'answer' }], timestamp: 1767225601000.5,
+      usage: { cost: { total: 0.0123 } } })
+    expect(JSON.stringify(response)).not.toMatch(/widget|private|source"|toolCall|discarded/)
     expect(await fs.readFile(f.path)).toEqual(before)
     expect(before.at(-1)).not.toBe(10)
     expect(memory.mock.calls[0]![2][1].message.usage.cost.total).toBe(0.0123)
@@ -476,9 +477,9 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(projected()).toEqual(page.page)
   })
 
-  it('keeps exhausted preview slots and omits media from histories with off-branch screenshot provenance', async () => {
+  it('keeps every source image index across unrelated off-branch metadata', async () => {
     const targetImage = { type: 'image', mimeType: 'image/png', data: 'AAAA' }
-    const inputs = Array.from({ length: 6 }, () => targetImage)
+    const inputs = Array.from({ length: 40 }, () => targetImage)
     const user = { ...entry('user', null), message: { role: 'user', content: inputs } }
     const f = await fixture([header, user])
     const request = async () => {
@@ -486,13 +487,14 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
       return JSON.parse(JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page'))).value.page
     }
     expect(await request()).toMatchObject({ end: 1, entries: [{ message: { _pionUserImages: {
-      version: 1, omitted: 2, items: [0, 1, 2, 3].map(partIndex => ({ partIndex, thumbnail: null }))
+      version: 1, omitted: 0, items: Array.from({ length: 40 }, (_, partIndex) => ({ partIndex, thumbnail: null }))
     } } }] })
-    const taint = { type: 'custom', customType: 'pion.computer-use.retained.v1', id: 'taint', parentId: null, timestamp: header.timestamp }
-    await fs.writeFile(f.path, [header, taint, user].map(row => JSON.stringify(row)).join('\n'))
+    const metadata = { type: 'custom', customType: 'local-metadata', id: 'metadata', parentId: null, timestamp: header.timestamp }
+    await fs.writeFile(f.path, [header, metadata, user].map(row => JSON.stringify(row)).join('\n'))
     const ret = await request()
     expect(ret).toMatchObject({ start: 0, end: 1, total: 1, leafId: 'user' })
-    expect(ret.entries[0]).not.toHaveProperty('message')
+    expect(ret.entries[0].message._pionUserImages).toEqual({ version: 1, omitted: 0,
+      items: Array.from({ length: 40 }, (_, partIndex) => ({ partIndex, thumbnail: null })) })
   })
 
   it('returns scoped persisted live evidence across physical windows and rejects conflicting claims', async () => {

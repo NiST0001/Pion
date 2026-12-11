@@ -240,7 +240,7 @@ fn lens_graded_profile(light: UiLight, t: f32) -> f32 {
 
 // The source-plane radiance profile for the directly visible core.
 fn lens_profile(light: UiLight, source_xy: vec2f) -> f32 {
-    if (light.shape.x != 2.0 || light.shape.y <= 0.0) { return 1.0; }
+    if (ui_light_kind(light) != 2.0 || light.shape.y <= 0.0) { return 1.0; }
     let edge = light.position.zw-light.position.xy;
     let span = max(abs(edge.x),abs(edge.y));
     if (!(span > 0.0)) { return 0.0; }
@@ -263,11 +263,11 @@ fn lens_regular_area(light: UiLight, spot: vec2f) -> LensRegularArea {
     let d = spot-light.position.xy;
     let clip = select(vec4f(1.0e30),vec4f(spot-light.params.xy,light.params.zw-spot),ui_light_clip_planes(light));
     var shape = LensRegularArea(d,vec2f(0.0),d,0.0,0.0,light.shape.y,clip);
-    if (light.shape.x == 1.0) {
+    if (ui_light_kind(light) == 1.0) {
         let half_width = 0.5*light.shape.z;
         shape.inner = max(0.0,shape.outer-half_width);
         shape.outer += half_width;
-    } else if (light.shape.x == 2.0) {
+    } else if (ui_light_kind(light) == 2.0) {
         shape.edge = light.position.zw-light.position.xy;
         shape.radial = ui_segment_offset(d,shape.edge);
         shape.outer = 0.5*light.shape.z;

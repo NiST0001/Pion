@@ -41,7 +41,7 @@ impl Workspace {
         }
         self.retire_session_menu();
         let (source, epoch, revision, active) = self.workbench_scope_parts(true);
-        if !exposed || !active || !self.organizer_ready() || self.workbench_preclose_pending()
+        if !exposed || !active
             || self.pending_jump.is_some() || self.project_picker.selecting() || self.catalog_navigation_pending()
             || intent.epoch != epoch || intent.cwd != self.chat.cwd()
             || intent.target.history_target().is_none()
@@ -60,7 +60,7 @@ impl Workspace {
         if (listed.is_some() || generation.is_some()) && same_selection && self.chat.draft_selection_ready() {
             followup.selected = current.cloned();
             if listed.is_none() { followup.catalog_generation = generation; }
-        } else if let Some(route) = listed.filter(|_| self.chat.catalog_source_ready()) {
+        } else if let Some(route) = listed {
             // Existing exact same-tree selection, without the left-click resume intent.
             // Keep the source editor/IME gate and its actual draft receipt.
             if let Err(notice) = self.catalog_editor(current, exposed, content, window, cx) {
@@ -106,8 +106,8 @@ impl Workspace {
     // pump. A later callback for B must never reattach after B→A→B.
     pub(super) fn recheck_session_menu_selection(&mut self) {
         let Some(followup) = self.session_menu.as_ref() else { return; };
-        if !self.organizer_ready() || followup.catalog_generation.is_some_and(|generation|
-            self.catalog_generation_for(&followup.intent.target) != Some(generation))
+        if (followup.selected.is_none() && followup.catalog_generation.is_some_and(|generation|
+            self.catalog_generation_for(&followup.intent.target) != Some(generation)))
             || if followup.selected.is_some() {
                 !followup.owns(self.chat.epoch(), self.chat.selection(), self.chat.selection_revision())
                     || (!self.chat.draft_selection_ready() && !self.chat.session_selection_pending())
@@ -120,14 +120,13 @@ impl Workspace {
     /// Called by Root in the input/pump turn only. Recheck before exchanging
     /// view ownership with P4 or entering the existing writable favorite lane.
     pub(crate) fn take_session_menu_organizer(&mut self, exposed: bool) -> Option<OrganizerIntent> {
-        if !exposed || self.workbench_preclose_pending() || self.pending_jump.is_some() || self.project_picker.selecting() {
+        if !exposed || self.pending_jump.is_some() || self.project_picker.selecting() {
             self.retire_session_menu();
             return None;
         }
         self.recheck_session_menu_selection();
         let followup = self.session_menu.as_ref()?;
         let selected = followup.selected.as_ref().filter(|_| self.chat.draft_selection_ready())?;
-        if !self.chat.listed() && !self.chat.can_retry_list() { return None; }
         if !self.chat.registered_session_targets().any(|(route, target)| route == selected.route.as_str() && target == &selected.target) {
             self.retire_session_menu();
             return None;
@@ -185,9 +184,8 @@ impl Workspace {
             || &target.cwd != cwd || target.session_path.is_some() || target.session_id.is_some()
             || selection.as_ref().map(|(revision, target)| (*revision, target)) != source.map(|target| (revision, target))
             || self.local_draft_discarded(cwd, route) || !self.chat.can_discard_local_draft(cwd, route)
-            || (current && (self.workbench_preclose_pending() || self.pending_jump.is_some() || self.project_picker.selecting()
-                || self.media_active(cx) || self.reference_preparing() || self.removed.is_some()
-                || self.commands.pending() || self.slash_modes.busy()))
+            || (current && (self.pending_jump.is_some() || self.project_picker.selecting()
+                || self.media_active(cx) || self.reference_preparing() || self.removed.is_some()))
             || (content.read(cx).backend_draft_entity(route, cx).is_some()
                 && content.update(cx, |view, cx| view.completed_backend_draft_receipt(route, window, cx)).is_none())
         {

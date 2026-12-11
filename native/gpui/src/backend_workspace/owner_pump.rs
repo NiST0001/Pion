@@ -88,17 +88,31 @@ impl Workspace {
                 && metadata.ready
             {
                 self.show_duration = metadata.preferences.show_duration.unwrap_or(true);
+                self.display_preferences = metadata.preferences.clone();
+                content.update(cx, |view, cx| { if view.set_history_prefs(&metadata.preferences) { cx.notify(); } });
+                self.display_metadata = Some(metadata);
             }
             self.favorites.event(&mut self.owner.borrow_mut(), &self.chat.tickets(), &event);
             self.reference_owner_event(&event, references_allowed, content, window, cx);
             self.auth.owner_event(&event);
+            if let OwnerEvent::Domain(pion_native_dev::agent_wire::Incoming::Event {
+                connection_epoch, channel, value, ..
+            }) = &event
+                && channel == "pion:display-invalidated"
+                && let Some(domains) = pion_native_dev::agent_wire::display_invalidated_domains(value) {
+                if domains & 8 != 0 { self.auth.display_invalidated(*connection_epoch); }
+                if *connection_epoch == self.chat.epoch() {
+                    self.interaction_recovery.invalidate(*connection_epoch, domains);
+                    self.cached_display_dirty |= domains & (16 | 32 | 64);
+                }
+            }
             self.sync_auth_device_code(cx);
             // Process every retirement even if the descriptor would return
             // to the same value later in this batch, before the next paint.
             changed |= self.recheck_auth_text(cx);
             self.model_owner_event(&event, model_visible);
-            if let Some(outcome) = self.slash_owner_event(&event, history_input_allowed, content, window, cx) {
-                self.finish_command(outcome, content, window, cx);
+            for (intent, displayed, outcome) in self.slash_owner_event(&event, history_input_allowed, content, window, cx) {
+                self.finish_command(intent, displayed, outcome, content, window, cx);
             }
             let current = if media_visible && self.media_active(cx) { self.media_context(content, window, cx) } else { None };
             changed |= self.update_media_view(media_visible, current.as_ref(), content, window, cx);
@@ -145,6 +159,7 @@ impl Workspace {
                 match output {
                     BackendEvent::Owner(event) => {
                         if matches!(&event, OwnerEvent::Closed { .. }) {
+                            self.cached_display_dirty = 0;
                             self.page.clear();
                             self.reset_history_navigation();
                             self.placement = None;
@@ -194,6 +209,10 @@ impl Workspace {
                 }
             }
         }
+        // Coalesce the whole wire batch. Each domain retains its original real
+        // query until settlement, then spends at most one trailing hint.
+        self.advance_interaction_recovery(cx);
+        self.advance_cached_display_recovery(tool_images_visible, cx);
         if let Some((selection, _, ticket)) = self.unread_selection.as_ref() {
             if self.chat.selection() != Some(selection) { self.unread_selection = None; }
             else if self.active && history_visible && window.is_window_active()
@@ -236,6 +255,9 @@ impl Workspace {
             self.references.owner_joined();
             self.reference_request = None;
             self.commands.owner_joined();
+            self.command_intents.clear();
+            self.command_draft = None;
+            self.command_reading_visibility = None;
             self.models.owner_joined();
         }
         // Gesture/scope checks apply to logical roots, including work that
@@ -258,7 +280,7 @@ impl Workspace {
         changed |= self.recheck_auth_text(cx);
         changed |= self.settle_accepted_drafts(content, window, cx);
         changed |= self.draft_cycle(content, window, cx, history_visible);
-        if history_visible && !self.rewind_holds_selection() && !self.workbench_preclose_pending()
+        if history_visible && !self.workbench_preclose_pending()
             && !self.chat.selection().is_some_and(|s| self.drafts.discarding(&s.target.cwd, &s.route)) {
             changed |= self.chat.advance_draft_start();
         }
@@ -319,7 +341,7 @@ impl Workspace {
             pane.set_scope(scope, window, cx);
             pane.poll(&mut self.owner.borrow_mut(), &self.chat.tickets(), cx);
         });
-        let keep = self.paths.is_some() || self.owner.borrow().is_pending();
+        let keep = self.paths.is_some() || self.commands.pending() || self.owner.borrow().is_pending();
         (keep, changed)
     }
 }

@@ -1,6 +1,5 @@
 import {
-  SUBAGENT_SESSION_WIDGET_KEY, SUBAGENT_SESSION_RETENTION_MS, SUBAGENT_SESSION_MAX_ROWS,
-  SUBAGENT_SESSION_MAX_CHARS, SUBAGENT_SESSION_MAX_PACKET_CHARS, SUBAGENT_SESSION_MAX_RECORDS
+  SUBAGENT_SESSION_WIDGET_KEY, SUBAGENT_SESSION_RETENTION_MS
 } from '../../shared/subagent-sessions'
 import type {
   SubagentSessionNotice, SubagentSessionRow, SubagentSessionSnapshot, SubagentSessionSummary,
@@ -19,34 +18,30 @@ interface BackendState { cwd: string; nonce: string; path?: string; runtime?: st
 const statuses = new Set(['starting', 'running', 'cancelling', 'completed', 'failed', 'aborted'])
 const terminal = (status: SubagentSessionStatus) => status === 'completed' || status === 'failed' || status === 'aborted'
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-const string = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0')
-const keys = (value: Record<string, unknown>, allowed: string[]) => Object.keys(value).every((key) => allowed.includes(key))
+const string = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && !value.includes('\0')
 const recordKey = (backendId: string, id: string) => JSON.stringify([backendId, id])
 
 function parse(lines: unknown): SubagentSessionNotice | undefined {
-  if (!Array.isArray(lines) || lines.length !== 1 || typeof lines[0] !== 'string' || lines[0].length > SUBAGENT_SESSION_MAX_PACKET_CHARS) return
+  if (!Array.isArray(lines) || lines.length !== 1 || typeof lines[0] !== 'string') return
   let value: unknown
   try { value = JSON.parse(lines[0]) } catch { return }
-  if (!object(value) || !keys(value, ['version', 'nonce', 'source', 'runtimeId', 'id', 'parentToolCallId', 'parentSessionId', 'parentSessionPath', 'cwd', 'name', 'revision', 'status', 'truncated', 'rows'])
+  if (!object(value)
     || value.version !== 1 || value.source !== 'sdk:pion_subagents'
-    || !string(value.nonce, 256) || !string(value.runtimeId, 256) || !string(value.id, 256)
-    || !string(value.parentToolCallId, 256) || !string(value.parentSessionId, 256)
-    || !string(value.cwd, 4096) || !string(value.name, 256)
-    || (value.parentSessionPath !== undefined && !string(value.parentSessionPath, 4096))
+    || !string(value.nonce) || !string(value.runtimeId) || !string(value.id)
+    || !string(value.parentToolCallId) || !string(value.parentSessionId)
+    || !string(value.cwd) || typeof value.name !== 'string' || !value.name.length
+    || (value.parentSessionPath !== undefined && !string(value.parentSessionPath))
     || !Number.isSafeInteger(value.revision) || (value.revision as number) < 1
     || typeof value.status !== 'string' || !statuses.has(value.status) || typeof value.truncated !== 'boolean'
-    || !Array.isArray(value.rows) || value.rows.length > SUBAGENT_SESSION_MAX_ROWS) return
+    || !Array.isArray(value.rows)) return
   const rows: SubagentSessionRow[] = []
   const ids = new Set<string>()
-  let chars = 0
   for (const row of value.rows) {
-    if (!object(row) || !keys(row, ['id', 'kind', 'text', 'toolName', 'state'])
-      || !string(row.id, 256) || ids.has(row.id) || !['assistant', 'thinking', 'tool'].includes(row.kind as string)
-      || typeof row.text !== 'string' || row.text.length > SUBAGENT_SESSION_MAX_CHARS
-      || (row.toolName !== undefined && !string(row.toolName, 256))
+    if (!object(row)
+      || !string(row.id) || ids.has(row.id) || !['assistant', 'thinking', 'tool'].includes(row.kind as string)
+      || typeof row.text !== 'string'
+      || (row.toolName !== undefined && !string(row.toolName))
       || (row.state !== undefined && !['running', 'completed', 'failed'].includes(row.state as string))) return
-    chars += row.id.length + row.text.length + (typeof row.toolName === 'string' ? row.toolName.length : 0)
-    if (chars > SUBAGENT_SESSION_MAX_CHARS) return
     ids.add(row.id)
     rows.push({ id: row.id, kind: row.kind as SubagentSessionRow['kind'], text: row.text,
       ...(row.toolName !== undefined ? { toolName: row.toolName as string } : {}),
@@ -61,8 +56,8 @@ function parse(lines: unknown): SubagentSessionNotice | undefined {
 
 /** Display-only in-memory store. The caller must fence captured backend/client ownership.
  * Nonce/source plus native start receipts are logical provenance, not an OS/plugin boundary.
- * No eviction before retention ends. Capacity bounds current records;
- * source replay fences live only as long as their real native root receipt.
+ * No eviction before retention ends; source replay fences live only as long
+ * as their real native root receipt.
  */
 export class SubagentSessionStore {
   private records = new Map<string, RecordState>()
@@ -97,7 +92,7 @@ export class SubagentSessionStore {
     if (changed) this.changed()
   }
 
-  private pruneSources(prunePlaceholders = false): void {
+  private pruneSources(): void {
     const retained = new Map<string, Set<string>>()
     for (const { snapshot } of this.records.values()) {
       let runtimes = retained.get(snapshot.backendId)
@@ -108,7 +103,7 @@ export class SubagentSessionStore {
       const runtimes = retained.get(id)
       // Retained children keep their runtime fence; new sources need a live root.
       backend.retired = new Set([...(runtimes ?? [])].filter((runtime) => runtime !== backend.runtime))
-      if (!runtimes && (backend.gone || (prunePlaceholders && backend.runtime === undefined))) this.backends.delete(id)
+      if (!runtimes && backend.gone) this.backends.delete(id)
     }
   }
 
@@ -120,8 +115,8 @@ export class SubagentSessionStore {
     this.expire()
     if (event.type !== 'extension_ui_request' || event.method !== 'setWidget' || event.parentToolCallId !== undefined) return true
     const notice = parse(event.widgetLines)
-    if (!notice || !string(scope.backendId, 256) || !string(scope.nonce, 256) || !string(scope.cwd, 4096)
-      || (scope.parentSessionPath !== undefined && !string(scope.parentSessionPath, 4096))
+    if (!notice || !string(scope.backendId) || !string(scope.nonce) || !string(scope.cwd)
+      || (scope.parentSessionPath !== undefined && !string(scope.parentSessionPath))
       || notice.nonce !== scope.nonce || notice.cwd !== scope.cwd) return true
     let backend = this.backends.get(scope.backendId)
     if (backend && (backend.gone || (backend.cwd !== '' && backend.cwd !== scope.cwd) || (backend.nonce !== '' && backend.nonce !== scope.nonce)
@@ -142,9 +137,7 @@ export class SubagentSessionStore {
         || existing.sourcePath !== notice.parentSessionPath || old.name !== notice.name
         || notice.revision <= existing.packetRevision) return true
     } else {
-      if (notice.status !== 'starting' || this.records.size >= SUBAGENT_SESSION_MAX_RECORDS) return true
-      if (!backend && this.backends.size >= SUBAGENT_SESSION_MAX_RECORDS) this.pruneSources(true)
-      if (!backend && this.backends.size >= SUBAGENT_SESSION_MAX_RECORDS) return true
+      if (notice.status !== 'starting') return true
       const receipt = getSourceReceipt(notice.parentToolCallId)
       if (!receipt) return true
       let source = this.sources.get(receipt)
@@ -189,13 +182,11 @@ export class SubagentSessionStore {
     return record ? { ...this.summary(record), rows: record.snapshot.rows.map((row) => ({ ...row })) } : null
   }
   bindParent(backendId: string, path: string): void {
-    if (this.disposed || !string(path, 4096)) return
+    if (this.disposed || !string(path)) return
     this.expire()
-    if (!string(backendId, 256)) return
+    if (!string(backendId)) return
     let backend = this.backends.get(backendId)
     if (!backend) {
-      if (this.backends.size >= SUBAGENT_SESSION_MAX_RECORDS) this.pruneSources(true)
-      if (this.backends.size >= SUBAGENT_SESSION_MAX_RECORDS) return
       backend = { cwd: '', nonce: '', path, retired: new Set(), gone: false }
       this.backends.set(backendId, backend)
     }
@@ -214,7 +205,7 @@ export class SubagentSessionStore {
     if (changed) this.changed()
   }
   markBackendGone(backendId: string, exitConfirmed: boolean): void {
-    if (this.disposed || !string(backendId, 256)) return
+    if (this.disposed || !string(backendId)) return
     this.expire()
     const backend = this.backends.get(backendId)
     if (backend) backend.gone = true
@@ -225,7 +216,7 @@ export class SubagentSessionStore {
   /** Called only with the captured runtime's real retirement/exit receipt.
    * A new runtime's first packet leaves old in-flight children uncertain. */
   markRuntimeGone(backendId: string, runtimeId: string, exitConfirmed: boolean): void {
-    if (this.disposed || !string(backendId, 256) || !string(runtimeId, 256)) return
+    if (this.disposed || !string(backendId) || !string(runtimeId)) return
     this.expire()
     const backend = this.backends.get(backendId)
     if (backend?.runtime === runtimeId) backend.runtime = undefined

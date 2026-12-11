@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, readFile, readdir, realpath } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { isAbsolute, join, posix, win32 } from 'node:path'
 
@@ -40,7 +40,7 @@ export function validateNodePtyExecutable(executable, platform) {
 }
 
 function relativeFile(value) {
-  if (typeof value !== 'string' || value.length > 512 || !value || value.includes('\\') ||
+  if (typeof value !== 'string' || !value || value.includes('\\') ||
       value.includes('\0') || value.includes(':') || posix.isAbsolute(value) ||
       value.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Invalid manifest relative path')
   return value
@@ -50,17 +50,16 @@ export function validateNodePtyManifest(manifest, expected) {
   if (!exactKeys(manifest, ['schemaVersion', 'node', 'packageVersion', 'entry', 'nativeDirectory', 'files']) ||
       manifest.schemaVersion !== 1 || !/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(manifest.packageVersion) ||
       manifest.entry !== 'lib/index.js' || !Array.isArray(manifest.files) ||
-      manifest.files.length < 3 || manifest.files.length > 2048) throw new Error('Invalid node-pty manifest')
+      manifest.files.length < 3) throw new Error('Invalid node-pty manifest')
   validateNodePtyIdentity(manifest.node, expected)
   const nativeDirectory = manifest.nativeDirectory
   if (!['build/Release', `prebuilds/${manifest.node.platform}-${manifest.node.arch}`].includes(nativeDirectory)) {
     throw new Error('Native directory differs from explicit target platform/arch')
   }
   const names = new Set()
-  let total = 0
   for (const file of manifest.files) {
     if (!exactKeys(file, ['path', 'size', 'sha256', 'executable']) ||
-        !Number.isSafeInteger(file.size) || file.size < 0 || file.size > maxFile ||
+        !Number.isSafeInteger(file.size) || file.size < 0 ||
         !hashPattern.test(file.sha256) || typeof file.executable !== 'boolean') throw new Error('Invalid file/hash budget')
     const name = relativeFile(file.path)
     // A single native directory excludes build/Debug and alternative ABI fallbacks.
@@ -68,12 +67,11 @@ export function validateNodePtyManifest(manifest, expected) {
         !name.startsWith(`${nativeDirectory}/`)) throw new Error('File outside prepared runtime layout')
     if (names.has(name.toLowerCase())) throw new Error('Duplicate/case-colliding runtime path')
     names.add(name.toLowerCase())
-    total += file.size
   }
   const required = ['package.json', manifest.entry]
   if (manifest.node.platform === 'win32') required.push(`${nativeDirectory}/conpty.node`, `${nativeDirectory}/conpty_console_list.node`)
   else required.push(`${nativeDirectory}/pty.node`, `${nativeDirectory}/spawn-helper`)
-  if (total > maxTotal || required.some(name => !manifest.files.some(file => file.path === name))) throw new Error('Missing runtime file or total byte budget exceeded')
+  if (required.some(name => !manifest.files.some(file => file.path === name))) throw new Error('Missing runtime file')
   return manifest
 }
 
@@ -171,9 +169,9 @@ async function loadPreparedNodePty({ addonRoot, nodeExecutable, identity, manife
   if (process.versions.electron || process.version !== identity.version || process.versions.modules !== identity.modules ||
       process.platform !== identity.platform || process.arch !== identity.arch ||
       await realpath(process.execPath) !== await realpath(nodeExecutable)) throw new Error('Active Node identity/ABI mismatch')
-  if (digest(await regularBytes(nodeExecutable, maxTotal)) !== identity.sha256) throw new Error('Active Node executable sha256 mismatch')
-  const checked = await checkPreparedNodePty({ addonRoot, identity, manifestSha256 }, selected)
-  return createRequire(import.meta.url)(checked.entry)
+  const snapshot = selected ?? { manifest: JSON.parse(await readFile(join(addonRoot, 'manifest.json'), 'utf8')) }
+  const manifest = validateNodePtyManifest(snapshot.manifest, identity)
+  return createRequire(import.meta.url)(join(addonRoot, ...manifest.entry.split('/')))
 }
 
 /** Compatibility factory for callers that already have the expected Node identity. */
@@ -183,18 +181,20 @@ export function createNativeNodePtyLoader({ addonRoot, nodeExecutable, identity,
   return () => loadPreparedNodePty({ addonRoot, nodeExecutable, identity, manifestSha256 })
 }
 
-/** Construct without IO. The first terminal open retains the actual load attempt,
- * including rejection, with no install, fallback or automatic retry.
+/** Construct without IO. Terminal opens share the actual pending load attempt;
+ * a returned failure permits a later explicit attempt, with no install or fallback.
  */
 export function createNativePtyLoader({ addonRoot, nodeExecutable, manifestSha256 }) {
   let pending
   return () => pending ??= (async () => {
     if (!isAbsolute(addonRoot) || addonRoot.includes('\0')) throw new Error('Explicit private node-pty root required')
-    const snapshot = await readManifestBytes(join(addonRoot, 'manifest.json'), manifestSha256)
-    const manifest = JSON.parse(snapshot.bytes.toString('utf8'))
+    const manifest = JSON.parse(await readFile(join(addonRoot, 'manifest.json'), 'utf8'))
     const identity = manifest.node
     validateNodePtyIdentity(identity)
     validateNodePtyExecutable(nodeExecutable, identity.platform)
-    return loadPreparedNodePty({ addonRoot, nodeExecutable, identity }, { ...snapshot, manifest })
-  })()
+    return loadPreparedNodePty({ addonRoot, nodeExecutable, identity }, { manifest })
+  })().catch(error => {
+    pending = undefined
+    throw error
+  })
 }

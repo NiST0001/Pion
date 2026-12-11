@@ -29,7 +29,7 @@ keys! {
     ReflectionStrength => "reflection_strength", ReflectionRoughness => "reflection_roughness", BackgroundBlur => "background_blur",
     Exposure => "exposure", Sharpen => "sharpen", GlassDispersion => "glass_dispersion",
     UiBrightness => "ui_brightness", UiRed => "ui_red", UiGreen => "ui_green", UiBlue => "ui_blue", GlassBrightness => "glass_brightness",
-    UiLights => "ui_lights", GlassReflections => "glass_reflections",
+    UiLights => "ui_lights", GlassReflections => "glass_reflections", BlurQuality => "blur_quality",
 }
 
 pub fn supported(id: u64, control: Control) -> bool {
@@ -54,6 +54,7 @@ impl PanelValues {
             Opacity => self.glass_opacity = x, ReflectionStrength => self.reflection_strength = x,
             ReflectionRoughness => self.reflection_roughness = x, BackgroundBlur => self.background_blur = x,
             GlassDispersion => self.glass_dispersion = x,
+            BlurQuality => self.blur_quality = x as u32,
             UiBrightness => self.ui_brightness = x, GlassBrightness => self.glass_brightness = x,
             UiRed => self.ui_color[0] = x, UiGreen => self.ui_color[1] = x, UiBlue => self.ui_color[2] = x,
             UiLights => self.ui_lights = x != 0.0, GlassReflections => self.glass_reflections = x != 0.0,
@@ -108,6 +109,7 @@ mod tests {
         let mut overrides = UiOverrides::default();
         for (control, key, ordinal, value) in [
             (UiLights, "ui_lights", 37, 1.0), (GlassReflections, "glass_reflections", 38, 1.0),
+            (BlurQuality, "blur_quality", 39, 2.0),
         ] {
             assert_eq!(control as u32, ordinal);
             assert_eq!(control.key(), key);
@@ -146,7 +148,7 @@ mod tests {
         assert_eq!(overrides.resolve(100, &global).ui_color, global.ui_color);
         assert!(overrides.set(3002, UiRed, 0.5).is_err());
         assert!(overrides.set(100, GlassRed, 0.5).is_err());
-        assert!(overrides.set(100, UiGreen, 1.1).is_err());
+        assert!(overrides.set(100, UiGreen, 1.1).is_ok());
         for &c in persistent_controls() { assert!((c as u32) < 64); }
     }
     #[test]

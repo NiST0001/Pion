@@ -166,6 +166,46 @@ fn true_reselection_drops_the_previous_rail_before_b_has_any_history() {
 }
 
 #[test]
+fn complete_jump_keeps_context_target_through_full_but_retires_changed_root_or_sdk_target() {
+    let (front, work) = early(&[(FIRST, 0), (MIDDLE, 1), (TAIL, 3)]);
+    let gesture = HistoryReadingGesture { scope: 7, generation: 2 };
+    let guard = PageGuard::CompleteJump { gesture, ticket: ROOT };
+    let target = |id: &str| HistoryPlacement::Jump { entry_id: id.into() };
+    assert!(front.completed_read_ticket().is_none());
+    assert!(guard.complete_jump_current(Some(&front), &target(TAIL)), "first Context click is deliverable");
+    assert!(!guard.complete_jump_current(Some(&front), &target(FIRST)), "unloaded target stays in the rail's last-click slot");
+    let mut full = finish(work, true);
+    assert!(guard.complete_jump_current(Some(&full), &target(TAIL)));
+    assert!(guard.complete_jump_current(Some(&full), &target(FIRST)));
+    assert!(!guard.complete_jump_current(Some(&full), &target("missing")));
+    assert!(!guard.complete_jump_current(Some(&full), &HistoryPlacement::Bottom));
+    let changed_root = PageGuard::CompleteJump { gesture, ticket: ROOT + 1 };
+    assert!(!changed_root.complete_jump_current(Some(&full), &target(TAIL)));
+    full.invalidate_source();
+    assert!(!guard.complete_jump_current(Some(&full), &target(TAIL)));
+    assert!(!guard.complete_jump_current(None, &target(TAIL)));
+
+    let (_, work) = early(&[(FIRST, 0), (MIDDLE, 1), (TAIL, 3)]);
+    let full = finish(work, false);
+    assert!(!guard.complete_jump_current(Some(&full), &target(MIDDLE)), "Full proves this is an assistant");
+}
+
+#[test]
+fn complete_jump_rechecks_real_reading_gesture_and_only_supersedes_local_jump() {
+    let gesture = HistoryReadingGesture { scope: 7, generation: 2 };
+    let guard = PageGuard::CompleteJump { gesture, ticket: ROOT };
+    assert!(guard.reading_current(Some(gesture)));
+    assert!(!guard.reading_current(None), "hidden or unavailable view retires movement");
+    assert!(!guard.reading_current(Some(HistoryReadingGesture { generation: 3, ..gesture })));
+    assert!(!guard.reading_current(Some(HistoryReadingGesture { scope: 8, ..gesture })));
+    assert!(guard.accepts_jump(true), "new click replaces a local jump even before its first delivery");
+    assert!(!guard.accepts_jump(false));
+    for guard in [PageGuard::Jump(gesture), PageGuard::Bottom(gesture), PageGuard::Explicit] {
+        assert!(!guard.accepts_jump(true), "paged Jump, Preserve and Bottom keep their existing admission");
+    }
+}
+
+#[test]
 fn assistant_and_compaction_do_not_supply_the_second_sdk_user_landmark() {
     let (front, mut work) = early(&[(TAIL, 3)]);
     let nav = navigation(SELECTION);

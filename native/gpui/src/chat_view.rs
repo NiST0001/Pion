@@ -55,11 +55,6 @@ enum MarkdownActivation {
 
 #[derive(Clone)]
 struct MarkdownUrl(Rc<str>);
-impl MarkdownUrl {
-    fn parse(value: &str) -> Option<Self> {
-        pion_native_dev::history_projection::external_url(value).then(|| Self(Rc::from(value)))
-    }
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct MarkdownLinkScope {
@@ -621,6 +616,43 @@ struct PendingBottomInput {
     input: BottomInput,
 }
 
+/// One explicit jump in a measured window. The next pose is a trial until
+/// layout admits it; both visible-row layout and the scroll write use that pose.
+#[derive(Clone, Copy)]
+struct HistoryJumpMotion {
+    started: Instant,
+    duration: f64,
+    progress: f64,
+    expected: gpui::Point<Pixels>,
+    viewport: Bounds<Pixels>,
+    scale: f32,
+}
+
+impl HistoryJumpMotion {
+    fn step(previous: Option<Self>, now: Instant, old: gpui::Point<Pixels>, target: Pixels,
+        viewport: Bounds<Pixels>, scale: f32,
+    ) -> (Pixels, Option<Self>) {
+        if previous.is_some_and(|p| p.expected != old || p.viewport != viewport || p.scale != scale) {
+            return (old.y, None); // External scroll or layout owns the new pose.
+        }
+        let distance = f64::from(f32::from(target - old.y));
+        let mut motion = previous.unwrap_or_else(|| Self {
+            started: now, duration: (0.180 + distance.abs().sqrt() * 0.008).clamp(0.240, 0.480),
+            progress: 0., expected: old, viewport, scale,
+        });
+        let t = (now.saturating_duration_since(motion.started).as_secs_f64() / motion.duration).min(1.);
+        let progress = t * t * (3. - 2. * t);
+        // Incremental easing follows a remeasured target from the displayed pose.
+        if progress >= 1. { return (target, None); }
+        let fraction = (progress - motion.progress).max(0.) / (1. - motion.progress);
+        let y = old.y + px((distance * fraction) as f32);
+        if (target - y).abs() <= px(0.5 / scale) { return (target, None); }
+        motion.progress = progress;
+        motion.expected.y = y;
+        (y, Some(motion))
+    }
+}
+
 #[derive(Default)]
 struct HistoryViewport {
     #[cfg(test)]
@@ -630,6 +662,7 @@ struct HistoryViewport {
     reading_painted: bool,
     bottom_clip: Option<Bounds<Pixels>>,
     placement: Option<HistoryPlacement>,
+    jump_motion: Option<HistoryJumpMotion>,
     merge_placement: Option<MergePlacement>,
     reading_placement: Option<(u64, ReadingPlacement)>,
     gesture: HistoryReadingGesture,
@@ -686,7 +719,7 @@ impl HistoryViewport {
 
     fn finish_reading_paint(&mut self, generation: u64) {
         if self.generation != generation || !self.input_enabled { return; }
-        self.reading_painted = self.measured.as_ref().is_some_and(|m| m.reading.is_some());
+        self.reading_painted = self.jump_motion.is_none() && self.measured.as_ref().is_some_and(|m| m.reading.is_some());
         if let Some((_, receipt @ ReadingPlacement::Prepared(..))) = &mut self.reading_placement
             && let ReadingPlacement::Prepared(_, result) = std::mem::replace(receipt,
                 ReadingPlacement::Finished(HistoryReadingPlacementResult::Retired))
@@ -695,15 +728,21 @@ impl HistoryViewport {
         }
     }
 
+    fn cancel_jump_motion(&mut self) {
+        if self.jump_motion.take().is_some() { self.placement = None; }
+    }
+
     fn retire_placements(&mut self) {
         self.invalidate();
         self.placement = None;
+        self.jump_motion = None;
         self.merge_placement = None;
         self.reading_placement = None;
     }
 
     fn enter_follow(&mut self) {
         self.following = true;
+        self.jump_motion = None;
         self.wheel_to_bottom = false;
         self.merge_placement = None;
         self.pending_bottom_input = None;
@@ -776,6 +815,7 @@ impl HistoryViewport {
         self.pending_bottom_input = None;
         self.reading_placement = None;
         self.placement = None;
+        self.jump_motion = None;
         self.merge_placement = None;
         true
     }
@@ -918,6 +958,7 @@ pub struct ChatView {
     history_focus: Option<gpui::FocusHandle>,
     history_rail: Option<history_rail::Projection>,
     history_rail_state: Rc<RefCell<history_rail::State>>,
+    history_preview_glass: OverlayGlass,
     transcript_selection: Option<TranscriptSelection>,
     status_anchor: Option<f64>,
     status_immediate: bool,
@@ -1127,7 +1168,10 @@ impl ChatView {
         state.invalidate();
         if !backend.reading.as_ref().zip(reading.as_ref()).is_some_and(|(old, next)| old.same_branch(next)) {
             state.reading_placement = None;
-            if matches!(state.placement, Some(HistoryPlacement::Jump { .. })) { state.placement = None; }
+            if matches!(state.placement, Some(HistoryPlacement::Jump { .. })) {
+                state.placement = None;
+                state.jump_motion = None;
+            }
         } else if let Some((_, receipt @ ReadingPlacement::Prepared(..))) = &mut state.reading_placement
             && let ReadingPlacement::Prepared(target, _) = std::mem::replace(receipt,
                 ReadingPlacement::Finished(HistoryReadingPlacementResult::Retired))
@@ -1288,6 +1332,7 @@ impl ChatView {
         viewport.pending_bottom_input = None;
         if placement == HistoryPlacement::FollowBottom { viewport.retire_edge(); }
         else { viewport.edge_input = None; viewport.edge_armed = false; }
+        viewport.jump_motion = None;
         viewport.placement = Some(placement);
         viewport.merge_placement = None;
         viewport.reading_placement = None;
@@ -1319,18 +1364,26 @@ impl ChatView {
         }
     }
 
+    pub(crate) fn set_history_prefs(&mut self, preferences: &pion_native_dev::p7_display::Preferences) -> bool {
+        self.history_rail_state.borrow_mut().set_preferences(preferences)
+    }
+
     pub(crate) fn set_history_rail(&mut self, rail: Option<history_rail::Projection>) -> bool {
         match (&self.history_rail, &rail) {
             (None, None) => return false,
             (Some(old), Some(new)) if old.same(new) => return false,
             (Some(old), next) if next.as_ref().is_none_or(|new| new.selection != old.selection) => {
-                *self.history_rail_state.borrow_mut() = history_rail::State::default();
+                self.history_rail_state.borrow_mut().reset();
             }
             _ => {}
         }
-        if self.history_rail.as_ref().map(|p| (p.selection, p.ticket)) != rail.as_ref().map(|p| (p.selection, p.ticket)) {
-            if let Some(layout) = self.history_viewport.borrow_mut().rail_layout.as_mut() { layout.rail_valid = false; }
+        let owner_changed = self.history_rail.as_ref().map(|p| (p.selection, p.ticket))
+            != rail.as_ref().map(|p| (p.selection, p.ticket));
+        let mut state = self.history_viewport.borrow_mut();
+        if owner_changed || rail.as_ref().is_some_and(|p| p.busy || p.active == history_rail::ActiveEntry::SourcePending) {
+            state.cancel_jump_motion();
         }
+        if owner_changed && let Some(layout) = state.rail_layout.as_mut() { layout.rail_valid = false; }
         self.history_rail = rail;
         true
     }
@@ -1441,6 +1494,7 @@ impl ChatView {
         state.wheel_to_bottom = false;
         state.pending_bottom_input = None;
         state.placement = None;
+        state.jump_motion = None;
         state.merge_placement = None;
         state.reading_placement = Some((token, ReadingPlacement::Pending(placement)));
         true
@@ -1494,6 +1548,7 @@ impl ChatView {
     pub(crate) fn retire_history_placement(&mut self) {
         self.set_activity_turn(None);
         self.history_rail_state.borrow_mut().retire();
+        self.history_preview_glass.set(None);
         self.turn_cards.borrow_mut().clear();
         self.turn_card_anchor = None;
         if let Some(scroll) = self.backend_scroll.get(&(self.bot_mode, self.route.clone())) { scroll.smooth.cancel(); }
@@ -1697,6 +1752,7 @@ impl ChatView {
     }
 
     pub fn suspend_status(&mut self) {
+        self.history_viewport.borrow_mut().cancel_jump_motion();
         for scroll in self.backend_scroll.values() { scroll.smooth.set_animation_enabled(false); }
         self.session_feedback.clear();
         self.status_anchor.take();
@@ -1913,6 +1969,7 @@ impl ChatView {
             let (generation, scope) = {
                 let mut viewport = self.history_viewport.borrow_mut();
                 if blocked {
+                    viewport.jump_motion = None;
                     viewport.placement = None;
                     viewport.merge_placement = None;
                     viewport.reading_placement = None;
@@ -2032,6 +2089,10 @@ impl ChatView {
         scroll_region("chat-history", &view.transcript, blocked, history_rail::transcript_column(messages)).flex_1().min_h(px(0.))
     }
 
+    pub(crate) fn history_preview_glass(&self) -> OverlayGlass { self.history_preview_glass.clone() }
+
+    pub(crate) fn history_preview_allowed(&self) -> Rc<Cell<bool>> { self.history_rail_state.borrow().preview_allowed() }
+
     pub(super) fn reserves_history_navigation(&self) -> bool { self.backend.is_some() && !self.bot_mode }
 
     /// Mount as a pane sibling of the transcript and Composer, not inside the
@@ -2039,12 +2100,13 @@ impl ChatView {
     pub(super) fn history_navigation(&self, frame: &ChatGlassFrame, forced: bool, blocked: bool,
         owner: gpui::WeakEntity<crate::composer_view::MainView>,
     ) -> Option<history_rail::Rail> {
+        self.history_rail_state.borrow_mut().bind_preview_glass(self.history_preview_glass.clone());
         let viewport = self.history_viewport.clone();
         let state = viewport.borrow();
         let ready = !blocked && self.backend.as_ref().is_some_and(|b| b.history == BackendHistory::Ready);
         let Some(projection) = self.history_rail.as_ref().filter(|p|
             ready && p.index.landmarks.len() >= 2 && state.selection == Some(p.selection)) else {
-            *self.history_rail_state.borrow_mut() = history_rail::State::default();
+            self.history_rail_state.borrow_mut().reset();
             return None;
         };
         let generation = state.generation;
@@ -2053,7 +2115,9 @@ impl ChatView {
         Some(history_rail::Rail { projection: projection.clone(), state: self.history_rail_state.clone(), forced,
             frame: frame.clone(), gesture: Rc::new(move |window, cx| {
                 let state = viewport.borrow();
-                if state.generation != generation || !state.input_enabled || state.edge_pending { return None; }
+                // The button identifies an indexed SDK user, not a pixel in the body.
+                // Accept the intent during remeasurement; placement still needs an exact, visible target.
+                if state.generation != generation || !state.rail_visible || state.edge_pending { return None; }
                 let gesture = state.gesture;
                 drop(state);
                 owner.update(cx, |view, cx| {
@@ -2485,7 +2549,9 @@ fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle, blocked: 
                     state.edge_input = None;
                 }
                 let toward_bottom = edge == HistoryEdge::Bottom;
-                if !preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window) {
+                // A changing extent retires a wheel spring before its first host tick.
+                // Apply this packet to the tracked viewport now while rows are remeasuring.
+                if state.input_enabled && !preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window) {
                     state.wheel_to_bottom = toward_bottom;
                 } else {
                     input.scroll_by(delta.y);
@@ -3091,7 +3157,7 @@ mod tests {
             .split("/// Wheel/keyboard/scrollbar receipts").next().unwrap();
         assert!(wheel.contains("state.record_input(input.scope)"));
         assert!(wheel.contains("state.directed_input(&input.handle, edge, stroke)"));
-        assert!(wheel.contains("!preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window)"));
+        assert!(wheel.contains("state.input_enabled && !preedit && !cx.reduce_motion() && input.smooth.host_wheel(event, window)"));
         let advance = source.split("pub fn advance_status(").nth(1).unwrap().split("pub fn replay_status").next().unwrap();
         assert!(advance.contains("smooth.advance_host("));
         assert!(advance.contains("state.measure_edge_input(handle)"));

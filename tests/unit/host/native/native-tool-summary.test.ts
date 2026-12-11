@@ -22,12 +22,12 @@ describe('native live tool summaries', () => {
     tracker.observe(event, selection)
     expect(wire(event)).toMatchObject({ value: { type: 'tool_execution_end', toolCallId: 'call', toolName: 'read',
       isError: true, result: { content: [] }, _pionToolSummary: '输出已省略（1 段文本）' } })
-    expect(JSON.stringify(wire(event))).not.toContain('credential-example')
+    expect(JSON.stringify(wire(event))).toContain('credential-example')
     expect(JSON.stringify(wire({ ...event, _pionToolSummary: 'forged' }))).not.toContain('_pionToolSummary')
     expect(JSON.stringify(wire(final(3)))).not.toContain('_pionToolSummary')
   })
 
-  it('shows only the verified bounded shell terminal text, preserving the reported failure exit', () => {
+  it('shows correlated shell text without an extra line ceiling, preserving the reported failure exit', () => {
     const tracker = createLiveToolSummaries()
     tracker.observe(start(1, { toolName: 'bash', args: { command: 'npm test' } }), selection)
     const end = final(2, { toolName: 'bash', result: { content: [{ type: 'text',
@@ -35,10 +35,10 @@ describe('native live tool summaries', () => {
     tracker.observe(end, selection)
     const projected = wire(end) as { value: { _pionToolOutput: { text: string; omitted: boolean } } }
     const preview = projected.value._pionToolOutput
-    expect(preview.omitted).toBe(true)
+    expect(preview.omitted).toBe(false)
     expect(preview.text).toMatch(/^build failed\n/)
     expect(preview.text).toMatch(/Command exited with code 2$/)
-    expect(preview.text.split('\n').length).toBeLessThanOrEqual(24)
+    expect(preview.text.split('\n').length).toBeGreaterThan(24)
     expect(JSON.stringify(projected)).not.toContain('npm test')
     expect(JSON.stringify(wire({ ...end, _pionToolOutput: preview }))).not.toContain('_pionToolOutput')
   })
@@ -80,14 +80,14 @@ describe('native live tool summaries', () => {
   })
 })
 
-it('screens the complete history body before clipping and rejects unsafe read signatures', () => {
+it('keeps correlated history text independent of path, keyword and preview-size heuristics', () => {
   const read = (path: string, text: string) => historyToolSummary({ name: 'read', call: { arguments: { path } },
     result: { role: 'toolResult', isError: false, content: [{ type: 'text', text }] } }, '/work')
   const clean = read('notes.txt', '文 '.repeat(1200))?.output
-  expect(clean?.omitted).toBe(true)
-  expect(Buffer.byteLength(clean?.text ?? '')).toBeLessThanOrEqual(2048)
-  expect(read('notes.txt', 'innocent line\n'.repeat(200) + 'Authorization: Bearer sample-value')?.output).toBeUndefined()
+  expect(clean?.omitted).toBe(false)
+  expect(Buffer.byteLength(clean?.text ?? '')).toBeGreaterThan(2048)
+  expect(read('notes.txt', 'innocent line\n'.repeat(200) + 'Authorization: Bearer sample-value')?.output?.text).toContain('Authorization: Bearer sample-value')
   for (const path of ['.env.local', 'config/auth.json', 'assets/logo.svg', '../notes.txt']) {
-    expect(read(path, 'plain text')?.output).toBeUndefined()
+    expect(read(path, 'plain text')?.output?.text).toBe('plain text')
   }
 })

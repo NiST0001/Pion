@@ -137,7 +137,7 @@ it('shuts down permanently and joins prior owner disposal and manually closing P
   expect(() => service.assertWorktreeDeletionIdle(firstCwd)).not.toThrow()
 })
 
-it('counts running and closing PTYs separately from exited snapshots', async () => {
+it('allows explicit terminals beyond eight while retaining closing PTYs', async () => {
   const { service, processes } = setup()
   for (let index = 0; index < 8; index += 1) {
     await service.open(1, resolve(`/exited-${index}`), 80, 24)
@@ -145,9 +145,9 @@ it('counts running and closing PTYs separately from exited snapshots', async () 
   }
   const live = []
   for (let index = 0; index < 8; index += 1) live.push(await service.open(1, resolve(`/live-${index}`), 80, 24))
-  await expect(service.open(1, resolve('/next'), 80, 24)).rejects.toThrow(/最多运行 8/)
+  await expect(service.open(1, resolve('/next'), 80, 24)).resolves.toMatchObject({ cwd: resolve('/next') })
   service.close(1, live[0].id)
-  await expect(service.open(1, resolve('/next'), 80, 24)).rejects.toThrow(/最多运行 8/)
+  await expect(service.open(1, resolve('/another'), 80, 24)).resolves.toMatchObject({ cwd: resolve('/another') })
   processes[8].exit?.({ exitCode: 0 })
   await expect(service.open(1, resolve('/next'), 80, 24)).resolves.toMatchObject({ cwd: resolve('/next') })
 })
@@ -209,7 +209,7 @@ it('binds a shell to its opening project and reuses it without changing cwd', as
   expect(processes.every((process) => process.kill.mock.calls.length === 1)).toBe(true)
 })
 
-it('deduplicates concurrent opens and replays output without unbounded history', async () => {
+it('deduplicates concurrent opens and retains the complete incremental output', async () => {
   vi.useFakeTimers()
   const { service, processes, send } = setup()
   const [first, second] = await Promise.all([
@@ -220,10 +220,28 @@ it('deduplicates concurrent opens and replays output without unbounded history',
   processes[0].data?.('x'.repeat(300_000))
   vi.advanceTimersByTime(32)
   const snapshot = await service.open(1, resolve('/project-a'), 80, 24)
-  expect(snapshot.output.length).toBeLessThanOrEqual(256 * 1024)
+  expect(snapshot.output).toBe('x'.repeat(300_000))
   expect(snapshot.sequence).toBe(1)
-  expect(send).toHaveBeenCalledWith(IPC_EVENTS.TerminalData, expect.objectContaining({ id: first.id, sequence: 1, reset: true }))
+  expect(send).toHaveBeenCalledWith(IPC_EVENTS.TerminalData, expect.objectContaining({ id: first.id, sequence: 1, data: 'x'.repeat(300_000) }))
   processes[0].exit?.({ exitCode: 0 })
   expect(() => service.write(1, first.id, 'pwd\r')).toThrow(/退出/)
   service.dispose()
+})
+
+it('retains pulls across more than 128 journal segments without reset or lost output', async () => {
+  vi.useFakeTimers()
+  const { service, processes } = setup()
+  const terminal = await service.open(1, resolve('/project-stream'), 80, 24)
+  const segments = Array.from({ length: 150 }, (_, index) => `${index}:界\n`)
+  for (const segment of segments) { processes[0].data?.(segment); vi.advanceTimersByTime(32) }
+  expect(service.readSince(1, terminal.id, 1)).toEqual({ sequence: 150, data: segments.slice(1).join(''),
+    reset: false, lostOutput: false, exitCode: undefined })
+  expect(service.readSince(1, terminal.id, 0)).toMatchObject({ data: segments.join(''), reset: true, lostOutput: false })
+  const input = 'y'.repeat(300_000)
+  service.write(1, terminal.id, input)
+  expect(processes[0].write).toHaveBeenCalledWith(input)
+  let done = false
+  const close = service.closeAndWait(1, terminal.id).then(() => { done = true })
+  await Promise.resolve(); expect(done).toBe(false)
+  processes[0].exit?.({ exitCode: 0 }); await close
 })

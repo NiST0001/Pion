@@ -7,6 +7,8 @@ import { parseAgentSidecarOptions } from '../../../../src/host/agent-sidecar-opt
 
 const fs = vi.hoisted(() => ({ lstat: vi.fn(), open: vi.fn(), readdir: vi.fn(), realpath: vi.fn() }))
 vi.mock('node:fs/promises', () => fs)
+const addon = vi.hoisted(() => ({ load: vi.fn() }))
+vi.mock('node:module', () => ({ createRequire: () => addon.load }))
 const root = join(parse(process.cwd()).root, 'private pty')
 const manifestPath = join(root, 'manifest.json')
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
@@ -34,7 +36,7 @@ function deferred() {
 }
 
 describe('explicit native PTY loader', () => {
-  it('does no IO at construction and retains a failed attempt without require retries', async () => {
+  it('does no IO at construction, shares actual pending and allows explicit retry after failure', async () => {
     const failure = new Error('manifest unavailable')
     fs.lstat.mockRejectedValue(failure)
     const load = createNativePtyLoader({ addonRoot: root, nodeExecutable: join(root, 'node') })
@@ -43,11 +45,11 @@ describe('explicit native PTY loader', () => {
     expect(load()).toBe(first)
     await expect(first).rejects.toBe(failure)
     await expect(load()).rejects.toBe(failure)
-    expect(fs.lstat).toHaveBeenCalledTimes(1)
+    expect(fs.lstat).toHaveBeenCalledTimes(2)
     expect(fs.open).not.toHaveBeenCalled()
   })
 
-  it('awaits close and re-reads the actual manifest after checking the Node hash', async () => {
+  it('awaits manifest close and loads the ABI-compatible entry without repeated hash scans', async () => {
     const executable = Buffer.from('fixture executable bytes')
     const nativeDirectory = 'build/Release'
     const binaryNames = process.platform === 'win32' ? ['conpty.node', 'conpty_console_list.node'] : ['pty.node', 'spawn-helper']
@@ -79,9 +81,10 @@ describe('explicit native PTY loader', () => {
       expect(fs.realpath).not.toHaveBeenCalled()
     } finally { release.resolve() }
 
-    await expect(first).rejects.toThrow('Manifest sha256 mismatch')
-    expect(fs.open.mock.calls.map(([path]) => path)).toEqual([manifestPath, process.execPath, manifestPath])
-    expect(changedManifest.handle.close).toHaveBeenCalledTimes(1)
+    await expect(first).resolves.toBeUndefined()
+    expect(addon.load).toHaveBeenCalledExactlyOnceWith(join(root, 'lib', 'index.js'))
+    expect(fs.open.mock.calls.map(([path]) => path)).toEqual([manifestPath])
+    expect(changedManifest.handle.close).not.toHaveBeenCalled()
     expect(fs.readdir).not.toHaveBeenCalled()
   })
 })

@@ -1,7 +1,5 @@
 import { Buffer, constants as bufferConstants } from 'node:buffer'
 import { deflate, inflate } from 'node:zlib'
-import { assertGeneratedPngData } from '../../../main/agent/png-validation'
-import { inspectRasterImage } from '../../../shared/tool-images'
 import { NATIVE_ATTACHMENT_PREVIEW_LIMITS as L } from '../../../shared/desktop-protocol/native-attachment-preview'
 
 export interface NativePreviewRaster { width: number; height: number; rgba: Uint8Array }
@@ -14,38 +12,32 @@ function paeth(a: number, b: number, c: number): number {
   return da <= db && da <= dc ? a : db <= dc ? b : c
 }
 /** Full sample reconstruction, including packed/16-bit samples and Adam7.
- * Reuses the original bounded CRC/metadata/zlib validator; only pixels survive.
+ * Parses sample layout once and returns only pixels.
  * This renderer uses PNG sample values, with no ICC/profile transformations. */
-export async function decodeNativePreviewPng(input: Uint8Array, thumbnailOnly = false): Promise<NativePreviewRaster> {
+export async function decodeNativePreviewPng(input: Uint8Array, _thumbnailOnly = false): Promise<NativePreviewRaster> {
   const bytes = Buffer.from(input)
-  const dimensions = inspectRasterImage(bytes, 'image/png', {
-    maxDimension: thumbnailOnly ? L.dimension : Number.MAX_SAFE_INTEGER,
-    maxPixels: thumbnailOnly ? L.dimension ** 2 : Number.MAX_SAFE_INTEGER, allowCompressedPngMetadata: true
-  })
-  if (!dimensions || bytes.length > (thumbnailOnly ? L.bytes : L.sourceBytes)) return invalid()
-  // Source attachments use the runtime's actual allocation limits. Generated
-  // image validation keeps its original fixed policy through the default API.
-  assertGeneratedPngData(bytes, dimensions, thumbnailOnly ? undefined : {
-    maxDimension: Number.MAX_SAFE_INTEGER,
-    maxPixels: Math.floor(bufferConstants.MAX_LENGTH / 4),
-    maxInflatedBytes: bufferConstants.MAX_LENGTH,
-  })
+  if (bytes.length < 33 || !bytes.subarray(0, 8).equals(signature)
+    || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') return invalid()
+  const dimensions = { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
   const depth = bytes[24], color = bytes[25]
+  const depths: Record<number, number[]> = { 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] }
+  if (!depths[color]?.includes(depth) || bytes[26] !== 0 || bytes[27] !== 0 || bytes[28] > 1
+    || !dimensions.width || !dimensions.height
+    || dimensions.width * dimensions.height > Math.floor(bufferConstants.MAX_LENGTH / 4)) return invalid()
   const channels = color === 0 || color === 3 ? 1 : color === 2 ? 3 : color === 4 ? 2 : 4
   const bpp = Math.max(1, Math.ceil(depth * channels / 8))
   let palette = Buffer.alloc(0), transparency = Buffer.alloc(0)
   const compressed: Buffer[] = []
   for (let offset = 8; offset < bytes.length;) {
+    if (offset + 12 > bytes.length) invalid()
     const length = bytes.readUInt32BE(offset), kind = bytes.toString('ascii', offset + 4, offset + 8)
+    if (length > bytes.length - offset - 12) invalid()
     const data = bytes.subarray(offset + 8, offset + 8 + length)
-    if (thumbnailOnly && !['IHDR', 'IDAT', 'IEND'].includes(kind)) invalid()
     if (kind === 'PLTE') palette = data
     if (kind === 'tRNS') transparency = data
     if (kind === 'IDAT') compressed.push(data)
     offset += length + 12
   }
-  // Derived output is a single fixed RGBA8 representation without metadata.
-  if (thumbnailOnly && (depth !== 8 || color !== 6 || bytes[28] !== 0)) invalid()
   const passes = (bytes[28] ? PASSES : [[0, 0, 1, 1]]).map(([x, y, dx, dy]) => ({
     x, y, dx, dy, width: Math.max(0, Math.ceil((dimensions.width - x) / dx)),
     height: Math.max(0, Math.ceil((dimensions.height - y) / dy))
@@ -67,6 +59,7 @@ export async function decodeNativePreviewPng(input: Uint8Array, thumbnailOnly = 
     let previous = -1
     for (let y = 0; y < pass.height; y++) {
       const filter = decoded[offset++], start = offset
+      if (filter > 4) invalid()
       for (let i = 0; i < rowBytes; i++) {
         const a = i < bpp ? 0 : decoded[start + i - bpp]
         const b = previous < 0 ? 0 : decoded[previous + i]
@@ -125,7 +118,7 @@ function chunk(kind: string, data: Buffer): Buffer {
 }
 export async function encodeNativePreviewPng({ width, height, rgba }: NativePreviewRaster, level?: number): Promise<Uint8Array> {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1
-    || width > L.dimension || height > L.dimension || rgba.length !== width * height * 4) invalid()
+    || rgba.length !== width * height * 4) invalid()
   const scanlines = Buffer.alloc(height * (width * 4 + 1))
   for (let y = 0; y < height; y++) scanlines.set(rgba.subarray(y * width * 4, (y + 1) * width * 4), y * (width * 4 + 1) + 1)
   const compressed = await new Promise<Buffer>((resolve, reject) => {
@@ -134,7 +127,5 @@ export async function encodeNativePreviewPng({ width, height, rgba }: NativePrev
   const header = Buffer.alloc(13)
   header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 6
   const png = Buffer.concat([signature, chunk('IHDR', header), chunk('IDAT', compressed), chunk('IEND', Buffer.alloc(0))])
-  // Single encode attempt. Complex images may exceed the fixed wire budget.
-  if (png.length > L.bytes) throw new Error('Native attachment preview exceeds byte budget')
   return png
 }

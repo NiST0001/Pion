@@ -27,10 +27,15 @@ pub(super) fn register(window: &Window, cx: &mut App, window_state: &Graphics,
             let material = match state.draw(&mut frame) {
                 Ok(material) => material,
                 Err(error) => {
-                    state.fail(error.clone());
-                    drop(state);
-                    shutdown::request(&frame_state, &frame_app);
-                    anyhow::bail!(error);
+                    if state.gpu_identity_changed || state.gpu_errors.as_ref().is_some_and(|errors| errors.completion_error().is_some()) {
+                        state.fail(error.clone());
+                        drop(state);
+                        shutdown::request(&frame_state, &frame_app);
+                        anyhow::bail!(error);
+                    }
+                    eprintln!("[pion-native] frame skipped: {error}");
+                    if frame.phase == FramePhase::Underlay { clear_frame(&mut frame); }
+                    return Ok(());
                 }
             };
             let (width, height) = frame.size;
@@ -116,10 +121,7 @@ impl AcceptedUnderlay {
         }
         let extent = target.size();
         let format = target.format();
-        // Limit retained swapchain-format colour to 32 MiB (including 4K RGBA8).
-        let fits = format.block_copy_size(None).is_some_and(|bytes|
-            u64::from(extent.width) * u64::from(extent.height) * u64::from(bytes) <= 32 * 1024 * 1024);
-        if !cacheable || !fits || !target.usage().contains(wgpu::TextureUsages::COPY_DST) {
+        if !cacheable || !target.usage().contains(wgpu::TextureUsages::COPY_DST) {
             *self = Self::default();
             return render(target, view).map(|()| false);
         }
@@ -219,6 +221,8 @@ impl GraphicsState {
                     width: m.bounds.size.width.into(), height: m.bounds.size.height.into(),
                     viewport_width: viewport[0], viewport_height: viewport[1], corner_radius: m.corner_radius,
                 });
+                renderer.set_composer_clip(measured.map(|m| [m.clip.left().into(), m.clip.top().into(),
+                    m.clip.right().into(), m.clip.bottom().into()]))?;
                 let control = self.attachment.borrow();
                 let ui_material = measured.filter(|_| !self.oneiron).and(control.geometry).map_or(UiMaterialSnapshot::default(), |geometry| {
                     let button = geometry.glass;
@@ -261,13 +265,13 @@ impl GraphicsState {
                 // The first empty snapshot still retires any default renderer inputs.
                 let chat = self.chat_frame.borrow();
                 let dividers = self.divider_glass.get();
-                let overlays = [self.project_glass.get(), self.media_glass.get(), self.session_menu_glass.get()];
+                let overlays = [self.project_glass.get(), self.media_glass.get(), self.session_menu_glass.get(), self.history_preview_glass.get()];
                 let popup = if Renderer::FOREGROUND_TRANSCRIPT_OPTICS && self.oneiron && !self.preferences.forced_colors
                     && !self.panel.is_open() && self.active && !self.closing {
                     single_popup(overlays)
                 } else { None };
                 // Geometry keeps its foreground depth even when replay has no
-                // sole admitted owner. Each face occupies one of the same 64 slots.
+                // sole admitted owner. Every class shares content_glass::MAX_LAYERS slots.
                 let overlays_front = foreground_faces(self.selected_session_glass.get(), overlays);
                 let legacy_front_count = overlays_front.iter().filter(|(surface, _)| surface.is_some()).count();
                 let cards = self.session_card_glass.borrow();
@@ -303,35 +307,45 @@ impl GraphicsState {
                 }, |lights| renderer.set_ui_lights(lights))?;
                 // Query dirty state after all producer updates. Renderer owns optical,
                 // display, and capture invalidation; a moving lamp is still dirty.
-                let source = popup.and_then(|(popup, expected_front_count)| {
+                let source = measured.filter(|face| face.over_transcript && composer_active && !forced)
+                    .and_then(|face| frame.set_transcript_glass(
+                        gpui_wgpu::TranscriptGlass { bounds: face.clip,
+                            chamfer: px(face.corner_radius).min(face.clip.size.width.min(face.clip.size.height) * 0.5) },
+                        self.scale, |bytes| renderer.admits_transcript_source(bytes)));
+                let foreground_source = popup.and_then(|(popup, expected_front_count)| {
                     let bounds = popup_replay_bounds(popup)?;
                     // Resolve the actual guide ID after renderer clipping/packing.
                     // Count both kinds of submitted Raised faces and the legacy
                     // suffix. Any renderer cull still makes ownership ambiguous.
                     let id = renderer.foreground_transcript_owner(expected_front_count)?;
-                    frame.set_foreground_glass(bounds, self.scale, id,
-                        |bytes| renderer.admits_foreground_transcript_source(bytes, id)).map(|rect| (rect, id))
-                })
-                    .or_else(|| measured.filter(|face| face.over_transcript && composer_active && !forced)
-                        .and_then(|face| frame.set_transcript_glass(
-                            gpui_wgpu::TranscriptGlass { bounds: face.bounds, chamfer: px(face.corner_radius) },
-                            self.scale, |bytes| renderer.admits_transcript_source(bytes)).map(|rect| (rect, 0))));
+                    frame.add_foreground_glass(bounds, self.scale, id,
+                        |rect, _| renderer.admits_glass_sources(source, None, Some((rect, id))))
+                        .map(|rect| (rect, id))
+                });
                 let bar_source = topbar.replay_crop.filter(|_| self.oneiron && !forced)
                     .and_then(|bounds| frame.add_topbar_glass(bounds, self.scale,
-                        |rect, _| renderer.admits_topbar_transcript_source(rect, source)));
+                        |rect, _| renderer.admits_glass_sources(source, Some(rect), foreground_source)));
                 // Never replay a resolved status-tick cache containing an old transcript.
-                let dirty = source.is_some() || bar_source.is_some() || renderer.had_transcript_source() || renderer.needs_frame(moving);
+                let dirty = source.is_some() || bar_source.is_some() || foreground_source.is_some() || renderer.had_transcript_source() || renderer.needs_frame(moving);
                 let cacheable = !dirty && !self.lights_need_prepaint && self.static_wallpaper && self.status_animating && !forced
                     && !self.page_animating && !sidebar.animating && !topbar.animating
                     && !control.needs_frame() && !self.panel.is_open()
                     && frame.target.format().block_copy_size(None).is_some_and(|stride|
                         renderer.admits_host_frame_image(u64::from(frame.size.0) * u64::from(frame.size.1) * u64::from(stride)));
                 let scale = self.scale;
+                let composited_guide = renderer.transcript_guide_view();
                 let (context, target, view) = (frame.context, frame.target, frame.view);
                 let reused = self.underlay.draw(&context.device, &context.queue, target, view, cacheable, dirty,
-                    |target, view| if source.is_some() || bar_source.is_some() {
-                        renderer.render_into_with_local_replays(moving, &PanelDraw::default(), scale, forced, target, view,
-                            source, bar_source, |encoder, source| frame.paint_transcript_source(encoder, source).map_err(|e| format!("{e:#}")))?;
+                    |target, view| if source.is_some() || bar_source.is_some() || foreground_source.is_some() {
+                        renderer.render_into_with_glass_sources(moving, &PanelDraw::default(), scale, forced, target, view,
+                            source, bar_source, foreground_source, |encoder, source, band| {
+                                if let Some(guide) = &composited_guide {
+                                    frame.paint_transcript_source_for_composited(band, encoder, source, guide,
+                                        if band == 4 { 3 } else { 0 }).map_err(|e| format!("{e:#}"))
+                                } else {
+                                    frame.paint_transcript_source_for(encoder, source, band).map_err(|e| format!("{e:#}"))
+                                }
+                            })?;
                         let (hdr, guide, reflected) = renderer.transcript_planes().ok_or("missing accepted replay optics")?;
                         frame.finish_transcript_glass(hdr, guide, reflected);
                         Ok(())
@@ -363,7 +377,7 @@ impl GraphicsState {
                     self.pending_reflections.as_ref(), renderer.selected_target() == 0);
                 let mut panel = self.panel.draw(self.logical_size, &values, self.preferences.forced_colors);
                 let status = if self.panel_edit_notice.is_some() { self.panel_edit_notice }
-                    else if self.ui_store.error().is_some() { Some("设置读取失败，保存已停用") }
+                    else if self.ui_store.error().is_some() { Some("设置读取失败，可修复后重新保存") }
                     else if self.ui_store.disabled() { Some("设置保存未启用") }
                     else if self.ui_save_error.is_some() { Some("设置保存失败，后续修改可重试") }
                     else { None };
@@ -423,6 +437,11 @@ fn sync_layout_list<T: Copy + PartialEq>(previous: &mut Option<Vec<T>>, items: i
 mod tests {
     use super::*;
     use pion_raytrace_lab::renderer::RenderOptions;
+
+    #[test]
+    fn host_and_renderer_share_the_complete_visible_glass_capacity() {
+        assert_eq!(crate::controls::content_glass::MAX_LAYERS, Renderer::MAX_LAYOUT_GLASS);
+    }
 
     #[test]
     fn unchanged_ordered_layout_skips_publication_and_failed_updates_do_not_commit() {

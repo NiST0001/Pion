@@ -7,10 +7,6 @@ use crate::agent_wire::{AgentMethod, Response};
 
 const MAX: u64 = 9_007_199_254_740_991;
 
-/// Match the host's string-length budget (UTF-16 code units).
-pub fn valid_reply_length(value: &str) -> bool {
-    value.encode_utf16().take(16_001).count() <= 16_000
-}
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Challenge { pub request_id: String, pub method: String, pub title: String, pub secret: bool, pub options: Option<Vec<String>> }
@@ -59,8 +55,7 @@ impl DeviceCodeReveal {
         let reply: Self = serde_json::from_value(payload).ok()?;
         let code = &reply.user_code;
         (identity == (reply.operation_id.as_str(), reply.device_code_id.as_str())
-            && code.len() <= 32 && code.split('-').all(|part| !part.is_empty()
-                && part.bytes().all(|b| b.is_ascii_alphanumeric())))
+            && !code.is_empty())
             .then_some(reply.user_code)
     }
 }
@@ -111,7 +106,7 @@ impl Transport {
             && match &p.public_args { Some(args) => params["args"] == *args, None =>
                 params["args"].as_object().is_some_and(|args| args.len() == 3)
                 && p.operation_id.is_some() && p.request_id.is_some()
-                && params["args"]["value"].as_str().is_some_and(valid_reply_length) })
+                && params["args"]["value"].is_string() })
     }
     pub fn receive(&mut self, response: &Response) -> Option<Result<Value, ()>> {
         let p = self.pending.get(&response.ticket)?;

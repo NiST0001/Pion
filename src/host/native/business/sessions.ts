@@ -71,7 +71,7 @@ function rowsFor(cwd: string, rows: readonly NativeP4SessionRow[]): NativeP4Sess
   const seen = new Set<string>()
   return rows.map(row => {
     if (row.cwd !== cwd || !exactPath(row.path) || seen.has(row.path)
-      || (row.title !== undefined && (typeof row.title !== 'string' || row.title.includes('\0')))) throw new Error('Invalid exact-cwd discovery snapshot')
+      || (row.title !== undefined && typeof row.title !== 'string')) throw new Error('Invalid exact-cwd discovery snapshot')
     seen.add(row.path)
     if ((row.sessionId !== undefined && (typeof row.sessionId !== 'string' || !row.sessionId || row.sessionId.includes('\0')))
       || (row.temporary !== undefined && typeof row.temporary !== 'boolean') || (row.deleting !== undefined && typeof row.deleting !== 'boolean')) throw new Error('Invalid session source receipt')
@@ -113,7 +113,6 @@ function snapshot(cwd: string, organization: SessionOrganization, sessions: Nati
 export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): NativeBusinessDomain {
   let retired = false
   let pending: Promise<unknown> | undefined
-  let unknownMutation = false
   const mutations = NATIVE_P4_SESSION_MUTATIONS.filter(op => (op !== 'revert' || !!ports.rewind) && ports.source?.mutations.includes(op))
   return {
     domain: 'sessions', operations: NATIVE_P4_SESSIONS_OPERATIONS,
@@ -128,7 +127,7 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
         if (!target || !exactPath(target.cwd)
           || (target.sessionPath !== null && !exactPath(target.sessionPath))) throw new Error('Explicit native session scope required')
         if (isNativeP4RevertOperation(operation)) {
-          if (!ports.rewind || (unknownMutation && (operation === 'revert.prepare' || operation === 'revert.commit'))) throw new Error('Native rewind unavailable')
+          if (!ports.rewind) throw new Error('Native rewind unavailable')
           return ports.rewind.execute(operation, args as NativeP4RevertArgs, context, assertCurrent)
         }
         const cwd = target.cwd
@@ -147,7 +146,7 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
         const selected = sessions.find(row => row.path === target.sessionPath && !row.temporary && !row.deleting
           && (row.sessionId === undefined || row.sessionId === target.sessionId))
         const sourceAvailable = selected ? (ports.source?.availableMutations?.(context, assertCurrent) ?? mutations) : []
-        const available = unknownMutation ? [] : mutations.filter(op => sourceAvailable.includes(op) && (op !== 'migrate' || !!ports.listDestinations))
+        const available = mutations.filter(op => sourceAvailable.includes(op) && (op !== 'migrate' || !!ports.listDestinations))
         assertCurrent()
         if (operation === 'snapshot') {
           const result = snapshot(cwd, organization, sessions, available)
@@ -156,7 +155,7 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
             assertCurrent()
             const seen = new Set<string>()
             result.destinations = destinations.filter(row => row.cwd !== cwd).map(row => {
-              if (!exactPath(row.cwd) || seen.has(row.cwd) || (row.title !== undefined && (typeof row.title !== 'string' || row.title.includes('\0')))) throw new Error('Invalid registered project destination')
+              if (!exactPath(row.cwd) || seen.has(row.cwd) || (row.title !== undefined && typeof row.title !== 'string')) throw new Error('Invalid registered project destination')
               seen.add(row.cwd)
               return { cwd: row.cwd, ...(row.title === undefined ? {} : { title: row.title }) }
             })
@@ -169,15 +168,15 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
           assertCurrent()
           const ids = new Set<string>()
           for (const point of points.points) {
-            if (!point.entryId || point.entryId.length > 200 || point.entryId.includes('\0') || ids.has(point.entryId)
-              || typeof point.preview !== 'string' || point.preview.length > 2000) throw new Error('Invalid source entry identity')
+            if (!point.entryId || ids.has(point.entryId)
+              || typeof point.preview !== 'string') throw new Error('Invalid source entry identity')
             ids.add(point.entryId)
           }
           if (points.leafId !== null && (typeof points.leafId !== 'string' || !points.leafId || points.leafId.includes('\0'))) throw new Error('Invalid source leaf')
           return { points: points.points.map(p => ({ entryId: p.entryId, preview: p.preview })), leafId: points.leafId }
         }
         if (isNativeP4SessionMutation(operation)) {
-          if (!ports.source || !available.includes(operation) || unknownMutation || target.sessionPath === null) throw new Error('Session mutation disabled or unknown')
+          if (!ports.source || !available.includes(operation) || target.sessionPath === null) throw new Error('Session mutation unavailable')
           const intent = args as NativeP4SessionMutationArgs
           if (intent.selectionIntent !== target.selectionRevision) throw new Error('Stale selection generation')
           if ((operation === 'delete' || operation === 'migrate') && ports.rewind) {
@@ -195,15 +194,12 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
           let outcome: Awaited<ReturnType<typeof lease.invoke>>
           try { outcome = await lease.invoke() } catch { outcome = { phase: 'unknown' } }
           // Invocation facts survive retired UI; no post-effect throw or retry.
-          if (outcome.phase === 'unknown' || outcome.partial) unknownMutation = true
           let displayCurrent = true
           try { assertCurrent() } catch { displayCurrent = false }
           const receipt: NativeP4SessionMutationReceipt = { ...outcome, operation,
             selectionEpoch: intent.selectionEpoch, selectionIntent: intent.selectionIntent, displayCurrent }
           try { ports.source.record(receipt) } catch {
-            // A broken root journal must not turn an accepted effect into a
-            // retryable rejection. Preserve its receipt and quarantine mutation.
-            unknownMutation = true
+            // Keep accepted facts even if their display journal has retired.
             receipt.displayCurrent = false
           }
           if ((operation === 'copy' || operation === 'fork') && receipt.phase === 'accepted' && !receipt.partial && receipt.effect) {
@@ -216,7 +212,6 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
         scopedChange(change, organization, cwd, sessions)
         assertCurrent()
         const next = validateSessionOrganization(await ports.organization.update(change, assertCurrent, expectedRevision))
-        assertCurrent()
         return snapshot(cwd, next, sessions, available)
       }
       const result = work()

@@ -2,7 +2,6 @@ import type { AgentSession, AgentSessionEvent, ExtensionContext, ExtensionFactor
 import { PION_MESSAGE_IDENTITY_TYPE, parseMessageIdentity } from '../../shared/message-identities'
 import { getDisplaySource, rememberDisplaySource } from './message-display-source'
 import type { WireContentPart } from '../../shared/types'
-import { stripComputerUseAgentImages } from '../../shared/computer-use-agent'
 import { NATIVE_USER_APPEND_ENV, nativeUserAppendEvent } from '../../host/native/conversation/history-live-evidence'
 
 const supported = (message: { role: string }) => message.role === 'user' || message.role === 'assistant' || message.role === 'toolResult'
@@ -184,7 +183,7 @@ export function createMessageIdentities(runtimeId: string): {
               && receipt.sessionId === manager.getSessionId() && receipt.sessionPath === manager.getSessionFile()
               && receipt.cwd === manager.getCwd() && manager.getEntry(receipt.entryId) === receipt.entry
               && uniqueEntry(manager.getBranch(), receipt.entryId, receipt.entry.message, receipt.entry)) {
-              const message = stripComputerUseAgentImages(receipt.entry.message)
+              const message = receipt.entry.message
               if ((message.role === 'assistant' || message.role === 'toolResult')
                 && !('widgetKey' in message) && !('widgetLines' in message)
                 && !(Array.isArray(message.content) && message.content.some(part => 'widgetKey' in part || 'widgetLines' in part))) {

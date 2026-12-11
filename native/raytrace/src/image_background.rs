@@ -1,7 +1,5 @@
 //! Local sRGB media texture shared by the linear HDR background and glass paths.
 
-const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
-
 fn image_bytes(width: u32, height: u32, max_dimension: u32) -> Result<u64, String> {
     if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
         return Err("image background dimensions exceed device limits".into());
@@ -9,9 +7,7 @@ fn image_bytes(width: u32, height: u32, max_dimension: u32) -> Result<u64, Strin
     let bytes = u64::from(width).checked_mul(u64::from(height))
         .and_then(|pixels| pixels.checked_mul(4))
         .ok_or_else(|| "image background size overflow".to_string())?;
-    if bytes > MAX_IMAGE_BYTES || width.checked_mul(4).is_none() {
-        return Err("image background exceeds byte budget".into());
-    }
+    width.checked_mul(4).ok_or("image background stride overflow")?;
     Ok(bytes)
 }
 
@@ -63,10 +59,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rgba_size_and_budget() {
+    fn rgba_size_uses_device_dimensions_and_checked_bytes() {
         assert_eq!(image_bytes(2880, 2880, 8192).unwrap(), 33_177_600);
         assert!(image_bytes(0, 1, 8192).is_err());
-        assert!(image_bytes(8192, 8192, 8192).is_err());
+        assert_eq!(image_bytes(8192, 8192, 8192).unwrap(), 268_435_456);
         assert!(image_bytes(8193, 1, 8192).is_err());
         assert!(image_bytes(u32::MAX, u32::MAX, u32::MAX).is_err());
     }

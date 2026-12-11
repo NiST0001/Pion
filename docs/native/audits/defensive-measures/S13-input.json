@@ -1,0 +1,4678 @@
+{
+  "id": "S13",
+  "name": "ComputerUse共享与原生helper",
+  "files": [
+    {
+      "file": "native/computer-use/src/capture.rs",
+      "lines": 1763,
+      "sha256": "dd3fec759de4230a0fa40b93789893e966183fdf349466f775edb881c2f30096",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 98,
+      "start": 1,
+      "end": 1763,
+      "candidates": [
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Ok(mut gpu) = gpu.try_borrow_mut() else { return false; };"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_format(f: &spa::param::video::VideoInfoRaw, limits: &Limits, dmabuf: bool) -> Result<(), DevelopmentStage> {"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(DevelopmentStage::PipewireFormatFlagsInvalid);"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(DevelopmentStage::PipewireFormatInterlaceInvalid);"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(DevelopmentStage::PipewireFormatUnsupported);"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "|| !(f.size().width as usize).checked_mul(f.size().height as usize)"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(DevelopmentStage::PipewireFormatSizeInvalid);"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "match res.checked_neg() {"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const PROBE_POD_LIMIT: usize = 16 * 1024;"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Some(u32::from_ne_bytes(bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?))"
+        },
+        {
+          "line": 185,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Some((probe_u32(bytes, 4)?, bytes.get(8..8usize.checked_add(size)?)?))"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.commands.as_ref().ok_or_else(FrameError::unknown)?"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ack || !closed { return Err(invalid()); }"
+        },
+        {
+          "line": 366,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "match validate_gpu_format(p, &f, &d.limits, readback.formats()) {"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} else if let Err(stage) = validate_format(&f, &d.limits, false) {"
+        },
+        {
+          "line": 386,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".collect::<Option<Vec<_>>>().ok_or_else(invalid)?;"
+        },
+        {
+          "line": 415,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let f = d.format.ok_or_else(invalid)?;"
+        },
+        {
+          "line": 423,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(invalid()),"
+        },
+        {
+          "line": 427,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let b = unsafe { (*raw).buffer.as_ref() }.ok_or_else(invalid)?;"
+        },
+        {
+          "line": 434,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 442,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if dmabuf && meta.type_ == spa::sys::SPA_META_SyncTimeline { return Err(invalid()); }"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_meta(meta, f.size().width, f.size().height, &mut seen)?;"
+        },
+        {
+          "line": 449,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 463,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 471,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 481,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gpu.cleanup_ok { return Err(invalid()); }"
+        },
+        {
+          "line": 482,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let readback = gpu.readback.as_mut().ok_or_else(invalid)?;"
+        },
+        {
+          "line": 492,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 495,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let expected = (f.size().width as usize).checked_mul(f.size().height as usize)"
+        },
+        {
+          "line": 496,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": ".and_then(|n| n.checked_mul(3)).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 497,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if rgb.len() != expected { return Err(invalid()); }"
+        },
+        {
+          "line": 513,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 517,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 520,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_add(chunk.size as usize)"
+        },
+        {
+          "line": 521,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(invalid)?;"
+        },
+        {
+          "line": 523,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 549,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".collect::<Option<Vec<_>>>().ok_or_else(invalid)?;"
+        },
+        {
+          "line": 573,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid().into());"
+        },
+        {
+          "line": 628,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const GPU_FORMAT_LIMIT: usize = 16;"
+        },
+        {
+          "line": 629,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const GPU_MODIFIER_LIMIT: usize = 256;"
+        },
+        {
+          "line": 642,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if !limits.valid() || formats.is_empty() || formats.len() > GPU_FORMAT_LIMIT { return Err(invalid()); }"
+        },
+        {
+          "line": 646,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| format.modifiers.is_empty() || format.modifiers.len() > GPU_MODIFIER_LIMIT"
+        },
+        {
+          "line": 648,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| *m == u64::MAX || format.modifiers[..i].contains(m)) { return Err(invalid()); }"
+        },
+        {
+          "line": 687,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if kind != spa::sys::SPA_TYPE_Choice || body.len() < 16usize.checked_add(size)?"
+        },
+        {
+          "line": 690,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "|| (body.len() - 16) % size != 0 || (body.len() - 16) / size > GPU_MODIFIER_LIMIT + 1 { return None; }"
+        },
+        {
+          "line": 693,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "body.get(16..16usize.checked_add(size)?)"
+        },
+        {
+          "line": 697,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if bytes.len() > PROBE_POD_LIMIT { return Err(GpuFormatBoundsInvalid); }"
+        },
+        {
+          "line": 698,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (type_, body) = probe_pod(bytes).ok_or(GpuFormatMalformed)?;"
+        },
+        {
+          "line": 700,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(GpuFormatObjectType);"
+        },
+        {
+          "line": 705,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(GpuFormatObjectId);"
+        },
+        {
+          "line": 717,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if count > 64 { return Err(GpuFormatBoundsInvalid); }"
+        },
+        {
+          "line": 718,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let key = probe_u32(body, offset).ok_or(GpuFormatMalformed)?;"
+        },
+        {
+          "line": 719,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let flags = probe_u32(body, offset + 4).ok_or(GpuFormatMalformed)?;"
+        },
+        {
+          "line": 720,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let value = body.get(offset + 8..).ok_or(GpuFormatMalformed)?;"
+        },
+        {
+          "line": 721,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let size = (probe_u32(value, 0).ok_or(GpuFormatMalformed)? as usize).checked_add(8).ok_or(GpuFormatBoundsInvalid)?;"
+        },
+        {
+          "line": 722,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let value = value.get(..size).ok_or(GpuFormatMalformed)?;"
+        },
+        {
+          "line": 724,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if seen[index] { return Err(GpuFormatKeyDuplicate); }"
+        },
+        {
+          "line": 727,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(GpuFormatFlagsUnsupported);"
+        },
+        {
+          "line": 735,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let body = concrete_pod(value, kind, len).ok_or(GpuFormatNonConcrete)?;"
+        },
+        {
+          "line": 736,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if flags & spa::sys::SPA_POD_PROP_FLAG_DONT_FIXATE != 0 { return Err(GpuFormatFlagsUnsupported); }"
+        },
+        {
+          "line": 737,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if index == 4 && probe_u32(body, 4) == Some(0) { return Err(GpuFormatFramerateInvalid); }"
+        },
+        {
+          "line": 739,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let body = concrete_pod(value, spa::sys::SPA_TYPE_Id, 4).ok_or(GpuFormatNonConcrete)?;"
+        },
+        {
+          "line": 740,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if flags & spa::sys::SPA_POD_PROP_FLAG_DONT_FIXATE != 0 { return Err(GpuFormatFlagsUnsupported); }"
+        },
+        {
+          "line": 742,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(PipewireFormatInterlaceInvalid);"
+        },
+        {
+          "line": 750,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (kind, body) = probe_pod(value).ok_or(GpuFormatMalformed)?;"
+        },
+        {
+          "line": 755,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "|| (body.len() - 16) / 8 > GPU_MODIFIER_LIMIT + 1 { return Err(GpuFormatNonConcrete); }"
+        },
+        {
+          "line": 759,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let value = u64::from_ne_bytes(concrete.ok_or(GpuFormatNonConcrete)?.try_into().map_err(|_| GpuFormatMalformed)?);"
+        },
+        {
+          "line": 760,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value == DRM_MOD_INVALID || value == u64::MAX { return Err(GpuFormatModifierInvalid); }"
+        },
+        {
+          "line": 765,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "offset = offset.checked_add(8).and_then(|n| n.checked_add(size.checked_add(7)? & !7)).ok_or(GpuFormatBoundsInvalid)?;"
+        },
+        {
+          "line": 766,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if offset > body.len() { return Err(GpuFormatMalformed); }"
+        },
+        {
+          "line": 768,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !seen[..6].iter().all(|v| *v) { return Err(GpuFormatKeyMissing); }"
+        },
+        {
+          "line": 769,
+          "kinds": [
+            "reject"
+          ],
+          "text": "modifier.ok_or(GpuFormatKeyMissing)"
+        },
+        {
+          "line": 771,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_gpu_format(pod: &spa::pod::Pod, format: &spa::param::video::VideoInfoRaw,"
+        },
+        {
+          "line": 773,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if pod.size() as usize > PROBE_POD_LIMIT - 8 { return Err(DevelopmentStage::GpuFormatBoundsInvalid); }"
+        },
+        {
+          "line": 780,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_format(&checking, limits, true)?;"
+        },
+        {
+          "line": 782,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(DevelopmentStage::GpuFormatModifierInvalid);"
+        },
+        {
+          "line": 785,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(DevelopmentStage::PipewireFormatUnsupported);"
+        },
+        {
+          "line": 789,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& f.modifiers.contains(&value)) { return Err(DevelopmentStage::GpuFormatModifierMismatch); }"
+        },
+        {
+          "line": 798,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| width > limits.max_frame_edge || height > limits.max_frame_edge { return Err(invalid()); }"
+        },
+        {
+          "line": 799,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let pixels = width.checked_mul(height).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 800,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let raw = pixels.checked_mul(3).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 801,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if pixels > limits.max_frame_pixels || raw > 24_000_000 { return Err(invalid()); }"
+        },
+        {
+          "line": 806,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (modifier == 0 && data.len() != 1) || modifier == DRM_MOD_INVALID || modifier == u64::MAX { return Err(invalid()); }"
+        },
+        {
+          "line": 807,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let row = (width as usize).checked_mul(packed_bpp(spa_format).ok_or_else(invalid)?).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 814,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| plane.fd < 0 || plane.fd > i32::MAX as i64 || plane.maxsize == 0 || plane.maxsize > 32_000_000 { return Err(invalid()); }"
+        },
+        {
+          "line": 818,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if chunk.flags != 0 || chunk.stride <= 0 || chunk.size == 0 { return Err(invalid()); }"
+        },
+        {
+          "line": 824,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let end = chunk.offset.checked_add(chunk.size).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 825,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let offset = plane.mapoffset.checked_add(chunk.offset).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 826,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let mapped_end = plane.mapoffset.checked_add(plane.maxsize).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 827,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if end > plane.maxsize || offset > i32::MAX as u32 || mapped_end > i32::MAX as u32 { return Err(invalid()); }"
+        },
+        {
+          "line": 828,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "total = total.checked_add(plane.maxsize as usize).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 829,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if total > 32_000_000 { return Err(invalid()); }"
+        },
+        {
+          "line": 831,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let span = (chunk.stride as usize).checked_mul(height as usize - 1)"
+        },
+        {
+          "line": 832,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": ".and_then(|n| n.checked_add(row)).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 833,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (chunk.stride as usize) < row || (!opaque_size && span > chunk.size as usize) { return Err(invalid()); }"
+        },
+        {
+          "line": 873,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_meta(meta: &spa::sys::spa_meta, width: u32, height: u32, seen: &mut [bool; 4]) -> io::Result<()> {"
+        },
+        {
+          "line": 881,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if seen[index] || size == 0 || meta.size as usize != size || meta.data.is_null() { return Err(invalid()); }"
+        },
+        {
+          "line": 887,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| width == 0 || height == 0 { return Err(invalid()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/computer-use/src/client_connection.rs",
+      "lines": 393,
+      "sha256": "20eba9721a95b856ccf342f303c5a7541041f8ff768387a0e17f7735a909ee5c",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 393,
+      "candidates": [
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(ConnectError { cleanup_ok: client.finish(async { true }).await });"
+        }
+      ]
+    },
+    {
+      "file": "native/computer-use/src/gpu_readback.rs",
+      "lines": 1006,
+      "sha256": "c73b3906fc92d42b53bf9f54f586e01419c34402be56517b63c0e2afcaa67304",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 86,
+      "start": 1,
+      "end": 1006,
+      "candidates": [
+        {
+          "line": 104,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_QUERIED: i32 = 256;"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_EXTENSION_BYTES: usize = 16 * 1024;"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_EDGE: u32 = 4096;"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PIXELS: usize = 8_000_000;"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_RGBA: usize = 32_000_000;"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_RGB: usize = 24_000_000;"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if address.is_null() { return None; }"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if address.is_null() { return None; }"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if string.is_null() { return false; }"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "limit"
+          ],
+          "text": "for len in 0..MAX_EXTENSION_BYTES {"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if proof.completion_lost() { return false; }"
+        },
+        {
+          "line": 313,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 317,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 319,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 324,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 336,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 355,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !proof.completion_known() { return false; }"
+        },
+        {
+          "line": 436,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(GpuOpenError { cleanup_ok, readback: reader });"
+        },
+        {
+          "line": 445,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !cfg!(target_endian = \"little\") { return Err(()); }"
+        },
+        {
+          "line": 447,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.resources.egl_library.is_null() { return Err(()); }"
+        },
+        {
+          "line": 449,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.resources.gl_library.is_null() { return Err(()); }"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let egl = self.egl.ok_or(())?;"
+        },
+        {
+          "line": 453,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let gl = self.gl.ok_or(())?;"
+        },
+        {
+          "line": 458,
+          "kinds": [
+            "reject"
+          ],
+          "text": "]) { return Err(()); }"
+        },
+        {
+          "line": 459,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let platform_display = platform_display_proc(egl).ok_or(())?;"
+        },
+        {
+          "line": 463,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok(1, &self.cleanup) || self.resources.display.is_null() { return Err(()); }"
+        },
+        {
+          "line": 468,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok(initialized, &self.cleanup) || major < 1 || (major == 1 && minor < 4) { return Err(()); }"
+        },
+        {
+          "line": 473,
+          "kinds": [
+            "reject"
+          ],
+          "text": "]) { return Err(()); }"
+        },
+        {
+          "line": 474,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !hardware_display(egl, self.resources.display, &self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 475,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok((egl.bind_api)(EGL_OPENGL_ES_API), &self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 486,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| count != 1 || config.is_null() { return Err(()); }"
+        },
+        {
+          "line": 489,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok(1, &self.cleanup) || self.resources.context.is_null() { return Err(()); }"
+        },
+        {
+          "line": 492,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok(current, &self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 494,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) || !has_extensions(gl_extensions.cast(), &[b\"GL_OES_EGL_image\"]) { return Err(()); }"
+        },
+        {
+          "line": 497,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) || max_size < 1 { return Err(()); }"
+        },
+        {
+          "line": 498,
+          "kinds": [
+            "limit"
+          ],
+          "text": "self.max_texture_size = (max_size as u32).min(MAX_EDGE);"
+        },
+        {
+          "line": 500,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ext = self.extensions.ok_or(())?;"
+        },
+        {
+          "line": 502,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.formats.is_empty() { return Err(()); }"
+        },
+        {
+          "line": 531,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.close_attempted || !self.resources.current || self.cleanup_failed { return Err(()); }"
+        },
+        {
+          "line": 532,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let layout = validate_image(width, height, spa_format, modifier, planes, &self.formats, self.max_texture_size)?;"
+        },
+        {
+          "line": 533,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let egl = self.egl.ok_or(())?;"
+        },
+        {
+          "line": 534,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let gl = self.gl.ok_or(())?;"
+        },
+        {
+          "line": 535,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ext = self.extensions.ok_or(())?;"
+        },
+        {
+          "line": 545,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok(1, &self.cleanup) || self.resources.image.is_null() { return Err(()); }"
+        },
+        {
+          "line": 549,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) || self.resources.texture == 0 { return Err(()); }"
+        },
+        {
+          "line": 551,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 555,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 558,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 560,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) || self.resources.framebuffer == 0 { return Err(()); }"
+        },
+        {
+          "line": 562,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 564,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 566,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) || status != GL_FRAMEBUFFER_COMPLETE { return Err(()); }"
+        },
+        {
+          "line": 568,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 570,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !gl.ok(&self.cleanup) { return Err(()); }"
+        },
+        {
+          "line": 574,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(());"
+        },
+        {
+          "line": 610,
+          "kinds": [
+            "forever"
+          ],
+          "text": "loop { std::thread::park(); }"
+        },
+        {
+          "line": 617,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((query_display, query_device)) = device_procs(egl) else { return false; };"
+        },
+        {
+          "line": 619,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok(query_display(display, EGL_DEVICE_EXT, &mut device), proof) || device == 0 { return false; }"
+        },
+        {
+          "line": 621,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok(1, proof) || extensions.is_null() { return false; }"
+        },
+        {
+          "line": 633,
+          "kinds": [
+            "limit"
+          ],
+          "text": "fn valid_count(count: i32) -> bool { (0..=MAX_QUERIED).contains(&count) }"
+        },
+        {
+          "line": 635,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if modifiers.len() != external_only.len() || modifiers.len() > MAX_QUERIED as usize"
+        },
+        {
+          "line": 636,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| external_only.iter().any(|v| *v > 1) { return Err(()); }"
+        },
+        {
+          "line": 647,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok((ext.query_formats)(display, 0, ptr::null_mut(), &mut count), proof) || !valid_count(count) { return Err(()); }"
+        },
+        {
+          "line": 651,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !egl.ok((ext.query_formats)(display, count, formats.as_mut_ptr(), &mut written), proof) || written != count { return Err(()); }"
+        },
+        {
+          "line": 657,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !valid_count(count) { return Err(()); }"
+        },
+        {
+          "line": 663,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| written != count { return Err(()); }"
+        },
+        {
+          "line": 681,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_image(width: u32, height: u32, spa_format: u32, modifier: u64, planes: &[DmaPlane],"
+        },
+        {
+          "line": 683,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE"
+        },
+        {
+          "line": 685,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| modifier == DRM_MOD_INVALID { return Err(()); }"
+        },
+        {
+          "line": 689,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(()),"
+        },
+        {
+          "line": 692,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(());"
+        },
+        {
+          "line": 696,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let pixels = (width as usize).checked_mul(height as usize).ok_or(())?;"
+        },
+        {
+          "line": 697,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let rgba_len = pixels.checked_mul(4).ok_or(())?;"
+        },
+        {
+          "line": 698,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let rgb_len = pixels.checked_mul(3).ok_or(())?;"
+        },
+        {
+          "line": 699,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if pixels > MAX_PIXELS || rgba_len > MAX_RGBA || rgb_len > MAX_RGB { return Err(()); }"
+        },
+        {
+          "line": 700,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let row_bytes = width.checked_mul(4).ok_or(())?;"
+        },
+        {
+          "line": 701,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if planes[0].stride < row_bytes { return Err(()); }"
+        },
+        {
+          "line": 717,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if plane.fd < 0 || stride == 0 { return Err(()); }"
+        },
+        {
+          "line": 721,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "plane.offset.checked_add(plane.stride.checked_mul(height - 1).ok_or(())?)"
+        },
+        {
+          "line": 722,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": ".and_then(|n| n.checked_add(if index == 0 { row_bytes } else { 1 })).ok_or(())?;"
+        },
+        {
+          "line": 731,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if rgba.len() % 4 != 0 || rgba.len() / 4 > MAX_PIXELS || rgb.len() != rgba.len() / 4 * 3 { return Err(()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/computer-use/src/lib.rs",
+      "lines": 3,
+      "sha256": "b99ae70636713f006b6d9f21fc817f550918d051dda65faf23ff3934718578ef",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 3,
+      "candidates": []
+    },
+    {
+      "file": "native/computer-use/src/main.rs",
+      "lines": 1257,
+      "sha256": "438d64e83ff721d1cd2a8c8c0fe0d64c67f47e51a4de88ccd5d49c2d496bbb0d",
+      "excluded": null,
+      "inlineTestSpans": 4,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 1257,
+      "candidates": [
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if args.next()?.as_ref() != std::ffi::OsStr::new(\"--client-close-receipt-v1\") { return None; }"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !take(\"--capture-accounting-v1\") { return None; }"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let _ = writeln!(io::stderr().lock(), \"PCU_STAGE={stage:?}\");"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return Err(invalid()); }"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut output = io::stdout().lock();"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if frame.preview_png.len() > pixels::PREVIEW_BYTES { return Err(invalid()); }"
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut input = io::stdin().lock();"
+        },
+        {
+          "line": 518,
+          "kinds": [
+            "reject"
+          ],
+          "text": "r.limits.clone().ok_or_else(invalid)?,"
+        },
+        {
+          "line": 574,
+          "kinds": [
+            "reject"
+          ],
+          "text": "match capture.as_ref().unwrap().frame(r.limits.clone().ok_or_else(invalid)?).await {"
+        }
+      ]
+    },
+    {
+      "file": "native/computer-use/src/pixels.rs",
+      "lines": 394,
+      "sha256": "eb7d5aeac267a8ed24781ad5a5c133d5878c0c9e0fbc4a64049561846cc4161b",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 394,
+      "candidates": [
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(io::ErrorKind::InvalidData.into());"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let pixels = width.checked_mul(height).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let row = width.checked_mul(bpp).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_mul(height - 1)"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".and_then(|n| n.checked_add(row))"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(invalid)?;"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "|| offset.checked_add(span).ok_or_else(invalid)? > input.len()"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let raw_bytes = pixels.checked_mul(3).ok_or_else(invalid)?;"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "|| width.checked_mul(height).and_then(|n| n.checked_mul(3)) != Some(rgb.len()) {"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(io::ErrorKind::InvalidData.into());"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edge <= 32 { return Err(io::ErrorKind::InvalidData.into()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/computer-use/src/portal.rs",
+      "lines": 1174,
+      "sha256": "fbd43a8fb4a39968ec3041b3447dc631f8fcb183036cd58ef7100eb75fb54f5d",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 40,
+      "start": 1,
+      "end": 1174,
+      "candidates": [
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.owner_task.is_finished() { return Err(invalid()); }"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.stopping || self.is_closed() { return Err(invalid()); }"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 204,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.unknown = true;"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.rpc(screen.call_method(method, &(self.session.as_ref().ok_or_else(invalid)?, options))).await"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.rpc(screen.call_method(method, &(self.session.as_ref().ok_or_else(invalid)?, \"\", options))).await"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(invalid()),"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.unknown = true;"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if code != 0 { return Err(invalid()); }"
+        },
+        {
+          "line": 316,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 346,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Ok((fd, node, geometry.ok_or_else(invalid)?))"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let path = trace_result(self.session.clone().ok_or_else(invalid), Stage::SessionHandleMissing)?;"
+        },
+        {
+          "line": 373,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 387,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 400,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if *cancel.borrow() || self.is_closed() { trace(Stage::SelectionRevoked); return Err(invalid()); }"
+        },
+        {
+          "line": 408,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.deliverable(self.generation, *cancel.borrow()) { trace(Stage::SelectionRevoked); return Err(invalid()); }"
+        },
+        {
+          "line": 413,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.session.as_ref().ok_or_else(invalid)?,"
+        },
+        {
+          "line": 419,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.deliverable(self.generation, *cancel.borrow()) { trace(Stage::SelectionRevoked); return Err(invalid()); }"
+        },
+        {
+          "line": 440,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let value = trace_result(started.remove(\"streams\").ok_or_else(invalid), Stage::StreamsMissing)?;"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.value_signature() != \"a(ua{sv})\" { trace(Stage::StreamsShapeInvalid); return Err(invalid()); }"
+        },
+        {
+          "line": 445,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if streams.len() != 1 { trace(Stage::StreamCountInvalid); return Err(invalid()); }"
+        },
+        {
+          "line": 446,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (node, mut properties) = streams.into_iter().next().ok_or_else(invalid)?;"
+        },
+        {
+          "line": 447,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let source = trace_result(properties.remove(\"source_type\").ok_or_else(invalid), Stage::SourceTypeMissing)?;"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 460,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let position = properties.remove(\"position\").ok_or_else(invalid)?;"
+        },
+        {
+          "line": 461,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let size = properties.remove(\"size\").ok_or_else(invalid)?;"
+        },
+        {
+          "line": 463,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if position.value_signature() != \"(ii)\" || size.value_signature() != \"(ii)\" { return Err(invalid()); }"
+        },
+        {
+          "line": 466,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if width <= 0 || height <= 0 { return Err(invalid()); }"
+        },
+        {
+          "line": 504,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let message = responses.next().await.ok_or_else(invalid)??;"
+        },
+        {
+          "line": 507,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if code > 2 { return Err(invalid()); }"
+        },
+        {
+          "line": 514,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if session.is_some() { return Err(invalid()); }"
+        },
+        {
+          "line": 515,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let value = results.remove(\"session_handle\").ok_or_else(invalid)?;"
+        },
+        {
+          "line": 521,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(invalid()),"
+        },
+        {
+          "line": 525,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(invalid());"
+        },
+        {
+          "line": 545,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !trusted_method_return(&reply, owner) { return Err(invalid()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/computer-use/src/virtual_input.rs",
+      "lines": 2058,
+      "sha256": "6088fbe8114a2260414cd455d79d10232f6d84d55fffe3c191b70ce37d7f6304",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 36,
+      "start": 1,
+      "end": 2058,
+      "candidates": [
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(OpenError { cleanup_ok: true });"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(OpenError { cleanup_ok });"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 320,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 334,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(io::Error::last_os_error());"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(io::Error::last_os_error());"
+        },
+        {
+          "line": 355,
+          "kinds": [
+            "latch"
+          ],
+          "text": "socket.lock().map_err(|_| fail())?.stream = Some(stream.try_clone()?);"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut guard = socket.lock().map_err(|_| fail())?;"
+        },
+        {
+          "line": 421,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.topology = match self.topology.checked_add(1) {"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 458,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 468,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 672,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.seq = self.seq.checked_add(1).ok_or_else(fail)?;"
+        },
+        {
+          "line": 731,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let display = std::env::var_os(\"WAYLAND_DISPLAY\").ok_or_else(fail)?;"
+        },
+        {
+          "line": 736,
+          "kinds": [
+            "reject"
+          ],
+          "text": "PathBuf::from(std::env::var_os(\"XDG_RUNTIME_DIR\").ok_or_else(fail)?).join(display)"
+        },
+        {
+          "line": 739,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 757,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let xdg = state.xdg.as_ref().ok_or_else(fail)?;"
+        },
+        {
+          "line": 760,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Some(xdg.get_xdg_output(output.proxy.as_ref().ok_or_else(fail)?, &qh, *id));"
+        },
+        {
+          "line": 764,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let seat = state.seats.values().next().ok_or_else(fail)?;"
+        },
+        {
+          "line": 768,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(fail)?"
+        },
+        {
+          "line": 778,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(fail)?"
+        },
+        {
+          "line": 784,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 812,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 820,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 825,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let plan = validate_action(&action, self.geometry)?; // whole text before any event"
+        },
+        {
+          "line": 829,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 900,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 907,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 953,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 963,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(io::Error::last_os_error());"
+        },
+        {
+          "line": 1017,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_action(action: &Action, g: DisplayGeometry) -> Result<Vec<(u32, u32)>> {"
+        },
+        {
+          "line": 1038,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 1045,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(fail());"
+        },
+        {
+          "line": 1047,
+          "kinds": [
+            "reject"
+          ],
+          "text": "text.bytes().map(|b| ascii(b).ok_or_else(fail)).collect()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/computer-use-bridge.ts",
+      "lines": 624,
+      "sha256": "cd099ce5729e3d1db0341e6087959bd89682ff60c620dc785bd7e6724b68a9e6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 70,
+      "start": 1,
+      "end": 624,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "COMPUTER_USE_AGENT_LIMITS as A, COMPUTER_USE_OBSERVE_TOOL, isComputerUseAgentTitle, parseComputerUseAgentTitle,"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "COMPUTER_USE_LIMITS as L, sameComputerUseOwner, validateComputerUseAction,"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { assertGeneratedPngData, GENERATED_PNG_VALIDATION_LIMITS } from './png-validation'"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRequestCurrent(): void"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCleanupCurrent(): void"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!(png instanceof Uint8Array) || png.byteLength > GENERATED_PNG_VALIDATION_LIMITS.maxBytes) reject('capture-failed')"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertGeneratedPngData(data, dimensions)"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAllowed(scope: Readonly<ComputerUseAgentAdmission>, frame: Readonly<ComputerUseFrame>, action: Readonly<ComputerUseAction>): void | Promise<void>"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPolicy(scope: ComputerUseAgentAdmission, operation: 'observe' | 'act' | 'egress'): void"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function reject(code: ComputerUseAgentError): never { throw new ComputerUseAgentProtocolError(code) }"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!event || typeof event !== 'object') return false"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isComputerUseAgentTitle(input.title)) return false"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (captured.operation === 'unwatch') admission.assertCleanupCurrent()"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertRequestCurrent()"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.options.assertPolicy(admission, 'egress')"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(this.scope, captured.operation === 'watch' ? 'egress' : captured.operation)"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertRequestCurrent()"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertWatchNotInstalled()"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch { return false } // Old transports are never replaced/retried here."
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertRequestCurrent()"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| images[0].data.length >= A.maxModelBase64) return"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isFinite(value) || value < this.lastClock || value < 0 || value > Number.MAX_SAFE_INTEGER) reject('scope-revoked')"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(scope: Scope, operation: 'observe' | 'act' | 'egress'): void {"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.admission.assertCurrent()"
+        },
+        {
+          "line": 334,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.options.assertPolicy(scope.admission, operation)"
+        },
+        {
+          "line": 340,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned(owner: Readonly<ComputerUseOwner>, operation: 'start' | 'capture' | 'act'): void {"
+        },
+        {
+          "line": 343,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(scope, operation === 'act' ? 'act' : 'observe')"
+        },
+        {
+          "line": 382,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { this.check(scope, 'egress') } catch { this.revoke(scope.admission.owner) }"
+        },
+        {
+          "line": 396,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (watches!.size <= A.maxRequests) break"
+        },
+        {
+          "line": 412,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (requests.size >= A.maxRequests) reject('busy')"
+        },
+        {
+          "line": 433,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertCleanupCurrent()"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertCleanupCurrent()"
+        },
+        {
+          "line": 448,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertWatchNotInstalled()"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertCurrent()"
+        },
+        {
+          "line": 453,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertRequestCurrent()"
+        },
+        {
+          "line": 454,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const owner = Object.freeze(validateComputerUseOwner(admission.owner))"
+        },
+        {
+          "line": 459,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.options.assertPolicy(admission, 'egress')"
+        },
+        {
+          "line": 482,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(local, op)"
+        },
+        {
+          "line": 483,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertRequestCurrent()"
+        },
+        {
+          "line": 492,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('egress')"
+        },
+        {
+          "line": 497,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (local.watchers.size >= 4 || [...watches.values()].filter(watcher => !watcher.cleanupAcknowledged).length >= A.maxRequests) reject('busy')"
+        },
+        {
+          "line": 508,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { check('egress'); if (!local.permit) reject('egress-revoked'); resolve(result()) }"
+        },
+        {
+          "line": 521,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('egress')"
+        },
+        {
+          "line": 525,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('egress')"
+        },
+        {
+          "line": 529,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('egress')"
+        },
+        {
+          "line": 533,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('observe')"
+        },
+        {
+          "line": 535,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('observe')"
+        },
+        {
+          "line": 542,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('observe')"
+        },
+        {
+          "line": 544,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('observe')"
+        },
+        {
+          "line": 547,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('observe')"
+        },
+        {
+          "line": 548,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const original = validateComputerUseFrame(captured.state.frame)"
+        },
+        {
+          "line": 551,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!(captured.png instanceof Uint8Array) || captured.png.byteLength > L.maxFrameBytes) reject('capture-failed')"
+        },
+        {
+          "line": 556,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertGeneratedPngData(captured.png, original)"
+        },
+        {
+          "line": 558,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('observe')"
+        },
+        {
+          "line": 560,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (original.width > A.maxModelEdge || original.height > A.maxModelEdge) reject('model-unavailable')"
+        },
+        {
+          "line": 563,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!(projected.png instanceof Uint8Array) || !projected.png.byteLength || projected.png.byteLength > A.maxModelImageBytes"
+        },
+        {
+          "line": 564,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Number.isSafeInteger(projected.width) || projected.width < 1 || projected.width > A.maxModelEdge"
+        },
+        {
+          "line": 565,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Number.isSafeInteger(projected.height) || projected.height < 1 || projected.height > A.maxModelEdge"
+        },
+        {
+          "line": 570,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (imageData.length >= A.maxModelBase64) reject('capture-failed')"
+        },
+        {
+          "line": 571,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('observe')"
+        },
+        {
+          "line": 578,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('act')"
+        },
+        {
+          "line": 591,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('act')"
+        },
+        {
+          "line": 593,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await this.options.trustedTargetGuard.assertAllowed(admission, frame.original, action)"
+        },
+        {
+          "line": 594,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('act')"
+        },
+        {
+          "line": 598,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('act')"
+        },
+        {
+          "line": 605,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(request.operation)"
+        },
+        {
+          "line": 609,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 617,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const action = validateComputerUseAction(value, frame)"
+        },
+        {
+          "line": 621,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateComputerUseAction({ ...action, x, y }, projection.original)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/computer-use-model-gate.ts",
+      "lines": 415,
+      "sha256": "da89f5833fe491f6e8785dc4773c51df8c707a0a3fa0455b938f7e16c0e398a4",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 47,
+      "start": 1,
+      "end": 415,
+      "candidates": [
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!message) return false"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "default: return false"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const assertCurrent = () => { if (poisoned || retired || !options.isCurrent()) throw denied() }"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const assertAdmission = () => { assertCurrent(); if (pendingCleanups.size) throw denied() }"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (requestOptions?.transport ?? options.settingsManager.getTransport()) !== 'sse') throw denied()"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSupported(model, requestOptions)"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state() !== 'current' || retainedScope === undefined) throw unprovenHistory()"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRetained(model, requestOptions)"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted) throw denied()"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRetained(model, requestOptions)"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted || permit.scopeRevision !== retainedScope) throw denied()"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPermit(permit)"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "latch"
+          ],
+          "text": "poisoned = true"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sourceGeneration !== retentionGeneration || actual.provider !== provider || actual.id !== modelId) throw denied()"
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (streamScope !== undefined && permit.scopeRevision !== streamScope)) throw denied()"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRetained(model, rawOptions)"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sourceGeneration !== retentionGeneration || permit.scopeRevision !== streamScope || permit.scopeRevision !== retainedScope) throw denied()"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (method !== 'stream' && method !== 'streamSimple') throw denied()"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAdmission()"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAdmission()"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof originalFetch !== 'function') throw denied()"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted) throw denied()"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { await finish(); throw error }"
+        },
+        {
+          "line": 292,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(args[0])) throw denied()"
+        },
+        {
+          "line": 302,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRetained(model, rawOptions)"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted || sourceGeneration !== retentionGeneration || model.provider !== provider || model.id !== modelId) throw denied()"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAuth()"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (permit.scopeRevision !== authScope || permit.scopeRevision !== retainedScope) throw denied()"
+        },
+        {
+          "line": 312,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAdmission()"
+        },
+        {
+          "line": 314,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAdmission()"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAuth()"
+        },
+        {
+          "line": 317,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAuth()"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAuth()"
+        },
+        {
+          "line": 342,
+          "kinds": [
+            "reject"
+          ],
+          "text": "? lazyStream(args[0] as ChatModel, async () => { throw denied() })"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAdmission()"
+        },
+        {
+          "line": 372,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSupported(model)"
+        },
+        {
+          "line": 374,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (history === 'unknown' || (retainedScope === undefined && history !== 'clean')) throw unprovenHistory()"
+        },
+        {
+          "line": 380,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertImageDelivery(model)"
+        },
+        {
+          "line": 381,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertObservation(model, observation)"
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Number.isSafeInteger(scopeRevision) || scopeRevision! < 0 || retainedObservations.has(requestId)) throw denied()"
+        },
+        {
+          "line": 387,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !manager.getEntries().some(entry => entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'assistant'))) throw denied()"
+        },
+        {
+          "line": 401,
+          "kinds": [
+            "latch"
+          ],
+          "text": "poisoned = true"
+        },
+        {
+          "line": 403,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw denied()"
+        },
+        {
+          "line": 406,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire() {"
+        },
+        {
+          "line": 407,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/computer-use.ts",
+      "lines": 320,
+      "sha256": "f416f21943afa13635620c0a0eeaad1dfd4962695efa5ba03ddcceeac280afbd",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 23,
+      "start": 1,
+      "end": 320,
+      "candidates": [
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "COMPUTER_USE_AGENT_TITLE_PREFIX, COMPUTER_USE_AGENT_LIMITS, parseComputerUseAgentRequest,"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(code: string): never { throw new Error(`ComputerUse: ${code}`) }"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "limit"
+          ],
+          "text": ": operation === 'watch' ? COMPUTER_USE_AGENT_LIMITS.watchMs + 2_000 : 120_000"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| raw.length > Math.ceil(COMPUTER_USE_AGENT_LIMITS.maxImageBytes / 3) * 4 + 4096) fail('scope-revoked')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { response = validateComputerUseAgentResponse(JSON.parse(raw)) } catch { return fail('protocol-error') }"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertObservation(model: ChatModel, response: ComputerUseAgentResponse, toolCallId?: string) {"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "limit"
+          ],
+          "text": "Type.Object({ type: Type.Literal('type'), text: Type.String({ minLength: 1, maxLength: 1024, pattern: '^[ -~]+$' }) }, { additionalProperties: false }),"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.gate.assertImageDelivery(model)"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSession()"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!manager.isPersisted() || !sessionFile || !sessionId || !root || pending.has(id) || pending.size >= COMPUTER_USE_AGENT_LIMITS.maxRequests) fail('source-unverified')"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.channel.assertObservation(model, result, id)"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const bytes = decodeImageBase64(image.data, COMPUTER_USE_AGENT_LIMITS.maxImageBytes)"
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const dimensions = bytes && inspectRasterImage(bytes, 'image/png', { maxDimension: COMPUTER_USE_MODEL_MAX_EDGE, maxPixels: COMPUTER_USE_MODEL_MAX_EDGE ** 2 })"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertGeneratedPngData(bytes, dimensions)"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSession()"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "limit"
+          ],
+          "text": "parameters: Type.Object({ frameId: Type.String({ minLength: 1, maxLength: 256, pattern: '^[A-Za-z0-9_.:-]+$' }), action: actionSchema }, { additionalProperties: false }),"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const action = validateComputerUseAction(params.action, { id: params.frameId, ...frame, createdAt: 0, captureScope: 'display', actualScope: 'display' })"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSession()"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "limit"
+          ],
+          "text": "? decodeImageBase64(image.data, COMPUTER_USE_AGENT_LIMITS.maxModelImageBytes) : undefined"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSession()"
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSession()"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.gate.retire(); roots.clear(); knownFrames.clear(); pending.clear(); unbind()"
+        },
+        {
+          "line": 298,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/coordination.ts",
+      "lines": 250,
+      "sha256": "1ca1bedc4f7c423a2e504293a3b070db0e010d1afffa2fcb29a357c73915c9da",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 16,
+      "start": 1,
+      "end": 250,
+      "candidates": [
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsafe coordination directory')"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsafe coordination marker')"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('System account unavailable')"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sameInode(homeStat, await this.fileSystem.lstat(home))) throw new Error('Home changed')"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (code(error) !== 'EEXIST') throw error"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sameInode(directoryStat, await this.fileSystem.lstat(directory))) throw new Error('Directory changed')"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Computer-use maintenance occupied')"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sameInode(markerStat, await this.fileSystem.lstat(marker))) throw new Error('Marker changed')"
+        },
+        {
+          "line": 189,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (written.bytesWritten !== PAYLOAD.byteLength) throw new Error('Partial coordination marker write')"
+        },
+        {
+          "line": 211,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record) throw new Error('Foreign or consumed coordination receipt')"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Coordination home changed')"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Coordination directory changed')"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Coordination marker changed')"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failures.length) throw new AggregateError(failures, 'Coordination release uncertain (marker may already be unlinked)')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/driver.ts",
+      "lines": 68,
+      "sha256": "903c0b710edd0fcd1f2df39dee3ed611ba6e5551e3ffc0b90aa3a493543cde61",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 68,
+      "candidates": [
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFrameBytes: number"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFramePixels: number"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFrameEdge: number"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/helper-client.ts",
+      "lines": 409,
+      "sha256": "e8a9dc748262128a3d4a6c65a5bdf430aff0f24bc6299231146affa155588273",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 52,
+      "start": 1,
+      "end": 409,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!json.length || json.length > HELPER_JSON_MAX || bytes.length > HELPER_BINARY_MAX) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !value.length || value.length > 128 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) throw new Error('helper-preview')"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (png.toString('base64') !== value || png.length > HELPER_PREVIEW_MAX || png.length < 57 || !png.subarray(0, 8).equals(pngSignature)) throw new Error('helper-preview')"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (++chunks > 64) throw new Error('helper-preview')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pos + 12 > png.length) throw new Error('helper-preview')"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (end > png.length) throw new Error('helper-preview')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (((crc ^ 0xffffffff) >>> 0) !== png.readUInt32BE(end - 4)) throw new Error('helper-preview')"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!width || !height || width > 512 || height > 512 || !png.subarray(pos + 16, pos + 21).equals(Buffer.from([8, 2, 0, 0, 0]))) throw new Error('helper-preview')"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else throw new Error('helper-preview')"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ended) throw new Error('helper-preview')"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "limit"
+          ],
+          "text": "inflate(compressed, { maxOutputLength: expected, info: true }, (error, result) => {"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.header.subarray(0, 4).equals(Buffer.from('PCU1')) || !this.jsonLength || this.jsonLength > HELPER_JSON_MAX || binaryLength > HELPER_BINARY_MAX) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Buffer.from(text).equals(this.body.subarray(0, this.jsonLength))) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(v).some(k => !['id', 'generation', 'kind', 'width', 'height', 'sourceType', 'streamId', 'previewPng', 'deliverable', 'diagnosticCode', 'closeReceipt', 'inputProtocolVersion', 'inputFrame', 'captureAccountingVersion', 'noFrameReceipt', 'dmaBufRe"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.hasOwn(v, 'inputProtocolVersion') && (!this.control || v.kind !== 'hello' || v.inputProtocolVersion !== 1)) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.hasOwn(v, 'captureAccountingVersion') && (v.kind !== 'hello' || v.captureAccountingVersion !== 1)) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.hasOwn(v, 'dmaBufReadbackVersion') && (!this.dmaBufReadback || v.kind !== 'hello' || v.dmaBufReadbackVersion !== 1)) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (v.kind !== 'error' || v.diagnosticCode !== 'capture-frame-failed' || !receipt || typeof receipt !== 'object' || Object.getPrototypeOf(receipt) !== Object.prototype) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(r).length !== 2 || !Object.hasOwn(r, 'version') || !Object.hasOwn(r, 'outcome') || r.version !== 1 || r.outcome !== 'no-complete-png') throw new Error('helper-protocol')"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.control || v.kind !== 'frame') throw new Error('helper-protocol')"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeInputFence(v.inputFrame)"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (v.kind === 'acted' && !this.control) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.prototype.hasOwnProperty.call(v, 'diagnosticCode') && (v.kind !== 'error' || typeof v.diagnosticCode !== 'string' || !(NATIVE_COMPUTER_USE_DIAGNOSTIC_CODES as readonly string[]).includes(v.diagnosticCode))) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (v.kind !== 'closed' || !receipt || typeof receipt !== 'object' || Array.isArray(receipt) || Object.getPrototypeOf(receipt) !== Object.prototype) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(r).length !== 2 || !Object.prototype.hasOwnProperty.call(r, 'version') || !Object.prototype.hasOwnProperty.call(r, 'boundary') || r.version !== 1 || r.boundary !== 'client-disconnected') throw new Error('helper-protocol')"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.jsonLength > 4096 && v.previewPng === undefined) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof v.deliverable !== 'boolean' || !Number.isSafeInteger(v.width) || !Number.isSafeInteger(v.height) || (v.width as number) < 1 || (v.height as number) < 1 || (v.width as number) > 4096 || (v.height as number) > 4096 || (v.width as number) * (v.height a"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof v.previewPng !== 'string' || !v.previewPng.length || v.previewPng.length > 128 * 1024 || !/^[A-Za-z0-9+/]+={0,2}$/.test(v.previewPng)) throw new Error('helper-preview')"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (preview.length > HELPER_PREVIEW_MAX || preview.toString('base64') !== v.previewPng) throw new Error('helper-preview')"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if (bytes.length || v.width !== undefined || v.height !== undefined || v.previewPng !== undefined || v.deliverable !== undefined) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (v.sourceType !== (this.control ? 1 : 2) || typeof v.streamId !== 'string' || !/^(0|[1-9][0-9]{0,9})$/.test(v.streamId) || Number(v.streamId) > 0xffffffff) throw new Error('helper-scope')"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if (v.sourceType !== undefined || v.streamId !== undefined) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function validateNativeInputFence(value: unknown): ComputerUseNativeInputFence {"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype || Reflect.ownKeys(value).length !== 2) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Object.hasOwn(v, 'sequence') || !Object.hasOwn(v, 'topology') || !Number.isSafeInteger(v.sequence) || (v.sequence as number) < 1 || !Number.isSafeInteger(v.topology) || (v.topology as number) < 1) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(binary)) throw new Error('helper-path')"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "limit"
+          ],
+          "text": "request(kind: 'hello' | 'open' | 'capture', limits?: { maxFrameBytes: number; maxFramePixels: number; maxFrameEdge: number }): Promise<HelperResult> {"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const nativeFrame = validateNativeInputFence(frame)"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const validated = validateComputerUseAction(action, { id: 'native-validation', width, height, createdAt: 0, scopeRevision: 0, captureScope: 'display', actualScope: 'display' })"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.exited || this.preexecErrno !== undefined || this.startupIoEnded) throw new Error('helper-stale')"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply.generation !== this.generation) throw new Error('helper-stale')"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.revoked || this.closedProtocolAck || this.poisoned) throw new Error('helper-stale')"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.pending.has(reply.id)) throw new Error('helper-stale')"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply.kind !== 'frame' && bytes.length) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (p.received) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!allowed[p.kind]?.includes(reply.kind)) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(NATIVE_COMPUTER_USE_DIAGNOSTICS_BY_REQUEST[p.kind] as readonly string[]).includes(reply.diagnosticCode)) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply.noFrameReceipt !== undefined && (p.kind !== 'capture' || !this.accountingNegotiated || this.poisoned)) throw new Error('helper-protocol')"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (png.readUInt32BE(16) > reply.width! || png.readUInt32BE(20) > reply.height!) throw new Error('helper-preview')"
+        },
+        {
+          "line": 346,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.poisoned = true"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('helper-stop-unverified')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/input-policy.ts",
+      "lines": 135,
+      "sha256": "b3e08be64a1aa25a9d7d395980a10e23b67c2efa9fb4f80647ca673489a1f45c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 135,
+      "candidates": [
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "COMPUTER_USE_LIMITS as L, reserveComputerUseAction, sameComputerUseOwner,"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function invalid(): never { throw new Error('ComputerUse input unavailable') }"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER ? value : invalid()"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const identity = validateComputerUseOwner(owner)"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const f = validateComputerUseFrame(frame)"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (scope.retired || revision !== scope.revision || !sameComputerUseOwner(identity, scope.owner) || fence.sequence <= scope.sequence || fence.topology !== scope.topology || scope.ids.has(f.id) || scope.ids.size >= L.maxCaptures) return invalid()"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const identity = validateComputerUseOwner(owner)"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const { action } = validateComputerUseActRequest(request, slot.frame)"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (now - slot.frame.createdAt > L.frameMaxAgeMs || now - startedAt >= L.maxDurationMs) return invalid()"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertAllowed(Object.freeze({ ...identity }), phase)"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('before')"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check('after')"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const identity = validateComputerUseOwner(owner)"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (this.scope) this.scope.retired = true"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/recovery-io.ts",
+      "lines": 355,
+      "sha256": "1c625a285246c844ef4cc427c6a749ea2e9204eb2362616dfb1ef34c6bb0eab9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 355,
+      "candidates": [
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function refuse(): never { throw new Error(SAFE_ERROR) }"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "latch"
+          ],
+          "text": "child.on('error', () => { failed = true })"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (!child.stdout) failed = true"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "latch"
+          ],
+          "text": "child.stdout?.on('error', () => { failed = true })"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (output.length + chunk.length > 256) { failed = true; return }"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "latch"
+          ],
+          "text": "} catch { failed = true }"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "latch"
+          ],
+          "text": "try { await h.close() } catch { failed = true }"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "latch"
+          ],
+          "text": "} catch { failed = true }"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { await io.lstat(c.path(name)) } catch (error) { if (absent(error)) return; throw error }"
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async function check(c: Context, expected: RecoverySnapshot, links = 1n): Promise<void> {"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await check(c, witness.snapshot)"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await check(c, witness.snapshot)"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await check(c, current)"
+        },
+        {
+          "line": 313,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await check(c, current); await guards(c, witness)"
+        },
+        {
+          "line": 322,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await check(c, current, 2n); await guards(c, witness)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/recovery.ts",
+      "lines": 85,
+      "sha256": "d8239b463cb73722ed2de7f14c65ecf78909c7f81b612e0dc1b1cc4d3201648f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 85,
+      "candidates": [
+        {
+          "line": 31,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(w: RecoveryWitness, current: RecoverySnapshot): Promise<void>"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Computer-use maintenance identity mismatch')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Computer-use maintenance prepare failed')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Computer-use maintenance verify failed')"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await io.retire(w, current)"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Computer-use maintenance finish failed')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/service.ts",
+      "lines": 412,
+      "sha256": "aedc0d529ca646c16f3893eff5fd85e672c7a19046bf87f6f8b9503435e4294e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 77,
+      "start": 1,
+      "end": 412,
+      "candidates": [
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "COMPUTER_USE_LIMITS as L, createDisabledComputerUseStatus, isComputerUseCaptureBudgetExhausted, sameComputerUseOwner,"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "getState(): ComputerUseStatus { return validateComputerUseStatus({ ...this.state, inputDevelopmentEnabled: this.options.allowVirtualInput === true, dmaBufDevelopmentEnabled: this.options.allowDmaBufReadback === true }) }"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Number.isFinite(now) || now < this.lastClock || now < 0 || now > Number.MAX_SAFE_INTEGER) throw new Error('ComputerUse clock unavailable')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private check(lease: Lease, operation: 'start' | 'capture' | 'act', phase: 'before' | 'after'): void {"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.lease !== lease || lease.revoked || lease.epoch !== this.epoch || lease.abort.signal.aborted) throw new Error('ComputerUse lease revoked')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.lease !== lease || lease.revoked || lease.epoch !== this.epoch || lease.abort.signal.aborted) throw new Error('ComputerUse lease revoked')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.state.consent?.capture) throw new Error('ComputerUse capture consent required')"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.state.consent.control && (this.options.allowVirtualInput !== true || typeof this.options.assertOwned !== 'function' || this.state.consent.captureScope !== 'display')) throw new Error('ComputerUse input unavailable')"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'act' && !this.state.consent.control) throw new Error('ComputerUse input consent required')"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (this.now() - lease.startedAt >= L.maxDurationMs) throw new Error('ComputerUse duration exhausted')"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const identity = validateComputerUseOwner(owner)"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const approval = validateComputerUseConsent(consent)"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!approval.capture) throw new Error('ComputerUse explicit capture consent required')"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (approval.control ? (approval.captureScope !== 'display' || this.options.allowVirtualInput !== true || typeof this.options.assertOwned !== 'function') : approval.captureScope === 'display') throw new Error('ComputerUse input unavailable')"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.lease) throw new Error('ComputerUse desktop lease occupied')"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.lease) throw new Error('ComputerUse desktop lease occupied')"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'start', 'before')"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!claim.receipt || claim.receipt.kind !== 'computer-use-coordination-receipt') throw new Error('ComputerUse receipt unavailable')"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('ComputerUse foreign coordination occupied')"
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('ComputerUse coordination failed cleanly')"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('ComputerUse coordination unknown')"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'start', 'after')"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'start', 'before')"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'start', 'before')"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const limits = { maxFrameBytes: L.maxFrameBytes, maxFramePixels: L.maxFramePixels, maxFrameEdge: L.maxFrameEdge }"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const capability = validateComputerUseCapability(await (approval.control"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'start', 'after')"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!capability.capture || !capability.control || capability.method !== 'portal-screencast+wayland-virtual-input' || capability.scope !== 'display' || typeof lease.driver.act !== 'function' || capability.unsupportedReason !== undefined) throw new Error('Comput"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!capability.capture || capability.control || capability.method !== 'portal-screencast' || capability.scope !== 'window') throw new Error('ComputerUse window capture unavailable')"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'start', 'after')"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'start', 'after')"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('ComputerUse start failed or revoked')"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'capture', 'before')"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (lease.pending || lease.closing || this.state.state !== 'ready' || !lease.driver) throw new Error('ComputerUse capture unavailable')"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (isComputerUseCaptureBudgetExhausted(budget)) throw new Error('ComputerUse capture budget exhausted')"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'capture', 'before')"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFrameBytes: Math.min(L.maxFrameBytes, L.maxTotalFrameBytes - budget.frameBytes),"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFramePixels: Math.min(L.maxFramePixels, L.maxTotalFramePixels - budget.framePixels),"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFrameEdge: L.maxFrameEdge"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'capture', 'after')"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (raw.deliverable === false) throw new Error('ComputerUse portal lease revoked')"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const frame = validateComputerUseFrame({ id: this.options.randomId(), width: raw.width, height: raw.height, createdAt: this.now(), scopeRevision: this.state.scopeRevision, captureScope: scope, actualScope: scope })"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (raw.sourceType !== scope || typeof raw.streamId !== 'string' || !/^[A-Za-z0-9_.:-]{1,256}$/.test(raw.streamId) || (lease.streamId !== undefined && raw.streamId !== lease.streamId)) throw new Error('ComputerUse source changed')"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!(raw.png instanceof Uint8Array) || !raw.png.byteLength || raw.png.byteLength > L.maxFrameBytes || exceededBudget) throw new Error('ComputerUse image budget exhausted')"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertGeneratedPngData(png, frame)"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(raw.previewPng instanceof Uint8Array) || !raw.previewPng.byteLength || raw.previewPng.byteLength > 96 * 1024) throw new Error('ComputerUse preview budget exhausted')"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'capture', 'after')"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'capture', 'after')"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'capture', 'after')"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error instanceof Error && error.message === 'computer-use-capture-unknown') throw new Error('computer-use-capture-unknown')"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error instanceof Error && error.message === 'ComputerUse image budget exhausted') throw new Error('ComputerUse capture budget exhausted')"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('ComputerUse capture failed or revoked')"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'act', 'before')"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (lease.pending || lease.closing || this.state.state !== 'ready' || !this.state.frame || !driver?.act || !this.state.capability || !this.state.consent) throw new Error('ComputerUse input unavailable')"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAllowed: (_identity, phase) => this.check(lease, 'act', phase)"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('ComputerUse input unavailable')"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'act', 'before')"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'act', 'before')"
+        },
+        {
+          "line": 297,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'act', 'after')"
+        },
+        {
+          "line": 298,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result !== undefined) throw new Error('ComputerUse input submission unverified')"
+        },
+        {
+          "line": 304,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'act', 'after')"
+        },
+        {
+          "line": 309,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.check(lease, 'act', 'after')"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('ComputerUse input failed or revoked')"
+        },
+        {
+          "line": 324,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const totalPixels = b.framePixels + (Number.isFinite(pixels) ? pixels : L.maxTotalFramePixels + 1)"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const exceeded = totalBytes > L.maxTotalFrameBytes || totalPixels > L.maxTotalFramePixels"
+        },
+        {
+          "line": 327,
+          "kinds": [
+            "limit"
+          ],
+          "text": "b.frameBytes = Math.min(L.maxTotalFrameBytes, totalBytes)"
+        },
+        {
+          "line": 328,
+          "kinds": [
+            "limit"
+          ],
+          "text": "b.framePixels = Math.min(L.maxTotalFramePixels, totalPixels)"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const identity = validateComputerUseOwner(owner)"
+        },
+        {
+          "line": 334,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.lease || !sameComputerUseOwner(this.lease.owner, identity)) throw new Error('ComputerUse owner mismatch')"
+        },
+        {
+          "line": 340,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (owner) validateComputerUseOwner(owner)"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (result !== undefined) quarantine()"
+        },
+        {
+          "line": 372,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "}, error => { quarantine(); throw error })"
+        },
+        {
+          "line": 376,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return quarantine() // No void driver close can clear unknown FS ownership."
+        },
+        {
+          "line": 382,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lease.receipt) throw new Error('ComputerUse receipt unavailable')"
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (released !== undefined) throw new Error('ComputerUse release unverified')"
+        },
+        {
+          "line": 388,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return quarantine()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/computer-use/wayland-driver.ts",
+      "lines": 87,
+      "sha256": "cb904d75bb034a27e754bb61636b101c4f70116b7b92fdb545b8994f758c7757",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 17,
+      "start": 1,
+      "end": 87,
+      "candidates": [
+        {
+          "line": 25,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const identity = validateComputerUseOwner(owner)"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (options !== undefined && (!options || Object.getPrototypeOf(options) !== Object.prototype || Reflect.ownKeys(options).length !== 2 || !Object.hasOwn(options, 'control') || !Object.hasOwn(options, 'captureScope') || !((options.control === true && options.ca"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted || this.client || this.closed) throw new Error('computer-use-unavailable')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(limits.maxFrameBytes) || limits.maxFrameBytes < 1 || limits.maxFrameBytes > 8 * 1024 * 1024 || !Number.isSafeInteger(limits.maxFramePixels) || limits.maxFramePixels < 1 || limits.maxFramePixels > 8_000_000 || !Number.isSafeInteger(lim"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (hello.reply.kind !== 'hello' || hello.reply.captureAccountingVersion !== 1 || (this.control && hello.reply.inputProtocolVersion !== 1) || (this.dmaBufReadback && hello.reply.dmaBufReadbackVersion !== 1) || signal.aborted || this.closed) throw new Error('co"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply.kind !== 'opened' || reply.sourceType !== (this.control ? 1 : 2) || !reply.streamId || signal.aborted || this.closed) throw new Error('computer-use-scope-unverified')"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { throw new Error('computer-use-unavailable') }"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted || this.closed || this.captureUnknown || !this.client || !this.streamId || !this.limits) throw new Error('computer-use-unavailable')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "limit"
+          ],
+          "text": "for (const key of ['maxFrameBytes', 'maxFramePixels', 'maxFrameEdge'] as const) {"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(remaining[key]) || remaining[key] < 1 || remaining[key] > this.limits[key]) throw new Error('computer-use-budget')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('computer-use-capture-unknown')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply.kind === 'error' && reply.noFrameReceipt?.version === 1 && reply.noFrameReceipt.outcome === 'no-complete-png' && !this.client.transportUnknown) throw new Error('computer-use-capture-failed')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (reply.kind !== 'frame' || !reply.width || !reply.height || !bytes.length || bytes.length > remaining.maxFrameBytes || reply.width > remaining.maxFrameEdge || reply.height > remaining.maxFrameEdge || reply.width * reply.height > remaining.maxFramePixels) {"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('computer-use-capture-unknown')"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted || this.closed || this.captureUnknown || !this.control || !this.client || !this.streamId) throw new Error('computer-use-unavailable')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply.kind !== 'acted') throw new Error('computer-use-input-failed')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted || this.closed) throw new Error('computer-use-interrupted')"
+        }
+      ]
+    }
+  ]
+}

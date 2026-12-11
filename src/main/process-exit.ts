@@ -51,7 +51,7 @@ function processHandle(client: RpcClient): ProcessHandle | null {
 /** Before each SDK start, use the same client/adapter identity passed to the stop helpers. */
 export function prepareProcessStart(client: RpcClient): void {
   const previous = processStops.get(client)
-  if (previous && !previous.result?.ok) {
+  if (previous && (!previous.result || !previous.result.ok && previous.result.error instanceof ProcessExitError)) {
     throw new ProcessExitError('Agent process shutdown is still unconfirmed before start')
   }
   // SDK stop clears process to null. Retire its receipt before another start so
@@ -78,7 +78,7 @@ export function stopWithProcessExitBarrier(client: RpcClient, started: boolean):
       }
       return previous.promise
     }
-    if (previous && !previous.result?.ok) throw new Error('Agent process changed while shutdown is unconfirmed')
+    if (previous && (!previous.result || !previous.result.ok && previous.result.error instanceof ProcessExitError)) throw new Error('Agent process changed while shutdown is unconfirmed')
     if (child === null && started !== false) throw new Error('Agent process handle missing after start; shutdown is unknown')
     return retainProcessStop(client, child, stopCapturedProcess(client, child))
   } catch (error) {
@@ -94,7 +94,7 @@ export function stopWithProcessExitBarrier(client: RpcClient, started: boolean):
 
 function retainProcessStop(client: RpcClient, child: ProcessStop['child'], promise: Promise<void>): Promise<void> {
   const state: ProcessStop = {
-    child, promise: promise.catch((error: unknown) => { throw unknownClose(error) }), waiters: new Set()
+    child, promise, waiters: new Set()
   }
   processStops.set(client, state)
   const finish = (result: StopResult): void => {
@@ -113,26 +113,40 @@ async function stopCapturedProcess(client: RpcClient, child: ProcessHandle | nul
   try {
     await new Promise<void>((resolve, reject) => {
       let stopped = false
+      let failure: unknown
+      let failed = false
+      const recordFailure = (error: unknown): void => { if (!failed) failure = error; failed = true }
       let exited = child === null || child.exitCode !== null || child.signalCode !== null
       let closed = child === null || child.stdio.every((stream) => stream.closed)
-      const finish = (): void => { if (stopped && exited && closed) resolve() }
+      const finish = (): void => {
+        if (stopped && exited && closed) {
+          if (failed) reject(failure)
+          else resolve()
+        }
+      }
       onExit = () => { exited = true; finish() }
-      onClose = () => { closed = true; finish() }
-      onError = reject
+      onClose = () => { closed = child === null || child.stdio.every((stream) => stream.closed); finish() }
+      onError = (error) => { recordFailure(error); finish() }
       child?.once('exit', onExit)
       child?.once('close', onClose)
       child?.once('error', onError)
       void Promise.resolve().then(() => {
-        if (processHandle(client) !== child) throw new Error('Agent process changed before SDK stop')
+        if (processHandle(client) !== child) throw new ProcessExitError('Agent process changed before SDK stop')
         return client.stop()
       }).then(() => {
         const current = processHandle(client)
-        if (current !== null && current !== child) throw new Error('Agent process changed during SDK stop')
+        if (current !== null && current !== child) throw new ProcessExitError('Agent process changed during SDK stop')
         stopped = true
         exited ||= child === null || child.exitCode !== null || child.signalCode !== null
         closed ||= child === null || child.stdio.every((stream) => stream.closed)
         finish()
-      }).catch(reject)
+      }).catch((error: unknown) => {
+        recordFailure(error)
+        stopped = true
+        exited ||= child === null || child.exitCode !== null || child.signalCode !== null
+        closed ||= child === null || child.stdio.every((stream) => stream.closed)
+        finish()
+      })
     })
   } finally {
     child?.removeListener('exit', onExit)
@@ -157,7 +171,7 @@ export function stopWithProcessExit(client: RpcClient, started: boolean): Promis
     }
     const timer = setTimeout(() => finish({
       ok: false,
-      error: new ProcessExitError('Timed out waiting for Agent process exit and stdio close')
+      error: new Error('Timed out waiting for Agent process exit and stdio close')
     }), PROCESS_STOP_TIMEOUT_MS)
     state.waiters.add(finish)
   })

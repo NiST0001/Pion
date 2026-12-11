@@ -189,18 +189,19 @@ async function frozenHistory() {
 
 it.each(['accepted', 'preparation-failed'] as const)('keeps the frozen index and body live across an explicit Stop (%s)', async outcome => {
   const h = await frozenHistory()
-  const state = vi.spyOn(AgentBridge.prototype, 'getNativeConversationState').mockResolvedValue({
-    sessionId: target.sessionId, sessionFile: target.sessionPath, isStreaming: true, messageCount: 2,
-    liveState: { backendId: 'offline-backend', cwd: target.cwd, sessionPath: target.sessionPath, revision: 1, events: [] }
-  })
-  if (outcome === 'preparation-failed') state.mockRejectedValueOnce(new Error('Fixture state read failed'))
+  const state = vi.spyOn(AgentBridge.prototype, 'getNativeConversationState')
+    .mockRejectedValue(new Error('Fixture state read failed'))
   const abort = vi.spyOn(AgentBridge.prototype, 'abortNativeConversation').mockResolvedValue(undefined)
+  if (outcome === 'preparation-failed') abort.mockRejectedValueOnce(new Error('Fixture abort rejected'))
   try {
     await expect(h.request('conversation.abort', { target })).resolves.toMatchObject(outcome === 'accepted'
       ? { target, phase: 'accepted' } : { target, phase: 'not-sent', errorCode: outcome })
-    expect(state).toHaveBeenCalledExactlyOnceWith(target)
-    if (outcome === 'accepted') expect(abort).toHaveBeenCalledExactlyOnceWith(target, 'offline-backend')
-    else expect(abort).not.toHaveBeenCalled()
+    expect(state).not.toHaveBeenCalled()
+    expect(abort).toHaveBeenCalledExactlyOnceWith(target, undefined)
+    if (outcome === 'preparation-failed') {
+      await expect(h.request('conversation.abort', { target })).resolves.toMatchObject({ target, phase: 'accepted' })
+      expect(abort).toHaveBeenCalledTimes(2)
+    }
     expect(() => historyPublications.get(h.context)!.current()).not.toThrow()
     h.heldIndex.release()
     const index = await h.index as object

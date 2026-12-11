@@ -1,14 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { NativeAttachmentStore } from './attachments'
 import { isNativeReferencePath } from '../../../shared/desktop-protocol/native-references'
-import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
-import type { ImageInputFileHandle, ImageInputFileStat, ImageInputFileSystem } from '../../../main/agent/image-inputs'
+import { readImageInputFile, type ImageInputFileSystem } from '../../../main/agent/image-inputs'
 import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import {
-  NATIVE_TEXT_REFERENCE_LIMITS as LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES, parseNativeTextReferenceParams, validateNativeTextReferenceIds,
+  parseNativeTextReferenceParams, validateNativeTextReferenceIds,
   type NativeTextReferenceReceipt
 } from '../../../shared/desktop-protocol/native-text-references'
 import { rebindMediaScope, sameScope } from './scope-rebind'
@@ -16,7 +15,7 @@ import { rebindMediaScope, sameScope } from './scope-rebind'
 export type NativeTextReferenceGuard = () => void
 /** HOST ONLY: complete frozen reference content, excluded from G1. */
 export interface NativeTextReferenceSnapshot { name: string; path: string; content: string }
-interface Entry { scope: NativeConversationTarget; receipt: NativeTextReferenceReceipt; content: string; cost: number }
+interface Entry { scope: NativeConversationTarget; receipt: NativeTextReferenceReceipt; content: string }
 const localFiles: ImageInputFileSystem = {
   realpath: path => fs.realpath(path),
   lstat: path => fs.lstat(path, { bigint: true }),
@@ -31,109 +30,46 @@ function target(value: NativeConversationTarget): NativeConversationTarget {
   if (!isAbsolute(result.cwd) || resolve(result.cwd) !== result.cwd || (result.sessionPath !== null && !isAbsolute(result.sessionPath))) fail()
   return result
 }
-function identity(stat: ImageInputFileStat): string {
-  if ([stat.dev, stat.ino].some(value => typeof value !== 'bigint' && !Number.isSafeInteger(value))) fail()
-  return `${stat.dev}:${stat.ino}`
-}
-function stamp(stat: ImageInputFileStat): string {
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 0 || stat.size > LIMITS.bytes
-    || [stat.size, stat.mtimeNs, stat.ctimeNs].some(value => typeof value !== 'bigint' && !Number.isSafeInteger(value))) fail()
-  return `${identity(stat)}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
-}
 function block(entry: Pick<Entry, 'receipt' | 'content'>): string {
   return `[文件参考 @${entry.receipt.name.replace(/\s+/g, '_')}]\n<reference-content>\n${entry.content}\n</reference-content>`
 }
 
-/** Private, bounded Node snapshots. Metadata receipts carry no source text.
+/** Private Node snapshots. Metadata receipts carry no source text.
  * No SDK, authentication, model, network or input writes. Text is inert data.
- * Composition alone grants interactive access and checks the final combined
- * UTF-8 message bytes plus image base64 against the shared 24 MiB budget.
+ * Composition alone grants interactive access; actual SDK/wire errors remain local.
  */
 export class NativeTextReferenceStore {
   private retired = false
   private readonly entries = new Map<string, Entry>()
   private readonly pending = new Set<Promise<unknown>>()
-  private readonly unknownClosures = new Map<ImageInputFileHandle, Promise<void>>()
   constructor(private readonly owner: object, private readonly files: ImageInputFileSystem = localFiles) {
     if (!owner || typeof owner !== 'object') fail()
   }
   private check(owner: object, guard: NativeTextReferenceGuard): void {
-    if (owner !== this.owner || this.retired || this.unknownClosures.size || typeof guard !== 'function') fail()
+    if (owner !== this.owner || this.retired || typeof guard !== 'function') fail()
     guard()
-    if (this.retired || this.unknownClosures.size) fail()
+    if (this.retired) fail()
   }
-  hasPending(): boolean { return this.pending.size > 0 || this.unknownClosures.size > 0 }
-  private budget(scope: NativeConversationTarget, extra: readonly Entry[]): void {
-    const all = [...this.entries.values(), ...extra]
-    const scoped = all.filter(entry => sameScope(entry.scope, scope))
-    if (all.length > LIMITS.groups * LIMITS.count || scoped.length > LIMITS.count
-      || all.reduce((n, entry) => n + entry.cost, 0) > LIMITS.groups * LIMITS.messageBytes
-      || scoped.reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()
-  }
-  private async read(path: string, check: () => void): Promise<Uint8Array> {
-    if (!Number.isSafeInteger(constants.O_NOFOLLOW) || constants.O_NOFOLLOW <= 0
-      || !Number.isSafeInteger(constants.O_NONBLOCK) || constants.O_NONBLOCK <= 0) fail()
-    // Resolve the source for FD identity while receipts retain the selected
-    // project-relative path, including ordinary file and parent symlinks.
-    const canonical = await this.files.realpath(path); check()
-    const before = await this.files.lstat(canonical); check()
-    const expected = stamp(before)
-    let handle: ImageInputFileHandle | undefined
-    try {
-      // Retain the actual late-opened handle before checking owner/selection.
-      handle = await this.files.open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); check()
-      const opened = await handle.stat(); check()
-      if (stamp(opened) !== expected) fail()
-      const bytes = new Uint8Array(Number(before.size))
-      let position = 0
-      while (position < bytes.length) {
-        const length = Math.min(64 * 1024, bytes.length - position)
-        const { bytesRead } = await handle.read(bytes, position, length, position); check()
-        if (!Number.isSafeInteger(bytesRead) || bytesRead < 1 || bytesRead > length) fail()
-        position += bytesRead
-      }
-      const eof = await handle.read(new Uint8Array(1), 0, 1, position); check()
-      if (eof.bytesRead !== 0) fail()
-      const afterFd = await handle.stat(); check()
-      const afterPath = await this.files.lstat(canonical); check()
-      const afterCanonical = await this.files.realpath(path); check()
-      const finalFd = await handle.stat(); check()
-      if ([afterFd, afterPath, finalFd].some(value => stamp(value) !== expected) || afterCanonical !== canonical) fail()
-      return bytes
-    } finally {
-      if (handle) {
-        const owned = handle
-        const closing = Promise.resolve().then(() => owned.close())
-        try { await closing }
-        catch {
-          this.unknownClosures.set(owned, closing)
-          throw new Error('Native text reference FD closure unconfirmed')
-        }
-        check()
-      }
-    }
+  hasPending(): boolean { return this.pending.size > 0 }
+  private read(path: string, check: () => void): Promise<Uint8Array> {
+    return readImageInputFile(path, this.files, check)
   }
   prepare(owner: object, raw: unknown, guard: NativeTextReferenceGuard): Promise<{ target: NativeConversationTarget; reference: NativeTextReferenceReceipt }> {
     this.check(owner, guard)
     const params = parseNativeTextReferenceParams('references.prepare', raw)
     if (!isNativeReferencePath(params.path)) fail()
     const scope = target(params.target)
-    if (this.hasPending()) fail()
-    this.budget(scope, [])
-    if (this.entries.size >= LIMITS.groups * LIMITS.count
-      || [...this.entries.values()].filter(entry => sameScope(entry.scope, scope)).length >= LIMITS.count) fail()
     const operation = (async () => {
       const check = () => this.check(owner, guard)
       try {
         const bytes = await this.read(resolve(scope.cwd, params.path), check); check()
         const content = new TextDecoder('utf-8').decode(bytes)
         const receipt: NativeTextReferenceReceipt = { id: `reference-${randomUUID()}`, name: basename(params.path), path: params.path, byteLength: bytes.length, mimeType: 'text/plain' }
-        const entry: Entry = { scope: { ...scope }, receipt, content, cost: 0 }
-        entry.cost = Buffer.byteLength(block(entry), 'utf8') + 2
-        this.budget(scope, [entry]); check()
+        const entry: Entry = { scope: { ...scope }, receipt, content }
+        check()
         this.entries.set(receipt.id, entry)
         return { target: scope, reference: { ...receipt } }
-      } catch { throw new Error(this.unknownClosures.size ? 'Native text reference FD closure unconfirmed' : 'Native text reference preparation rejected') }
+      } catch { throw new Error('Native text reference preparation rejected') }
     })()
     this.pending.add(operation)
     void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation))
@@ -164,7 +100,6 @@ export class NativeTextReferenceStore {
       return block(entry)
     })
     const result = [message, ...parts].filter(Boolean).join('\n\n')
-    if (Buffer.byteLength(parts.join('\n\n'), 'utf8') > LIMITS.messageBytes) fail()
     this.check(owner, guard)
     return result
   }
@@ -177,9 +112,7 @@ export class NativeTextReferenceStore {
     const source = target(from), actual = target(to)
     return rebindMediaScope(this.entries, source, actual, {
       selectIds: ids === undefined ? undefined : () => validateNativeTextReferenceIds(ids),
-      assertBudget: destination => {
-        if (destination.length > LIMITS.count || destination.reduce((n, entry) => n + entry.cost, 0) > LIMITS.messageBytes) fail()
-      },
+      assertBudget: () => {},
       beforeCommit: () => this.check(owner, guard),
       fail
     })
@@ -205,18 +138,15 @@ export class NativeTextReferenceStore {
   restore(owner: object, scopeValue: NativeConversationTarget, snapshots: readonly NativeTextReferenceSnapshot[], guard: NativeTextReferenceGuard): NativeTextReferenceReceipt[] {
     this.check(owner, guard)
     const scope = target(scopeValue)
-    if (!Array.isArray(snapshots) || snapshots.length > LIMITS.count) fail()
+    if (!Array.isArray(snapshots)) fail()
     const entries = snapshots.map(snapshot => {
-      if (!snapshot || typeof snapshot.name !== 'string' || snapshot.name.length > 512 || snapshot.name.includes('\0')
-        || !isNativeReferencePath(snapshot.path) || typeof snapshot.content !== 'string'
-        || Buffer.byteLength(snapshot.content, 'utf8') > NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES) fail()
+      if (!snapshot || typeof snapshot.name !== 'string' || snapshot.name.includes('\0')
+        || !isNativeReferencePath(snapshot.path) || typeof snapshot.content !== 'string') fail()
       const receipt: NativeTextReferenceReceipt = { id: `reference-${randomUUID()}`, name: snapshot.name,
         path: snapshot.path, byteLength: Buffer.byteLength(snapshot.content, 'utf8'), mimeType: 'text/plain' }
-      const entry: Entry = { scope: { ...scope }, receipt, content: snapshot.content, cost: 0 }
-      entry.cost = Buffer.byteLength(block(entry), 'utf8') + 2
+      const entry: Entry = { scope: { ...scope }, receipt, content: snapshot.content }
       return entry
     })
-    this.budget(scope, entries)
     this.check(owner, guard)
     for (const entry of entries) this.entries.set(entry.receipt.id, entry)
     return entries.map(entry => ({ ...entry.receipt }))
@@ -226,7 +156,6 @@ export class NativeTextReferenceStore {
     this.retire()
     await Promise.allSettled([...this.pending])
     this.entries.clear()
-    if (this.unknownClosures.size) throw new Error('Native text reference FD closure unconfirmed')
   }
 }
 
@@ -250,6 +179,3 @@ export function rebindNativeInputScopes(
     throw error
   }
 }
-
-// Final no-follow opens bind the resolved source to the held FD; ordinary
-// selected-path symlinks remain supported. This provides no OS sandbox guarantee.

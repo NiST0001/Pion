@@ -69,55 +69,39 @@ async function writePrivateJson(path: string, value: Record<string, unknown>): P
 function normalizeProviderInput(input: AddModelProviderInput): NormalizedProviderInput {
   if (!input || typeof input !== 'object') throw new Error('提供商配置无效')
 
-  const providerId = typeof input.providerId === 'string' ? input.providerId.trim() : ''
-  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(providerId)) {
-    throw new Error('提供商 ID 仅支持小写字母、数字、点、短横线和下划线')
-  }
+  const providerId = typeof input.providerId === 'string' ? input.providerId : ''
+  if (!providerId.length) throw new Error('请输入提供商 ID')
 
-  const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl.trim() : ''
-  if (!baseUrl || baseUrl.length > 2048) throw new Error('请输入有效的 API 地址')
+  const baseUrl = typeof input.baseUrl === 'string' ? input.baseUrl : ''
+  if (!baseUrl) throw new Error('请输入有效的 API 地址')
   let parsedUrl: URL
   try {
     parsedUrl = new URL(baseUrl)
   } catch {
     throw new Error('API 地址必须是完整的 http:// 或 https:// URL')
   }
-  if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
-    throw new Error('API 地址必须使用 http 或 https，且不能包含登录凭据')
-  }
-  if (parsedUrl.search || parsedUrl.hash) throw new Error('API 地址不能包含查询参数或片段')
+  if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('API 地址必须使用 http 或 https')
 
   if (!SUPPORTED_APIS.has(input.api)) throw new Error('不支持的提供商 API 类型')
 
   if (!Array.isArray(input.modelIds)) throw new Error('至少需要一个模型 ID')
-  const modelIds = [...new Set(input.modelIds.map((modelId) => (
-    typeof modelId === 'string' ? modelId.trim() : ''
-  )).filter(Boolean))]
-  if (modelIds.length === 0) throw new Error('至少需要一个模型 ID')
-  if (modelIds.length > 32) throw new Error('一次最多添加 32 个模型')
-  for (const modelId of modelIds) {
-    if (modelId.length > 200 || /[\s\u0000-\u001f\u007f]/.test(modelId)) {
-      throw new Error(`模型 ID 无效：${modelId.slice(0, 40)}`)
-    }
+  if (!input.modelIds.length || !input.modelIds.every(id => typeof id === 'string' && id.length > 0)) {
+    throw new Error('至少需要一个有效模型 ID')
+  }
+  const modelIds = [...new Set(input.modelIds)]
+
+  const contextWindow = input.contextWindow
+  if (!Number.isSafeInteger(contextWindow) || contextWindow < 1) throw new Error('上下文窗口须为正整数')
+  const maxTokens = input.maxTokens
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > contextWindow) {
+    throw new Error('最大输出须为正整数且在上下文窗口内')
   }
 
-  const contextWindow = Number(input.contextWindow)
-  if (!Number.isInteger(contextWindow) || contextWindow < 1024 || contextWindow > 10_000_000) {
-    throw new Error('上下文窗口必须是 1,024–10,000,000 之间的整数')
-  }
-  const maxTokens = Number(input.maxTokens)
-  if (!Number.isInteger(maxTokens) || maxTokens < 256 || maxTokens > contextWindow) {
-    throw new Error('最大输出必须是 256 以上且不超过上下文窗口的整数')
-  }
-
-  const apiKey = typeof input.apiKey === 'string' ? input.apiKey.trim() : ''
-  if (apiKey.length > 16_384 || /[\r\n\u0000]/.test(apiKey)) {
-    throw new Error('API 密钥格式无效')
-  }
+  const apiKey = typeof input.apiKey === 'string' ? input.apiKey : ''
 
   return {
     providerId,
-    baseUrl: baseUrl.replace(/\/$/, ''),
+    baseUrl,
     api: input.api,
     apiKey,
     modelIds,

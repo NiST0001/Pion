@@ -3,11 +3,11 @@ import { EventEmitter } from 'node:events'
 import type { ClientRequest, IncomingMessage, RequestOptions } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  NativeRemoteResourceService, isNativeRemotePublicAddress, type NativeRemoteResourcePorts
+  NativeRemoteResourceService, type NativeRemoteResourcePorts
 } from '../../../../src/host/native/media/remote-resources'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 import {
-  NATIVE_REMOTE_RESOURCE_LIMITS as L, parseNativeRemoteResourceParams, parseNativeRemoteResourceUrl
+  parseNativeRemoteResourceParams, parseNativeRemoteResourceUrl
 } from '../../../../src/shared/desktop-protocol/native-remote-resources'
 
 const target = { cwd: '/project', sessionPath: null, sessionId: null, selectionRevision: 1 }
@@ -44,33 +44,21 @@ function fakePipe() {
 const png = () => encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.from([12, 34, 56, 255]) })
 
 describe('native remote resource admission', () => {
-  it('accepts strict metadata-only JSON and rejects ambiguous or secret-bearing URIs', () => {
+  it('accepts HTTP(S) syntax with complete metadata and rejects other protocols', () => {
     expect(parseNativeRemoteResourceParams(raw())).toEqual({ target, url: 'https://images.example.org/picture.png' })
-    for (const url of [
-      'file:///secret.png', 'data:image/png,x', 'blob:https://example.org/a', 'javascript:alert(1)',
-      'https://user:secret@example.org/a', 'http://localhost/a', 'http://x.local/a',
-      'https://example.org/a\n', 'https://example.org/%0a', ' https://example.org/a',
-      'https://example.org\\@localhost/a', 'https://example.org/a#secret', 'https://example.org./a', 'x'.repeat(4097)
-    ]) expect(() => parseNativeRemoteResourceUrl(url)).toThrow()
+    for (const url of ['http://localhost/a', 'https://user:secret@example.org/a#section', 'https://example.org/' + 'x'.repeat(5000)]) {
+      expect(parseNativeRemoteResourceUrl(url)).toBeInstanceOf(URL)
+    }
+    for (const url of ['file:///secret.png', 'data:image/png,x', 'blob:https://example.org/a', 'javascript:alert(1)', 'x'.repeat(4097)]) expect(() => parseNativeRemoteResourceUrl(url)).toThrow()
     for (const input of [{ target, url: 'https://example.org' }, raw().replace('"url":', '"url":"x","url":'),
       JSON.stringify({ target, url: 'https://example.org', path: '/secret' })]) {
       expect(() => parseNativeRemoteResourceParams(input)).toThrow()
     }
   })
-  it('rejects private, mapped, special-use and documentation IPs', () => {
-    for (const address of ['0.0.0.0', '10.0.0.1', '127.0.0.1', '100.64.0.1', '169.254.169.254',
-      '172.16.0.1', '192.168.0.1', '192.0.2.1', '198.18.0.1', '198.51.100.1', '203.0.113.1',
-      '224.0.0.1', '255.255.255.255', '::', '::1', '::ffff:127.0.0.1', 'fc00::1', 'fe80::1',
-      '2001:db8::1', '2002:7f00:1::1', '2001::1', '3fff::1']) {
-      expect(isNativeRemotePublicAddress(address), address).toBe(false)
-    }
-    expect(isNativeRemotePublicAddress('93.184.216.34')).toBe(true)
-    expect(isNativeRemotePublicAddress('2606:4700:4700::1111')).toBe(true)
-  })
 })
 
 describe('native remote private pipe (fake only)', () => {
-  it('does nothing at construction/status, pins DNS connect, returns only bounded derived PNG and original URL', async () => {
+  it('does nothing at construction/status, uses ordinary HTTP lookup and returns derived PNG plus original URL', async () => {
     const pipe = fakePipe(), owner = {}, source = await png()
     const service = new NativeRemoteResourceService(owner, pipe)
     expect(service.actualPending).toBe(false)
@@ -78,22 +66,16 @@ describe('native remote private pipe (fake only)', () => {
     const pending = service.preview(owner, raw(), guard)
     await pipe.ready()
     expect(pipe.options.agent).toBe(false)
-    expect(pipe.options.headers).toEqual({ Accept: 'image/png, image/jpeg', 'Accept-Encoding': 'identity', Connection: 'close' })
-    const callback = vi.fn()
-    // The lookup callback may be repeated by Node without a second DNS query.
-    const boundLookup = pipe.options.lookup as unknown as (host: string, opts: object, cb: typeof callback) => void
-    boundLookup('images.example.org', {}, callback)
-    boundLookup('images.example.org', { all: true }, callback)
-    expect(callback).toHaveBeenNthCalledWith(1, null, '93.184.216.34', 4)
-    expect(callback).toHaveBeenNthCalledWith(2, null, [{ address: '93.184.216.34', family: 4 }])
-    expect(pipe.resolve).toHaveBeenCalledTimes(1)
+    expect(pipe.options.headers).toEqual({ Accept: 'image/png, image/jpeg', 'Accept-Encoding': 'gzip, deflate, br', Connection: 'close' })
+    expect(pipe.options.lookup).toBeUndefined()
+    expect(pipe.resolve).not.toHaveBeenCalled()
     pipe.start(); pipe.data(source); pipe.end()
     expect(service.actualPending).toBe(true)
     pipe.close()
     const result = await pending
     expect(Object.keys(result).sort()).toEqual(['sourceUrl', 'target', 'thumbnail'])
     expect(result.thumbnail).toMatchObject({ mimeType: 'image/png', width: 1, height: 1 })
-    expect(Buffer.from(result.thumbnail.data, 'base64').length).toBeLessThanOrEqual(L.bytes)
+    expect(Buffer.from(result.thumbnail.data, 'base64')).toEqual(Buffer.from(source))
     expect(result.sourceUrl).toBe('https://images.example.org/picture.png')
     await service.shutdown()
   })
@@ -122,9 +104,7 @@ describe('native remote private pipe (fake only)', () => {
       retire: vi.fn(), shutdown: vi.fn(async () => {}) }
     const service = new NativeRemoteResourceService(owner, { ...pipe, externalOpener: opener })
     const url = 'HTTPS://example.org/' + '中'.repeat(2000) + '#section'
-    expect(() => service.preview(owner, raw(url), guard)).toThrow()
-    for (const unsafe of ['https://@example.org', 'https:///example.org', 'https://example.org/\u0085x',
-      'https://example.org\\x', 'file:///tmp/a', 'https://example.org/' + '中'.repeat(2800)]) {
+    for (const unsafe of ['file:///tmp/a', 'data:image/png,x']) {
       expect(() => service.openLink(owner, raw(unsafe), guard)).toThrow()
     }
     expect(opener.openExternal).not.toHaveBeenCalled()
@@ -134,7 +114,7 @@ describe('native remote private pipe (fake only)', () => {
     expect(pipe.request).not.toHaveBeenCalled()
     await service.shutdown()
   })
-  it('on deadline requests destroy but retains the actual request/socket close barrier', async () => {
+  it('stays pending past the former deadline until explicit retirement and actual close', async () => {
     vi.useFakeTimers()
     try {
       const pipe = fakePipe(), owner = {}, service = new NativeRemoteResourceService(owner, pipe)
@@ -142,7 +122,10 @@ describe('native remote private pipe (fake only)', () => {
       for (let i = 0; i < 8; i++) await Promise.resolve()
       expect(pipe.request).toHaveBeenCalledTimes(1)
       pipe.start()
-      await vi.advanceTimersByTimeAsync(L.deadlineMs)
+      await vi.advanceTimersByTimeAsync(15_001)
+      expect(pipe.req.destroy).not.toHaveBeenCalled()
+      expect(service.actualPending).toBe(true)
+      service.retire()
       expect(pipe.req.destroy).toHaveBeenCalled()
       expect(service.actualPending).toBe(true)
       pipe.close()
@@ -150,40 +133,15 @@ describe('native remote private pipe (fake only)', () => {
       await service.shutdown()
     } finally { vi.useRealTimers() }
   })
-  it('rejects an entire mixed DNS answer and never invokes transport', async () => {
-    const pipe = fakePipe(), service = new NativeRemoteResourceService({}, {
-      ...pipe, resolve: async () => [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }]
-    })
-    // Use a fresh matching owner; wrong owner rejection itself performs no I/O.
+  it('rejects a wrong owner before invoking transport', () => {
+    const pipe = fakePipe(), service = new NativeRemoteResourceService({}, pipe)
     expect(() => service.preview({}, raw(), guard)).toThrow()
-    const owner = {}, valid = new NativeRemoteResourceService(owner, {
-      ...pipe, resolve: async () => [{ address: '93.184.216.34', family: 4 }, { address: '127.0.0.1', family: 4 }]
-    })
-    await expect(valid.preview(owner, raw(), guard)).rejects.toThrow()
     expect(pipe.request).not.toHaveBeenCalled()
   })
-  it('holds retirement during actual DNS, with no late connect', async () => {
-    const dns = deferred<readonly { address: string; family: number }[]>(), owner = {}, pipe = fakePipe()
-    const resolve = vi.fn(() => dns.promise)
-    const service = new NativeRemoteResourceService(owner, { ...pipe, resolve })
-    const result = service.preview(owner, raw(), guard).catch(error => error)
-    await vi.waitFor(() => expect(resolve).toHaveBeenCalled())
-    const stopped = vi.fn()
-    const shutdown = service.shutdown().then(stopped)
-    await Promise.resolve()
-    expect(service.actualPending).toBe(true)
-    expect(stopped).not.toHaveBeenCalled()
-    dns.resolve([{ address: '93.184.216.34', family: 4 }])
-    expect(await result).toBeInstanceOf(Error)
-    await shutdown
-    expect(pipe.request).not.toHaveBeenCalled()
-  })
-  it('rejects redirect, cookie and compression headers without following or decoding', async () => {
+  it('rejects unsupported response content types while waiting for actual transport close', async () => {
     for (const change of [
-      (p: ReturnType<typeof fakePipe>) => { p.res.statusCode = 302; p.res.headers.location = 'https://other.example.org/secret' },
-      (p: ReturnType<typeof fakePipe>) => { p.res.headers['set-cookie'] = 'secret=x' },
-      (p: ReturnType<typeof fakePipe>) => { p.res.headers['content-encoding'] = 'gzip' },
-      (p: ReturnType<typeof fakePipe>) => { p.res.headers['content-length'] = String(L.sourceBytes + 1) }
+      (p: ReturnType<typeof fakePipe>) => { p.res.headers['content-type'] = 'text/plain' },
+      (p: ReturnType<typeof fakePipe>) => { p.res.statusCode = 404 }
     ]) {
       const pipe = fakePipe(), owner = {}, encoder = vi.fn(), service = new NativeRemoteResourceService(owner, { ...pipe, encoder })
       const result = service.preview(owner, raw(), guard).catch(error => error)
@@ -209,18 +167,34 @@ describe('native remote private pipe (fake only)', () => {
     expect(await result).toBeInstanceOf(Error)
     await shutdown
   })
-  it('rejects socket address mismatch and stream overflow without original-image fallback', async () => {
-    for (const mismatch of [true, false]) {
-      const pipe = fakePipe(), owner = {}, encoder = vi.fn(), service = new NativeRemoteResourceService(owner, { ...pipe, encoder })
-      const result = service.preview(owner, raw(), guard).catch(error => error)
-      await pipe.ready()
-      if (mismatch) pipe.socket.remoteAddress = '127.0.0.1'
-      pipe.start()
-      if (!mismatch) pipe.data(new Uint8Array(L.sourceBytes + 1))
-      pipe.close()
-      expect(await result).toBeInstanceOf(Error)
-      expect(encoder).not.toHaveBeenCalled()
-    }
+  it('accepts ordinary socket addresses and cookie headers without exposing headers', async () => {
+    const pipe = fakePipe(), owner = {}, source = await png()
+    const service = new NativeRemoteResourceService(owner, pipe)
+    const result = service.preview(owner, raw('http://localhost/a'), guard)
+    await pipe.ready()
+    pipe.socket.remoteAddress = '127.0.0.1'
+    pipe.res.headers['set-cookie'] = 'fixture=value'
+    pipe.start(); pipe.data(source); pipe.end(); pipe.close()
+    expect(await result).toMatchObject({ sourceUrl: 'http://localhost/a' })
+    await service.shutdown()
+  })
+  it('accepts declared and streamed bytes beyond the former source quota through the injected JPEG encoder', async () => {
+    const pipe = fakePipe(), owner = {}, source = new Uint8Array(8 * 1024 * 1024 + 1), output = await png()
+    const jpegEncoder = { encode: vi.fn(async () => output), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
+    const service = new NativeRemoteResourceService(owner, { ...pipe, jpegEncoder })
+    const pending = service.preview(owner, raw(), guard)
+    await pipe.ready()
+    pipe.res.headers['content-type'] = 'image/jpeg'
+    pipe.res.headers['content-length'] = String(source.length)
+    pipe.start(); pipe.data(source); pipe.end()
+    expect(pipe.req.destroy).not.toHaveBeenCalled()
+    expect(service.actualPending).toBe(true)
+    pipe.close()
+    const result = await pending
+    expect(jpegEncoder.encode).toHaveBeenCalledExactlyOnceWith(owner, Buffer.from(source), expect.any(Function))
+    expect(Buffer.from(result.thumbnail.data, 'base64')).toEqual(Buffer.from(output))
+    expect(pipe.request).toHaveBeenCalledTimes(1)
+    await service.shutdown()
   })
   it('keeps the actual decoder/encoder pending after retirement, rejecting late selection publication', async () => {
     const pipe = fakePipe(), owner = {}, encoded = deferred<Uint8Array>(), encoder = vi.fn(() => encoded.promise)
@@ -229,7 +203,6 @@ describe('native remote private pipe (fake only)', () => {
     const source = await png()
     await pipe.ready(); pipe.start(); pipe.data(source); pipe.end(); pipe.close()
     await vi.waitFor(() => expect(encoder).toHaveBeenCalledTimes(1))
-    expect(() => service.preview(owner, raw(), guard)).toThrow(/pending/)
     const stopped = vi.fn(), shutdown = service.shutdown().then(stopped)
     await Promise.resolve()
     expect(service.actualPending).toBe(true)

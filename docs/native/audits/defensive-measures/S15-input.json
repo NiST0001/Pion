@@ -1,0 +1,3000 @@
+{
+  "id": "S15",
+  "name": "Node主端口与policy私有通道",
+  "files": [
+    {
+      "file": "src/host/agent-host.ts",
+      "lines": 29,
+      "sha256": "a2786eac96d34d58382be93cb4d12f9764258015c4a82a4cb905a03add6d2a72",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 29,
+      "candidates": [
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "writeClipboardText(text: string, privateSource?: { lastReplySource: object; context: object; assertCurrent(): void }): void | Promise<void>"
+        }
+      ]
+    },
+    {
+      "file": "src/host/agent-pipe.ts",
+      "lines": 476,
+      "sha256": "81b573e0dd09cc43053b5143a6560b785d7937e13bb139dd384fd262435c471a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 39,
+      "start": 1,
+      "end": 476,
+      "candidates": [
+        {
+          "line": 19,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const OUTPUT_BUDGET = 4 * AGENT_FRAME_BYTES"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_REQUESTS = 32"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const maximumFailure = (error: FailureCode) => failedFrame(Number.MAX_SAFE_INTEGER, error).byteLength"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const RECEIPT_BUDGET = MAX_REQUESTS * Math.max(maximumFailure('operation-failed'), maximumFailure('operation-close-unknown'))"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const HINT_BUDGET = 512"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const AGENT_OUTPUT_DATA_BYTES = OUTPUT_BUDGET - RECEIPT_BUDGET - HINT_BUDGET"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!publication) return false"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { publication.current(); return false } catch { publication.canReuse = false; return true }"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const retire = () => { alive = false; wakeRefusal?.(); wakeParser?.(); service?.retire(); input.destroy() }"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const physicalClosed = () => { service?.notifyNativeDocumentClosed?.(); retire() }"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const timeout = setTimeout(() => { retire() }, 5000)"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (item.hint ? hintBytes + bytes > HINT_BUDGET"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "limit"
+          ],
+          "text": ": item.receipt ? receiptBytes + bytes > RECEIPT_BUDGET : !hasRoom(bytes)) {"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(); return Promise.reject(new Error('Output budget exceeded'))"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { item.legacy.check() } catch { withImages = false }"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(); return Promise.reject(error)"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "reject",
+            "lifetime",
+            "limit"
+          ],
+          "text": "if (sequence === Number.MAX_SAFE_INTEGER) { retire(); return false }"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!hasRoom(frame.byteLength)) return false"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} catch { retire() }"
+        },
+        {
+          "line": 352,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (!domains) { retire(); return }"
+        },
+        {
+          "line": 358,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(chunk instanceof Uint8Array) || chunk.byteLength > 2 * (AGENT_FRAME_BYTES + 4)) throw new Error('Input budget exceeded')"
+        },
+        {
+          "line": 368,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!selected.ok) throw new Error('Negotiation failed')"
+        },
+        {
+          "line": 373,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAgentAccept(text)) throw new Error('Version acknowledgement failed')"
+        },
+        {
+          "line": 378,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offset !== chunk.byteLength) throw new Error('Trailing shutdown input')"
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "state = 'stopping'; service!.retire()"
+        },
+        {
+          "line": 394,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 407,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (request.id <= lastId) throw new Error('Request identity invalid')"
+        },
+        {
+          "line": 418,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (inFlight >= (reply ? MAX_REQUESTS : MAX_REQUESTS - RESERVED_REPLIES)) {"
+        },
+        {
+          "line": 422,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!alive) throw new Error('Transport retired')"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('Connection stopping')"
+        },
+        {
+          "line": 457,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Connection ended without shutdown')"
+        },
+        {
+          "line": 459,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isStopped()) throw error"
+        },
+        {
+          "line": 461,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "clearTimeout(timeout); retire(); input.destroy()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/agent-read-only.ts",
+      "lines": 24,
+      "sha256": "d76c88a72ab3c547ac2fba13f4daaaf354a350286b9fd7b6f84c1b78dcf9701f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 24,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value !== undefined && typeof value !== 'boolean') throw new Error('Invalid read-only mode')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "createClient: () => { throw new Error('Read-only host refuses SDK client creation') }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/agent-runtime.ts",
+      "lines": 73,
+      "sha256": "ddb7afdab687fd2f06b598e85650309d0c794eaa57b6dc2287790c82098e7229",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 12,
+      "start": 1,
+      "end": 73,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function validateFile(path: string, label: string, executable: boolean): void {"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`${label} must be an absolute path without NUL`)"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!statSync(path).isFile()) throw new Error(`${label} must be a regular file`)"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& model.name === 'unknown' && model.baseUrl === '' && model.contextWindow === 0 && model.maxTokens === 0) {"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "latch"
+          ],
+          "text": "client.stop = async () => { retired = true; await stop() }"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Agent runtime retired before start')"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new SdkHostPatchError()"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateFile(nodeExecutable, 'Node executable', true)"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateFile(cliPath, 'Agent entry', false)"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!/^[a-f0-9]{64}$/.test(nodeSha256)) throw new Error('Invalid Node sha256')"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (hash.digest('hex') !== nodeSha256) throw new Error('Node sha256 mismatch')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Agent runtime retired during preflight')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/agent-sdk-paths.ts",
+      "lines": 18,
+      "sha256": "7d94f7acd00f016cdbd0751dfecceb164e4a7344db730c5f831dc1827ddcecc2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 18,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('SDK agent directory must be an absolute path without NUL')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/agent-service.ts",
+      "lines": 1332,
+      "sha256": "fd1fde5c11a5e4419d0a0509d7979a4d5c29e855daf16bf61a8fabda7043384f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 209,
+      "start": 1,
+      "end": 1332,
+      "candidates": [
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\\0')) throw new Error('Explicit absolute host path required')"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly) throw new Error('Read-only preview executable forbidden')"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly) throw new Error('Read-only external opener forbidden')"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (path !== undefined) { absolute(path); if (readOnly) throw new Error('Read-only system helper forbidden') }"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (clipboardWindow !== undefined && (readOnly || process.platform !== 'linux' || !isNativeClipboardNonce(clipboardWindow))) throw new Error('Invalid clipboard window capability')"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!readOnly && sdkRoot !== undefined && !(await stat(sdkRoot)).isDirectory()) throw new Error('Expected SDK directory')"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => owner.assertCurrent()"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const verifyConnection = async () => assertCurrent()"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "executable: paths.notificationExecutable, assertCurrent: () => owner.assertCurrent(),"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRequestCurrent: (request, context) => bridge.assertNativeNotificationRequest(request, context)"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeDocumentClosed) throw new Error('Native history image view retired')"
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const privateCopyInvocation = new AsyncLocalStorage<{ request: AgentRequest; requestId: number; assertCurrent(): void }>()"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "setBackgroundCollectionEnabled: enabled => { owner.assertCurrent(); ledger.setBackgroundCollectionEnabled(enabled) }"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent(); guard?.()"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "saveStartDay: (day, guard) => settings.setUsageBillingStartDay(day, () => { owner.assertCurrent(); guard() })"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "...(!readOnly ? { writeClipboardText: (text: string, source?: { lastReplySource: object; context: object; assertCurrent(): void }) => {"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!invocation || !source || !clipboard || nativeDocumentClosed) throw new Error('Clipboard source unavailable')"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "invocation.assertCurrent(); source.assertCurrent()"
+        },
+        {
+          "line": 236,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => { invocation.assertCurrent(); source.assertCurrent() } }, text)"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} } : { writeClipboardText: () => { throw new Error('Clipboard unavailable') } }),"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "openExternal: async () => { throw new Error('External URL unavailable') }"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "terminal?.setMutationGuard(() => bridge.assertWorktreeMutationAvailable())"
+        },
+        {
+          "line": 250,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSource()"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!settings.completionNotificationsEnabled) throw new Error('Completion notification disabled')"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bridge.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Project trust required')"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 266,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertVerificationTrusted(cwd)"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "bridge.assertWorktreeMutationAvailable()"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!pluginHome || !isAbsolute(pluginHome) || pluginHome.includes('\\0')) throw new Error('Explicit plugin HOME unavailable')"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return value instanceof Promise ? value.then(result => { assertCurrent(); return result }) : value"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "invokeOwned(() => bridge.withSessionOperation(() => { assertCurrent(); return operation() }, allowCapabilityInteraction))"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 364,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 365,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeDocumentClosed || !projectCatalog) throw new Error('Native project catalog unavailable')"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeDocumentClosed) throw new Error('Native project picker retired')"
+        },
+        {
+          "line": 376,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 382,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 405,
+          "kinds": [
+            "reject"
+          ],
+          "text": "default: throw new Error('Native conversation operation unavailable')"
+        },
+        {
+          "line": 408,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 413,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed) throw new Error('Conversation input retired')"
+        },
+        {
+          "line": 416,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => owner.assertCurrent(),"
+        },
+        {
+          "line": 428,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "bridge.prepareNativeConversation(target, () => assertConversationInput(guard), { expectedBackendId })),"
+        },
+        {
+          "line": 432,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed) throw new Error('Conversation input retired')"
+        },
+        {
+          "line": 434,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 441,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed) throw new Error('Draft startup unavailable')"
+        },
+        {
+          "line": 444,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "bridge.prepareNativeConversation(target, () => assertConversationInput(guard), { resume: true })),"
+        },
+        {
+          "line": 447,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => { owner.assertCurrent(); guard() } }"
+        },
+        {
+          "line": 455,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| clipboardRequests.has(request) || intent.requestId <= clipboardRequestHighWater) throw new Error('Original clipboard request required')"
+        },
+        {
+          "line": 457,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent(); receipt.assertCurrent()"
+        },
+        {
+          "line": 459,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| clipboardDocumentId !== intent.documentId || clipboardEpoch !== intent.ownerEpoch) throw new Error('Clipboard document retired')"
+        },
+        {
+          "line": 462,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "receipt.assertCurrent()"
+        },
+        {
+          "line": 467,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 472,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "consumeReferences: ids => textReferences.consume(owner, ids, () => owner.assertCurrent()),"
+        },
+        {
+          "line": 473,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "attachmentsAccepted: (ids, target) => { attachments.release(owner, JSON.stringify({ target, ids }), () => owner.assertCurrent()) },"
+        },
+        {
+          "line": 483,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertSelection = (target: NativeConversationTarget) => { owner.assertCurrent(); conversation.assertSelected(target) }"
+        },
+        {
+          "line": 486,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "captureSendSelection: target => conversation.assertSelected(target),"
+        },
+        {
+          "line": 489,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sendGuard) throw new Error('Native queue send selection required')"
+        },
+        {
+          "line": 490,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 493,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertSendCurrent = () => { assertCurrent(); guard() }"
+        },
+        {
+          "line": 494,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSendCurrent()"
+        },
+        {
+          "line": 507,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const receipts = attachments.importImages(owner, target, source.runId, source.images, () => owner.assertCurrent(), source.images.length ? Buffer.byteLength(source.text, 'utf8') : 0)"
+        },
+        {
+          "line": 518,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await visibility.load(); owner.assertCurrent()"
+        },
+        {
+          "line": 528,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 535,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Historical workflow worktree is protected')"
+        },
+        {
+          "line": 537,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "verification.assertWorktreeDeletionIdle(cwd)"
+        },
+        {
+          "line": 538,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "terminal?.assertWorktreeDeletionIdle(cwd)"
+        },
+        {
+          "line": 540,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const worktreeHelper = createNativeWorktreeHelperScope({ runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),"
+        },
+        {
+          "line": 541,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) },"
+        },
+        {
+          "line": 544,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "? { kind: 'enabled', assertIdle: cwd => terminal.assertWorktreeDeletionIdle(cwd) } : { kind: 'disabled' }, helperScope: worktreeHelper,"
+        },
+        {
+          "line": 545,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => owner.assertCurrent(), assertExternalIdle: cwd => assertExternalGitIdle(cwd) })"
+        },
+        {
+          "line": 546,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const nativeGitSource = createNativeP4GitSource({ git, runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),"
+        },
+        {
+          "line": 547,
+          "kinds": [
+            "reject"
+          ],
+          "text": "assertTrusted: cwd => { if (bridge.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Git project trust required') },"
+        },
+        {
+          "line": 548,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) }, worktreeLifecycle })"
+        },
+        {
+          "line": 574,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected: target => conversation.assertSelected(target) })"
+        },
+        {
+          "line": 576,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner: () => owner.assertCurrent(), selection: () => nativeSelectionReceipt, captureDraft: drafts.captureRewindSource,"
+        },
+        {
+          "line": 578,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (textReferences.hasPending()) throw new Error('Native rewind media preparation pending')"
+        },
+        {
+          "line": 579,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "attachments.assertRewindCapacity(owner, target, snapshot.attachments, Buffer.byteLength(snapshot.text, 'utf8'), guard)"
+        },
+        {
+          "line": 584,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected: target => conversation.assertSelected(target), publish: (channel, value) => publish(channel, value) })"
+        },
+        {
+          "line": 595,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { previous.assertCurrent(); return } catch { /* a real generation change retires only its own receipt */ }"
+        },
+        {
+          "line": 597,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = conversation.assertSelected(target)"
+        },
+        {
+          "line": 600,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => { owner.assertCurrent(); guard() } })"
+        },
+        {
+          "line": 603,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 604,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ownerId !== 1 || nativeViewEpoch !== epoch) throw new Error('Session effect view owner retired')"
+        },
+        {
+          "line": 609,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertEffectOwner(ownerId, epoch)"
+        },
+        {
+          "line": 614,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (JSON.stringify(nativeSelectionReceipt?.target) !== JSON.stringify(target)) throw new Error('Session effect selection registration failed')"
+        },
+        {
+          "line": 617,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertEffectOwner(ownerId, epoch)"
+        },
+        {
+          "line": 621,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| receipt.target.sessionId !== target.sessionId || receipt.target.selectionRevision !== target.selectionRevision) throw new Error('Session effect current selection mismatch')"
+        },
+        {
+          "line": 622,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "receipt.assertCurrent()"
+        },
+        {
+          "line": 629,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertMutationReady: (_cwd, operation) => { owner.assertCurrent(); if (!operation.endsWith('.cancel')) bridge.assertWorktreeMutationAvailable() },"
+        },
+        {
+          "line": 633,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "verification.assertWorktreeDeletionIdle(run.cwd)"
+        },
+        {
+          "line": 635,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!receipt) throw new Error('Repair requires the original session to be idle')"
+        },
+        {
+          "line": 641,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selected = conversation.assertSelectionInstance(target)"
+        },
+        {
+          "line": 644,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 645,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (view !== modelView) throw new Error('Native model view retired')"
+        },
+        {
+          "line": 649,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selectedGuard: unknown = conversation.assertSelected(target)"
+        },
+        {
+          "line": 652,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 653,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (incarnation !== businessSelectionIncarnation) throw new Error('Native business selection retired')"
+        },
+        {
+          "line": 655,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "else conversation.assertSelected(target)"
+        },
+        {
+          "line": 662,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 664,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof metadata.version !== 'string') throw new Error('SDK package version unavailable')"
+        },
+        {
+          "line": 665,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkSdkCatalog(fixed, metadata.version)"
+        },
+        {
+          "line": 666,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 668,
+          "kinds": [
+            "reject"
+          ],
+          "text": "})().catch(error => { sdkMetadataRead = undefined; throw error })"
+        },
+        {
+          "line": 678,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 690,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => owner.assertCurrent(),"
+        },
+        {
+          "line": 696,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 702,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 709,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 715,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native model target retired')"
+        },
+        {
+          "line": 719,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertModelTarget()"
+        },
+        {
+          "line": 720,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (expectedBackendId === null) throw error"
+        },
+        {
+          "line": 723,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertModelTarget()"
+        },
+        {
+          "line": 739,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed) throw new Error('Native provider configuration unavailable')"
+        },
+        {
+          "line": 757,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => { context.assertCurrent(); laneGuard(); lease.assertCurrent() }"
+        },
+        {
+          "line": 759,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lease.assertMutable) throw new Error('Native mode idle proof unavailable')"
+        },
+        {
+          "line": 760,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "lease.assertMutable()"
+        },
+        {
+          "line": 790,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 791,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed || !cwd || (args as { root?: string }).root !== cwd) throw new Error('Git conflict target unavailable')"
+        },
+        {
+          "line": 799,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!main || !registered.some(row => row.cwd === main.cwd)) throw new Error('Git conflict project registration required')"
+        },
+        {
+          "line": 801,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (JSON.stringify(ownerWorktrees) !== JSON.stringify(worktrees)) throw new Error('Git conflict worktree registration changed')"
+        },
+        {
+          "line": 816,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const invoke = () => { context.assertCurrent(); return verificationDomain.execute(operation, args, context) }"
+        },
+        {
+          "line": 819,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "verificationDomain.execute(operation, args, { ...context, assertCurrent: () => { context.assertCurrent(); laneGuard() } })))"
+        },
+        {
+          "line": 827,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (session.projectCwd !== cwd) throw new Error('Native session discovery cwd unverified')"
+        },
+        {
+          "line": 835,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => owner.assertCurrent(),"
+        },
+        {
+          "line": 837,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent(); bridge.assertWorktreeMutationAvailable()"
+        },
+        {
+          "line": 841,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "manager: plugins, ownerGuard: () => owner.assertCurrent(),"
+        },
+        {
+          "line": 852,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const textTransport = new NativeTextTransport(() => { owner.assertCurrent(); if (readOnly || nativeDocumentClosed) throw new Error('Text transport unavailable') },"
+        },
+        {
+          "line": 855,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ": operation === 'queue.edit' ? () => owner.assertCurrent()"
+        },
+        {
+          "line": 856,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ": conversation.assertSelected(params.target as NativeConversationTarget))"
+        },
+        {
+          "line": 858,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "projectCatalog?.retire()"
+        },
+        {
+          "line": 859,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "textTransport.retire()"
+        },
+        {
+          "line": 862,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "conversation.retire()"
+        },
+        {
+          "line": 863,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "clipboard?.retire(); owner.retire(); catalog.retire(); catalogMetadata = null; for (const resource of remoteOperations) resource.retire(); generatedImages.retire(); drafts.retire(); draftStore.retire(); nativeSelectionReceipt = null; business.retire(); command"
+        },
+        {
+          "line": 864,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "externalOpener?.retire(); remoteOpen.retire(); notifications?.retire()"
+        },
+        {
+          "line": 872,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as { closeUnknown?: boolean } | null)?.closeUnknown === true) throw error"
+        },
+        {
+          "line": 877,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire()"
+        },
+        {
+          "line": 893,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { projectCatalog?.assertClosed() } catch (error) { failures.push(error) }"
+        },
+        {
+          "line": 894,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failures.length) throw new AggregateError(failures, 'Agent host shutdown unverified')"
+        },
+        {
+          "line": 902,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (errors.length) throw new AggregateError(errors, 'Agent host initialization failed')"
+        },
+        {
+          "line": 906,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const ports = createNativeP4AuthSourcePorts(bridge.captureNativeProviderAuthPort(() => owner.assertCurrent(), publishNativeAuth))"
+        },
+        {
+          "line": 911,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { await shutdown() } catch (closeError) { throw new AggregateError([error, closeError], 'Agent host initialization and shutdown failed') }"
+        },
+        {
+          "line": 912,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 919,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "projectCatalog?.retire()"
+        },
+        {
+          "line": 920,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "textTransport.retire()"
+        },
+        {
+          "line": 921,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "conversation.retire()"
+        },
+        {
+          "line": 932,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed || !clipboard) throw new Error('Clipboard ACK unavailable')"
+        },
+        {
+          "line": 956,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| intentRevision <= diagnosticsHighWater) throw new Error('Command diagnostics unavailable')"
+        },
+        {
+          "line": 957,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = assertBusinessTarget(target)"
+        },
+        {
+          "line": 958,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "receipt.assertCurrent()"
+        },
+        {
+          "line": 959,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 965,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeDocumentClosed || nativeSelectionReceipt !== receipt) throw new Error('Command diagnostics retired')"
+        },
+        {
+          "line": 966,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "receipt.assertCurrent()"
+        },
+        {
+          "line": 967,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 972,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (effectPending || envelope.intentRevision <= effectHighWater) throw new Error('Session effect request pending or retired')"
+        },
+        {
+          "line": 975,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!retained) throw new Error('Original session effect operation receipt required')"
+        },
+        {
+          "line": 978,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (JSON.stringify(envelope.target) !== JSON.stringify(retained.target)) throw new Error('Session effect original target mismatch')"
+        },
+        {
+          "line": 979,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retained.assertCurrent()"
+        },
+        {
+          "line": 981,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!envelope.target) throw new Error('Session effect acknowledgement target required')"
+        },
+        {
+          "line": 982,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = conversation.assertSelected(envelope.target)"
+        },
+        {
+          "line": 984,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => { owner.assertCurrent(); guard() } }"
+        },
+        {
+          "line": 991,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 1002,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "? assertBusinessTarget(envelope.target, 'models') : undefined"
+        },
+        {
+          "line": 1004,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 1005,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { assertModelSelection?.() } catch { throw new NativeBusinessPublicationRetiredError() }"
+        },
+        {
+          "line": 1012,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selection = conversation.assertSelected(params.target)"
+        },
+        {
+          "line": 1013,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => { owner.assertCurrent(); selection() }"
+        },
+        {
+          "line": 1014,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (remoteOperations.size) throw new Error('Remote resource actual operation pending')"
+        },
+        {
+          "line": 1055,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bridge.getPendingExtensionUiRequests().some(item => item.id === id && item.source === 'provider-auth')) throw new Error('Global auth response requires its original source receipt')"
+        },
+        {
+          "line": 1060,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 1071,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 1076,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const readGuard = historyImageGuard(conversation.assertSelectionInstance(params.target))"
+        },
+        {
+          "line": 1089,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected = historyImageGuard(conversation.assertSelectionInstance(params.target))"
+        },
+        {
+          "line": 1090,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected()"
+        },
+        {
+          "line": 1093,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected = historyImageGuard(conversation.assertSelected(params.target))"
+        },
+        {
+          "line": 1111,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertProjectPicker()"
+        },
+        {
+          "line": 1122,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const value = await references.list(owner, JSON.stringify(request.params), () => assertSelection(target))"
+        },
+        {
+          "line": 1123,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelection(target)"
+        },
+        {
+          "line": 1128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => assertSelection(target)"
+        },
+        {
+          "line": 1142,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => assertSelection(target)"
+        },
+        {
+          "line": 1161,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => assertSelection(target)"
+        },
+        {
+          "line": 1178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (clipboardImport && nativeDocumentClosed) throw new Error('Clipboard document closed')"
+        },
+        {
+          "line": 1179,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelection(target)"
+        },
+        {
+          "line": 1190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (clipboardWindow === undefined) throw new Error('Clipboard image import unavailable')"
+        },
+        {
+          "line": 1195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return await attachments.importClipboard(owner, raw, userData, clipboardWindow, guard, () => checkDirectories(directories))"
+        },
+        {
+          "line": 1197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (attachments.clipboardCloseUnknown()) throw Object.assign(new Error('Native clipboard image close unconfirmed'), { closeUnknown: true })"
+        },
+        {
+          "line": 1198,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 1220,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 1221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed) throw new Error('Layout mutation unavailable')"
+        },
+        {
+          "line": 1226,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 1227,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly || nativeDocumentClosed) throw new Error('Favorite mutation unavailable')"
+        },
+        {
+          "line": 1242,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertProjectPicker()"
+        },
+        {
+          "line": 1245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| previousTarget.selectionRevision >= selection.target.selectionRevision) throw new Error('Project picker source unavailable')"
+        },
+        {
+          "line": 1246,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertSource = conversation.assertSelected(previousTarget)"
+        },
+        {
+          "line": 1249,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertProjectPicker()"
+        },
+        {
+          "line": 1250,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSource()"
+        },
+        {
+          "line": 1251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (incarnation !== businessSelectionIncarnation) throw new Error('Project picker source retired')"
+        },
+        {
+          "line": 1259,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        },
+        {
+          "line": 1261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (nativeDocumentClosed) throw new Error('Conversation input retired')"
+        },
+        {
+          "line": 1273,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 1276,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 1308,
+          "kinds": [
+            "reject"
+          ],
+          "text": "default: throw new Error('Unknown agent method')"
+        },
+        {
+          "line": 1311,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/agent-sidecar-options.ts",
+      "lines": 33,
+      "sha256": "8612679b6b4b383aab8bd3b8c9910075f368c4e0addb509f0c24175ab0edfea7",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 33,
+      "candidates": [
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else throw new Error('Unsupported or duplicate host option')"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.length < 8 || args[0] !== '--user-data' || args[2] !== '--sdk-agent-dir' || args[4] !== '--node' || args[6] !== '--runtime-entry') throw new Error('Expected explicit host paths')"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((codingRoot === undefined) !== (aiRoot === undefined)) throw new Error('Paired model catalog library roots required')"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (readOnly && (previewExecutable !== undefined || externalOpener !== undefined || nodePtyRoot !== undefined || notificationExecutable !== undefined)) throw new Error('Read-only host helper forbidden')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (clipboardWindow !== undefined && (readOnly || !isNativeClipboardNonce(clipboardWindow))) throw new Error('Invalid clipboard window capability')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(path) || path.includes('\\0')) throw new Error('Explicit absolute host path required')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/agent-sidecar.ts",
+      "lines": 19,
+      "sha256": "96893edc1f01195a6be66e4fb06f63ef5a3af3080bc5cdd8f2a30edccfbb7da8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 19,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (process.stdin.isTTY || process.stdout.isTTY) throw new Error('Expected private pipes and explicit host paths')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/connection-owner.ts",
+      "lines": 32,
+      "sha256": "95bf2269de68412db55fa8375961ad34237a8b089efeebb955b2e0a74952ab6c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 32,
+      "candidates": [
+        {
+          "line": 9,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void { if (!this.active) throw new Error('Desktop connection retired') }"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void { this.active = false }"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return actual.then(value => { this.assertCurrent(); return value })"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/dev-sidecar.mjs",
+      "lines": 74,
+      "sha256": "5b1a35d8c8e0e616fe7ba35331121034c17f71991e90fd6bd7456508be69f07c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 74,
+      "candidates": [
+        {
+          "line": 17,
+          "kinds": [
+            "latch"
+          ],
+          "text": "failed = true"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!length || length > limit) throw new Error('length')"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('message')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/event-sink.ts",
+      "lines": 6,
+      "sha256": "518068752d702cf594640d465ed4e90c8614f98b4f8c964a491303c7f3bffbad",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 6,
+      "candidates": []
+    },
+    {
+      "file": "src/host/frame-codec.ts",
+      "lines": 124,
+      "sha256": "14b2fa4281c84861aadf2e6ff826f0267ba86b3124f252e58a78ea14a332fbdc",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 124,
+      "candidates": [
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_FRAME_BYTES = 16 * 1024 * 1024"
+        },
+        {
+          "line": 5,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "function validateLimit(maxFrameBytes: number): void {"
+        },
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes < 1 || maxFrameBytes > MAX_FRAME_BYTES) {"
+        },
+        {
+          "line": 7,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new RangeError('invalid maximum frame size')"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ArrayBuffer.isView(bytes)) throw new TypeError('expected non-shared Uint8Array')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (getTypedArrayTag.call(bytes) !== 'Uint8Array') throw new TypeError()"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new TypeError('expected non-shared Uint8Array')"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export function encodeFrame(payload: Uint8Array, maxFrameBytes: number): Uint8Array {"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "validateLimit(maxFrameBytes)"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (input.byteLength < 1 || input.byteLength > maxFrameBytes) {"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new RangeError('invalid frame length')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "limit"
+          ],
+          "text": "private readonly maxFrameBytes: number"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "limit"
+          ],
+          "text": "constructor(maxFrameBytes: number) {"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "validateLimit(maxFrameBytes)"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "limit"
+          ],
+          "text": "this.maxFrameBytes = maxFrameBytes"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOpen()"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (length === 0 || length > this.maxFrameBytes) throw new RangeError('invalid frame length')"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertOpen()"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('truncated frame')"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertOpen(): void {"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.state !== 'open') throw new Error(`decoder ${this.state}`)"
+        }
+      ]
+    },
+    {
+      "file": "src/host/policy-client.ts",
+      "lines": 27,
+      "sha256": "f875cf0bed22b39fcb2169374fbba2511fcf659fc2098dba6b496e0270ed7564",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 27,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!event.input || typeof event.input !== 'object' || typeof event.toolCallId !== 'string' || !event.toolCallId) throw new Error('Missing actual SDK tool admission')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!input || typeof input !== 'object') throw new Error('SDK tool admission unavailable')"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!intent || intent.name !== name || intent.cwd !== cwd || intent.digest !== digest(input)) throw new Error('SDK tool admission changed before execution')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/policy-pipe.ts",
+      "lines": 403,
+      "sha256": "bc1ecf06d7c4ef5db230df3dbbdaed977e0fa250097d5af6c9d76dc5d3a8a5c0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 66,
+      "start": 1,
+      "end": 403,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "limit"
+          ],
+          "text": "GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK, GENERATED_IMAGE_TRANSFER_BYTES as IMAGE_LIMIT,"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const LIMIT = 16 * 1024"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PENDING = 64"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid policy frame')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key))) throw new Error('Invalid policy schema')"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const decoder = new FrameDecoder(LIMIT)"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "latch"
+          ],
+          "text": "const fail = () => { if (!failed) { failed = true; broken(); stream.destroy() } }"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (failed || chunk.length > 2 * (LIMIT + 4)) throw new Error('Policy input budget')"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!parsed.ok) throw new Error('Invalid policy JSON')"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "limit"
+          ],
+          "text": "try { frame = encodeFrame(Buffer.from(JSON.stringify(value)), LIMIT) } catch { fail(); return Promise.reject(new Error('Policy output budget')) }"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (queued + frame.length > 8 * LIMIT) { fail(); return Promise.reject(new Error('Policy output backpressure')) }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "cwd: string; store: ToolPermissionStore; assertCurrent(): void; questions(): Promise<QuestionSettings>"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired || exited) throw new Error('Policy owner retired')"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent()"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (message.kind !== 'policy-hello' || message.version !== 1) throw new Error('Policy version')"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(); hello = true"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (message.kind !== 'request' || !Number.isSafeInteger(message.id) || message.id <= lastId || pending.size >= MAX_PENDING) throw new Error('Policy identity or budget')"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (imageRequestInFlight) throw new Error('Concurrent generated image transaction')"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!bounded(p.leaseId) || !leases.has(p.leaseId)) throw new Error('Unknown execution receipt')"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!generatedImageConsumer || image) throw new Error('Generated image lane unavailable')"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Number.isSafeInteger(d.byteLength) || d.byteLength < 1 || d.byteLength > IMAGE_LIMIT"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| p.chunks !== Math.ceil(d.byteLength / IMAGE_CHUNK)) throw new Error('Invalid generated image transfer')"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateImageReferencePaths([d.path])"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!/\\.png$/i.test(d.path)) throw new Error('Invalid generated image format')"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (imageCalls.has(callKey)) throw new Error('Generated image call already admitted')"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| p.data.length > IMAGE_CHUNK * 4 / 3 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(p.data)) throw new Error('Invalid generated image chunk')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !part.length || image.sequence >= image.header.chunks) throw new Error('Generated image chunk budget')"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| createHash('sha256').update(transfer.bytes).digest('hex') !== transfer.header.sha256) throw new Error('Incomplete generated image')"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertGeneratedPngData(transfer.bytes, { width: transfer.header.details.width, height: transfer.header.details.height })"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Generated image has no matching acknowledged transfer')"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| snapshot.revision <= nativeTaskRevision) throw new Error('Native task source retired')"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (message.params !== null) throw new Error('Invalid question read')"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const settings = validateQuestionSettings(await options.questions())"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(); return settings"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (message.method !== 'execution.begin') throw new Error('Unknown policy operation')"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| p.categories.some((category: unknown) => !categories.has(category as string))) throw new Error('Invalid execution scope')"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Array.isArray(meta.risks) || meta.risks.length > 3 || meta.risks.some((risk: unknown) => !['outside-workspace', 'sensitive-path', 'destructive-command'].includes(risk as string))) throw new Error('Invalid permission receipt')"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.authorize) throw new Error('Policy authorization port unavailable')"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const lease = await options.store.beginExecution(options.cwd, p.categories as ToolPermissionCategory[], () => { assertCurrent(); authorization() })"
+        },
+        {
+          "line": 276,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "}, () => { retire(); readyReject(new Error('Policy pipe disconnected')) })"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertCurrent() } catch { return undefined }"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(); exited = true"
+        },
+        {
+          "line": 309,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (message.generatedImages !== undefined && message.generatedImages !== true) throw new Error('Invalid image negotiation')"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (message.kind !== 'policy-ready' || message.version !== 1) throw new Error('Policy version')"
+        },
+        {
+          "line": 316,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (message.kind !== 'response' || typeof message.ok !== 'boolean' || !Number.isSafeInteger(message.id)) throw new Error('Policy reply')"
+        },
+        {
+          "line": 318,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!request) throw new Error('Unknown policy reply')"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true; const error = new Error('Policy pipe disconnected')"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if ((retired && !ending) || pending.size >= MAX_PENDING || id === Number.MAX_SAFE_INTEGER) throw new Error('Policy channel unavailable')"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!generatedImages || imagePending) throw new Error('Generated image channel unavailable')"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof transferId !== 'number' || !Number.isSafeInteger(transferId) || transferId < 1) { io.fail(); throw new Error('Invalid generated image admission') }"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ack !== null) { io.fail(); throw new Error('Invalid generated image chunk ACK') }"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ack !== null) { io.fail(); throw new Error('Invalid generated image commit ACK') }"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "forever"
+          ],
+          "text": "if (retired) await new Promise<never>(() => {})"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 365,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!generatedImages || imagePending) throw new Error('Generated image channel unavailable')"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ack !== null) { io.fail(); throw new Error('Invalid generated image bind ACK') }"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!bounded(value.leaseId)) throw new Error('Invalid execution admission')"
+        },
+        {
+          "line": 379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { io.fail(); throw error }"
+        },
+        {
+          "line": 383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply !== null) { io.fail(); throw new Error('Invalid execution completion') }"
+        },
+        {
+          "line": 387,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "try { return validateQuestionSettings(reply) } catch (error) { io.fail(); throw error }"
+        },
+        {
+          "line": 391,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reply !== null) { io.fail(); throw new Error('Invalid native task acknowledgement') }"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 394,
+          "kinds": [
+            "latch"
+          ],
+          "text": "async shutdown() { retired = true; await io.drain(); stream.end() }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/profile-paths.ts",
+      "lines": 33,
+      "sha256": "e66f2b5e60eaa035ae1d40cc99f5d19b99af953d044aa7f1f77db6bb7cf2d22c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 33,
+      "candidates": [
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('userData must be a non-empty absolute path without NUL')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/profile-pipe.ts",
+      "lines": 107,
+      "sha256": "70c3147e3230d772c14f7155e585a3a0f8c4508dc5a4f3bf13de491021c9aa6c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 17,
+      "start": 1,
+      "end": 107,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const retire = () => { alive = false; service?.retire(); input.destroy() }"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const disconnected = () => { if (state !== 'stopping' && state !== 'stopped') retire() }"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const assertTransport = () => { if (!alive) throw new Error('Desktop transport retired') }"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const timeout = setTimeout(() => { retire(); input.destroy(new Error('Desktop handshake expired')) }, 5000)"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTransport()"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTransport()"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTransport()"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(chunk instanceof Uint8Array) || chunk.byteLength > 2 * (PROFILE_FRAME_BYTES + 4)) throw new Error('Desktop input budget exceeded')"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!selected.ok) throw new Error('Desktop negotiation failed')"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isProfileAccept(text)) throw new Error('Desktop version acknowledgement failed')"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTransport()"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offset !== chunk.byteLength) throw new Error('Desktop trailing shutdown input')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "service!.retire()"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (request.id <= lastId) throw new Error('Desktop request identity reused')"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('Desktop connection stopping')"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Desktop connection ended without shutdown')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/profile-service.ts",
+      "lines": 41,
+      "sha256": "163dd32581fa39a9169b3b8a802054194c240b1b33326f2b92d974242a5c6f9d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 41,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => owner.assertCurrent()"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire() { owner.retire() },"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner.retire()"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failures.length) throw new AggregateError(failures, 'Profile stores did not close cleanly')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/profile-settings.ts",
+      "lines": 21,
+      "sha256": "7b51bdf611fd9349bfb93b4f27137804e12767fea3f4e60ed6ffbfba6e14632f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 21,
+      "candidates": []
+    },
+    {
+      "file": "src/host/profile-sidecar.ts",
+      "lines": 20,
+      "sha256": "4d6279998c1daff66ccf17f3f6e955bf7d4f6869e9ffd911b02dba0a4da82199",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 20,
+      "candidates": [
+        {
+          "line": 9,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Expected private pipes and one explicit profile root')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/sdk-host-patch-error.ts",
+      "lines": 8,
+      "sha256": "1ad0e09c8b49271d064fad153348450423ebfa7e8ff51f55e136030885e0c83b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 8,
+      "candidates": []
+    }
+  ]
+}

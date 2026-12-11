@@ -1,0 +1,802 @@
+{
+  "id": "S03",
+  "name": "Bridge分段3",
+  "files": [
+    {
+      "file": "src/main/agent/agent-bridge.ts",
+      "lines": 8418,
+      "sha256": "b69d13558cfbb27c3e087f8966871ebcb518acb3836b5058ca705755e0059285",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 869,
+      "start": 2801,
+      "end": 4200,
+      "candidates": [
+        {
+          "line": 2895,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!run.sessionPath || run.prompt.message.trim() === '') return false"
+        },
+        {
+          "line": 2899,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entry.type !== 'message' || entry.message.role !== 'user') return false"
+        },
+        {
+          "line": 2905,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 2937,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('这条运行记录已不再等待恢复')"
+        },
+        {
+          "line": 2944,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!updated) throw new Error('运行记录不存在')"
+        },
+        {
+          "line": 2959,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('这条运行记录已不再等待恢复')"
+        },
+        {
+          "line": 2972,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.cancelled) throw new Error('无法切换到待恢复的会话')"
+        },
+        {
+          "line": 2979,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (resolve(backend.cwd) !== resolve(source.cwd)) throw new Error('待恢复运行不属于当前工作区')"
+        },
+        {
+          "line": 2982,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 2983,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 2985,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前会话仍在运行，请完成或中止后再恢复')"
+        },
+        {
+          "line": 2993,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 3018,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| accepted.state === 'interrupted') throw new Error('续接未被当前 Agent 接受')"
+        },
+        {
+          "line": 3028,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 3036,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('这条运行没有可恢复的持久化检查点')"
+        },
+        {
+          "line": 3041,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (busy) throw new Error('项目中仍有 Agent 正在运行，请先等待完成或中止运行')"
+        },
+        {
+          "line": 3063,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 3071,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 3104,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 3107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话仍在初始化或处理操作，请稍后迁移')"
+        },
+        {
+          "line": 3112,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(this.activeSessionPath ?? backend?.sessionPath)"
+        },
+        {
+          "line": 3113,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend?.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')"
+        },
+        {
+          "line": 3122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话已切换，未继续迁移')"
+        },
+        {
+          "line": 3135,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前会话正在运行，请等待完成或中止后再迁移项目')"
+        },
+        {
+          "line": 3147,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(sessionPath)"
+        },
+        {
+          "line": 3151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| state.pendingMessageCount !== 0) throw error"
+        },
+        {
+          "line": 3153,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话尚未保存，不能丢弃已有消息进行迁移')"
+        },
+        {
+          "line": 3164,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话已切换，未启动迁移目标')"
+        },
+        {
+          "line": 3172,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话已切换，未更新迁移目标')"
+        },
+        {
+          "line": 3175,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTarget()"
+        },
+        {
+          "line": 3178,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTarget()"
+        },
+        {
+          "line": 3181,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTarget()"
+        },
+        {
+          "line": 3188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (targetPath === source) throw new Error('项目会话目录编码冲突，未迁移')"
+        },
+        {
+          "line": 3189,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionNotQuarantined(targetPath)"
+        },
+        {
+          "line": 3192,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话路径仍由其他后端占用，未迁移')"
+        },
+        {
+          "line": 3194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await pathExists(targetPath)) throw new Error('目标已存在同名会话，未覆盖')"
+        },
+        {
+          "line": 3195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3204,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3211,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3215,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话归属已变化，未迁移')"
+        },
+        {
+          "line": 3224,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3227,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3231,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3234,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3237,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3245,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 3249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (activated.cancelled) throw new Error('迁移后选择已变化')"
+        },
+        {
+          "line": 3254,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.quarantineBackendStop(backend, [migrationSourcePath])"
+        },
+        {
+          "line": 3255,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无法确认旧 Agent 已退出，未迁移；请重启 Pion 后再试。')"
+        },
+        {
+          "line": 3260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (published) throw new Error(`会话已保存到 ${published}；${sourceRemoved ? '源文件已移除' : '源文件仍保留'}${staged ? `，临时文件：${staged}` : ''}，迁移后续步骤未完成：${String(error)}`)"
+        },
+        {
+          "line": 3261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (staged) throw new Error(`迁移未发布目标，源文件仍保留；临时文件可能保留在 ${staged}：${String(error)}`)"
+        },
+        {
+          "line": 3262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 3284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('此项目包含本地 Pi 配置或扩展，请先选择是否信任项目')"
+        },
+        {
+          "line": 3347,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (count === 0) return false"
+        },
+        {
+          "line": 3512,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 3514,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 3515,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.queueAutoReady !== true) throw new Error('运行状态已改变，消息未发送')"
+        },
+        {
+          "line": 3575,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard?: { sessionId: string; assertCurrent(): void }"
+        },
+        {
+          "line": 3580,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ownsTarget(ownControl)) throw new QueuedMessageTargetError('排队消息所属后端已退休')"
+        },
+        {
+          "line": 3582,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "nativeGuard.assertCurrent()"
+        },
+        {
+          "line": 3583,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 3584,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionLoadAllowed(path)"
+        },
+        {
+          "line": 3586,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native queued send conflicts with a session operation')"
+        },
+        {
+          "line": 3588,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.getProjectTrust(backend.cwd).decision !== 'trusted') throw new Error('Native queued send requires project trust')"
+        },
+        {
+          "line": 3590,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTarget()"
+        },
+        {
+          "line": 3591,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (capabilityNeedsApplication(backend)) { this.scheduleCapabilityApplications(); throw new Error('能力开关尚未应用，排队消息未发送') }"
+        },
+        {
+          "line": 3594,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!item) throw new Error('排队消息已被发送或移除')"
+        },
+        {
+          "line": 3597,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('该消息已开始派发，不能作为未发送消息重发')"
+        },
+        {
+          "line": 3608,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('排队消息已被发送或移除')"
+        },
+        {
+          "line": 3614,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('Native queued send session identity changed')"
+        },
+        {
+          "line": 3617,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native queued send requires an idle runtime with a live model')"
+        },
+        {
+          "line": 3621,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTarget()"
+        },
+        {
+          "line": 3622,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLocal()"
+        },
+        {
+          "line": 3641,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前 Agent 正在切换运行状态，请稍后再次发送该消息')"
+        },
+        {
+          "line": 3643,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertState(state, !state.isStreaming)"
+        },
+        {
+          "line": 3645,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.capability?.applyPromise || backend.capability?.quarantined) throw new Error('能力开关应用中或收尾未知，未插入消息')"
+        },
+        {
+          "line": 3665,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !this.steeringMarkers?.get(backend)?.some((entry) => entry.token === marker)) throw error"
+        },
+        {
+          "line": 3677,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 3683,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTarget(ownControl)"
+        },
+        {
+          "line": 3684,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(reservation)"
+        },
+        {
+          "line": 3685,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLocal()"
+        },
+        {
+          "line": 3688,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native queued send runtime is no longer idle')"
+        },
+        {
+          "line": 3691,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdleAdmission()"
+        },
+        {
+          "line": 3698,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdleAdmission()"
+        },
+        {
+          "line": 3700,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdleAdmission()"
+        },
+        {
+          "line": 3701,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertState(current, true)"
+        },
+        {
+          "line": 3704,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdleAdmission()"
+        },
+        {
+          "line": 3708,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdleAdmission()"
+        },
+        {
+          "line": 3716,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 3718,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!reservation.ownsReservation()) throw error"
+        },
+        {
+          "line": 3724,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (currentIndex() < 0 || backend.sessionPath !== path) throw error"
+        },
+        {
+          "line": 3733,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 3741,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.win.webContents.isDestroyed?.()) throw new QueuedMessageTargetError('只允许所属主窗口操作排队消息')"
+        },
+        {
+          "line": 3745,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !request.sessionFile || request.sessionFile.length > 16_000))) throw new QueuedMessageTargetError('无效的排队消息编辑参数')"
+        },
+        {
+          "line": 3750,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('无效的排队消息来源凭据')"
+        },
+        {
+          "line": 3765,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('会话已切换，请刷新排队消息后重试')"
+        },
+        {
+          "line": 3774,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('排队消息已被发送或移除')"
+        },
+        {
+          "line": 3778,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('排队消息修订已变化，请使用当前快照')"
+        },
+        {
+          "line": 3790,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('原生附件编辑暂支持 PNG/JPEG；原排队消息保持不变')"
+        },
+        {
+          "line": 3795,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('图片附件过大，暂不支持取回编辑；原排队消息保持不变')"
+        },
+        {
+          "line": 3834,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new QueuedMessageTargetError('Native queued send requires a session and backend identity')"
+        },
+        {
+          "line": 3852,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { nativeGuard?.assertCurrent() } catch { return }"
+        },
+        {
+          "line": 4041,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native completion notification source retired')"
+        },
+        {
+          "line": 4175,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSessionLoadAllowed(sessionPath)"
+        },
+        {
+          "line": 4179,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('所属会话或项目仍有 Agent writer 保留，未新建替代后端')"
+        },
+        {
+          "line": 4181,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.capabilityQuarantinedCwds?.has(resolve(cwd))) throw new Error('此项目仍有能力应用收尾未知的后端，未新建替代连接')"
+        },
+        {
+          "line": 4183,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertStartOwnership()"
+        },
+        {
+          "line": 4189,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertHistoryAvailable()"
+        },
+        {
+          "line": 4190,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertStartOwnership()"
+        }
+      ]
+    }
+  ]
+}

@@ -196,12 +196,13 @@ impl BackendReading {
     }
 
     /// Use the parent app's actual owner and shared last-issued ticket counter.
-    /// Ok(None) means stale scope, busy slot, or this scope has already read.
+    /// An explicit call may reread a failed scope; only a successful read arms
+    /// capture/save. Ok(None) means stale scope, busy slot, or a ready scope.
     pub fn request_get(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, scope: ReadingScope)
         -> Result<Option<u64>, &'static str>
     {
         if self.pending.is_some() { return Ok(None); }
-        let Some(active) = self.active.as_ref().filter(|active| active.scope == scope && matches!(active.gate, ReadGate::Unread))
+        let Some(active) = self.active.as_ref().filter(|active| active.scope == scope && !matches!(active.gate, ReadGate::Ready))
             else { return Ok(None); };
         self.submit(owner, tickets, scope, active.target.clone(), None).map(Some)
     }
@@ -356,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_read_does_not_arm_capture_or_retry() {
+    fn failed_read_allows_explicit_retry_without_arming_capture() {
         let mut reading = BackendReading::new(7);
         let target = target();
         let scope = reading.set_scope(Some(target.clone())).unwrap().unwrap();
@@ -369,9 +370,25 @@ mod tests {
         assert!(!reading.capture(scope, ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None }));
         let mut owner = ReadOnlyOwner::new_interactive(7);
         let tickets = Cell::new(12);
-        assert_eq!(reading.request_get(&mut owner, &tickets, scope), Ok(None));
         assert_eq!(reading.flush(&mut owner, &tickets, scope), Ok(None));
         assert_eq!(tickets.get(), 12);
+        // A dormant owner rejects admission; the failed read still protects the source.
+        assert_eq!(reading.request_get(&mut owner, &tickets, scope), Err("owner not ready"));
+        assert_eq!(tickets.get(), 13);
+        assert_eq!(reading.active.as_ref().unwrap().gate, ReadGate::Failed);
+        assert_eq!(reading.flush(&mut owner, &tickets, scope), Ok(None));
+        let target = reading.active.as_ref().unwrap().target.clone();
+        reading.pending = Some(Pending { ticket: 14, scope, target: target.clone(), write: None });
+        assert!(reading.request_get(&mut owner, &tickets, scope).unwrap().is_none());
+        assert!(matches!(reading.handle_event(7, &OwnerEvent::Rejected { ticket: 14 }).unwrap().outcome,
+            ReadingOutcome::Failed(_)));
+        assert!(!reading.capture(scope, ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None }));
+        reading.pending = Some(Pending { ticket: 15, scope, target: target.clone(), write: None });
+        assert_eq!(reading.handle_event(7, &OwnerEvent::Response(Response {
+            connection_epoch: 7, ticket: 15, id: 15, method: Method::ReadingGet,
+            result: Ok(json!({"target": target.encode(), "position": null})),
+        })).unwrap().outcome, ReadingOutcome::Loaded(None));
+        assert!(reading.capture(scope, ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None }));
     }
 
     #[test]

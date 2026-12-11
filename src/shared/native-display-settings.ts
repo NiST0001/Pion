@@ -1,13 +1,31 @@
 import { isThemeId, type ThemeId } from './theme'
 import { DOCK_PANELS, normalizeDockLayout, type DockLayout, type DockPanel } from './native-layout-migration'
 import type { RendererMigrationSnapshot } from './native-data-migration'
-import { NATIVE_READING_LIMITS, parseNativeReadingDocument, parseNativeReadingJson, type NativeReadingDocument } from './desktop-protocol/native-reading'
+import { parseNativeReadingDocument, parseNativeReadingJson, type NativeReadingDocument } from './desktop-protocol/native-reading'
 
-export const NATIVE_DISPLAY_LIMITS = Object.freeze({ fileBytes: 12 * 1024 * 1024, responseBytes: 64 * 1024 })
 export type NativeDisplayUnsupported = 'layout-metadata-only' | 'legacy-reading-reference' | 'legacy-preference'
 export interface NativeDisplayPreferences {
   showDuration?: boolean; showCost?: boolean; historyNavGap?: number; historyNavMaxVisible?: number
   sessionPreviewDensity?: 'compact' | 'comfortable' | 'detailed'
+}
+const preferenceKeys = ['showDuration', 'showCost', 'historyNavGap', 'historyNavMaxVisible', 'sessionPreviewDensity'] as const
+
+/** Native edits stay separate from the immutable renderer import. Unknown stored
+ * extension fields are retained privately and omitted from the display response. */
+export function parseNativeDisplayPreferencesOverride(raw: unknown): NativeDisplayPreferences {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid native preferences')
+  const value = raw as Record<string, unknown>, preferences: NativeDisplayPreferences = {}
+  for (const key of preferenceKeys) {
+    if (!Object.hasOwn(value, key)) continue
+    const field = value[key]
+    const valid = key === 'showDuration' || key === 'showCost' ? typeof field === 'boolean'
+      : key === 'historyNavGap' ? typeof field === 'number' && Number.isFinite(field) && field >= 2 && field <= 16
+      : key === 'historyNavMaxVisible' ? typeof field === 'number' && Number.isInteger(field) && field >= 8 && field <= 120
+      : typeof field === 'string' && ['compact', 'comfortable', 'detailed'].includes(field)
+    if (!valid) throw new Error('Invalid display preference field')
+    Object.assign(preferences, { [key]: field })
+  }
+  return preferences
 }
 export interface NativeDisplayDocument {
   version: 1
@@ -68,9 +86,9 @@ export function projectRendererDisplay(snapshot: RendererMigrationSnapshot): { d
       if (!Array.isArray(target) || target.length !== 2 || !strings(target) || JSON.stringify(target) !== suffix) return fail()
       if (identities.has(suffix)) return fail()
       identities.add(suffix)
-      const position = parseNativeReadingJson(entry.value, NATIVE_READING_LIMITS.requestBytes)
+      const position = parseNativeReadingJson(entry.value)
       if (!object(position) || position.version !== 1 || typeof position.end !== 'boolean' || typeof position.offset !== 'number'
-        || !Number.isFinite(position.offset) || Object.is(position.offset, -0) || Math.abs(position.offset) > NATIVE_READING_LIMITS.offsetPixels
+        || !Number.isFinite(position.offset) || Object.is(position.offset, -0)
         || Object.keys(position).some(key => !['version', 'end', 'entryId', 'offset'].includes(key))) return fail()
       // Reuse the actual native target/position field limits, including entry-ID validation.
       const candidate = { cwd: target[0], sessionPath: target[1], position: {
@@ -130,7 +148,6 @@ export function projectRendererDisplay(snapshot: RendererMigrationSnapshot): { d
   }
   // Validate the complete file representation, never truncate records to fit.
   parseNativeReadingDocument(JSON.stringify(reading) + '\n')
-  if (new TextEncoder().encode(JSON.stringify(display) + '\n').length > NATIVE_DISPLAY_LIMITS.fileBytes) return fail()
   return { display, reading }
 }
 
@@ -145,7 +162,6 @@ export function parseNativeDockEdit(value: unknown): NativeDockEdit {
 
 /** Known fields are checked against the retained source. Extensions stay private and unmodified. */
 export function parseNativeDisplayDocument(raw: string): NativeDisplayDocument {
-  if (new TextEncoder().encode(raw).length > NATIVE_DISPLAY_LIMITS.fileBytes) return fail()
   const value: unknown = JSON.parse(raw)
   if (!object(value) || value.version !== 1 || !object(value.sourceSnapshot)) return fail()
   const { display, reading } = projectRendererDisplay(value.sourceSnapshot as unknown as RendererMigrationSnapshot)
@@ -159,6 +175,7 @@ export function parseNativeDisplayDocument(raw: string): NativeDisplayDocument {
     if (JSON.stringify(actual) !== JSON.stringify(display[key])) return fail()
   }
   if (Object.hasOwn(value, 'nativeDockV1')) parseNativeDockEdit(value.nativeDockV1)
+  if (Object.hasOwn(value, 'nativePreferencesV1')) parseNativeDisplayPreferencesOverride(value.nativePreferencesV1)
   return value as NativeDisplayDocument
 }
 
@@ -169,6 +186,8 @@ export function nativeDisplayResponse(document?: NativeDisplayDocument): NativeD
     : { version: 1, state: 'absent', themeId: null, visibility: {}, layout: null, preferences: {},
       preserved: { favorites: 0, sort: 0, reading: 0, unsupported: [] } }
   if (document && Object.hasOwn(document, 'nativeDockV1')) Object.assign(response, parseNativeDockEdit(document.nativeDockV1))
-  if (new TextEncoder().encode(JSON.stringify(response)).length > NATIVE_DISPLAY_LIMITS.responseBytes) return fail()
+  if (document && Object.hasOwn(document, 'nativePreferencesV1')) {
+    Object.assign(response.preferences, parseNativeDisplayPreferencesOverride(document.nativePreferencesV1))
+  }
   return structuredClone(response)
 }

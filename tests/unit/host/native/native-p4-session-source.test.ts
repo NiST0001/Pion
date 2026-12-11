@@ -38,11 +38,10 @@ async function harness(validateDestination?: (cwd: string, guard: () => void) =>
       guard()
       hooks.beforeMutation()
       write()
-      hooks.committed(_operation === 'revert' ? target.sessionPath! : undefined)
+      hooks.committed()
       if (_operation === 'delete') hooks.newDraft!(target.cwd)
-      else hooks.realTarget(_operation === 'revert'
-        ? { cwd: target.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId }
-        : { cwd: _operation === 'migrate' ? _args.destinationCwd! : target.cwd, sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id' },
+      else hooks.realTarget(
+        { cwd: _operation === 'migrate' ? _args.destinationCwd! : target.cwd, sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id' },
         'retained draft', [{ type: 'image', data: 'private-original-base64', mimeType: 'image/png' }])
       await afterWrite()
       hooks.completed()
@@ -101,15 +100,18 @@ describe('exact native session source leases', () => {
     expect(validator).toHaveBeenCalledWith('/registered', expect.any(Function))
   })
 
-  it('post-unlink metadata failure retains accepted partial and prevents another delete', async () => {
+  it('retains an accepted partial delete while allowing a later explicit intent', async () => {
     const h = await harness()
     h.afterWrite.mockRejectedValueOnce(new Error('Preference publish failed'))
     const result = await h.source.capture('delete', args, h.context, () => {}).invoke()
     expect(result).toEqual({ phase: 'accepted', partial: true })
-    expect(h.source.facts()).toMatchObject([{ completed: false, retainedEffect: { kind: 'new-draft' } }])
-    expect(h.source.availableMutations!(h.context, () => {})).toEqual([])
+    expect(h.source.facts()).toMatchObject([{ phase: 'accepted', completed: false,
+      retainedEffect: { kind: 'new-draft', text: '', images: [] } }])
+    expect(h.source.availableMutations!(h.context, () => {})).toContain('delete')
+    expect(() => h.source.capture('delete', args, h.context, () => {})).not.toThrow()
     expect(h.write).toHaveBeenCalledTimes(1)
-    await expect(h.source.shutdown()).rejects.toThrow('preserve profile isolation')
+    await expect(h.source.shutdown()).resolves.toBeUndefined()
+    expect(h.write).toHaveBeenCalledTimes(1)
   })
 
   it('keeps an accepted copy and its effect when ledger collection reports a warning', async () => {
@@ -136,7 +138,10 @@ describe('exact native session source leases', () => {
     const h = await harness()
     expect(h.source.mutations).toEqual(['rename', 'copy', 'fork', 'revert', 'delete'])
     expect(await h.source.forkPoints(h.context, () => {})).toEqual({ leafId: 'real-leaf', points: [{ entryId: 'real-user', preview: 'user' }] })
-    for (const operation of ['fork', 'revert'] as const) expect(() => h.source.capture(operation, args, h.context, () => {})).toThrow()
+    expect(() => h.source.capture('fork', args, h.context, () => {})).toThrow()
+    expect(() => h.source.capture('revert', { ...args, entryId: 'real-user', expectedLeafId: 'real-leaf' }, h.context, () => {}))
+      .toThrow('Native session mutation unavailable')
+    expect(h.write).not.toHaveBeenCalled()
     expect(h.invoke).not.toHaveBeenCalled()
   })
 
@@ -188,13 +193,18 @@ describe('exact native session source leases', () => {
     expect(h.invoke).not.toHaveBeenCalled()
   })
 
-  it('retains unknown writer failures and quarantines subsequent mutations without retry', async () => {
+  it('retains unknown writer facts while allowing a later explicit mutation', async () => {
     const h = await harness()
     h.afterWrite.mockRejectedValueOnce(new Error('RPC completion unknown'))
     expect(await h.lease().invoke()).toEqual({ phase: 'unknown' })
     expect(h.source.facts()).toMatchObject([{ phase: 'unknown' }])
-    expect(() => h.lease()).toThrow()
+    const retry = h.lease()
     expect(h.write).toHaveBeenCalledTimes(1)
+    expect(await retry.invoke()).toEqual({ phase: 'accepted' })
+    expect(h.write).toHaveBeenCalledTimes(2)
+    expect(h.source.facts()).toMatchObject([{ phase: 'unknown' }, { phase: 'accepted' }])
+    await h.source.shutdown()
+    expect(h.write).toHaveBeenCalledTimes(2)
   })
 
   it('conversation adoption requires a new explicit revision even for same-path revert and permanently retires the old guard', async () => {
@@ -209,12 +219,13 @@ describe('exact native session source leases', () => {
     expect(h.invoke).not.toHaveBeenCalled()
   })
 
-  it.each(['copy', 'fork', 'revert'] as const)('%s retains private effect and adopts exactly once with a fresh revision', async operation => {
+  // Revert uses NativeSessionRewind prepare/commit; dedicated coverage lives in
+  // native-p4-sessions.test.ts. The retired direct capture API stays rejected above.
+  it.each(['copy', 'fork'] as const)('%s retains private effect and adopts exactly once with a fresh revision', async operation => {
     const h = await harness()
     const result = await h.source.capture(operation, { ...args, entryId: 'real-user', expectedLeafId: 'real-leaf' }, h.context, () => {}).invoke()
     expect(result.phase).toBe('accepted')
-    expect(result.effect?.adoptedTarget).toEqual(operation === 'revert' ? { ...target, selectionRevision: 2 }
-      : { cwd: '/project', sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id', selectionRevision: 2 })
+    expect(result.effect?.adoptedTarget).toEqual({ cwd: '/project', sessionPath: '/sessions/actual-child.jsonl', sessionId: 'actual-header-id', selectionRevision: 2 })
     expect(JSON.stringify(result)).not.toContain('private-original-base64')
     expect(JSON.stringify(result)).not.toContain('retained draft')
     const payload = vi.fn()
@@ -242,39 +253,6 @@ describe('exact native session source leases', () => {
     expect(h.invoke).not.toHaveBeenCalled()
   })
 
-  it('retains the revert lane until the captured writer stop admits the append', async () => {
-    const h = await harness(), entered = deferred(), stopped = deferred()
-    h.beforeWrite.mockImplementation(async () => { entered.resolve(); await stopped.promise })
-    const intent = { ...args, entryId: 'real-user', expectedLeafId: 'real-leaf' }
-    const work = h.source.capture('revert', intent, h.context, () => {}).invoke()
-    await entered.promise
-    expect(h.write).not.toHaveBeenCalled()
-    expect(h.source.facts()).toEqual([])
-    expect(() => h.source.capture('revert', intent, h.context, () => {})).toThrow('pending')
-    stopped.resolve()
-    expect(await work).toMatchObject({ phase: 'accepted', effect: { adoptedTarget: { ...target, selectionRevision: 2 } } })
-    expect(h.write).toHaveBeenCalledTimes(1)
-  })
-
-  it('retains an accepted partial revert if core reports another target after the append', async () => {
-    const h = await harness()
-    h.captureNativeSessionIntent.mockImplementation((_target, _owner, guard) => ({
-      forkPoints: async () => ({ leafId: 'real-leaf', points: [] }),
-      rename: async () => {},
-      mutate: async (operation, intent, hooks) => {
-        expect(operation).toBe('revert')
-        expect(intent).toMatchObject({ entryId: 'real-user', expectedLeafId: 'real-leaf' })
-        guard(); hooks.beforeMutation(); hooks.committed(target.sessionPath!)
-        hooks.realTarget({ ...target, sessionId: 'other' }, 'wrong target', [])
-        hooks.completed()
-      }
-    }))
-    const intent = { ...args, entryId: 'real-user', expectedLeafId: 'real-leaf' }
-    expect(await h.source.capture('revert', intent, h.context, () => {}).invoke()).toEqual({ phase: 'accepted', partial: true })
-    expect(h.source.facts()).toMatchObject([{ createdPath: target.sessionPath, retainedEffect: null }])
-    expect(() => h.source.capture('revert', intent, h.context, () => {})).toThrow()
-  })
-
   it('retains a late successful fork across owner retirement without an automatic selection', async () => {
     const h = await harness(), entered = deferred(), release = deferred()
     h.afterWrite.mockImplementation(async () => { entered.resolve(); await release.promise })
@@ -296,9 +274,18 @@ describe('exact native session source leases', () => {
     h.afterWrite.mockRejectedValueOnce(new Error('Ledger source capture failed'))
     const result = await h.source.capture('fork', { ...args, entryId: 'real-user' }, h.context, () => {}).invoke()
     expect(result).toEqual({ phase: 'accepted', partial: true })
-    expect(h.source.facts()).toMatchObject([{ completed: false, retainedEffect: { text: 'retained draft', images: [{ data: 'private-original-base64' }] } }])
-    expect(h.source.availableMutations!(h.context, () => {})).toEqual([])
+    const retained = h.source.facts()[0].retainedEffect!
+    expect(retained).toMatchObject({ text: 'retained draft',
+      images: [{ type: 'image', data: 'private-original-base64', mimeType: 'image/png' }] })
+    expect(h.source.facts()).toMatchObject([{ phase: 'accepted', completed: false }])
+    expect(h.source.availableMutations!(h.context, () => {})).toContain('fork')
+    expect(() => h.source.capture('fork', { ...args, entryId: 'real-user' }, h.context, () => {})).not.toThrow()
+    expect(() => h.source.takeEffect(takeover({ effectId: retained.effectId,
+      adoptedTarget: { ...retained.target, selectionRevision: 2 } }), () => {}, () => {})).toThrow()
     expect(h.conversation.selectedTarget()).toEqual(target)
+    expect(h.write).toHaveBeenCalledTimes(1)
+    await expect(h.source.shutdown()).resolves.toBeUndefined()
+    expect(h.source.facts()[0].retainedEffect).toBe(retained)
     expect(h.write).toHaveBeenCalledTimes(1)
   })
 

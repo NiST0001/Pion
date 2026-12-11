@@ -1,0 +1,837 @@
+{
+  "id": "S37",
+  "name": "Rust设置面板",
+  "files": [
+    {
+      "file": "native/gpui/src/business_workbench.rs",
+      "lines": 648,
+      "sha256": "fd613a4744ce9a3ebc99bb376d43e3d77aac1a145769dc8eafd08ed283313f27",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 648,
+      "candidates": [
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !scope.active || scope.epoch == 0 || request.method != AgentMethod::BusinessRequest { return false; }"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !DOMAINS.get(tab).is_some_and(|domain| request.params[\"domain\"].as_str() == Some(*domain)) { return false; }"
+        },
+        {
+          "line": 386,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.scope.target.as_ref().is_none_or(|source| source.cwd != target.cwd) { return false; }"
+        },
+        {
+          "line": 412,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.switch_subscribed || !self.dock_git.is_some_and(|(review, _)| review) || !self.scope.active { return None; }"
+        },
+        {
+          "line": 445,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.scope.active || self.destination != Some(Destination::Clone) { return None; }"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.scope.active || self.destination != Some(Destination::Clone) { return None; }"
+        },
+        {
+          "line": 455,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.scope.active || self.destination != Some(Destination::Clone) { return None; }"
+        },
+        {
+          "line": 461,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.scope.active || self.destination != Some(Destination::Clone) { return None; }"
+        },
+        {
+          "line": 471,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.child_surface_open(cx) { return false; }"
+        },
+        {
+          "line": 479,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.scope.active { return false; }"
+        },
+        {
+          "line": 545,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(tab) = self.destination.map(Destination::pane) else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/auth.rs",
+      "lines": 180,
+      "sha256": "c5a346f7a3da54d2f949d6cdd490f1d4a6333d2aa0ed10d6f347ef769c3f14a7",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 180,
+      "candidates": [
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.pending.values().any(|p| p.epoch != self.epoch && lane(&p.operation) == \"mutation\") { return None; }"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let ticket = self.tickets.get().checked_add(1).filter(|n| *n <= MAX)?;"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if response.method != AgentMethod::BusinessRequest || response.connection_epoch != p.epoch { return None; }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if epoch != self.epoch || !self.connected || next.scope != \"global\" { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/capabilities.rs",
+      "lines": 667,
+      "sha256": "cd634ff3c0f397c77da6a2848d0a3161574844191af9cd4502dcf61e8ef650c4",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 21,
+      "start": 1,
+      "end": 667,
+      "candidates": [
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !current.active || current.target.is_none() || &self.scope != current { return None; }"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if v.get(\"supported\").is_some() { return None; }"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if backend_id.is_empty() { return None; }"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if s.len() > max || s.chars().any(|c| c.is_control() || matches!(c, '\\u{202a}'..='\\u{202e}' | '\\u{2066}'..='\\u{2069}')) { return None; }"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(suffix) = id.strip_prefix(&format!(\"{group}:\")) else { return false; };"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if catalogue.len() != 64 || !catalogue.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return None; }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if rows.len() > 4096 { return None; }"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (kind == \"subagent\" && id != \"tool:pion_subagents\") { return None; }"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(state, \"applied\" | \"pending\" | \"applying\" | \"failed\" | \"no-backend\") { return None; }"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if requested != revision { return None; }"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if revision.len() != 64 || !revision.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if rules.len() != CATEGORIES.len() { return None; }"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !mode.active || args[\"expectedBackendId\"] != mode.backend_id { return false; }"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(expected) = args[\"expectedRevision\"].as_u64() else { return false; };"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "|| expected.checked_add(1) != Some(next.revision) { return false; }"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.reads.retire(); self.trust = None;"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if self.page != page { self.page = page; self.reads.retire(); self.sync_scope(); }"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(reply) = self.state.receive(response) else { return false; };"
+        },
+        {
+          "line": 337,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if plan_current && self.error.is_some() { self.reads.retire(); }"
+        },
+        {
+          "line": 558,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/models.rs",
+      "lines": 586,
+      "sha256": "5da4f93da2baa9c3f4637b74705aaa1c95defdd8b238b38d633f63bcf8905f0d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 17,
+      "start": 1,
+      "end": 586,
+      "candidates": [
+        {
+          "line": 47,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const LIMIT_FIELDS: [(&str, &str, u32, u32); 4] = ["
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "limit"
+          ],
+          "text": "Value::Object(LIMIT_FIELDS.iter().zip(values).map(|((key, _, _, _), value)| (key.to_string(), json!(value))).collect())"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if text.is_empty() || !text.bytes().all(|c| c.is_ascii_digit()) { return None; }"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "limit"
+          ],
+          "text": "self.limits().into_iter().zip(LIMIT_FIELDS).all(|(value, (_, _, min, max))| (min..=max).contains(&value))"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "&& a.model_offset.checked_add(a.page_size) == Some(b.model_offset)"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else { return None; }"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.state.scope().active { return false; }"
+        },
+        {
+          "line": 208,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.page != ModelsPage::Subagents { return false; }"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.stamp = Rc::new(()); self.picker.retire();"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.reads.retire();"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if !scope.active { self.reads.retire(); }"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.page = page; self.picker.retire();"
+        },
+        {
+          "line": 339,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.picker.retire();"
+        },
+        {
+          "line": 378,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let (_, label, min, max) = LIMIT_FIELDS[index];"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let index = match self.page { ModelsPage::Models => 0, ModelsPage::Providers => 1, ModelsPage::Subagents => return None };"
+        },
+        {
+          "line": 419,
+          "kinds": [
+            "limit"
+          ],
+          "text": "for (i, (_, _, min, max)) in LIMIT_FIELDS.into_iter().enumerate() {"
+        },
+        {
+          "line": 556,
+          "kinds": [
+            "limit"
+          ],
+          "text": "for (editor, (_, label, min, max)) in editors.iter().zip(LIMIT_FIELDS) {"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/models/provider_form.rs",
+      "lines": 86,
+      "sha256": "d4f22652cd7f562eb1a0a65761e3ce9525e39820a756d2184a2009fe4fd2fd5f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 86,
+      "candidates": [
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if provider.is_empty() || provider.len() > 64 || !provider.bytes().enumerate().all(|(i, c)| c.is_ascii_lowercase() || c.is_ascii_digit() || (i > 0 && b\"._-\".contains(&c))) { return None; }"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(url.starts_with(\"https://\") || url.starts_with(\"http://\")) || url.len() > 2048 || url.contains(['@', '?', '#']) { return None; }"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ids.is_empty() || ids.len() > 32 || ids.iter().any(|id| !identity(id, 200)) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/notification_settings.rs",
+      "lines": 170,
+      "sha256": "ce8c60e96b6ce7c2b4a050f310c1dcd77b20d56c796f88f209994f54089d102e",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 170,
+      "candidates": [
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"activation\"] != \"unavailable\" || (close_unknown && (!configured || pending == 0)) { return None; }"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if self.wire.scope().epoch != scope.epoch { self.data = None; self.error = None; self.reads.retire(); }"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(reply) = self.wire.receive(response) else { return false; };"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if self.error.is_some() { self.reads.retire(); }"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.request.as_ref().is_some_and(|(request, _)| request.ticket == ticket) { return false; }"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if want.is_some_and(|want| self.data.as_ref().is_none_or(|data| data.enabled == want)) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/panel_controls.rs",
+      "lines": 45,
+      "sha256": "28972439ff8029afd234ee612ce80939147f7def3838d7e3c787c2fbbee533df",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 45,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/settings/panel_style.rs",
+      "lines": 274,
+      "sha256": "980f1b0cd85dc1b87c3315949cc5615bfce7ea2a7ca57facee299ac6d9aca969",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 274,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/settings/panel_style/picker.rs",
+      "lines": 238,
+      "sha256": "e41b83fe67d687a138cf6fa1521d1c7ab452dfe6e8972fa9ed9edb26b2008b84",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 238,
+      "candidates": [
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.enabled { return None; }"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let last = len.checked_sub(1)?;"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(crate) fn retire(&mut self) {"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "state.retire();"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some(state) = mounted.current(panel) { state.retire(); cx.notify(); }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/plugins.rs",
+      "lines": 658,
+      "sha256": "435cf26434b56604327ebf804cba91a37b00bab6496a9246c99e51f65cd95052",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 658,
+      "candidates": [
+        {
+          "line": 272,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 473,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.state.scope.active || !self.input_enabled || self.state.confirmation.is_some() { return false; }"
+        },
+        {
+          "line": 477,
+          "kinds": [
+            "reject"
+          ],
+          "text": "View::Installed => return false,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/preferences.rs",
+      "lines": 527,
+      "sha256": "c504753743cb48ec421843c65dfb20898ba0d685a12bffd8a3cbfb1977d524f9",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 18,
+      "start": 1,
+      "end": 527,
+      "candidates": [
+        {
+          "line": 198,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.reads.retire();"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.picker.retire();"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.picker.retire();"
+        },
+        {
+          "line": 278,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.reads.retire();"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.reads.retire();"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 372,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 376,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 389,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 412,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 436,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.reads.retire();"
+        },
+        {
+          "line": 437,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.picker.retire();"
+        },
+        {
+          "line": 453,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.picker.retire();"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/preferences/data.rs",
+      "lines": 162,
+      "sha256": "2833e0cdeb29ff87caad73fd7293648685de7423ae4d53d9126714a2f076a60e",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 162,
+      "candidates": [
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/settings/preferences/views.rs",
+      "lines": 642,
+      "sha256": "6c4e380707fa8b189e766d2a555ab4af2a6c18486e3c8e7f8f8422c453c6b3a1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 642,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/settings/usage.rs",
+      "lines": 368,
+      "sha256": "7ace91bc9b7cd91ab9fa010be953a4e019a2b4496d684f8b0bfa2699acec424c",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 368,
+      "candidates": [
+        {
+          "line": 56,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.picker.retire(); self.queued_refresh = false;"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.snapshot = Some(Rc::new(v.clone())); self.picker.retire(); self.error = None;"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.picker.retire();"
+        }
+      ]
+    }
+  ]
+}

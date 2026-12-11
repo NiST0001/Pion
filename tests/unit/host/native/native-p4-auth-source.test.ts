@@ -117,7 +117,9 @@ describe('native auth source uses original UI and canonical operation', () => {
   it('releases only a valid user code to the explicit reveal for the live source receipt', async () => {
     const f = fixture()
     const controller = createNativeP4AuthController({ ...f.ports, openExternal: vi.fn(async () => {}) })
-    const { operationId } = controller.begin('login', 'exact', 'oauth')
+    const started = controller.begin('login', 'exact', 'oauth')
+    if (!('scope' in started)) throw new Error('Expected auth state')
+    const { operationId } = started
     f.ui.handleEvent(f.operation, 'exact', 'PRIVATE-NAME', 'oauth', {
       type: 'auth_url', url: 'https://example.invalid/private', instructions: 'PRIVATE-TEXT'
     })
@@ -186,12 +188,12 @@ describe('native auth source uses original UI and canonical operation', () => {
     expect(closed).toBe(true)
     expect(openExternal).not.toHaveBeenCalled()
   })
-  it('keeps login closed without an owned async URL port before canonical invocation', async () => {
+  it('allows login without a URL opener while keeping automatic opening disabled', async () => {
     const f = fixture()
     const controller = createNativeP4AuthController(f.ports)
     expect(controller.read()).toMatchObject({ openUrlAvailability: 'unsupported', actualPending: false })
-    expect(() => controller.begin('login', 'exact', 'oauth')).toThrow('owned asynchronous system URL port')
-    expect(f.canonical.login).not.toHaveBeenCalled()
+    expect(controller.begin('login', 'exact', 'oauth')).toMatchObject({ phase: 'waiting', actualPending: true })
+    expect(f.canonical.login).toHaveBeenCalledOnce()
     expect(f.openExternal).not.toHaveBeenCalled()
     f.finish()
     await controller.shutdown()

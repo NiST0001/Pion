@@ -11,12 +11,13 @@ fn response(ticket: u64, epoch: u64, result: Value) -> Response {
     Response { ticket, connection_epoch: epoch, id: 1, method: AgentMethod::BusinessRequest, result: Ok(result) }
 }
 #[test]
-fn device_reveal_requires_exact_identity_bounded_code_and_no_extra_fields() {
+fn device_reveal_keeps_exact_identity_and_actual_code() {
     let reveal = |value: &str| json!({"operationId":"original","deviceCodeId":"device","userCode":value});
     let identity = ("original", "device");
     assert_eq!(DeviceCodeReveal::accept(reveal("Ab12-234"), identity).as_deref(), Some("Ab12-234"));
-    for bad in ["", "ABC\n", "ＡB", "ABC--D", "SECRET://A", "123456789012345678901234567890123"] {
-        assert!(DeviceCodeReveal::accept(reveal(bad), identity).is_none());
+    assert!(DeviceCodeReveal::accept(reveal(""), identity).is_none());
+    for code in ["ABC\n", "ＡB", "ABC--D", "SECRET://A", "123456789012345678901234567890123"] {
+        assert_eq!(DeviceCodeReveal::accept(reveal(code), identity).as_deref(), Some(code));
     }
     assert!(DeviceCodeReveal::accept(reveal("AB12"), ("same", "replacement")).is_none());
     let mut extra = reveal("AB12");
@@ -55,14 +56,14 @@ fn pending_reply_retains_metadata_only_and_exact_request_identity() {
     // args/value clone; transport holds only ids, epoch, operation and revision.
 }
 #[test]
-fn reply_length_tracks_host_utf16_budget() {
+fn reply_text_uses_original_operation_without_a_second_length_policy() {
     let mut state = transport();
     let args = |value: String| json!({"operationId":"op","requestId":"request","value":value});
     let (ticket, _) = state.reserve("replyAuth", &args(String::new())).unwrap();
     let accepted = envelope("replyAuth", ticket, args("🙂".repeat(8_000)));
-    let rejected = envelope("replyAuth", ticket, args("🙂".repeat(8_001)));
+    let longer = envelope("replyAuth", ticket, args("🙂".repeat(8_001)));
     assert!(state.can_dispatch(ticket, 9, &accepted));
-    assert!(!state.can_dispatch(ticket, 9, &rejected));
+    assert!(state.can_dispatch(ticket, 9, &longer));
 }
 #[test]
 fn closed_owner_does_not_release_unknown_transport_or_operation() {

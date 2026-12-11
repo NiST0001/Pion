@@ -1,0 +1,2850 @@
+{
+  "scopeId": "S11",
+  "coverage": [
+    {
+      "file": "src/main/checkpoints.ts",
+      "start": 1,
+      "end": 162,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "7": "S11-001",
+        "32": "S11-001",
+        "39": "S11-002",
+        "49": "S11-002",
+        "111": "S11-004",
+        "141": "S11-005",
+        "157": "S11-006",
+        "159": "S11-006"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际161行；无inline测试。与当前main逐字相同。"
+    },
+    {
+      "file": "src/main/command-runner.ts",
+      "start": 1,
+      "end": 306,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "10": "S11-012",
+        "53": "S11-007",
+        "54": "S11-007",
+        "58": "S11-007",
+        "94": "S11-008",
+        "96": "S11-009",
+        "194": "S11-012",
+        "233": "S11-014"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际305行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    },
+    {
+      "file": "src/main/git-service.ts",
+      "start": 1,
+      "end": 607,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "22": "S11-027",
+        "58": "S11-026",
+        "66": "S11-015",
+        "98": "S11-016",
+        "228": "S11-018",
+        "232": "S11-018",
+        "245": "S11-019",
+        "246": "S11-019",
+        "253": "S11-019",
+        "254": "S11-019",
+        "268": "S11-019",
+        "269": "S11-019",
+        "284": "S11-019",
+        "286": "S11-022",
+        "287": "S11-022",
+        "291": "S11-022",
+        "293": "S11-022",
+        "299": "S11-022",
+        "303": "S11-022",
+        "326": "S11-019",
+        "328": "S11-023",
+        "329": "S11-023",
+        "330": "S11-023",
+        "331": "S11-023",
+        "335": "S11-024",
+        "345": "S11-025",
+        "368": "S11-026",
+        "371": "S11-027",
+        "375": "S11-026",
+        "376": "S11-027",
+        "389": "S11-019",
+        "391": "S11-028",
+        "398": "S11-028",
+        "401": "S11-028",
+        "427": "S11-019",
+        "428": "S11-029",
+        "434": "S11-029",
+        "435": "S11-024",
+        "440": "S11-019",
+        "446": "S11-029",
+        "451": "S11-019",
+        "453": "S11-019",
+        "457": "S11-019",
+        "463": "S11-020",
+        "467": "S11-019",
+        "547": "S11-032",
+        "561": "S11-033",
+        "563": "S11-033",
+        "566": "S11-033",
+        "572": "S11-033",
+        "581": "S11-027",
+        "583": "S11-033",
+        "601": "S11-032"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际606行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    },
+    {
+      "file": "src/main/git.ts",
+      "start": 1,
+      "end": 325,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "20": "S11-034",
+        "31": "S11-034",
+        "54": "S11-035",
+        "59": "S11-035",
+        "75": "S11-035",
+        "156": "S11-037",
+        "157": "S11-037",
+        "158": "S11-037",
+        "163": "S11-037",
+        "169": "S11-037",
+        "183": "S11-038",
+        "192": "S11-038",
+        "194": "S11-038",
+        "209": "S11-038",
+        "212": "S11-038",
+        "214": "S11-038",
+        "215": "S11-038",
+        "223": "S11-038",
+        "224": "S11-038",
+        "228": "S11-038",
+        "231": "S11-038",
+        "233": "S11-038",
+        "235": "S11-038",
+        "239": "S11-038",
+        "243": "S11-039",
+        "252": "S11-040",
+        "259": "S11-040",
+        "273": "S11-041",
+        "279": "S11-041",
+        "287": "S11-042",
+        "292": "S11-042",
+        "294": "S11-042",
+        "311": "S11-042",
+        "318": "S11-042"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际324行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    },
+    {
+      "file": "src/main/git/branch-delete.ts",
+      "start": 1,
+      "end": 211,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "17": "S11-044",
+        "113": "S11-047",
+        "125": "S11-046",
+        "137": "S11-046",
+        "139": "S11-046",
+        "154": "S11-046",
+        "161": "S11-047",
+        "162": "S11-046",
+        "165": "S11-047",
+        "167": "S11-047",
+        "168": "S11-046",
+        "173": "S11-047",
+        "178": "S11-046",
+        "184": "S11-049",
+        "190": "S11-047",
+        "192": "S11-047",
+        "194": "S11-046"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际210行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    },
+    {
+      "file": "src/main/git/commit-tree.ts",
+      "start": 1,
+      "end": 248,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "24": "S11-050",
+        "26": "S11-050",
+        "28": "S11-057",
+        "34": "S11-052",
+        "36": "S11-050",
+        "52": "S11-056",
+        "79": "S11-052",
+        "101": "S11-052",
+        "140": "S11-054",
+        "146": "S11-054",
+        "163": "S11-055",
+        "176": "S11-056",
+        "193": "S11-056",
+        "214": "S11-057",
+        "235": "S11-057",
+        "241": "S11-057"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际247行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    },
+    {
+      "file": "src/main/git/constants.ts",
+      "start": 1,
+      "end": 4,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "1": "S11-063",
+        "2": "S11-063",
+        "3": "S11-027"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际3行；无inline测试。与当前main逐字相同。"
+    },
+    {
+      "file": "src/main/git/numstat.ts",
+      "start": 1,
+      "end": 23,
+      "status": "reviewed",
+      "candidateDisposition": {},
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际22行；无inline测试。与当前main逐字相同。"
+    },
+    {
+      "file": "src/main/git/parsers.ts",
+      "start": 1,
+      "end": 261,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "211": "S11-061",
+        "214": "S11-061",
+        "253": "S11-062"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际260行；无inline测试。与当前main逐字相同。"
+    },
+    {
+      "file": "src/main/git/process.ts",
+      "start": 1,
+      "end": 112,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "4": "S11-063",
+        "10": "S11-063",
+        "47": "S11-063",
+        "50": "S11-063"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际111行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    },
+    {
+      "file": "src/main/process-exit.ts",
+      "start": 1,
+      "end": 165,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "4": "S11-069",
+        "38": "S11-066",
+        "41": "S11-066",
+        "47": "S11-066",
+        "55": "S11-067",
+        "77": "S11-067",
+        "81": "S11-067",
+        "82": "S11-067",
+        "97": "S11-067",
+        "126": "S11-068",
+        "130": "S11-068",
+        "161": "S11-069"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际164行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    },
+    {
+      "file": "src/main/verification.ts",
+      "start": 1,
+      "end": 836,
+      "status": "reviewed",
+      "candidateDisposition": {
+        "31": "S11-083",
+        "32": "S11-081",
+        "36": "S11-071",
+        "48": "S11-070",
+        "64": "S11-070",
+        "105": "S11-071",
+        "185": "S11-075",
+        "190": "S11-075",
+        "242": "S11-072",
+        "246": "S11-072",
+        "250": "S11-072",
+        "255": "S11-072",
+        "310": "S11-077",
+        "326": "S11-077",
+        "330": "S11-077",
+        "334": "S11-077",
+        "344": "S11-077",
+        "348": "S11-077",
+        "352": "S11-077",
+        "370": "S11-073",
+        "371": "S11-072",
+        "377": "S11-073",
+        "378": "S11-073",
+        "402": "S11-074",
+        "403": "S11-076",
+        "412": "S11-074",
+        "413": "S11-072",
+        "439": "S11-074",
+        "442": "S11-074",
+        "443": "S11-076",
+        "452": "S11-074",
+        "456": "S11-074",
+        "483": "S11-074",
+        "517": "S11-074",
+        "528": "S11-076",
+        "529": "S11-079",
+        "558": "S11-076",
+        "560": "S11-079",
+        "561": "S11-079",
+        "566": "S11-078",
+        "579": "S11-078",
+        "591": "S11-078",
+        "622": "S11-080",
+        "658": "S11-081",
+        "659": "S11-081",
+        "672": "S11-076",
+        "721": "S11-082",
+        "728": "S11-082",
+        "729": "S11-082",
+        "775": "S11-083",
+        "823": "S11-084",
+        "828": "S11-084"
+      },
+      "unreviewedRanges": [],
+      "notes": "完整生产段已读，输入SHA256匹配；输入end比实际splitlines多尾空行，实际835行；无inline测试。已读相对main全部差异；只按明确文本证据归属。"
+    }
+  ],
+  "mechanisms": [
+    {
+      "id": "S11-001",
+      "title": "gitOptions：传20秒timeout",
+      "file": "src/main/checkpoints.ts",
+      "line": 7,
+      "endLine": 32,
+      "symbol": "gitOptions",
+      "trigger": "每条检查点Git调用",
+      "action": "传20秒timeout",
+      "blastRadius": "当前命令/检查点",
+      "release": "命令实际结束",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/checkpoints.ts:7 与当前入口 src/main/checkpoints.ts:7 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-timeout",
+      "notes": "无本地失败锁",
+      "implementationSites": [
+        {
+          "file": "src/main/checkpoints.ts",
+          "line": 7
+        }
+      ]
+    },
+    {
+      "id": "S11-002",
+      "title": "repositoryRoot/ensureResolvableIndex：全部查询错映非Git，冲突拒绝捕获",
+      "file": "src/main/checkpoints.ts",
+      "line": 35,
+      "endLine": 50,
+      "symbol": "repositoryRoot/ensureResolvableIndex",
+      "trigger": "仓库查询错或冲突非空",
+      "action": "全部查询错映非Git，冲突拒绝捕获",
+      "blastRadius": "创建和回滚guard",
+      "release": "下次明确调用",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/checkpoints.ts:35 与当前入口 src/main/checkpoints.ts:35 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "checkpoint-index",
+      "notes": "64–65任意HEAD查询失败另按unborn回落；这种错误降格亦已核",
+      "implementationSites": [
+        {
+          "file": "src/main/checkpoints.ts",
+          "line": 35
+        },
+        {
+          "file": "src/main/checkpoints.ts",
+          "line": 64
+        }
+      ]
+    },
+    {
+      "id": "S11-003",
+      "title": "writeWorktreeTree/snapshotWorkspace：临时GIT_INDEX_FILE并遵从ignored规则，finally删临时目录",
+      "file": "src/main/checkpoints.ts",
+      "line": 58,
+      "endLine": 80,
+      "symbol": "writeWorktreeTree/snapshotWorkspace",
+      "trigger": "生成工作树快照",
+      "action": "临时GIT_INDEX_FILE并遵从ignored规则，finally删临时目录",
+      "blastRadius": "检查点内容与原index",
+      "release": "真实rm收口",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/checkpoints.ts:58 与当前入口 src/main/checkpoints.ts:58 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "checkpoint-capture",
+      "notes": "新ignored文件退出捕获，已跟踪沿Git规则；Promise.all首错即返，其他分支仍可能pending",
+      "implementationSites": [
+        {
+          "file": "src/main/checkpoints.ts",
+          "line": 58
+        }
+      ]
+    },
+    {
+      "id": "S11-004",
+      "title": "safeWorkspacePath：拒绝rm",
+      "file": "src/main/checkpoints.ts",
+      "line": 107,
+      "endLine": 124,
+      "symbol": "safeWorkspacePath",
+      "trigger": "ls-files路径解析到root或外部",
+      "action": "拒绝rm",
+      "blastRadius": "本次回滚未跟踪文件清理",
+      "release": "合法路径重试",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/checkpoints.ts:107 与当前入口 src/main/checkpoints.ts:107 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "repo-path",
+      "notes": "relative和startsWith词法双检",
+      "implementationSites": [
+        {
+          "file": "src/main/checkpoints.ts",
+          "line": 107
+        }
+      ]
+    },
+    {
+      "id": "S11-005",
+      "title": "rollbackGitRunCheckpoint：拒恢复",
+      "file": "src/main/checkpoints.ts",
+      "line": 139,
+      "endLine": 143,
+      "symbol": "rollbackGitRunCheckpoint",
+      "trigger": "Git当前根与checkpoint.cwd不同",
+      "action": "拒恢复",
+      "blastRadius": "当前回滚",
+      "release": "新调用重新核对",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/checkpoints.ts:139 与当前入口 src/main/checkpoints.ts:139 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "checkpoint-root",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/checkpoints.ts",
+          "line": 139
+        }
+      ]
+    },
+    {
+      "id": "S11-006",
+      "title": "rollbackGitRunCheckpoint：再restore操作前guard，双失败替换错误",
+      "file": "src/main/checkpoints.ts",
+      "line": 145,
+      "endLine": 160,
+      "symbol": "rollbackGitRunCheckpoint",
+      "trigger": "恢复目标检查点失败",
+      "action": "再restore操作前guard，双失败替换错误",
+      "blastRadius": "本次恢复磁盘状态",
+      "release": "调用结束无锁",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/checkpoints.ts:145 与当前入口 src/main/checkpoints.ts:145 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "checkpoint-rollback",
+      "notes": "额外完整guard快照也经历仓库/冲突门，159为原错传播",
+      "implementationSites": [
+        {
+          "file": "src/main/checkpoints.ts",
+          "line": 145
+        }
+      ]
+    },
+    {
+      "id": "S11-007",
+      "title": "knownSpawnErrno/synchronousSpawnNotExecuted/spawnNotExecuted：只有已知Node参数错或严格errno/argv负回执才标未执行",
+      "file": "src/main/command-runner.ts",
+      "line": 52,
+      "endLine": 75,
+      "symbol": "knownSpawnErrno/synchronousSpawnNotExecuted/spawnNotExecuted",
+      "trigger": "spawn同步异常或error后close无exit",
+      "action": "只有已知Node参数错或严格errno/argv负回执才标未执行",
+      "blastRadius": "结果spawnNotExecuted与下游隔离",
+      "release": "结果一次返回",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/command-runner.ts:44 与当前入口 src/main/command-runner.ts:52 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "spawn-not-executed",
+      "notes": "异步要求ENOENT/EACCES/EINVAL负errno同名，无spawn/output/pid，单error，path/syscall/spawnfile/spawnargs/exit code一致。同步TypeError/RangeError另分支，主干已有",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 52
+        },
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 68
+        }
+      ]
+    },
+    {
+      "id": "S11-008",
+      "title": "CommandRunner.run：拒绝第二次run",
+      "file": "src/main/command-runner.ts",
+      "line": 94,
+      "endLine": 94,
+      "symbol": "CommandRunner.run",
+      "trigger": "active已有同id",
+      "action": "拒绝第二次run",
+      "blastRadius": "同命令ID",
+      "release": "finish删除active",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/command-runner.ts:84 与当前入口 src/main/command-runner.ts:94 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-active",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 94
+        }
+      ]
+    },
+    {
+      "id": "S11-009",
+      "title": "CommandRunner.run：spawn前抛错",
+      "file": "src/main/command-runner.ts",
+      "line": 95,
+      "endLine": 96,
+      "symbol": "CommandRunner.run",
+      "trigger": "非string或Buffer/输入超4MiB",
+      "action": "spawn前抛错",
+      "blastRadius": "本次命令",
+      "release": "下次合法调用",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/command-runner.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-input",
+      "notes": "Native Git stdin接缝的应用上限",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 95
+        }
+      ]
+    },
+    {
+      "id": "S11-010",
+      "title": "CommandRunner.run：shell:false/POSIX detached，可禁继承env和输出pipe",
+      "file": "src/main/command-runner.ts",
+      "line": 101,
+      "endLine": 109,
+      "symbol": "CommandRunner.run",
+      "trigger": "启动命令",
+      "action": "shell:false/POSIX detached，可禁继承env和输出pipe",
+      "blastRadius": "所属child/后代pipe",
+      "release": "进程收尾",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/command-runner.ts:89 与当前入口 src/main/command-runner.ts:101 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-spawn",
+      "notes": "shell/detached主干已有，inheritEnv/captureOutput分支新增，调用点未核",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 101
+        }
+      ]
+    },
+    {
+      "id": "S11-011",
+      "title": "outputError/sendInput：记spawnError请求终止，等stdin close/write/end",
+      "file": "src/main/command-runner.ts",
+      "line": 125,
+      "endLine": 171,
+      "symbol": "outputError/sendInput",
+      "trigger": "输出流/回调/stdin错误或显式输入",
+      "action": "记spawnError请求终止，等stdin close/write/end",
+      "blastRadius": "当前命令及active槽",
+      "release": "真实回调/close/termination齐备",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/command-runner.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-io-join",
+      "notes": "child已close而write/end回调缺失仍pending，emit异常也终止；结果可同时spawnError与closeConfirmed",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 125
+        },
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 158
+        },
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 210
+        }
+      ]
+    },
+    {
+      "id": "S11-012",
+      "title": "CommandRunner.run：timedOut并terminate，继续等close",
+      "file": "src/main/command-runner.ts",
+      "line": 191,
+      "endLine": 194,
+      "symbol": "CommandRunner.run",
+      "trigger": "至少1秒的timeout到期",
+      "action": "timedOut并terminate，继续等close",
+      "blastRadius": "当前命令",
+      "release": "真实close及join",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/command-runner.ts:149 与当前入口 src/main/command-runner.ts:191 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-timeout",
+      "notes": "10为接口字段归此，未以到期直接释放",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 191
+        }
+      ]
+    },
+    {
+      "id": "S11-013",
+      "title": "completion：join输入/termination并核exit code/signal或未执行后finish",
+      "file": "src/main/command-runner.ts",
+      "line": 197,
+      "endLine": 223,
+      "symbol": "completion",
+      "trigger": "child close",
+      "action": "join输入/termination并核exit code/signal或未执行后finish",
+      "blastRadius": "结果及下游关闭判断",
+      "release": "finish释放active，即使closeConfirmed=false",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/command-runner.ts:157 与当前入口 src/main/command-runner.ts:197 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-close",
+      "notes": "closeReceipt为native兼容新增，主closeConfirmed来自main。普通非零exit+close及spawnError且close确认均closed failure",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 197
+        },
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 214
+        }
+      ]
+    },
+    {
+      "id": "S11-014",
+      "title": "cancel/taskkill/terminateReserved：复用termination，TERM后2秒KILL，等真实child/helper",
+      "file": "src/main/command-runner.ts",
+      "line": 231,
+      "endLine": 305,
+      "symbol": "cancel/taskkill/terminateReserved",
+      "trigger": "取消/超时/I/O错误",
+      "action": "复用termination，TERM后2秒KILL，等真实child/helper",
+      "blastRadius": "本次子进程和Windows helper",
+      "release": "真实close，terminationUnknown本次不复位",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/command-runner.ts:188 与当前入口 src/main/command-runner.ts:231 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-termination",
+      "notes": "233无active普通false。taskkill普通非零已close/证明未执行只是closed failure，只有closeUnknown设terminationUnknown，随后原child close不清helper未知，下游可锁存",
+      "implementationSites": [
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 231
+        },
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 250
+        },
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 276
+        },
+        {
+          "file": "src/main/command-runner.ts",
+          "line": 285
+        }
+      ]
+    },
+    {
+      "id": "S11-015",
+      "title": "settleAll：allSettled等全部后抛首错",
+      "file": "src/main/git-service.ts",
+      "line": 63,
+      "endLine": 68,
+      "symbol": "settleAll",
+      "trigger": "任一并行读取先失败",
+      "action": "allSettled等全部后抛首错",
+      "blastRadius": "状态/冲突及关闭等待",
+      "release": "所有分支结束",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-pending",
+      "notes": "172/188/348调用，main为Promise.all，首次引入历史未追",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 63
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 172
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 188
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 348
+        }
+      ]
+    },
+    {
+      "id": "S11-016",
+      "title": "admit/shutdown：拒新，等待全部pending，普通错误聚合AggregateError",
+      "file": "src/main/git-service.ts",
+      "line": 83,
+      "endLine": 100,
+      "symbol": "admit/shutdown",
+      "trigger": "主动closing/shutdown",
+      "action": "拒新，等待全部pending，普通错误聚合AggregateError",
+      "blastRadius": "整服务关闭",
+      "release": "普通操作成功失败均移除pending，shutdown终态",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-service-close",
+      "notes": "public入口均admit，shutdown拒绝Promise复用，外层是否升级未知待核",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 83
+        }
+      ]
+    },
+    {
+      "id": "S11-017",
+      "title": "getStatusInternal/fingerprintWorktree：hash HEAD/status/index和全部unstaged内容metadata",
+      "file": "src/main/git-service.ts",
+      "line": 169,
+      "endLine": 187,
+      "symbol": "getStatusInternal/fingerprintWorktree",
+      "trigger": "建立snapshotId",
+      "action": "hash HEAD/status/index和全部unstaged内容metadata",
+      "blastRadius": "无关文件变动也令全审查写票据过期",
+      "release": "读取新快照",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。；已读完整diff显示主流程保留，当前 src/main/git-service.ts:172 对应 main:57 文本一致；签名/原生接线差异并存，按mixed记。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-snapshot",
+      "notes": "521–552指纹，16状态/20000指纹缓存超额只清缓存，无准入限额",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 169
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 521
+        }
+      ]
+    },
+    {
+      "id": "S11-018",
+      "title": "getDiffInternal：拒读取，untracked行级不可选",
+      "file": "src/main/git-service.ts",
+      "line": 225,
+      "endLine": 239,
+      "symbol": "getDiffInternal",
+      "trigger": "文件不在列表或untracked求staged",
+      "action": "拒读取，untracked行级不可选",
+      "blastRadius": "当前diff",
+      "release": "刷新/正确侧别",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。；已读完整diff显示主流程保留，当前 src/main/git-service.ts:228 对应 main:113 文本一致；签名/原生接线差异并存，按mixed记。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-selection",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 225
+        }
+      ]
+    },
+    {
+      "id": "S11-019",
+      "title": "assertSnapshot/validatePaths：完整getStatus再核后拒写",
+      "file": "src/main/git-service.ts",
+      "line": 451,
+      "endLine": 469,
+      "symbol": "assertSnapshot/validatePaths",
+      "trigger": "全hash变化或成员/侧别无效",
+      "action": "完整getStatus再核后拒写",
+      "blastRadius": "所有审查写入和continue/abort",
+      "release": "新snapshotId重试",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:300 与当前入口 src/main/git-service.ts:451 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-snapshot",
+      "notes": "调用245/253/268/284/326/389/427/440。应用层前检，未读Git实现来源",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 451
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 245
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 253
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 268
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 284
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 326
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 389
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 427
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 440
+        }
+      ]
+    },
+    {
+      "id": "S11-020",
+      "title": "validatePaths：拒绝整批",
+      "file": "src/main/git-service.ts",
+      "line": 463,
+      "endLine": 463,
+      "symbol": "validatePaths",
+      "trigger": "去重后空或超200",
+      "action": "拒绝整批",
+      "blastRadius": "stage/unstage/discard",
+      "release": "缩小选择",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:312 与当前入口 src/main/git-service.ts:463 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-path-quota",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 463
+        }
+      ]
+    },
+    {
+      "id": "S11-021",
+      "title": "nativeGuard/nativeDiscard/nativeFilesystem：每写guard，apply check与apply之间再guard，typedFS删除/冲突",
+      "file": "src/main/git-service.ts",
+      "line": 247,
+      "endLine": 320,
+      "symbol": "nativeGuard/nativeDiscard/nativeFilesystem",
+      "trigger": "原生注入回调",
+      "action": "每写guard，apply check与apply之间再guard，typedFS删除/冲突",
+      "blastRadius": "本次变更，外层政策待核",
+      "release": "回调成功或当次结束",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "native-git-write",
+      "notes": "额外255/272–275/317/319/332/402/413，仅接缝核毕，内部未扩读",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 247
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 255
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 272
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 317
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 319
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 332
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 402
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 413
+        }
+      ]
+    },
+    {
+      "id": "S11-022",
+      "title": "applySelectionInternal：拒绝，先git apply --check再apply",
+      "file": "src/main/git-service.ts",
+      "line": 286,
+      "endLine": 320,
+      "symbol": "applySelectionInternal",
+      "trigger": "untracked/conflict/无修改/不可选或空选择",
+      "action": "拒绝，先git apply --check再apply",
+      "blastRadius": "本次块行写入",
+      "release": "有效差异重选",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:164 与当前入口 src/main/git-service.ts:286 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-selection",
+      "notes": "未知lineId过滤且部分匹配仍应用，reverse按change key",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 286
+        }
+      ]
+    },
+    {
+      "id": "S11-023",
+      "title": "commitInternal：commit前拒绝",
+      "file": "src/main/git-service.ts",
+      "line": 328,
+      "endLine": 331,
+      "symbol": "commitInternal",
+      "trigger": "空说明/超10000字符/冲突/空暂存",
+      "action": "commit前拒绝",
+      "blastRadius": "当前提交",
+      "release": "新说明和快照",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:204 与当前入口 src/main/git-service.ts:328 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-commit",
+      "notes": "10k为额外应用限额，冲突/空暂存前检可能重复Git报错，但未读Git实现",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 328
+        }
+      ]
+    },
+    {
+      "id": "S11-024",
+      "title": "commitInternal/continueOperationInternal：timeout设10分钟",
+      "file": "src/main/git-service.ts",
+      "line": 335,
+      "endLine": 335,
+      "symbol": "commitInternal/continueOperationInternal",
+      "trigger": "长Git写入",
+      "action": "timeout设10分钟",
+      "blastRadius": "当前命令",
+      "release": "runGitBuffer真实close",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:210 与当前入口 src/main/git-service.ts:335 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-timeout",
+      "notes": "435同一政策",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 335
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 435
+        }
+      ]
+    },
+    {
+      "id": "S11-025",
+      "title": "readConflictInternal/previewConflictStage：四侧文本全部省略，缺stage仅显示缺侧",
+      "file": "src/main/git-service.ts",
+      "line": 342,
+      "endLine": 363,
+      "symbol": "readConflictInternal/previewConflictStage",
+      "trigger": "任一侧NUL/非UTF8/特殊mode",
+      "action": "四侧文本全部省略，缺stage仅显示缺侧",
+      "blastRadius": "当前预览，整侧Git解决另行",
+      "release": "支持文本后重读",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "conflict-preview",
+      "notes": "stage真实读取失败不当缺失。binary主功能main已有，isUtf8和unsupported新增",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 342
+        }
+      ]
+    },
+    {
+      "id": "S11-026",
+      "title": "previewConflictWorking/readGitConflictBytes：NOFOLLOW/NONBLOCK，path/FD dev/ino核，size+1读取确认长度",
+      "file": "src/main/git-service.ts",
+      "line": 367,
+      "endLine": 378,
+      "symbol": "previewConflictWorking/readGitConflictBytes",
+      "trigger": "普通工作文件可读",
+      "action": "NOFOLLOW/NONBLOCK，path/FD dev/ino核，size+1读取确认长度",
+      "blastRadius": "当前预览",
+      "release": "当次失败finally close，无本地锁",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "conflict-file",
+      "notes": "50–59辅助reader。无读后时间/身份核，同长改写未由reader证明排除",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 367
+        }
+      ]
+    },
+    {
+      "id": "S11-027",
+      "title": "previewConflictWorking/previewConflictStage：truncated不读全文",
+      "file": "src/main/git-service.ts",
+      "line": 371,
+      "endLine": 376,
+      "symbol": "previewConflictWorking/previewConflictStage",
+      "trigger": "工作文件或stage对象超2MiB",
+      "action": "truncated不读全文",
+      "blastRadius": "该侧预览，Git checkout不受显示上限",
+      "release": "缩小内容或整侧处理",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "conflict-budget",
+      "notes": "581同机制。常量main已有，分支把原stage超限throw改预览truncated",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 371
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 581
+        },
+        {
+          "file": "src/main/git/constants.ts",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "id": "S11-028",
+      "title": "resolveConflictInternal：拒绝，只有成功index登记缺侧后才删",
+      "file": "src/main/git-service.ts",
+      "line": 391,
+      "endLine": 420,
+      "symbol": "resolveConflictInternal",
+      "trigger": "非冲突/不支持mode/gitlink/native symlink/缺content",
+      "action": "拒绝，只有成功index登记缺侧后才删",
+      "blastRadius": "当前冲突解决",
+      "release": "刷新/支持策略",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:251 与当前入口 src/main/git-service.ts:391 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "conflict-resolution",
+      "notes": "stage读取错保原工作文件，mode限制为分支扩展",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 391
+        }
+      ]
+    },
+    {
+      "id": "S11-029",
+      "title": "continueOperationInternal/abortOperationInternal：拒绝",
+      "file": "src/main/git-service.ts",
+      "line": 426,
+      "endLine": 448,
+      "symbol": "continueOperationInternal/abortOperationInternal",
+      "trigger": "无支持Git操作或continue仍有冲突",
+      "action": "拒绝",
+      "blastRadius": "当前continue/abort",
+      "release": "状态变更后刷新",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。；已读完整diff显示主流程保留，当前 src/main/git-service.ts:428 对应 main:277 文本一致；签名/原生接线差异并存，按mixed记。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-operation",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 426
+        }
+      ]
+    },
+    {
+      "id": "S11-030",
+      "title": "changedSnapshot：不push，但仍return snapshot",
+      "file": "src/main/git-service.ts",
+      "line": 472,
+      "endLine": 479,
+      "symbol": "changedSnapshot",
+      "trigger": "读期间换绑定/失活",
+      "action": "不push，但仍return snapshot",
+      "blastRadius": "该次通知",
+      "release": "后继有效事件",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:321 与当前入口 src/main/git-service.ts:472 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-event-owner",
+      "notes": "isAlive前后两次相同sink/epoch核，不影响真实读写",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 472
+        }
+      ]
+    },
+    {
+      "id": "S11-031",
+      "title": "untrackedPatch：合成binary diff",
+      "file": "src/main/git-service.ts",
+      "line": 498,
+      "endLine": 507,
+      "symbol": "untrackedPatch",
+      "trigger": "非普通/>4MiB/NUL",
+      "action": "合成binary diff",
+      "blastRadius": "预览与新增行统计",
+      "release": "可支持文本后重读",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git-service.ts:344 与当前入口 src/main/git-service.ts:498 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "untracked-preview",
+      "notes": "候选外，stat后readFile无精确读取预算，上限也影响行数",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 498
+        }
+      ]
+    },
+    {
+      "id": "S11-032",
+      "title": "fingerprintWorktree/detectOperation：只ENOENT当missing/无marker，其他抛错",
+      "file": "src/main/git-service.ts",
+      "line": 546,
+      "endLine": 601,
+      "symbol": "fingerprintWorktree/detectOperation",
+      "trigger": "文件或marker读取错",
+      "action": "只ENOENT当missing/无marker，其他抛错",
+      "blastRadius": "全状态读取及依赖写入",
+      "release": "下次显式调用",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "unresolved",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-read-error",
+      "notes": "601同机制。main catch全部降格，此处收紧传播，无本地锁",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 546
+        },
+        {
+          "file": "src/main/git-service.ts",
+          "line": 601
+        }
+      ]
+    },
+    {
+      "id": "S11-033",
+      "title": "readConflictStages/conflictStageSize/previewConflictStage：拒绝读写",
+      "file": "src/main/git-service.ts",
+      "line": 554,
+      "endLine": 583,
+      "symbol": "readConflictStages/conflictStageSize/previewConflictStage",
+      "trigger": "字段路径无效/重复stage/无stage/size非法/show长度改变",
+      "action": "拒绝读写",
+      "blastRadius": "当前冲突操作",
+      "release": "刷新重试",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git-service.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "conflict-format",
+      "notes": "index格式门main已有，size先查与show精确长度为差异",
+      "implementationSites": [
+        {
+          "file": "src/main/git-service.ts",
+          "line": 554
+        }
+      ]
+    },
+    {
+      "id": "S11-034",
+      "title": "beforeWorktreeWrite：beforeFirstWrite→assertExpectedHead→beforeEachWrite",
+      "file": "src/main/git.ts",
+      "line": 28,
+      "endLine": 32,
+      "symbol": "beforeWorktreeWrite",
+      "trigger": "每次潜在写入",
+      "action": "beforeFirstWrite→assertExpectedHead→beforeEachWrite",
+      "blastRadius": "当前事务",
+      "release": "hook通过或本次失败",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "native-worktree-write",
+      "notes": "198/204/232/271/320调用，具体hook政策未扩读",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 28
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 198
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 204
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 232
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 271
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 320
+        }
+      ]
+    },
+    {
+      "id": "S11-035",
+      "title": "runGit：legacy maxBuffer4MiB传timeout，stdin错等pending完再抛",
+      "file": "src/main/git.ts",
+      "line": 52,
+      "endLine": 76,
+      "symbol": "runGit",
+      "trigger": "execFile/scoped执行",
+      "action": "legacy maxBuffer4MiB传timeout，stdin错等pending完再抛",
+      "blastRadius": "当前命令",
+      "release": "实际execFile/scoped owner完成",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-text-runner",
+      "notes": "4MiB/延迟stdin错误main已有，scoped新增",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 52
+        }
+      ]
+    },
+    {
+      "id": "S11-036",
+      "title": "listBranchInfos/canonicalProjectCwd：main占位或保cwd，只真实登记折主根",
+      "file": "src/main/git.ts",
+      "line": 103,
+      "endLine": 148,
+      "symbol": "listBranchInfos/canonicalProjectCwd",
+      "trigger": "Git失败/缺目录/未登记",
+      "action": "main占位或保cwd，只真实登记折主根",
+      "blastRadius": "项目显示身份",
+      "release": "下次目录读取",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git.ts:77 与当前入口 src/main/git.ts:103 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-discovery",
+      "notes": "候选外隐式降格。parseGitWorktrees未知字段忽略，删除另用严格parser",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 103
+        }
+      ]
+    },
+    {
+      "id": "S11-037",
+      "title": "renameGitBranch：先check-ref-format/show-ref，再branch -m",
+      "file": "src/main/git.ts",
+      "line": 152,
+      "endLine": 170,
+      "symbol": "renameGitBranch",
+      "trigger": "空/同名/非当前/旧ref查询失败",
+      "action": "先check-ref-format/show-ref，再branch -m",
+      "blastRadius": "当前重命名",
+      "release": "合法输入正确工作树",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git.ts:126 与当前入口 src/main/git.ts:152 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-rename",
+      "notes": "任意show-ref失败映分支不存在",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 152
+        }
+      ]
+    },
+    {
+      "id": "S11-038",
+      "title": "excludeWorktreeDirectory：NOFOLLOW/NONBLOCK/EXCL，多次snapshot和精确读写核",
+      "file": "src/main/git.ts",
+      "line": 183,
+      "endLine": 239,
+      "symbol": "excludeWorktreeDirectory",
+      "trigger": "非普通/>1MiB/nlink非1/路径FD时间长度变",
+      "action": "NOFOLLOW/NONBLOCK/EXCL，多次snapshot和精确读写核",
+      "blastRadius": "新工作树创建，已追加或空目录可残留",
+      "release": "修复后新事务",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git.ts:157 与当前入口 src/main/git.ts:183 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-exclude",
+      "notes": "主体main已有，233分支新增写前再checkSnapshot",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 183
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 209
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 212
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 214
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 224
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 233
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 239
+        }
+      ]
+    },
+    {
+      "id": "S11-039",
+      "title": "excludeWorktreeDirectory finally：交hook.unknownClose，无hook原错",
+      "file": "src/main/git.ts",
+      "line": 241,
+      "endLine": 244,
+      "symbol": "excludeWorktreeDirectory finally",
+      "trigger": "file.close拒绝",
+      "action": "交hook.unknownClose，无hook原错",
+      "blastRadius": "当前事务，外层范围待核",
+      "release": "外层owner收尾，本地无锁槽",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-close",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 241
+        }
+      ]
+    },
+    {
+      "id": "S11-040",
+      "title": "projectWorktreeContext/worktreeDirectoryIdentity：拒创建",
+      "file": "src/main/git.ts",
+      "line": 248,
+      "endLine": 260,
+      "symbol": "projectWorktreeContext/worktreeDirectoryIdentity",
+      "trigger": "未注册/首记录非绝对/链接非目录非规范",
+      "action": "拒创建",
+      "blastRadius": "当前创建",
+      "release": "目录登记恢复后重试",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git.ts:212 与当前入口 src/main/git.ts:248 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-root",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 248
+        }
+      ]
+    },
+    {
+      "id": "S11-041",
+      "title": "prepareProjectWorktreeDirectory：非递归mkdir只容忍EEXIST，真实目录复查，未忽略则拒",
+      "file": "src/main/git.ts",
+      "line": 264,
+      "endLine": 281,
+      "symbol": "prepareProjectWorktreeDirectory",
+      "trigger": "目录存在/check-ignore失败",
+      "action": "非递归mkdir只容忍EEXIST，真实目录复查，未忽略则拒",
+      "blastRadius": "本次创建",
+      "release": "修复忽略规则",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。；已读完整diff显示主流程保留，当前 src/main/git.ts:268 对应 main:232 文本一致；签名/原生接线差异并存，按mixed记。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-exclude",
+      "notes": "先改exclude，再建目录再确认，有部分准备产物",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 264
+        }
+      ]
+    },
+    {
+      "id": "S11-042",
+      "title": "createWorktreeBranch：check-ref-format，名称清洗保留名替换，lstat避让，hook逐写核主根并固定expectedHead",
+      "file": "src/main/git.ts",
+      "line": 287,
+      "endLine": 321,
+      "symbol": "createWorktreeBranch",
+      "trigger": "空名/根或登记变/管理根身份变",
+      "action": "check-ref-format，名称清洗保留名替换，lstat避让，hook逐写核主根并固定expectedHead",
+      "blastRadius": "当前创建",
+      "release": "新事务重新捕获",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git.ts:259 与当前入口 src/main/git.ts:287 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-create",
+      "notes": "287/避让/318main已有，291–296原生分支逐写再核，311非ENOENT普通传播",
+      "implementationSites": [
+        {
+          "file": "src/main/git.ts",
+          "line": 287
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 292
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 294
+        },
+        {
+          "file": "src/main/git.ts",
+          "line": 318
+        }
+      ]
+    },
+    {
+      "id": "S11-043",
+      "title": "isHistoricalRoleWorktree：删除前拒绝",
+      "file": "src/main/git/branch-delete.ts",
+      "line": 19,
+      "endLine": 25,
+      "symbol": "isHistoricalRoleWorktree",
+      "trigger": "历史目录名或pion短ID candidate分支",
+      "action": "删除前拒绝",
+      "blastRadius": "匹配名称目录，即使已移动",
+      "release": "本实现无覆盖入口",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git/branch-delete.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-legacy-retention",
+      "notes": "107调用，分支退役政策，未标SDK/Git来源",
+      "implementationSites": [
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 19
+        }
+      ]
+    },
+    {
+      "id": "S11-044",
+      "title": "parseDeletionWorktrees/pathInput/branchInput/line：拒绝准备",
+      "file": "src/main/git/branch-delete.ts",
+      "line": 29,
+      "endLine": 71,
+      "symbol": "parseDeletionWorktrees/pathInput/branchInput/line",
+      "trigger": "字段未知重复/结构缺损/hash非法/输入不规范或超限",
+      "action": "拒绝准备",
+      "blastRadius": "整次删除，Git新字段也失败",
+      "release": "兼容输出或合法输入",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/branch-delete.ts:18 与当前入口 src/main/git/branch-delete.ts:29 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-delete-format",
+      "notes": "4MiB输出/4096路径/512分支，line分支新增拒内嵌LF/CR/NUL/替换字符，固定superproject空输出例外。17是throw helper归此入口，具体调用另列",
+      "implementationSites": [
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 29
+        }
+      ]
+    },
+    {
+      "id": "S11-045",
+      "title": "identity/ancestors/unchanged：反复realpath/lstat dev:ino核",
+      "file": "src/main/git/branch-delete.ts",
+      "line": 75,
+      "endLine": 89,
+      "symbol": "identity/ancestors/unchanged",
+      "trigger": "根至target祖先有链接/非目录/非规范或inode变",
+      "action": "反复realpath/lstat dev:ino核",
+      "blastRadius": "整个事务含文件系统根祖先",
+      "release": "新prepare重新捕获",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/branch-delete.ts:62 与当前入口 src/main/git/branch-delete.ts:75 文本相同；附加实现位置包含当前分支差异，机制按mixed记。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-delete-ancestors",
+      "notes": "115–116冻结两套祖先及target.git，177/186/193反复核",
+      "implementationSites": [
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 75
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 115
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 116
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 177
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 186
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 193
+        }
+      ]
+    },
+    {
+      "id": "S11-046",
+      "title": "prepareWorktreeBranchDeletion/checkRoot/checkBeforeRemove：多次Pion前检再nonforce remove及branch -d",
+      "file": "src/main/git/branch-delete.ts",
+      "line": 107,
+      "endLine": 151,
+      "symbol": "prepareWorktreeBranchDeletion/checkRoot/checkBeforeRemove",
+      "trigger": "路径交叠/非受管嵌套/未注册/locked/prunable/detached/子模块/HEADref变/未合并/dirty或ignored",
+      "action": "多次Pion前检再nonforce remove及branch -d",
+      "blastRadius": "整个删除",
+      "release": "修好条件重新prepare",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/branch-delete.ts:93 与当前入口 src/main/git/branch-delete.ts:107 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-delete-admission",
+      "notes": "含process.cwd/execPath避让，主HEAD全程固定。154/162/168/178/194再核，未将Git前检声明为Git原生来源",
+      "implementationSites": [
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 107
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 125
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 137
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 154
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 162
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 168
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 178
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 194
+        }
+      ]
+    },
+    {
+      "id": "S11-047",
+      "title": "assertIdle/nativeHooks：多次assertIdle及native写hook",
+      "file": "src/main/git/branch-delete.ts",
+      "line": 113,
+      "endLine": 192,
+      "symbol": "assertIdle/nativeHooks",
+      "trigger": "准备/提交/remove后/branch-d前",
+      "action": "多次assertIdle及native写hook",
+      "blastRadius": "删除与真实服务占用",
+      "release": "callback成功或本次拒绝",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/branch-delete.ts:99 与当前入口 src/main/git/branch-delete.ts:113 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-delete-idle",
+      "notes": "113/161/165/167/173/190/192，native165–168/190–194新增，内部idle门未核",
+      "implementationSites": [
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 113
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 161
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 165
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 167
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 173
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 190
+        },
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 192
+        }
+      ]
+    },
+    {
+      "id": "S11-048",
+      "title": "returned commit：写前就置attempted，重复永久拒绝",
+      "file": "src/main/git/branch-delete.ts",
+      "line": 155,
+      "endLine": 158,
+      "symbol": "returned commit",
+      "trigger": "同prepare闭包第二次调用",
+      "action": "写前就置attempted，重复永久拒绝",
+      "blastRadius": "此闭包，首次普通预检失败也消费",
+      "release": "重新prepare可建新闭包",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/branch-delete.ts:141 与当前入口 src/main/git/branch-delete.ts:155 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-delete-once",
+      "notes": "与真实pending独立，无cwd永久锁",
+      "implementationSites": [
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 155
+        }
+      ]
+    },
+    {
+      "id": "S11-049",
+      "title": "returned commit：返回removed true/deleted false和warning，不回滚",
+      "file": "src/main/git/branch-delete.ts",
+      "line": 171,
+      "endLine": 201,
+      "symbol": "returned commit",
+      "trigger": "remove成功后复查或branch-d失败",
+      "action": "返回removed true/deleted false和warning，不回滚",
+      "blastRadius": "当前两步删除",
+      "release": "函数结束，用户刷新确认",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/branch-delete.ts:150 与当前入口 src/main/git/branch-delete.ts:171 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "worktree-delete-partial",
+      "notes": "184只容忍ENOENT，普通失败无本地长期锁",
+      "implementationSites": [
+        {
+          "file": "src/main/git/branch-delete.ts",
+          "line": 171
+        }
+      ]
+    },
+    {
+      "id": "S11-050",
+      "title": "git/MAX_OUTPUT/MAX_INPUT：拒绝/timeout",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 24,
+      "endLine": 43,
+      "symbol": "git/MAX_OUTPUT/MAX_INPUT",
+      "trigger": "stdin/解析输出过4MiB或30秒",
+      "action": "拒绝/timeout",
+      "blastRadius": "整图读取",
+      "release": "可用范围再读",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/commit-tree.ts:15 与当前入口 src/main/git/commit-tree.ts:24 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "commit-tree-budget",
+      "notes": "79/101输出按JS字符，stdin按UTF8字节，legacy helper另4MiB字节限制",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 24
+        },
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 79
+        },
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 101
+        }
+      ]
+    },
+    {
+      "id": "S11-051",
+      "title": "git：--no-lazy-fetch及NO_LAZY_FETCH/NO_REPLACE_OBJECTS/OPTIONAL_LOCKS=0/TERMINAL_PROMPT=0",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 37,
+      "endLine": 42,
+      "symbol": "git",
+      "trigger": "每次图Git调用",
+      "action": "--no-lazy-fetch及NO_LAZY_FETCH/NO_REPLACE_OBJECTS/OPTIONAL_LOCKS=0/TERMINAL_PROMPT=0",
+      "blastRadius": "读取与旧Git兼容",
+      "release": "不降级，需支持该参数",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/commit-tree.ts:28 与当前入口 src/main/git/commit-tree.ts:37 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "commit-tree-local-only",
+      "notes": "Pion argv/env有证据，Git实际实现与版本能力未核",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 37
+        }
+      ]
+    },
+    {
+      "id": "S11-052",
+      "title": "line/refKind/parseGitCommitTreeRefs/parseGitCommitTreeCommits：整体拒绝解析",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 46,
+      "endLine": 118,
+      "symbol": "line/refKind/parseGitCommitTreeRefs/parseGitCommitTreeCommits",
+      "trigger": "ref/type/字段/hash/重复/父自身/日期异常",
+      "action": "整体拒绝解析",
+      "blastRadius": "全部refs或当前页",
+      "release": "合法输出刷新",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/commit-tree.ts:37 与当前入口 src/main/git/commit-tree.ts:46 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "commit-tree-format",
+      "notes": "ref4096、pageSize+1记录数，主体main已有，分支日期补允许Z。34为throw helper，具体调用归各机制",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 46
+        }
+      ]
+    },
+    {
+      "id": "S11-053",
+      "title": "commitTarget：非commit过滤，无效剥离拒绝",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 121,
+      "endLine": 132,
+      "symbol": "commitTarget",
+      "trigger": "tree/blob或嵌套tag",
+      "action": "非commit过滤，无效剥离拒绝",
+      "blastRadius": "图tips和标签",
+      "release": "指向commit后刷新",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/commit-tree.ts:111 与当前入口 src/main/git/commit-tree.ts:121 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "commit-tree-ref-filter",
+      "notes": "for-each-ref仅heads/remotes/tags，内部checkpoint refs自然排除",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 121
+        }
+      ]
+    },
+    {
+      "id": "S11-054",
+      "title": "shallowBoundary：整图拒绝，仅ENOENT为空",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 134,
+      "endLine": 160,
+      "symbol": "shallowBoundary",
+      "trigger": "非绝对/路径>4096/非普通/>4MiB/读长mtimectime变化/hash错",
+      "action": "整图拒绝，仅ENOENT为空",
+      "blastRadius": "当前图读取",
+      "release": "修复后重读",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/commit-tree.ts:124 与当前入口 src/main/git/commit-tree.ts:134 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "commit-tree-shallow",
+      "notes": "O_NONBLOCK无NOFOLLOW，hash去重排序普通归一",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 134
+        }
+      ]
+    },
+    {
+      "id": "S11-055",
+      "title": "GitMetadataCloseUnknown/shallowBoundary finally：包装unknown保handle/closeFailure",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 14,
+      "endLine": 20,
+      "symbol": "GitMetadataCloseUnknown/shallowBoundary finally",
+      "trigger": "任何file.close拒绝",
+      "action": "包装unknown保handle/closeFailure",
+      "blastRadius": "当前请求，外层隔离待核",
+      "release": "本地无恢复",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git/commit-tree.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "metadata-close-escalation",
+      "notes": "163抛出，未核fd.closed，普通已reject close也统一升级未知",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 14
+        },
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 163
+        }
+      ]
+    },
+    {
+      "id": "S11-056",
+      "title": "snapshot/exitOne：仅无stdoutstderr且无kill/signal的exit1降格缺失，其余抛错",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 167,
+      "endLine": 204,
+      "symbol": "snapshot/exitOne",
+      "trigger": "HEADref不符或ref查询错误",
+      "action": "仅无stdoutstderr且无kill/signal的exit1降格缺失，其余抛错",
+      "blastRadius": "全图快照",
+      "release": "恢复后刷新",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/commit-tree.ts:156 与当前入口 src/main/git/commit-tree.ts:167 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "commit-tree-revision",
+      "notes": "root4096，exitOne错误形状为Pion判断",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 167
+        }
+      ]
+    },
+    {
+      "id": "S11-057",
+      "title": "getGitCommitTree：拒页要求刷新，finally可能覆盖原log错",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 209,
+      "endLine": 242,
+      "symbol": "getGitCommitTree",
+      "trigger": "cwd/游标未知key/offset不合法超界/旧revision或读后snapshot错/变",
+      "action": "拒页要求刷新，finally可能覆盖原log错",
+      "blastRadius": "整图分页，与dirty工作文件独立",
+      "release": "刷新新revision",
+      "classification": "repeated-admission",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/commit-tree.ts:198 与当前入口 src/main/git/commit-tree.ts:209 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "commit-tree-revision",
+      "notes": "revision含root/head/branch/rawRefs/refs/shallow。28 MAX_OFFSET称Git signed-int仅本地注释，未作Git上游证明",
+      "implementationSites": [
+        {
+          "file": "src/main/git/commit-tree.ts",
+          "line": 209
+        }
+      ]
+    },
+    {
+      "id": "S11-058",
+      "title": "parseNumstat：忽略记录/Number或0",
+      "file": "src/main/git/numstat.ts",
+      "line": 2,
+      "endLine": 21,
+      "symbol": "parseNumstat",
+      "trigger": "缺tab/path/rename尾或非数值",
+      "action": "忽略记录/Number或0",
+      "blastRadius": "仅增删统计",
+      "release": "后继有效输出",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/numstat.ts:2 与当前入口 src/main/git/numstat.ts:2 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-lenient-parser",
+      "notes": "候选外隐式过滤，binary短横记0",
+      "implementationSites": [
+        {
+          "file": "src/main/git/numstat.ts",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "id": "S11-059",
+      "title": "splitFixed/parsePorcelainV2：丢记录或aheadbehind回0",
+      "file": "src/main/git/parsers.ts",
+      "line": 16,
+      "endLine": 124,
+      "symbol": "splitFixed/parsePorcelainV2",
+      "trigger": "字段不足/未知记录/branch.ab不匹配",
+      "action": "丢记录或aheadbehind回0",
+      "blastRadius": "列表间接影响成员资格",
+      "release": "有效status",
+      "classification": "format",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/parsers.ts:16 与当前入口 src/main/git/parsers.ts:16 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-lenient-parser",
+      "notes": "候选外，fileKind常规分类未当防御",
+      "implementationSites": [
+        {
+          "file": "src/main/git/parsers.ts",
+          "line": 16
+        }
+      ]
+    },
+    {
+      "id": "S11-060",
+      "title": "parseUnifiedDiff：selectable false或跳过",
+      "file": "src/main/git/parsers.ts",
+      "line": 133,
+      "endLine": 207,
+      "symbol": "parseUnifiedDiff",
+      "trigger": "binary/无hunk/路径含LF/头不认识",
+      "action": "selectable false或跳过",
+      "blastRadius": "块行操作及diff投影",
+      "release": "支持diff重读",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/parsers.ts:133 与当前入口 src/main/git/parsers.ts:133 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-selection",
+      "notes": "line/hunk hash ID绑定snapshot/scope/path/序号是选择身份",
+      "implementationSites": [
+        {
+          "file": "src/main/git/parsers.ts",
+          "line": 133
+        }
+      ]
+    },
+    {
+      "id": "S11-061",
+      "title": "safeRepoPath：拒绝",
+      "file": "src/main/git/parsers.ts",
+      "line": 210,
+      "endLine": 217,
+      "symbol": "safeRepoPath",
+      "trigger": "空/NUL/绝对/root自身/解析越界",
+      "action": "拒绝",
+      "blastRadius": "使用helper文件读写",
+      "release": "合法路径重试",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/parsers.ts:210 与当前入口 src/main/git/parsers.ts:210 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "repo-path",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/git/parsers.ts",
+          "line": 210
+        }
+      ]
+    },
+    {
+      "id": "S11-062",
+      "title": "filteredPatch：仅所选修改，未选删除转上下文，无增删则抛错",
+      "file": "src/main/git/parsers.ts",
+      "line": 228,
+      "endLine": 255,
+      "symbol": "filteredPatch",
+      "trigger": "选择key无命中",
+      "action": "仅所选修改，未选删除转上下文，无增删则抛错",
+      "blastRadius": "本次行块操作",
+      "release": "有效重选",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/parsers.ts:228 与当前入口 src/main/git/parsers.ts:228 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-selection",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/git/parsers.ts",
+          "line": 228
+        }
+      ]
+    },
+    {
+      "id": "S11-063",
+      "title": "collectChild：记首错清buffer并KILL，一直等close",
+      "file": "src/main/git/process.ts",
+      "line": 27,
+      "endLine": 65,
+      "symbol": "collectChild",
+      "trigger": "45秒或stdoutstderr合计超32MiB/stream或child error",
+      "action": "记首错清buffer并KILL，一直等close",
+      "blastRadius": "当前命令",
+      "release": "close后reject，下次明确调用可继续",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/process.ts:14 与当前入口 src/main/git/process.ts:27 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-process-budget",
+      "notes": "constants.ts:1–2同机制，failure后输出忽略，无cwd长期锁",
+      "implementationSites": [
+        {
+          "file": "src/main/git/process.ts",
+          "line": 27
+        },
+        {
+          "file": "src/main/git/constants.ts",
+          "line": 1
+        },
+        {
+          "file": "src/main/git/constants.ts",
+          "line": 2
+        }
+      ]
+    },
+    {
+      "id": "S11-064",
+      "title": "collectChild：记错等close，默认[0]且null按-1",
+      "file": "src/main/git/process.ts",
+      "line": 61,
+      "endLine": 84,
+      "symbol": "collectChild",
+      "trigger": "输入错或code不在allowed",
+      "action": "记错等close，默认[0]且null按-1",
+      "blastRadius": "当前命令",
+      "release": "close一次结算",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/git/process.ts:48 与当前入口 src/main/git/process.ts:61 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "git-pending",
+      "notes": "普通nonzero已close仅当次错误，无永久隔离",
+      "implementationSites": [
+        {
+          "file": "src/main/git/process.ts",
+          "line": 61
+        }
+      ]
+    },
+    {
+      "id": "S11-065",
+      "title": "withReadonlyGitRunner/getReadonlyGitRunner：text/buffer共享ALS宿主runner",
+      "file": "src/main/git/process.ts",
+      "line": 13,
+      "endLine": 23,
+      "symbol": "withReadonlyGitRunner/getReadonlyGitRunner",
+      "trigger": "当前scope有runner",
+      "action": "text/buffer共享ALS宿主runner",
+      "blastRadius": "此异步scope所有Git调用",
+      "release": "scope退出，真实资源由外层owner",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/git/process.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "native-git-runner",
+      "notes": "93路由，此处未新增argv白名单，消费方内部未核",
+      "implementationSites": [
+        {
+          "file": "src/main/git/process.ts",
+          "line": 13
+        }
+      ]
+    },
+    {
+      "id": "S11-066",
+      "title": "processHandle：抛incompatible",
+      "file": "src/main/process-exit.ts",
+      "line": 35,
+      "endLine": 48,
+      "symbol": "processHandle",
+      "trigger": "缺own process/child形状/stdio非3或4完整closed流",
+      "action": "抛incompatible",
+      "blastRadius": "client关闭适配与后续start",
+      "release": "需兼容适配，本地无恢复",
+      "classification": "protocol",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/process-exit.ts:34 与当前入口 src/main/process-exit.ts:35 文本相同",
+      "sdkEvidence": "已读安装包package.json:3为1.4.0；public dist/index.js:41→dist/modes/index.js:6→dist/modes/rpc/rpc-client.js。后者13 process=null，43–49 spawn/3或4pipe，97–115 stop：SIGTERM，1秒后SIGKILL并resolve，随后process=null。该安装件带pionHostVersion=1，非未补丁原始包证明。只读相关start/stop，未执行SDK。",
+      "family": "sdk-process-adapter",
+      "notes": "主体main已有，4pipe兼容分支增加，SDK只证明当前布局不证明Pion全形状门来源",
+      "implementationSites": [
+        {
+          "file": "src/main/process-exit.ts",
+          "line": 35
+        }
+      ]
+    },
+    {
+      "id": "S11-067",
+      "title": "prepareProcessStart/stopWithProcessExitBarrier/retainProcessStop：WeakMap留pending/reject且prepare拒新start，统一unknownClose",
+      "file": "src/main/process-exit.ts",
+      "line": 52,
+      "endLine": 101,
+      "symbol": "prepareProcessStart/stopWithProcessExitBarrier/retainProcessStop",
+      "trigger": "此前barrier没成功/handle丢失变化/capture或stop或child error失败",
+      "action": "WeakMap留pending/reject且prepare拒新start，统一unknownClose",
+      "blastRadius": "整个RpcClient后续start/stop",
+      "release": "只有原barrier真成功才prepare删状态，已reject无重观察恢复",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/process-exit.ts:51 与当前入口 src/main/process-exit.ts:52 文本相同",
+      "sdkEvidence": "已读安装包package.json:3为1.4.0；public dist/index.js:41→dist/modes/index.js:6→dist/modes/rpc/rpc-client.js。后者13 process=null，43–49 spawn/3或4pipe，97–115 stop：SIGTERM，1秒后SIGKILL并resolve，随后process=null。该安装件带pionHostVersion=1，非未补丁原始包证明。只读相关start/stop，未执行SDK。",
+      "family": "sdk-stop-latch",
+      "notes": "真实pending属资源，已拒绝失败result.ok=false也永久挡。capture child undefined复用原reject，child error导致reject并移除exit/close监听，后续退出无成功路径",
+      "implementationSites": [
+        {
+          "file": "src/main/process-exit.ts",
+          "line": 52
+        }
+      ]
+    },
+    {
+      "id": "S11-068",
+      "title": "stopCapturedProcess：监听原child，核stop前后process身份，等SDK stop/exit/stdio close",
+      "file": "src/main/process-exit.ts",
+      "line": 109,
+      "endLine": 140,
+      "symbol": "stopCapturedProcess",
+      "trigger": "明确stop",
+      "action": "监听原child，核stop前后process身份，等SDK stop/exit/stdio close",
+      "blastRadius": "当前client收尾与writer生命周期",
+      "release": "三条件真成功，错误转上一锁",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/process-exit.ts:108 与当前入口 src/main/process-exit.ts:109 文本相同",
+      "sdkEvidence": "已读安装包package.json:3为1.4.0；public dist/index.js:41→dist/modes/index.js:6→dist/modes/rpc/rpc-client.js。后者13 process=null，43–49 spawn/3或4pipe，97–115 stop：SIGTERM，1秒后SIGKILL并resolve，随后process=null。该安装件带pionHostVersion=1，非未补丁原始包证明。只读相关start/stop，未执行SDK。",
+      "family": "sdk-process-close",
+      "notes": "补已读SDK stop期限后清handle行为，Pion实现未标SDK来源",
+      "implementationSites": [
+        {
+          "file": "src/main/process-exit.ts",
+          "line": 109
+        }
+      ]
+    },
+    {
+      "id": "S11-069",
+      "title": "stopWithProcessExit：退本次waiter抛unknown，底层barrier继续",
+      "file": "src/main/process-exit.ts",
+      "line": 145,
+      "endLine": 164,
+      "symbol": "stopWithProcessExit",
+      "trigger": "5秒调用等待到期",
+      "action": "退本次waiter抛unknown，底层barrier继续",
+      "blastRadius": "仅UI等待和上层提示",
+      "release": "原barrier后来成功可恢复start，waiter即清",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/process-exit.ts:144 与当前入口 src/main/process-exit.ts:145 文本相同",
+      "sdkEvidence": "已读安装包package.json:3为1.4.0；public dist/index.js:41→dist/modes/index.js:6→dist/modes/rpc/rpc-client.js。后者13 process=null，43–49 spawn/3或4pipe，97–115 stop：SIGTERM，1秒后SIGKILL并resolve，随后process=null。该安装件带pionHostVersion=1，非未补丁原始包证明。只读相关start/stop，未执行SDK。",
+      "family": "sdk-stop-ui-timeout",
+      "notes": "超时未reject底层barrier，与已reject失败锁独立",
+      "implementationSites": [
+        {
+          "file": "src/main/process-exit.ts",
+          "line": 145
+        }
+      ]
+    },
+    {
+      "id": "S11-070",
+      "title": "throwIfAborted/exists/findExecutable/discover：取消抛错，其他跳过；JS→Go→Rust逐kind首个胜出",
+      "file": "src/main/verification.ts",
+      "line": 44,
+      "endLine": 95,
+      "symbol": "throwIfAborted/exists/findExecutable/discover",
+      "trigger": "abort/access错/无脚本工具",
+      "action": "取消抛错，其他跳过；JS→Go→Rust逐kind首个胜出",
+      "blastRadius": "发现计划/本次启动",
+      "release": "修PATH或明确刷新",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:44 与当前入口 src/main/verification.ts:44 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-discovery",
+      "notes": "279–360发现有30秒缓存，exists任意access错回false，456空plan拒绝",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 44
+        }
+      ]
+    },
+    {
+      "id": "S11-071",
+      "title": "normalizePolicy/normalizeRun：筛去重，空全选，repair round clamp默认2，queuedrunning转interrupted",
+      "file": "src/main/verification.ts",
+      "line": 97,
+      "endLine": 141,
+      "symbol": "normalizePolicy/normalizeRun",
+      "trigger": "未知重复空kind/repair非有限超0–3/历史run未完",
+      "action": "筛去重，空全选，repair round clamp默认2，queuedrunning转interrupted",
+      "blastRadius": "策略和历史，无命令重放",
+      "release": "新有效策略",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:97 与当前入口 src/main/verification.ts:97 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-policy",
+      "notes": "有限数去重分支新增，0–3为产品上限",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 97
+        }
+      ]
+    },
+    {
+      "id": "S11-072",
+      "title": "load/loadStorage：storageError持久，save/start/setPolicy拒绝",
+      "file": "src/main/verification.ts",
+      "line": 237,
+      "endLine": 267,
+      "symbol": "load/loadStorage",
+      "trigger": "非ENOENT读失败/JSON结构错/重复run",
+      "action": "storageError持久，save/start/setPolicy拒绝",
+      "blastRadius": "整个服务验证与写入",
+      "release": "实例无清error/显式重读，需重建服务",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:230 与当前入口 src/main/verification.ts:237 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-storage-latch",
+      "notes": "load失败后loading可resolved，修磁盘不重读；已接受数据后persist普通失败保内存，普通save不锁",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 237
+        }
+      ]
+    },
+    {
+      "id": "S11-073",
+      "title": "setPolicy/queueWrite：等load和队列，发布前close/assertCurrent，成功才内存set",
+      "file": "src/main/verification.ts",
+      "line": 368,
+      "endLine": 382,
+      "symbol": "setPolicy/queueWrite",
+      "trigger": "修改策略",
+      "action": "等load和队列，发布前close/assertCurrent，成功才内存set",
+      "blastRadius": "当前策略，队列全服务串行",
+      "release": "save实际结束，普通closed failure可重试",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/verification.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-storage-queue",
+      "notes": "assertCurrent分支增加，atomic-json内部别组",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 368
+        }
+      ]
+    },
+    {
+      "id": "S11-074",
+      "title": "start/startReserved：pendingStarts保槽，回已有run或拒，发现前后多次guard/admission",
+      "file": "src/main/verification.ts",
+      "line": 396,
+      "endLine": 518,
+      "symbol": "start/startReserved",
+      "trigger": "closed/abort/已有active/真实execution未完",
+      "action": "pendingStarts保槽，回已有run或拒，发现前后多次guard/admission",
+      "blastRadius": "同cwd验证与删除",
+      "release": "execution/cancel真实finally和starts finally",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "git diff 2c4e063db548c7868587cecee28667823642adcc -- src/main/verification.ts：该入口为分支差异。仅凭差异未推定首次引入时间/作者。",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-active",
+      "notes": "400/414/444/445/650重复准入，456无plan产品结果，483保首save错，517普通传播",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 396
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 400
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 414
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 444
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 445
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 650
+        }
+      ]
+    },
+    {
+      "id": "S11-075",
+      "title": "assertWorktreeDeletionIdle：拒删除",
+      "file": "src/main/verification.ts",
+      "line": 185,
+      "endLine": 192,
+      "symbol": "assertWorktreeDeletionIdle",
+      "trigger": "starts/executions/active/queuedrunning/unconfirmed",
+      "action": "拒删除",
+      "blastRadius": "同cwd工作树",
+      "release": "pending真实结束，unconfirmed另列无清理",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:182 与当前入口 src/main/verification.ts:185 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-delete-idle",
+      "notes": "显示终态不代表executions释放",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 185
+        }
+      ]
+    },
+    {
+      "id": "S11-076",
+      "title": "execute/unconfirmedCommandRuns：set run→cwd且后续start/wait/shutdown/delete拒绝",
+      "file": "src/main/verification.ts",
+      "line": 670,
+      "endLine": 689,
+      "symbol": "execute/unconfirmedCommandRuns",
+      "trigger": "runner reject，或spawnError/explicit false且无close确认/未执行例外",
+      "action": "set run→cwd且后续start/wait/shutdown/delete拒绝",
+      "blastRadius": "整个cwd验证删除及退出汇总",
+      "release": "Map无delete/clear，仅重建服务",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:641 与当前入口 src/main/verification.ts:670 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-command-latch",
+      "notes": "普通非零已close、已close超时/错误、spawnNotExecuted不锁。真实未close时runner Promise pending仅占execution。legacy缺close字段且exit0可过，custom reject一律unknown可能扩大",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 670
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 403
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 443
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 528
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 558
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 678
+        }
+      ]
+    },
+    {
+      "id": "S11-077",
+      "title": "stepTimeout：分别5分钟/10分钟，交runner终止",
+      "file": "src/main/verification.ts",
+      "line": 55,
+      "endLine": 57,
+      "symbol": "stepTimeout",
+      "trigger": "typecheck/lint或test/build",
+      "action": "分别5分钟/10分钟，交runner终止",
+      "blastRadius": "当前step",
+      "release": "真实child close后终态",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:55 与当前入口 src/main/verification.ts:55 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "command-timeout",
+      "notes": "",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 55
+        }
+      ]
+    },
+    {
+      "id": "S11-078",
+      "title": "rerun/cancel：缺run报错，abort并runner.cancel/flush allSettled，同run取消复用",
+      "file": "src/main/verification.ts",
+      "line": 565,
+      "endLine": 598,
+      "symbol": "rerun/cancel",
+      "trigger": "缺run或明确取消",
+      "action": "缺run报错，abort并runner.cancel/flush allSettled，同run取消复用",
+      "blastRadius": "本run，active仍等execute finally",
+      "release": "真实command/save/repair收口",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:550 与当前入口 src/main/verification.ts:565 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-cancel",
+      "notes": "cancelled可返显示但wait/shutdown另等execution，不据显示放槽",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 565
+        }
+      ]
+    },
+    {
+      "id": "S11-079",
+      "title": "waitForRun/shutdownReserved/settledFailure：收starts/commands/repair/cancel/save，closed拒新，普通已结算旧unknown去标",
+      "file": "src/main/verification.ts",
+      "line": 524,
+      "endLine": 562,
+      "symbol": "waitForRun/shutdownReserved/settledFailure",
+      "trigger": "等run或主动shutdown",
+      "action": "收starts/commands/repair/cancel/save，closed拒新，普通已结算旧unknown去标",
+      "blastRadius": "run结果及服务退出",
+      "release": "全部真实Promise结束，unconfirmed单列",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:512 与当前入口 src/main/verification.ts:524 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-shutdown",
+      "notes": "153–158除StorageError外剥旧bounded-stop unknown，completionTasks分支新增join。主动shutdown拒绝Promise复用，服务已关闭",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 524
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 153
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 547
+        }
+      ]
+    },
+    {
+      "id": "S11-080",
+      "title": "handleAgentRunCompleted：静默跳过，repair先wait源run再start，repair receipt一次消费",
+      "file": "src/main/verification.ts",
+      "line": 601,
+      "endLine": 628,
+      "symbol": "handleAgentRunCompleted",
+      "trigger": "completed但settledAt非法/receipt不符/abort/autoRun关",
+      "action": "静默跳过，repair先wait源run再start，repair receipt一次消费",
+      "blastRadius": "仅自动链，手动start独立",
+      "release": "新有效receipt和策略",
+      "classification": "identity",
+      "activity": "normal",
+      "origin": "native-added",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:586 与当前入口 src/main/verification.ts:601 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-auto-source",
+      "notes": "普通非repair completion本函数未见永久去重，未登记repair不按attempt0启链",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 601
+        }
+      ]
+    },
+    {
+      "id": "S11-081",
+      "title": "execute onChunk/buildRepairPrompt：剥ANSI/CR，保16000字符尾并截低代理，旧chunk过滤，prompt再截8000",
+      "file": "src/main/verification.ts",
+      "line": 652,
+      "endLine": 666,
+      "symbol": "execute onChunk/buildRepairPrompt",
+      "trigger": "chunk追加或取消/对象/step变",
+      "action": "剥ANSI/CR，保16000字符尾并截低代理，旧chunk过滤，prompt再截8000",
+      "blastRadius": "日志/持久尾/修复提示",
+      "release": "后继有效chunk或run",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:624 与当前入口 src/main/verification.ts:652 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-output-budget",
+      "notes": "753 prompt，push update.text仍为完整本chunk，runner无总输出上限",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 652
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 753
+        }
+      ]
+    },
+    {
+      "id": "S11-082",
+      "title": "execute autoRepairHandler：guard再核当前策略取消mutation，register精确cwd/session/kind一次",
+      "file": "src/main/verification.ts",
+      "line": 717,
+      "endLine": 746,
+      "symbol": "execute autoRepairHandler",
+      "trigger": "failed且session/autoRepair/次数/prompt/handler满足",
+      "action": "guard再核当前策略取消mutation，register精确cwd/session/kind一次",
+      "blastRadius": "自动修复及后续验证",
+      "release": "有效配置receipt继续，普通dispatch失败仅log",
+      "classification": "product-rule",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:687 与当前入口 src/main/verification.ts:717 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-auto-repair",
+      "notes": "sessionPath门/register身份分支新增，0–3次数归策略",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 717
+        }
+      ]
+    },
+    {
+      "id": "S11-083",
+      "title": "listRuns/trimRuns：slice30，淘汰最旧非活跃非unconfirmed的run/results/repair收据",
+      "file": "src/main/verification.ts",
+      "line": 385,
+      "endLine": 394,
+      "symbol": "listRuns/trimRuns",
+      "trigger": "列表/历史超30/60",
+      "action": "slice30，淘汰最旧非活跃非unconfirmed的run/results/repair收据",
+      "blastRadius": "历史可见及留存",
+      "release": "新run继续trim，无启动配额拒绝",
+      "classification": "extra-policy",
+      "activity": "normal",
+      "origin": "mixed",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:375 与当前入口 src/main/verification.ts:385 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-history-budget",
+      "notes": "773–785实现，trim只start调用，load不trim；活跃可超60。删source receipt令迟到repair completion被来源门跳过",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 385
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 773
+        },
+        {
+          "file": "src/main/verification.ts",
+          "line": 781
+        }
+      ]
+    },
+    {
+      "id": "S11-084",
+      "title": "scheduleWrite/queueWrite：250ms合并，普通当次reject且队尾吞错可续，只有unknown设storageError，closed停timer",
+      "file": "src/main/verification.ts",
+      "line": 788,
+      "endLine": 834,
+      "symbol": "scheduleWrite/queueWrite",
+      "trigger": "保存失败且有closeUnknown",
+      "action": "250ms合并，普通当次reject且队尾吞错可续，只有unknown设storageError，closed停timer",
+      "blastRadius": "全服务存储/策略/start",
+      "release": "普通失败下次明确save可行，unknown无清理",
+      "classification": "resource",
+      "activity": "normal",
+      "origin": "pion-main",
+      "originEvidence": "main@2c4e063db548c7868587cecee28667823642adcc:src/main/verification.ts:739 与当前入口 src/main/verification.ts:788 文本相同",
+      "sdkEvidence": "未见SDK来源证据，按Pion机制记录。",
+      "family": "verification-storage-queue",
+      "notes": "真实writeQueue pending继续占槽，普通closed failure无永久锁，坏读锁另列",
+      "implementationSites": [
+        {
+          "file": "src/main/verification.ts",
+          "line": 788
+        }
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "id": "S11-U01",
+      "file": "src/main/git.ts",
+      "line": 28,
+      "question": "NativeWorktreeHooks/nativeGuard/scoped runner内部准入/ordinary-closed凭证及释放",
+      "reason": "S11仅接缝，消费者在其他组。",
+      "impact": "本地调用已核，外层范围待跨组。"
+    },
+    {
+      "id": "S11-U02",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 163,
+      "question": "metadata close升级unknown后消费方是否永久隔离及恢复",
+      "reason": "本地抛点已读，外层未扩读。",
+      "impact": "全部close拒绝包装确认，最终范围未核。"
+    },
+    {
+      "id": "S11-U03",
+      "file": "src/main/git/commit-tree.ts",
+      "line": 28,
+      "question": "Git源码对skip/日期/ref/worktree边界约束",
+      "reason": "未读Git源码或执行实际Git业务。",
+      "impact": "应用前检均未标Git upstream。"
+    },
+    {
+      "id": "S11-U04",
+      "file": "src/main/process-exit.ts",
+      "line": 29,
+      "question": "未补丁SDK1.4.0原始RpcClient差异",
+      "reason": "只读带Pion补丁安装件的public导出链和start/stop，其他命令方法未读。",
+      "impact": "当前布局/stop有证据，未推原始作者/来源。"
+    },
+    {
+      "id": "S11-U05",
+      "file": "src/main/git-service.ts",
+      "line": 98,
+      "question": "shutdown普通closed AggregateError外层是否升级unknown",
+      "reason": "本地pending清理及shutdown已核，外层owner在别组。",
+      "impact": "本地普通失败只聚合结束，最终退出行为待核。"
+    }
+  ],
+  "summary": {
+    "files": 12,
+    "reviewedFiles": 12,
+    "partialFiles": 0,
+    "candidates": 210,
+    "candidateDispositionCount": 210,
+    "mechanisms": 84,
+    "policyGroups": 71,
+    "implementationLocations": 167,
+    "implementationLocationCounting": "主机制入口及明确附加位置之和；同一行可属于不同机制。此数非全部throw/branch数，候选数量独立保留。",
+    "unresolved": 5,
+    "unmappedCandidates": 0,
+    "classificationCounts": {
+      "extra-policy": 19,
+      "product-rule": 19,
+      "identity": 13,
+      "resource": 20,
+      "repeated-admission": 6,
+      "format": 5,
+      "protocol": 2
+    },
+    "originCounts": {
+      "mixed": 26,
+      "native-added": 11,
+      "pion-main": 44,
+      "unresolved": 3
+    },
+    "mainReference": "2c4e063db548c7868587cecee28667823642adcc",
+    "sourceHashVerified": true,
+    "upstreamExclusions": 0,
+    "validation": "完整生产阅读、只读Git blob/diff、SHA256与报告结构/覆盖核对。无测试/构建/GUI/Git变更/SDK运行/网络/真实资料。",
+    "keyFindings": [
+      "真实pending、普通closed failure、spawnNotExecuted例外与已结束后人为锁存分开。",
+      "verification unconfirmed Map无清理，process-exit已拒绝barrier阻后续start；UI5秒只结束waiter。",
+      "shallow任意close拒绝升级unknown；删除闭包写前消费单次尝试；验证坏源读锁实例。",
+      "复杂祖先/快照/限额主干多处已有，原生hook/receipt/关闭聚合另计；未从Git作者推LLM作者。"
+    ],
+    "unresolvedMechanismOrigins": 3,
+    "unreviewedProductionRanges": 0
+  }
+}

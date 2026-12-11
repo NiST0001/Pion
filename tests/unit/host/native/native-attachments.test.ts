@@ -1,14 +1,10 @@
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
-import { NATIVE_ATTACHMENT_IMAGE_TYPES, NATIVE_ATTACHMENT_LIMITS, parseNativeAttachmentParams } from '../../../../src/shared/desktop-protocol/native-attachments'
+import { NATIVE_ATTACHMENT_IMAGE_TYPES, parseNativeAttachmentParams } from '../../../../src/shared/desktop-protocol/native-attachments'
 import type { ImageInputFileStat, ImageInputFileSystem } from '../../../../src/main/agent/image-inputs'
 import { makeStaticPng } from '../../../fixtures/static-png'
 
-vi.mock('node:fs', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:fs')>()
-  return { ...actual, constants: { ...actual.constants, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 } }
-})
 const cwd = resolve('/pion-attachment-project')
 const target = { cwd, sessionPath: null, sessionId: null, selectionRevision: 1 }
 const path = join(cwd, 'image.png')
@@ -113,7 +109,7 @@ describe('Node-private native attachment receipts', () => {
     expect(Buffer.from(store.resolve(owner, [prepared.attachment.id], [target], guard)[0].data, 'base64')).toEqual(original)
     await store.shutdown()
   })
-  it('rejects changed full file stamps after reading and still closes the opened FD', async () => {
+  it('reads an ordinary file without repeated path stamp proofs', async () => {
     const owner = {}
     const { files, close } = filesystem()
     const lstat = files.lstat
@@ -124,11 +120,12 @@ describe('Node-private native attachment receipts', () => {
       return stat
     }
     const store = new NativeAttachmentStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path }), guard)).rejects.toThrow()
+    await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('attachment')
+    expect(fileStats).toBe(0)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
   })
-  it('waits for actual FD close, retires late publication, and rejects new operations', async () => {
+  it('joins independent FD closes and retires late publication before rejecting new operations', async () => {
     const gate = deferred()
     const entered = deferred()
     const owner = {}
@@ -137,28 +134,28 @@ describe('Node-private native attachment receipts', () => {
     const preparing = store.prepare(owner, raw({ target, path }), guard)
     const failed = expect(preparing).rejects.toThrow()
     await entered.promise
-    expect(() => store.prepare(owner, raw({ target, path }), guard)).toThrow()
+    const second = store.prepare(owner, raw({ target, path }), guard)
+    const secondFailed = expect(second).rejects.toThrow()
     let stopped = false
     const stopping = store.shutdown().then(() => { stopped = true })
     await Promise.resolve()
     expect(stopped).toBe(false)
     gate.resolve()
     await failed
+    await secondFailed
     await stopping
+    expect(() => store.prepare(owner, raw({ target, path }), guard)).toThrow()
     expect(() => store.resolve(owner, [], [target], guard)).toThrow()
   })
-  it('quarantines uncertain FD closure and refuses a clean shutdown receipt', async () => {
+  it('ends a returned close error locally and allows a later explicit preparation', async () => {
     const owner = {}
     const { files, close } = filesystem({ close: async () => { throw new Error('private path') } })
     const store = new NativeAttachmentStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path }), guard)).rejects.toThrow('closure unconfirmed')
-    expect(() => store.prepare(owner, raw({ target, path }), guard)).toThrow()
-    await expect(store.shutdown()).rejects.toThrow('closure unconfirmed')
-    const original = await vi.mocked(files.open).mock.results[0].value
-    const held = (store as unknown as { unknownClosures: Map<unknown, Promise<void>> }).unknownClosures
-    expect(held.has(original)).toBe(true)
-    expect(held.size).toBe(1)
-    expect(close).toHaveBeenCalledOnce()
+    await expect(store.prepare(owner, raw({ target, path }), guard)).rejects.toThrow('preparation rejected')
+    close.mockResolvedValueOnce(undefined)
+    await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('attachment')
+    await expect(store.shutdown()).resolves.toBeUndefined()
+    expect(close).toHaveBeenCalledTimes(2)
   })
   it.each(['selected.png', 'linked-parent/selected.png'])('reads a resolved source for %s and retains its logical name and original bytes', async selected => {
     const owner = {}, source = join(cwd, 'actual-original.png'), selectedPath = join(cwd, selected)
@@ -173,12 +170,13 @@ describe('Node-private native attachment receipts', () => {
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
   })
-  it('rejects retargeted selected symlinks after reading and closes the source FD', async () => {
+  it('resolves the selected source once and closes its actual FD', async () => {
     const owner = {}, source = join(cwd, 'actual.png'), { files, close } = filesystem({ path: source })
     let resolutions = 0
     files.realpath = vi.fn(async () => ++resolutions > 2 ? join(cwd, 'other.png') : source)
     const store = new NativeAttachmentStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path }), guard)).rejects.toThrow()
+    await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('attachment')
+    expect(resolutions).toBe(1)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
   })
@@ -196,7 +194,7 @@ describe('Node-private native attachment receipts', () => {
     const { files } = filesystem()
     const store = new NativeAttachmentStore(owner, files)
     for (let i = 0; i < 12; i++) expect(store.importImages(owner, target, `text-${i}`, [], guard)).toEqual([])
-    for (let i = 0; i < NATIVE_ATTACHMENT_LIMITS.editGroups; i++) {
+    for (let i = 0; i < 9; i++) {
       const scope = { ...target, sessionPath: join(cwd, `session-${i}.jsonl`), sessionId: `session-${i}` }
       expect(store.importImages(owner, scope, `image-${i}`, [{ type: 'image', mimeType: 'image/png', data: png.toString('base64') }], guard)).toHaveLength(1)
     }
@@ -214,7 +212,7 @@ describe('Node-private native attachment receipts', () => {
     expect(() => store.rebind(owner, actual, { ...actual, sessionId: 'other' }, guard)).toThrow()
     await store.shutdown()
   })
-  it('imports queue-edit images idempotently by original runId without file I/O and enforces budgets before decode', async () => {
+  it('imports queue-edit images idempotently without per-draft or retained-group quotas', async () => {
     const owner = {}
     const { files } = filesystem()
     const store = new NativeAttachmentStore(owner, files)
@@ -223,9 +221,10 @@ describe('Node-private native attachment receipts', () => {
     expect(store.importImages(owner, { ...target, selectionRevision: 2 }, 'run-1', images, guard)).toEqual(receipts)
     expect(files.open).not.toHaveBeenCalled()
     expect(store.resolve(owner, receipts.map(r => r.id), [target], guard)).toEqual(images)
-    expect(() => store.importImages(owner, target, 'run-2', Array(33).fill(images[0]), guard)).toThrow()
-    expect(() => store.importImages(owner, target, 'run-2', images, guard, NATIVE_ATTACHMENT_LIMITS.encodedCharacters)).toThrow()
-    expect(() => store.resolve(owner, receipts.map(r => r.id), [target], guard, NATIVE_ATTACHMENT_LIMITS.encodedCharacters)).toThrow()
+    expect(store.importImages(owner, target, 'run-2', Array(33).fill(images[0]), guard)).toHaveLength(33)
+    expect(store.importImages(owner, target, 'run-3', images, guard)).toHaveLength(1)
+    expect(store.resolve(owner, receipts.map(r => r.id), [target], guard)).toEqual(images)
+    for (let i = 0; i < 9; i++) expect(store.importImages(owner, target, `extra-${i}`, images, guard)).toHaveLength(1)
     expect(store.importImages(owner, target, 'run-1', images, guard)).toEqual(receipts)
     await store.shutdown()
   })

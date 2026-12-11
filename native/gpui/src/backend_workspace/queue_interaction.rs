@@ -198,12 +198,12 @@ impl Workspace {
     }
 
     fn queue_send_allowed(&self) -> bool {
-        !self.commands.pending() && self.chat.queue_send_allowed()
+        self.chat.queue_send_allowed()
     }
 
     pub(super) fn queue_edit_draft(&self, content: &Entity<MainView>, cx: &App) -> Option<DraftReceipt> {
         let selection = self.media_selection()?;
-        if self.media_active(cx) || self.reference_preparing() || self.commands.pending() {
+        if self.media_active(cx) || self.reference_preparing() {
             return None;
         }
         content.read(cx).queue_edit_draft(&selection.route, cx)

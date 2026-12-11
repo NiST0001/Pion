@@ -122,7 +122,7 @@ describe('native existing model control composition lease', () => {
     expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(model.provider, model.id)
     expect(h.bridge.setCapabilityPreferenceError).toHaveBeenCalledTimes(1)
     expect(h.bridge.refresh).not.toHaveBeenCalled()
-    expect(h.a.backend.capability.quarantined).not.toBe(true)
+    expect(h.a.backend.capability).not.toHaveProperty('quarantined')
   })
   it('keeps the legacy setModel refresh', async () => {
     const h = harness(); h.activateA()
@@ -221,7 +221,7 @@ describe('native existing model control composition lease', () => {
     const lease = h.lease()
     h.a.client.setModel.mockRejectedValueOnce(error)
     await expect(lease.setModel(choice)).rejects.toBe(error)
-    expect(h.a.backend.capability.quarantined).not.toBe(true)
+    expect(h.a.backend.capability).not.toHaveProperty('quarantined')
     expect(h.bridge.sessionModelPreferences.setSessionModel).not.toHaveBeenCalled()
     expect(h.a.client.setModel).toHaveBeenCalledOnce()
     expect(h.a.client.getAvailableModels).not.toHaveBeenCalled()
@@ -244,7 +244,7 @@ describe('native existing model control composition lease', () => {
     await lease.setModel(choice)
     expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(choice.provider, choice.id)
     expect((await lease.read()).selected).toEqual({ ...choice, transport: 'other' })
-    expect(h.a.backend.capability.quarantined).not.toBe(true)
+    expect(h.a.backend.capability).not.toHaveProperty('quarantined')
   })
   it('keeps FIFO wakeup behind the full original control and save Promise', async () => {
     const h = harness(); h.activateA()
@@ -274,7 +274,7 @@ describe('native existing model control composition lease', () => {
       await failure
       expect(h.bridge.dispatchNextLocalFollowUp).toHaveBeenCalledExactlyOnceWith(h.a.backend)
       expect(warning).toHaveBeenCalledWith('[pion] native model control follow-up failed')
-      expect(h.a.backend.capability.quarantined).not.toBe(true)
+      expect(h.a.backend.capability).not.toHaveProperty('quarantined')
     } finally { sdk.close(); warning.mockRestore() }
   })
   it('holds the original SDK wait until its timeout without quarantining or replaying', async () => {
@@ -294,7 +294,7 @@ describe('native existing model control composition lease', () => {
       expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(1)
       await failure
-      expect(h.a.backend.capability.quarantined).not.toBe(true)
+      expect(h.a.backend.capability).not.toHaveProperty('quarantined')
       expect(controls?.size).toBe(0)
       expect(sdk.write).toHaveBeenCalledTimes(1)
       sdk.reply(request) // A late response cannot retroactively complete the timed-out wait.
@@ -376,7 +376,7 @@ it('keeps the private pipe open through invalid levels, rejected SDK setters and
     // A matching negative can carry any message, even timeout-like text.
     sdk.reply(request, 'Timeout waiting for response to set_thinking_level')
     expect(await peer.next()).toEqual(failed(4))
-    expect(h.a.backend.capability.quarantined).not.toBe(true)
+    expect(h.a.backend.capability).not.toHaveProperty('quarantined')
     expect(sdk.write).toHaveBeenCalledTimes(1)
     sdk.write.mockImplementationOnce(line => sdk.reply(JSON.parse(line)))
     await send(7, 'setThinking', thinking)
@@ -393,7 +393,7 @@ it('keeps the private pipe open through invalid levels, rejected SDK setters and
     await send(9, 'setModel', { backendId: thinking.backendId, ...choice })
     expect(await peer.next()).toEqual(failed(9))
     expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith(choice.provider, choice.id)
-    expect(h.a.backend.capability.quarantined).not.toBe(true)
+    expect(h.a.backend.capability).not.toHaveProperty('quarantined')
     await send(10, 'snapshot')
     expect(await peer.next()).toMatchObject({ id: 10, ok: true, value: { payload: { thinking: 'high', selected: choice } } })
     await peer.send({ kind: 'shutdown' })

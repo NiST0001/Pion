@@ -26,7 +26,7 @@ alacritty_terminal = "=0.26.0"
 # G1 wire parsing; already pinned transitive packages, no runtime/SDK loading.
 serde = "=1.0.229"
 # Layout CAS must preserve the host's exact f64 split ratios.
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip", "unbounded_depth"] }
 url = "=2.5.8"
 
 # Existing locked dependency; format proven SDK timestamps in the local timezone.

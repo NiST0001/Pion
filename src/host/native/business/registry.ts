@@ -4,8 +4,30 @@ import {
   type NativeBusinessResponse
 } from '../../../shared/desktop-protocol/native-business'
 import type { NativeBusinessContext, NativeBusinessDomain, NativeBusinessDomainName } from './types'
-import { retireNativeSessionFileResult } from './sessions'
-import { isSettledNativeRewindCommit } from './session-rewind'
+import { NATIVE_P4_COMMAND_NAVIGATION, parseNativeP4Slash } from '../../../shared/desktop-protocol/native-p4-commands'
+
+const readOperations: Partial<Record<NativeBusinessDomainName, readonly string[]>> = {
+  models: ['snapshot', 'pageSnapshot', 'authState'],
+  capabilities: ['snapshot', 'policy.get', 'question.get', 'mode.get', 'trust.get'],
+  tasks: ['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'],
+  git: ['status', 'diff', 'history', 'worktrees', 'readConflict'],
+  workflows: ['verification.discover', 'verification.list', 'verification.detail', 'verification.policy.get'],
+  sessions: ['snapshot', 'forkPoints', 'revert.status'],
+  usage: ['overview', 'settings'],
+  preferences: ['read', 'session.read', 'about', 'about.page', 'diagnostics.read'],
+  notifications: ['settings'],
+  plugins: ['snapshot', 'catalog', 'installed', 'operation'],
+  terminal: ['snapshot', 'read'],
+  commands: ['list', 'prepare']
+}
+function commandRead(operation: string, args: unknown): string | undefined {
+  if (operation !== 'execute' || !args || typeof args !== 'object' || !('rawSlash' in args) || typeof args.rawSlash !== 'string') return
+  const command = parseNativeP4Slash(args.rawSlash)
+  if (command && (['status', 'session', 'help', 'credits', 'changelog'].includes(command.name)
+    || command.name === 'name' && !command.argument || NATIVE_P4_COMMAND_NAVIGATION[command.name])) return command.name
+}
+const isRead = (domain: NativeBusinessDomainName, operation: string, args?: unknown) => readOperations[domain]?.includes(operation) === true
+  || domain === 'commands' && commandRead(operation, args) !== undefined
 
 export interface NativeBusinessDependencies {
   /** Already composed adapters only: this service creates no SDK, store or service. */
@@ -33,7 +55,7 @@ export function registerNativeBusinessDomains(domains: readonly NativeBusinessDo
   for (const adapter of domains) {
     if (!NATIVE_BUSINESS_DOMAINS.includes(adapter.domain) || registry.has(adapter.domain)
       || !Array.isArray(adapter.operations) || adapter.operations.length === 0
-      || adapter.operations.some(op => typeof op !== 'string' || !/^[a-z][a-zA-Z0-9.-]{0,63}$/.test(op))
+      || adapter.operations.some(op => typeof op !== 'string' || !op)
       || new Set(adapter.operations).size !== adapter.operations.length
       || typeof adapter.parse !== 'function' || typeof adapter.execute !== 'function') {
       throw new Error('Invalid native business domain registration')
@@ -44,7 +66,7 @@ export function registerNativeBusinessDomains(domains: readonly NativeBusinessDo
 }
 
 /** Host-derived lanes only; RPC arguments never select or manufacture a slot. */
-export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: string, target: NativeConversationTarget | null): string {
+export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: string, target: NativeConversationTarget | null, args?: unknown): string {
   if (domain === 'workflows' && operation === 'verification.cancel') return 'workflows:cancel'
   if (domain === 'models' && target === null) {
     if (operation === 'authState') return 'models:auth-read'
@@ -59,6 +81,20 @@ export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: 
     if (operation === 'snapshot' || operation === 'operation') return 'plugins:status'
     if (operation === 'open') return 'plugins:open'
     return 'plugins:mutation'
+  }
+  if (isRead(domain, operation, args)) return `${domain}:read:${domain === 'commands' ? commandRead(operation, args) ?? operation : operation}:${JSON.stringify(target)}`
+  if (domain === 'preferences') {
+    if (operation === 'theme.set') return 'preferences:theme'
+    if (operation === 'display.set') return 'preferences:display'
+    if (operation === 'session.set') return 'preferences:session'
+  }
+  if (domain === 'capabilities') {
+    if (['policy.set', 'policy.reset', 'trust.set'].includes(operation)) return 'capabilities:policy'
+    if (operation === 'question.set') return 'capabilities:question'
+  }
+  if (domain === 'models') {
+    if (operation === 'setProviderVisible') return 'models:visibility'
+    if (['setSubagentDefaults', 'setSubagentSettings'].includes(operation)) return 'models:subagents'
   }
   return domain
 }
@@ -93,9 +129,9 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
       if (!entry || !entry.operations.has(p.operation)) throw new Error('Unsupported native business operation')
       // Terminal IDs are accepted only after the adapter resolves an actual owned record.
       const capturedLane = entry.adapter.captureLane?.(p.operation, p.args)
-      if (capturedLane !== undefined && (typeof capturedLane !== 'string' || capturedLane.length > 192
+      if (capturedLane !== undefined && (typeof capturedLane !== 'string'
         || !capturedLane.startsWith(`${p.domain}:`))) throw new Error('Invalid captured business lane')
-      const lane = capturedLane ?? nativeBusinessLane(p.domain, p.operation, p.target)
+      const lane = capturedLane ?? nativeBusinessLane(p.domain, p.operation, p.target, p.args)
       if (pending.has(lane)) throw new Error('Native business operation pending')
       if (p.intentRevision <= (highWater.get(lane) ?? 0)) throw new Error('Stale native business intent')
       const captured = p.target ? deps.assertTarget(p.target, p.domain) : undefined
@@ -126,9 +162,9 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
           throw error
         }
         try { assertCurrent() } catch {
-          owner()
-          if (p.domain !== 'sessions' || !(retireNativeSessionFileResult(payload)
-            || (p.operation === 'revert.commit' && isSettledNativeRewindCommit(payload)))) throw new NativeBusinessPublicationRetiredError()
+          if (isRead(p.domain, p.operation, p.args)) throw new NativeBusinessPublicationRetiredError()
+          // The write completed. Keep its original owner/target/intent envelope;
+          // transport and UI retire publication without reporting a failed write.
         }
         return { domain: p.domain, operation: p.operation, target: p.target,
           intentRevision: p.intentRevision, payload }

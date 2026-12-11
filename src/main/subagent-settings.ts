@@ -20,7 +20,8 @@ export class SubagentSettingsStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return validateSubagentSettings(DEFAULT_SUBAGENT_SETTINGS)
       throw error
     }
-    return validateSubagentSettings(JSON.parse(raw))
+    const value = JSON.parse(raw)
+    return { ...value, ...validateSubagentSettings(value) }
   }
 
   get(): Promise<SubagentSettings> {
@@ -41,10 +42,9 @@ export class SubagentSettingsStore {
       // Ordinary save requires a valid source; only a missing file initializes defaults.
       const current = await this.read(path)
       assertCurrent()
-      const settings = validateSubagentSettings(merge(current))
+      const settings = { ...current, ...validateSubagentSettings(merge(current)) }
       await writeAtomicJson(path, settings, assertCurrent)
-      assertCurrent()
-      return validateSubagentSettings(settings)
+      return settings
     })
   }
 

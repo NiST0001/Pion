@@ -1,0 +1,42 @@
+//! Bounded owner-wide display resampling. A hint changes no runtime eligibility.
+use super::{BackendChat, Method, Value};
+
+impl BackendChat {
+    pub(super) fn advance_display_recovery(&mut self) {
+        if self.closing {
+            self.display_dirty_again = false;
+            self.display_history_dirty = false;
+            return;
+        }
+        if !self.display_dirty_again || !self.selected_on_host()
+            // state_ticket is only the adoption fence. Older scopes still own
+            // real wire requests after that fence has retired.
+            || self.pending.values().any(|pending| pending.method == Method::State) { return; }
+        self.display_dirty_again = false;
+        // Reuse the ordinary scoped adoption gate without invalidating pinned
+        // runtime/idle/mode or removing the visible transcript and rail.
+        match self.request(Method::State, Value::Null, self.selected.clone()) {
+            Ok(ticket) => {
+                self.state_ticket = Some(ticket);
+                self.display_state_ticket = Some(ticket);
+                self.display_history_dirty = true;
+            }
+            Err(error) => { self.error.get_or_insert(error); }
+        }
+        // Failure consumes this hint. Only a newer hint can ask for another read.
+    }
+
+    /// Workspace owns measured placement. Consume once before its ordinary
+    /// anchored Refresh, retaining the old body/index while that read settles.
+    /// Never invalidate_source on the hint: it retires the rail's index ticket.
+    pub(crate) fn take_display_history_refresh(&mut self) -> bool {
+        if self.closing || !self.display_history_dirty || !self.selected_on_host()
+            || !self.history().is_some_and(|history| history.loaded() && !history.pending()) { return false; }
+        self.display_history_dirty = false;
+        true
+    }
+}
+
+#[cfg(test)]
+#[path = "display_recovery_tests.rs"]
+mod tests;

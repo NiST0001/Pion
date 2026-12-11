@@ -5,7 +5,6 @@ import { createImageGenerationTool, type ImageGenerationFileHandle, type ImageGe
 import { MAX_IMAGE_PROMPT_LENGTH, type CodexImageGenerator } from '../../../src/main/agent/codex-image-transport'
 import { CODEX_IMAGE_MODEL_OPTIONS, CODEX_IMAGE_REQUEST_ALIAS, CODEX_IMAGE_QUALITIES, type CodexImageRequestModel, type CodexImageRequestQuality } from '../../../src/shared/image-generation'
 import { ImageInputError, readImageReferences } from '../../../src/main/agent/image-inputs'
-import { MAX_TOOL_IMAGE_BASE64_LENGTH, MAX_TOOL_IMAGE_BYTES } from '../../../src/shared/tool-images'
 import { makeStaticPng } from '../../fixtures/static-png'
 
 const png = makeStaticPng()
@@ -166,7 +165,17 @@ it.each(['images/boat.png', './images/boat.png'])('refuses editing an input in p
   expect(h.generate).not.toHaveBeenCalled()
 })
 
-it.each([new ImageInputError('changed'), new Error('PRIVATE_INPUT_DIAGNOSTIC')])('keeps reference failures before upload and hides arbitrary reader diagnostics', async (failure) => {
+it.each(['io', 'raster', 'bytes', 'paths', 'aborted'] as const)('keeps reference error mapping before upload (%s)', async (kind) => {
+  const h = setup()
+  const failure = new ImageInputError(kind)
+  h.readReferences.mockRejectedValue(failure)
+  await expect(h.execute({ ...parameters, referenced_image_paths: ['images/source.png'] })).rejects.toThrow(failure.message)
+  expect(h.generate).not.toHaveBeenCalled()
+  expect(h.getAuth).not.toHaveBeenCalled()
+  expect(h.disk.files.open).not.toHaveBeenCalled()
+})
+
+it.each([new ImageInputError('io'), new Error('PRIVATE_INPUT_DIAGNOSTIC')])('keeps reference failures before upload and hides arbitrary reader diagnostics', async (failure) => {
   const h = setup()
   h.readReferences.mockRejectedValue(failure)
   const error: unknown = await h.execute({ ...parameters, referenced_image_paths: ['images/source.png'] }).catch((value: unknown) => value)
@@ -210,7 +219,7 @@ it('saves complete source bytes at captured runtime cwd, with wx and a bounded p
   expect(h.disk.handles[0].close).toHaveBeenCalledTimes(1)
   expect(h.generate).toHaveBeenCalledWith({ prompt: parameters.prompt, model: CODEX_IMAGE_REQUEST_ALIAS, size: 'auto', quality: 'auto' }, expect.any(AbortSignal))
   expect(h.readReferences).not.toHaveBeenCalled()
-  expect(h.resize).toHaveBeenCalledWith(image().bytes, 'image/png', { maxWidth: 512, maxHeight: 512, maxBytes: MAX_TOOL_IMAGE_BASE64_LENGTH })
+  expect(h.resize).toHaveBeenCalledWith(image().bytes, 'image/png', { maxWidth: 512, maxHeight: 512 })
   expect(result.details?.imageGeneration).toEqual({ version: 2, provider: 'openai-codex', requestedModel: CODEX_IMAGE_REQUEST_ALIAS, resolvedModel: null, path: parameters.path, mimeType: 'image/png', byteLength: png.length, width: 1, height: 1, previewAvailable: true, operation: 'generate', requestedSize: 'auto', requestedQuality: 'auto', referenceCount: 0 })
   expect(result.details?.imageGeneration).not.toHaveProperty('model')
   expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining(parameters.path) })
@@ -566,14 +575,12 @@ it('reports completed generation plus save permission failure without claiming a
   expect(h.generate).toHaveBeenCalledTimes(1)
 })
 
-it.each(['null', 'throw', 'syncThrow', 'oversize', 'mime', 'dimensions'])('keeps the saved original successful when preview fails: %s', async (failure) => {
+it.each(['null', 'throw', 'syncThrow', 'mime'])('keeps the saved original successful when preview fails: %s', async (failure) => {
   const h = setup()
   if (failure === 'throw') h.resize.mockRejectedValue(new Error('decoder unavailable'))
   else if (failure === 'syncThrow') h.resize.mockImplementation(() => { throw new Error('decoder unavailable') })
   else if (failure === 'null') h.resize.mockResolvedValue(null)
-  else if (failure === 'oversize') h.resize.mockResolvedValue({ ...preview(), data: 'a'.repeat(MAX_TOOL_IMAGE_BASE64_LENGTH + 1) })
-  else if (failure === 'mime') h.resize.mockResolvedValue({ ...preview(), mimeType: 'image/svg+xml' })
-  else h.resize.mockResolvedValue({ ...preview(), width: 9000 })
+  else h.resize.mockResolvedValue({ ...preview(), mimeType: 'image/svg+xml' })
   const result = await h.execute()
   expect(result.details?.imageGeneration).toMatchObject({ path: parameters.path, previewAvailable: false })
   expect(result.content).toHaveLength(1)
@@ -587,14 +594,13 @@ it.each(['null', 'throw', 'syncThrow', 'oversize', 'mime', 'dimensions'])('keeps
   expect(h.resize).toHaveBeenCalledTimes(2)
 })
 
-it('bounds preview bytes independently of the resize implementation', async () => {
+it('accepts complete SDK preview output without a second byte quota or PNG proof', async () => {
   const h = setup()
-  const bytes = Buffer.alloc(MAX_TOOL_IMAGE_BYTES + 1)
-  png.copy(bytes)
-  h.resize.mockResolvedValue({ ...preview(), data: bytes.toString('base64') })
+  const data = 'a'.repeat(140_000)
+  h.resize.mockResolvedValue({ ...preview(), data })
   const result = await h.execute()
-  expect(result.details?.imageGeneration.previewAvailable).toBe(false)
-  expect(result.content).toHaveLength(1)
+  expect(result.details?.imageGeneration.previewAvailable).toBe(true)
+  expect(result.content[1]).toMatchObject({ type: 'image', data })
 })
 
 it('retains the process-wide preview slot after abort across replacement tools until the decoder settles', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  MCP_STATUS_MAX_BYTES, MCP_STATUS_MAX_SERVERS, MCP_STATUS_SDK_VERSION, parseNativeMcpStatus, readMcpStatusNotice
+  MCP_STATUS_SDK_VERSION, parseNativeMcpStatus, readMcpStatusNotice
 } from '../../../src/shared/mcp'
 import type { McpServerState } from '../../../src/shared/mcp'
 
@@ -26,6 +26,7 @@ function notice(overrides: Record<string, unknown> = {}) {
   return { ...observed, version: 1, runtimeId: 'runtime-fixture', revision: 1,
     cwd: '/fixture/project', sessionPath: '/fixture/sessions/session.jsonl', ...overrides }
 }
+const formerBytes = 64 * 1024
 const readNotice = (value: unknown) => readMcpStatusNotice([JSON.stringify(value)])
 
 function boundedAsciiDiagnostic(bytes: number): string {
@@ -35,10 +36,8 @@ function boundedAsciiDiagnostic(bytes: number): string {
 }
 
 describe('native MCP formatter projection', () => {
-  it('pins the supported formatter and projection budgets', () => {
+  it('pins the supported formatter', () => {
     expect(MCP_STATUS_SDK_VERSION).toBe('1.4.0')
-    expect(MCP_STATUS_MAX_BYTES).toBe(64 * 1024)
-    expect(MCP_STATUS_MAX_SERVERS).toBe(128)
   })
 
   it.each(states.map((row, index) => ({ ...row, exposure: ['codemode', 'deferred', 'direct', 'hidden'][index % 4] })))(
@@ -73,38 +72,38 @@ describe('native MCP formatter projection', () => {
   it.each([
     undefined, '', 'No MCP servers configured.', 'alpha: unknown (direct)', 'alpha: connected, 1 tool (direct)',
     'alpha: needs sign-in, run /mcp login beta (direct)', 'alpha: failed (DIRECT)', 'alpha: disabled, 7 tools (hidden)',
-    'alpha.dot: failed (direct)', `${'a'.repeat(129)}: failed (direct)`, 'alpha: connected, -1 tools (direct)',
-    'alpha: connected, 1.5 tools (direct)', 'alpha: connected, 01 tools (direct)', 'alpha: connected, 1000001 tools (direct)',
+    'alpha.dot: failed (direct)', 'alpha: connected, -1 tools (direct)',
+    'alpha: connected, 1.5 tools (direct)', 'alpha: connected, 01 tools (direct)',
     `${failedRow}\n`, `${failedRow}\r\n`, `${failedRow}\n  PRIVATE_ERROR`, `${connectedRow}\n    PRIVATE_ERROR`,
     'alpha-beta: connecting (direct)\nalpha_beta: closed (hidden)'
   ])('discards malformed or ambiguous native text %s', (text) => {
     expect(parseNativeMcpStatus(text)).toEqual(unsupported)
   })
 
-  it('accepts the server/name limits and discards excess rows', () => {
-    const names = Array.from({ length: 128 }, (_, index) => index === 0 ? 'a'.repeat(128) : `server_${index}`)
+  it('accepts rows and names beyond former limits', () => {
+    const names = Array.from({ length: 129 }, (_, index) => index === 0 ? 'a'.repeat(129) : `server_${index}`)
     const text = names.map((name) => `${name}: connecting (codemode)`).join('\n')
     expect(parseNativeMcpStatus(text).servers).toEqual(names.map((name) => ({ name, state: 'connecting', exposure: 'codemode' })))
-    expect(parseNativeMcpStatus(`${text}\nextra: connecting (codemode)`)).toEqual(unsupported)
+    expect(parseNativeMcpStatus(`${text}\nextra: connecting (codemode)`).servers).toHaveLength(130)
   })
 
-  it('bounds line count and length before omitting diagnostics', () => {
+  it('omits diagnostics beyond former line count and length quotas', () => {
     const maxLines = [failedRow, ...Array.from({ length: 511 }, () => '    PRIVATE_ERROR')].join('\n')
     const maxLine = `${failedRow}\n    ${'x'.repeat(4092)}`
     expect(parseNativeMcpStatus(maxLines).diagnosticsOmitted).toBe(true)
     expect(parseNativeMcpStatus(maxLine).diagnosticsOmitted).toBe(true)
-    expect(parseNativeMcpStatus(`${maxLines}\n    PRIVATE_ERROR`)).toEqual(unsupported)
-    expect(parseNativeMcpStatus(`${maxLine}x`)).toEqual(unsupported)
+    expect(parseNativeMcpStatus(`${maxLines}\n    PRIVATE_ERROR`).diagnosticsOmitted).toBe(true)
+    expect(parseNativeMcpStatus(`${maxLine}x`).diagnosticsOmitted).toBe(true)
   })
 
-  it('bounds total UTF-8 bytes including the opaque diagnostic tail', () => {
-    const atLimit = boundedAsciiDiagnostic(MCP_STATUS_MAX_BYTES)
-    expect(new TextEncoder().encode(atLimit).length).toBe(MCP_STATUS_MAX_BYTES)
+  it('accepts UTF-8 diagnostics beyond the former byte quota', () => {
+    const atLimit = boundedAsciiDiagnostic(formerBytes)
+    expect(new TextEncoder().encode(atLimit).length).toBe(formerBytes)
     expect(parseNativeMcpStatus(atLimit)).toMatchObject({ phase: 'ready', diagnosticsOmitted: true })
-    expect(parseNativeMcpStatus(boundedAsciiDiagnostic(MCP_STATUS_MAX_BYTES + 1))).toEqual(unsupported)
+    expect(parseNativeMcpStatus(boundedAsciiDiagnostic(formerBytes + 1))).toMatchObject({ phase: 'ready', diagnosticsOmitted: true })
     const multibyte = ['config error: fixture', ...Array.from({ length: 16 }, () => '界'.repeat(1400))].join('\n')
-    expect(multibyte.length).toBeLessThan(MCP_STATUS_MAX_BYTES)
-    expect(parseNativeMcpStatus(multibyte)).toEqual(unsupported)
+    expect(multibyte.length).toBeLessThan(formerBytes)
+    expect(parseNativeMcpStatus(multibyte)).toMatchObject({ phase: 'ready', diagnosticsOmitted: true })
   })
 })
 
@@ -125,13 +124,13 @@ describe('private MCP notice boundary', () => {
   })
 
   it.each([
-    { version: 2 }, { runtimeId: '' }, { runtimeId: 'r'.repeat(129) }, { revision: 0 }, { revision: -1 }, { revision: '1' },
-    { revision: Number.MAX_SAFE_INTEGER + 1 }, { cwd: '' }, { cwd: 'x'.repeat(8193) }, { cwd: '/fixture/\u0000project' },
+    { version: 2 }, { runtimeId: '' }, { revision: 0 }, { revision: -1 }, { revision: '1' },
+    { revision: Number.MAX_SAFE_INTEGER + 1 }, { cwd: '' }, { cwd: '/fixture/\u0000project' },
     { sessionPath: null }, { sessionPath: '/fixture/\tpath' }, { availability: 'unavailable' }, { phase: 'waiting' },
     { reason: 'PRIVATE_REASON' }, { diagnosticsOmitted: 'false' }, { servers: null },
     { servers: [{ ...server, name: 'a/b' }] }, { servers: [{ ...server, state: 'unknown' }] },
     { servers: [{ ...server, exposure: 'default' }] }, { servers: [{ ...server, toolCount: '7' }] },
-    { servers: [{ ...server, toolCount: 1_000_001 }] }, { servers: [{ ...server, state: 'failed' }] },
+    { servers: [{ ...server, state: 'failed' }] },
     { servers: [{ ...server, name: 'a-b' }, { ...server, name: 'a_b' }] }
   ])('rejects invalid metadata or public status fields %j', (override) => {
     expect(readNotice(notice(override))).toBeUndefined()
@@ -147,20 +146,14 @@ describe('private MCP notice boundary', () => {
     expect(readNotice(value)).toEqual(value)
   })
 
-  it('bounds bytes before parsing even for unknown multibyte fields', () => {
-    const base = JSON.stringify(notice({ padding: '' }))
-    const atLimit = JSON.stringify(notice({ padding: 'x'.repeat(MCP_STATUS_MAX_BYTES - base.length) }))
-    expect(new TextEncoder().encode(atLimit).length).toBe(MCP_STATUS_MAX_BYTES)
-    expect(readMcpStatusNotice([atLimit])).toEqual(notice())
-    expect(readMcpStatusNotice([`${atLimit} `])).toBeUndefined()
-    const multibyte = JSON.stringify(notice({ padding: '界'.repeat(22_000) }))
-    expect(multibyte.length).toBeLessThan(MCP_STATUS_MAX_BYTES)
-    expect(readMcpStatusNotice([multibyte])).toBeUndefined()
+  it('accepts large unknown fields and projects only public status', () => {
+    const input = notice({ padding: '界'.repeat(22_000), runtimeId: 'r'.repeat(129), cwd: 'x'.repeat(8193) })
+    expect(readNotice(input)).toEqual(notice({ runtimeId: input.runtimeId, cwd: input.cwd }))
   })
 
-  it('accepts 128 public server rows and rejects excess rows', () => {
-    const servers = Array.from({ length: 128 }, (_, index) => ({ ...server, name: `server_${index}` }))
+  it('accepts public server rows beyond the former quota', () => {
+    const servers = Array.from({ length: 129 }, (_, index) => ({ ...server, name: `server_${index}`, toolCount: 1_000_001 }))
     expect(readNotice(notice({ servers }))?.servers).toEqual(servers)
-    expect(readNotice(notice({ servers: [...servers, { ...server, name: 'extra' }] }))).toBeUndefined()
+    expect(readNotice(notice({ servers: [...servers, { ...server, name: 'extra' }] }))?.servers).toHaveLength(130)
   })
 })

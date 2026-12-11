@@ -6,9 +6,6 @@ use crate::panel::{DrawCommand, PanelDraw, Rect};
 
 const ATLAS: u32 = 2048;
 const MAX_TEXTS: usize = 512;
-const MAX_GLYPHS: usize = 8192;
-const MAX_VERTICES: usize = 65536;
-const MAX_TEXT_BYTES: usize = 4096;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -77,7 +74,7 @@ impl PanelGpu {
     }
     fn reset(&mut self) { self.images.clear(); self.x=2; self.y=0; self.row=2; self.swash = SwashCache::new(); }
     fn shape(&mut self, text: &str, px: f32) -> Result<Vec<Glyph>, String> {
-        if text.len() > MAX_TEXT_BYTES || !px.is_finite() || !(1.0..=256.0).contains(&px) { return Err("panel text exceeds bounds".into()); }
+        if !px.is_finite() || px <= 0.0 { return Err("panel invalid font size".into()); }
         let key = (text.to_owned(), px.to_bits());
         if let Some(v) = self.shapes.get(&key) { return Ok(v.clone()); }
         if self.fonts.db().faces().next().is_none() { return Err("panel: no system fonts available".into()); }
@@ -85,14 +82,13 @@ impl PanelGpu {
         let mut b = buffer.borrow_with(&mut self.fonts);
         b.set_size(None, None); b.set_text(text, &Attrs::new(), Shaping::Advanced, None);
         let mut result = Vec::new();
-        for run in b.layout_runs() { for glyph in run.glyphs { let p = glyph.physical((0.0,run.line_y), 1.0); result.push(Glyph { key: p.cache_key, x:p.x, y:p.y }); if result.len() > MAX_GLYPHS { return Err("panel text glyph limit".into()); } } }
+        for run in b.layout_runs() { for glyph in run.glyphs { let p = glyph.physical((0.0,run.line_y), 1.0); result.push(Glyph { key: p.cache_key, x:p.x, y:p.y }); } }
         if self.shapes.len() >= MAX_TEXTS { self.shapes.clear(); }
         self.shapes.insert(key, result.clone()); Ok(result)
     }
     // Returns false only for atlas exhaustion. The caller discards the entire frame and retries.
     fn ensure(&mut self, queue: &wgpu::Queue, key: CacheKey) -> Result<bool,String> {
         if self.images.contains_key(&key) { return Ok(true); }
-        if self.images.len() >= MAX_GLYPHS { return Ok(false); }
         let Some(image) = self.swash.get_image_uncached(&mut self.fonts,key) else { self.images.insert(key,None); return Ok(true); };
         let w=image.placement.width; let h=image.placement.height;
         if w==0 || h==0 { self.images.insert(key,None); return Ok(true); }
@@ -112,12 +108,9 @@ impl PanelGpu {
     }
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, panel: &PanelDraw, size: (u32,u32), scale: f32) -> Result<(),String> {
         self.vertices=None; self.batches.clear();
-        if size.0==0 || size.1==0 || !scale.is_finite() || !(0.5..=8.0).contains(&scale) { return Err("panel invalid size or scale".into()); }
-        if panel.commands.len()>4096 { return Err("panel command limit".into()); }
+        if size.0==0 || size.1==0 || !scale.is_finite() || scale <= 0.0 { return Err("panel invalid size or scale".into()); }
         let mut shaped: Vec<Option<Vec<Glyph>>> = Vec::with_capacity(panel.commands.len());
-        let mut count=0usize;
-        for cmd in &panel.commands { let g=if let DrawCommand::Text { text,font_size,.. }=cmd { let g=self.shape(text,*font_size*scale)?; count+=g.len(); Some(g) } else { None }; shaped.push(g); }
-        if count>MAX_GLYPHS { return Err("panel frame glyph limit".into()); }
+        for cmd in &panel.commands { let g=if let DrawCommand::Text { text,font_size,.. }=cmd { Some(self.shape(text,*font_size*scale)?) } else { None }; shaped.push(g); }
         let mut ready=false;
         for attempt in 0..2 { let mut full=false; for glyphs in shaped.iter().flatten() { for glyph in glyphs { if !self.ensure(queue,glyph.key)? { full=true; break; } } if full { break; } } if !full { ready=true; break; } if attempt==0 { self.reset(); } }
         if !ready { self.reset(); return Err("panel atlas capacity exceeded".into()); }
@@ -126,7 +119,7 @@ impl PanelGpu {
             let (clip,color)=match cmd { DrawCommand::Rect { clip,color,.. } | DrawCommand::Text { clip,color,.. } => (*clip,*color) };
             let Some(sc)=scissor(clip,scale,size) else { continue; };
             let color=[linear(color[0]),linear(color[1]),linear(color[2]),color[3].clamp(0.0,1.0)];
-            let start=vertices.len() as u32;
+            let start=u32::try_from(vertices.len()).map_err(|_| "panel vertex index overflow")?;
             match cmd {
                 DrawCommand::Rect { bounds,.. } => quad(&mut vertices,[bounds.x*scale,bounds.y*scale,bounds.width*scale,bounds.height*scale],[0.0;4],0.0,color,size),
                 DrawCommand::Text { position,.. } => {
@@ -142,8 +135,7 @@ impl PanelGpu {
                     }
                 }
             }
-            if vertices.len()>MAX_VERTICES { return Err("panel vertex limit".into()); }
-            let end=vertices.len() as u32; append_batch(&mut self.batches,sc,start,end);
+            let end=u32::try_from(vertices.len()).map_err(|_| "panel vertex index overflow")?; append_batch(&mut self.batches,sc,start,end);
         }
         if !vertices.is_empty() { self.vertices=Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("panel vertices"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX })); }
         Ok(())

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createNativeBusinessService, NativeBusinessPublicationRetiredError } from '../../../../src/host/native/business/registry'
+import { createNativeBusinessService, nativeBusinessLane, NativeBusinessPublicationRetiredError } from '../../../../src/host/native/business/registry'
 import type { NativeBusinessDomain } from '../../../../src/host/native/business/types'
 import { parseNativeBusinessRequest } from '../../../../src/shared/desktop-protocol/native-business'
 
@@ -19,6 +19,20 @@ const compose = (domains: NativeBusinessDomain[], assertTarget = (_target: typeo
   createNativeBusinessService({ domains, ownerId: 1, assertCurrent() {}, assertTarget })
 
 describe('native business strict composition router', () => {
+  it('separates actual read services from writes while keeping conflicting writes together', async () => {
+    expect(nativeBusinessLane('git', 'diff', target)).not.toBe(nativeBusinessLane('git', 'stage', target))
+    expect(nativeBusinessLane('git', 'stage', target)).toBe(nativeBusinessLane('git', 'commit', target))
+    expect(nativeBusinessLane('capabilities', 'policy.get', target)).not.toBe(nativeBusinessLane('capabilities', 'policy.set', target))
+    const held = deferred<unknown>()
+    const adapter: NativeBusinessDomain = { domain: 'git', operations: ['diff', 'stage', 'commit'],
+      parse: (_op, args) => args, execute: op => op === 'stage' ? held.promise : { op } }
+    const service = compose([adapter])
+    const request = (operation: string, intentRevision: number) => JSON.stringify({ domain: 'git', operation, target, args: {}, intentRevision })
+    const write = service.request(request('stage', 1))
+    expect(() => service.request(request('commit', 2))).toThrow('pending')
+    await expect(service.request(request('diff', 3))).resolves.toMatchObject({ payload: { op: 'diff' } })
+    held.resolve({ done: true }); await write; await service.shutdown()
+  })
   it('rejects unknown fields, decoded duplicates, route injection and bounded grammar violations', () => {
     expect(parseNativeBusinessRequest(raw()).target).toEqual(target)
     const invalid = [JSON.parse(raw()), raw().replace('"intentRevision":1', '"intentRevision":1,"intentRevis\\u0069on":2'),
@@ -106,7 +120,7 @@ describe('native business strict composition router', () => {
     await service.shutdown()
   })
 
-  it('rejects stale publication without changing completed mutation facts and drains before shutdown', async () => {
+  it('returns completed mutation facts under the original envelope and drains before shutdown', async () => {
     const work = deferred<unknown>()
     const git = domain()
     git.execute = vi.fn(() => work.promise)
@@ -118,7 +132,7 @@ describe('native business strict composition router', () => {
         return () => { if (selection !== original) throw new Error('selection retired') }
       } })
     const request = service.request(raw())
-    const rejected = expect(request).rejects.toBeInstanceOf(NativeBusinessPublicationRetiredError)
+    const completed = expect(request).resolves.toMatchObject({ target, intentRevision: 1, payload: { mutated: true } })
     await Promise.resolve()
     selection = 3 // A→B→A retains a new selection incarnation.
     const close = service.shutdown()
@@ -126,12 +140,24 @@ describe('native business strict composition router', () => {
     expect(git.shutdown).not.toHaveBeenCalled()
     expect(() => service.request(raw(2))).toThrow('retired')
     work.resolve({ mutated: true })
-    await rejected
+    await completed
     await close
     expect(git.execute).toHaveBeenCalledTimes(1)
     expect(git.retire).toHaveBeenCalledTimes(1)
     expect(git.shutdown).toHaveBeenCalledTimes(1)
     expect(service.shutdown()).toBe(close)
+  })
+
+  it('still rejects stale read publication using the original captured target', async () => {
+    const work = deferred<unknown>()
+    let current = true
+    const service = createNativeBusinessService({ ownerId: 1, assertCurrent() {},
+      assertTarget() { return () => { if (!current) throw new Error('selection changed') } },
+      domains: [{ domain: 'git', operations: ['diff'], parse: (_op, args) => args, execute: () => work.promise }] })
+    const read = service.request(JSON.stringify({ domain: 'git', operation: 'diff', target, args: {}, intentRevision: 1 }))
+    await Promise.resolve(); current = false; work.resolve({ old: true })
+    await expect(read).rejects.toBeInstanceOf(NativeBusinessPublicationRetiredError)
+    await service.shutdown()
   })
 
   it('retains failed intent high water and never retries failed metadata reads', async () => {

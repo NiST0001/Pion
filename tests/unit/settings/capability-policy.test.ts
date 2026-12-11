@@ -9,7 +9,7 @@ import {
   type McpExtensionOptions, type ModelRuntime, type ToolDefinition
 } from '@earendil-works/pi-coding-agent'
 import {
-  CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_MAX_CHARS, CAPABILITY_RUNTIME_SOURCE,
+  CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_SOURCE,
   DEFAULT_CAPABILITY_PREFERENCES, PI_CORE_TOOL_NAMES, type CapabilityPreferences, type CapabilityRuntimeNotice
 } from '../../../src/shared/capability-settings'
 import { capabilityResourceId } from '../../../src/main/capability-ids'
@@ -398,7 +398,7 @@ it.each(['shutdown', 'replacement'] as const)('rejects queued and later receipts
   expect(host.provider).not.toHaveBeenCalled()
 })
 
-it('publishes a bounded exact-source read-only command receipt without schemas or raw tool descriptions', async () => {
+it('publishes a complete exact-source read-only command receipt without schemas or raw tool descriptions', async () => {
   const secret = 'RAW-CONFIG-OR-TOOL-DESCRIPTION'
   const host = await fixture(preferences({ tool: true }), { customTools: [tool('inspect', { description: secret })] })
   const command = host.session.extensionRunner!.getCommand(CAPABILITY_RUNTIME_COMMAND)!
@@ -409,11 +409,13 @@ it('publishes a bounded exact-source read-only command receipt without schemas o
   expect(command.description).not.toContain('parameters')
   await host.session.prompt(`/${CAPABILITY_RUNTIME_COMMAND}`)
   expect(host.session.messages).toEqual([])
-  const huge = capabilityRuntimeDescription({ ...notice, items: Array.from({ length: 4096 }, (_, index) => ({
+  const huge = capabilityRuntimeDescription({ ...notice, items: Array.from({ length: 1030 }, (_, index) => ({
     id: `tool:t${index}`, kind: 'tool', origin: 'extension', name: `t${index}`, label: 'x'.repeat(1000),
-    description: 'x'.repeat(10000), enabled: true, available: true })) })
-  expect(huge.length).toBeLessThanOrEqual(CAPABILITY_RUNTIME_MAX_CHARS)
-  expect(JSON.parse(huge).notices).toContain('能力目录超过单次回执上限，部分条目已省略。')
+    description: 'x'.repeat(1200), enabled: true, available: true })) })
+  const complete = JSON.parse(huge) as CapabilityRuntimeNotice
+  expect(complete.items).toHaveLength(1030)
+  expect(complete.items.at(-1)).toMatchObject({ label: 'x'.repeat(1000), description: 'x'.repeat(1200) })
+  expect(complete.notices).toEqual(notice.notices)
   expect(host.provider).not.toHaveBeenCalled()
 })
 
@@ -564,19 +566,18 @@ it.each(['closed', 'failed'] as const)('next factory cannot start while original
     await expect(h.closeBarrier.assertClosed()).resolves.toBeUndefined()
   } else {
     shutdown.reject(new Error('private close failure'))
-    await expect(closing).rejects.toThrow('原生 MCP 收尾失败')
-    await expect(starting).rejects.toThrow('原生 MCP 收尾失败')
-    await expect(h.closeBarrier.assertClosed()).rejects.toThrow('原生 MCP 收尾失败')
-    const later = await h.instance()
-    await expect(later.start()).rejects.toThrow('原生 MCP 收尾失败')
+    await expect(closing).rejects.toThrow('private close failure')
+    await starting
     expect(previous.shutdown()).toBe(closing)
-    expect(h.start).toHaveBeenCalledOnce()
+    expect(h.start).toHaveBeenCalledTimes(2)
     expect(h.close).toHaveBeenCalledOnce()
-    expect(admitted).not.toHaveBeenCalled()
+    expect(admitted).toHaveBeenCalledOnce()
+    await next.shutdown()
+    await expect(h.closeBarrier.assertClosed()).resolves.toBeUndefined()
   }
 })
 
-it('keeps a real native close pending and latches swallowed failures before replacement services', async () => {
+it('keeps a real native close pending and permits replacement after returned failure', async () => {
   const barrier = createPionNativeMcpCloseBarrier()
   await barrier.start()
   await expect(barrier.assertClosed()).rejects.toThrow('尚无收尾回执')
@@ -593,9 +594,26 @@ it('keeps a real native close pending and latches swallowed failures before repl
   expect(replacementServices).toHaveBeenCalledOnce()
   await barrier.start() // Same-factory SDK reload obeys the same fence.
   await barrier.close(async () => { throw new Error('private close diagnostic') }).catch(() => undefined)
-  await expect(barrier.assertClosed()).rejects.toThrow('原生 MCP 收尾失败')
-  await expect(barrier.start()).rejects.toThrow('原生 MCP 收尾失败')
+  await expect(barrier.assertClosed()).resolves.toBeUndefined()
+  await expect(barrier.start()).resolves.toBeUndefined()
   expect(replacementServices).toHaveBeenCalledOnce()
+})
+
+it('waits for every original MCP shutdown when another shutdown has already rejected', async () => {
+  const barrier = createPionNativeMcpCloseBarrier()
+  await barrier.start()
+  const shutdown = mcpDeferred()
+  const failed = barrier.close(() => Promise.reject(new Error('closed failure')))
+  const pending = barrier.close(() => shutdown.promise)
+  await expect(failed).rejects.toThrow('closed failure')
+  const admitted = vi.fn()
+  const replacement = barrier.start().then(admitted)
+  await Promise.resolve()
+  expect(admitted).not.toHaveBeenCalled()
+  shutdown.resolve()
+  await pending
+  await replacement
+  expect(admitted).toHaveBeenCalledOnce()
 })
 
 it('a globally disabled subagent cannot be reenabled by its local command or directly executed', async () => {

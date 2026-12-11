@@ -1,0 +1,2388 @@
+{
+  "id": "S20",
+  "name": "Node Git工作树任务验证",
+  "files": [
+    {
+      "file": "src/host/native/business/git-source.ts",
+      "lines": 838,
+      "sha256": "f6615c18dcb95654765327e63e15aa8253078e3f5fe2719c98bb0a09816bbf5c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 152,
+      "start": 1,
+      "end": 838,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { MAX_CONFLICT_TEXT } from '../../../main/git/constants'"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (command !== 'log' && input !== undefined) return false"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !new RegExp(`^(?:${HASH}\\\\n)+$`).test(input)) return false"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (tips.some(hash => hash.length !== tips[0].length) || new Set(tips).size !== tips.length) return false"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!/^--skip=(?:0|[1-9][0-9]*)$/.test(skip ?? '')) return false"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.includes('\\0')) throw new Error('Exact Git cwd required')"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "}): NativeP4GitPorts & { retire(): void; shutdown(): Promise<void> } {"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "forever"
+          ],
+          "text": "const unknown = new Promise<never>(() => {})"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent()"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired || quarantined) throw new Error('Git source retired or close unknown')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "error => { if (quarantined) return unknown; throw error }"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ").finally(() => options.assertCurrent())"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsupported offline Git command')"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!match) throw new Error('Unsupported Git filter configuration')"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytes > 32 * 1024 * 1024) { overflow = true; throw new Error('Git output exceeds shared budget') }"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "limit"
+          ],
+          "text": "executable: 'git', args: argv, cwd, timeoutMs: processOptions.timeoutMs ?? 30_000,"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "latch"
+          ],
+          "text": "quarantined = true"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "latch"
+          ],
+          "text": "quarantined = true"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Git child/stdio close unknown; source quarantined')"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (overflow || stdout.includes('\\ufffd') || stderr.includes('\\ufffd') || (output === 'raw-stage' && stdout)) throw new Error('Unsupported Git output encoding or size')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw Object.assign(new Error('Git command failed; repository may have changed; refresh review'), {"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual !== cwd) throw new Error('Git helper changed the requested root')"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raw.endsWith('\\0\\0')) throw new Error('Malformed Git worktree registry')"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| fields.some(f => !/^(worktree .+|HEAD (?:[0-9a-f]{40}|[0-9a-f]{64})|branch refs\\/heads\\/.+|detached|locked(?: .*)?|prunable(?: .*)?)$/s.test(f))) throw new Error('Malformed Git worktree record')"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for (const record of records) { exact(record.path); if (seen.has(record.path)) throw new Error('Duplicate Git worktree'); seen.add(record.path) }"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!records.length || !seen.has(cwd)) throw new Error('Git worktree registration missing')"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git file identity changed')"
+        },
+        {
+          "line": 196,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git file changed')"
+        },
+        {
+          "line": 211,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (process.platform !== 'linux') throw new Error('Native directory source requires Linux no-follow directory handles')"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryStamp(await fd.stat({ bigint: true })) !== entryStamp(before)) throw new Error('Git directory identity changed')"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (name.includes('\\ufffd')) throw new Error('Unsupported Git source filename encoding')"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (JSON.stringify(entries) !== JSON.stringify((await readdir(anchored)).sort())) throw new Error('Git ignored directory changed')"
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else throw new Error('Git special source unsupported')"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryStamp(await lstat(path, { bigint: true })) !== entryStamp(before)) throw new Error('Git source changed')"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject",
+            "latch"
+          ],
+          "text": "catch (error) { quarantined = true; pending.add(unknown); throw error }"
+        },
+        {
+          "line": 236,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (process.platform !== 'linux' || !path.startsWith(cwd + sep)) throw new Error('Linux root-scoped no-follow filesystem required')"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (components.some(p => !p || p === '.' || p === '..')) throw new Error('Unsafe filesystem selection')"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failed) throw failed.reason"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertWorkingParent(parent: string, identity: string): void {"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Conflict parent identity changed')"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertAnchoredParent(anchored: string, target: string): string {"
+        },
+        {
+          "line": 263,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertWorkingParent(dirname(target), identity)"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (identity !== stamp) throw new Error('Conflict root identity changed')"
+        },
+        {
+          "line": 276,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "parentIdentity = assertAnchoredParent(anchored, target)"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAnchoredParent(anchored, target)"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryStamp(entry(anchored)) !== entryStamp(observed)) throw new Error('Conflict working file changed; refresh review')"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entered || !missing(error)) throw error"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (parentIdentity) assertWorkingParent(dirname(target), parentIdentity)"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else if (entry(dirname(target))) throw new Error('Conflict missing parent changed; refresh review')"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryStamp(entry(target)) !== entryStamp(observed)) throw new Error('Conflict working file changed; refresh review')"
+        },
+        {
+          "line": 297,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!path.startsWith(cwd + sep)) throw new Error('Git path outside root')"
+        },
+        {
+          "line": 302,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(parent) !== parent) throw new Error('Git source symlink ancestor refused')"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(cwd) !== cwd || line(await text(cwd, ['rev-parse', '--show-toplevel'])) !== cwd) throw new Error('Canonical Git root required')"
+        },
+        {
+          "line": 309,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!root.isDirectory() || root.isSymbolicLink()) throw new Error('Git root identity unavailable')"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!path.startsWith(cwd + sep) || name.split('/').includes('..')) throw new Error('Unsafe Git source path')"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 340,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await realpath(gitDir) !== gitDir) throw new Error('Canonical Git metadata directory required')"
+        },
+        {
+          "line": 343,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!dir.isDirectory() || dir.isSymbolicLink()) throw new Error('Git metadata directory unavailable')"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((await lstat(path)).isSymbolicLink()) throw new Error('Git operation metadata symlink refused')"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 364,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual !== expected) throw new Error('Git file changed during capture')"
+        },
+        {
+          "line": 367,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (adminBefore !== await adminReceipt()) throw new Error('Git index or operation changed during capture')"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (JSON.stringify(before) !== JSON.stringify(after) || root.dev !== rootAfter.dev || root.ino !== rootAfter.ino || await realpath(cwd) !== cwd) throw new Error('Git source changed during capture')"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (adminBefore !== await adminReceipt()) throw new Error('Git index or operation changed before conflict publication')"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!selected.startsWith(cwd + sep) || selected !== `${cwd}${sep}${path}`) throw new Error('Conflict path outside selected root')"
+        },
+        {
+          "line": 383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Conflict symlink ancestor refused')"
+        },
+        {
+          "line": 387,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isFile() || stat.isSymbolicLink() || stat.size > NATIVE_GIT_CONFLICT_TEXT_BYTES) throw new Error('Conflict preview requires a bounded ordinary working file')"
+        },
+        {
+          "line": 390,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 394,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "live(); exact(cwd); assertCaptured()"
+        },
+        {
+          "line": 397,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Git conflict root identity changed')"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source.root !== args.root || source.stamp !== args.stamp || source.revision !== args.revision) throw new Error('Git conflict source stale')"
+        },
+        {
+          "line": 405,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual !== cwd || processOptions.input !== undefined) throw new Error('Unsupported Git conflict read')"
+        },
+        {
+          "line": 421,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!statusRead) throw new Error('Unsupported Git conflict read')"
+        },
+        {
+          "line": 428,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.git.readConflict) throw new Error('Original Git conflict read unavailable')"
+        },
+        {
+          "line": 438,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (root !== cwd || path !== args.path || expected === undefined) throw new Error('Conflict working read lacks its captured source')"
+        },
+        {
+          "line": 442,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before || !anchored || !expected.startsWith(`${entryStamp(before)}:`)) throw new Error('Conflict working source stale')"
+        },
+        {
+          "line": 444,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (before.size > BigInt(MAX_CONFLICT_TEXT)) return { truncated: true }"
+        },
+        {
+          "line": 446,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (`${entryStamp(before)}:${digest(bytes)}` !== expected) throw new Error('Conflict working source stale')"
+        },
+        {
+          "line": 464,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.git[operation]) throw new Error('Original Git conflict mutation unavailable')"
+        },
+        {
+          "line": 479,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (selection.strategy === 'content' ? content !== selection.content : content !== undefined)) throw new Error('Conflict filesystem intent changed')"
+        },
+        {
+          "line": 485,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!missing(error)) throw error"
+        },
+        {
+          "line": 492,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (identity !== args.stamp) throw new Error('Conflict root identity changed')"
+        },
+        {
+          "line": 493,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertParent = () => assertAnchoredParent(anchored, target)"
+        },
+        {
+          "line": 496,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryStamp(entry(anchored)) !== entryStamp(leaf)) throw new Error('Conflict working file changed')"
+        },
+        {
+          "line": 499,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "guard(); assertParent(); assertLeaf()"
+        },
+        {
+          "line": 502,
+          "kinds": [
+            "reject"
+          ],
+          "text": "await unlink(anchored).catch((error: unknown) => { if (!missing(error)) throw error })"
+        },
+        {
+          "line": 505,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!leaf?.isFile()) throw new Error('Conflict working file no longer ordinary')"
+        },
+        {
+          "line": 521,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "guard(); assertParent(); assertLeaf()"
+        },
+        {
+          "line": 522,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entryStamp(entry(temp)) !== entryStamp(staged)) throw new Error('Conflict temporary file changed')"
+        },
+        {
+          "line": 533,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Temporary entry identity unverified')"
+        },
+        {
+          "line": 539,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 545,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual !== cwd || processOptions.input !== undefined) throw new Error('Unsupported Git conflict mutation')"
+        },
+        {
+          "line": 548,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (writeUsed || (stage && fsUsed)) throw new Error('Repeated Git conflict mutation')"
+        },
+        {
+          "line": 553,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((!checkoutUsed && !effect) || !recheckAdmin) throw new Error('Conflict add lacks its preceding working file operation')"
+        },
+        {
+          "line": 557,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (known.kind === 'missing') { if (before) throw stale(); return }"
+        },
+        {
+          "line": 558,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before?.isFile() || !anchored || fileVersion(before) !== known.version || before.size !== BigInt(known.bytes.length)) throw stale()"
+        },
+        {
+          "line": 560,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!bytes.equals(known.bytes)) throw stale()"
+        },
+        {
+          "line": 582,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!completed) throw new Error('Git conflict mutation lacks successful actual-close receipt')"
+        },
+        {
+          "line": 587,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 592,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.assertTrusted || !options.assertMutationReady || !options.git.stagePaths || !options.git.unstagePaths || !options.git.commit) throw new Error('Git mutation gates unavailable')"
+        },
+        {
+          "line": 593,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertTrusted(cwd); options.assertMutationReady(cwd)"
+        },
+        {
+          "line": 597,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "mutationReady(cwd); assertCaptured()"
+        },
+        {
+          "line": 605,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Native discard requires one ordinary file')"
+        },
+        {
+          "line": 610,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source.root !== args.root || source.stamp !== args.stamp || source.revision !== args.revision) throw new Error('Git mutation source stale')"
+        },
+        {
+          "line": 613,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await workingStamp(cwd, selectedPath) !== selectedStamp) throw new Error('Discard file identity changed')"
+        },
+        {
+          "line": 615,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "mutationReady(cwd); assertCaptured()"
+        },
+        {
+          "line": 618,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual !== cwd) throw new Error('Git mutation changed root')"
+        },
+        {
+          "line": 626,
+          "kinds": [
+            "reject"
+          ],
+          "text": ": processOptions.input !== undefined)) throw new Error('Unsupported Git mutation command')"
+        },
+        {
+          "line": 628,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "mutationReady(cwd); assertCaptured()"
+        },
+        {
+          "line": 638,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.git.discardPaths || args.paths.length !== 1) throw new Error('Single-file native discard unavailable')"
+        },
+        {
+          "line": 642,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (root !== cwd || path !== args.paths[0] || fsInvoked || invoked) throw new Error('Untracked discard selection changed')"
+        },
+        {
+          "line": 644,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (rootIdentity !== args.stamp) throw new Error('Discard root identity changed')"
+        },
+        {
+          "line": 646,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isFile() || stat.isSymbolicLink() || await fileStamp(anchored) !== selectedStamp) throw new Error('Untracked ordinary file changed')"
+        },
+        {
+          "line": 650,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "mutationReady(cwd); assertCaptured(); fsInvoked = true"
+        },
+        {
+          "line": 657,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!completed && !fsCompleted) throw new Error('Git mutation lacks successful actual-close receipt')"
+        },
+        {
+          "line": 668,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 674,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "mutationReady(cwd); assertCaptured()"
+        },
+        {
+          "line": 675,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.git.applySelection) throw new Error('Original Git selection service unavailable')"
+        },
+        {
+          "line": 679,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual.stamp !== args.stamp || actual.revision !== args.revision) throw new Error('Git selection source changed')"
+        },
+        {
+          "line": 680,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "mutationReady(cwd); assertCaptured()"
+        },
+        {
+          "line": 687,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual !== cwd) throw new Error('Git selection changed root')"
+        },
+        {
+          "line": 693,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (!check && !Buffer.from(processOptions.input).equals(Buffer.from(checkedPatch!)))) throw new Error('Unsupported Git selected patch command')"
+        },
+        {
+          "line": 695,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "mutationReady(cwd); assertCaptured()"
+        },
+        {
+          "line": 706,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| digest(diff.rawPatch) !== args.patchDigest) throw new Error('Git selected patch bytes changed')"
+        },
+        {
+          "line": 711,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!completed) throw new Error('Selected patch lacks actual successful close receipt')"
+        },
+        {
+          "line": 716,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 722,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.worktreeLifecycle) throw new Error('Original worktree lifecycle port unavailable')"
+        },
+        {
+          "line": 723,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.worktreeLifecycle.assertReady(cwd)"
+        },
+        {
+          "line": 726,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "worktreeReady(args.root); assertCaptured()"
+        },
+        {
+          "line": 728,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source.stamp !== args.stamp || source.revision !== args.revision) throw new Error('Worktree source stale')"
+        },
+        {
+          "line": 732,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || await realpath(mainRoot) !== mainRoot) throw new Error('Worktree main root identity unavailable')"
+        },
+        {
+          "line": 735,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!expectedHead || !new RegExp(`^${HASH}$`).test(expectedHead)) throw new Error('Selected worktree HEAD unavailable')"
+        },
+        {
+          "line": 737,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !registered.records.some(r => r.path === args.cwd && r.branch === args.branch))) throw new Error('Deletion target must match registered non-current worktree')"
+        },
+        {
+          "line": 740,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| registered.records.filter(r => r.branch === args.branch).length !== 1)) throw new Error('Rename target must match the selected registered worktree and ref')"
+        },
+        {
+          "line": 751,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual.stamp !== args.stamp || actual.revision !== args.revision) throw new Error('Worktree admission source stale')"
+        },
+        {
+          "line": 752,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "worktreeReady(args.root); assertCaptured()"
+        },
+        {
+          "line": 756,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 760,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (quarantined) throw new NativeWorktreeHookCloseUnknown('Worktree root source close unknown')"
+        },
+        {
+          "line": 761,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "worktreeReady(args.root); assertCaptured()"
+        },
+        {
+          "line": 771,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| await realpath(result.cwd) !== result.cwd) throw new Error('Created worktree registration unavailable')"
+        },
+        {
+          "line": 779,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!closed.writeAttempted) throw error"
+        },
+        {
+          "line": 790,
+          "kinds": [
+            "latch"
+          ],
+          "text": "quarantined = true; pending.add(unknown)"
+        },
+        {
+          "line": 792,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 798,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { mutationReady(cwd); return true } catch { return false }"
+        },
+        {
+          "line": 804,
+          "kinds": [
+            "reject"
+          ],
+          "text": "worktreesAvailable: cwd => { try { worktreeReady(cwd); return true } catch { return false } },"
+        },
+        {
+          "line": 824,
+          "kinds": [
+            "latch"
+          ],
+          "text": "quarantined = true"
+        },
+        {
+          "line": 830,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 834,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 835,
+          "kinds": [
+            "latch"
+          ],
+          "text": "async shutdown() { retired = true; await Promise.allSettled([...pending]) }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/git.ts",
+      "lines": 292,
+      "sha256": "0d5a7f881611260395e982b19f640098a48e15b33b1d1676b9293e7c64c4f68d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 63,
+      "start": 1,
+      "end": 292,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_P4_GIT_OPERATIONS, NATIVE_GIT_FILE_LIMIT, NATIVE_GIT_DIFF_LINES, NATIVE_GIT_DIFF_BYTES,"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (budget < 0) throw new Error('Git conflict metadata exceeds display budget')"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertSource(s: NativeGitSource, cwd: string): void {"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (s.root !== cwd || !s.stamp || !s.revision || s.stamp.length > 512 || s.revision.length > 512) throw new Error('Unverified Git repository source')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ctx.assertCurrent()"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Git domain retired')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLive(ctx)"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.assertOfflineReads) throw new Error('Offline Git read capability unavailable')"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertOfflineReads()"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!cwd || !isAbsolute(cwd) || resolve(cwd) !== cwd) throw new Error('Exact selected Git cwd required')"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const page = await ports.git.getCommitTree(cwd, args.cursor ?? undefined); assertLive(ctx)"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (page.root !== cwd || (args.cursor && page.revision !== args.cursor.revision)) throw new Error('Git history source changed')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify(page), 'utf8') > 192 * 1024) throw new Error('Git history metadata exceeds display budget')"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Git conflict review stale; refresh status')"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const source = await ports.captureSource(cwd); assertLive(ctx); assertSource(source, cwd)"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const before = await ports.git.getStatus(cwd); assertLive(ctx)"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (before.root !== cwd) throw new Error('Git root differs from selected cwd')"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!capturedStatus?.complete || !matchesReview(capturedStatus, args)) throw new Error('Git conflict review stale; refresh status')"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.mutateConflict || !ports.mutationsAvailable?.(cwd)) throw new Error('Git mutation gates unavailable')"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.files.some(file => file.path === args.path && file.conflicted)) throw new Error('Git conflict path stale')"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Manual resolution requires a complete text conflict preview')"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'continueOperation' && before.conflictCount) throw new Error('Unresolved Git conflicts remain')"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('No matching Git operation')"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const returned = await ports.mutateConflict(cwd, intent, () => assertLive(ctx))"
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLive(ctx)"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (intent.operation !== 'resolveConflict' || intent.args.strategy !== 'content') throw new Error('Unexpected conflict cleanup receipt')"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLive(ctx)"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const afterSource = await ports.captureSource(cwd); assertLive(ctx); assertSource(afterSource, cwd)"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const after = await ports.git.getStatus(cwd); assertLive(ctx)"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const verified = await ports.captureSource(cwd); assertLive(ctx); assertSource(verified, cwd)"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (args.hunkId !== null ? !captured.hunks.has(args.hunkId) : args.lineIds.some(id => ![...captured.hunks.values()].some(ids => ids.has(id))))) throw new Error('Git selection review stale; refresh diff')"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.applySelection || !ports.mutationsAvailable?.(cwd)) throw new Error('Git selection unavailable')"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return ports.applySelection(args, () => assertLive(ctx))"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !sameSource(captured.source, source) || !sameSource(args, source)) throw new Error('Worktree review stale; refresh status')"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| before.operation !== 'none' || before.conflictCount !== 0 || before.files.length !== 0)) throw new Error('Rename requires the clean, checked-out branch of the selected registered worktree')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.mutateWorktree || !ports.worktreesAvailable?.(cwd)) throw new Error('Worktree lifecycle unavailable')"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return ports.mutateWorktree(operation, args, ctx.ownerId, () => assertLive(ctx))"
+        },
+        {
+          "line": 185,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| before.snapshotId !== args.snapshotId || !sameSource(captured.source, source) || !sameSource(args, source)) throw new Error('Git mutation review stale; refresh review')"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.mutate || !ports.mutationsAvailable?.(cwd)) throw new Error('Git mutation gates unavailable')"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (before.operation !== 'none' || before.conflictCount) throw new Error('Git operation/conflicts require dedicated resolution')"
+        },
+        {
+          "line": 189,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& (operation === 'stage' || operation === 'discard' ? file.unstaged : file.staged)))) throw new Error('Git mutation paths stale')"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'commit' && !before.stagedCount) throw new Error('Git staged changes required')"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return ports.mutate(operation as 'stage' | 'unstage' | 'commit' | 'discard', args, () => assertLive(ctx))"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (files.length >= NATIVE_GIT_FILE_LIMIT || bytes > NATIVE_GIT_DIFF_BYTES) break"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!matchesReview(review, args) || !before.files.some(file => file.path === args.path && file.conflicted)) throw new Error('Git conflict review stale; refresh status')"
+        },
+        {
+          "line": 208,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.readConflict) throw new Error('Original Git conflict service unavailable')"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const conflict = await ports.readConflict(cwd, args, () => assertLive(ctx)); assertLive(ctx)"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (conflict.path !== args.path) throw new Error('Git conflict path changed')"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.snapshotId !== before.snapshotId || args.stamp !== source.stamp || args.revision !== source.revision || !before.files.some(f => f.path === args.path)) throw new Error('Git snapshot stale; refresh review')"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const diff = await ports.git.getDiff(cwd, args.path, args.scope); assertLive(ctx)"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (diff.snapshotId !== before.snapshotId || diff.path !== args.path || diff.scope !== args.scope) throw new Error('Git diff source changed')"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const worktrees = await ports.listWorktrees(cwd); assertLive(ctx)"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| new Set(worktrees.map(w => w.cwd)).size !== worktrees.length) throw new Error('Unverified worktree registration')"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (worktrees.length > NATIVE_GIT_FILE_LIMIT || Buffer.byteLength(JSON.stringify(worktrees), 'utf8') > NATIVE_GIT_DIFF_BYTES) throw new Error('Worktree metadata exceeds display budget')"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('Unsupported Git operation')"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const after = await ports.git.getStatus(cwd); assertLive(ctx)"
+        },
+        {
+          "line": 250,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const afterSource = await ports.captureSource(cwd); assertLive(ctx); assertSource(afterSource, cwd)"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sameSnapshot(before, after) || !sameSource(source, afterSource)) throw new Error('Git source changed; refresh review')"
+        },
+        {
+          "line": 270,
+          "kinds": [
+            "limit"
+          ],
+          "text": "review = { source, snapshot: { ...before }, ownerId: ctx.ownerId, target: JSON.stringify(ctx.target), complete: before.files.length <= NATIVE_GIT_FILE_LIMIT"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLive(ctx)"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending) throw new Error('Git operation pending')"
+        },
+        {
+          "line": 288,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true; review = undefined; selectionReview = undefined; conflictReview = undefined },"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "latch"
+          ],
+          "text": "async shutdown() { retired = true; await pending?.catch(() => {}) }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/tasks.ts",
+      "lines": 141,
+      "sha256": "cf2111e1d9622af4822ad89c4f6004e8712aa9f269c6767b024317b7e36e9e4d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 141,
+      "candidates": [
+        {
+          "line": 59,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "catch { assertCurrent() /* Failed history remains unknown. */ }"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !(display.leafId === null || (typeof display.leafId === 'string' && display.leafId.length > 0)))) throw new Error('Tasks history scope changed')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const check = () => { context.assertCurrent(); if (retired) throw new Error('Tasks owner retired') }"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.rowHistoryAllowed?.(target)) throw new Error('Task history trust changed')"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const recheck = () => { check(); const now = ports.existingScope(context); if (!now || !equal(now, scope)) throw new Error('Tasks scope changed') }"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation.endsWith('.detail') && (args.backendId !== scope.backendId || args.revision !== scope.revision)) throw new Error('Stale tasks detail')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/verification.ts",
+      "lines": 105,
+      "sha256": "61f7fd41ea673b05ed6a53af7a9d84f46ae8ef7aa922188150be32ab5a5f4d45",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 25,
+      "start": 1,
+      "end": 105,
+      "candidates": [
+        {
+          "line": 30,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => { context.assertCurrent(); if (retired) throw new Error('Verification owner retired') }"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!target || !isAbsolute(target.cwd) || resolve(target.cwd) !== target.cwd || target.cwd.includes('\\0')) throw new Error('Explicit canonical cwd required')"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (target.sessionPath != null && (!isAbsolute(target.sessionPath) || resolve(target.sessionPath) !== target.sessionPath || target.sessionPath.includes('\\0'))) throw new Error('Explicit canonical session path required')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(intentRevision) || intentRevision <= 0) throw new Error('Invalid verification intent revision')"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!verification) throw new Error('unsupported: verification service is not wired')"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.confirmedCwd !== target.cwd) throw new Error('Verification cwd confirmation changed')"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.assertTrusted || !ports.assertMutationReady) throw new Error('unsupported: verification mutation guards are not wired')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertTrusted(target.cwd)"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertMutationReady(target.cwd, op)"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!run || run.cwd !== target.cwd || (target.sessionPath != null && run.sessionPath !== target.sessionPath) || run.revision !== args.expectedRevision) throw new Error('Stale verification source id/revision')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.has(slot)) throw new Error('Verification actual request is pending')"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (run.cwd !== target.cwd || run.sessionPath !== (target.sessionPath ?? undefined)) throw new Error('Another session owns verification')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "runSource(); check()"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!verification.getPolicy) throw new Error('unsupported: verification policy')"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!verification.setPolicy) throw new Error('unsupported: verification policy')"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const { autoRun, autoRepair, maxRepairAttempts, selectedKinds } = args"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "limit"
+          ],
+          "text": "...(maxRepairAttempts === undefined ? {} : { maxRepairAttempts }), ...(selectedKinds === undefined ? {} : { selectedKinds })"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!target.sessionPath || source.state !== 'failed' || !source.repairPrompt || !ports.repair) throw new Error('Repair requires a failed run from the selected persisted session')"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => { check(); runSource() }"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/worktree-helper.ts",
+      "lines": 295,
+      "sha256": "557d5bfc500b987c1fa868d8872316db676944bf896f3d2fb878c37317b07490",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 50,
+      "start": 1,
+      "end": 295,
+      "candidates": [
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertMutationReady(cwd: string): void"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "forever"
+          ],
+          "text": "const never = new Promise<never>(() => {})"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent()"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (quarantined) throw new Error('Native worktree helper close unknown')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertReady(cwd) { live(); options.assertMutationReady(cwd) },"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = (): void => { live(); request.assertCurrent() }"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isDirectory() || stat.isSymbolicLink() || await realpath(path) !== path) throw new Error('Native worktree root identity invalid')"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (request.operation === 'renameBranch' && (!newName || request.args.cwd !== request.args.root)) throw new Error('Invalid native branch rename target')"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!allowedRoots.has(cwd) || resolve(cwd) !== cwd || processOptions.input !== undefined || processOptions.env !== undefined) throw new Error('Worktree helper scope escaped')"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!read && !add && !remove && !branchDelete && !rename) throw new Error('Unsupported original worktree helper argv')"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (writeAttempted) throw new Error('Branch rename already admitted')"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertRenameReady(cwd, name, newName!)"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); options.assertMutationReady(cwd); options.assertMutationReady(request.mainRoot)"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (configured.length) throw new Error('Native worktree custom filters unsupported')"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs: processOptions.timeoutMs ?? 30_000"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytes > 4 * 1024 * 1024) throw new Error('Native worktree output budget exceeded')"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "latch"
+          ],
+          "text": "closeUnknown = quarantined = true"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "latch"
+          ],
+          "text": "closeUnknown = quarantined = true"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native worktree child close unknown')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw Object.assign(new Error('Original worktree helper command failed; refresh required'), { code: result.exitCode, stdout, stderr })"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await identity(request.mainRoot) !== rootIdentity || await identity(request.args.root) !== requestedIdentity) throw new Error('Native worktree root changed')"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await line(request.args.root, ['rev-parse', '--verify', 'HEAD']) !== request.expectedHead) throw new Error('Native worktree requested HEAD changed')"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (records[0]?.path !== request.mainRoot || !records.some(record => record.path === request.args.root)) throw new Error('Native worktree registration changed')"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!records.some(record => record.path === captured.cwd && record.branch === captured.gitBranch && !record.locked && !record.prunable)) throw new Error('Native worktree captured registration changed')"
+        },
+        {
+          "line": 175,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await line(request.mainRoot, ['rev-parse', '--show-toplevel']) !== request.mainRoot) throw new Error('Native main root changed')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); options.assertMutationReady(request.args.root); options.assertMutationReady(request.mainRoot)"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertExternalIdle()"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertExpectedHead()"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); options.assertMutationReady(request.args.root); options.assertMutationReady(request.mainRoot)"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Branch rename checkout/registration changed')"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| new Set(names).size !== names.length) throw new Error('Local branch refs unavailable')"
+        },
+        {
+          "line": 208,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Finish the current Git operation before renaming')"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((await execute(cwd, RENAME_STATUS, {})).length !== 0) throw new Error('Branch rename requires clean status')"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Old branch missing or new branch conflicts with local refs')"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Git metadata identity changed')"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "latch"
+          ],
+          "text": "closeUnknown = quarantined = true"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (heldHandles.size || heldCommands.size || closeUnknown) { await never; throw new Error('Unknown metadata close') }"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!renameClosed) throw new Error('Rename lacks successful child close')"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!renameClosed) throw error"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (heldHandles.size || heldCommands.size || closeUnknown) { await never; throw new Error('Unknown branch rename close') }"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (heldHandles.size || heldCommands.size || closeUnknown) { await never; throw new Error('Unknown metadata close') }"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (error instanceof NativeWorktreeHookCloseUnknown) { quarantined = true; pending.add(never) }"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (heldHandles.size || heldCommands.size || closeUnknown || quarantined) { await never; throw error }"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw candidate"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/worktree-source.ts",
+      "lines": 82,
+      "sha256": "2b9998a3592388429c27342ef76fb98c9ac06e99d5cbfb4e93f42400f2b5a33e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 18,
+      "start": 1,
+      "end": 82,
+      "candidates": [
+        {
+          "line": 17,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertReady(cwd: string): void"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertExternalIdle(cwd: string): void | Promise<void>"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent()"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.bridge.assertNativeGitMutationReady(cwd)"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.helperScope) throw new Error('Native worktree helper scope was not injected')"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.helperScope.assertReady(cwd)"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertReady(request.args.root)"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent(); request.assertCurrent()"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "for (const cwd of new Set([request.args.root, request.mainRoot, ...(request.args.cwd ? [request.args.cwd] : [])])) await options.assertExternalIdle(cwd)"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (options.terminal.kind === 'enabled') await options.terminal.assertIdle(request.args.cwd ?? request.args.root)"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent(); request.assertCurrent()"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !request.registry.some(branch => branch.cwd === request.args.root && branch.gitBranch === request.args.branch)))) throw new Error('Native worktree captured source identity invalid')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertExternalIdle()"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertExternalIdle()"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent(); request.assertCurrent()"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent: () => { options.assertCurrent(); request.assertCurrent() }"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.closeReceipt !== 'fs-and-child-stdio-closed') throw new Error('Native worktree actual close unknown')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/worktrees.ts",
+      "lines": 60,
+      "sha256": "f84f376d4260e5e69354d9cb5a7b9e7f555d291c5779a925125607a1c802cdd9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 60,
+      "candidates": [
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "terminal: { kind: 'disabled' } | { kind: 'enabled'; assertIdle(cwd: string): void | Promise<void> }"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertReady(cwd: string): void"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "beforeFirstWrite(): Promise<void>; assertCurrent(): void"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "port.assertReady(request.args.root)"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (port.terminal.kind === 'enabled') await port.terminal.assertIdle(target)"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "request.assertCurrent()"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result?.closeReceipt !== 'fs-and-child-stdio-closed') throw new NativeWorktreeLifecycleCloseUnknown('Worktree lifecycle close unknown')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| result.worktree !== 'unchanged' || result.branchState !== 'renamed') throw new Error('Invalid branch rename effects receipt')"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (request.operation === 'deleteWorktree' && result.cwd !== request.args.cwd)) throw new Error('Invalid worktree lifecycle effects receipt')"
+        }
+      ]
+    }
+  ]
+}

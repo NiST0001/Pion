@@ -103,7 +103,7 @@ describe('private session publication facts', () => {
     expect(JSON.stringify(result)).not.toContain('private draft')
     expect(result).not.toHaveProperty('effect'); expect(result).not.toHaveProperty('header'); expect(result).not.toHaveProperty('images')
     expect(await readFile(f.childPath, 'utf8')).toBe(JSON.stringify(f.childHeader) + '\n')
-    await expect(f.native.shutdown()).rejects.toThrow('preserve profile isolation')
+    await expect(f.native.shutdown()).resolves.toBeUndefined()
   })
 
   it('rejects a genuine helper receipt from a different captured source', async () => {
@@ -117,7 +117,7 @@ describe('private session publication facts', () => {
     expect(await f.native.capture('copy', mutationArgs, f.context, () => {}).invoke()).toEqual({ phase: 'unknown' })
     expect(f.native.facts()[0].createdPath).toBeNull()
     expect(f.native.facts()[0].publication).toBeUndefined()
-    await expect(f.native.shutdown()).rejects.toThrow('preserve profile isolation')
+    await expect(f.native.shutdown()).resolves.toBeUndefined()
   })
 
   it('rejects JSON-shaped evidence even when its claimed source matches', async () => {
@@ -128,16 +128,17 @@ describe('private session publication facts', () => {
     expect(await f.native.capture('copy', mutationArgs, f.context, () => {}).invoke()).toEqual({ phase: 'unknown' })
     expect(f.native.facts()).toMatchObject([{ createdPath: null }])
     expect(f.native.facts()[0].publication).toBeUndefined()
-    await expect(f.native.shutdown()).rejects.toThrow('preserve profile isolation')
+    await expect(f.native.shutdown()).resolves.toBeUndefined()
   })
 
-  it.skipIf(process.platform === 'win32')('retains a POSIX directory-sync error as published, with no software commit downgrade', async () => {
+  it.skipIf(process.platform === 'win32')('preserves created success and warns after a POSIX directory-sync error', async () => {
     const f = await fixture(); faults.directory = f.cwd; faults.failDirectory = true
     let fact!: SessionPublicationFact
     const committed = vi.fn(), published = vi.fn()
     await expect(publishSessionChild(f.source, () => f.child, { assertCurrent() {}, beforeMutation() {},
-      retain: value => { fact = value }, committed, published })).rejects.toThrow('分支已创建')
-    expect(published).toHaveBeenCalledOnce(); expect(committed).not.toHaveBeenCalled()
+      retain: value => { fact = value }, committed, published })).resolves.toMatchObject({ path: f.childPath })
+    expect(published).toHaveBeenCalledOnce(); expect(committed).toHaveBeenCalledOnce()
+    expect(fact.warning).toContain('directory sync failed')
     expect(fact).toMatchObject({ published: true, evidence: { path: f.childPath } })
     expect(fact.durability).toBeUndefined()
     expect(await readFile(f.childPath, 'utf8')).toBe(JSON.stringify(f.childHeader) + '\n')

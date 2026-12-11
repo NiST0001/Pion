@@ -1,0 +1,1621 @@
+{
+  "id": "S11",
+  "name": "Git验证命令与进程收尾",
+  "files": [
+    {
+      "file": "src/main/checkpoints.ts",
+      "lines": 162,
+      "sha256": "5f42abce3e926358660135a3b99122d115dfd8e6dc2ebbdf3e5ca7e14868e0ea",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 162,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const CHECKPOINT_TIMEOUT_MS = 20_000"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return { env, timeout: CHECKPOINT_TIMEOUT_MS }"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('当前目录不是 Git 工作区，无法创建运行检查点')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (conflicts) throw new Error('工作区存在未解决的 Git 冲突，暂时无法创建运行检查点')"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Git 返回了工作区外的路径：${path}`)"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (root !== checkpoint.cwd) throw new Error('检查点所属工作区已发生变化，无法安全恢复')"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`检查点恢复失败，且无法恢复操作前状态：${reason}`)"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/command-runner.ts",
+      "lines": 306,
+      "sha256": "75f5c25e1b6eaa2baa8abfdd43e1a9aa7c2adec08130164d207308cede5e8402",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 306,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs: number"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['ENOENT', 'EACCES', 'EINVAL'].includes(error.code ?? '') || typeof error.errno !== 'number' || error.errno >= 0) return false"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { return getSystemErrorName(error.errno) === error.code } catch { return false }"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(error instanceof Error)) return false"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.active.has(id)) throw new Error(`命令 ${id} 已在运行`)"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Buffer.byteLength(spec.input) > 4 * 1024 * 1024)) throw new Error('Command stdin exceeds supported bounds')"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}, Math.max(1_000, spec.timeoutMs))"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!active) return false"
+        }
+      ]
+    },
+    {
+      "file": "src/main/git-service.ts",
+      "lines": 607,
+      "sha256": "1503860534bbcfd353c01fe83a7739a023133cd604d46b81a29d8f9e7e071902",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 53,
+      "start": 1,
+      "end": 607,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { MAX_CONFLICT_TEXT } from './git/constants'"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (used !== size) throw new Error('冲突工作文件已变化，请刷新')"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failed) throw failed.reason"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (errors.length) throw new AggregateError(errors.map((result) => result.reason), 'Git 服务关闭期间请求失败')"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!file) throw new Error('文件已不在 Git 变更列表中')"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (scope === 'staged') throw new Error('未跟踪文件尚未暂存')"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(cwd, snapshotId)"
+        },
+        {
+          "line": 246,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selected = this.validatePaths(snapshot, paths, (file) => file.unstaged)"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(cwd, snapshotId)"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selected = this.validatePaths(snapshot, paths, (file) => file.staged)"
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(cwd, snapshotId)"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selected = this.validatePaths(snapshot, paths, (file) => file.unstaged && !file.conflicted)"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(request.cwd, request.snapshotId)"
+        },
+        {
+          "line": 286,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!file) throw new Error('文件状态已变化，请刷新后重试')"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (file.kind === 'untracked' || file.conflicted) throw new Error('此文件只支持整文件操作')"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!file.unstaged) throw new Error('文件没有未暂存修改')"
+        },
+        {
+          "line": 293,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('文件在所选范围中没有修改')"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!forward.selectable) throw new Error('此差异不支持 hunk/行级操作')"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!selectedLines?.length) throw new Error('没有选择可应用的差异行')"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(cwd, snapshotId)"
+        },
+        {
+          "line": 328,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!normalized) throw new Error('提交说明不能为空')"
+        },
+        {
+          "line": 329,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (normalized.length > 10_000) throw new Error('提交说明过长')"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (snapshot.conflictCount > 0) throw new Error('存在未解决冲突，无法提交')"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (snapshot.stagedCount === 0) throw new Error('暂存区没有可提交的修改')"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs: 10 * 60_000,"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!file) throw new Error('文件不再处于冲突状态')"
+        },
+        {
+          "line": 368,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const stat = await lstat(target).catch((error: unknown) => { if (isMissing(error)) return undefined; throw error })"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (stat.size > MAX_CONFLICT_TEXT) return { truncated: true }"
+        },
+        {
+          "line": 375,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error('冲突工作文件已变化，请刷新')"
+        },
+        {
+          "line": 376,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (opened.size > MAX_CONFLICT_TEXT) return { truncated: true }"
+        },
+        {
+          "line": 389,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(cwd, snapshotId)"
+        },
+        {
+          "line": 391,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!file) throw new Error('文件不再处于冲突状态')"
+        },
+        {
+          "line": 398,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('此 Git 冲突阶段类型不支持在此解决')"
+        },
+        {
+          "line": 401,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof content !== 'string') throw new Error('缺少冲突解决内容')"
+        },
+        {
+          "line": 427,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(cwd, snapshotId)"
+        },
+        {
+          "line": 428,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (snapshot.conflictCount > 0) throw new Error('仍有未解决冲突')"
+        },
+        {
+          "line": 434,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args) throw new Error('当前没有可继续的 Git 操作')"
+        },
+        {
+          "line": 435,
+          "kinds": [
+            "limit"
+          ],
+          "text": "await runGitBuffer(snapshot.root, args, { env: { GIT_EDITOR: 'true' }, timeoutMs: 10 * 60_000 })"
+        },
+        {
+          "line": 440,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = await this.assertSnapshot(cwd, snapshotId)"
+        },
+        {
+          "line": 446,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!args) throw new Error('当前没有可中止的 Git 操作')"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private async assertSnapshot(cwd: string, expected: string): Promise<GitWorkspaceSnapshot> {"
+        },
+        {
+          "line": 453,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (snapshot.snapshotId !== expected) throw new Error('工作区已发生变化，请刷新审查内容后重试')"
+        },
+        {
+          "line": 457,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private validatePaths("
+        },
+        {
+          "line": 463,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (unique.length === 0 || unique.length > 200) throw new Error('请选择 1–200 个文件')"
+        },
+        {
+          "line": 467,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!file || !allowed(file)) throw new Error(`文件状态已变化：${path}`)"
+        },
+        {
+          "line": 547,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isMissing(error)) throw error"
+        },
+        {
+          "line": 561,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (tab < 0 || !header || record.slice(tab + 1) !== path) throw new Error('Git 冲突索引记录无效，请刷新后重试')"
+        },
+        {
+          "line": 563,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (stages.has(stage)) throw new Error('Git 冲突索引记录重复，请刷新后重试')"
+        },
+        {
+          "line": 566,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (stages.size === 0) throw new Error('文件不再处于冲突状态')"
+        },
+        {
+          "line": 572,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!/^\\d+$/.test(size) || !Number.isSafeInteger(Number(size))) throw new Error('Git 冲突对象大小无效')"
+        },
+        {
+          "line": 581,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (size > MAX_CONFLICT_TEXT) return { truncated: true }"
+        },
+        {
+          "line": 583,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytes.length !== size) throw new Error('Git 冲突对象已变化，请刷新')"
+        },
+        {
+          "line": 601,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isMissing(error)) throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/git.ts",
+      "lines": 325,
+      "sha256": "7a71ffccd8be7cb6816a9abcf1bb3a5e94ce930dec0aef01caf608eb1dd4dde8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 34,
+      "start": 1,
+      "end": 325,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertExpectedHead(): Promise<void>"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await hooks.assertExpectedHead()"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const output = (await scoped(cwd, args, { input: options.input, env: options.env, timeoutMs: options.timeout })).toString('utf8')"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxBuffer: 4 * 1024 * 1024,"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (inputError) throw inputError"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!oldName) throw new Error('原分支名称不能为空')"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!newName) throw new Error('新分支名称不能为空')"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (oldName === newName) throw new Error('新旧分支名称不能相同')"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`只能重命名当前工作树对应的分支：${currentBranch || 'detached HEAD'}`)"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Git 分支不存在：${oldName}`)"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const maxBytes = 1024n * 1024n"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!existing.isFile()) throw invalidFile()"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sameSnapshot(snapshot, existing ?? snapshot)) throw invalidFile()"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !sameSnapshot(await lstat(excludePath, { bigint: true }), snapshot)) throw invalidFile()"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!sameSnapshot(await lstat(excludePath, { bigint: true }), snapshot)) throw invalidFile()"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (snapshot.size < 0n || snapshot.size > maxBytes) throw new Error('Git 本地排除文件过大')"
+        },
+        {
+          "line": 223,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (length !== Number(snapshot.size)) throw invalidFile()"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkSnapshot()"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (snapshot.nlink !== 1n) throw invalidFile()"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (snapshot.size + BigInt(addition.length) > maxBytes) throw new Error('Git 本地排除文件过大')"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkSnapshot()"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (bytesWritten !== addition.length) throw invalidFile()"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !sameSnapshot(await lstat(excludePath, { bigint: true }), updated)) throw invalidFile()"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !records.some((record) => resolve(record.path) === requestedRoot)) throw new Error('无法确认主工作树目录')"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工作树根目录不能是符号链接或非目录')"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`项目规则未忽略 ${PROJECT_WORKTREE_DIRECTORY}/，请先检查 Git 忽略配置`)"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!name) throw new Error('分支名称不能为空')"
+        },
+        {
+          "line": 292,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await worktreeDirectoryIdentity(root) !== capturedRootIdentity) throw new Error('Main worktree identity changed')"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.root !== root || current.requestedRoot !== requestedRoot) throw new Error('Registered main worktree changed')"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 318,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await worktreeDirectoryIdentity(worktreeRoot) !== rootIdentity) throw new Error('工作树根目录已改变')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/git/branch-delete.ts",
+      "lines": 211,
+      "sha256": "720cab9a51ddc3913a2ae7f4b9c8ecee7197053e9129ef69e517174c8d916a95",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 17,
+      "start": 1,
+      "end": 211,
+      "candidates": [
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(message: string): never { throw new Error(message) }"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertIdle()"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async function checkRoot(list: WorktreeRecord[]): Promise<void> {"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async function checkBeforeRemove(): Promise<void> {"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkRoot(list)"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkBeforeRemove()"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertIdle()"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkBeforeRemove()"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await nativeHooks.assertExpectedHead()"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertIdle()"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkBeforeRemove()"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertIdle()"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkRoot(list)"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await nativeHooks.assertExpectedHead()"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertIdle()"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkRoot(await records())"
+        }
+      ]
+    },
+    {
+      "file": "src/main/git/commit-tree.ts",
+      "lines": 248,
+      "sha256": "77ecb7d4c326056fef3c4de28eb85182ab8d621bc95c0c9df594b531751fee72",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 16,
+      "start": 1,
+      "end": 248,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_OUTPUT = 4 * 1024 * 1024"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_INPUT = MAX_OUTPUT"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_OFFSET = 0x7fff_ffff - GIT_COMMIT_TREE_PAGE_SIZE"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(message: string): never { throw new Error(message) }"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (input !== undefined && Buffer.byteLength(input, 'utf8') > MAX_INPUT) fail('Git 提交输入超出范围')"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof error !== 'object' || error === null) return false"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (output.length > MAX_OUTPUT || !output.endsWith('\\0\\n')) fail('Git 引用输出格式无效')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (output.length > MAX_OUTPUT || !output.endsWith('\\0')) fail('Git 提交输出格式无效')"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!before.isFile() || before.size > MAX_OUTPUT) fail('Git 浅克隆边界文件无效或超出范围')"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch (error) { throw new GitMetadataCloseUnknown(file, error) }"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!exitOne(error)) throw error"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!exitOne(error)) throw error"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Number.isSafeInteger(cursor.offset) || cursor.offset < 0 || cursor.offset > MAX_OFFSET)) fail('Git 提交树分页游标无效，请刷新后重试')"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无法确认 Git 仓库修订，请刷新提交树后重试', { cause })"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (hasMore && nextOffset > MAX_OFFSET) fail('Git 提交树分页超出范围，请刷新后重试')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/git/constants.ts",
+      "lines": 4,
+      "sha256": "99524e4f54abaa65ed9266463c196893f1b483e92cd4d210aaf3a55522f733fb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 4,
+      "candidates": [
+        {
+          "line": 1,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const GIT_TIMEOUT_MS = 45_000"
+        },
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_GIT_OUTPUT = 32 * 1024 * 1024"
+        },
+        {
+          "line": 3,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_CONFLICT_TEXT = 2 * 1024 * 1024"
+        }
+      ]
+    },
+    {
+      "file": "src/main/git/numstat.ts",
+      "lines": 23,
+      "sha256": "b324963f4ee47a3f14574ea81c78c44c89aba3063317b4bef24c172d11e89c9f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 23,
+      "candidates": []
+    },
+    {
+      "file": "src/main/git/parsers.ts",
+      "lines": 261,
+      "sha256": "25b37f02e482d45a57a5c50d2542455327a84b332f94438bcc4bfdc832117283",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 261,
+      "candidates": [
+        {
+          "line": 211,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!path || path.includes('\\0') || isAbsolute(path)) throw new Error('无效的 Git 路径')"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Git 路径超出工作区')"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (selectedCount === 0) throw new Error('选择中没有可应用的增删行')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/git/process.ts",
+      "lines": 112,
+      "sha256": "0c9f83a8b2bb75f2d4234a33046fb3fefb504fe379a5b40d28f792cf63361128",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 112,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { GIT_TIMEOUT_MS, MAX_GIT_OUTPUT } from './constants'"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs?: number"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}, options.timeoutMs ?? GIT_TIMEOUT_MS)"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (chunk.length > MAX_GIT_OUTPUT - bytes) {"
+        }
+      ]
+    },
+    {
+      "file": "src/main/process-exit.ts",
+      "lines": 165,
+      "sha256": "2a512199b6ad27668b3aea834b70038a3331b5c16cff78ae1a6c7da6139de34a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 12,
+      "start": 1,
+      "end": 165,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const PROCESS_STOP_TIMEOUT_MS = 5_000"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Object.prototype.hasOwnProperty.call(client, 'process')) throw incompatible()"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!child || typeof child !== 'object') throw incompatible()"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Array.from(value.stdio).some((stream) => !stream || typeof stream.closed !== 'boolean')) throw incompatible()"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new ProcessExitError('Agent process shutdown is still unconfirmed before start')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Agent process handle missing after start; shutdown is unknown')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (previous && !previous.result?.ok) throw new Error('Agent process changed while shutdown is unconfirmed')"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (child === null && started !== false) throw new Error('Agent process handle missing after start; shutdown is unknown')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "child, promise: promise.catch((error: unknown) => { throw unknownClose(error) }), waiters: new Set()"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (processHandle(client) !== child) throw new Error('Agent process changed before SDK stop')"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current !== null && current !== child) throw new Error('Agent process changed during SDK stop')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}), PROCESS_STOP_TIMEOUT_MS)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/verification.ts",
+      "lines": 836,
+      "sha256": "d4cab2afdb23a8ebb2102d00ed127a71754a5f4f0566a39dc209f1c9728ca59f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 52,
+      "start": 1,
+      "end": 836,
+      "candidates": [
+        {
+          "line": 31,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_RUNS = 60"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_STEP_OUTPUT = 16_000"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxRepairAttempts: 2,"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxRepairAttempts: Math.max(0, Math.min(3, Math.round(Number.isFinite(value?.maxRepairAttempts) ? value!.maxRepairAttempts! : 2))),"
+        },
+        {
+          "line": 185,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertWorktreeDeletionIdle(cwd: string): void {"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('验证操作尚未结束，不能删除工作树')"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 246,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Array.isArray(parsed.policies) || !Array.isArray(parsed.runs)) throw new Error('验证文件格式无效')"
+        },
+        {
+          "line": 250,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!policy || typeof policy !== 'object' || Array.isArray(policy)) throw new Error('验证策略无效')"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!run || runs.has(run.id)) throw new Error('验证记录无效或重复')"
+        },
+        {
+          "line": 310,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs: stepTimeout(kind)"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "limit"
+          ],
+          "text": "args: ['vet', './...'], cwd: root, source: 'go.mod', timeoutMs: stepTimeout('lint')"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "limit"
+          ],
+          "text": "args: ['test', './...'], cwd: root, source: 'go.mod', timeoutMs: stepTimeout('test')"
+        },
+        {
+          "line": 334,
+          "kinds": [
+            "limit"
+          ],
+          "text": "args: ['build', './...'], cwd: root, source: 'go.mod', timeoutMs: stepTimeout('build')"
+        },
+        {
+          "line": 344,
+          "kinds": [
+            "limit"
+          ],
+          "text": "args: ['check', '--all-targets'], cwd: root, source: 'Cargo.toml', timeoutMs: stepTimeout('typecheck')"
+        },
+        {
+          "line": 348,
+          "kinds": [
+            "limit"
+          ],
+          "text": "args: ['test'], cwd: root, source: 'Cargo.toml', timeoutMs: stepTimeout('test')"
+        },
+        {
+          "line": 352,
+          "kinds": [
+            "limit"
+          ],
+          "text": "args: ['build'], cwd: root, source: 'Cargo.toml', timeoutMs: stepTimeout('build')"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('验证服务已关闭')"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.storageError) throw this.storageError"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('验证服务已关闭')"
+        },
+        {
+          "line": 378,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('验证服务已关闭')"
+        },
+        {
+          "line": 403,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ([...this.unconfirmedCommandRuns.values()].includes(root)) throw new VerificationCommandExitError()"
+        },
+        {
+          "line": 412,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('验证服务已关闭')"
+        },
+        {
+          "line": 413,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.storageError) throw this.storageError"
+        },
+        {
+          "line": 439,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ([...this.executions.values()].some((execution) => execution.cwd === root)) throw new Error('此前验证尚未实际结束')"
+        },
+        {
+          "line": 442,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('验证服务已关闭')"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ([...this.unconfirmedCommandRuns.values()].includes(root)) throw new VerificationCommandExitError()"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ([...this.executions.values()].some((execution) => execution.cwd === root)) throw new Error('此前验证尚未实际结束')"
+        },
+        {
+          "line": 456,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (selected.length === 0) throw new Error('项目中没有发现可运行的验证命令')"
+        },
+        {
+          "line": 483,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error instanceof VerificationStorageWriteError) throw error"
+        },
+        {
+          "line": 517,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 528,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unconfirmedCommandRuns.has(runId)) throw new VerificationCommandExitError()"
+        },
+        {
+          "line": 529,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.status === 'rejected') throw settledFailure(result.reason)"
+        },
+        {
+          "line": 558,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unconfirmedCommandRuns.size) throw new VerificationCommandExitError()"
+        },
+        {
+          "line": 560,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failed?.status === 'rejected') throw settledFailure(failed.reason)"
+        },
+        {
+          "line": 561,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (saved.status === 'rejected') throw settledFailure(saved.reason)"
+        },
+        {
+          "line": 566,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!source) throw new Error('验证记录不存在')"
+        },
+        {
+          "line": 579,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!run) throw new Error('验证记录不存在')"
+        },
+        {
+          "line": 591,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for (const result of results) if (result.status === 'rejected') throw result.reason"
+        },
+        {
+          "line": 622,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.getPolicy(cwd).autoRun) throw new Error('自动验证已停用或取消')"
+        },
+        {
+          "line": 658,
+          "kinds": [
+            "limit"
+          ],
+          "text": "step.outputTruncated ||= combined.length > MAX_STEP_OUTPUT"
+        },
+        {
+          "line": 659,
+          "kinds": [
+            "limit"
+          ],
+          "text": "step.outputTail = combined.slice(-MAX_STEP_OUTPUT).replace(/^[\\uDC00-\\uDFFF]/, '')"
+        },
+        {
+          "line": 672,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 721,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& run.repairAttempt < policy.maxRepairAttempts"
+        },
+        {
+          "line": 728,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (cancelled() || !current.autoRepair || run.repairAttempt >= current.maxRepairAttempts) {"
+        },
+        {
+          "line": 729,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('自动修复已停用或取消')"
+        },
+        {
+          "line": 775,
+          "kinds": [
+            "limit"
+          ],
+          "text": "while (sorted.length > MAX_RUNS) {"
+        },
+        {
+          "line": 823,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.storageError) throw this.storageError"
+        },
+        {
+          "line": 828,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw failure"
+        }
+      ]
+    }
+  ]
+}

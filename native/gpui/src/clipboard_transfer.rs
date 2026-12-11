@@ -7,7 +7,8 @@ use std::{fs::{self, File, Metadata, OpenOptions}, io::{self, Read, Write},
     path::{Path, PathBuf}};
 use serde_json::{Value, json};
 
-pub(crate) const MAX_BYTES: usize = 8 * 1024 * 1024;
+// Vec<u8>'s actual addressable allocation bound, shared with the import caller.
+pub(crate) const MAX_BYTES: usize = isize::MAX as usize;
 const UNKNOWN: &str = "clipboard transfer cleanup unconfirmed";
 const UNAVAILABLE: &str = "clipboard transfer unavailable";
 
@@ -43,7 +44,7 @@ impl Namespace {
     }
 
     pub(crate) fn stage(&self, sequence: u64, mime: &str, bytes: &[u8]) -> Result<(Staged, Value), &'static str> {
-        if bytes.is_empty() || bytes.len() > MAX_BYTES || !matches!(mime, "image/png" | "image/jpeg") { return Err(UNAVAILABLE); }
+        if bytes.is_empty() || !matches!(mime, "image/png" | "image/jpeg") { return Err(UNAVAILABLE); }
         let nonce = nonce().map_err(|_| UNAVAILABLE)?;
         let path = anchored(&self.directory).join(&nonce);
         let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600)

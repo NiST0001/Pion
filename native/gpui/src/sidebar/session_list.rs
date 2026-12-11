@@ -101,6 +101,12 @@ fn occupied_heights(rows: &[DisplayRow]) -> Vec<f32> {
 }
 
 impl SidebarView {
+    pub(crate) fn set_display_preferences(&mut self, preferences: &pion_native_dev::p7_display::Preferences) -> bool {
+        if self.display_preferences == *preferences { return false; }
+        self.display_preferences = preferences.clone();
+        true
+    }
+
     pub(super) fn session_row_count(&self) -> usize {
         // The heading occupies motion slot zero on both sides of the flight.
         1 + self.tree.row_count(&self.project.query)
@@ -109,9 +115,8 @@ impl SidebarView {
     pub(super) fn session_rows_enabled(&mut self) -> bool {
         !self.panel_open
             && !self.session_marks_blocked
-            && !self.motion.is_animating()
             && self.mounted
-            && self.motion.mode() == SidebarMode::Sessions
+            && (self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions)
     }
 
     pub(super) fn select_session_row(&mut self, key: &SessionKey) {
@@ -167,7 +172,7 @@ impl SidebarView {
         let heading_label = div().flex_none().whitespace_nowrap().child("项目");
         #[cfg(test)]
         let heading_label = tests::measure_label(heading_label, tests::Label::Heading);
-        let header_enabled = list_enabled && window.is_visible() && window.is_window_active() && heading_pose.interactive;
+        let header_enabled = list_enabled && window.is_visible() && window.is_window_active() && heading_pose.opacity > 0.;
         let tools = self.render_project_tools(insets.gutter, header_enabled, window, cx);
         let header = div()
                 .flex_none()
@@ -183,7 +188,7 @@ impl SidebarView {
                 .line_height(gpui::relative(1.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(caption_ink)
-                .child(heading_label.id("session-project-title").when(heading_pose.interactive, |title| title.role(Role::Heading).aria_label("项目")))
+                .child(heading_label.id("session-project-title").when(heading_pose.opacity > 0., |title| title.role(Role::Heading).aria_label("项目")))
                 .child(div().flex_1())
                 .child(self.project_header_actions(header_enabled, cx));
         self.project.finish_tools();
@@ -222,7 +227,7 @@ impl SidebarView {
     ) -> MeasuredRow {
         let DisplayRow { row, disclosure, in_target, .. } = display;
         let (disclosure, in_target) = (*disclosure, *in_target);
-        let SidebarPose { offset, opacity, interactive, .. } = pose;
+        let SidebarPose { offset, opacity, .. } = pose;
         let insets = &band.insets;
         let (oneiron, forced) = (self.oneiron, self.forced_colors);
         let warm = oneiron && !forced;
@@ -353,7 +358,7 @@ impl SidebarView {
             RowGlass::Card(_) => session,
             RowGlass::Selected(_) => selected && in_target,
         }).cloned();
-        let enabled = band.enabled && interactive && in_target && self.session_row_action_enabled(row, band.searching);
+        let enabled = band.enabled && opacity > 0. && in_target && self.session_row_action_enabled(row, band.searching);
         let action = enabled.then(|| RowAction {
             owner: band.owner.clone(), row: row.clone(), menu: self.row_menu_candidate(row),
         });
@@ -364,7 +369,16 @@ impl SidebarView {
         if pending {
             button = button.accessibility_label(format!("{name}，有待处理请求"));
         }
-        let label = div().min_w(px(0.)).truncate().child(name);
+        let density = self.display_preferences.session_preview_density.as_deref();
+        let details = match row {
+            Row::Session { key, .. } if density.is_some() => self.tree.session_preview_details(key, density),
+            _ => None,
+        };
+        let preview = if session {
+            pion_native_dev::p7_display::preview_with_details(name.as_ref(), density, details.as_deref())
+        } else { name.to_string() };
+        let (title_text, detail_text) = preview.split_once('\n').map_or((preview.as_str(), None), |(title, details)| (title, Some(details)));
+        let label = div().min_w(px(0.)).truncate().child(title_text.to_owned());
         #[cfg(test)]
         let label = match &row {
             Row::Group {
@@ -388,6 +402,12 @@ impl SidebarView {
                     div().size(px(6.)).flex_none().rounded_full().bg(color(0x7acfff)),
                 ))
                 .child(label);
+            let title = div().flex_1().min_w(px(0.)).flex().flex_col().justify_center().overflow_hidden()
+                .child(title)
+                .when_some(detail_text, |column, details| column.child(
+                    div().min_w(px(0.)).truncate().text_size(px(11.)).line_height(px(14.))
+                        .text_color(color(if forced { 0xffffff } else { 0xa8a29b })).child(details.to_owned())
+                ));
             button = button.child(title).when(oneiron_card, |button| {
                 button.child(super::session_marker::session_card_arrow(forced))
             });

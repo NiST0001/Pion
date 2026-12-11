@@ -541,8 +541,9 @@ struct Model {
 }
 fn field<'a>(value: &'a Value, key: &str) -> &'a str { value[key].as_str().unwrap_or("") }
 fn valid_identity(value: &Value) -> bool {
-    [("id", 512), ("cwd", 4096), ("sessionPath", 4096)].into_iter().all(|(key, limit)|
-        value[key].as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= limit))
+    value["id"].as_str().is_some_and(|s| !s.is_empty())
+        && ["cwd", "sessionPath"].into_iter().all(|key|
+            value[key].as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0')))
 }
 fn supported_question(v: &Value) -> bool {
     (v.get("secret").is_none() || v["secret"] == false)
@@ -697,7 +698,6 @@ pub struct InteractionPanel {
     auth_input_generation: u64,
     auth_pointer_press: Option<Activation>,
     auth_submit: Option<Activation>,
-    auth_text_over_limit: bool,
     clone_drawer_generation: u64,
     clone_label: Option<SharedString>,
     model_search: Option<(SharedString, ModelSearch)>,
@@ -727,7 +727,7 @@ impl InteractionPanel {
             other_command_generation: 0, picker_press: None,
             started: Instant::now(), input_generation: 0, controls: None, inline_references: None, workspace_key_press: None,
             resume_pointer_press: None,
-            auth_editor: None, auth_device_code: None, auth_input_generation: 0, auth_pointer_press: None, auth_submit: None, auth_text_over_limit: false,
+            auth_editor: None, auth_device_code: None, auth_input_generation: 0, auth_pointer_press: None, auth_submit: None,
             clone_drawer_generation: 0, clone_label: None, model_search: None, model_query: String::new(),
             model_row_focus: BTreeMap::new(), picker_presentation: Default::default(), thinking_scale: None, thinking_slider: None,
             #[cfg(test)]
@@ -998,7 +998,6 @@ impl InteractionPanel {
     }
     /// Close gate for outstanding resolutions, including those in hidden sessions.
     /// An unknown settled result blocks repeat on its key while releasing this gate.
-    pub fn resolution_pending(&self) -> bool { !self.model.pending.is_empty() }
     /// Required for dispatch; deliberately no private allocator fallback. Replacement
     /// is ignored while actual RPCs remain pending; allocator stores last-issued ticket.
     pub fn set_tickets(&mut self, tickets: Rc<Cell<u64>>) {
@@ -1500,8 +1499,6 @@ impl InteractionPanel {
             if let (Some(editor), Some(submit)) = (&self.auth_editor, auth_submit_button) {
                 panel = panel.child(div().id("backend-auth-text-controls").w_full().flex().flex_col().gap_1()
                     .child(Input::new(&editor.input))
-                    .children(self.auth_text_over_limit.then(|| div().text_size(px(12.)).text_color(rgb(c.text))
-                        .child("认证回复超出长度限制，请缩短后重试。")))
                     .child(submit));
             }
             if has_actions { panel = panel.child(actions); }

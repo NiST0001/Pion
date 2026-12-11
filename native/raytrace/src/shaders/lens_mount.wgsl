@@ -31,7 +31,7 @@ fn lens_topbar_plane(light: UiLight) -> f32 {
     }
     // Preserve the mount for non-flush trapezoid records. Rounded records
     // reuse the stand-off lane for their signed radius.
-    let standoff = select(light.position.w, 64.0 * light.shape.w, light.shape.x == UI_LIGHT_ROUNDED_TRAPEZOID);
+    let standoff = select(light.position.w, 64.0 * light.shape.w, ui_light_kind(light) == UI_LIGHT_ROUNDED_TRAPEZOID);
     let raised = min(seat + standoff, UI_EMITTER_PLANE_Z);
     let ray = reflect(-LENS_VIEW, top.normal);
     if (ray.y >= 0.0) { return raised; }
@@ -43,7 +43,7 @@ fn lens_topbar_plane(light: UiLight) -> f32 {
 
 // Shared by direct visibility and the lightweight reflected source lobe.
 fn direct_light_plane(light: UiLight) -> f32 {
-    if (light.shape.x == 2.0 && light.shape.y < 0.0 && ui_style.appearances[0].extra.z == 1.0) {
+    if (ui_light_kind(light) == 2.0 && light.shape.y < 0.0 && ui_style.appearances[0].extra.z == 1.0) {
         let index = lens_source.base.x;
         if (index < min(u.counts.x,arrayLength(&primitives))) {
             let p = primitives[index];

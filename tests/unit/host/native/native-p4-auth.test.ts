@@ -31,6 +31,7 @@ describe('native global provider authentication', () => {
     expect(f.controller.read().phase).toBe('idle')
     expect(f.begins()).toBe(0)
     const state = f.controller.begin('login', 'exact-provider', 'oauth')
+    if (!('scope' in state)) throw new Error('Expected auth state from the healthy source')
     expect(state.scope).toBe('global')
     expect(state.challenge?.secret).toBe(true)
     expect(JSON.stringify(state)).not.toContain('https://')
@@ -53,6 +54,7 @@ describe('native global provider authentication', () => {
     const started = controller.begin('logout', 'provider', 'oauth')
     expect(samples[0].operationId).toBeNull()
     expect(samples[0].revision!).toBeGreaterThan(idle.revision!)
+    if (!('scope' in started)) throw new Error('Expected auth state')
     expect(started.revision!).toBeGreaterThan(samples[0].revision!)
     expect(() => controller.cancel(started.operationId!)).toThrow('Logout cannot be cancelled')
     expect(controller.read().actualPending).toBe(true)
@@ -64,7 +66,8 @@ describe('native global provider authentication', () => {
   it('holds the actual service Promise after cancel and retirement', async () => {
     const f = fixture()
     const state = f.controller.begin('login', 'exact-provider', 'oauth')
-    expect(f.controller.cancel(state.operationId!).actualPending).toBe(true)
+    if (!('scope' in state)) throw new Error('Expected auth state')
+    expect(f.controller.cancel(state.operationId!)).toMatchObject({ actualPending: true })
     expect(() => f.controller.begin('logout', 'exact-provider', 'oauth')).toThrow('pending')
     let closed = false
     const shutdown = f.controller.shutdown().then(() => { closed = true })
@@ -78,28 +81,33 @@ describe('native global provider authentication', () => {
   })
   it('rejects replaced original challenge receipts despite an identical id', () => {
     const f = fixture()
-    const state = f.controller.begin('login', 'exact-provider', 'oauth')
+    f.controller.begin('login', 'exact-provider', 'oauth')
     f.snapshot().challenge!.receipt = {}
-    expect(() => f.controller.reply(state.operationId!, 'original-request', 'private code')).toThrow('expired')
+    expect(() => f.controller.reply(f.controller.read().operationId!, 'original-request', 'private code')).toThrow('expired')
     expect(f.replies()).toBe(0)
   })
   it('does not project explicit sensitive replies into future state', () => {
     const f = fixture()
-    const state = f.controller.begin('login', 'exact-provider', 'oauth')
-    f.controller.reply(state.operationId!, 'original-request', 'private code')
+    f.controller.begin('login', 'exact-provider', 'oauth')
+    f.controller.reply(f.controller.read().operationId!, 'original-request', 'private code')
     expect(f.replies()).toBe(1)
     expect(JSON.stringify(f.controller.read())).not.toContain('private code')
   })
-  it('reports missing real external port as unsupported', async () => {
+  it('allows OAuth with a manually copyable link when the URL port is absent', async () => {
     const f = fixture(false)
     expect(f.controller.read().openUrlAvailability).toBe('unsupported')
-    expect(() => f.controller.begin('login', 'exact-provider', 'oauth')).toThrow('asynchronous system URL port')
-    expect(f.begins()).toBe(0)
+    const state = f.controller.begin('login', 'exact-provider', 'oauth')
+    if (!('scope' in state)) throw new Error('Expected auth state')
+    expect(state.links[0].label).toBe('https://example.invalid/login')
+    expect(f.begins()).toBe(1)
+    await expect(f.controller.openUrl(state.operationId!, state.links[0].id)).rejects.toThrow('unsupported')
+    f.resolve(); await f.controller.shutdown()
   })
   it('routes API-key prompts through the original global challenge without requiring a URL port', async () => {
     const f = fixture(false)
     expect(f.controller.read().providers?.[0]).toMatchObject({ oauthInteractive: true, apiKeyInteractive: true })
     const state = f.controller.begin('login', 'exact-provider', 'api_key')
+    if (!('scope' in state)) throw new Error('Expected auth state')
     expect(state).toMatchObject({ authType: 'api_key', actualPending: true, scope: 'global' })
     expect(state.challenge?.secret).toBe(true)
     expect(state.links).toEqual([])
@@ -107,7 +115,7 @@ describe('native global provider authentication', () => {
     f.controller.reply(state.operationId!, 'original-request', 'fixture-only-response')
     expect(f.replies()).toBe(1)
     expect(JSON.stringify(f.controller.read())).not.toContain('fixture-only-response')
-    expect(f.controller.cancel(state.operationId!).actualPending).toBe(true)
+    expect(f.controller.cancel(state.operationId!)).toMatchObject({ actualPending: true })
     let closed = false
     const shutdown = f.controller.shutdown().then(() => { closed = true })
     await Promise.resolve()
@@ -118,9 +126,9 @@ describe('native global provider authentication', () => {
   })
   it('rejects an API-key challenge whose original facade switched auth type', () => {
     const f = fixture(false)
-    const state = f.controller.begin('login', 'exact-provider', 'api_key')
+    f.controller.begin('login', 'exact-provider', 'api_key')
     f.snapshot().state!.authType = 'oauth'
-    expect(() => f.controller.reply(state.operationId!, 'original-request', 'fixture-only-response')).toThrow('expired')
+    expect(() => f.controller.reply(f.controller.read().operationId!, 'original-request', 'fixture-only-response')).toThrow('expired')
     expect(f.replies()).toBe(0)
   })
   it('retains the original source guard across cached reads and rejects replacement at eventual helper completion', async () => {
@@ -137,6 +145,7 @@ describe('native global provider authentication', () => {
         return { completion: new Promise<void>(() => {}), read: () => source, cancel() {}, reply() {} }
       } })
     const state = controller.begin('login', 'provider', 'oauth')
+    if (!('scope' in state)) throw new Error('Expected auth state')
     const work = controller.openUrl(state.operationId!, state.links[0].id)
     const failed = expect(work).rejects.toThrow('expired')
     await Promise.resolve()

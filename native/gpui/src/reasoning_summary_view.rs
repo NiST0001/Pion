@@ -7,9 +7,6 @@ use super::{BackendRow, FOREGROUND, MUTED, ink, status_disclosure::Disclosure};
 use crate::{composer_view::MainView, controls::primary_activation};
 use pion_native_dev::chat_state::ThinkingSummary;
 
-const MAX_BYTES: usize = 8 * 1024;
-const MAX_LINES: usize = 64;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub epoch: u64,
@@ -21,7 +18,7 @@ pub(crate) struct Scope {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Summary {
     scope: Rc<Scope>,
-    provider: &'static str,
+    provider: String,
     lines: Vec<Option<SharedString>>,
     partial: bool,
 }
@@ -30,36 +27,39 @@ impl Summary {
     pub(super) fn scope(&self) -> &Scope { &self.scope }
 
     pub(crate) fn new(scope: Rc<Scope>, summary: &ThinkingSummary) -> Option<Self> {
-        let mut display = String::new();
-        let mut lines = 1;
-        let mut clipped = false;
-        for (start, c) in summary.text.char_indices() {
-            if start + c.len_utf8() > MAX_BYTES {
-                clipped = true;
-                break;
-            }
-            let c = match c {
-                '\r' => continue,
-                '\t' => ' ',
-                '\u{0085}' | '\u{2028}' | '\u{2029}' => '\n',
-                c if c.is_control() => continue,
-                c => c,
-            };
-            if c == '\n' { lines += 1; }
-            if lines > MAX_LINES {
-                clipped = true;
-                break;
-            }
-            display.push(c);
-        }
-        let partial = summary.partial || clipped;
-        let text = display.trim();
+        let partial = summary.partial;
+        let text = summary.text.as_str();
         if text.is_empty() && !partial { return None; }
         let lines = text.lines().map(|line| {
-            let line = line.trim();
             (!line.is_empty()).then(|| SharedString::from(line.to_owned()))
         }).collect();
-        Some(Self { scope, provider: summary.source.label(), lines, partial })
+        use pion_native_dev::chat_state::ThinkingSummarySource;
+        let provider = match &summary.source {
+            ThinkingSummarySource::OpenAiResponses => "OpenAI".to_owned(),
+            ThinkingSummarySource::CodexResponses => "OpenAI Codex".to_owned(),
+            ThinkingSummarySource::Provider(provider) => provider.clone(),
+        };
+        Some(Self { scope, provider, lines, partial })
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+    use pion_native_dev::chat_state::ThinkingSummarySource;
+
+    #[test]
+    fn admitted_summary_keeps_long_text_and_original_provider() {
+        let scope = Rc::new(Scope { epoch: 1, selection: 2, source: None, leaf: None });
+        let text = format!("\t{}\u{0085}\u{2028}\u{0001}", "long line\n".repeat(2000));
+        let summary = ThinkingSummary { source: ThinkingSummarySource::Provider("custom-provider".into()),
+            text: text.clone(), partial: false };
+        let view = Summary::new(scope, &summary).unwrap();
+        assert_eq!(view.provider, "custom-provider");
+        assert!(!view.partial);
+        assert!(view.lines.len() > 64);
+        assert_eq!(view.lines[0].as_ref().unwrap().as_ref(), "\tlong line");
+        assert_eq!(view.lines.last().unwrap().as_ref().unwrap().as_ref(), "\u{0085}\u{2028}\u{0001}");
     }
 }
 
@@ -124,7 +124,7 @@ pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
     let owner = controls.owner.clone();
     let generation = controls.generation;
     let forced = controls.forced;
-    let provider = summary.provider;
+    let provider = summary.provider.clone();
     let clipped = if summary.partial { "，已截断" } else { "" };
     let action = if open { "收起" } else { "展开" };
     let button = Button::new(SharedString::from(format!("reasoning-summary-{key}")))

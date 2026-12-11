@@ -21,7 +21,7 @@ function fixture() {
   const call = (operation: string, args: unknown) => domain.execute(operation, args, context()) as Promise<any>
   return { domain, manager, opener, resourcesChanged, getScope, call, retire: () => { active = false; domain.retire?.() } }
 }
-const catalog = { refresh: false, offset: 0, limit: 8, query: '', filter: 'all', snapshotId: null }
+const catalog = { refresh: true, offset: 0, limit: 8, query: '', filter: 'all', snapshotId: null }
 
 describe('native P5 plugin domain', () => {
   it('snapshot and construction are inert; explicit reads keep installed unknown until success', async () => {
@@ -34,30 +34,26 @@ describe('native P5 plugin domain', () => {
     expect((await f.call('installed', { offset: 0, limit: 8 })).items[0].installed).toBe(true)
     const page = await f.call('catalog', catalog)
     expect(page.items[0].installed).toBe(true)
-    expect(f.manager.getCatalog).toHaveBeenCalledOnce()
+    expect(f.manager.getCatalog).toHaveBeenCalledTimes(2)
   })
 
-  it('requires one-use confirmation and strips raw mutation output', async () => {
+  it('uses one explicit installation intent and strips raw mutation output', async () => {
     const f = fixture()
-    const confirmation = await f.call('prepare', { action: 'install', source: 'npm:fixture' })
-    expect(f.manager.install).not.toHaveBeenCalled()
-    expect(confirmation).toMatchObject({ kind: 'confirmation', scope: { kind: 'agent-user', id: 'opaque-scope' } })
-    const result = await f.call('apply', { ticket: confirmation.ticket, confirmed: true })
+    const result = await f.call('prepare', { action: 'install', source: 'npm:fixture' })
     expect(result).toMatchObject({ kind: 'mutation', state: 'succeeded' })
     expect(JSON.stringify(result)).not.toContain('SECRET')
     expect(f.resourcesChanged).toHaveBeenCalledOnce()
     expect(await f.call('operation', { operationId: result.operationId })).toEqual(result)
-    await expect(f.call('apply', { ticket: confirmation.ticket, confirmed: true })).rejects.toThrow('invalid-ticket')
+    await expect(f.call('apply', { ticket: 'obsolete-ticket', confirmed: true })).rejects.toThrow('invalid-ticket')
     expect(f.manager.install).toHaveBeenCalledOnce()
   })
 
   it('retires catalog snapshot identities after a real mutation and successful installed reread', async () => {
     const f = fixture()
     const page = await f.call('catalog', catalog)
-    const confirmation = await f.call('prepare', { action: 'uninstall', source: 'npm:fixture' })
-    await f.call('apply', { ticket: confirmation.ticket, confirmed: true })
+    await f.call('prepare', { action: 'uninstall', source: 'npm:fixture' })
     await expect(f.call('open', { snapshotId: page.snapshotId, source: item.source, kind: 'package' })).rejects.toThrow('stale-snapshot')
-    expect((await f.call('snapshot', {})).installedState.state).toBe('unknown')
+    expect((await f.call('snapshot', {})).installedState.state).toBe('ready')
   })
 
   it('keeps successful cached data after refresh failure and suppresses raw error', async () => {
@@ -82,24 +78,23 @@ describe('native P5 plugin domain', () => {
     expect((await f.call('installed', { offset: 0, limit: 8 })).items[0].installed).toBe(true)
   })
 
-  it('retains the original mutation slot when dispatch failed without a close receipt', async () => {
+  it('ends a returned mutation failure locally and allows another explicit change', async () => {
     const f = fixture()
     f.manager.install.mockImplementationOnce(async (_source, guard) => {
       guard?.()
       throw Object.assign(new Error('SECRET package log'), { closeUnknown: true })
     })
-    const confirmation = await f.call('prepare', { action: 'install', source: item.source })
-    const result = await f.call('apply', { ticket: confirmation.ticket, confirmed: true })
-    expect(result).toMatchObject({ state: 'unknown', warning: 'plugins.mutation-unknown' })
+    const result = await f.call('prepare', { action: 'install', source: item.source })
+    expect(result).toMatchObject({ state: 'failed', warning: 'plugins.mutation-failed' })
     expect(JSON.stringify(result)).not.toContain('SECRET')
     await f.call('installed', { offset: 0, limit: 8 })
-    expect(await f.call('snapshot', {})).toMatchObject({ mutationState: 'unknown', mutationOperationId: result.operationId,
-      available: { mutation: false } })
+    expect(await f.call('snapshot', {})).toMatchObject({ mutationState: 'idle', mutationOperationId: result.operationId,
+      available: { mutation: true } })
     expect(await f.call('operation', { operationId: result.operationId })).toEqual(result)
-    await expect(f.call('prepare', { action: 'uninstall', source: item.source })).rejects.toThrow('unavailable-or-busy')
-    expect(f.manager.install).toHaveBeenCalledOnce()
-    expect(f.manager.uninstall).not.toHaveBeenCalled()
     expect(f.resourcesChanged).not.toHaveBeenCalled()
+    expect(await f.call('prepare', { action: 'uninstall', source: item.source })).toMatchObject({ state: 'succeeded' })
+    expect(f.manager.install).toHaveBeenCalledOnce()
+    expect(f.manager.uninstall).toHaveBeenCalledOnce()
   })
 
   it('opens only exact host-owned catalog URLs', async () => {
@@ -110,7 +105,7 @@ describe('native P5 plugin domain', () => {
     await expect(f.call('open', { snapshotId: page.snapshotId, source: 'npm:other', kind: 'package' })).rejects.toThrow('invalid-link')
   })
 
-  it('retirement holds the original mutation Promise without publishing or reinstallation', async () => {
+  it('retirement holds the original mutation Promise and preserves the completed fact', async () => {
     const f = fixture()
     let finish!: () => void
     let started!: () => void
@@ -120,34 +115,34 @@ describe('native P5 plugin domain', () => {
       await new Promise<void>(resolve => { finish = resolve })
       return { source, output: 'private' }
     })
-    const confirmation = await f.call('prepare', { action: 'install', source: item.source })
-    const pending = f.call('apply', { ticket: confirmation.ticket, confirmed: true })
-    const rejection = expect(pending).rejects.toThrow('retired')
+    const pending = f.call('prepare', { action: 'install', source: item.source })
     await ready
+    await expect(f.call('prepare', { action: 'uninstall', source: item.source })).rejects.toThrow('unavailable-or-busy')
+    expect(await f.call('snapshot', {})).toMatchObject({ mutationState: 'pending' })
     f.retire()
     let stopped = false
     const shutdown = f.domain.shutdown!().then(() => { stopped = true })
     await Promise.resolve()
     expect(stopped).toBe(false)
     finish()
-    await rejection
+    expect(await pending).toMatchObject({ state: 'succeeded' })
     await shutdown
     expect(f.manager.install).toHaveBeenCalledOnce()
     expect(f.resourcesChanged).toHaveBeenCalledOnce()
   })
 
-  it('bounds projection while preserving exact source and eight-item maximum', async () => {
+  it('keeps complete plugin metadata and the explicitly requested page', async () => {
     const f = fixture()
     f.manager.getCatalog.mockResolvedValueOnce(Array.from({ length: 20 }, (_, i) => ({ ...item, name: `item-${i}`, source: `npm:item-${i}`, description: '图'.repeat(8000) })))
     const page = await f.call('catalog', catalog)
     expect(page.total).toBe(20)
     expect(page.items).toHaveLength(8)
-    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(28 * 1024)
+    expect(page.items[0].description).toBe('图'.repeat(8000))
     expect(page.items[0].source).toBe('npm:item-0')
   })
 
   it.each([
-    ['snapshot', { extra: true }], ['catalog', { ...catalog, limit: 9 }],
+    ['snapshot', { extra: true }], ['catalog', { ...catalog, limit: 0 }],
     ['apply', { ticket: 't', confirmed: false }], ['prepare', { action: 'install', source: 'npm:x', cwd: '/project' }]
   ])('rejects invalid %s input before service dispatch', (operation, input) => {
     expect(() => parseNativePluginInput(operation as any, input)).toThrow('plugins.invalid-input')

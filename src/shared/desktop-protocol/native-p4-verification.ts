@@ -45,7 +45,7 @@ export function parseNativeP4VerificationArgs(operation: string, raw: unknown): 
     if (!allowed.has(key) || !('value' in descriptor)) throw new Error('Invalid verification args field')
   }
   const args = Object.fromEntries(Object.entries(data).map(([key, d]) => [key, d.value])) as NativeP4VerificationArgs
-  const text = (v: unknown, max: number) => typeof v === 'string' && v.trim().length > 0 && !v.includes('\0') && v.length <= max
+  const text = (v: unknown, _max: number) => typeof v === 'string' && v.trim().length > 0 && !v.includes('\0')
   if (detail && (!text(args.id, 256) || !Number.isSafeInteger(args.expectedRevision) || args.expectedRevision! < 0)) throw new Error('Exact source id/revision required')
   if (mutation && !text(args.confirmedCwd, 4096)) throw new Error('Explicit cwd confirmation required')
   if ((cancel || repair) && args.confirmedTargetId !== args.id) throw new Error('Explicit target confirmation required')
@@ -60,8 +60,8 @@ export function parseNativeP4VerificationArgs(operation: string, raw: unknown): 
     for (const key of ['autoRun', 'autoRepair'] as const) {
       if (Object.hasOwn(data, key) && typeof args[key] !== 'boolean') throw new Error('Invalid verification policy toggle')
     }
-    if (Object.hasOwn(data, 'maxRepairAttempts') && (!Number.isInteger(args.maxRepairAttempts)
-      || args.maxRepairAttempts! < 0 || args.maxRepairAttempts! > 3)) throw new Error('Invalid repair limit')
+    if (Object.hasOwn(data, 'maxRepairAttempts') && (!Number.isSafeInteger(args.maxRepairAttempts)
+      || args.maxRepairAttempts! < 0)) throw new Error('Invalid repair limit')
     if (Object.hasOwn(data, 'selectedKinds')) checkKinds(args.selectedKinds)
   }
   return args

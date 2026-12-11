@@ -14,7 +14,7 @@ const deferred = () => {
   const promise = new Promise<unknown>(r => { resolve = r })
   return { promise, resolve }
 }
-function harness(commands: Pick<NativeConversationDependencies, 'executeCommand' | 'prepareResume' | 'captureSend' | 'tracksSendInvocation'> = {}) {
+function harness(commands: Pick<NativeConversationDependencies, 'executeCommand' | 'prepareResume' | 'prepareNew' | 'captureSend' | 'tracksSendInvocation'> = {}) {
   let current = target()
   let live = true
   let decision = 'trusted'
@@ -246,9 +246,11 @@ describe('connection-scoped native conversation', () => {
       viewEpoch: 1, catalogSource: { cwd: target().cwd, target: target(), generation: 1, selectionRevision: 1 } }))
     const next = target(2, '/other')
     expect(await click({ ...next, cwd: '/other/.' })).toEqual({ phase: 'accepted', target: next })
-    expect(await h.resume(next)).toMatchObject({ errorCode: 'operation-pending' })
-    expect(await h.send(next)).toMatchObject({ errorCode: 'operation-pending' })
-    expect(await h.abort(next)).toMatchObject({ errorCode: 'operation-pending' })
+    h.setTarget(next)
+    prepareResume.mockResolvedValueOnce(h.state())
+    expect(await h.resume(next)).toMatchObject({ phase: 'accepted' })
+    expect(await h.send(next)).toMatchObject({ phase: 'accepted' })
+    expect(await h.abort(next)).toMatchObject({ phase: 'accepted' })
     if (retired === 'owner') h.retire()
     work.resolve()
     expect(await pending).toEqual({ target: target(), phase: 'not-sent',
@@ -504,16 +506,42 @@ describe('connection-scoped native conversation', () => {
     expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.send')).toHaveLength(1)
   })
 
-  it('keeps A pending after selecting B; late preparation never dispatches', async () => {
+  it('allows B while A remains pending and rejects A late preparation', async () => {
     const h = harness(); await h.select()
     const wait = deferred(); h.invoke.mockImplementationOnce(() => wait.promise)
     const first = h.send()
     const b = target(2, '/b'); await h.select(b); h.setTarget(b)
-    expect(await h.send(b)).toMatchObject({ errorCode: 'operation-pending' })
+    expect(await h.send(b)).toMatchObject({ phase: 'accepted' })
     wait.resolve({ decision: 'trusted' })
     expect(await first).toMatchObject({ errorCode: 'stale-selection' })
-    expect(h.invoke).toHaveBeenCalledTimes(1)
+    expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.send')).toHaveLength(1)
     expect(await h.send(b)).toMatchObject({ phase: 'accepted', target: b })
+  })
+
+  it('keeps unused A cleanup owned without blocking B input or releasing shutdown early', async () => {
+    const cleanup = deferred(), entered = deferred()
+    const prepareNew = vi.fn<NonNullable<NativeConversationDependencies['prepareNew']>>()
+    const h = harness({ prepareNew })
+    prepareNew.mockImplementation(async () => ({ info: h.state(), discard: async () => { entered.resolve(); await cleanup.promise } }))
+    const draft = { ...target(), sessionPath: null, sessionId: null }
+    await h.select(draft)
+    expect(await h.service.request('conversation.start', raw({ target: draft, mode: 'plan' }))).toMatchObject({ phase: 'accepted' })
+    const b = target(2, '/b')
+    await h.select(b); h.setTarget(b); await entered.promise
+    expect(await h.send(b)).toMatchObject({ phase: 'accepted' })
+    let closed = false
+    const shutdown = h.service.shutdownExternalMutations().then(() => { closed = true })
+    await Promise.resolve(); expect(closed).toBe(false)
+    cleanup.resolve(); await shutdown
+    expect(closed).toBe(true)
+  })
+
+  it('releases a returned Stop failure and invokes only Stop again on an explicit retry', async () => {
+    const h = harness(); await h.select()
+    h.invoke.mockRejectedValueOnce(new Error('No real target'))
+    expect(await h.abort()).toMatchObject({ phase: 'not-sent', errorCode: 'preparation-failed' })
+    expect(await h.abort()).toMatchObject({ phase: 'accepted' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['agent.abort', 'agent.abort'])
   })
 
   it('executes bound-draft commands against canonical identity while routing navigation to the retained logical draft', async () => {
@@ -668,14 +696,15 @@ describe('connection-scoped native conversation', () => {
     expect(h.validateTarget).not.toHaveBeenCalled()
   })
 
-  it('refuses wrong session/cwd after explicit switch, including abort without loading', async () => {
+  it('refuses wrong prepared send identity and delegates stop target validation without reading state', async () => {
     const h = harness(); await h.select(); h.setTarget(target(1, '/other'))
     expect(await h.send()).toMatchObject({ phase: 'not-sent', errorCode: 'scope-unverified' })
     expect(h.invoke).toHaveBeenCalledWith('session.switch', { sessionPath: target().sessionPath })
     expect(h.invoke.mock.calls.some(c => c[0] === 'agent.send')).toBe(false)
     h.invoke.mockClear()
-    expect(await h.abort()).toMatchObject({ phase: 'not-sent', errorCode: 'scope-unverified' })
-    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['session.state'])
+    h.invoke.mockRejectedValueOnce(new Error('No actual selected stop target'))
+    expect(await h.abort()).toMatchObject({ phase: 'not-sent', errorCode: 'preparation-failed' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['agent.abort'])
     expect(h.invoke).not.toHaveBeenCalledWith('agent.abort', {})
   })
 
@@ -684,9 +713,8 @@ describe('connection-scoped native conversation', () => {
     await h.select(target(2, '/b')); await h.select(target(3))
     h.invoke.mockClear(); h.prepare.mockClear(); h.validateTarget.mockClear()
     expect(await h.abort(target(3))).toMatchObject({ phase: 'accepted', target: target(3) })
-    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['session.state', 'agent.abort'])
-    expect(h.invoke).toHaveBeenCalledWith('session.state', { target: target(3) })
-    expect(h.invoke).toHaveBeenCalledWith('agent.abort', { target: target(3), expectedBackendId: 'real-backend' })
+    expect(h.invoke.mock.calls.map(c => c[0])).toEqual(['agent.abort'])
+    expect(h.invoke).toHaveBeenCalledWith('agent.abort', { target: target(3) })
     expect(h.prepare).not.toHaveBeenCalled(); expect(h.validateTarget).not.toHaveBeenCalled()
   })
 
@@ -711,10 +739,7 @@ describe('connection-scoped native conversation', () => {
     expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.send')).toHaveLength(1)
     // A matched explicit abort remains usable after unknown input delivery.
     expect(await h.abort()).toMatchObject({ phase: 'accepted' })
-    expect(h.invoke).toHaveBeenCalledWith('agent.abort', {
-      target: target(),
-      expectedBackendId: 'real-backend'
-    })
+    expect(h.invoke).toHaveBeenCalledWith('agent.abort', { target: target() })
     h.invoke.mockImplementation(normal)
     expect(await h.send(target(), 'explicit next message')).toMatchObject({ phase: 'accepted' })
     expect(h.invoke.mock.calls.filter(c => c[0] === 'agent.send').map(([, p]) => p)).toEqual([

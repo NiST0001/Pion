@@ -115,7 +115,6 @@ fn recording_natural_exit_drains_final_output_and_never_auto_reopens() {
     assert!(wire.reply(&mut terminal, first, 42, json!({"kind":"output","terminalId":"owned-a",
         "sequence":2,"reset":true,"exitCode":null,"cursor":null,"data":"A"})));
     wire.drive(&mut terminal, true, Some((CWD, size)));
-    // The idle rate limit also applies after a successful pull.
     if wire.0.len() == first + 1 {
         terminal.current_mut(CWD).unwrap().next_read = Instant::now();
         wire.drive(&mut terminal, true, Some((CWD, size)));
@@ -129,4 +128,115 @@ fn recording_natural_exit_drains_final_output_and_never_auto_reopens() {
     assert!(!terminal.input(CWD, "C"));
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert_eq!(wire.0.len(), read + 1);
+}
+
+#[test]
+fn large_escaped_paste_frames_preserve_bytes_and_one_write_flight() {
+    let (mut terminal, mut wire, size) = opened();
+    terminal.current_mut(CWD).unwrap().next_read = Instant::now() + Duration::from_secs(3600);
+    let paste = format!("\x1b[200~{}\x1b[201~", "λ🙂\n\r\t\x01\"\\".repeat(100_000));
+    assert!(terminal.input(CWD, &paste));
+    let mut sent = String::new();
+    while !terminal.current(CWD).unwrap().input.is_empty() {
+        wire.drive(&mut terminal, true, Some((CWD, size)));
+        let index = wire.0.len() - 1;
+        let params = &wire.0[index];
+        assert_eq!(params["operation"], "write");
+        let frame = json!({"kind":"request","id":index as u64 + 1,"method":"business.request","params":params});
+        assert!(pion_native_dev::agent_wire::encode(&frame).is_ok());
+        sent.push_str(params["args"]["data"].as_str().unwrap());
+        wire.drive(&mut terminal, true, Some((CWD, size)));
+        assert_eq!(wire.0.len(), index + 1);
+        wire.reply(&mut terminal, index, 42, json!({"kind":"written","terminalId":"owned-a"}));
+    }
+    assert_eq!(sent, paste);
+    assert!(wire.0.iter().filter(|r| r["operation"] == "write").count() > 1);
+}
+
+#[test]
+fn failed_write_keeps_unsent_suffix_without_resending_called_chunk() {
+    let (mut terminal, mut wire, size) = opened();
+    terminal.current_mut(CWD).unwrap().next_read = Instant::now() + Duration::from_secs(3600);
+    let input = "🙂\x01".repeat(400_000);
+    assert!(terminal.input(CWD, &input));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    let index = wire.0.len() - 1;
+    let called = wire.0[index]["args"]["data"].as_str().unwrap().to_owned();
+    wire.reply(&mut terminal, index, 42, json!({"kind":"failed"}));
+    let suffix = terminal.current(CWD).unwrap().input.clone();
+    assert_eq!(format!("{called}{suffix}"), input);
+    assert!(!suffix.is_empty());
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert_eq!(wire.0.len(), index + 1);
+    assert!(terminal.input(CWD, "next"));
+    assert_eq!(terminal.current(CWD).unwrap().input, format!("{suffix}next"));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert_eq!(wire.0.len(), index + 2);
+    assert!(format!("{suffix}next").starts_with(wire.0[index + 1]["args"]["data"].as_str().unwrap()));
+}
+
+#[test]
+fn read_and_close_failure_allow_explicit_actions_without_busy_retry() {
+    let (mut terminal, mut wire, size) = opened();
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    let read = wire.0.len() - 1;
+    let session = terminal.current_mut(CWD).unwrap();
+    assert!(session.vt.output(serde_json::from_value(json!({"kind":"output","terminalId":"owned-a",
+        "sequence":1,"reset":true,"exitCode":null,"cursor":null,"data":"kept"})).unwrap()));
+    wire.reply(&mut terminal, read, 42, json!({"kind":"failed"}));
+    assert_eq!(terminal.current(CWD).unwrap().vt.grid().rows[0][0].c, 'k');
+    assert_eq!(terminal.current(CWD).unwrap().notice, Some(READ_FAILED));
+    assert!(terminal.accepts_input(CWD));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert_eq!(wire.0.len(), read + 1);
+    terminal.request_close(CWD);
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    let close = wire.0.len() - 1;
+    assert_eq!(wire.0[close]["operation"], "close");
+    wire.reply(&mut terminal, close, 42, json!({"kind":"failed"}));
+    assert!(!terminal.current(CWD).unwrap().vt.closed);
+    assert!(terminal.input(CWD, "x"));
+    terminal.request_close(CWD);
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert_eq!(wire.0.last().unwrap()["operation"], "close");
+}
+
+#[test]
+fn unadmitted_frame_stays_queued_until_explicit_input() {
+    let (mut terminal, _, size) = opened();
+    terminal.current_mut(CWD).unwrap().next_read = Instant::now() + Duration::from_secs(3600);
+    assert!(terminal.input(CWD, "λ\x1b[201~"));
+    terminal.drive(true, Some((CWD, size)), Instant::now(), &mut |_| None);
+    assert_eq!(terminal.current(CWD).unwrap().input, "λ\x1b[201~");
+    let mut wire = Recording::default();
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert!(wire.0.is_empty());
+    assert!(terminal.input(CWD, "next"));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    wire.last("write", json!({"terminalId":"owned-a","data":"λ\x1b[201~next"}));
+}
+
+#[test]
+fn snapshot_recovers_on_reopen_and_accepts_more_than_legacy_session_limit() {
+    let mut terminal = TerminalModel::new(42, true);
+    let mut wire = Recording::default();
+    let size = Size::bounded(80, 24);
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    wire.reply(&mut terminal, 0, 42, json!({"kind":"failed"}));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert_eq!(wire.0.len(), 1);
+    wire.drive(&mut terminal, false, None);
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    let rows: Vec<_> = (0..24).map(|i| json!({"terminalId":format!("owned-{i}"),
+        "cwd":format!("/fixture/{i}"),"shell":"fixture","sequence":0,"exitCode":null})).collect();
+    assert!(wire.reply(&mut terminal, 1, 42, json!({"kind":"snapshot","available":true,"terminals":rows})));
+    assert_eq!(terminal.sessions.len(), 24);
+    let s = terminal.sessions.get_mut("owned-0").unwrap();
+    s.read_failed = true;
+    s.notice = Some(READ_FAILED);
+    terminal.request_open("/fixture/0", size);
+    wire.drive(&mut terminal, true, Some(("/fixture/0", size)));
+    let snapshot = wire.0.iter().rposition(|r| r["operation"] == "snapshot").unwrap();
+    assert!(wire.reply(&mut terminal, snapshot, 42, json!({"kind":"snapshot","available":true,"terminals":rows})));
+    assert!(!terminal.current("/fixture/0").unwrap().read_failed);
 }

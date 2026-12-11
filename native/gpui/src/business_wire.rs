@@ -2,16 +2,61 @@
 #[cfg(test)]
 #[path = "business_wire_tests.rs"]
 mod tests;
-use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+use std::{cell::Cell, collections::{BTreeMap, VecDeque}, rc::Rc};
 use serde_json::{json, Value};
 use crate::{agent_wire::{AgentMethod, Response}, conversation_state::ConversationTarget};
 const MAX: u64 = 9_007_199_254_740_991;
+
+/// Latest explicit read intent. Retired transport keeps its real slot until settlement.
+#[derive(Default)]
+pub struct PanelReadQueue {
+    generation: u64,
+    reads: VecDeque<(&'static str, Value)>,
+    flight: Option<u64>,
+}
+impl PanelReadQueue {
+    pub fn new() -> Self { Self::default() }
+    pub fn restart(&mut self, reads: impl IntoIterator<Item = (&'static str, Value)>) {
+        self.generation = self.generation.saturating_add(1);
+        self.reads = reads.into_iter().collect();
+    }
+    pub fn push_front(&mut self, operation: &'static str, args: Value) {
+        self.reads.push_front((operation, args));
+    }
+    pub fn next(&mut self, state: &mut BusinessPanelState) -> Option<BusinessRequest> {
+        if self.flight.is_some() || state.busy() { return None; }
+        let (operation, args) = self.reads.front()?;
+        let request = state.request(operation, args.clone())?;
+        self.reads.pop_front();
+        self.flight = Some(self.generation);
+        Some(request)
+    }
+    /// Settlement releases only the completed flight; explicit later reads stay queued.
+    pub fn settled(&mut self, _ok: bool) -> bool {
+        self.flight.take() == Some(self.generation)
+    }
+    pub fn retire(&mut self) {
+        self.generation = self.generation.saturating_add(1);
+        self.reads.clear();
+    }
+    pub fn is_empty(&self) -> bool { self.reads.is_empty() && self.flight.is_none() }
+}
 #[derive(Clone, Debug)]
 pub struct BusinessRequest { pub ticket: u64, pub method: AgentMethod, pub params: Value }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BusinessScope { pub target: Option<ConversationTarget>, pub epoch: u64, pub selection: u64, pub active: bool }
 struct Pending { scope: BusinessScope, operation: String, params: Value, revision: u64 }
 pub struct BusinessReply { pub operation: String, pub payload: Value, pub current: bool, pub error: bool }
+impl BusinessReply {
+    /// A successful writer may have no display snapshot. Reads never acknowledge writes.
+    pub fn operation_completed(&self) -> bool {
+        !self.error && self.payload["operationCompleted"] == true && matches!(self.operation.as_str(),
+            "setModel" | "setThinking" | "setProviderVisible" | "setSubagentSettings" | "setSubagentDefaults" | "addProvider"
+            | "theme.set" | "display.set" | "session.set" | "update" | "policy.set" | "policy.reset"
+            | "trust.set" | "question.set" | "plan.set" | "yolo.set"
+            | "verification.start" | "verification.cancel" | "verification.policy.set" | "verification.repair")
+    }
+}
 pub struct BusinessPanelState {
     domain: &'static str, tickets: Rc<Cell<u64>>, scope: BusinessScope,
     revision: u64, pending: BTreeMap<u64, Pending>,
@@ -33,7 +78,7 @@ impl BusinessPanelState {
                 && p.revision == self.revision && p.params == request.params)
     }
     pub fn request(&mut self, operation: &str, args: Value) -> Option<BusinessRequest> {
-        if self.busy() || !self.scope.active || self.scope.epoch == 0 || self.scope.selection == 0 || self.revision >= MAX { return None; }
+        if self.busy() || !self.scope.active || self.scope.epoch == 0 || (self.scope.target.is_some() && self.scope.selection == 0) || self.revision >= MAX { return None; }
         let ticket = self.tickets.get().checked_add(1).filter(|n| *n <= MAX)?;
         self.revision += 1;
         let params = json!({"domain":self.domain,"operation":operation,"target":self.scope.target.as_ref().map(|t|t.wire(self.scope.selection)),"args":args,"intentRevision":ticket});
@@ -47,11 +92,29 @@ impl BusinessPanelState {
         let p = self.pending.remove(&response.ticket)?;
         let current = p.scope == self.scope && self.scope.active && p.revision == self.revision;
         let value = match &response.result { Ok(value) => value, Err(_) => return Some(BusinessReply { operation: p.operation, payload: Value::Null, current, error: true }) };
-        let valid = value["domain"] == p.params["domain"] && value["operation"] == p.params["operation"]
-            && value["target"] == p.params["target"] && value["intentRevision"] == p.params["intentRevision"];
-        Some(BusinessReply { operation: p.operation, payload: if valid { value["payload"].clone() } else { Value::Null }, current, error: !valid })
+        let payload = value.get("payload").cloned();
+        let error = payload.is_none();
+        Some(BusinessReply { operation: p.operation, payload: payload.unwrap_or(Value::Null), current, error })
     }
     /// Synchronous proof of no transport admission, never a timeout substitute.
     pub fn rejected(&mut self, ticket: u64) { self.pending.remove(&ticket); }
     pub fn owner_closed(&mut self, epoch: u64) { self.pending.retain(|_, p| p.scope.epoch != epoch); }
+}
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    #[test]
+    fn completion_marker_is_only_a_successful_writer_receipt() {
+        for operation in ["setModel", "setThinking", "theme.set", "plan.set", "verification.start"] {
+            let mut reply = BusinessReply { operation: operation.into(), payload: json!({"operationCompleted":true}), current: true, error: false };
+            assert!(reply.operation_completed());
+            reply.error = true;
+            assert!(!reply.operation_completed());
+        }
+        for operation in ["snapshot", "pageSnapshot", "mode.get", "read", "verification.list"] {
+            let reply = BusinessReply { operation: operation.into(), payload: json!({"operationCompleted":true}), current: true, error: false };
+            assert!(!reply.operation_completed());
+        }
+    }
 }

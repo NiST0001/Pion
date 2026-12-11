@@ -1,0 +1,839 @@
+{
+  "id": "S45",
+  "name": "UI数学shader与约束",
+  "files": [
+    {
+      "file": "native/raytrace/src/shaders/chat_geometry.wgsl",
+      "lines": 145,
+      "sha256": "a047b2776630b4bd3a4654a8608e895ef66a2b4cdefe63e70e6a0ac457d3a38b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 145,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/shaders/chat_hit.wgsl",
+      "lines": 136,
+      "sha256": "336b5c302990f4701990544ed60cf07372658c5aed6b55b3520675b268adecd8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 136,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/dawn_procedural.wgsl",
+      "lines": 716,
+      "sha256": "65d8d9befd7502a49f2f0b3309c38348b41886df818268331d829028d4e28127",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 716,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/dot_matrix.wgsl",
+      "lines": 44,
+      "sha256": "ce1c6df773a75d6c7d2855ecad28b278a873e010d6df4f4b43c13a050f6b0b75",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 44,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_area.wgsl",
+      "lines": 382,
+      "sha256": "6d22754868b8c609fe7cdae1262c9c9d4e85de087535c9c807f3c5a35953da6a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 382,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_background.wgsl",
+      "lines": 59,
+      "sha256": "97f71194388d97e389c8ac536719f1b8f20e598e61b159f8d2ab42b6b46769b5",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 59,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_core.wgsl",
+      "lines": 221,
+      "sha256": "63106dffb310fa11249ec1131fcb072e874a0d6836dffc4c4f1bd956acd3e409",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 221,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_direct_visibility.wgsl",
+      "lines": 471,
+      "sha256": "9778c066a6b27139e545b4f81eb03e57336ceb8911a1ca640e6f7f1ecb77d576",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 471,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_frost.wgsl",
+      "lines": 227,
+      "sha256": "5c84255e66a5fbaa267acb8aff80c0862f96d30dc094c4b4648a5b2b81e28eab",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 227,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_geometry.wgsl",
+      "lines": 206,
+      "sha256": "301ca4b050fed8682a59a402d32407a5a3837abb92963a945195fac3fc61ebc2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 206,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_mount.wgsl",
+      "lines": 60,
+      "sha256": "677fbb3629d40bc15d98492d79c697873700c606230ac4c2839f97edb206ee7c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 60,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/lens_screen.wgsl",
+      "lines": 584,
+      "sha256": "75672597a6b4273b3a7fafa3ceb163549cb1c5e8b529666e71d1ae3e51a58863",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 584,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/light_support.wgsl",
+      "lines": 247,
+      "sha256": "8e9ec653ceb7cc27cca730df04bbf97398e01c52f5cc8fe28465e746c7c7e394",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 247,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/media_sample.wgsl",
+      "lines": 29,
+      "sha256": "f4eaed03013ff1aba4fcbf18dd46341da5b30bbc4e514177400d1ae4062b32ac",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 29,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/panel.wgsl",
+      "lines": 59,
+      "sha256": "9d113e49dd6ad4fd185f2d725a94b79380d1e7e7f85f8339bbbc185c8268f1f3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 59,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/resolve.wgsl",
+      "lines": 485,
+      "sha256": "54edff79262872cf10f11a872f90ff0da13e71b06b34d3ea664d04c714525424",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 485,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/shaders/ui_material.wgsl",
+      "lines": 21,
+      "sha256": "1caa25e8f9811b847d9be3556565a4cec6e20f548339f05cf897d1768e2d16d2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 21,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/examples/materials.rs",
+      "lines": 15,
+      "sha256": "4166045f9683c665ae833932891dee8bf3bd268a441a6a0ea9f1bef363c3e708",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 15,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/examples/scene.rs",
+      "lines": 31,
+      "sha256": "c90df506a0fd112d4b25bd2210fdd63c430d5db354a4cdec65fd25be37dd20e0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 31,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/animation.rs",
+      "lines": 333,
+      "sha256": "75d155763eea4be22260c0553660de7d1498c7330a227bb213cac5922bea2b4e",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 333,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/color.rs",
+      "lines": 81,
+      "sha256": "ea5bd278886eb9f03a6b5730efcb15d064ee1d0e4342636391fcae78bb514277",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 81,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/effects/appearance.rs",
+      "lines": 77,
+      "sha256": "d84f28aed877b37f219d5361e5156f636d8d521896497307d5efd6f6a3b7526e",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 77,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/effects/bezier.rs",
+      "lines": 191,
+      "sha256": "53afcd1e03b7259672511d14df4aeaed4c6bd6415e263670884afca3ed02bb72",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 191,
+      "candidates": [
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if points.len() < 4 || (points.len()-1)%3 != 0 || points.iter().any(|p| !p.is_finite()) { return None; }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let previous = index.checked_sub(1).map(|i| self.knots[i].position);"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if index >= self.knots.len() || !target.is_finite() || self.knots.iter().any(|k| !finite(k)) { return false; }"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if candidate.knots.iter().any(|k| !finite(k)) { return false; }"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if index >= self.knots.len() || self.knots.iter().any(|k| !finite(k)) { return false; }"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if candidate.knots.iter().any(|k| !finite(k)) { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/effects/curve.rs",
+      "lines": 307,
+      "sha256": "e9136cc1c7b1fff904a92cbce04b19264b641db214f60438be2b8d87d0783ef1",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 307,
+      "candidates": [
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !n.energy.is_finite() || !n.width_scale.is_finite() || n.width_scale < 0.0) { return None; }"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !length.is_finite() || length <= 0.0 { return None; }"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if steps == 0 { return None; }"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !lane.is_finite() || !(0.0..=1.0).contains(&lane) { return None; }"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if positions.len() != self.nodes.len() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/effects/fog.rs",
+      "lines": 52,
+      "sha256": "8471dced150cf64a356223f3da54474c560b40badcc4df20e704dc103c59e27b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 52,
+      "candidates": [
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !config.noise_scale.is_finite() || config.noise_scale <= 0.0 || config.lobes == 0 { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/effects/geometry.rs",
+      "lines": 32,
+      "sha256": "d67fc6b1e81198ff21d0b7b777323c4d626d68f6e057883bbd52fc2bae87de2e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 32,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "!n.is_finite() || *n <= 0.0 || *n > 1_000_000.0) { return None; }"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !scale.is_finite() || !offset.is_finite() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/effects/light.rs",
+      "lines": 26,
+      "sha256": "ebf617239429715d2cbb1e474e05bac6dc2fc330921db0b401fc430d39094d4a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 26,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/effects/mod.rs",
+      "lines": 17,
+      "sha256": "2e7302bd7b291fb1084efcfd445716230d3e5af1d24e6ff75573ae0a47891d1e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 17,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/effects/motion.rs",
+      "lines": 125,
+      "sha256": "0c84b711163e9fac97e0277cdf2e91c313f488651092ac728586f43f60f02f38",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 125,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/effects/particle.rs",
+      "lines": 56,
+      "sha256": "ae4602c1adca279314ccb3d782a2b8d623c07aa896243596311880fe5fb78342",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 56,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/effects/ribbon_surface.rs",
+      "lines": 51,
+      "sha256": "3d077718b0ca7e072a120a66c09a2924abfff493eae9337f1c35d261cf494a05",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 51,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !left.is_valid() || !right.is_valid() || left.knots.len() != right.knots.len() { return None; }"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !u.is_finite() || !v.is_finite() { return None; }"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !v.is_finite() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/effects/scene.rs",
+      "lines": 71,
+      "sha256": "da575538dd7a1fa08c66d1ad82cbed41e78d37c84cbab508da78dfc0ebbc7cf5",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 71,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/effects/tidal.rs",
+      "lines": 446,
+      "sha256": "7bef742c7bf05bfa4d42830c059a54ccce50b94bad0016b1020ff5d0e5d72f39",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 446,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/lib.rs",
+      "lines": 16,
+      "sha256": "9ab1875aaa3962902d4752742611e55898bdc517fc8e59744cebf6f60c62c954",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 16,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub use ramp::{RampInterpolation, RampStop, ScalarRamp, MAX_RAMP_STOPS};"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/material.rs",
+      "lines": 78,
+      "sha256": "88b3317bd7c1c5d9f90ef5e3aecce05044b9997d290d2bcadca3b1c0d35007cc",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 78,
+      "candidates": []
+    },
+    {
+      "file": "native/ui/src/ramp.rs",
+      "lines": 221,
+      "sha256": "e0c83a667b959de8a3fbdcf2b9c73fb952a103c6384526395ea240bdddf7a334",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 21,
+      "start": 1,
+      "end": 221,
+      "candidates": [
+        {
+          "line": 3,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub const MAX_RAMP_STOPS: usize = 8;"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "stops: [RampStop; MAX_RAMP_STOPS],"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let mut stops = [EMPTY; MAX_RAMP_STOPS];"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if !(2..=MAX_RAMP_STOPS).contains(&stops.len()) || stops.iter().any(|stop| stop.id >= next_id) { return None; }"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let mut storage = [EMPTY; MAX_RAMP_STOPS]; storage[..stops.len()].copy_from_slice(stops);"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ramp.validate().then_some(ramp)"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !position.is_finite() || !value.is_finite() { return false; }"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(index) = self.stops().iter().position(|stop| stop.id == id) else { return false; };"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.stops[index].position == position && self.stops[index].value == value { return false; }"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if !position.is_finite() || !value.is_finite() || self.len == MAX_RAMP_STOPS { return None; }"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.stops().iter().any(|stop| (stop.position - position).abs() < MIN_SPACING) { return None; }"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let next_id = id.checked_add(1)?;"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if id == 0 || id == 1 { return false; }"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(index) = self.stops().iter().position(|stop| stop.id == id) else { return false; };"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.interpolation == mode { return false; }"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate(&self) -> bool {"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if !(2..=MAX_RAMP_STOPS).contains(&self.len) { return false; }"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| stops[self.len - 1].id != 1 || stops[self.len - 1].position != 1.0 { return false; }"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| stops[..i].iter().any(|other| other.id == stop.id) { return false; }"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if i > 0 && stop.position - stops[i - 1].position < MIN_SPACING { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/replay_atlas.rs",
+      "lines": 113,
+      "sha256": "3c2825676ef36fe94c8f3b050662562904e933b8ccf9c3528cbfa6c9dd8b24a8",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 113,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub const MAX_LOCAL_BYTES: u64 = 16 * 1024 * 1024;"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "bytes != 0 && bytes <= MAX_LOCAL_BYTES"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let bytes = (u64::from(width) * u64::from(height)).checked_mul(BYTES_PER_PIXEL)?;"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let foreground_y = lower_h.checked_add(topbar_h)?;"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let size = [lower_w.max(topbar_w).max(foreground_w), foreground_y.checked_add(foreground_h)?];"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/scroll.rs",
+      "lines": 127,
+      "sha256": "ccc9ff60453f1cd0cd5cfcafe814219f2fee4c71b89de214ddaf3df8904ca515",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 127,
+      "candidates": [
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !min.is_finite() || !max.is_finite() || min > max || (min == self.min && max == self.max) { return false; }"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !position.is_finite() { return false; }"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !delta.is_finite() || delta == 0.0 { return false; }"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !next.is_finite() { return false; }"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !dt_seconds.is_finite() || dt_seconds <= 0.0 || !self.is_animating() { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/sidebar.rs",
+      "lines": 240,
+      "sha256": "ea7c24326638acb6076cc2ba0afcd1bfbee23ba9338d74522dc36d0d9695e853",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 240,
+      "candidates": [
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        }
+      ]
+    },
+    {
+      "file": "native/ui/src/value_range.rs",
+      "lines": 30,
+      "sha256": "0ea6ae83232cc5ea48c2dbce2ccbd4a4b81a0b1582ae80746132aa85a759d2e0",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 30,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !self.step.is_finite() || self.max <= self.min || self.step <= 0.0 { return None; }"
+        }
+      ]
+    }
+  ]
+}

@@ -32,7 +32,7 @@ pub struct ChatScope {
 impl ChatScope {
     fn valid(&self) -> bool {
         self.connection > 0 && self.selection > 0 && self.backend > 0 && self.branch > 0
-            && [&self.cwd, &self.session_path].iter().all(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= 4096)
+            && [&self.cwd, &self.session_path].iter().all(|s| !s.is_empty() && !s.contains('\0'))
     }
     fn same_session(&self, other: &Self) -> bool { self.cwd == other.cwd && self.session_path == other.session_path }
 }
@@ -41,7 +41,7 @@ pub enum EntryId { Sdk(String), Live(String), Synthetic(String) }
 impl EntryId {
     fn valid(&self) -> bool {
         let text = match self { Self::Sdk(s) | Self::Live(s) | Self::Synthetic(s) => s };
-        !text.is_empty() && !text.contains('\0') && text.encode_utf16().count() <= 512
+        !text.is_empty()
             && (!matches!(self, Self::Synthetic(_)) || text.starts_with("synthetic:"))
     }
 }
@@ -54,16 +54,17 @@ pub struct Entry {
     pub truncated: bool,
 }
 impl Entry {
-    fn valid(&self) -> bool { self.id.valid() && self.text.len() <= 256 * 1024 }
+    fn valid(&self) -> bool { self.id.valid() }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ThinkingSummarySource { OpenAiResponses, CodexResponses }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThinkingSummarySource { OpenAiResponses, CodexResponses, Provider(String) }
 
 impl ThinkingSummarySource {
     pub fn label(self) -> &'static str {
         match self {
             Self::OpenAiResponses => "OpenAI",
             Self::CodexResponses => "OpenAI Codex",
+            Self::Provider(_) => "提供商",
         }
     }
 }
@@ -81,16 +82,13 @@ impl ThinkingSummary {
     pub(crate) fn from_message(message: &serde_json::Value) -> Option<Self> {
         if message["role"].as_str() != Some("assistant") { return None; }
         let receipt = message.get(Self::FIELD)?;
-        if receipt.as_object()?.len() != 3 { return None; }
         let source = match receipt["source"].as_str()? {
             "openai-responses" => ThinkingSummarySource::OpenAiResponses,
             "openai-codex-responses" => ThinkingSummarySource::CodexResponses,
-            _ => return None,
+            source => ThinkingSummarySource::Provider(source.to_owned()),
         };
         let text = receipt["text"].as_str()?;
         let partial = receipt["partial"].as_bool()?;
-        // Keep in sync with NATIVE_THINKING_SUMMARY_BYTES in the wire contract.
-        if text.len() > 8 * 1024 { return None; }
         Some(Self { source, text: text.to_owned(), partial })
     }
 
@@ -124,10 +122,22 @@ pub struct RestoreTicket { scope: ChatScope, gesture: u64, token: u64, anchor: R
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryError { ReadFailed, InvalidSnapshot }
 
+/// Display-only USD estimate from the actual assistant message usage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MessageCost(pub f64);
+impl MessageCost {
+    pub fn from_message(message: &serde_json::Value) -> Option<Self> {
+        if message["role"].as_str() != Some("assistant") || message.get("parentToolCallId").is_some_and(|v| !v.is_null()) { return None; }
+        let total = message.get("usage")?.get("cost")?.get("total")?.as_f64()?;
+        (total.is_finite() && total >= 0.).then_some(Self(if total == 0. { 0. } else { total }))
+    }
+}
+
 #[derive(Clone)]
 pub struct ChatState {
     scope: ChatScope, entries: Frozen<Vec<Entry>>, draft: String, render_keys: Frozen<BTreeMap<EntryId, u64>>,
     times: Frozen<BTreeMap<EntryId, MessageTime>>,
+    costs: Frozen<BTreeMap<EntryId, MessageCost>>,
     thinking_summaries: Frozen<BTreeMap<EntryId, ThinkingSummary>>,
     assistant_errors: Frozen<BTreeMap<EntryId, &'static str>>,
     // Local display counters; none of these are SDK entry IDs, clocks or revisions.
@@ -141,7 +151,7 @@ pub struct ChatState {
 impl ChatState {
     pub fn new(scope: ChatScope) -> Result<Self, &'static str> {
         if !scope.valid() { return Err("invalid display scope"); }
-        Ok(Self { scope, entries: Frozen::default(), draft: String::new(), render_keys: Frozen::default(), times: Frozen::default(), thinking_summaries: Frozen::default(), assistant_errors: Frozen::default(), serial: 0, live_revision: 0,
+        Ok(Self { scope, entries: Frozen::default(), draft: String::new(), render_keys: Frozen::default(), times: Frozen::default(), costs: Frozen::default(), thinking_summaries: Frozen::default(), assistant_errors: Frozen::default(), serial: 0, live_revision: 0,
             live_versions: BTreeMap::new(), pending: BTreeMap::new(), latest_history: None,
             history_loaded: false, history_error: None, has_newer: false, stable_window: None,
             anchor: None, follow: false, gesture: 0, restore: None })
@@ -166,6 +176,18 @@ impl ChatState {
             if self.live_versions.contains_key(id) { errors.insert(id.clone(), *detail); }
         }
         self.assistant_errors = errors.into();
+    }
+    pub fn message_cost(&self, id: &EntryId) -> Option<MessageCost> { self.costs.get(id).copied() }
+    pub(crate) fn apply_cost(&mut self, scope: &ChatScope, id: &EntryId, cost: MessageCost) {
+        if scope != &self.scope || !self.entries.iter().any(|row| &row.id == id && row.role == Role::Assistant) { return; }
+        self.stable_window = None;
+        self.costs.insert(id.clone(), cost);
+    }
+    pub(crate) fn apply_history_costs(&mut self, costs: BTreeMap<EntryId, MessageCost>, source_changed: bool) {
+        if source_changed { self.costs.retain(|id, _| self.live_versions.contains_key(id)); }
+        for (id, cost) in costs {
+            if !self.live_versions.contains_key(&id) || !self.costs.contains_key(&id) { self.costs.insert(id, cost); }
+        }
     }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
     pub(crate) fn apply_thinking_summary(&mut self, scope: &ChatScope, id: &EntryId, summary: ThinkingSummary) {
@@ -221,9 +243,6 @@ impl ChatState {
     pub fn follows_end(&self) -> bool { self.follow && !self.has_newer }
     pub fn apply_live_batch(&mut self, scope: &ChatScope, batch: Vec<(u64, Entry)>) -> Result<(), &'static str> {
         if scope != &self.scope { return Err("stale display batch"); }
-        if batch.len() > 2048 || batch.iter().map(|(_, entry)| entry.text.len()).try_fold(0usize, |total, bytes| total.checked_add(bytes)).is_none_or(|bytes| bytes > 1024 * 1024) {
-            return Err("display batch budget");
-        }
         // This transaction copies display data only; it owns no execution or billing state.
         let mut staged = self.clone();
         for (revision, entry) in batch {
@@ -251,12 +270,12 @@ impl ChatState {
             // Branch/backend changes retire old display evidence as well.
             self.times = Frozen::default();
             self.thinking_summaries = Frozen::default();
+            self.costs = Frozen::default();
             self.assistant_errors = Frozen::default();
         }
         Ok(())
     }
     pub fn begin_history(&mut self) -> Result<HistoryTicket, &'static str> {
-        if self.pending.len() >= 8 { return Err("history requests still pending"); }
         let ticket = HistoryTicket { scope: self.scope.clone(), token: self.serial()?, live_revision: self.live_revision };
         self.pending.insert(ticket.token, ticket.clone()); self.latest_history = Some(ticket.clone());
         Ok(ticket)
@@ -356,6 +375,7 @@ impl ChatState {
         }
         self.live_versions.retain(|id, _| render_keys.contains_key(id));
         self.times.retain(|id, _| render_keys.contains_key(id));
+        self.costs.retain(|id, _| render_keys.contains_key(id));
         self.thinking_summaries.retain(|id, _| render_keys.contains_key(id));
         self.assistant_errors.retain(|id, _| render_keys.contains_key(id));
         self.render_keys = render_keys.into(); self.serial = serial;
@@ -405,6 +425,8 @@ impl ChatState {
                 entry.text.clone_from(&history.text); entry.truncated = history.truncated;
             }
         }
+        let cost = self.costs.remove(live).or_else(|| self.costs.get(&sdk).copied());
+        if let Some(cost) = cost { self.costs.insert(sdk.clone(), cost); }
         let summary = ThinkingSummary::merge_verified(self.thinking_summaries.get(live), self.thinking_summaries.get(&sdk));
         self.thinking_summaries.remove(live);
         if let Some(detail) = self.assistant_errors.remove(live) { self.assistant_errors.insert(sdk.clone(), detail); }
@@ -459,6 +481,41 @@ mod tests {
     use super::*;
     fn scope(selection: u64) -> ChatScope { ChatScope { connection:1,selection,backend:1,branch:1,cwd:"/fixture".into(),session_path:"/fixture/a.jsonl".into() } }
     fn entry(id: &str, text: &str, final_body: bool) -> Entry { Entry {id:EntryId::Sdk(id.into()),role:Role::Assistant,text:text.into(),final_body,truncated:false} }
+    #[test]
+    fn public_summary_preserves_host_source_and_full_text_with_extra_metadata() {
+        let text = "公开摘要\u{0000}".repeat(2048);
+        let raw = serde_json::json!({"role":"assistant", "_pionThinkingSummary": {
+            "source":"future-provider", "text":text, "partial":false, "detail":true
+        }});
+        let summary = ThinkingSummary::from_message(&raw).unwrap();
+        assert_eq!(summary.source, ThinkingSummarySource::Provider("future-provider".into()));
+        assert_eq!(summary.text, text);
+        assert!(!summary.partial);
+        let mut user = raw;
+        user["role"] = serde_json::json!("user");
+        assert!(ThinkingSummary::from_message(&user).is_none());
+    }
+    #[test]
+    fn cost_metadata_uses_real_identity_and_preserves_live_over_old_history() {
+        let raw = |total| serde_json::json!({"role":"assistant","usage":{"cost":{"total":total}}});
+        assert_eq!(MessageCost::from_message(&raw(0.)), Some(MessageCost(0.)));
+        assert!(MessageCost::from_message(&raw(-1.)).is_none());
+        assert!(MessageCost::from_message(&serde_json::json!({"role":"user","usage":{"cost":{"total":1}}})).is_none());
+        let mut state = ChatState::new(scope(1)).unwrap();
+        let mut live = entry("unused", "same body", true); live.id = EntryId::Live("assistant".into());
+        state.apply_live(&scope(1), 1, live.clone()).unwrap();
+        let key = state.render_key(&live.id);
+        state.apply_cost(&scope(2), &live.id, MessageCost(9.));
+        assert!(state.message_cost(&live.id).is_none());
+        state.apply_cost(&scope(1), &live.id, MessageCost(0.25));
+        let sdk = EntryId::Sdk("actual-entry".into());
+        assert_eq!(state.bind_live(&scope(1), &live.id, sdk.clone()), Ok(true));
+        assert_eq!(state.message_cost(&sdk), Some(MessageCost(0.25)));
+        assert_eq!(state.render_key(&sdk), key);
+        state.apply_history_costs(BTreeMap::from([(sdk.clone(), MessageCost(0.))]), true);
+        assert_eq!(state.message_cost(&sdk), Some(MessageCost(0.25)));
+        assert!(state.message_cost(&live.id).is_none());
+    }
     #[test]
     fn timing_merge_preserves_keys_reading_and_defers_fragment_footer() {
         let mut state = ChatState::new(scope(1)).unwrap();
@@ -649,18 +706,26 @@ mod tests {
         assert_eq!(state.pending_history(), 0);
     }
     #[test]
-    fn batch_budget_and_exhausted_serial_leave_display_unchanged() {
+    fn exhausted_serial_leaves_display_unchanged() {
         let mut state = ChatState::new(scope(1)).unwrap();
         state.apply_live(&scope(1), 1, entry("a", "kept", false)).unwrap();
         let key = state.render_key(&EntryId::Sdk("a".into()));
-        assert!(state.apply_live_batch(&scope(1), vec![(2, entry("a", "candidate", true)); 2049]).is_err());
-        let large = entry("a", &"x".repeat(256 * 1024), true);
-        assert!(state.apply_live_batch(&scope(1), vec![(2, large); 5]).is_err());
         state.serial = u64::MAX;
         assert!(state.apply_live_batch(&scope(1), vec![(2, entry("a", "candidate", true)), (3, entry("b", "new", true))]).is_err());
         assert_eq!(state.entries(), &[entry("a", "kept", false)]);
         assert_eq!(state.render_key(&EntryId::Sdk("a".into())), key);
         assert_eq!(state.live_revision, 1);
+    }
+    #[test]
+    fn complete_display_text_and_pending_receipts_have_no_software_quota() {
+        let mut state = ChatState::new(scope(1)).unwrap();
+        let body = "x\0".repeat(300_000);
+        let batch = (1..=2050).map(|i| (i, entry(&format!("sdk-{i}"), if i == 1 { &body } else { "x" }, true))).collect();
+        state.apply_live_batch(&scope(1), batch).unwrap();
+        assert_eq!(state.entries().len(), 2050);
+        assert_eq!(state.entries()[0].text, body);
+        for _ in 0..12 { state.begin_history().unwrap(); }
+        assert_eq!(state.pending_history(), 12);
     }
     #[test]
     fn gesture_retires_restore_and_older_window_does_not_follow() {

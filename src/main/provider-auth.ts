@@ -105,7 +105,6 @@ export class ProviderAuthService {
   private async listAvailableModelsImpl(): Promise<ModelOption[]> {
     const runtime = await this.runtime()
     const models = runtime.getAvailableSnapshot()
-    if (models.length > 4096) throw new Error('可用模型目录过大')
     return models.map((model) => ({
       provider: model.provider,
       id: model.id,
@@ -175,7 +174,7 @@ export class ProviderAuthService {
     authType: ModelProviderAuthType,
     interaction: ProviderLoginInteraction
   ): Promise<void> {
-    const normalizedId = providerId.trim()
+    const normalizedId = providerId
     if (!normalizedId) throw new Error('请选择提供商')
     if (authType !== 'api_key' && authType !== 'oauth') throw new Error('不支持的认证方式')
 
@@ -243,7 +242,7 @@ export class ProviderAuthService {
   }
 
   private async logoutImpl(providerId: string): Promise<void> {
-    const normalizedId = providerId.trim()
+    const normalizedId = providerId
     if (!normalizedId) throw new Error('请选择提供商')
     const runtime = await this.runtime()
     if (!runtime.getProvider(normalizedId)) throw new Error(`未知提供商：${normalizedId}`)

@@ -139,7 +139,7 @@ describe('persistent usage preferences', () => {
     expect(await readdir(directory)).toEqual(['pion-settings.json'])
   })
 
-  it('retains successful publication and rejects retired adoption while shutdown waits for the original promise', async () => {
+  it('retains successful publication after owner retirement while shutdown waits for the original promise', async () => {
     const store = new AppSettings(file)
     const published = deferred()
     const release = deferred()
@@ -151,7 +151,7 @@ describe('persistent usage preferences', () => {
       await release.promise
     })
     const pending = store.setUsageBillingStartDay(25, () => { if (!current) throw new Error('retired') })
-    const rejected = expect(pending).rejects.toThrow('retired')
+    const completed = expect(pending).resolves.toBeUndefined()
     await published.promise
     let drained = false
     const closing = store.shutdown().then(() => { drained = true })
@@ -160,7 +160,7 @@ describe('persistent usage preferences', () => {
     expect(drained).toBe(false)
     await expect(store.setUsageBillingStartDay(2)).rejects.toThrow('closed')
     release.resolve()
-    await Promise.all([rejected, closing])
+    await Promise.all([completed, closing])
     expect(store.usageBillingStartDay).toBe(25)
     expect(drained).toBe(true)
   })

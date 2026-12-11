@@ -1,0 +1,1699 @@
+{
+  "id": "S26",
+  "name": "共享类型数据与产品限额",
+  "files": [
+    {
+      "file": "src/shared/app-metadata.ts",
+      "lines": 4,
+      "sha256": "843b9a0a3b769102ce75102452bfcc46aa575419b27c7da07b7dd00edb1b9ccb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 4,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/branches.ts",
+      "lines": 14,
+      "sha256": "4e05d83b8272bc76125455d08855fc264a8193495bcf762915ecadc19612e72c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 14,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/capabilities.ts",
+      "lines": 3,
+      "sha256": "d623b2608b0388753ad8f334cb318e6994f2aa521e4a61646dbfbb38cb5c7124",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 3,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/capability-item.ts",
+      "lines": 29,
+      "sha256": "a33c44b737a8a16e6e870511f6ada70976a67b227ec0c3a33ae0313fc2269aa6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 29,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/capability-settings.ts",
+      "lines": 90,
+      "sha256": "a15a5100980c315566f218e5d6a59193d725e0efb7214eac313dc3c7b8eb6805",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 90,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/computer-use-agent.ts",
+      "lines": 189,
+      "sha256": "e4e106f847ea1af1ff48d79942781b0ec40e8f19adb1429c0f33b69ac4253524",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 189,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const COMPUTER_USE_AGENT_LIMITS = Object.freeze({ maxRequestBytes: 12 * 1024, maxImageBytes: 8 * 1024 * 1024, maxModelEdge: 2000, maxModelBase64: 4.5 * 1024 * 1024, maxModelImageBytes: (4.5 * 1024 * 1024 / 4 - 1) * 3, maxRequests: 512, watchMs: 20_000 }"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function invalid(): never { throw new Error('Invalid ComputerUse Agent protocol') }"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "limit"
+          ],
+          "text": "frameId: token(r.frameId), scopeRevision: integer(r.scopeRevision, 0, Number.MAX_SAFE_INTEGER),"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "limit"
+          ],
+          "text": "width: integer(r.width, 1, COMPUTER_USE_AGENT_LIMITS.maxModelEdge), height: integer(r.height, 1, COMPUTER_USE_AGENT_LIMITS.maxModelEdge),"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "limit"
+          ],
+          "text": "imageHash: r.imageHash, imageBytes: integer(r.imageBytes, 1, COMPUTER_USE_AGENT_LIMITS.maxModelImageBytes) }"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "result.action = validateComputerUseAction(v.action, { id: result.frameId, width: COMPUTER_USE_AGENT_LIMITS.maxModelEdge, height: COMPUTER_USE_AGENT_LIMITS.maxModelEdge, createdAt: 0, scopeRevision: 0, captureScope: 'display', actualScope: 'display' })"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (new TextEncoder().encode(JSON.stringify(result)).byteLength > COMPUTER_USE_AGENT_LIMITS.maxRequestBytes) return invalid()"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!isComputerUseAgentTitle(title) || new TextEncoder().encode(title).byteLength > COMPUTER_USE_AGENT_LIMITS.maxRequestBytes) return invalid()"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseAgentResponse(value: unknown): ComputerUseAgentResponse {"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (Object.hasOwn(v, 'scopeRevision')) result.scopeRevision = integer(v.scopeRevision, 0, Number.MAX_SAFE_INTEGER)"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (Object.hasOwn(v, 'width')) result.width = integer(v.width, 1, COMPUTER_USE_AGENT_LIMITS.maxModelEdge)"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (Object.hasOwn(v, 'height')) result.height = integer(v.height, 1, COMPUTER_USE_AGENT_LIMITS.maxModelEdge)"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| image.data.length >= COMPUTER_USE_AGENT_LIMITS.maxModelBase64"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/computer-use-diagnostics.ts",
+      "lines": 41,
+      "sha256": "6b81646d7431e96fd0e1a863c8fbab815bc0534d1811e3d0359c6ede61dc5477",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 41,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/computer-use.ts",
+      "lines": 336,
+      "sha256": "bb1234607ab14011779d8c84b268630364d80b5882d2b5b51562db8992121c70",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 56,
+      "start": 1,
+      "end": 336,
+      "candidates": [
+        {
+          "line": 106,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const COMPUTER_USE_LIMITS = Object.freeze({"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxActions: 40,"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDurationMs: 10 * 60_000,"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxCaptures: 80,"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFrameBytes: 8 * 1024 * 1024,"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFramePixels: 8_000_000,"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxFrameEdge: 4096,"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTotalFrameBytes: 64 * 1024 * 1024,"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTotalFramePixels: 80_000_000,"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTextBytes: 4096,"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxActionBytes: 8192,"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxScrollDelta: 1200,"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxIdBytes: 256"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function invalid(): never { throw new Error('Invalid ComputerUse contract') }"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseRecord(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> {"
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "limit"
+          ],
+          "text": "function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): number {"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER ? value : invalid()"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const result = text(value, COMPUTER_USE_LIMITS.maxIdBytes)"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseOwner(value: unknown): ComputerUseOwner {"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseConsent(value: unknown): ComputerUseConsent {"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseCapability(value: unknown): ComputerUseCapability {"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseFrame(value: unknown): ComputerUseFrame {"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const result: ComputerUseFrame = { id: id(v.id), width: integer(v.width, 1, COMPUTER_USE_LIMITS.maxFrameEdge), height: integer(v.height, 1, COMPUTER_USE_LIMITS.maxFrameEdge), createdAt: monotonic(v.createdAt), scopeRevision: integer(v.scopeRevision), captureSc"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (result.width * result.height > COMPUTER_USE_LIMITS.maxFramePixels) return invalid()"
+        },
+        {
+          "line": 205,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseAction(value: unknown, frame: ComputerUseFrame): ComputerUseAction {"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return parseAction(value, validateComputerUseFrame(frame))"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "limit"
+          ],
+          "text": "result = { type: 'type', text: text(v.text, COMPUTER_USE_LIMITS.maxTextBytes) }; break"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "limit"
+          ],
+          "text": "result = { type: 'scroll', x: integer(v.x, 0, f.width - 1), y: integer(v.y, 0, f.height - 1), deltaX: integer(v.deltaX, -COMPUTER_USE_LIMITS.maxScrollDelta, COMPUTER_USE_LIMITS.maxScrollDelta), deltaY: integer(v.deltaY, -COMPUTER_USE_LIMITS.maxScrollDelta, COM"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (new TextEncoder().encode(JSON.stringify(result)).byteLength > COMPUTER_USE_LIMITS.maxActionBytes) return invalid()"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseReceipt(value: unknown): ComputerUseReceipt {"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseBudget(value: unknown): ComputerUseBudget {"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return { actions: integer(v.actions, 0, COMPUTER_USE_LIMITS.maxActions), captures: integer(v.captures, 0, COMPUTER_USE_LIMITS.maxCaptures), frameBytes: integer(v.frameBytes, 0, COMPUTER_USE_LIMITS.maxTotalFrameBytes), framePixels: integer(v.framePixels, 0, COM"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseStatus(value: unknown): ComputerUseStatus {"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const result: ComputerUseStatus = { ...inputDevelopment, ...dmaBufDevelopment, coordination, state: choice(v.state, ['disabled', 'preparing', 'awaiting-consent', 'observing', 'ready', 'acting', 'stopping', 'stopped', 'paused', 'quarantined']), revision: intege"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (Object.hasOwn(v, 'owner')) result.owner = validateComputerUseOwner(v.owner)"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (Object.hasOwn(v, 'consent')) result.consent = validateComputerUseConsent(v.consent)"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (Object.hasOwn(v, 'capability')) result.capability = validateComputerUseCapability(v.capability)"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (Object.hasOwn(v, 'frame')) result.frame = validateComputerUseFrame(v.frame)"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (Object.hasOwn(v, 'receipt')) result.receipt = validateComputerUseReceipt(v.receipt)"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return budget.captures >= COMPUTER_USE_LIMITS.maxCaptures"
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| budget.frameBytes >= COMPUTER_USE_LIMITS.maxTotalFrameBytes"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| budget.framePixels >= COMPUTER_USE_LIMITS.maxTotalFramePixels"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.state !== 'ready' || state.actualPending || state.consent?.capture !== true || state.capability?.capture !== true) return false"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseActRequest(value: unknown, frame: ComputerUseFrame): ComputerUseActRequest {"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const f = validateComputerUseFrame(frame)"
+        },
+        {
+          "line": 300,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const budget = validateComputerUseBudget(value)"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const bytes = integer(frameBytes, 1, COMPUTER_USE_LIMITS.maxFrameBytes)"
+        },
+        {
+          "line": 302,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const pixels = integer(framePixels, 1, COMPUTER_USE_LIMITS.maxFramePixels)"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateComputerUseBudget({ ...budget, captures: budget.captures + 1, frameBytes: budget.frameBytes + bytes, framePixels: budget.framePixels + pixels })"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const budget = validateComputerUseBudget(value)"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateComputerUseBudget({ ...budget, actions: budget.actions + 1 })"
+        },
+        {
+          "line": 310,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { return validateComputerUseFrame(value) } catch { return undefined }"
+        },
+        {
+          "line": 314,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { return validateComputerUseStatus(value) } catch { return undefined }"
+        },
+        {
+          "line": 329,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateComputerUseModelImage(value: unknown, frame: ComputerUseFrame): ComputerUseModelImage {"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const f = validateComputerUseFrame(frame)"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (frameId !== f.id || !(v.bytes instanceof Uint8Array) || !v.bytes.byteLength || v.bytes.byteLength > COMPUTER_USE_LIMITS.maxFrameBytes) return invalid()"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/conversation-timing.ts",
+      "lines": 61,
+      "sha256": "363a3ec07eb1cfa63e6d1b700353423b551119a41c95843ed632054ec188deeb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 61,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/external-link.ts",
+      "lines": 14,
+      "sha256": "9f975d67392351998097b862db10c12b4fbb8719a83954a4c0e63047f99567a9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 14,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !/^https?:\\/\\/[^/?#]+(?:[/?#]|$)/i.test(input) || /^https?:\\/\\/[^/?#]*@/i.test(input)) return false"
+        },
+        {
+          "line": 12,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { return false }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/git-commit-tree.ts",
+      "lines": 33,
+      "sha256": "247d53a1db49e692f0bbc3e2e920dd145e4bb72524bef3dbc63448bfded4cff8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 33,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/image-generation.ts",
+      "lines": 170,
+      "sha256": "2b208e1f524e559f05b1e0eaa0471e39b33af921616ebecdfa2cabc4613e3240",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 18,
+      "start": 1,
+      "end": 170,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('不支持的图片请求型号：请选择 Codex 官方别名、gpt-image-2.5-flare 或 gpt-image-2.5-sunburst；2.5 订阅兼容性未验证，不会自动降级。')"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REQUEST_DIMENSION = 4096"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REQUEST_PIXELS = 16_000_000"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REFERENCES = 5"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REFERENCE_PATH_LENGTH = 512"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REFERENCE_PATHS_LENGTH = 1600"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REFERENCE_BYTES = 8 * 1024 * 1024"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REFERENCE_TOTAL_BYTES = 16 * 1024 * 1024"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_IMAGE_REFERENCE_TOTAL_PIXELS = 16_000_000"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('图片质量必须是 auto、low、medium 或 high；不会自动改用其他质量。')"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !/^[1-9]\\d{0,3}x[1-9]\\d{0,3}$/.test(value)) return false"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& width <= MAX_IMAGE_REQUEST_DIMENSION && height <= MAX_IMAGE_REQUEST_DIMENSION"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& width * height <= MAX_IMAGE_REQUEST_PIXELS && Math.max(width, height) <= 3 * Math.min(width, height)"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('图片尺寸必须是 auto 或 宽x高（小写 x）；两边为 16 的倍数、每边不超过 4096、总计不超过 1600 万像素且长宽比不超过 3:1。请求尺寸不保证服务接受或精确输出。')"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateImageReferencePaths(value: unknown): string[] {"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(value)) throw new Error('参考图片必须是至多 5 个项目内相对 PNG/JPEG 路径。')"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(count) || count < 0 || count > MAX_IMAGE_REFERENCES) throw new Error('参考图片必须是至多 5 个项目内相对 PNG/JPEG 路径。')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| path.length > MAX_IMAGE_REFERENCE_PATH_LENGTH || /[\\\\\\x00-\\x1f\\x7f:<>\"|?*]/.test(path)) {"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/ipc.ts",
+      "lines": 24,
+      "sha256": "6bb383b55e146ce0c3cbb13c9343a4039e0229623e5c13878c04ec46fc1ef94b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 24,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/mcp.ts",
+      "lines": 146,
+      "sha256": "84e8554b47e5e362622434e79919c6f7f33e0cac99aecba9f5dcbc76ed051f37",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 146,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/message-identities.ts",
+      "lines": 32,
+      "sha256": "de72b4d358a25c153c9938ac9cabc1d992e41f669197ee3184f9436214a17239",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 32,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/native-data-migration.ts",
+      "lines": 76,
+      "sha256": "749ab3d5a1e953406301bbcbfa20e1ebee5be073fa0672d2cda8bc7c9db6b10d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 76,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/native-display-settings.ts",
+      "lines": 198,
+      "sha256": "d9884dcc5fc0d3a5f9d8e244811faa06c6ab31da05b5098473cc1a7d68065f28",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 198,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_READING_LIMITS, parseNativeReadingDocument, parseNativeReadingJson, type NativeReadingDocument } from './desktop-protocol/native-reading'"
+        },
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_DISPLAY_LIMITS = Object.freeze({ fileBytes: 12 * 1024 * 1024, responseBytes: 64 * 1024 })"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid native preferences')"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!valid) throw new Error('Invalid display preference field')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const fail = (): never => { throw new Error('Invalid native display metadata') }"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const position = parseNativeReadingJson(entry.value, NATIVE_READING_LIMITS.requestBytes)"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Number.isFinite(position.offset) || Object.is(position.offset, -0) || Math.abs(position.offset) > NATIVE_READING_LIMITS.offsetPixels"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (new TextEncoder().encode(JSON.stringify(display) + '\\n').length > NATIVE_DISPLAY_LIMITS.fileBytes) return fail()"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (new TextEncoder().encode(raw).length > NATIVE_DISPLAY_LIMITS.fileBytes) return fail()"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (new TextEncoder().encode(JSON.stringify(response)).length > NATIVE_DISPLAY_LIMITS.responseBytes) return fail()"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/native-generated-images.ts",
+      "lines": 34,
+      "sha256": "72d8c8257e1f9d9fa8b161b3491628608b94164c373eb09c43440482483cbf04",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 34,
+      "candidates": [
+        {
+          "line": 33,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const NATIVE_GENERATED_IMAGE_LIMITS = Object.freeze({ entries: 8, retainedBytes: 32 * 1024 * 1024 })"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/native-layout-migration.ts",
+      "lines": 78,
+      "sha256": "21ea2b4cc029c6a5b9338eb4bb2b2541ddca1d7f579b033429fe2c9292fe45bb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 78,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const invalid = (): never => { throw new Error('布局数据无效，原缓存已保留') }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/operations.ts",
+      "lines": 325,
+      "sha256": "e467d1b2c6362bce8cee6ab93e5ebf4e5c6bfd7bcc9a8aef2a108b182495c543",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 325,
+      "candidates": [
+        {
+          "line": 156,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs: number"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxRepairAttempts: number"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/question-answer.ts",
+      "lines": 19,
+      "sha256": "d4967d15eb15ddc391be68c7a319a9df2d66d688f965564c3bda8dc29c5471ff",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 19,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/question-settings.ts",
+      "lines": 38,
+      "sha256": "692efba868bbb32939b2199db75c36fa026a739c5134d002403f678b9f3b3ee8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 38,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateQuestionSettings(value: unknown): QuestionSettings {"
+        },
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Object.keys(value).some((key) => key !== 'timeoutMinutes')) throw new Error('AI 提问设置无效')"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('AI 提问等待时间须为 1–300 分钟，或不自动超时')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutMs: number | null"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| Object.keys(value).some((key) => !['version', 'nonce', 'toolCallId', 'phase', 'timeoutMs'].includes(key))"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| (value.timeoutMs !== null && (!Number.isInteger(value.timeoutMs) || value.timeoutMs < 1 || value.timeoutMs > 300 * 60_000))) return undefined"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return { version: 1, nonce: value.nonce, toolCallId: value.toolCallId, phase: value.phase, timeoutMs: value.timeoutMs }"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/release-notes.ts",
+      "lines": 476,
+      "sha256": "3b897dcebfa808350091199b625cbf4af71cf4047935a4f6fd9ac4a14e11a69a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 476,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/responses-display-summary.ts",
+      "lines": 92,
+      "sha256": "42507705c860a012c7a1b4e3c884b278b86570b39ff908925c30d2abdfee00ab",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 92,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const maxItemBytes = 1024 * 1024"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let text = '', partial = false, bytes = 0, remainingInput = 2 * maxItemBytes"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (point.length === 1 && /[\\uD800-\\uDFFF]/.test(point)) return false"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (encoded.length > maxItemBytes) return"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (size > maxItemBytes) return"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/session-organization.ts",
+      "lines": 325,
+      "sha256": "01de0f2049c4c405124e6daa7f2749fec3a1312243590a0e1286c7bd5b9019e1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 325,
+      "candidates": [
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function invalid(): never { throw new Error('会话分组参数无效') }"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateSessionOrganization(value: unknown): SessionOrganization {"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOrganizationGraph(result)"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertOrganizationGraph({ folders, sessions }: SessionOrganization): void {"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "current = current.parentId === undefined ? undefined : assertFolder(current.parentId, current.cwd)"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (entry.folderId !== undefined) assertFolder(entry.folderId, entry.cwd)"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateSessionOrganizationChange(value: unknown): SessionOrganizationChange {"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return applyValidatedSessionOrganizationChange(validateSessionOrganization(value), validateSessionOrganizationChange(input))"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (result.revision === Number.MAX_SAFE_INTEGER) return invalid()"
+        },
+        {
+          "line": 322,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOrganizationGraph(result)"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/slash-command-protocol.ts",
+      "lines": 36,
+      "sha256": "e40b9c4d85ceb15be05158f09d0f73cabf06b71957694b2fb00415b2d3261cee",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 36,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/slash-commands.ts",
+      "lines": 72,
+      "sha256": "af98186953dbafb53478c3f86331624e3144e16fc9e6ef62569dc65e21a6c7d3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 72,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/subagent-batches.ts",
+      "lines": 104,
+      "sha256": "ca09d6e7345873264e7189d37badf69afe8fd1ef2f5cc67ea81a2eb06caf547b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 104,
+      "candidates": [
+        {
+          "line": 1,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { SUBAGENT_LIMITS } from './subagents'"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(tasks) || tasks.length < 1 || tasks.length > SUBAGENT_LIMITS.maxParallel.max) return undefined"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if ((!explicit || batch?.version === 1) && Array.isArray(tasks) && tasks.length > 0 && tasks.length <= SUBAGENT_LIMITS.maxParallel.max"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/subagent-sessions.ts",
+      "lines": 55,
+      "sha256": "d3c0e1acc7161971b207f07357e8552719dcf79d3f4601d9e2c69ef2f2d62378",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 55,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/subagents.ts",
+      "lines": 69,
+      "sha256": "679d9812aab166a9d2652c4027f1e3b503daa6e62a3f8e6aeb9c99c2df3a53f6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 69,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateSubagentModelSelection(value: unknown): SubagentModelSelection | null {"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('子代理模型格式无效')"
+        },
+        {
+          "line": 12,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| Object.keys(input).some((key) => key !== 'provider' && key !== 'id')) throw new Error('子代理模型仅接受 provider 和 id')"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!valid(input.provider, 128) || !valid(input.id, 256)) throw new Error('子代理模型 provider/id 无效')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxParallel: number"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTurns: number"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxResultChars: number"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const SUBAGENT_LIMITS = {"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxParallel: { min: 1, max: 100 },"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTurns: { min: 1, max: 1000 },"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxResultChars: { min: 1000, max: 32000 }"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxParallel: 3, timeoutMinutes: 10, maxTurns: 24, maxResultChars: 16000, defaultModel: null, defaultThinkingLevel: null"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateSubagentSettings(value: unknown): SubagentSettings {"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('子代理设置格式无效')"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "limit"
+          ],
+          "text": "for (const key of Object.keys(SUBAGENT_LIMITS) as (keyof typeof SUBAGENT_LIMITS)[]) {"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const { min, max } = SUBAGENT_LIMITS[key]"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`子代理参数 ${key} 必须是 ${min}–${max} 之间的整数`)"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "result.defaultModel = input.defaultModel === undefined ? null : validateSubagentModelSelection(input.defaultModel)"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('子代理思考等级无效')"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/task-history.ts",
+      "lines": 235,
+      "sha256": "540fcd091b9fff10381d1f6d3d8fa4923b9ba21b9c382a5505fc2c28b1eda78e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 235,
+      "candidates": [
+        {
+          "line": 33,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_TASKS = 4096"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_TEXT_LENGTH = 65536"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(raw) || raw.length > MAX_TASKS) return undefined"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (record.subject.length > MAX_TEXT_LENGTH) return undefined"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (record.description !== undefined && (typeof record.description !== 'string' || record.description.length > MAX_TEXT_LENGTH)) return undefined"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (record.activeForm !== undefined && (typeof record.activeForm !== 'string' || record.activeForm.length > MAX_TEXT_LENGTH)) return undefined"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (record.blockedBy !== undefined && (!Array.isArray(record.blockedBy) || record.blockedBy.length > MAX_TASKS || !record.blockedBy.every(Number.isFinite))) return undefined"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/terminal.ts",
+      "lines": 17,
+      "sha256": "4875812e3d6a3cdae2c11bc0748abce21fcde62f5068442bb7c6ae8ed2bd2905",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 17,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/theme.ts",
+      "lines": 8,
+      "sha256": "f54fb40ce3a125d26b835a489fe3d4a0619b025d9a363a648079078c773ad02d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 8,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/tool-images.ts",
+      "lines": 140,
+      "sha256": "f55a76079e8f1ae6de16077dcc567880d4c29b4a31179dd59c36ac1683786663",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 140,
+      "candidates": [
+        {
+          "line": 2,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_TOOL_IMAGES = 4"
+        },
+        {
+          "line": 3,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_TOOL_IMAGE_BYTES = 96 * 1024"
+        },
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_TOOL_IMAGE_BASE64_LENGTH = Math.ceil(MAX_TOOL_IMAGE_BYTES / 3) * 4"
+        },
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_TOOL_IMAGE_DIMENSION = 512"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: number"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxPixels: number"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const PREVIEW_LIMITS: RasterImageLimits = {"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxDimension: MAX_TOOL_IMAGE_DIMENSION,"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxPixels: MAX_TOOL_IMAGE_DIMENSION ** 2"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export function decodeImageBase64(data: unknown, maxBytes = MAX_TOOL_IMAGE_BYTES): Uint8Array | undefined {"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (typeof data !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1) return undefined"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!data.length || data.length > Math.ceil(maxBytes / 3) * 4 || data.length % 4 !== 0) return undefined"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (binary.length > maxBytes || btoa(binary) !== data) return undefined"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "limit"
+          ],
+          "text": "limits: RasterImageLimits = PREVIEW_LIMITS"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Number.isSafeInteger(limits.maxDimension) || limits.maxDimension < 1"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !Number.isSafeInteger(limits.maxPixels) || limits.maxPixels < 1) return undefined"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "limit"
+          ],
+          "text": "width > 0 && height > 0 && width <= limits.maxDimension && height <= limits.maxDimension"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& width * height <= limits.maxPixels ? { width, height } : undefined"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (images.length >= MAX_TOOL_IMAGES || (mimeType !== 'image/png' && mimeType !== 'image/jpeg')) {"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/types.ts",
+      "lines": 691,
+      "sha256": "7e2c752722ba02174d409f9c9b7728b18c3a57ce5445827cfc028f23e866aa1d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 691,
+      "candidates": [
+        {
+          "line": 536,
+          "kinds": [
+            "limit"
+          ],
+          "text": "maxTokens: number"
+        }
+      ]
+    },
+    {
+      "file": "src/shared/usage-overview.ts",
+      "lines": 66,
+      "sha256": "235e67dedf14050383683b3031cf5570c22d8fc9753d135776818472e59665af",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 66,
+      "candidates": []
+    },
+    {
+      "file": "src/shared/usage-period.ts",
+      "lines": 61,
+      "sha256": "944441bf5663c749eb51d101278b4a0a7e6852fd0567b34ffe6ce794cec4d312",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 61,
+      "candidates": [
+        {
+          "line": 3,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateUsageOverviewQuery(value: unknown): UsageOverviewQuery | undefined {"
+        },
+        {
+          "line": 5,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid usage overview query')"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid usage overview query')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || value.length !== 10 || !/^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$/.test(value)) return false"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateUsageOverviewQuery({ month, startDay })"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateUsageOverviewQuery({ year, startDay })"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateUsageOverviewQuery({ date, startDay })"
+        }
+      ]
+    }
+  ]
+}

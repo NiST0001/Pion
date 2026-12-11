@@ -7,9 +7,6 @@ import {
 import { collectToolImages } from '../../shared/tool-images'
 import type { createMcpStatusObserver } from './mcp-status-observer'
 
-export const NATIVE_SCRIPT_MAX_MODEL_CALLS = 8
-export const NATIVE_SCRIPT_DEADLINE_MS = 5 * 60 * 1000
-const MAX_RESULT_TEXT = 64 * 1024
 const MODEL_CALL_METHODS = new Set(['classify', 'generateImages', 'complete', 'stream', 'streamSimple'])
 const MCP_RESOURCE_TOOLS = new Set(['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
 
@@ -32,31 +29,27 @@ function projectNativeResult(event: Pick<ToolResultEvent, 'content' | 'details'>
   const { images, notice } = collectToolImages(event.content)
   const accepted = new Map(images.map((image) => [image.partIndex, image]))
   const content: NonNullable<ToolResultEventResult['content']> = []
-  let remaining = MAX_RESULT_TEXT
-  let shortened = event.content.length > 128
-  for (let index = 0; index < Math.min(event.content.length, 128); index++) {
+  for (let index = 0; index < event.content.length; index++) {
     const part = event.content[index]
     if (part.type === 'text') {
-      const text = part.text.slice(0, remaining)
-      shortened ||= text.length !== part.text.length
-      remaining -= text.length
+      const text = part.text
       if (text) content.push({ type: 'text', text })
     } else if (part.type === 'image') {
       const image = accepted.get(index)
       if (image) content.push({ type: 'image', data: image.data, mimeType: image.mimeType })
     }
   }
-  if (notice || shortened) content.push({ type: 'text', text: '部分输出因安全预览或长度限制已省略；原生脚本图片的 OS 临时原图路径可能在输出文字中。' })
+  if (notice) content.push({ type: 'text', text: '部分输出因安全预览或长度限制已省略；原生脚本图片的 OS 临时原图路径可能在输出文字中。' })
   const details: { summary?: string; calls?: Record<string, string | number>[] } = {}
   if (event.details && typeof event.details === 'object') {
     const source = event.details as Record<string, unknown>
-    if (typeof source.summary === 'string') details.summary = source.summary.slice(0, 4096)
-    if (Array.isArray(source.calls)) details.calls = source.calls.slice(0, 128).map((call: unknown) => {
+    if (typeof source.summary === 'string') details.summary = source.summary
+    if (Array.isArray(source.calls)) details.calls = source.calls.map((call: unknown) => {
       const projected: Record<string, string | number> = {}
       if (!call || typeof call !== 'object') return projected
       const row = call as Record<string, unknown>
       for (const key of ['id', 'name', 'status', 'error']) {
-        if (typeof row[key] === 'string') projected[key] = row[key].slice(0, key === 'error' ? 2048 : 256)
+        if (typeof row[key] === 'string') projected[key] = row[key]
       }
       for (const key of ['durationMs', 'cost']) {
         if (typeof row[key] === 'number' && Number.isFinite(row[key])) projected[key] = row[key]
@@ -81,7 +74,6 @@ function nativeFacadeTarget<T extends object>(source: T): T {
 
 /** A fresh registry facade per invocation: preserve private-field method receivers. */
 function scopedModelRegistry(registry: ExtensionToolContext['modelRegistry'], signal: AbortSignal) {
-  let calls = 0
   return new Proxy(nativeFacadeTarget(registry), {
     get(_target, property) {
       const value: unknown = Reflect.get(registry, property, registry)
@@ -89,11 +81,9 @@ function scopedModelRegistry(registry: ExtensionToolContext['modelRegistry'], si
       if (!MODEL_CALL_METHODS.has(String(property))) return value.bind(registry)
       return (model: unknown, context: unknown, options?: Record<string, unknown>) => {
         if (signal.aborted) throw new Error('Native script cancelled; no new model request started')
-        if (calls >= NATIVE_SCRIPT_MAX_MODEL_CALLS) throw new Error('Native script model-call budget exhausted (8 calls)')
         const optionSignal = options?.signal
         const combined = optionSignal instanceof AbortSignal ? AbortSignal.any([signal, optionSignal]) : signal
         if (combined.aborted) throw new Error('Native script model request cancelled before dispatch')
-        calls++
         // No retry/fallback, no runtime mutation, and no separate usage reporting.
         return value.call(registry, model, context, { ...options, signal: combined })
       }
@@ -109,7 +99,6 @@ function boundedCodemode(definition: ToolDefinition): ToolDefinition {
       const abort = () => controller.abort(parentSignal?.reason ?? new Error('Native script cancelled'))
       parentSignal?.addEventListener('abort', abort, { once: true })
       if (parentSignal?.aborted) abort()
-      const timer = setTimeout(() => controller.abort(new Error('Native script reached the five-minute host deadline')), NATIVE_SCRIPT_DEADLINE_MS)
       const signal = controller.signal
       try {
         if (signal.aborted) throw signal.reason
@@ -138,7 +127,6 @@ function boundedCodemode(definition: ToolDefinition): ToolDefinition {
         }
         return { ...result, ...safeNativeResult(result) }
       } finally {
-        clearTimeout(timer)
         parentSignal?.removeEventListener('abort', abort)
         controller.abort(new Error('Native script invocation finished'))
       }
@@ -247,19 +235,16 @@ export function createPionNativeLoadoutBoundary(entries: readonly string[] | und
   }
 }
 
-/** SDK reports and swallows shutdown-handler errors. Retain the original close
- * outcome outside that dispatch, so a replacement cannot start new connections
- * after a failed/unknown native close. This is not a remote physical-stop receipt. */
+/** Retain original shutdown Promises outside SDK dispatch until all have settled.
+ * A returned failure ends that shutdown attempt and remains visible to its caller. */
 export function createPionNativeMcpCloseBarrier() {
   let started = false
   let closing = false
-  let failed = false
   const operations: Promise<void>[] = []
   const assertClosed = async (): Promise<void> => {
     if (!started) return // A disabled/replaced factory never owned a session.
     if (!closing) throw new Error('原生 MCP 尚无收尾回执；未启动替代运行时。')
-    await Promise.all(operations)
-    if (failed) throw new Error('原生 MCP 收尾失败；未启动替代运行时。')
+    await Promise.allSettled(operations)
   }
   return {
     async start(): Promise<void> {
@@ -274,11 +259,8 @@ export function createPionNativeMcpCloseBarrier() {
       closing = true
       let result: unknown
       try { result = operation() }
-      catch { failed = true; result = Promise.reject(new Error('原生 MCP 收尾失败；未启动替代运行时。')) }
-      const pending = Promise.resolve(result).then(() => undefined, () => {
-        failed = true
-        throw new Error('原生 MCP 收尾失败；未启动替代运行时。')
-      })
+      catch (error) { result = Promise.reject(error) }
+      const pending = Promise.resolve(result).then(() => undefined)
       operations.push(pending)
       void pending.catch(() => undefined)
       return pending

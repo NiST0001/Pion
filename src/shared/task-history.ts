@@ -30,15 +30,11 @@ export function hasIncompleteTasks(tasks: readonly { status?: unknown }[] | null
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MAX_TASKS = 4096
-const MAX_TEXT_LENGTH = 65536
 
 /** Validate native Pion snapshots and legacy rpiv-todo snapshots. */
 export function normalizeSessionTasks(raw: unknown): SessionTask[] | undefined {
-  if (!Array.isArray(raw) || raw.length > MAX_TASKS) return undefined
+  if (!Array.isArray(raw)) return undefined
   const tasks: SessionTask[] = []
-  let textLength = 0
-  let dependencyCount = 0
   for (const entry of raw) {
     if (!entry || typeof entry !== 'object') return undefined
     const record = entry as Record<string, unknown>
@@ -47,17 +43,9 @@ export function normalizeSessionTasks(raw: unknown): SessionTask[] | undefined {
     }
     if (record.status !== undefined && !['pending', 'in_progress', 'completed', 'deleted'].includes(record.status as string)) return undefined
     if (typeof record.id === 'number' && !Number.isFinite(record.id)) return undefined
-    if (typeof record.id === 'string' && record.id.length > 512) return undefined
-    if (record.subject.length > MAX_TEXT_LENGTH) return undefined
-    if (record.description !== undefined && (typeof record.description !== 'string' || record.description.length > MAX_TEXT_LENGTH)) return undefined
-    if (record.activeForm !== undefined && (typeof record.activeForm !== 'string' || record.activeForm.length > MAX_TEXT_LENGTH)) return undefined
-    if (record.blockedBy !== undefined && (!Array.isArray(record.blockedBy) || record.blockedBy.length > MAX_TASKS || !record.blockedBy.every(Number.isFinite))) return undefined
-    textLength += record.subject.length
-      + (typeof record.id === 'string' ? record.id.length : 0)
-      + (typeof record.description === 'string' ? record.description.length : 0)
-      + (typeof record.activeForm === 'string' ? record.activeForm.length : 0)
-    dependencyCount += Array.isArray(record.blockedBy) ? record.blockedBy.length : 0
-    if (textLength > 4 * 1024 * 1024 || dependencyCount > 65536) return undefined
+    if (record.description !== undefined && typeof record.description !== 'string') return undefined
+    if (record.activeForm !== undefined && typeof record.activeForm !== 'string') return undefined
+    if (record.blockedBy !== undefined && (!Array.isArray(record.blockedBy) || !record.blockedBy.every(Number.isFinite))) return undefined
     const status = record.status === 'in_progress' || record.status === 'completed' || record.status === 'deleted'
       ? record.status
       : 'pending'

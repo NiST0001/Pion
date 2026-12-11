@@ -85,18 +85,18 @@ describe('native display-only reading profile', () => {
     await shutdown
   })
 
-  it('rejects uncertain atomic failure without committing cache or admitting another write', async () => {
+  it('ends a rejected atomic save locally and permits an explicit retry', async () => {
     const store = new NativeReadingStore(file)
     await store.set(set(), current)
-    mocks.publish.mockRejectedValueOnce(new Error('close unknown'))
+    mocks.publish.mockRejectedValueOnce(Object.assign(new Error('close unknown'), { closeUnknown: true }))
     await expect(store.set(set({ ...position, offset: 50 }), current)).rejects.toThrow('close unknown')
-    await expect(store.get(get(), current)).rejects.toThrow('close unknown')
-    await expect(store.set(set(), current)).rejects.toThrow('close unknown')
+    expect((await store.get(get(), current)).position).toEqual(position)
+    await expect(store.set(set(), current)).resolves.toMatchObject({ position })
     expect(JSON.parse(await readFile(file, 'utf8')).records[0].position).toEqual(position)
-    await expect(store.shutdown()).rejects.toThrow('close unknown')
+    await expect(store.shutdown()).resolves.toBeUndefined()
   })
 
-  it('requires owner before I/O and again after atomic publication', async () => {
+  it('requires owner before I/O and adopts a completed atomic publication', async () => {
     const store = new NativeReadingStore(file)
     await expect(store.get(get(), () => { throw new Error('stale') })).rejects.toThrow('stale')
     await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
@@ -105,9 +105,8 @@ describe('native display-only reading profile', () => {
       await actual.writeAtomicJson(path, value)
       live = false
     })
-    await expect(store.set(set(), () => { if (!live) throw new Error('stale') })).rejects.toThrow('stale')
-    // Owner retirement after rename rejects the result/cache commit; the
-    // admitted transaction has already reached disk.
+    await expect(store.set(set(), () => { if (!live) throw new Error('stale') })).resolves.toMatchObject({ position })
+    // The actual rename has completed before this owner retirement.
     expect(JSON.parse(await readFile(file, 'utf8')).records[0].position).toEqual(position)
     await store.shutdown()
   })
@@ -137,12 +136,13 @@ describe('native display-only reading profile', () => {
       '{"target":{},"target":{}}',
       JSON.stringify({ target, extra: true }),
       JSON.stringify({ target: { ...target, selectionRevision: 0 } }),
-      set({ ...position, offset: Number.MAX_SAFE_INTEGER }),
       set().replace('12.5', '1e999'),
       set().replace('12.5', '-0'),
       JSON.stringify({ target, position: { entryId: null, offset: 0, follow: false } }),
       JSON.stringify({ target, position: { ...position, body: 'excluded' } })
     ]) expect(() => parseNativeReadingParams('reading.set', raw)).toThrow()
+    expect(parseNativeReadingParams('reading.set', set({ ...position, offset: Number.MAX_SAFE_INTEGER })).position.offset)
+      .toBe(Number.MAX_SAFE_INTEGER)
     expect(parseNativeReadingParams('reading.set', JSON.stringify({
       target, position: { entryId: null, offset: 0, follow: true }
     })).position).toEqual({ entryId: null, offset: 0, follow: true })

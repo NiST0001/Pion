@@ -14,8 +14,6 @@ pub(super) struct SearchEditor {
     pub(super) input: Entity<TextareaState>,
     pub(super) revision: u64,
     pub(super) saw_preedit: bool,
-    // Keep the observer's latch even if a redraw resamples the live mark.
-    preedit_latched: bool,
     interactive: bool,
     exit_pending: bool,
     draining: bool,
@@ -69,7 +67,7 @@ impl ComposerView {
         let composition = cx.observe_in(&input, window, |this, input, window, cx| {
             let Some(search) = this.model_search.as_mut().filter(|search| search.input == input) else { return; };
             let marked = input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
-            search.preedit_latched |= marked;
+            search.saw_preedit = marked;
             if (search.exit_pending || search.draining) && !marked { cx.notify(); }
         });
         self.slash.dismiss();
@@ -78,7 +76,7 @@ impl ComposerView {
         self.editor.scroll.cancel();
         self.editor.input.read(cx).focus_handle(cx).tab_stop(false);
         self.model_search = Some(SearchEditor { opening, input: input.clone(), revision: 0, saw_preedit: false,
-            preedit_latched: false, interactive, exit_pending: false, draining: false, _events: events, _composition: composition });
+            interactive, exit_pending: false, draining: false, _events: events, _composition: composition });
         input.read(cx).focus_handle(cx).tab_stop(interactive);
         if interactive { input.update(cx, |input, cx| input.focus(window, cx)); }
         cx.notify();
@@ -119,8 +117,7 @@ impl ComposerView {
     }
 
     // A live IME mark owns the original input handler through commit or
-    // cancellation, even when the aperture has gone away. Keep the mark and
-    // the navigation latch separate: the latter may outlive composition.
+    // cancellation, even when the aperture has gone away.
     pub(super) fn defer_model_search_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(search) = &mut self.model_search else { return false; };
         if search.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_none()) { return false; }
@@ -157,15 +154,11 @@ impl ComposerView {
         focused
     }
 
-    pub(super) fn search_composition_blocks(&mut self, admit: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<bool> {
+    pub(super) fn search_composition_blocks(&mut self, _admit: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<bool> {
         let search = self.model_search.as_mut()?;
         let marked = search.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
-        let blocked = search.preedit_latched || search.saw_preedit || marked;
-        if admit {
-            search.preedit_latched = marked;
-            search.saw_preedit = marked;
-        }
-        Some(blocked || search.draining || search.exit_pending)
+        search.saw_preedit = marked;
+        Some(marked)
     }
 
     pub(super) fn render_model_search(&self, search: &SearchEditor) -> gpui::Div {

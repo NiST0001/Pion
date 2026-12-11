@@ -18,7 +18,7 @@ export interface NativeP4DeviceCodeReveal {
 
 export function isNativeP4UserCode(value: unknown): value is string {
   // Reject rather than truncate or normalize: the browser expects the exact code.
-  return typeof value === 'string' && value.length > 0 && value.length <= 32
+  return typeof value === 'string' && value.length > 0
     && !/[^0-9A-Za-z-]/.test(value) && /^[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*$/.test(value)
 }
 

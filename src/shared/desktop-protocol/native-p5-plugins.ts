@@ -1,8 +1,7 @@
 /** P5 plugins is global: the enclosing business request must carry target:null.
  * IDs are connection-owned opaque receipts. Full catalogs and raw installer output stay in host.
  */
-export const NATIVE_PLUGIN_PAGE_LIMIT = 8
-export const NATIVE_PLUGIN_PAGE_BYTES = 28 * 1024
+export const NATIVE_PLUGIN_PAGE_BYTES = 1024 * 1024
 export type NativePluginFilter = 'all' | 'extension' | 'skill' | 'theme' | 'prompt' | 'package' | 'installed' | 'not-installed'
 export type NativePluginAction = 'install' | 'uninstall'
 export interface NativePluginScope { kind: 'agent-user'; id: string; label: string }
@@ -36,7 +35,7 @@ export type NativePluginResponse = NativePluginSnapshot | NativePluginPage | Nat
 export interface NativePluginOperations {
   snapshot: Record<string, never>
   catalog: { refresh: boolean; offset: number; limit: number; query: string; filter: NativePluginFilter; snapshotId: string | null }
-  installed: { offset: number; limit: number }
+  installed: { offset: number; limit: number; snapshotId?: string | null }
   prepare: { action: NativePluginAction; source: string }
   apply: { ticket: string; confirmed: true }
   operation: { operationId: string }
@@ -45,8 +44,8 @@ export interface NativePluginOperations {
 export const NATIVE_P5_PLUGIN_OPERATIONS = ['snapshot', 'catalog', 'installed', 'prepare', 'apply', 'operation', 'open'] as const
 export type NativePluginOperation = keyof NativePluginOperations
 const filters: NativePluginFilter[] = ['all', 'extension', 'skill', 'theme', 'prompt', 'package', 'installed', 'not-installed']
-function text(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value)
+function text(value: unknown, _max: number): value is string {
+  return typeof value === 'string'
 }
 /** Strict keys; source identity is validated again at the manager dispatch boundary. */
 export function parseNativePluginInput<K extends NativePluginOperation>(operation: K, input: unknown): NativePluginOperations[K] {
@@ -54,15 +53,16 @@ export function parseNativePluginInput<K extends NativePluginOperation>(operatio
   const v = input as Record<string, unknown>
   const keys: Record<NativePluginOperation, string[]> = {
     snapshot: [], catalog: ['refresh', 'offset', 'limit', 'query', 'filter', 'snapshotId'],
-    installed: ['offset', 'limit'], prepare: ['action', 'source'], apply: ['ticket', 'confirmed'],
+    installed: ['offset', 'limit', ...(Object.hasOwn(v, 'snapshotId') ? ['snapshotId'] : [])], prepare: ['action', 'source'], apply: ['ticket', 'confirmed'],
     operation: ['operationId'], open: ['snapshotId', 'source', 'kind']
   }
   const allowed = keys[operation]
-  if (!allowed || Object.keys(v).length !== allowed.length || Object.keys(v).some(k => !allowed.includes(k))) throw new Error('plugins.invalid-input')
-  const page = () => Number.isSafeInteger(v.offset) && Number(v.offset) >= 0 && Number.isSafeInteger(v.limit) && Number(v.limit) >= 1 && Number(v.limit) <= NATIVE_PLUGIN_PAGE_LIMIT
+  if (!allowed || allowed.some(k => !Object.hasOwn(v, k))) throw new Error('plugins.invalid-input')
+  const page = () => Number.isSafeInteger(v.offset) && Number(v.offset) >= 0 && Number.isSafeInteger(v.limit) && Number(v.limit) >= 1
   const valid = operation === 'snapshot'
     || operation === 'catalog' && page() && typeof v.refresh === 'boolean' && text(v.query, 256) && filters.includes(v.filter as NativePluginFilter) && (v.snapshotId === null || text(v.snapshotId, 128))
-    || operation === 'installed' && page()
+    || operation === 'installed' && page() && (!Object.hasOwn(v, 'snapshotId') || v.snapshotId === null
+      || typeof v.snapshotId === 'string' && /^[a-zA-Z0-9._:-]+$/.test(v.snapshotId))
     || operation === 'prepare' && ['install', 'uninstall'].includes(String(v.action)) && text(v.source, 2048) && v.source.length > 0
     || operation === 'apply' && text(v.ticket, 128) && v.confirmed === true
     || operation === 'operation' && text(v.operationId, 128)

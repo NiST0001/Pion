@@ -1,7 +1,6 @@
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, EntityInputHandler, Focusable, Window};
 use gpui_base::input::InputState;
 
-use pion_native_dev::p4_auth::valid_reply_length;
 
 use crate::backend_auth::TextChallenge;
 
@@ -66,7 +65,6 @@ impl InteractionPanel {
         self.auth_pointer_press = None;
         let editor = self.auth_editor.take()?;
         self.workspace_key_press = None;
-        self.auth_text_over_limit = false;
         self.auth_input_generation = self.auth_input_generation.saturating_add(1);
         self.hover.retain(|(_, _, id, _), _| *id != AUTH_SUBMIT_ID);
         Some(editor)
@@ -98,11 +96,6 @@ impl InteractionPanel {
         let editor = self.auth_editor.as_ref()?;
         if &editor.challenge != expected || editor.window.window_id() != window.window_handle().window_id() { return None; }
         let value = editor.input.read(cx).text().to_string();
-        if !valid_reply_length(&value) {
-            self.auth_text_over_limit = true;
-            cx.notify();
-            return None;
-        }
         self.retire_auth_editor()?.reset(window, cx);
         cx.notify();
         Some(value)

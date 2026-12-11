@@ -35,7 +35,7 @@ struct Flight {
 
 impl Recovery {
     pub(super) fn busy(&self) -> bool { self.flight.is_some() }
-    pub(super) fn holds_selection(&self) -> bool { self.flight.as_ref().is_some_and(|f| f.recover) }
+    // Recovery owns its captured draft/CAS, independently of workspace navigation.
     pub(super) fn preserves_draft(&self) -> bool {
         self.offer.is_some() || self.flight.as_ref().is_some_and(|f| f.recover || (!f.retired && f.guard.is_some()))
     }
@@ -63,7 +63,7 @@ fn status_notice(payload: Option<&Value>, target: &ConversationTarget) -> &'stat
 }
 
 fn valid_leaf(leaf: &Value) -> bool {
-    leaf.as_str().is_some_and(|s| !s.trim().is_empty() && !s.contains('\0') && s.encode_utf16().count() <= 200)
+    leaf.as_str().is_some_and(|s| !s.trim().is_empty())
 }
 
 fn unknown_status(p: &Value) -> bool {
@@ -127,9 +127,8 @@ impl Workspace {
 
     /// A cold persisted session need not have a live SDK runtime.
     fn recovery_mutation_ready(&self, original: &Selection, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> bool {
-        self.chat.workbench_source(original, original.revision) && !self.chat.busy() && self.pending_jump.is_none()
-            && !self.drafts.transaction_pending() && !self.commands.pending() && !self.models.pending()
-            && !self.slash_modes.busy() && !self.panel.read(cx).resolution_pending()
+        self.chat.workbench_source(original, original.revision) && !self.chat.busy()
+            && !self.drafts.transaction_pending_for(original)
             && !content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
     }
 
@@ -144,7 +143,7 @@ impl Workspace {
             }
             return;
         }
-        let lane_busy = self.rewind_pending() || self.workbench_destination_pending() || !self.workbench.flights.is_empty();
+        let lane_busy = self.workbench.recovery.busy();
         let (request, guard, recover) = match event.action {
             RewindClick::Status => {
                 if lane_busy { return; }
@@ -171,10 +170,9 @@ impl Workspace {
                     return;
                 };
                 let Some(request) = self.rewind_request(&original, "revert.recover", args) else { return; };
-                if !content.update(cx, |view, cx| view.freeze_rewind_editor(&original.route, entity, &editor, window, cx)) {
-                    self.project_recovery(Some(owner), Some(RewindDisplay::Notice("原输入框已变化；草稿取回未提交。")), cx);
-                    return;
-                }
+                // Adoption rechecks this exact editor; the request retains its
+                // recovery content independently while editing/navigation continues.
+                let _ = (entity, editor);
                 (request, Some(offer.guard), true)
             }
             RewindClick::Cancel(_) => return,
@@ -233,8 +231,7 @@ impl Workspace {
             let result = self.drafts.finish_rewind_status(guard, payload, Some(entity), Some(&editor));
             if result == RewindStatus::Available
                 && let Some(guard) = self.drafts.rewind_status_guard(&f.original, Some(entity), Some(&editor))
-                && self.drafts.rewind_recovery_args(&guard, Some(entity), Some(&editor)).is_some()
-                && content.update(cx, |view, cx| view.freeze_rewind_editor(&f.original.route, entity, &editor, window, cx)) {
+                && self.drafts.rewind_recovery_args(&guard, Some(entity), Some(&editor)).is_some() {
                 let token = f.request.ticket;
                 self.workbench.recovery.offer = Some(Offer { token, owner: f.owner.clone(), guard });
                 self.project_recovery(Some(f.owner), Some(RewindDisplay::Confirm(token)), cx);

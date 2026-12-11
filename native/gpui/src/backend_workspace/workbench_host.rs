@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use pion_native_dev::{business_wire::{BusinessRequest, BusinessScope}, p4_capabilities::ModeChanged};
 
 use super::{AgentMode, Incoming, MainView, Method, OwnerEvent, OwnerState, Workspace};
-use crate::{backend_chat::Selection, business_workbench::{BusinessWorkbench, Destination}};
+use crate::{backend_chat::Selection, business_workbench::{BusinessWorkbench, Destination, global_request}};
 use pion_native_dev::conversation_state::ConversationTarget;
 
 #[path = "rewind_recovery.rs"]
@@ -36,6 +36,50 @@ pub(super) fn display_scope(selected: Option<&Selection>, epoch: u64, revision: 
     -> (Option<&ConversationTarget>, u64, u64, bool)
 {
     (selected.map(|s| &s.target), epoch, selected.map_or(revision, |s| s.revision), active)
+}
+
+fn request_target_current(scope: &BusinessScope, request: &BusinessRequest) -> bool {
+    if global_request(request) { return request.params.get("target") == Some(&Value::Null); }
+    match request.params["domain"].as_str() {
+        Some("models" | "capabilities" | "tasks" | "git" | "workflows" | "sessions" | "preferences") =>
+            scope.target.as_ref().is_some_and(|target| request.params["target"] == target.wire(scope.selection)),
+        // Terminal has an independent dock owner and dispatch path.
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod settings_host_tests {
+    use super::*;
+    use pion_native_dev::business_wire::BusinessPanelState;
+    use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn model_page_targets_current_selection_and_provider_page_is_global() {
+        let scope = BusinessScope { target: Some(ConversationTarget::new_session("/fixture".into())),
+            epoch: 7, selection: 1, active: true };
+        let mut state = BusinessPanelState::new("models", Rc::new(Cell::new(0)));
+        state.set_scope(scope.clone());
+        let request = state.request("snapshot", json!({})).unwrap();
+        assert!(request_target_current(&scope, &request));
+        assert!(!request_target_current(&BusinessScope { selection: 2, ..scope.clone() }, &request));
+        assert!(!request_target_current(&BusinessScope { target: Some(ConversationTarget::new_session("/other".into())), ..scope.clone() }, &request));
+        state.rejected(request.ticket);
+        state.set_scope(BusinessScope { target: None, ..scope.clone() });
+        let global = state.request("snapshot", json!({})).unwrap();
+        assert!(request_target_current(&scope, &global));
+    }
+
+    #[test]
+    fn settings_host_activation_and_poll_keep_presentation_independent_of_focus() {
+        let source = include_str!("../glass_window.rs");
+        let activation = source.split("cx.observe_window_activation(window,").nth(1).unwrap()
+            .split("cx.observe_window_bounds(window,").next().unwrap();
+        assert!(activation.contains("set_workbench_input_enabled(false"));
+        assert!(!activation.contains("sync_workbench(false"));
+        assert!(!source.contains("sync_workbench(workbench_visible"));
+        assert!(source.contains("backend.sync_workbench(workbench_presented, cx)"));
+    }
 }
 
 impl Workspace {
@@ -73,7 +117,9 @@ impl Workspace {
         let epoch = self.chat.epoch();
         // Global Settings can remain available from Bot or a non-Chat dock tab.
         // Selection-bound operations still require the exact admitted Chat target.
-        let global_settings = matches!(self.workbench.destination, Some(Destination::Providers | Destination::Plugins | Destination::Usage));
+        let global_settings = matches!(self.workbench.destination, Some(Destination::Models | Destination::Providers | Destination::Subagents
+            | Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics
+            | Destination::Capabilities | Destination::Security | Destination::Questions | Destination::Notifications | Destination::Plugins | Destination::Usage));
         let active = presented && (self.active || global_settings) && owner.state() == OwnerState::Ready
             && owner.mode() == AgentMode::Interactive && owner.connection_epoch() == epoch;
         display_scope(self.chat.workbench_display_selection(), epoch, self.chat.selection_revision(), active)
@@ -91,10 +137,25 @@ impl Workspace {
 
     pub(crate) fn set_workbench_destination(&mut self, destination: Option<Destination>, cx: &mut App) {
         let Some(view) = self.workbench().cloned() else { return; };
-        if self.workbench.destination == destination { return; }
-        self.sync_workbench(false, cx);
-        self.workbench.destination = destination;
+        // Real category changes retire the old lease. Same-category explicit clicks
+        // use refresh_workbench; render synchronization stays read-free.
+        if self.workbench.destination != destination {
+            self.sync_workbench(false, cx);
+            self.workbench.destination = destination;
+        }
         view.update(cx, |view, cx| view.set_destination(destination, cx));
+    }
+
+    pub(crate) fn refresh_workbench(&mut self, cx: &mut App) {
+        if let Some(view) = self.workbench().cloned() {
+            view.update(cx, |view, cx| view.refresh_current(cx));
+        }
+    }
+
+    pub(crate) fn set_workbench_input_enabled(&mut self, enabled: bool, cx: &mut App) {
+        if let Some(view) = self.workbench().cloned() {
+            view.update(cx, |view, cx| view.set_input_enabled(enabled, cx));
+        }
     }
 
     pub(crate) fn sync_workbench(&mut self, presented: bool, cx: &mut App) {
@@ -116,7 +177,6 @@ impl Workspace {
     // Durable recovery remains available for previously staged or unknown drafts.
     pub(super) fn rewind_pending(&self) -> bool { self.workbench.recovery.busy() }
 
-    pub(super) fn rewind_holds_selection(&self) -> bool { self.workbench.recovery.holds_selection() }
 
     pub(super) fn preserve_rewind_draft_selection(&self) -> bool { self.workbench.recovery.preserves_draft() }
 
@@ -130,19 +190,9 @@ impl Workspace {
 
     pub(crate) fn workbench_request(&mut self, request: &BusinessRequest, allowed: bool, cx: &mut App) {
         let Some(view) = self.workbench().cloned() else { return; };
-        let scope = self.workbench_scope(allowed);
+        let scope = self.workbench_scope(self.workbench.presented);
         let same_scope = view.read(cx).scope() == &scope;
-        let target_ok = match request.params["domain"].as_str() {
-            Some("usage" | "notifications" | "plugins") => request.params.get("target") == Some(&serde_json::Value::Null),
-            Some("models") if self.workbench.destination == Some(Destination::Providers) => {
-                request.params.get("target") == Some(&serde_json::Value::Null)
-            }
-            Some("models" | "capabilities" | "tasks" | "git" | "workflows" | "sessions") => {
-                scope.target.as_ref().is_some_and(|target| request.params["target"] == target.wire(scope.selection))
-            }
-            // The terminal has its own dock owner and dispatch path.
-            _ => false,
-        };
+        let target_ok = request_target_current(&scope, request);
         let row_history_ok = request.params["domain"] != "tasks" || request.params["operation"] != "history.read"
             || view.read(cx).row_history_target(cx).is_some_and(|target| self.chat.row_history_current(target)
                 && request.params["args"]["historyTarget"] == target.wire(scope.selection));

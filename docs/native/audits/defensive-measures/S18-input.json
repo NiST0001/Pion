@@ -1,0 +1,1462 @@
+{
+  "id": "S18",
+  "name": "Node模型认证能力插件",
+  "files": [
+    {
+      "file": "src/host/native/business/auth-source.ts",
+      "lines": 99,
+      "sha256": "2103aa5bc726beb3bffad5bd1f24268511ba312e7fccfe5cab9e586d70a6726f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 99,
+      "candidates": [
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner(): void"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner: () => bridge.assertOwner(),"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "readProviders: () => { bridge.assertOwner(); return bridge.readProviders() },"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "...(bridge.prepare ? { prepare: () => { bridge.assertOwner(); return bridge.prepare!() } } : {}),"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "bridge.assertOwner()"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "bridge.assertOwner()"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| binding.ui.autoOpensExternal) throw new Error('Invalid native auth source registration')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "bridge.assertOwner()"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| captured.ui.getOperationId() !== operationId) throw new Error('Native auth source unavailable')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/auth.ts",
+      "lines": 256,
+      "sha256": "befde0a9fe488de5f4891af3348841e99ecbae852c7720a1c57fca3fbe217f16",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 42,
+      "start": 1,
+      "end": 256,
+      "candidates": [
+        {
+          "line": 35,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner(): void"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const assertOwner = () => { if (retired) throw new Error('Auth owner retired'); ports.assertOwner() }"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (revision === Number.MAX_SAFE_INTEGER) throw new Error('Auth snapshot revisions exhausted')"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const catalogue = ports.readProviders(); assertOwner()"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (catalogue && (catalogue.length > 4096 || catalogue.some(provider => !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(provider.id)))) throw new Error('Auth catalogue invalid')"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const snapshot = current.source.read(); assertOwner()"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (challenge.options && (challenge.options.length > 200 || challenge.options.some(option => option.length > 4000) || challenge.options.reduce((sum, option) => sum + option.length, 0) > 16000)) throw new Error('Auth challenge exceeds budget')"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!current || current.operation !== 'login' || current.id !== operationId || current.settled || current.cancelling) throw new Error('Auth operation expired')"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const latest = entry.source.read(); assertOwner()"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Auth device code unavailable')"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.prepare) throw new Error('Auth directory initialization unsupported')"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual || opening) throw new Error('Auth operation pending')"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const work = Promise.resolve().then(() => { assertOwner(); return ports.prepare!() })"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { await work; assertOwner() }"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actual || opening) throw new Error('Auth operation pending')"
+        },
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'login' && authType === 'oauth' && !ports.openExternal) throw new Error('Native OAuth requires an owned asynchronous system URL port')"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((authType !== 'oauth' && authType !== 'api_key') || !['login', 'logout'].includes(operation)) throw new Error('Invalid provider auth operation')"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const metadata = ports.readProviders(); assertOwner()"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!found || (operation === 'login' && !found.authMethods.some(method => method.type === authType && method.interactive))) throw new Error('Exact provider auth unavailable')"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { if (actual === reservation) actual = null; release(); throw error }"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner()"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entry || entry.id !== operationId || (entry.settled && !opening && !entry.cancelling)) throw new Error('Auth operation expired')"
+        },
+        {
+          "line": 196,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (entry.operation === 'logout') throw new Error('Logout cannot be cancelled')"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const latest = entry.source.read(); assertOwner()"
+        },
+        {
+          "line": 208,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!receipt || receipt.requestId !== requestId || latest.challenge?.receipt !== receipt.receipt || latest.challenge.requestId !== requestId || latest.state?.operationId !== entry.id || latest.state.providerId !== entry.provider || latest.state.authType !== en"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value.length > 16000 || (latest.challenge.method === 'select' && !latest.challenge.options?.includes(value))) throw new Error('Invalid auth reply')"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.openExternal) throw new Error('Native auth external URL unsupported')"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (opening) throw new Error('Auth URL operation pending')"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const latest = entry.source.read(); const state = latest.state; assertOwner()"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!link || link.sourceState !== latest.receipt || state?.operationId !== entry.id || state.providerId !== entry.provider || state.authType !== 'oauth' || !state.links?.some(item => safeUrl(item.url) === link.url)) throw new Error('Auth URL expired')"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const dispatch = entry.source.read(); assertOwner()"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !dispatch.state.links?.some(item => safeUrl(item.url) === link.url)) throw new Error('Auth URL expired')"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const currentSource = entry.source.read(); assertOwner()"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !currentSource.state.links?.some(item => safeUrl(item.url) === link.url)) throw new Error('Auth URL expired')"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { await work; assertOwner() } finally { if (opening === work) opening = null }"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void {"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true; clearRequests()"
+        },
+        {
+          "line": 250,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/capabilities.ts",
+      "lines": 141,
+      "sha256": "161668055e9368bc397bc59c9c5e2991ac571d1defc8c388efd98cd9f92ab906",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 16,
+      "start": 1,
+      "end": 141,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid-trust-args')"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.getPrototypeOf(raw) !== Object.prototype && Object.getPrototypeOf(raw) !== null) throw new Error('invalid-trust-args')"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Reflect.ownKeys(raw).some(key => typeof key !== 'string' || !('value' in descriptors[key]))) throw new Error('invalid-trust-args')"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": ": keys.length !== 1 || keys[0] !== 'trusted' || (typeof args.trusted !== 'boolean' && args.trusted !== null)) throw new Error('invalid-trust-args')"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('owner-retired')"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ctx.assertCurrent()"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!target && !global) throw new Error('exact-target-required')"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (writing && mutation) throw new Error('operation-pending')"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "lease.assertCurrent(); guard(ctx)"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (mutationArgs && snapshot.backendId !== mutationArgs.expectedBackendId) throw new Error('mode-backend-mismatch')"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.active) throw new Error('mode-backend-inactive')"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "default: throw new Error('not-supported')"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} } catch (error) { guard(ctx); throw error }"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/model-catalog.ts",
+      "lines": 228,
+      "sha256": "5da042cda3f5cfe84bc59384f80c05fa923465c9bb415469f6058ad76487d40b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 36,
+      "start": 1,
+      "end": 228,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const FILE_LIMIT = 8 * 1024 * 1024"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!before.isFile() || before.size > FILE_LIMIT) throw new Error('Model catalog file exceeds budget')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const chunk = Buffer.alloc(Math.min(65536, FILE_LIMIT + 1 - size))"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (size > FILE_LIMIT) throw new Error('Model catalog file exceeds budget')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || size !== after.size) throw new Error('Model catalog file changed during read')"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!paths || ![paths.codingRoot, paths.aiRoot].every(path => typeof path === 'string' && isAbsolute(path) && !path.includes('\\0'))) throw new Error('Explicit fixed SDK roots required')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(base)) throw new Error('Absolute public library anchor required')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Public model catalog package unavailable; explicit library roots required')"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const { all, config: configPath, composer: composerPath, json: jsonPath, text: textPath } = await checkSdkCatalog(roots, undefined, boundedFile)"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| typeof config.ModelConfig?.load !== 'function' || typeof composer.composeModelProvider !== 'function') throw new Error('Model catalog exports unsupported')"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object') throw new Error('Invalid model catalog metadata')"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (descriptor && !('value' in descriptor)) throw new Error('Model catalog accessor rejected')"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !value.length || value.length > 256 || /[\\u0000-\\u001f\\u007f]/u.test(value)) throw new Error('Invalid catalog label')"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error('Invalid model catalog number')"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (expectedProvider !== undefined && provider !== expectedProvider) throw new Error('Model catalog provider mismatch')"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "limit"
+          ],
+          "text": "contextWindow: number(field(raw, 'contextWindow')), maxTokens: number(field(raw, 'maxTokens')),"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(rows)) throw new Error('Invalid model catalog metadata')"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(options.agentDir)) throw new Error('Explicit absolute model catalog root required')"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const assertOpen = () => { if (retired) throw new Error('Model catalog retired') }"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen()"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const sdk = await (options.loadSdk ? options.loadSdk() : loadFixedSdk(fixedPaths)); assertOpen()"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const config = await sdk.loadConfig(modelsPath); assertOpen()"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (config.getError()) throw new Error('Model configuration invalid or unavailable')"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(bases) || !Array.isArray(configured)) throw new Error('Invalid model providers metadata')"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (byId.size !== bases.length) throw new Error('Duplicate catalog provider')"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!provider || field(provider, 'id') !== id) throw new Error('Model catalog composition unavailable')"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof getModels !== 'function') throw new Error('Model catalog reader unavailable')"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(entries)) throw new Error('Invalid model catalog metadata')"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ids.has(model.id)) throw new Error('Duplicate catalog model')"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen()"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen()"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "latch"
+          ],
+          "text": "async shutdown() { retired = true; await pending?.catch(() => undefined) }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/models.ts",
+      "lines": 376,
+      "sha256": "06de1a5ceb87d4cd143a777bf41cb15541f50ed0bbf2fc5a3b60a6e94d4b31f6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 61,
+      "start": 1,
+      "end": 376,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { SUBAGENT_LIMITS, validateSubagentSettings, type SubagentSettings } from '../../../shared/subagents'"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(source)) throw new Error('Invalid subagent models metadata')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entry || !('value' in entry) || !entry.value || typeof entry.value !== 'object' || Array.isArray(entry.value)) throw new Error('Invalid subagent model metadata')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!provider || !('value' in provider) || !id || !('value' in id)) throw new Error('Invalid subagent model metadata')"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Models domain retired')"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen(context)"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!source || source.id !== args.snapshotId || source.owner !== context.ownerId || source.target !== JSON.stringify(context.target)) throw new Error('Models page owner retired')"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.provider !== null && !full.providers.some(provider => provider.id === args.provider)) throw new Error('Models page provider unavailable')"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((args.providerOffset !== 0 && args.providerOffset >= full.providers.length) || (args.modelOffset !== 0 && args.modelOffset >= modelTotal)) throw new Error('Models page outside snapshot')"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "limit"
+          ],
+          "text": "nativeDisplayPayload({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: {"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "limit"
+          ],
+          "text": "intentRevision: Number.MAX_SAFE_INTEGER, payload: result"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { if (pageSize === 1) throw error }"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Models metadata exceeds display budget')"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const runtime = lease ? await lease.read() : null; assertOpen(context); lease?.assertCurrent()"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => { assertOpen(context); lease?.assertCurrent() }"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof p.visible !== 'boolean' || (typeof p.configured !== 'boolean' && p.configured !== 'unknown')) throw new Error('Invalid provider metadata')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const subagents = await optional(async () => validateSubagentSettings(await ports.subagents.get()), assertCurrent)"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(shown)) throw new Error('Invalid visible models metadata')"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen(context)"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (context.target !== null) throw new Error('Global authentication scope required')"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.auth) throw new Error('Native provider authentication unsupported')"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native provider authentication unsupported')"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const refreshed = await snapshot(context, lease); assertOpen(context); lease?.assertCurrent()"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (context.target !== null) throw new Error('Global provider visibility scope required')"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!page(context, cursor).providers.some(provider => provider.id === args.provider)) throw new Error('Provider unavailable on snapshot page')"
+        },
+        {
+          "line": 254,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => assertOpen(context)"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await ports.setProviderVisible(args.provider as string, args.visible as boolean, assertCurrent); assertCurrent()"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (context.target !== null) throw new Error('Global provider configuration scope required')"
+        },
+        {
+          "line": 272,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.addProvider) throw new Error('Native provider configuration unsupported')"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => assertOpen(context)"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await ports.addProvider(args as unknown as NativeP4AddProvider, assertCurrent); assertCurrent()"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => assertOpen(context)"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const receipt = validateSubagentSettings(await ports.setSubagentSettings(patch, assertCurrent)); assertCurrent()"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if ((Object.keys(SUBAGENT_LIMITS) as (keyof NativeP4SubagentSettings)[]).some(key => receipt[key] !== patch[key])) throw new Error('Subagent save receipt mismatch')"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertCurrent = () => { assertOpen(context); lease?.assertCurrent() }"
+        },
+        {
+          "line": 290,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 297,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lease || lease.backendId !== args.backendId || source.backendId !== lease.backendId || source.availability !== 'available') throw new Error('Models backend unavailable; command not applied')"
+        },
+        {
+          "line": 298,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const metadata = await lease.read(); assertCurrent()"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (choices.length !== 1) throw new Error('Exact model unavailable or ambiguous; command not applied')"
+        },
+        {
+          "line": 308,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!nativeThinkingLevels(metadata.thinkingLevels).includes(argument)) throw new Error('Thinking level unavailable')"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 312,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const refreshed = await snapshot(context, lease); assertCurrent()"
+        },
+        {
+          "line": 318,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lease || lease.backendId !== args.backendId) throw new Error('Models backend unavailable')"
+        },
+        {
+          "line": 324,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const providers = await ports.readProviders(); assertCurrent()"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!catalog?.providers.some(provider => provider.id === args.provider)) throw new Error('Provider unavailable')"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await ports.setProviderVisible(args.provider as string, args.visible as boolean, assertCurrent); assertCurrent()"
+        },
+        {
+          "line": 336,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateSubagentSettings(await ports.subagents.get()); assertCurrent()"
+        },
+        {
+          "line": 342,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!catalog?.models.some(matches) && !available?.some(matches)) throw new Error('Subagent model unavailable')"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 346,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const receipt = validateSubagentSettings(await ports.setSubagentSettings(patch, assertCurrent)); assertCurrent()"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (JSON.stringify(receipt.defaultModel) !== JSON.stringify(patch.defaultModel) || receipt.defaultThinkingLevel !== patch.defaultThinkingLevel) throw new Error('Subagent save receipt mismatch')"
+        },
+        {
+          "line": 348,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const refreshed = await snapshot(context, lease); assertCurrent()"
+        },
+        {
+          "line": 358,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOpen(context)"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.has(lane)) throw new Error('Models operation pending')"
+        },
+        {
+          "line": 368,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true; saved = null; ports.auth?.retire() },"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true; saved = null"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.auth?.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/plugins.ts",
+      "lines": 280,
+      "sha256": "893b1176c072cb52bf1247a306a83178e47ed5bb24fbd0ab807f72cbfef7910b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 24,
+      "start": 1,
+      "end": 280,
+      "candidates": [
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (snapshotId !== null && (typeof snapshotId !== 'string' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(snapshotId))) throw error('invalid-input')"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired || context.target !== null) throw error('retired-or-target')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent(); ports.ownerGuard()"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!next || next.kind !== 'agent-user' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(next.id) || !next.label) throw error('unavailable')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (scope && scope.id !== next.id) throw error('scope-changed')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| item.npmUrl && !isOfficialPluginUrl(item.npmUrl, 'npm')) throw error('invalid-data')"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!result.items.length) throw error('page-budget')"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (normalizePackageSource(source) !== source) throw error('invalid-source')"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (a.snapshotId !== null && a.snapshotId !== catalog.id) throw error('stale-snapshot')"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (a.snapshotId != null && a.snapshotId !== installed?.id) throw error('stale-snapshot')"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!summary().available.mutation) throw error('unavailable-or-busy')"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source !== a.source) throw error('invalid-source')"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ticket || ticket.ownerId !== context.ownerId || context.intentRevision <= ticket.issuedIntent) throw error('invalid-ticket')"
+        },
+        {
+          "line": 211,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!summary().available.mutation) throw error('unavailable-or-busy')"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (getScope().id !== ticket.value.scope.id) throw error('scope-changed')"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!result) throw error('unknown-operation')"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.opener) throw error('unavailable')"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!catalog || a.snapshotId !== catalog.id) throw error('stale-snapshot')"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!url || !isOfficialPluginUrl(url, a.kind)) throw error('invalid-link')"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (catalog !== snapshot) throw error('stale-snapshot')"
+        },
+        {
+          "line": 266,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { await ports.opener(url, guard); guard() } catch { throw error('open-failed') }"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw /^plugins\\.[a-z-]+$/.test(message) ? new Error(message) : error('unavailable')"
+        },
+        {
+          "line": 276,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true; tickets.clear() },"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "latch"
+          ],
+          "text": "async shutdown() { retired = true; tickets.clear(); await Promise.allSettled([...pending]) }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/sdk-catalog-pins.d.mts",
+      "lines": 6,
+      "sha256": "b1fc2bfdadb48503c2b010d78b21039add6fad79b7b8380239900828ac8a4e2f",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 6,
+      "candidates": [
+        {
+          "line": 1,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function checkSdkCatalog("
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/sdk-catalog-pins.mjs",
+      "lines": 66,
+      "sha256": "5c7bc07670c2eb25f80235a89e80daf52d08bc90563dce9676e8e515427916eb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 66,
+      "candidates": [
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export async function checkSdkCatalog({ codingRoot, aiRoot }, expectedVersion, readBytes = readFile) {"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Model catalog SDK package identity mismatch')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Model catalog SDK version unsupported or mismatched')"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`Model catalog SDK source mismatch: ${file}`)"
+        }
+      ]
+    }
+  ]
+}

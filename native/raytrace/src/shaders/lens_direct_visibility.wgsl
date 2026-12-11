@@ -46,7 +46,7 @@ fn direct_source(light: UiLight, spot: vec2f) -> DirectSource {
     var s: DirectSource;
     s.lo = light.params.xy;
     s.hi = light.params.zw;
-    if (light.shape.x == UI_LIGHT_FILM_BAND) {
+    if (ui_light_kind(light) == UI_LIGHT_FILM_BAND) {
         s.kind = 1u;
         s.quad = ui_film_vertices(light);
     } else if (ui_is_trapezoid(light)) {
@@ -264,8 +264,8 @@ fn direct_clear_scopes(lamp: vec4f, gap: vec2f, spill: array<vec2f, CHAT_SCOPE_C
 // Conservative candidates at final target resolution. This is independent
 // of the replay admission, render scale, strength of R, and material opacity.
 // Only pixels reached by a live source enter the suffix search.
-fn direct_candidates(lo: vec2f, hi: vec2f) -> vec2u {
-    var bits = vec2u(0u);
+fn direct_candidates(lo: vec2f, hi: vec2f) -> ChatMask {
+    var bits = chat_mask_empty();
     for (var i = chat_foreground_start(); i < min(u.viewport.z,CHAT_CAPACITY); i++) {
         let p = u.chat_patches[i];
         if (chat_raised_kind(p) && all(max(lo,max(p.clip.xy,p.center.xy-p.half.xy)) <
@@ -276,23 +276,20 @@ fn direct_candidates(lo: vec2f, hi: vec2f) -> vec2u {
     return bits;
 }
 
-fn direct_pop(bits: ptr<function,vec2u>) -> u32 {
-    let word = select(0u,1u,(*bits).y != 0u);
-    let bit = firstLeadingBit((*bits)[word]);
-    (*bits)[word] &= ~(1u << bit);
-    return 32u*word+bit;
+fn direct_pop(bits: ptr<function, ChatMask>) -> u32 {
+    return chat_mask_next(bits);
 }
 
 fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, square: bool,
-        plane: f32, candidates: vec2u, coverage: f32) -> f32 {
-    if (coverage <= 0.0 || all(candidates == vec2u(0u))) { return coverage; }
+        plane: f32, candidates: ChatMask, coverage: f32) -> f32 {
+    if (coverage <= 0.0 || !chat_mask_any(candidates)) { return coverage; }
     let aperture_lo = max(vec2f(-extent),source.lo-spot);
     let aperture_hi = min(vec2f(extent),source.hi-spot);
-    var live = vec2u(0u);
-    var scoped: array<vec2u, CHAT_SCOPE_COUNT>;
+    var live = chat_mask_empty();
+    var scoped: array<ChatMask, CHAT_SCOPE_COUNT>;
     var clips: array<ChatComposerClip, CHAT_SCOPE_COUNT>;
     var pending = candidates;
-    while (any(pending != vec2u(0u))) {
+    while (chat_mask_any(pending)) {
         let i = direct_pop(&pending);
         let slab = u.chat_patches[i];
         let pane = direct_pane(slab,spot,aperture_lo,aperture_hi,plane);
@@ -305,6 +302,7 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
             if (!chat_scope_applies(slab, scope)) { continue; }
             var clip = chat_scope(scope);
             clip.center -= spot;
+            clip.clip -= vec4f(spot, spot);
             let cut = chat_composer_coverage(clip,pane.lo,pane.hi);
             if (cut == 2u) { hidden = true; break; }
             if (cut == 1u) {
@@ -317,7 +315,7 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
         if (!partial && kind == 2u && all(pane.lo == aperture_lo) && all(pane.hi == aperture_hi)) { return 0.0; }
         live[i/32u] |= 1u << (i%32u);
     }
-    if (all(live == vec2u(0u))) { return coverage; }
+    if (!chat_mask_any(live)) { return coverage; }
 
     // Work relative to the aperture center so thin source intervals don't
     // lose precision by translating each quadrature node back to world XY.
@@ -336,7 +334,7 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
     var scope_y: array<vec2f, CHAT_SCOPE_COUNT>;
     for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
         let clip = clips[scope];
-        if (clip.live) { scope_y[scope] = lens_coverage_span(clip.center,clip.shape,aperture_lo,aperture_hi,1u); }
+        if (clip.live) { scope_y[scope] = chat_clip_span(clip,aperture_lo,aperture_hi,1u); }
     }
     var y0 = aperture_lo.y;
     var total = 0.0;
@@ -356,16 +354,17 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
             y1 = direct_next(y0,y1,scope_y[scope].x);
             y1 = direct_next(y0,y1,scope_y[scope].y);
             y1 = lens_silhouette_next_cut(clip.center,clip.shape,aperture_lo,aperture_hi,y0,y1);
-            for (var i = 0u; i < 2u; i++) {
-                let x = clip.center.x + select(-1.0,1.0,i == 1u)*clip.shape.half_size.x;
+            for (var i = 0u; i < 4u; i++) {
+                var x = clip.center.x + select(-1.0,1.0,i == 1u)*clip.shape.half_size.x;
+                if (i >= 2u) { x = clip.clip[select(0u,2u,i == 3u)]; }
                 if (x > aperture_lo.x && x < aperture_hi.x) {
-                    let ys = lens_coverage_span(clip.center,clip.shape,vec2f(x,aperture_lo.y),vec2f(x,aperture_hi.y),1u);
+                    let ys = chat_clip_span(clip,vec2f(x,aperture_lo.y),vec2f(x,aperture_hi.y),1u);
                     y1 = direct_next_wall(y0,y1,direct_wall_rows(s,f,x,ys));
                 }
             }
         }
         pending = live;
-        while (any(pending != vec2u(0u))) {
+        while (chat_mask_any(pending)) {
             let i = direct_pop(&pending);
             let pane = direct_pane(u.chat_patches[i],spot,aperture_lo,aperture_hi,plane);
             for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
@@ -404,7 +403,7 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
             for (var scope = 0u; scope < CHAT_SCOPE_COUNT; scope++) {
                 let clip = clips[scope];
                 if (clip.live && y >= scope_y[scope].x && y <= scope_y[scope].y) {
-                    scope_chords[scope] = lens_coverage_span(clip.center,clip.shape,
+                    scope_chords[scope] = chat_clip_span(clip,
                         vec2f(aperture_lo.x,y),vec2f(aperture_hi.x,y),0u);
                 }
             }
@@ -414,7 +413,7 @@ fn direct_visible_coverage(source: DirectSource, spot: vec2f, extent: f32, squar
             var spill: array<vec2f, CHAT_SCOPE_COUNT>;
             var count = 0u;
             pending = live;
-            while (any(pending != vec2u(0u))) {
+            while (chat_mask_any(pending)) {
                 let index = direct_pop(&pending);
                 let pane = direct_pane(u.chat_patches[index],spot,aperture_lo,aperture_hi,plane);
                 if (y < pane.lo.y || y >= pane.hi.y) { continue; }

@@ -8,41 +8,32 @@ use std::rc::Rc;
 
 #[path = "transcript_replay.rs"]
 mod replay;
-pub(crate) use replay::replay_batches;
+pub(crate) use replay::{replay_batches, composited_segments};
+#[path = "transcript_ink_retire.rs"]
+mod ink_retire;
+pub(crate) use ink_retire::InkRetire;
 use replay::source_batches;
 
-const BEGIN: Hsla = Hsla {
+pub(super) const BEGIN: Hsla = Hsla {
     h: 0.137201,
     s: 0.795417,
     l: 0.327108,
     a: 0.,
 };
-const END: Hsla = Hsla {
+pub(super) const END: Hsla = Hsla {
     h: 0.637201,
     ..BEGIN
 };
 const FOREGROUND_BEGIN: Hsla = Hsla { h: 0.237201, ..BEGIN };
 const FOREGROUND_END: Hsla = Hsla { h: 0.737201, ..BEGIN };
-const TOPBAR_BEGIN: Hsla = Hsla { h: 0.337201, ..BEGIN };
-const TOPBAR_END: Hsla = Hsla { h: 0.837201, ..BEGIN };
+pub(super) const TOPBAR_BEGIN: Hsla = Hsla { h: 0.337201, ..BEGIN };
+pub(super) const TOPBAR_END: Hsla = Hsla { h: 0.837201, ..BEGIN };
 pub(crate) const TOPBAR_OWNER: u32 = 3003;
 
-thread_local! {
-    static TOPBAR_BODY: std::cell::Cell<Option<(*const Window, Bounds<Pixels>)>> = const { std::cell::Cell::new(None) };
-}
-
-/// During this body's paint only, let its existing Composer barriers cover
-/// the second crop as well. Spatially disjoint quads may share a Scene order;
-/// a marker covering both crops gives GPUI an actual ordering dependency.
+/// Mark the topbar's actual body paint independently of Composer and popups.
 pub fn paint_topbar_glass_body<R>(window: &mut Window, bounds: Bounds<Pixels>, paint: impl FnOnce(&mut Window) -> R) -> R {
-    struct Restore(Option<(*const Window, Bounds<Pixels>)>);
-    impl Drop for Restore {
-        fn drop(&mut self) { TOPBAR_BODY.with(|slot| slot.set(self.0)); }
-    }
     paint_topbar_glass_barrier(window, bounds, false);
-    let restore = Restore(TOPBAR_BODY.with(|slot| slot.replace(Some((window as *const Window, bounds)))));
     let result = paint(window);
-    drop(restore);
     paint_topbar_glass_barrier(window, bounds, true);
     result
 }
@@ -65,10 +56,6 @@ pub fn paint_transcript_glass<R>(
     // Emit plain quads. A nested paint_layer would allocate a new order even inside
     // a parent layer, incorrectly making the pair look valid while siblings inherit its order.
     let scale = window.scale_factor();
-    let bounds = TOPBAR_BODY.with(|slot| slot.get())
-        .filter(|(owner, bar)| std::ptr::eq(*owner, &*window)
-            && !bar.intersect(&window.content_mask().bounds).is_empty())
-        .map_or(bounds, |(_, bar)| bounds.union(&bar));
     window.paint_quad(marker(bounds, scale, BEGIN));
     let result = paint(window);
     window.paint_quad(marker(bounds, scale, END));
@@ -112,7 +99,8 @@ struct Params {
     encode_srgb: u32,
     foreground_id: u32,
     atlas_y: u32,
-    _pad: [u32; 3],
+    source_band: u32,
+    _pad: [u32; 2],
 }
 
 // Independent of the Raytrace Frost arrays: GPUI still binds two 2D snapshots.
@@ -122,16 +110,29 @@ const _: () = assert!(size_of::<Params>() == 32);
 pub(crate) struct GlassSpan {
     pub crop: GlassCrop,
     pub topbar: Option<GlassCrop>,
+    pub foreground: Option<GlassCrop>,
     pub atlas: ReplayAtlas,
-    pub barriers: [usize; 2],
-    pub attempted: bool,
+    pub attempted: u32,
+    pub replayed: u32,
     pub replay_outline: Option<[u8; crate::text_outline::PARAMS_SIZE]>,
     pub owner: Option<GlassOwner>,
 }
 
 impl GlassSpan {
     pub(crate) fn crops(&self) -> impl Iterator<Item = &GlassCrop> {
-        std::iter::once(&self.crop).chain(self.topbar.iter())
+        std::iter::once(&self.crop).chain(self.topbar.iter()).chain(self.foreground.iter())
+    }
+
+    pub(crate) fn bands(&self) -> u32 {
+        self.crops().fold(0, |mask, crop| mask | crop.band())
+    }
+
+    pub(crate) fn events(&self) -> Vec<(usize, usize, bool)> {
+        let mut events: Vec<_> = self.crops().enumerate().flat_map(|(slot, crop)| {
+            [(crop.barriers[0], slot, false), (crop.barriers[1], slot, true)]
+        }).collect();
+        events.sort_unstable_by_key(|event| event.0);
+        events
     }
 
     pub(crate) fn atlas_extent(&self) -> wgpu::Extent3d {
@@ -165,6 +166,10 @@ pub(crate) fn is_full_view(
 pub(crate) struct GlassCrop {
     params: Params,
     extent: wgpu::Extent3d,
+    // Actual receiver bounds, before the atlas expands to whole device pixels.
+    receiver: [f32; 4],
+    pub(crate) barriers: [usize; 2],
+    pub(crate) scale: f32,
 }
 
 impl GlassCrop {
@@ -206,23 +211,24 @@ impl GlassCrop {
         let far = [right, bottom].map(|v| if centers { center_bound(v) } else { v.ceil() });
         let crop_origin = std::array::from_fn(|i| (near[i] as u32).min(target[i]));
         let [w, h] = std::array::from_fn(|i| (far[i] as u32).min(target[i]).saturating_sub(crop_origin[i]));
-        if [w, h] == target {
-            return None;
-        }
         local_bytes([w, h])?;
         Some(Self {
+            receiver: [left.max(0.), top.max(0.), right.min(target[0] as f32), bottom.min(target[1] as f32)],
             params: Params {
                 crop_origin,
                 encode_srgb: u32::from(encode_srgb),
                 foreground_id,
                 atlas_y: 0,
-                _pad: [0; 3],
+                source_band: match foreground_id { 0 => 1, TOPBAR_OWNER => 2, _ => 4 },
+                _pad: [0; 2],
             },
             extent: wgpu::Extent3d {
                 width: w,
                 height: h,
                 depth_or_array_layers: 1,
             },
+            barriers: [0; 2],
+            scale,
         })
     }
 
@@ -237,11 +243,14 @@ impl GlassCrop {
         }
     }
 
-    pub(crate) fn is_composer(&self) -> bool { self.params.foreground_id == 0 }
+    pub(crate) fn band(&self) -> u32 { self.params.source_band }
+
+    pub(crate) fn size_for_atlas(&self) -> [u32; 2] { self.size() }
 
     pub(crate) fn place_at(&mut self, atlas_y: u32) { self.params.atlas_y = atlas_y; }
 
-    pub(crate) fn disjoint(&self, other: &Self) -> bool {
+    #[cfg(test)]
+    fn disjoint(&self, other: &Self) -> bool {
         let [x, y, w, h] = self.rect();
         let [u, v, a, b] = other.rect();
         x + w <= u || u + a <= x || y + h <= v || v + b <= y
@@ -344,7 +353,10 @@ impl GlassCrop {
                 && center_bound(r) >= (x + self.extent.width) as f32
                 && center_bound(b) >= (y + self.extent.height) as f32;
         }
-        l <= x as f32 && t <= y as f32 && r >= (x + self.extent.width) as f32 && b >= (y + self.extent.height) as f32
+        // The replay scissor may include the edge pixel; its ink still obeys
+        // the original content mask. Require the real receiver, not the padded atlas.
+        let [left, top, right, bottom] = self.receiver;
+        !clipped.is_empty() && l <= left && t <= top && r >= right && b >= bottom
     }
 }
 
@@ -354,7 +366,7 @@ pub(crate) struct GlassGpu {
     pipeline: wgpu::RenderPipeline,
     before: wgpu::Texture,
     after: wgpu::Texture,
-    params: [wgpu::Buffer; 2],
+    params: [wgpu::Buffer; 3],
     before_view: wgpu::TextureView,
     after_view: wgpu::TextureView,
 }
@@ -367,7 +379,7 @@ impl GlassGpu {
         format: wgpu::TextureFormat,
         span: &GlassSpan,
         owner: &GlassOwner,
-    ) -> (Rc<Self>, [Option<wgpu::BindGroup>; 2]) {
+    ) -> (Rc<Self>, [Option<wgpu::BindGroup>; 3]) {
         let extent = span.atlas_extent();
         let same_format = cache.as_ref().filter(|gpu| gpu.before.format() == format);
         if same_format.is_none_or(|gpu| gpu.before.size() != extent) {
@@ -378,8 +390,8 @@ impl GlassGpu {
             *cache = Some(Rc::new(Self::new(device, format, extent, pipeline)));
         }
         let gpu = cache.as_ref().unwrap();
-        let mut groups = [None, None];
-        // Two fixed parameter slots, one pair of snapshot textures. The views
+        let mut groups = [None, None, None];
+        // Three independent parameter slots, one budgeted snapshot atlas pair. The views
         // that carry ownership are bound to this frame only.
         for (index, crop) in span.crops().enumerate() {
             let params = &gpu.params[index];
@@ -547,9 +559,113 @@ impl GlassGpu {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{ContentMask, Underline, point, size};
+
+    /// Real sorted GPUI paint, shared with the same-encoder headless regression.
+    pub(crate) fn overlapping_sources_scene(encode_srgb: bool) -> (Scene, GlassSpan) {
+        overlapping_sources_scene_offset(encode_srgb, 0.)
+    }
+
+    pub(crate) fn overlapping_sources_scene_offset(encode_srgb: bool, dx: f32) -> (Scene, GlassSpan) {
+        let bounds = Bounds::new(point(px(8. + dx), px(8.)), size(px(16.), px(16.)));
+        let viewport = Bounds::new(point(px(0.), px(0.)), size(px(32.), px(32.)));
+        let left_clip = Bounds::new(point(px(0.), px(0.)), size(px(16. + dx), px(32.)));
+        let mut scene = Scene::default();
+        let quad = |q: PaintQuad, clip: Bounds<Pixels>| Quad {
+            order: 0, bounds: q.bounds.scale(1.), content_mask: ContentMask { bounds: clip.scale(1.) },
+            background: q.background, border_color: q.border_color, corner_radii: q.corner_radii.scale(1.),
+            border_widths: q.border_widths.scale(1.), border_style: q.border_style,
+        };
+        for (q, clip) in [
+            (marker(bounds, 1., FOREGROUND_BEGIN), viewport),
+            (marker(bounds, 1., TOPBAR_BEGIN), viewport),
+            (marker(bounds, 1., BEGIN), viewport),
+            (fill(bounds, gpui::red()), left_clip),
+            (marker(bounds, 1., END), viewport),
+            (fill(Bounds::new(point(px(16. + dx), px(8.)), size(px(8.), px(16.))), gpui::blue()), viewport),
+            (marker(bounds, 1., TOPBAR_END), viewport),
+            (fill(Bounds::new(point(px(8. + dx), px(16.)), size(px(16.), px(8.))), gpui::rgb(0x00ff00)), viewport),
+            (marker(bounds, 1., FOREGROUND_END), viewport),
+            (fill(bounds, gpui::white()), viewport),
+        ] { scene.insert_primitive(quad(q, clip)); }
+        scene.finish();
+        let make = |owner| {
+            let mut crop = GlassCrop::geometry(bounds, 1., [32, 32], encode_srgb, owner).unwrap();
+            crop.barriers = crop.barriers(&scene).expect("independent markers cover the receiver");
+            assert!(crop.has_ink(&scene, crop.barriers, false));
+            crop
+        };
+        let mut lower = make(0);
+        let mut topbar = make(TOPBAR_OWNER);
+        let mut foreground = make(3102);
+        let atlas = ReplayAtlas::new_with_foreground(Some(lower.size()), Some(topbar.size()), Some(foreground.size())).unwrap();
+        lower.place_at(atlas.lower_y.unwrap());
+        topbar.place_at(atlas.topbar_y.unwrap());
+        foreground.place_at(atlas.foreground_y.unwrap());
+        let span = GlassSpan { crop: lower, topbar: Some(topbar), foreground: Some(foreground), atlas,
+            attempted: 0, replayed: 0, replay_outline: None, owner: None };
+        for (slot, crop) in span.crops().enumerate() {
+            let mut scissors = [None; 3];
+            scissors[slot] = Some(crop.rect());
+            let plan: Vec<_> = replay_batches(&scene, crop.barriers, scissors, None).collect();
+            assert!(!plan.is_empty());
+            for (batch, mask) in plan {
+                assert_eq!(mask, 1 << slot);
+                if let PrimitiveBatch::Quads(range) = batch {
+                    assert!(scene.quads[range].iter().all(|q| q.background.as_solid() != Some(gpui::white())));
+                }
+            }
+        }
+        assert_eq!(span.events(), vec![(0, 2, false), (1, 1, false), (2, 0, false),
+            (4, 0, true), (6, 1, true), (8, 2, true)]);
+        (scene, span)
+    }
+
+    #[test]
+    fn three_sources_keep_nested_capture_events_and_separate_atlas_rows() {
+        let bounds = Bounds::new(point(px(8.), px(8.)), size(px(20.), px(12.)));
+        let make = |owner, barriers| {
+            let mut crop = GlassCrop::geometry(bounds, 1.25, [100, 100], false, owner).unwrap();
+            crop.barriers = barriers;
+            crop
+        };
+        let mut composer = make(0, [3, 5]);
+        let mut topbar = make(TOPBAR_OWNER, [1, 6]);
+        let mut foreground = make(3102, [0, 8]);
+        let atlas = ReplayAtlas::new_with_foreground(Some(composer.size()), Some(topbar.size()), Some(foreground.size())).unwrap();
+        composer.place_at(atlas.lower_y.unwrap());
+        topbar.place_at(atlas.topbar_y.unwrap());
+        foreground.place_at(atlas.foreground_y.unwrap());
+        let span = GlassSpan { crop: composer, topbar: Some(topbar), foreground: Some(foreground),
+            atlas, attempted: 0, replayed: 0, replay_outline: None, owner: None };
+        assert_eq!(span.bands(), 7);
+        assert_eq!(span.events(), vec![(0, 2, false), (1, 1, false), (3, 0, false),
+            (5, 0, true), (6, 1, true), (8, 2, true)]);
+        let rows: Vec<_> = span.crops().map(|crop| (crop.band(), crop.params.atlas_y)).collect();
+        assert_eq!(rows, vec![(1, 0), (2, 15), (4, 30)]);
+        assert_eq!(atlas.bytes, 25 * 45 * 16);
+    }
+
+    #[test]
+    fn coverage_digits_preserve_other_sources_sharp_ink() {
+        for lower in 0..=4u32 {
+            for topbar in 0..=4u32 {
+                for foreground in 0..=4u32 {
+                    let owner = 3355.0 + (lower + 5 * topbar + 25 * foreground) as f32 / 256.0;
+                    let packed = (256.0 * owner.fract()).round() as u32;
+                    for (divisor, expected) in [(1, lower), (5, topbar), (25, foreground)] {
+                        assert_eq!((packed / divisor) % 5, expected);
+                    }
+                }
+            }
+        }
+        let shader = include_str!("transcript_glass.wgsl");
+        assert!(shader.contains("params.source_band"));
+        assert!(shader.contains("if count == 0u { discard; }"));
+        assert!(!shader.contains("2.0 * fract(owner)"));
+    }
 
     #[test]
     fn topbar_crop_uses_half_open_pixel_centers() {
@@ -562,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn topbar_local_crop_full_height_shares_barriers_without_capturing_sharp_chrome() {
+    fn topbar_local_crop_uses_own_barriers_with_narrow_composer_scope() {
         let viewport = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(640.)));
         let top = Bounds::new(point(px(200.4), px(0.)), size(px(599.6), px(91. + 16.)));
         let lower = Bounds::new(point(px(264.), px(465.)), size(px(441.), px(128.)));
@@ -592,10 +708,14 @@ mod tests {
             scene.finish();
             let barriers = composer.barriers(&scene).unwrap();
             assert_eq!(barriers.into_iter().all(|i| bar.covers(&scene.quads[i])), shared);
-            if shared {
+            {
                 let own = bar.barriers(&scene).unwrap();
                 assert!(own[0] < barriers[0] && barriers[1] < own[1]);
-                assert!(bar.has_ink(&scene, barriers, false));
+                assert!(bar.has_ink(&scene, own, false));
+                assert!(source_batches(&scene, own).all(|batch| match batch {
+                    PrimitiveBatch::Quads(r) => scene.quads[r].iter().all(|q| q.background.as_solid() != Some(gpui::red())),
+                    _ => true,
+                }));
                 assert!(composer.has_ink(&scene, barriers, false));
                 assert!(source_batches(&scene, barriers).all(|batch| matches!(batch, PrimitiveBatch::Quads(r)
                     if scene.quads[r.clone()].iter().all(|q| q.background.as_solid() == Some(gpui::blue())))));
@@ -620,7 +740,7 @@ mod tests {
             border_widths: q.border_widths.scale(1.25),
             border_style: q.border_style,
         };
-        for (end_clip, add_end, admitted) in [(viewport, true, true), (viewport, false, false), (popup, true, false)] {
+        for (end_clip, add_end, admitted) in [(viewport, true, true), (viewport, false, false), (popup, true, true)] {
             let mut scene = Scene::default();
             for q in [marker(popup, 1.25, FOREGROUND_BEGIN), marker(popup, 1.25, BEGIN),
                 fill(popup, gpui::blue()), marker(popup, 1.25, END)] {
@@ -638,6 +758,10 @@ mod tests {
                 assert!(crop.has_ink(&scene, barriers, false));
             }
         }
+        let whole = GlassCrop::geometry(viewport, 1.25, [50, 50], false, 0).unwrap();
+        assert_eq!(whole.rect(), [0, 0, 50, 50]);
+        let narrow = Bounds::new(popup.origin, size(popup.size.width - px(1.), popup.size.height));
+        assert!(!crop.covers(&quad(marker(popup, 1.25, FOREGROUND_END), narrow)), "a genuinely missing receiver strip still rejects the span");
         let oversized = Bounds::new(point(px(1.), px(1.)), size(px(1025.), px(1025.)));
         assert!(GlassCrop::geometry(oversized, 1., [1200, 1200], false, 3102).is_none());
     }
@@ -693,6 +817,15 @@ mod tests {
                 assert!(matches!(batches.next(), Some(PrimitiveBatch::Underlines(r)) if r == (0..1)));
             }
             assert!(batches.next().is_none());
+            // The same ordered source can occupy any independent atlas band;
+            // its replay plan writes only its own physical crop.
+            for slot in 0..3 {
+                let mut scissors = [None; 3];
+                scissors[slot] = Some(crop.rect());
+                let plan: Vec<_> = replay_batches(&scene, barriers, scissors, None).collect();
+                assert_eq!(plan.len(), if mixed { 2 } else { 1 });
+                assert!(plan.iter().all(|(_, mask)| *mask == 1 << slot));
+            }
         }
     }
 }

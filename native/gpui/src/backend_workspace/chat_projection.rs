@@ -35,6 +35,7 @@ struct ChatRowsKey {
     panel_active: bool,
     ready: bool,
     show_duration: bool,
+    show_cost: bool,
     loaded: bool,
     has_newer: bool,
     source: Option<String>,
@@ -61,6 +62,7 @@ fn project_timed_chat_rows<'a>(entries: &[Entry], latest_page: bool, has_newer: 
     render_key: impl Fn(&EntryId) -> Option<u64>, message_time: impl Fn(&EntryId) -> Option<&'a MessageTime>,
     tools: &[(u64, EntryId, Rc<tool_group_view::Group>)],
     metadata: impl Fn(&EntryId) -> Option<(Option<reasoning_summary_view::Summary>, Option<&'static str>)>,
+    show_cost: bool, message_cost: impl Fn(&EntryId) -> Option<pion_native_dev::chat_state::MessageCost>,
 ) -> Vec<BackendRow> {
     let mut tool_slots = BTreeMap::new();
     for (key, id, group) in tools {
@@ -73,14 +75,26 @@ fn project_timed_chat_rows<'a>(entries: &[Entry], latest_page: bool, has_newer: 
     let mut rows: Vec<BackendRow> = Vec::new();
     let mut footer = None;
     let mut last_in_turn = None;
+    let mut turn_cost: Option<f64> = None;
+    let mut partial_cost = false;
+    let mut opened_turn = false;
     for (index, entry) in entries.iter().enumerate() {
         let user = entry.role == Role::User;
         let time = if user && !matches!(&entry.id, EntryId::Synthetic(_)) { message_time(&entry.id) } else { None };
         if user {
+            opened_turn = !matches!(&entry.id, EntryId::Synthetic(_));
+            turn_cost = None;
+            partial_cost = false;
             footer = time.and_then(|time| time.turn.as_ref()?.as_ref());
             last_in_turn = None;
         }
         let key = render_key(&entry.id);
+        if show_cost && opened_turn && entry.role == Role::Assistant && !matches!(&entry.id, EntryId::Synthetic(_))
+            && key.is_some_and(|key| key_counts[&key] == 1) {
+            if let Some(cost) = message_cost(&entry.id) {
+                turn_cost = Some(turn_cost.unwrap_or(0.) + cost.0);
+            } else { partial_cost = true; }
+        }
         let (reasoning_summary, error) = if entry.role == Role::Assistant && !matches!(&entry.id, EntryId::Synthetic(_))
             && key.is_some_and(|key| key_counts[&key] == 1)
         { metadata(&entry.id).unwrap_or_default() } else { (None, None) };
@@ -109,11 +123,40 @@ fn project_timed_chat_rows<'a>(entries: &[Entry], latest_page: bool, has_newer: 
                 reasoning_summary: None });
         }
         let turn_end = entries.get(index + 1).map_or(!has_newer, |next| next.role == Role::User);
-        if turn_end && let (Some(timing), Some(tail)) = (footer, last_in_turn) {
-            rows[tail].turn_time = Some(timing.label_with_duration(show_duration));
+        if turn_end && let Some(tail) = last_in_turn {
+            rows[tail].turn_time = footer.map(|timing| timing.label_with_duration(show_duration));
+            if let Some(cost) = turn_cost.filter(|cost| cost.is_finite()) {
+                let label = format!("SDK 估算{} · ${cost:.6}", if partial_cost { "（已知部分）" } else { "" });
+                let footer = rows[tail].turn_time.get_or_insert_with(String::new);
+                if !footer.is_empty() { footer.push_str(" · "); }
+                footer.push_str(&label);
+            }
         }
     }
     rows
+}
+
+#[test]
+fn cost_footer_sums_only_loaded_owned_assistants_and_obeys_preference() {
+    use pion_native_dev::chat_state::MessageCost;
+    let entry = |id: &str, role, text: &str| Entry { id: EntryId::Sdk(id.into()), role, text: text.into(), final_body: true, truncated: false };
+    let entries = [entry("fragment", Role::Assistant, "prefix"), entry("u1", Role::User, "prompt"),
+        entry("a1", Role::Assistant, "answer"), entry("a2", Role::Assistant, ""),
+        entry("u2", Role::User, "prompt"), entry("a3", Role::Assistant, "zero"),
+        entry("u3", Role::User, "prompt"), entry("a4", Role::Assistant, "unknown")];
+    let projection = |enabled, has_newer| project_timed_chat_rows(&entries, true, has_newer, false,
+        |id| entries.iter().position(|entry| &entry.id == id).map(|index| index as u64), |_| None, &[], |_| None,
+        enabled, |id| match id { EntryId::Sdk(id) => match id.as_str() {
+            "fragment" => Some(MessageCost(99.)), "a1" => Some(MessageCost(0.1)), "a2" => Some(MessageCost(0.2)),
+            "a3" => Some(MessageCost(0.)), _ => None }, _ => None });
+    let shown = projection(true, false);
+    assert!(shown[0].turn_time.is_none());
+    assert_eq!(shown[2].turn_time.as_deref(), Some("SDK 估算 · $0.300000"));
+    assert_eq!(shown[4].turn_time.as_deref(), Some("SDK 估算 · $0.000000"));
+    assert!(shown.last().unwrap().turn_time.is_none());
+    assert!(projection(false, false).iter().all(|row| row.turn_time.is_none()));
+    assert_eq!(shown.iter().map(|row| (&row.text, row.render_key)).collect::<Vec<_>>(),
+        projection(false, false).iter().map(|row| (&row.text, row.render_key)).collect::<Vec<_>>());
 }
 
 fn project_tool_groups(groups: &[ToolActivityGroup], scope: tool_group_view::Scope,
@@ -130,7 +173,7 @@ fn project_tool_groups(groups: &[ToolActivityGroup], scope: tool_group_view::Sco
             };
             let detail = match &call.summary {
                 _ if call.name == "pion_generate_image" => Detail::ImagePreviewSeparate,
-                Some(text) if !text.is_empty() && text.len() <= pion_native_dev::history_projection::TOOL_DETAIL_BYTES =>
+                Some(text) if !text.is_empty() =>
                     Detail::Summary(Rc::from(text.as_str())),
                 // Summary absence does not distinguish withholding, budget
                 // omission, and an unobserved result. Status is independent.
@@ -176,7 +219,7 @@ fn tool_projection_preserves_user_keys_and_assistant_slots() {
         assert_eq!((*key, id, view.user_key()), (group.assistant_key, &group.assistant_id, group.user_key));
     }
     let rows = project_timed_chat_rows(&entries, true, false, false,
-        |id| entries.iter().position(|entry| &entry.id == id).map(|i| keys[i]), |_| None, &tools, |_| None);
+        |id| entries.iter().position(|entry| &entry.id == id).map(|i| keys[i]), |_| None, &tools, |_| None, false, |_| None);
     let owners: Vec<_> = rows.iter().map(|row| row.tool_group.as_ref().map(|group| group.user_key())).collect();
     assert_eq!(owners, [Some(None), None, Some(Some(42)), None, Some(Some(28)), None, Some(Some(76))]);
     assert_eq!((rows[5].render_key, rows[5].sdk_id.as_deref()), (Some(76), None));
@@ -255,7 +298,7 @@ fn timing_projection_keeps_footers_on_their_visible_turn_tail() {
             EntryId::Sdk(id) if id == "user" => Some(&user),
             EntryId::Live(id) if id == "steer" => Some(live),
             _ => None,
-        }, &[], |_| None);
+        }, &[], |_| None, false, |_| None);
     let older = projection(true, true, &steer);
     assert_eq!(older.len(), 4);
     assert!(older[0].turn_time.is_none() && older[1].turn_time.is_none());
@@ -271,7 +314,42 @@ fn timing_projection_keeps_footers_on_their_visible_turn_tail() {
 }
 
 impl Workspace {
+    pub(crate) fn display_metadata(&self) -> Option<pion_native_dev::p7_display::Metadata> {
+        self.display_metadata.clone()
+    }
+
+    pub(crate) fn adopt_settings_metadata(&mut self, metadata: &pion_native_dev::p7_display::Metadata,
+        content: &Entity<MainView>, sidebar: &Entity<crate::sidebar::SidebarView>, cx: &mut App,
+    ) {
+        if let Some(current) = &mut self.display_metadata {
+            current.theme_id = metadata.theme_id.clone();
+        } else {
+            self.display_metadata = Some(metadata.clone());
+        }
+        self.adopt_display_preferences(&metadata.preferences, content, sidebar, cx);
+    }
+
+    pub(crate) fn adopt_display_preferences(&mut self, preferences: &pion_native_dev::p7_display::Preferences,
+        content: &Entity<MainView>, sidebar: &Entity<crate::sidebar::SidebarView>, cx: &mut App,
+    ) {
+        let duration_changed = self.show_duration != preferences.show_duration.unwrap_or(true)
+            || self.show_cost != preferences.show_cost.unwrap_or(true);
+        self.show_cost = preferences.show_cost.unwrap_or(true);
+        self.show_duration = preferences.show_duration.unwrap_or(true);
+        self.display_preferences = preferences.clone();
+        if let Some(metadata) = self.display_metadata.as_mut() { metadata.preferences = preferences.clone(); }
+        content.update(cx, |view, cx| { if view.set_history_prefs(preferences) { cx.notify(); } });
+        sidebar.update(cx, |view, cx| { if view.set_display_preferences(preferences) { cx.notify(); } });
+        if duration_changed {
+            self.projected_chat = None;
+            self.dirty = true;
+            if let Some(route) = self.chat.route().map(str::to_owned) { self.project_chat(content, &route, cx); }
+        }
+    }
+
     pub fn project_chat(&mut self, content: &Entity<MainView>, route: &str, cx: &mut App) -> Option<Admit> {
+        // Includes the original startup display.read adoption, without another read.
+        self.show_cost = self.display_preferences.show_cost.unwrap_or(true);
         if self.chat.interactive() && !route.is_empty() && !self.projected_draft_routes.contains(route) {
             self.projected_draft_routes.insert(route.to_owned());
         }
@@ -304,7 +382,7 @@ impl Workspace {
             display_revision: history.map(|view| view.display_revision()), active: self.active,
             interactive: self.chat.interactive(), panel_active: self.chat.panel_active(),
             ready: self.owner.borrow().state() == OwnerState::Ready,
-            show_duration: self.show_duration, loaded: history.is_some_and(|view| view.loaded()),
+            show_duration: self.show_duration, show_cost: self.show_cost, loaded: history.is_some_and(|view| view.loaded()),
             has_newer: history.is_some_and(|view| view.can_newer()),
             source: history.and_then(|view| view.source_revision().map(str::to_owned)),
             leaf: history.and_then(|view| view.cursor()?.leaf_id.clone()),
@@ -378,7 +456,7 @@ impl Workspace {
                         reasoning_summary_view::Summary::new(scope.clone(), summary)
                     });
                     Some((summary, view.assistant_error(id)))
-                });
+                }, self.show_cost, |id| view.message_cost(id));
             for entry in view.entries() {
                 let Some(key) = view.render_key(&entry.id) else { continue; };
                 match entry.role {
@@ -459,9 +537,7 @@ impl Workspace {
         let media_available = self.media_selection().filter(|s| s.route == route)
             .filter(|_| !self.media.is_busy() && self.removed.is_none()).map(|s| s.revision);
         let command_admitted = !self.reference_preparing() && self.media_selection().is_some_and(|s| s.route == route);
-        let send_ready = self.chat.can_send() && draft_ready && !self.media.is_busy()
-            && !self.reference_preparing() && self.removed.is_none() && !self.commands.pending()
-            && !self.slash_modes.busy();
+        let send_ready = self.chat.can_send() && draft_ready;
         let admission = if !self.active { Admit::Unavailable }
             else if self.chat.can_stop() && send_ready { Admit::StopAndSend }
             else if self.chat.can_stop() { Admit::Stop }
@@ -525,11 +601,17 @@ impl Workspace {
             };
             let controls_changed = view.set_session_controls(route, session_controls);
             if chat_changed || links_changed || rail_changed || controls_changed { cx.notify(); }
-            if let Some(flight) = placement
-                && view.history_viewport(route) == flight.viewport
-                && (!flight.guard.is_bottom() || flight.guard.current(view, route))
-            {
-                view.queue_history_placement(route, flight.placement, cx);
+            if let Some(flight) = placement {
+                let deliver = if flight.guard.is_complete_jump() {
+                    // Row measurement can move the handle between the click and this publication.
+                    // The new layout resolves the SDK ID; real user input still supersedes it.
+                    self.active && flight.guard.current(view, route)
+                        && flight.guard.complete_jump_current(history.map(|h| &**h), &flight.placement)
+                } else {
+                    view.history_viewport(route) == flight.viewport
+                        && (!flight.guard.is_bottom() || flight.guard.current(view, route))
+                };
+                if deliver { view.queue_history_placement(route, flight.placement, cx); }
             }
         });
         self.reading.apply(&self.chat, route, content, cx);
@@ -562,7 +644,7 @@ impl Workspace {
             if self.chat.gates_need_retry() {
                 actions.push((WorkspaceAction::RefreshGates, "重读信任与权限状态".into()));
             }
-            if !self.commands.pending() && self.chat.can_approve_trust() {
+            if self.chat.can_approve_trust() {
                 actions.push((WorkspaceAction::ApproveTrust, format!("信任此目录：{}", self.chat.cwd()).into()));
             }
         }

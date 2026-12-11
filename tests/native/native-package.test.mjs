@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { chmod, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NATIVE_ENTRIES, RELEASE_BLOCKERS, requiredSdkFiles, buildNativeService, checkNativeCandidate, forbiddenComponent,
   inspectNativePlan, packagePath, prepareNativeCandidate, readCandidateFile, sha256, validateNativeManifest, verifyBinaryTarget, verifyNativeBundle } from '../../scripts/native-package.mjs'
@@ -58,6 +58,30 @@ test('manifest schema declares exact SDK/host patch pairs for both Pi package id
     assert.equal(item.if.$ref, '#/$defs/piPackageIdentity')
     assert.equal(item.then.properties.version.const, version)
   }
+})
+
+test('ordinary launch checks real runtime entries without SDK pins or release receipts', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-runtime-files-')))
+  try {
+    const entries = Object.fromEntries(Object.keys(NATIVE_ENTRIES).map(name => [name, `service/${name}.mjs`]))
+    const paths = ['bin/pion-native', 'node/bin/node', ...Object.values(entries),
+      'service/node_modules/@earendil-works/pi-coding-agent/dist/config.js',
+      'service/node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-client.js']
+    for (const path of paths) {
+      await mkdir(dirname(join(root, path)), { recursive: true })
+      await writeFile(join(root, path), 'synthetic runtime bytes')
+    }
+    const manifest = { schemaVersion: 2, platform: 'linux', arch: 'x64', entries,
+      sdk: { version: 'future-sdk' }, pty: { status: 'unavailable' }, files: [] }
+    await writeFile(join(root, 'native-runtime.manifest.json'), JSON.stringify(manifest))
+    assert.equal((await checkNativeCandidate(root, { runtimeOnly: true })).status, 'candidate-runtime-ready')
+    await assert.rejects(checkNativeCandidate(root), /Invalid schemaVersion/)
+    for (const file of ['bin/pion-native', 'node/bin/node']) {
+      await rm(join(root, file))
+      await assert.rejects(checkNativeCandidate(root, { runtimeOnly: true }), { code: 'ENOENT' })
+      await writeFile(join(root, file), 'synthetic runtime bytes')
+    }
+  } finally { await rm(root, { recursive: true, force: true }) }
 })
 
 test('schema 2 inspect validates explicit supplied target facts without touching source bytes', () => {

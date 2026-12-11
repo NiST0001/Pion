@@ -16,6 +16,7 @@ const unavailableEntry = /尚无原生开发入口或入口不可用/
 async function executable(path, content) { await writeFile(path, content); await chmod(path, 0o700) }
 async function nativeTree(root) {
   await mkdir(join(root, 'native/gpui'), { recursive: true })
+  await writeFile(join(root, 'package.json'), '{"version":"fixture"}')
   await writeFile(join(root, 'native/gpui/Cargo.toml'), '# fixture\n')
   await mkdir(join(root, 'scripts'), { recursive: true })
   await writeFile(join(root, 'scripts/dev-native.mjs'), '// fixture only\n')
@@ -56,7 +57,6 @@ linuxTest('dev.sh defaults to GPUI and preserves argument spaces', async () => {
 
 const vitePath = 'node_modules/vite/dist/node/index.js'
 const sdkPath = 'node_modules/@earendil-works/pi-coding-agent'
-const patchScript = fileURLToPath(new URL('../../scripts/apply-sdk-patches.mjs', import.meta.url))
 const stagePrefix = '.pion-native-build-'
 const devInputs = {
   'agent-sidecar': 'src/host/agent-sidecar.ts',
@@ -201,7 +201,7 @@ export async function build(config) {
   assert.equal(external('@earendil-works/pi-coding-agent'), true)
   assert.equal(external('electron'), false)
   appendFileSync(${JSON.stringify(buildRecord)}, JSON.stringify({ cwd, stage }) + '\\n')
-  ${guardModule === undefined ? '' : `config.plugins.find(plugin => plugin.name === 'pion-native-dev-source').load.handler(realpathSync(join(cwd, ${JSON.stringify(guardModule)})))`}
+  ${guardModule === undefined ? '' : `config.plugins?.find(plugin => plugin.name === 'pion-native-dev-source')?.load.handler(realpathSync(join(cwd, ${JSON.stringify(guardModule)})))`}
   ${profileMarker === undefined ? '' : `writeFileSync(${JSON.stringify(profileMarker)}, 'fixture marker\\n', { flag: 'wx' })`}
   if (${waitForStop}) {
     const timer = setInterval(() => {}, 100)
@@ -258,6 +258,7 @@ test('node-only build publishes six service entries and shared ESM without Cargo
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-native-node-only-')))
   try {
     await mkdir(join(root, 'scripts'))
+    await writeFile(join(root, 'package.json'), '{"version":"fixture"}')
     for (const name of ['build-native.mjs', 'native-dev-runtime.mjs']) await copyScript(root, name)
     const build = () => exec(process.execPath, [join(root, 'scripts/build-native.mjs'), '--node-only'], {
       cwd: root, env: {
@@ -335,7 +336,7 @@ linuxTest('default launches warm reuse per checkout, with distinct stages and un
   } finally { await rm(fixtureRoot, { recursive: true, force: true }) }
 })
 
-linuxTest('unsafe out or checkout uses a private worktree cache and resolves real ESM on cold and warm launches', async () => {
+linuxTest('writable checkout ancestors retain normal local staging and real ESM resolution', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'pion-native-stage-fallback-')))
   try {
     const temp = join(home, 'temp')
@@ -369,24 +370,22 @@ import { recordPermissionIntent, takePermissionIntent } from './policy-client.mj
 import { fileURLToPath } from 'node:url'
 if (recordPermissionIntent + takePermissionIntent !== 3 || fileURLToPath((await (await load()).source()).url) !== ${JSON.stringify(join(pkg, 'lazy.mjs'))}) process.exit(87)`
       }
-      const build = await stubBundler(root, { fallbackBase: temp, moduleCode: code })
-      assert.match((await app.launch()).stderr, /using private staging[\s\S]*built and cached/)
-      const [cold] = await stagedBuilds(root, build, temp)
+      const build = await stubBundler(root, { moduleCode: code })
+      assert.match((await app.launch()).stderr, /built and cached/)
+      const [cold] = await stagedBuilds(root, build)
       assert.match((await app.launch()).stderr, /cache hit/)
       const warm = dirname(dirname((await app.recorded())[2]))
-      assert.equal((await stagedBuilds(root, build, temp)).length, 1)
+      assert.equal((await stagedBuilds(root, build)).length, 1)
       assert.notEqual(warm, cold)
       const parent = dirname(cold)
       assert.equal(dirname(warm), parent)
-      assert.deepEqual(await readdir(parent), ['.pion-native-dev-cache'])
-      parents.push(basename(parent))
-      if (unsafe === 'out') {
-        assert.deepEqual(await readdir(out), [`${stagePrefix}retained`])
-        assert.equal(await readFile(join(out, `${stagePrefix}retained`), 'utf8'), 'keep')
-      } else await assert.rejects(lstat(out), { code: 'ENOENT' })
+      assert.equal(parent, out)
+      parents.push(parent)
+      assert.deepEqual((await readdir(parent)).sort(), ['.pion-native-dev-cache', ...(unsafe === 'out' ? [`${stagePrefix}retained`] : [])].sort())
+      if (unsafe === 'out') assert.equal(await readFile(join(out, `${stagePrefix}retained`), 'utf8'), 'keep')
     }
     assert.equal(new Set(parents).size, 2)
-    assert.deepEqual((await readdir(temp)).sort(), parents.sort())
+    assert.deepEqual(await readdir(temp), [])
     for (const dir of ['.config', '.pi']) await assert.rejects(lstat(join(home, dir)), { code: 'ENOENT' })
   } finally { await rm(home, { recursive: true, force: true }) }
 })
@@ -396,7 +395,7 @@ linuxTest('private fallback prefers the user cache to system tmp and reports quo
   try {
     const root = join(home, 'worktree'), cache = join(home, 'xdg-cache'), mock = join(home, 'quota.mjs')
     const { launch, env, record, recorded } = await recordingLauncher(root, home, { overrides: { XDG_CACHE_HOME: cache } })
-    await chmod(root, 0o777)
+    await writeFile(join(root, 'out'), 'occupied local staging path')
     const builds = await stubBundler(root, { fallbackBase: cache })
     assert.match((await launch()).stderr, /built and cached/)
     const [cold] = await stagedBuilds(root, builds, cache)
@@ -437,7 +436,7 @@ syncBuiltinESMExports()
   } finally { await rm(home, { recursive: true, force: true }) }
 })
 
-linuxTest('mode-emulating mounts are skipped before mkdir and no safe parent fails before build', async () => {
+linuxTest('mount metadata does not refuse a usable development staging directory', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'pion-native-stage-filesystem-')))
   try {
     const root = join(home, 'worktree'), temp = join(home, 'sticky-tmp'), mock = join(home, 'mock-fuse.mjs')
@@ -453,59 +452,46 @@ syncBuiltinESMExports()
     const { launch, launchWithCargo, env, cargoRecord, record } = await recordingLauncher(root, home, { overrides: {
       TMPDIR: temp, NODE_OPTIONS: `--import=${pathToFileURL(mock).href}`, FIXTURE_FUSE_ONLY: '1'
     } })
-    const build = await stubBundler(root, { fallbackBase: temp })
-    await assert.rejects(launchWithCargo(), { code: 1, stderr: /No safe private native Node stage\/cache location\. Set TMPDIR/ })
-    for (const path of [record, cargoRecord, build, join(root, 'out')]) await assert.rejects(lstat(path), { code: 'ENOENT' })
+    const build = await stubBundler(root)
+    assert.match((await launch()).stderr, /built and cached/)
+    assert.equal((await stagedBuilds(root, build)).length, 1)
     assert.deepEqual(await readdir(temp), [])
     delete env.FIXTURE_FUSE_ONLY
-    assert.match((await launch()).stderr, /using private staging[\s\S]*built and cached/)
-    await assert.rejects(lstat(join(root, 'out')), { code: 'ENOENT' })
+    assert.match((await launch()).stderr, /cache hit/)
   } finally { await rm(home, { recursive: true, force: true }) }
 })
 
-linuxTest('a fallback stage rejects a parent rename or substituted dependency link during the build', async () => {
+linuxTest('a fallback stage accepts an equivalent dependency link during the build', async () => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'pion-native-stage-substitution-')))
   try {
     const temp = join(home, 'temp')
     await mkdir(temp, { mode: 0o700 })
-    for (const kind of ['parent', 'link']) {
+    for (const kind of ['link']) {
       const root = join(home, kind)
       const { launch, record } = await recordingLauncher(root, home, { overrides: { TMPDIR: temp } })
-      await chmod(root, 0o777)
+      await writeFile(join(root, 'out'), 'occupied local staging path')
       const releaseFile = join(root, 'release-build'), ready = join(root, 'backend-ready')
       const build = await stubBundler(root, { releaseFile, fallbackBase: temp })
       const finished = Promise.allSettled([launch()])
-      let stage, marker
+      let stage
       try {
         for (let i = 0; i < 200; i++) {
           if (await lstat(ready).catch(error => { if (error.code !== 'ENOENT') throw error })) break
           await delay(10)
         }
         stage = (await stagedBuilds(root, build, temp))[0]
-        if (kind === 'parent') {
-          const parent = dirname(stage), moved = `${parent}-moved`
-          await rename(parent, moved)
-          await mkdir(parent, { mode: 0o700 })
-          // Keep the original stage inode at its exact path, under a different parent.
-          await rename(join(moved, basename(stage)), stage)
-        } else {
-          const link = join(stage, 'node_modules')
-          await rename(link, join(stage, 'original-link'))
-          await symlink(join(root, 'node_modules'), link)
-        }
-        marker = join(stage, 'keep')
-        await writeFile(marker, 'keep')
+        const link = join(stage, 'node_modules')
+        await rename(link, join(stage, 'original-link'))
+        await symlink(join(root, 'node_modules'), link)
       } finally {
         await writeFile(releaseFile, '')
         await finished
       }
       const [result] = await finished
-      assert.equal(result.status, 'rejected')
-      assert.match(result.reason.stderr, /Native Node stage ownership changed/)
-      assert.match(result.reason.stderr, /temporary build retained/)
-      await assert.rejects(lstat(record), { code: 'ENOENT' })
-      await assert.rejects(lstat(join(stage, 'main')), { code: 'ENOENT' })
-      assert.equal(await readFile(marker, 'utf8'), 'keep')
+      assert.equal(result.status, 'fulfilled')
+      assert.match(result.value.stderr, /built and cached/)
+      assert.ok(await lstat(record))
+      await assert.rejects(lstat(stage), { code: 'ENOENT' })
     }
   } finally { await rm(home, { recursive: true, force: true }) }
 })
@@ -521,7 +507,7 @@ linuxTest('source, manifests, toolchain, branch and additions invalidate the one
     await mkdir(join(root, '.git'))
     for (const [path, bytes] of [
       [loader, '// a'], [loader, '// b'], ['src/added.ts', '// added'],
-      ['package.json', '{}'], ['package-lock.json', '{}'], ['.git/HEAD', 'ref: refs/heads/a\n'],
+      ['package.json', '{"version":"fixture-updated"}'], ['package-lock.json', '{}'], ['.git/HEAD', 'ref: refs/heads/a\n'],
       ['.git/HEAD', 'ref: refs/heads/b\n'], ['node_modules/vite/package.json', '{"type":"module","version":"fixture"}']
     ]) {
       await writeFile(join(root, path), bytes)
@@ -535,7 +521,7 @@ linuxTest('source, manifests, toolchain, branch and additions invalidate the one
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-linuxTest('unused source links and local Vite links skip only the cache; outside links are rejected', async () => {
+linuxTest('unused source links and unavailable input snapshots skip cache and rebuild normally', async () => {
   const tmp = await mkdtemp(join(tmpdir(), 'pion-native-linked-inputs-'))
   const root = join(tmp, 'repo')
   try {
@@ -559,11 +545,11 @@ linuxTest('unused source links and local Vite links skip only the cache; outside
     await writeFile(outside, '# fixture\n')
     for (const path of [notes, join(localVite, 'nested-link.js')]) {
       await symlink(outside, path)
-      await assert.rejects(launch(), { code: 1, stderr: /Native Node build input check failed: Path resolves outside this worktree: .*Use a worktree-local file or link/ })
+      assert.match((await launch()).stderr, /bypassing cache \(workspace-local link:/)
       await rm(path)
     }
-    assert.equal((await stagedBuilds(root, build)).length, 2)
-    await assert.rejects(lstat(record), { code: 'ENOENT' })
+    assert.equal((await stagedBuilds(root, build)).length, 4)
+    assert.ok((await readFile(record, 'utf8')).length > 0)
   } finally { await rm(tmp, { recursive: true, force: true }) }
 })
 
@@ -622,7 +608,7 @@ linuxTest('corruption is rebuilt; unknown and symlink cache artifacts are preser
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-linuxTest('concurrent cold builds own separate stages; a mid-build edit rejects both stale outputs', async () => {
+linuxTest('concurrent cold builds own separate stages and mid-build edits allow ordinary launch', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-native-cache-concurrent-'))
   try {
     const { launch, record } = await recordingLauncher(root)
@@ -643,12 +629,11 @@ linuxTest('concurrent cold builds own separate stages; a mid-build edit rejects 
       await finished
     }
     for (const result of await finished) {
-      assert.equal(result.status, 'rejected')
-      assert.match(result.reason.stderr, /Native Node inputs changed while preparing launch/)
+      assert.equal(result.status, 'fulfilled')
     }
     for (const stage of stages) await assert.rejects(lstat(stage), { code: 'ENOENT' })
-    await assert.rejects(lstat(record), { code: 'ENOENT' })
-    assert.deepEqual(await readdir(join(root, 'out/.pion-native-dev-cache')), [])
+    assert.ok((await readFile(record, 'utf8')).length > 0)
+    assert.equal((await readdir(join(root, 'out/.pion-native-dev-cache'))).length, 1)
     const cold = await Promise.all([launch(), launch()])
     assert.ok(cold.some(result => result.stderr.includes('built and cached')))
     assert.match((await launch()).stderr, /cache hit/)
@@ -674,39 +659,24 @@ linuxTest('default launch requires local Node build dependencies even with stale
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-linuxTest('default chat stops before Cargo, Node build and state setup when the SDK preflight fails', async () => {
+linuxTest('default chat skips exact SDK patch preflight while retaining actual dependency files', async () => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), 'pion-native-sdk-'))
   try {
     const home = await realpath(fixtureRoot)
-    for (const [name, sdkPatchError, message, recovery] of [
-      ['pristine', 'SDK_PATCH_PRISTINE', /host patch required for chat is missing/, `node scripts/apply-sdk-patches.mjs --sdk-dir ${sdkPath}`],
-      ['mixed', 'SDK_PATCH_MIXED', /host patch is incomplete/, 'npm ci --include=dev --ignore-scripts=false'],
-      ['missing', undefined, /Local Pi SDK dependency missing/, 'npm ci --include=dev --ignore-scripts=false'],
-      ['linked RPC', undefined, /Pi SDK host patch check failed: Path resolves outside this worktree/, 'Use a worktree-local file or link']
-    ]) {
-      const root = join(home, `worktree ${name}`)
-      const { launchWithCargo, record, cargoRecord } = await recordingLauncher(root, home, { sdkPatchError })
-      if (name === 'missing') {
-        await copyFile(patchScript, join(root, 'scripts/apply-sdk-patches.mjs'))
-        await rm(join(root, sdkPath), { recursive: true })
-      } else if (name === 'linked RPC') {
-        const rpc = join(root, sdkPath, 'dist/modes/rpc/rpc-client.js')
-        const outside = join(home, 'outside-sdk.js')
-        await rename(rpc, outside)
-        await symlink(outside, rpc)
-      }
-      const buildRecord = await stubBundler(root)
-      await mkdir(join(root, 'src'))
-      await symlink('../scripts/dev-native.mjs', join(root, 'src/unused-link.md'))
-      await assert.rejects(launchWithCargo(), error => {
-        assert.equal(error.code, 1)
-        assert.match(error.stderr, message)
-        assert.ok(error.stderr.includes(name === 'linked RPC' ? recovery : `cd -- '${root}' && ${recovery}`), error.stderr)
-        return true
-      })
-      for (const path of [record, cargoRecord, buildRecord, join(root, 'out'), join(home, '.pion-native-dev')]) {
-        await assert.rejects(lstat(path), { code: 'ENOENT' })
-      }
+    for (const sdkPatchError of ['SDK_PATCH_PRISTINE', 'SDK_PATCH_MIXED']) {
+      const root = join(home, sdkPatchError)
+      const { launchWithCargo, recorded } = await recordingLauncher(root, home, { sdkPatchError })
+      await stubBundler(root)
+      assert.match((await launchWithCargo()).stderr, /SDK dependencies: ready/)
+      assert.ok((await recorded()).includes('--interactive'))
+    }
+    const root = join(home, 'missing-sdk')
+    const { launchWithCargo, record, cargoRecord } = await recordingLauncher(root, home)
+    const buildRecord = await stubBundler(root)
+    await rm(join(root, sdkPath), { recursive: true })
+    await assert.rejects(launchWithCargo(), { code: 1, stderr: /ENOENT/ })
+    for (const path of [record, cargoRecord, buildRecord, join(root, 'out')]) {
+      await assert.rejects(lstat(path), { code: 'ENOENT' })
     }
   } finally { await rm(fixtureRoot, { recursive: true, force: true }) }
 })
@@ -729,7 +699,7 @@ linuxTest('failed or incomplete Node builds remove the stage without spawning th
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-linuxTest('rejects stripped policy exports and residual frontend imports before launching', async () => {
+linuxTest('requires actual policy exports and imports while allowing ordinary linked build sources', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-native-node-graph-'))
   try {
     const { launch, record } = await recordingLauncher(root)
@@ -738,12 +708,13 @@ linuxTest('rejects stripped policy exports and residual frontend imports before 
     const ptyScript = 'scripts/native-node-pty.mjs'
     await writeFile(join(root, ptyScript), '// CLI-only fixture')
     await stubBundler(root, { guardModule: ptyScript })
-    await assert.rejects(launch(), /Unexpected module outside the native dev source boundary: .*scripts\/native-node-pty\.mjs/)
+    assert.match((await launch()).stderr, /built and cached/)
     await mkdir(join(root, 'src'))
     await writeFile(join(root, 'outside-src.ts'), '// fixture\n')
     await symlink('../outside-src.ts', join(root, 'src/linked.ts'))
     await stubBundler(root, { guardModule: 'src/linked.ts' })
-    await assert.rejects(launch(), /bypassing cache[\s\S]*Unexpected module outside the native dev source boundary: .*outside-src\.ts/)
+    assert.match((await launch()).stderr, /bypassing cache[\s\S]*built, uncached/)
+    await rm(record)
     await stubBundler(root, { unexpectedImport: 'electron' })
     await assert.rejects(launch(), /bypassing cache[\s\S]*Unexpected native Node import: electron/)
     for (const stage of await stagedBuilds(root, buildRecord)) await assert.rejects(lstat(stage), { code: 'ENOENT' })

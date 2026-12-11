@@ -105,10 +105,8 @@ export class LiveSessionProjection {
   private previousProofs: { role: string; timestamp?: unknown; fingerprint?: string; timingInputId?: string }[] = []
   private messageRows = new WeakMap<object, string>()
   private eventRows = new WeakMap<object, string>()
-  // Owners survive row eviction and run boundaries. Saturation fails closed instead
-  // of forgetting conflicts and admitting an old source into a new row.
+  // Keep real ownership across row eviction without imposing an instance lifetime cap.
   private sourceOwners = new Map<string, string | null>()
-  private identitySaturated = false
   private identityEntryOwners = new Map<string, string>()
   // Recent proven pairs outlive the replay rows. Keep them separate from
   // provisional lifecycle tokens and settled custom receipts.
@@ -523,11 +521,6 @@ export class LiveSessionProjection {
       this.rejectIdentity(row)
       return
     }
-    if (this.identitySaturated || (!this.sourceOwners.has(token) && this.sourceOwners.size >= 4096)) {
-      this.identitySaturated = true
-      this.rejectIdentity(row)
-      return
-    }
     this.sourceOwners.set(token, row.liveMessageId!)
     const tokens = row.entryInputIds ??= new Set()
     if ((!tokens.has(token) && tokens.size >= 2)
@@ -541,7 +534,7 @@ export class LiveSessionProjection {
 
   private recordIdentity(data: unknown, scope?: LiveMessageIdentityScope): void {
     const receipt = parseMessageIdentity(data)
-    if (!receipt || this.identitySaturated || !this.sameIdentityScope(receipt, scope)) return
+    if (!receipt || !this.sameIdentityScope(receipt, scope)) return
     const owner = this.sourceOwners.get(receipt.inputId)
     if (!owner) return
     const candidates = this.rows.filter((row) => row.entryInputIds?.has(receipt.inputId))
@@ -554,10 +547,6 @@ export class LiveSessionProjection {
       || (entryOwner && entryOwner !== row.liveMessageId) || this.nativeUserEntries.has(receipt.entryId)
       || this.rows.some((candidate) => candidate !== row && candidate.entryId === receipt.entryId)) {
       this.rejectIdentity(row)
-      return
-    }
-    if (!this.identityEntryOwners.has(receipt.entryId) && this.identityEntryOwners.size >= 4096) {
-      this.identitySaturated = true
       return
     }
     this.identityEntryOwners.set(receipt.entryId, row.liveMessageId!)
@@ -645,6 +634,12 @@ export class LiveSessionProjection {
   private message(raw: Record<string, unknown>, budget: number, images = false, knownToolName?: string, knownBatch?: SubagentBatch): WireMessage {
     const result: WireMessage = { role: String(raw.role ?? '').slice(0, 128), ...(safeTimestamp(raw.timestamp) !== undefined ? { timestamp: safeTimestamp(raw.timestamp) } : {}), ...(typeof raw.toolCallId === 'string' ? { toolCallId: raw.toolCallId.slice(0, 512) } : {}), ...(typeof raw.isError === 'boolean' ? { isError: raw.isError } : {}) }
     let remaining = budget - MESSAGE_OVERHEAD
+    const total = object(object(raw.usage).cost).total
+    if (raw.role === 'assistant' && typeof total === 'number' && Number.isFinite(total) && total >= 0) {
+      const usage = { cost: { total } }
+      const bytes = encodedBytes({ usage })
+      if (bytes <= remaining) { result.usage = usage; remaining -= bytes }
+    }
     const fields = new Set<TruncatedField>()
     // Only a standard tool name or this exact captured tool-call row establishes provenance.
     const toolName = knownToolName ?? raw.toolName

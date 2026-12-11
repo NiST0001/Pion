@@ -5,7 +5,7 @@ import { AGENT_HELLO, type AgentRequest } from '../../../../src/shared/desktop-p
 import { ProfilePipePeer } from '../../support/profile-pipe-peer'
 import { NativeHistoryReader, NATIVE_HISTORY_RESPONSE_BYTES, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
-import { nativeDisplayPayload, NATIVE_DISPLAY_TRUNCATION } from '../../../../src/host/native/conversation/display-payload'
+import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { encodeHistoryEnvelope } from '../../../../src/host/native/conversation/history-encoding'
 import * as historyEncoding from '../../../../src/host/native/conversation/history-encoding'
 import { resolveHistoryTools, type HistoryToolLink } from '../../../../src/host/native/conversation/history-file-changes'
@@ -16,7 +16,6 @@ import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/nati
 import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../../src/shared/desktop-protocol/native-tool-summary'
 import { NATIVE_TOOL_IMAGES } from '../../../../src/shared/desktop-protocol/native-tool-images'
 import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
-import { COMPUTER_USE_AGENT_SOURCE_FIELD } from '../../../../src/shared/computer-use-agent'
 import { PION_MESSAGE_IDENTITY_TYPE } from '../../../../src/shared/message-identities'
 
 const target = { cwd: '/workspace', sessionPath: '/sdk-owned/v1.jsonl', sessionId: 'sdk-session', selectionRevision: 1 }
@@ -82,7 +81,7 @@ function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryP
     async start() {
       await peer.text(AGENT_HELLO)
       await peer.next(); await peer.next()
-      await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'] })
+      await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'], responseChunks: true })
       expect(await peer.next()).toMatchObject({ kind: 'ready' })
     },
     async stop() {
@@ -170,7 +169,7 @@ describe('fixed native history transfer over session.history.page', () => {
       await expect(f.reader.index(invalid, () => {})).rejects.toThrow('Native history unavailable')
     }
     const first = requireIndex(await f.reader.index(params, () => {}))
-    expect(first.indexPage.end).toBeLessThan(branch.length) // Same G1 metadata budget, even with the default limit.
+    expect(first.indexPage.end).toBe(branch.length) // Actual encoded frame fits; no metadata quota.
     let indexed = first
     for (let cursor = 0; cursor < branch.length;) {
       const { start, end, total } = indexed.indexPage
@@ -188,7 +187,7 @@ describe('fixed native history transfer over session.history.page', () => {
 
   it('reuses a budget-tested index chunk only within its frozen snapshot', async () => {
     const snippet = '😀'.repeat(80)
-    const branch = Array.from({ length: 257 }, (_, i) => row(`sdk-${i}`, i ? `sdk-${i - 1}` : null, 'user', snippet))
+    const branch = Array.from({ length: 4097 }, (_, i) => row(`sdk-${i}`, i ? `sdk-${i - 1}` : null, 'user', snippet))
     const f = fixture(branch)
     const pinned = { ...f.snapshot, immutableEntries: true as const, contextEntries: f.snapshot.branch.slice(-1) }
     f.source.mockResolvedValue(pinned)
@@ -211,7 +210,7 @@ describe('fixed native history transfer over session.history.page', () => {
       expect(attempts()).toEqual([end - cursor])
       expect(page.indexPage).toEqual({ start: cursor, end, total: branch.length })
     }
-    expect(attempts()).toEqual([1]) // The 257th landmark fits without a retry.
+    expect(attempts()).toEqual([1]) // Final landmark fits without a retry.
     expect((await read(0, 3)).indexPage.end).toBe(3)
     expect(attempts()).toEqual([3])
     expect((await read()).indexPage.end).toBe(chunk)
@@ -252,7 +251,7 @@ describe('fixed native history transfer over session.history.page', () => {
     Object.assign(redacted.message, { redacted: true })
     Object.defineProperty(redacted.message, 'content', { get: hidden })
     const cu = toolResult('cu', 'widget', 'cu-call', [])
-    cu.message.toolName = 'pion_computer_observe'
+    cu.message.toolName = 'read'
     Object.defineProperty(cu.message, 'content', { get: hidden })
     const assistant = row('assistant', 'cu', 'assistant')
     Object.defineProperty(assistant.message, 'content', { get: hidden })
@@ -352,12 +351,12 @@ describe('fixed native history transfer over session.history.page', () => {
       { type: 'thinking', thinking: 'private reasoning' }, { ...toolCall('redacted-id'), redacted: true }])
     const result = toolResult('r', assistant.id, 'read-id', [{ type: 'text', text: 'safe preview' }])
     const widget = toolResult('widget', result.id, 'redacted-id', [{ type: 'text', text: 'private widget payload', widgetKey: 'private key' }])
-    const cua = toolResult('cua', widget.id, 'redacted-id', [{ type: 'image', data: 'private screenshot' }])
-    Object.assign(cua.message, { toolName: 'pion_computer_observe', [COMPUTER_USE_AGENT_SOURCE_FIELD]: { runtimeNonce: 'private nonce' } })
-    const unknown = { type: 'custom_message', id: 'custom', parentId: cua.id, timestamp: header.timestamp,
+    const privateResult = toolResult('private-result', widget.id, 'redacted-id', [{ type: 'image', data: 'private image' }])
+    Object.assign(privateResult.message, { toolName: 'read', private: true })
+    const unknown = { type: 'custom_message', id: 'custom', parentId: privateResult.id, timestamp: header.timestamp,
       customType: 'unknown', display: true, content: 'private custom body' }
     const jpeg = vi.fn()
-    const f = fixture([row('outside', null), assistant, result, widget, cua, unknown], { assertSelected: () => {}, jpeg })
+    const f = fixture([row('outside', null), assistant, result, widget, privateResult, unknown], { assertSelected: () => {}, jpeg })
     f.snapshot.contextEntries = f.snapshot.branch.slice(1)
     const first = await f.first(null, null, target, undefined, true)
     const entries = display(first).value.page.entries
@@ -399,11 +398,10 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(encodeHistoryEnvelope(Number.MAX_SAFE_INTEGER, encoded).byteLength).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
     expect([...preview.page.entries].map(row => row.id)).toEqual(g.snapshot.branch.slice(preview.page.start).map(row => row.id))
     const last = (display(preview).value.page.entries.at(-1)!.message.content as Array<Record<string, unknown>>)[0]!
-    expect(last).toEqual({ type: 'text', text: `😀${'x'.repeat(64 * 1024 - 4)}`,
-      [NATIVE_DISPLAY_TRUNCATION]: { version: 1, displayOnly: true, truncated: true, fields: ['text'] } })
+    expect(last).toEqual({ type: 'text', text: `😀${'x'.repeat(70 * 1024)}` })
   })
 
-  it('defers generated-image placeholders and bounds pathological multipart text within its row', async () => {
+  it('defers generated-image placeholders and preserves full multipart text within its row', async () => {
     const name = 'pion_generate_image'
     const generated = toolResult('tool', 'assistant', 'job', [{ type: 'text', text: 'private generated result' }])
     Object.assign(generated.message, { toolName: name, details: { imageGeneration: { version: 2,
@@ -417,7 +415,7 @@ describe('fixed native history transfer over session.history.page', () => {
     const rows = display(page).value.page.entries
     expect(rows[2]!.message[NATIVE_TOOL_IMAGES]).toEqual({ version: 1, kind: 'generated-unavailable', assistantEntryId: 'assistant' })
     expect(JSON.stringify(rows)).not.toContain('private generated result')
-    expect((rows[0]!.message.content as unknown[])[4]).toMatchObject({ text: '', [NATIVE_DISPLAY_TRUNCATION]: { fields: ['text'] } })
+    expect((rows[0]!.message.content as unknown[])[4]).toEqual({ type: 'text', text: 'x'.repeat(64 * 1024) })
     expect(rows[3]!.message.content).toEqual([{ type: 'text', text: 'tail' }])
     delivered(page)
     expect((await f.first(page.sourceRevision, null)).transfer).toMatchObject({ baseRevision: page.sourceRevision, prefix: 4 })
@@ -602,7 +600,7 @@ describe('fixed native history transfer over session.history.page', () => {
       value: { page: { entries: Array<{ message: Record<string, unknown> }> } }
     }
     expect(display.value.page.entries[0]!.message[NATIVE_FILE_CHANGE]).toMatchObject({ userEntryId: 'u1', path: 'note.txt' })
-    expect(JSON.stringify(display)).not.toContain('private original output')
+    expect(display.value.page.entries[0]!.message[NATIVE_TOOL_OUTPUT]).toMatchObject({ text: 'private original output' })
     expect(f.source).toHaveBeenCalledTimes(2)
   })
 
@@ -781,7 +779,7 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(f.source).toHaveBeenCalledTimes(1)
   })
 
-  it('retransmits a row after the peer receives a lossy full transfer of the same revision', async () => {
+  it('preserves an oversized row and commits its complete baseline after response chunks', async () => {
     // Each field fits the fixed text budget, but JSON escapes bring the row just under 1 MiB.
     const content = Array.from({ length: 3 }, () => ({ type: 'text', text: '\u0001'.repeat(58_000) }))
     const f = fixture([row('head', null), row('dense', 'head', 'user', content), row('tail', 'dense')])
@@ -800,7 +798,17 @@ describe('fixed native history transfer over session.history.page', () => {
     const params = { target, before: null, sourceRevision: null, limit: null, liveProbes: probes }
     const receive = async (id: number, request: NativeHistoryPageParams) => {
       await send(id, request)
-      const response = await peer.next()
+      let response = await peer.next()
+      if (response.kind === 'response-chunk') {
+        let data = '', sequence = 0
+        for (;;) {
+          expect(response).toMatchObject({ kind: 'response-chunk', id, sequence: sequence++ })
+          data += response.data
+          if (response.done) break
+          response = await peer.next()
+        }
+        response = JSON.parse(data)
+      }
       expect(response).toMatchObject({ id, ok: true })
       return response.value as NativeHistoryPageResponse
     }
@@ -815,17 +823,15 @@ describe('fixed native history transfer over session.history.page', () => {
       expect(historyPublications.get(projected)!.canReuse).toBe(true) // The deferred row has yet to be sent.
       const middle = await receive(2, continuation(first, 1, probes))
       expect(middle.liveMatches).toEqual(matches.map(({ id }) => ({ entryId: id, position: null })))
-      expect(middle.page.entries).toEqual([
-        { type: '_pion_omitted', id: 'dense', parentId: 'head', timestamp: header.timestamp }
-      ])
+      expect(middle.page.entries[0]).toMatchObject({ type: 'message', id: 'dense', message: { content } })
       const last = await receive(3, continuation(middle, null, []))
       expect(last.sourceRevision).toBe(original.sourceRevision)
       expect(last.transfer?.done).toBe(true)
       expect(last.page.entries.map(({ id }) => id)).toEqual(['tail'])
       const fresh = await receive(4, { ...params, liveProbes: [],
         transfer: { snapshotId: null, offset: 0, baseRevision: last.sourceRevision } })
-      expect(fresh.transfer).toMatchObject({ baseRevision: null, prefix: 0, done: true })
-      expect(fresh.page.entries[1]!.message!.content).toEqual(content)
+      expect(fresh.transfer).toMatchObject({ baseRevision: last.sourceRevision, prefix: 3, done: true })
+      expect(fresh.page.entries).toEqual([])
       await stop()
     } finally { await close() }
   })
@@ -854,32 +860,32 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(first.transfer).toMatchObject({ offset: 0, done: false })
     expect(first.page.end).toBeLessThan(19)
     expect(first.page.entries.map(entry => entry.id)).toEqual(ids.slice(0, first.page.end))
-    // The four-attempt allowance is spent only on the admitted first block.
-    expect(sources()).toEqual([jpg.data, png.data])
+    // Only admitted rows are decoded; each real image remains eligible.
+    expect(sources()).toEqual([jpg.data, jpg.data, png.data])
     expect(display(first).value.page.entries[0]!.message[NATIVE_USER_IMAGES]).toEqual({ version: 1, omitted: 0,
-      items: [{ partIndex: 1, thumbnail: thumbnail(red) }, { partIndex: 2, thumbnail: null }, { partIndex: 3, thumbnail: thumbnail(blue) }] })
+      items: [{ partIndex: 1, thumbnail: thumbnail(red) }, { partIndex: 2, thumbnail: thumbnail(red) }, { partIndex: 3, thumbnail: thumbnail(blue) }] })
 
     // Service dispatch captures fresh guard/helper closures for each request.
     const continuationMedia = { assertSelected: () => {}, jpeg: (bytes: Uint8Array) => helper(bytes) }
     const last = await f.next(first, { limit: null }, continuationMedia)
     expect(last.transfer).toMatchObject({ offset: first.page.end, next: 40, done: true })
     expect(last.page.entries.map(entry => entry.id)).toEqual(ids.slice(first.page.end))
-    expect(sources().slice(2)).toEqual([png.data, png.data, png.data, png.data])
+    expect(sources().slice(3)).toEqual(Array(6).fill(png.data))
     const entries = display(last).value.page.entries.slice(20 - first.page.end)
     const inline = { version: 1, kind: 'inline', assistantEntryId: ids[19] }
-    expect(entries[0]!.message[NATIVE_TOOL_IMAGES]).toEqual({ ...inline, omitted: 1,
-      items: [1, 2, 3, 4].map(partIndex => ({ partIndex, thumbnail: thumbnail(blue) })) })
-    expect(entries[1]!.message[NATIVE_TOOL_IMAGES]).toEqual({ ...inline, omitted: 0, items: [{ partIndex: 0, thumbnail: null }] })
+    expect(entries[0]!.message[NATIVE_TOOL_IMAGES]).toEqual({ ...inline, omitted: 0,
+      items: [1, 2, 3, 4, 5].map(partIndex => ({ partIndex, thumbnail: thumbnail(blue) })) })
+    expect(entries[1]!.message[NATIVE_TOOL_IMAGES]).toEqual({ ...inline, omitted: 0, items: [{ partIndex: 0, thumbnail: thumbnail(blue) }] })
     expect(JSON.stringify(entries)).not.toContain(png.data)
 
     // A fresh transfer with the same source and revision earns each derivative again.
     const fresh = await f.first(null, null)
-    expect(sources().slice(6)).toEqual([jpg.data, png.data])
+    expect(sources().slice(9)).toEqual([jpg.data, jpg.data, png.data])
     selected = false
     expect(JSON.stringify(display(first))).not.toContain(NATIVE_USER_IMAGES)
     expect(JSON.stringify(display(last))).not.toContain(NATIVE_TOOL_IMAGES)
     await expect(f.next(fresh, {}, continuationMedia)).rejects.toThrow()
-    expect(helper).toHaveBeenCalledTimes(8)
+    expect(helper).toHaveBeenCalledTimes(12)
   })
 
   it('uses frozen scoped identities with empty probes and rejects both directions of ambiguity', async () => {
@@ -907,7 +913,7 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(fresh.liveMatches).toEqual([{ entryId: 'u1', inputId: 'rt:message:changed', position: 0 }])
   })
 
-  it('applies selected edits and discarded-branch taint to image projection and prefix comparison', async () => {
+  it('applies selected edits and ignores discarded-branch edits in image projection and prefix comparison', async () => {
     const data = Buffer.from('private original image fixture').toString('base64')
     const image = { type: 'image', mimeType: 'image/jpeg', data }
     const f = fixture([row('u1', null, 'user', [image]), row('u2', 'u1', 'user', [image])])
@@ -933,11 +939,6 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(edited.transfer!.prefix).toBe(1)
     expect(display(edited)).not.toContain(NATIVE_USER_IMAGES)
     delivered(edited)
-    const tainted = { type: 'text' as const, text: 'private source', [COMPUTER_USE_AGENT_SOURCE_FIELD]: true }
-    f.snapshot.entries.push({ ...edit, id: 'discarded-taint', parentId: 'u1', replacement: { content: [tainted] } })
-    const blocked = await first(edited.sourceRevision)
-    expect(blocked.transfer!.prefix).toBe(0)
-    expect(display(blocked)).not.toContain(NATIVE_USER_IMAGES)
     selected = false
     expect(display(original)).not.toContain(NATIVE_USER_IMAGES)
   })

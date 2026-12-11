@@ -1,5 +1,8 @@
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { NativeTextTransport } from './native/conversation/text-transport'
+import { APP_VERSION } from '../shared/app-metadata'
+import { RELEASE_NOTES } from '../shared/release-notes'
+import { createNativePreferencesDomain } from './native/business/preferences'
 import { NATIVE_TEXT_METHODS, type NativeTextMethod } from '../shared/desktop-protocol/native-text-transport'
 import type { NativeDraftKey } from '../shared/desktop-protocol/native-drafts'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -42,7 +45,7 @@ import { createNativeP4CapabilitiesDomain } from './native/business/capabilities
 import { createNativeP4TasksDomain } from './native/business/tasks'
 import { createNativeP4GitDomain } from './native/business/git'
 import { createNativeP4GitSource } from './native/business/git-source'
-import { isNativeGitConflictMutation, NATIVE_GIT_CONFLICT_JSON_BYTES } from '../shared/desktop-protocol/native-p4-git'
+import { isNativeGitConflictMutation } from '../shared/desktop-protocol/native-p4-git'
 import { CommandRunner } from '../main/command-runner'
 import { createNativeP4VerificationDomain } from './native/business/verification'
 import { createNativeP4SessionsDomain } from './native/business/sessions'
@@ -75,7 +78,7 @@ import { NativeAttachmentStore } from './native/media/attachments'
 import { isNativeClipboardNonce } from '../shared/desktop-protocol/native-attachments'
 import { NativeReferenceService } from './native/media/references'
 import { NativeTextReferenceStore, rebindNativeInputScopes } from './native/media/text-references'
-import { NATIVE_TEXT_REFERENCE_PREVIEW_BYTES, parseNativeTextReferenceParams, type NativeTextReferencePreview } from '../shared/desktop-protocol/native-text-references'
+import { parseNativeTextReferenceParams, type NativeTextReferencePreview } from '../shared/desktop-protocol/native-text-references'
 import { NativeAttachmentPreviewService } from './native/media/attachment-preview'
 import { NativeJpegPreviewWorker } from './native/media/jpeg-preview-worker'
 import { NativeDraftStore } from './native/conversation/draft-store'
@@ -94,9 +97,11 @@ import { AGENT_READ_ONLY_METHODS, agentReadOnlyMode, createReadOnlyAgentRuntime,
 
 export interface AgentServicePaths { userData: string; sdkAgentDir: string; nodeExecutable: string; runtimeEntry: string; readOnly?: boolean; previewExecutable?: string; externalOpener?: string; nodePtyRoot?: string; notificationExecutable?: string; catalogSdkPaths?: NativeCatalogFixedPaths; clipboardWindow?: string }
 export type AgentEventSink = (channel: string, value: unknown) => void
-const eventChannels = new Set<string>([IPC_EVENTS.AgentEvent, IPC_EVENTS.AgentStatus, IPC_EVENTS.AgentRunCheckpoint,
-  IPC_EVENTS.AgentRunTelemetry, IPC_EVENTS.AgentState, IPC_EVENTS.AgentSessions, IPC_EVENTS.AgentRunningSessions,
-  IPC_EVENTS.AgentUnreadSessions, IPC_EVENTS.AgentTree, IPC_EVENTS.ToolPermissionRequests, IPC_EVENTS.ExtensionUiRequests,
+// Native views read run/checkpoint records from their existing Store owners;
+// the unused legacy tree/telemetry pushes add no native display information.
+const eventChannels = new Set<string>([IPC_EVENTS.AgentEvent, IPC_EVENTS.AgentStatus,
+  IPC_EVENTS.AgentState, IPC_EVENTS.AgentSessions, IPC_EVENTS.AgentRunningSessions,
+  IPC_EVENTS.AgentUnreadSessions, IPC_EVENTS.ToolPermissionRequests, IPC_EVENTS.ExtensionUiRequests,
   IPC_EVENTS.GitSnapshot, IPC_EVENTS.VerificationRuns, IPC_EVENTS.VerificationLog,
   IPC_EVENTS.ModelProviderAuthState])
 function absolute(path: string): void {
@@ -374,7 +379,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     if (method === 'agent.send' || method === 'agent.queue' || method === 'agent.abort') {
       return bridge.withSessionOperation(() => {
         owner.assertCurrent()
-        if (method === 'agent.abort') return bridge.abortNativeConversation(p.target as NativeConversationTarget, p.expectedBackendId as string)
+        if (method === 'agent.abort') return bridge.abortNativeConversation(p.target as NativeConversationTarget, p.expectedBackendId as string | undefined)
         if (typeof p.expectedBackendId === 'string') return bridge.dispatchNativePrepared(
           p.target as NativeConversationTarget, p.expectedBackendId, method === 'agent.send' ? 'send' : 'queue',
           p.message as string, p.images as ImageContent[] | undefined, onAccepted, onInvoked)
@@ -543,7 +548,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const gitDomain = createNativeP4GitDomain({ ...nativeGitSource, publishConflictSnapshot: snapshot => {
     const event = { snapshot }
     // Large readbacks still require an explicit, bounded status refresh.
-    if (!nativeDocumentClosed && events.isAlive() && Buffer.byteLength(JSON.stringify(event)) <= NATIVE_GIT_CONFLICT_JSON_BYTES / 8) {
+    if (!nativeDocumentClosed && events.isAlive()) {
       publish(IPC_EVENTS.GitSnapshot, event)
     }
   } })
@@ -649,10 +654,32 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
       else conversation.assertSelected(target)
     }
   }
+  const sdkMetadataVersion = 'unknown'
+  const preferencesDomain = createNativePreferencesDomain({ display: nativeDisplay, readOnly,
+        setTheme: (themeId, guard) => nativeTheme.set(themeId, guard),
+        captureExisting: (target, context) => {
+          const actual = conversation.modelTarget(target) ?? conversation.canonicalTarget(target)
+          return actual ? bridge.captureNativeSessionPreferences(actual, context.assertCurrent) : null
+        },
+        about: { version: APP_VERSION, get sdkVersion() { return sdkMetadataVersion }, nodeVersion: process.versions.node,
+          profileDir: userData, agentDir: sdk.agentDir, releaseNotes: RELEASE_NOTES },
+        diagnostics: context => {
+          context.assertCurrent()
+          const categories = [{ title: '宿主', detail: `Pion ${APP_VERSION} · Pi ${sdkMetadataVersion} · Node ${process.versions.node}` },
+            { title: '工作区', detail: readOnly ? '只读' : '交互' }]
+          if (context.target) {
+            const { runtimeTarget, ...state } = conversation.diagnostics(context.target)
+            const runtime = bridge.readNativeRuntimeDiagnostics(runtimeTarget)
+            categories.push({ title: '会话诊断', detail: JSON.stringify({ ...state, runtime }) })
+          }
+          return categories
+        }
+      })
   const business = createNativeBusinessService({ ownerId: 1,
     assertCurrent: () => owner.assertCurrent(),
     assertTarget: assertBusinessTarget,
     domains: [
+      preferencesDomain,
       createNativeP4ModelsDomain({
         captureExisting: (target, context) => {
           context.assertCurrent()
@@ -690,10 +717,20 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           await visibility.setEnabled(provider, visible, guard)
           guard()
         }, subagents,
+        addProvider: async (input, guard) => {
+          guard()
+          if (readOnly || nativeDocumentClosed) throw new Error('Native provider configuration unavailable')
+          await bridge.addModelProvider({ ...input, apiKey: '' })
+          guard()
+        },
         setSubagentSettings: (patch, guard) => subagents.update(current => ({ ...current, ...patch }), guard),
         get auth() { return nativeAuth }
       }),
       createNativeP4CapabilitiesDomain({ bridge, questions: questionSettings,
+        trust: { get: cwd => bridge.getProjectTrust(cwd), set: (cwd, trusted, guard) => {
+          guard?.()
+          return bridge.setProjectTrust(cwd, trusted)
+        } },
         readPolicy: (cwd, guard) => bridge.readNativeToolPermissionPolicy(cwd, guard),
         captureModeControl: context => {
           const target = context.target
@@ -1074,14 +1111,8 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
           const guard = () => assertSelection(target)
           guard()
           const [{ content }] = textReferences.snapshot(owner, [id], conversation.canonicalTarget(target), guard)
-          let bytes = 0, end = 0
-          for (const point of content) {
-            bytes += Buffer.byteLength(point, 'utf8')
-            if (bytes > NATIVE_TEXT_REFERENCE_PREVIEW_BYTES) break
-            end += point.length
-          }
-          // Do not echo cwd/session or any source path. Only the preview request returns content.
-          return { id, text: content.slice(0, end), truncated: end < content.length } satisfies NativeTextReferencePreview
+          // Only the explicit preview request returns the original content.
+          return { id, text: content, truncated: false } satisfies NativeTextReferencePreview
         }
         if (request.method === 'references.prepare' || request.method === 'references.release') {
           const target = (request.params as { target: NativeConversationTarget }).target

@@ -58,7 +58,55 @@ it('closes an otherwise idle connection when its output pipe closes', async () =
   await expect(lstat(join(path, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('requires the exact negotiated acknowledgement before opening a profile', async () => {
+it('keeps a slow Store load on its original pending owner without a handshake deadline', async () => {
+  vi.useFakeTimers()
+  const input = new PassThrough(), output = new PassThrough()
+  const peer = new ProfilePipePeer(output, input)
+  let finish!: () => void, entered!: () => void
+  const loading = new Promise<void>(resolve => { finish = resolve })
+  const started = new Promise<void>(resolve => { entered = resolve })
+  const service = { retire: vi.fn(), shutdown: vi.fn(async () => {}), request: vi.fn(async () => null) }
+  const open = vi.fn<typeof openProfileService>().mockImplementation(async () => { entered(); await loading; return service })
+  const server = serveProfilePipe(input, output, '/fixture/unused-profile', open)
+  const observed = server.catch(error => error)
+  try {
+    const handshake = peer.handshake()
+    await started
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(input.destroyed).toBe(false)
+    expect(service.shutdown).not.toHaveBeenCalled()
+    finish()
+    await handshake
+    await peer.send({ kind: 'shutdown' })
+    expect(await peer.next()).toEqual({ kind: 'stopped' })
+    await server
+  } finally {
+    finish()
+    input.destroy()
+    await observed
+    vi.useRealTimers()
+  }
+})
+
+it('accepts large extension fields throughout the private profile protocol', async () => {
+  const input = new PassThrough(), output = new PassThrough()
+  const peer = new ProfilePipePeer(output, input)
+  const service = { retire: vi.fn(), shutdown: vi.fn(async () => {}), request: vi.fn(async () => 'division-dark') }
+  const open = vi.fn<typeof openProfileService>().mockResolvedValue(service)
+  const server = serveProfilePipe(input, output, '/fixture/unused-profile', open)
+  const future = 'x'.repeat(20_000)
+  await peer.send({ ...JSON.parse(PROFILE_HELLO), future })
+  await peer.next(); await peer.next()
+  await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['control', 'profile-settings'], future })
+  expect(await peer.next()).toMatchObject({ kind: 'ready' })
+  await peer.send({ kind: 'request', id: 1, method: 'theme.get', params: null, future })
+  expect(await peer.next()).toMatchObject({ kind: 'response', id: 1, ok: true })
+  await peer.send({ kind: 'shutdown', future })
+  expect(await peer.next()).toEqual({ kind: 'stopped' })
+  await server
+})
+
+it('requires the negotiated protocol version before opening a profile', async () => {
   const path = join(await root(), 'unopened'), input = new PassThrough(), output = new PassThrough()
   const peer = new ProfilePipePeer(output, input)
   const open = vi.fn<typeof openProfileService>()
@@ -100,7 +148,7 @@ it.each(['utf8', 'oversize', 'truncated'] as const)('rejects %s framing before a
   const server = serveProfilePipe(input, output, path, open)
   void server.catch(() => {})
   if (kind === 'utf8') input.write(Buffer.from([0, 0, 0, 2, 0xc3, 0x28]))
-  else if (kind === 'oversize') input.write(Buffer.from([0, 0, 0x40, 1]))
+  else if (kind === 'oversize') input.write(Buffer.from([1, 0, 0, 1]))
   else input.end(Buffer.from([0, 0]))
   await expect(server).rejects.toThrow()
   expect(open).not.toHaveBeenCalled()
@@ -135,7 +183,7 @@ it.each([
   '{"kind":"request","id":1,"id":2,"method":"control.status","params":null}',
   '{"kind":"request","id":1,"method":"agent.send","params":null}',
   '{"kind":"request","id":1,"method":"theme.get","params":{"path":"/arbitrary"}}',
-  '{"kind":"request","id":1,"method":"questions.set","params":{"timeoutMinutes":301}}'
+  '{"kind":"request","id":1,"method":"questions.set","params":{"timeoutMinutes":"slow"}}'
 ])('rejects malformed or unsupported business input: %s', text => {
   expect(() => parseProfileRequest(text)).toThrow()
 })

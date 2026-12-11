@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { NATIVE_TEXT_CHUNK_BYTES, assertNativeTextUnicode, parseNativeTextParams, receiptPayload, textField,
+import { assertNativeTextUnicode, parseNativeTextParams, receiptPayload, textField,
   type NativeTextMethod, type NativeTextOperation, type NativeTextTarget } from '../../../shared/desktop-protocol/native-text-transport'
 
 interface Entry { target: NativeTextTarget; guard(): void; operation?: NativeTextOperation; params?: Record<string, unknown>;
@@ -43,13 +43,14 @@ export class NativeTextTransport {
       return { id }
     }
     if (e.operation || e.text === undefined) throw new Error('Text download unavailable')
-    let end = e.offset, bytes = 0
-    while (end < e.text.length) {
-      const code = e.text.codePointAt(end)!, units = code > 0xffff ? 2 : 1
-      const size = code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4
-      if (bytes + size > NATIVE_TEXT_CHUNK_BYTES) break
-      bytes += size; end += units
+    let end = e.offset, low = e.offset + 1, high = Math.min(e.text.length, e.offset + 1024 * 1024)
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2)
+      const bytes = Buffer.byteLength(JSON.stringify({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true,
+        value: { id, sequence: e.sequence + 1, text: e.text.slice(e.offset, mid), done: mid === e.text.length } }))
+      if (bytes <= 1024 * 1024) { end = mid; low = mid + 1 } else high = mid - 1
     }
+    if (end < e.text.length && /[\uD800-\uDBFF]/u.test(e.text[end - 1]!)) end--
     const text = e.text.slice(e.offset, end); e.offset = end; e.sequence++
     return { id, sequence: e.sequence, text, done: end === e.text.length }
   }

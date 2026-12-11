@@ -41,6 +41,12 @@ impl Workspace {
     pub(super) fn refresh_project_catalog(&mut self) {
         self.retire_session_menu();
         self.project_catalog.refresh();
+        if self.draft_catalog.cwd() != self.chat.cwd() {
+            self.draft_catalog = crate::draft_catalog::DraftCatalog::new(self.chat.epoch(), self.chat.cwd().to_owned());
+        } else {
+            self.draft_catalog.refresh();
+        }
+        self.dirty |= self.reading.retry_failed_read(&self.chat);
     }
 
     pub(super) fn catalog_generation_for(&self, target: &ConversationTarget) -> Option<u64> {
@@ -207,7 +213,7 @@ impl Workspace {
     }
 
     fn sidebar_selection_conflict(&self) -> bool {
-        self.workbench_destination_pending() || self.rewind_holds_selection() || self.pending_jump.is_some()
+        self.workbench_destination_pending() || self.pending_jump.is_some()
     }
 
     fn sidebar_source_discarding(&self, source: Option<&Selection>) -> bool {

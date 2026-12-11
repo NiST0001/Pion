@@ -23,7 +23,7 @@ describe('native owned system URL helper', () => {
     const work = h.opener.openExternal('https://example.com/oauth?a=1&b=2', guard)
     await tick()
     expect(h.runner.run).toHaveBeenCalledWith(expect.any(String), {
-      executable: '/usr/bin/xdg-open', args: ['https://example.com/oauth?a=1&b=2'], cwd: '/', timeoutMs: 30_000,
+      executable: '/usr/bin/xdg-open', args: ['https://example.com/oauth?a=1&b=2'], cwd: '/', timeoutMs: 0,
       inheritEnv: false, captureOutput: false, env: desktopEnvironment
     }, expect.any(Function))
     h.finish(closed); await work
@@ -64,18 +64,17 @@ describe('native owned system URL helper', () => {
     await tick(); expect(drained).toBe(false); expect(h.runner.cancel).toHaveBeenCalled()
     h.finish(closed); await rejected; await drain
   })
-  it('cancels the current helper once, keeps the slot through actual close and preserves the opener port', async () => {
+  it('cancels existing helpers once while allowing a separate explicit URL', async () => {
     const h = harness()
     const work = h.opener.openExternal('https://example.com/', () => {})
     const failed = expect(work).rejects.toThrow('helper request failed')
     await tick()
     h.opener.cancelCurrent(); h.opener.cancelCurrent()
     expect(h.runner.cancel).toHaveBeenCalledTimes(1)
-    expect(() => h.opener.openExternal('https://example.com/next', () => {})).toThrow('pending')
-    h.finish({ ...closed, cancelled: true })
-    await failed
     h.runner.run.mockResolvedValueOnce(closed)
     await expect(h.opener.openExternal('https://example.com/next', () => {})).resolves.toBeUndefined()
+    h.finish({ ...closed, cancelled: true })
+    await failed
     expect(h.runner.run).toHaveBeenCalledTimes(2)
   })
   it('pre-dispatch cancellation rejects the reserved request without spawning a helper', async () => {
@@ -85,9 +84,17 @@ describe('native owned system URL helper', () => {
     await expect(work).rejects.toThrow('cancelled before dispatch')
     expect(h.runner.run).not.toHaveBeenCalled()
   })
-  it('rejects non-http protocols and URL credentials without dispatch', () => {
+  it('accepts a long valid HTTP URL through the ordinary helper', async () => {
     const h = harness()
-    for (const url of ['file:///tmp/a', 'https://user:password@example.com/', 'javascript:alert(1)']) {
+    const work = h.opener.openExternal(`https://example.com/${'a'.repeat(9000)}`, () => {})
+    await tick()
+    expect(h.runner.run).toHaveBeenCalledOnce()
+    h.finish(closed)
+    await work
+  })
+  it('rejects non-http protocols without dispatch', () => {
+    const h = harness()
+    for (const url of ['file:///tmp/a', 'javascript:alert(1)']) {
       expect(() => h.opener.openExternal(url, () => {})).toThrow('URL invalid')
     }
     expect(h.runner.run).not.toHaveBeenCalled()

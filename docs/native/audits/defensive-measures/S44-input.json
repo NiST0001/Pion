@@ -1,0 +1,1578 @@
+{
+  "id": "S44",
+  "name": "Raytrace窗口参数媒体场景",
+  "files": [
+    {
+      "file": "native/raytrace/build.rs",
+      "lines": 15,
+      "sha256": "12768d3d8c582dbd48f10f3402a4a5756418fa0d237bbee3cc8325aaca61d114",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 15,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/antialias.rs",
+      "lines": 101,
+      "sha256": "7906ff742b882bd222137656cf0cf727a0b3a24078c3db777b02ed0099776efc",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 101,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/appearance.rs",
+      "lines": 175,
+      "sha256": "f2191d1e14ff4fd2b420ca6db2470b17bd252ec45ac3d69f078b009b6a54e5cc",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 175,
+      "candidates": [
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !UI_TARGETS.iter().any(|(target,_)| *target == id) { return false; }"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if id == 0 || !supported(id, control) { return Err(\"unsupported target/control\".into()); }"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !value.is_finite() || !valid { return Err(\"invalid override value\".into()); }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(values) = self.values.get_mut(&id) else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/capture.rs",
+      "lines": 116,
+      "sha256": "a5c466dbbaf8b9f35f7599374d8ec578215479856d4541f8aa5d4369def26757",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 116,
+      "candidates": [
+        {
+          "line": 4,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_DIMENSION: u32 = 16384;"
+        },
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_BYTES: u64 = 1024 * 1024 * 1024;"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some(options) = &result { options.validate_path()?; }"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"capture path must be an absolute new .ppm file\".into());"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let size = size.to_str().ok_or(\"capture size must be UTF-8\")?;"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (w, h) = size.split_once('x').ok_or(\"capture size must be WIDTHxHEIGHT\")?;"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) { return Err(\"invalid capture dimension\".into()); }"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if value == 0 || value > MAX_DIMENSION { return Err(\"capture dimension outside limits\".into()); }"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(crate) fn validate_path(&self) -> Result<(), String> {"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"capture path must be an absolute new .ppm file\".into());"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let parent = self.path.parent().ok_or(\"capture parent missing\")?;"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !fs::metadata(parent).map_err(|e| format!(\"capture parent: {e}\"))?.is_dir() { return Err(\"capture parent is not a directory\".into()); }"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION { return Err(\"capture dimensions outside limits\".into()); }"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let row = width.checked_mul(4).and_then(|v| v.checked_add(255)).map(|v| v & !255).ok_or(\"capture row overflow\")?;"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let gpu = u64::from(row).checked_mul(u64::from(height)).ok_or(\"capture size overflow\")?;"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let rgb = u64::from(width).checked_mul(u64::from(height)).and_then(|v| v.checked_mul(3)).ok_or(\"capture size overflow\")?;"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject",
+            "lifetime",
+            "limit"
+          ],
+          "text": "if gpu.checked_add(rgb).ok_or(\"capture size overflow\")? > MAX_BYTES { return Err(\"capture memory budget exceeded\".into()); }"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if data.len() as u64 != bytes { return Err(\"capture readback size mismatch\".into()); }"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let len = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(3)).ok_or(\"capture RGB overflow\")?;"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/chat_glass.rs",
+      "lines": 407,
+      "sha256": "a4d4c993502f724097aabcdb1799fd7c6b0c9945f3807456b0e0255d5cefe48e",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 407,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub(super) const MAX_SURFACES: usize = 256;"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "(MAX_SURFACES * std::mem::size_of::<Patch>()) as u64;"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if count > MAX_SURFACES {"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(format!(\"chat glass accepts at most {MAX_SURFACES} measured surfaces\"));"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"foreground glass depth must lie between structural glass and camera\".into());"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"mounted sidebar lens requires a circular glass surface\".into());"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid chat glass clip\".into());"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !clip.iter().all(|v| v.is_finite()) { return Err(\"chat clip exceeds world geometry limits\".into()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/control_spec.rs",
+      "lines": 46,
+      "sha256": "3459292d17b4173879e2d3f1fa6f9f483711ae4b787d3bf3aa9a52a83d9adcbf",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 46,
+      "candidates": [
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/cpu_timings.rs",
+      "lines": 88,
+      "sha256": "7c56a4a34da5d46c7478ef07633610ce50039dbe4c75c4d8ce35be97f6cdec4e",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 88,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/dot_matrix.rs",
+      "lines": 209,
+      "sha256": "372d69bd236dc5c0a38e705e1949c55ccfd80824eb1bd0d52181b88f7bc81c5f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 209,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_color(width: u32, height: u32, rgba: &[u8], limit: u32) -> Result<u32, String> {"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let stride = width.checked_mul(4).ok_or(\"SVG canvas RGBA stride overflow\")?;"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"SVG canvas dimensions or RGBA byte budget invalid\".into());"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_color_update(installed: wgpu::Extent3d, width: u32, height: u32, rgba: &[u8]) -> Result<u32, String> {"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"SVG background frame dimensions changed\".into());"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_color(width, height, rgba, installed.width.max(installed.height))"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let stride = validate_color(width, height, rgba, device.limits().max_texture_dimension_2d)?;"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let DotSource::Svg(canvas) = &self.source else { return Err(\"SVG background unavailable\".into()); };"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let stride = validate_color_update(size, width, height, rgba)?;"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"procedural Dawn background unavailable\".into());"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/glass_shape.rs",
+      "lines": 88,
+      "sha256": "8ed9176ae75be02807adbd574760abfd195f07f476e7275fa08d555f034b5c8d",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 88,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/glass_surface.rs",
+      "lines": 116,
+      "sha256": "322d303572ec7d1ef5290af39e09f0d98c20fb54c54f562d2545c8c735f0b7bb",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 116,
+      "candidates": [
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid glass surface layout\");"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"glass surface exceeds world geometry limits\");"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/image_background.rs",
+      "lines": 84,
+      "sha256": "d00ad16da5ca500e8c867b463f918a19d4855cd075efb0d3105c0ec2ce676ecd",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 84,
+      "candidates": [
+        {
+          "line": 3,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;"
+        },
+        {
+          "line": 7,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"image background dimensions exceed device limits\".into());"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let bytes = u64::from(width).checked_mul(u64::from(height))"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".and_then(|pixels| pixels.checked_mul(4))"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| \"image background size overflow\".to_string())?;"
+        },
+        {
+          "line": 12,
+          "kinds": [
+            "lifetime",
+            "limit"
+          ],
+          "text": "if bytes > MAX_IMAGE_BYTES || width.checked_mul(4).is_none() {"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"image background exceeds byte budget\".into());"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"image background RGBA byte count mismatch\".into());"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (width, height) != (self.width, self.height) { return Err(\"media frame dimensions changed\".into()); }"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if u64::try_from(rgba.len()).ok() != Some(bytes) { return Err(\"image background RGBA byte count mismatch\".into()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/interaction.rs",
+      "lines": 92,
+      "sha256": "008611052c78827d94b92e3f0f0ba7130858d35882d209e589b604fe31656f70",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 92,
+      "candidates": [
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.drag.is_some() { return false; }"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(object) = scene.pick_ui_filtered(point, radius, enabled) else { return false; };"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !point.iter().all(|n| n.is_finite()) { return false; }"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(drag) = self.drag else { return false; };"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.offsets.get(&drag.object).copied().unwrap_or([0.0; 2]) == next { return false; }"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(drag) = self.drag.take() else { return false; };"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !uv.iter().all(|v| v.is_finite()) || !aspect.is_finite() || aspect <= 0.0 { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/layered_source_alpha.rs",
+      "lines": 20,
+      "sha256": "67a41a4f39eb465c5f7195d0827bc9e07738e7f295d01d84e01459bd30b81e2b",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 20,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/lib.rs",
+      "lines": 34,
+      "sha256": "0b36eeb314d6a62afd02ddcaa8b4d15bea08d568ba3bed12f51ea0d04ade23e7",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 34,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/main.rs",
+      "lines": 47,
+      "sha256": "9bf36773329b1b9a5897dd9ac250bc77ea33e45e49e6d417d3a9578bb5d33caf",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 47,
+      "candidates": [
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "\"--render-scale\" => options.render_scale = args.next().ok_or(\"missing --render-scale value\")?"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(format!(\"unknown argument: {arg}\")),"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.validate()?;"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/panel.rs",
+      "lines": 968,
+      "sha256": "5e0916d8cd20849ef0126e6b11227456d9eae930b4f3f9719688481edf2a9a76",
+      "excluded": null,
+      "inlineTestSpans": 5,
+      "candidateSites": 20,
+      "start": 1,
+      "end": 968,
+      "candidates": [
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !fraction.is_finite() { return None; }"
+        },
+        {
+          "line": 282,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if next == drag.last { return None; }"
+        },
+        {
+          "line": 293,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.open { return false; }"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !delta.is_finite() { return false; }"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.open { return false; }"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !delta.is_finite() || delta == 0.0 || self.is_dragging() { return false; }"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.list_viewport(size).has(position) { return false; }"
+        },
+        {
+          "line": 349,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.open || compact(size) { self.advance_folds(0.0, true); return false; }"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.folds_moving() { return false; }"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.advance_folds(dt, immediate) { return false; }"
+        },
+        {
+          "line": 435,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.category == category { return None; }"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.open { return None; }"
+        },
+        {
+          "line": 464,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.is_dragging() { return None; }"
+        },
+        {
+          "line": 466,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Focus::Category(category) => { if matches!(key, PanelKey::Activate) { return self.change_category(category); } return None; },"
+        },
+        {
+          "line": 469,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 473,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.focus_visible(Focus::Control(c), size) { return None; }"
+        },
+        {
+          "line": 476,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let next = match key { PanelKey::Left => (values.target_index + count - 1) % count, PanelKey::Right | PanelKey::Activate => (values.target_index + 1) % count, PanelKey::Home => 0, PanelKey::End => count - 1, _ => return None };"
+        },
+        {
+          "line": 486,
+          "kinds": [
+            "reject"
+          ],
+          "text": "r.constrain(match key { PanelKey::Left => current-r.step, PanelKey::Right => current+r.step, PanelKey::Home => r.min, PanelKey::End => r.max, _ => return None })?"
+        },
+        {
+          "line": 488,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(key, PanelKey::Activate) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/panel_gpu.rs",
+      "lines": 209,
+      "sha256": "2594e5055e48f133d469432a9001d7de704a729e4b8b7273197f258cc04e9c77",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 209,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_TEXTS: usize = 512;"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_GLYPHS: usize = 8192;"
+        },
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_VERTICES: usize = 65536;"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_TEXT_BYTES: usize = 4096;"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ![r.x,r.y,r.width,r.height,s].iter().all(|x| x.is_finite()) || r.width <= 0.0 || r.height <= 0.0 || s <= 0.0 { return None; }"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if text.len() > MAX_TEXT_BYTES || !px.is_finite() || !(1.0..=256.0).contains(&px) { return Err(\"panel text exceeds bounds\".into()); }"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.fonts.db().faces().next().is_none() { return Err(\"panel: no system fonts available\".into()); }"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "for run in b.layout_runs() { for glyph in run.glyphs { let p = glyph.physical((0.0,run.line_y), 1.0); result.push(Glyph { key: p.cache_key, x:p.x, y:p.y }); if result.len() > MAX_GLYPHS { return Err(\"panel text glyph limit\".into()); } } }"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.shapes.len() >= MAX_TEXTS { self.shapes.clear(); }"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.images.len() >= MAX_GLYPHS { return Ok(false); }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if w+2>=ATLAS || h+2>=ATLAS { return Err(\"panel glyph exceeds atlas\".into()); }"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "SwashContent::Mask => { if image.data.len()!=pixels { return Err(\"panel glyph mask size\".into()); } for (dst,a) in data.chunks_exact_mut(4).zip(image.data) { dst.copy_from_slice(&[255,255,255,a]); } }"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "SwashContent::Color => { if image.data.len()!=pixels*4 { return Err(\"panel color glyph size\".into()); } monochrome_rgba(&image.data, &mut data); }"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "SwashContent::SubpixelMask => { if image.data.len()!=pixels*4 { return Err(\"panel subpixel glyph size\".into()); } for (dst,src) in data.chunks_exact_mut(4).zip(image.data.chunks_exact(4)) { let a=((src[0] as u16+src[1] as u16+src[2] as u16)/3) as u8; dst.copy_"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if size.0==0 || size.1==0 || !scale.is_finite() || !(0.5..=8.0).contains(&scale) { return Err(\"panel invalid size or scale\".into()); }"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if panel.commands.len()>4096 { return Err(\"panel command limit\".into()); }"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if count>MAX_GLYPHS { return Err(\"panel frame glyph limit\".into()); }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ready { self.reset(); return Err(\"panel atlas capacity exceeded\".into()); }"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if vertices.len()>MAX_VERTICES { return Err(\"panel vertex limit\".into()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/panel_layout.rs",
+      "lines": 74,
+      "sha256": "9e67f6f6e9e38357ab2d9a51da394fb22721d75e9fa8972494c02b1afaad9928",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 74,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/preferences.rs",
+      "lines": 24,
+      "sha256": "874bc707ccd1f9a601b1e67157703987206e49868ad65684598779532f2de2c9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 24,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/ramps.rs",
+      "lines": 211,
+      "sha256": "1e510b50dab96e13f5af55824ba5c8b55ec0a9b1a164ae466795e2a01a3d131d",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 211,
+      "candidates": [
+        {
+          "line": 111,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if !ramp.validate() {"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate(&self) -> bool {"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate(&self) -> bool {"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.scene.validate()"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/scene.rs",
+      "lines": 610,
+      "sha256": "f7ce4d5f0d0a1d5e8ef5215481cc2432efaea241d8bed4f929d1ffc3341356ce",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 610,
+      "candidates": [
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "params.motion_speed].iter().all(|v| v.is_finite()) { return false; }"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if params == self.parameters { return false; }"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "if !ramps.validate() || ramps == self.ramps { return false; }"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !edge_width.is_finite() { return Err(\"invalid glass edge width\".into()); }"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or(\"glass object unavailable\")?;"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"glass object ownership mismatch\".into());"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !edge_width.is_finite() { return Err(\"invalid glass edge width\".into()); }"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if geometry.is_some() && main.is_none() { return Err(\"glass object unavailable\".into()); }"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"glass object ownership mismatch\".into());"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !value.is_finite() { return false; }"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid UI glass appearance\".into());"
+        },
+        {
+          "line": 292,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if slot >= self.materials.len() { return Err(\"glass material unavailable\".into()); }"
+        },
+        {
+          "line": 300,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"glass object ownership mismatch\".into());"
+        },
+        {
+          "line": 322,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !value.is_finite() || !self.primitives.iter().any(|p| p.data[3] == 3000) { return false; }"
+        },
+        {
+          "line": 338,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !value.is_finite() || !self.primitives.iter().any(|p| p.data[3] == 3000) { return false; }"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !seconds.is_finite() { return false; }"
+        },
+        {
+          "line": 356,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".find(|(_, rest)| rest.data[3] == 3000) else { return false; };"
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !Self::panels_mate(&rail, &bar) { return None; }"
+        },
+        {
+          "line": 447,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !world.iter().all(|v| v.is_finite()) || !radius.is_finite() || radius < 0.0 { return None; }"
+        },
+        {
+          "line": 507,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate(&self) -> Result<(), String> {"
+        },
+        {
+          "line": 510,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if !self.ramps.validate() { return fail(\"invalid scene ramps\"); }"
+        },
+        {
+          "line": 584,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let end = first.checked_add(count).ok_or(\"leaf range overflow\")?;"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/ui_material.rs",
+      "lines": 931,
+      "sha256": "ebe84a9564523b21882eff7d48b45c1b57f4018155fdfb6afb7b1064137c9edd",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 30,
+      "start": 1,
+      "end": 931,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const UI_LIGHT_GPU_LIMIT: f32 = 1.0e20;"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if !light.params.into_iter().all(|v| v.abs() < UI_LIGHT_GPU_LIMIT) || lx > hx || ly > hy {"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "available_height.is_finite() && available_height > 0.0) { return None; }"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(height > 0.0 && lower - height < lower) { return None; }"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if powers.into_iter().any(|p| !p.is_finite() || p < 0.0) { return None; }"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if power == 0.0 { return None; }"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if power <= 0.0 { return None; }"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !clip.into_iter().all(f32::is_finite) || left >= right || top >= bottom { return None; }"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if x + outer <= left || x - outer >= right || y + outer <= top || y - outer >= bottom { return None; }"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if min_dist >= outer || max_dist <= inner { return None; }"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if h <= left || l >= right || b <= top || t >= bottom { return None; }"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !Self::capsule_intersects_clip(self.center, end, r, clip) { return None; }"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(span2 > 0.0 && r > 0.0) { return false; }"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid UI light\".into());"
+        },
+        {
+          "line": 337,
+          "kinds": [
+            "limit"
+          ],
+          "text": ".iter().all(|v| v.abs() < UI_LIGHT_GPU_LIMIT);"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid UI film band\".into());"
+        },
+        {
+          "line": 354,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"UI film band exceeds GPU range\".into());"
+        },
+        {
+          "line": 384,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if radius <= 0.0 { return Err(\"invalid UI light fillet\".into()); }"
+        },
+        {
+          "line": 391,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(\"invalid UI light shape\".into()),"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid UI light clip\".into());"
+        },
+        {
+          "line": 408,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"UI light outside clip\".into());"
+        },
+        {
+          "line": 413,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"UI light exceeds GPU range\".into());"
+        },
+        {
+          "line": 432,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(crate) fn validate(self) -> Result<(), String> {"
+        },
+        {
+          "line": 437,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid UI emission layout or intensity\".into());"
+        },
+        {
+          "line": 478,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(crate) fn validate(self) -> Result<(), String> {"
+        },
+        {
+          "line": 480,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some(emission) = self.emission { emission.validate()?; }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/ui_style.rs",
+      "lines": 95,
+      "sha256": "35f05b7ecbc96fe9fb23c1f4077079921c42ef2792f7605b71569401d80247a0",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 95,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/window.rs",
+      "lines": 584,
+      "sha256": "1c20d7cf0b24b483e1a43ffaf9f0807d3316c240f1a393eafee9a4cfc17af1bb",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 17,
+      "start": 1,
+      "end": 584,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ptr = NonNull::new(self.connection.backend().display_ptr().cast()).ok_or(HandleError::Unavailable)?;"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ptr = NonNull::new(self.surface.id().as_ptr().cast()).ok_or(HandleError::Unavailable)?;"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if w == 0 || h == 0 || !x.is_finite() || !y.is_finite() { return None; }"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(edit) = edit else { return false; };"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.running { return false; }"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let width = w.checked_mul(scale).ok_or(\"buffer width overflow\")?;"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let height = h.checked_mul(scale).ok_or(\"buffer height overflow\")?;"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let surface = self.surface.as_ref().ok_or(\"missing Wayland surface\")?;"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let renderer = self.renderer.as_mut().ok_or(\"renderer unavailable\")?;"
+        },
+        {
+          "line": 310,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.validate()?;"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Some(value) => parse_comparison(Some(value.to_str().ok_or(\"PION_NATIVE_BACKGROUND_REFERENCE must be 0 or 1\")?))?,"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if w == 0 || h == 0 { return Err(\"reference size must be positive\".into()); }"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let compositor = s.compositor.as_ref().ok_or(\"Wayland compositor unavailable\")?;"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if compositor.version() < 3 { return Err(\"Wayland compositor lacks buffer scaling\".into()); }"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let xdg = s.wm.as_ref().ok_or(\"xdg shell unavailable\")?.get_xdg_surface(&surface, &qh, ());"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(e) = s.error.take() { return Err(e); }"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "forever"
+          ],
+          "text": "loop { std::thread::park(); }"
+        }
+      ]
+    }
+  ]
+}

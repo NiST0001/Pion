@@ -1,0 +1,1523 @@
+{
+  "id": "S43",
+  "name": "Raytrace渲染资源帧",
+  "files": [
+    {
+      "file": "native/raytrace/src/gpu_timings.rs",
+      "lines": 425,
+      "sha256": "b31b97a2dae3fe15dc0554227e0a18cf545fd22bd2b376c7bea5c0aaea698a39",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 425,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_GROUPS: usize = 8;"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PERCENTILE_SAMPLES: usize = 1024;"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.samples.is_empty() { self.samples.reserve_exact(MAX_PERCENTILE_SAMPLES); }"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.samples.len() < MAX_PERCENTILE_SAMPLES { self.samples.push(ms); }"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if n == 0 { return None; }"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.groups.len() == MAX_GROUPS {"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !period.is_finite() || period <= 0.0 { return None; }"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let ticks = end.checked_sub(start)?;"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/gpu_types.rs",
+      "lines": 101,
+      "sha256": "ab09d22a9e9a14a6327a05b5396c96ee2998cbbae9f9c633e6dcc17cff07eeea",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 101,
+      "candidates": []
+    },
+    {
+      "file": "native/raytrace/src/lens_preview.rs",
+      "lines": 678,
+      "sha256": "276c62fcdd21763c83051963ae9e584388c8bac829db4a6f4a2204c25f25305d",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 678,
+      "candidates": [
+        {
+          "line": 196,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let bytes = (u64::from(w) * u64::from(h)).checked_mul(stride)?;"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "total.checked_add(bytes)"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/renderer.rs",
+      "lines": 2135,
+      "sha256": "89d9d107d492f680812108c991f5c972e8c9fef55334be49175b176b0db60078",
+      "excluded": null,
+      "inlineTestSpans": 3,
+      "candidateSites": 140,
+      "start": 1,
+      "end": 2135,
+      "candidates": [
+        {
+          "line": 49,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate(&self) -> Result<(), String> {"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"expected render scale 0.25..1\".into());"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.validate()?;"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Self::validate_adapter(&adapter)?;"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let format = [wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm].into_iter().find(|format| caps.formats.contains(format)).ok_or(\"surface has no supported SDR 8-bit color f"
+        },
+        {
+          "line": 266,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !caps.present_modes.contains(&wgpu::PresentMode::Fifo) { return Err(\"FIFO presentation unavailable\".into()); }"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let mut config = surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or(\"surface configuration unavailable\")?;"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "config.alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) { wgpu::CompositeAlphaMode::Opaque } else { *caps.alpha_modes.first().ok_or(\"surface alpha mode unavailable\")? };"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_adapter(adapter: &wgpu::Adapter) -> Result<(), String> {"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if info.device_type == wgpu::DeviceType::Cpu { return Err(\"software Vulkan adapter unavailable for this GPU experiment\".into()); }"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(format!(\"required sampled/storage format unavailable: {format:?}\"));"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"filterable Rgba16Float frame attachment unavailable\".into());"
+        },
+        {
+          "line": 293,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"read-only fragment storage buffers unavailable for lens resolve\".into());"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_lens_limits(&limits, \"adapter\")"
+        },
+        {
+          "line": 318,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.validate()?;"
+        },
+        {
+          "line": 322,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if info.device_type == wgpu::DeviceType::Cpu { return Err(\"software GPU adapter unavailable for this GPU experiment\".into()); }"
+        },
+        {
+          "line": 324,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Self::validate_adapter(adapter)?;"
+        },
+        {
+          "line": 326,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !adapter.get_texture_format_features(format).allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) { return Err(\"target format unavailable for rendering\".into()); }"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(reason) = device_loss.get() { return Err(format!(\"GPU initialization: device lost ({reason})\")); }"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scene.validate()?;"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = scope.pop().await { return Err(format!(\"GPU initialization validation: {error}\")); }"
+        },
+        {
+          "line": 377,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.surface.is_none() { return Err(\"capture unavailable for shared targets\".into()); }"
+        },
+        {
+          "line": 378,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.capture_requested { return Err(\"capture already requested\".into()); }"
+        },
+        {
+          "line": 379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.capture_supported { return Err(\"surface COPY_SRC unavailable\".into()); }"
+        },
+        {
+          "line": 381,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.validate_path()?;"
+        },
+        {
+          "line": 382,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 386,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!(\"capture surface configuration: {error}\")); }"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_target_size(width, height, &self.device.limits())?;"
+        },
+        {
+          "line": 394,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 404,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 413,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = validation { return Err(format!(\"resize validation: {error}\")); }"
+        },
+        {
+          "line": 414,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 426,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(optics) = &self.optics else { return false; };"
+        },
+        {
+          "line": 428,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "layered.and_then(|extra| extra.checked_add(bytes))"
+        },
+        {
+          "line": 432,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(optics) = &self.optics else { return false; };"
+        },
+        {
+          "line": 436,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(Optics { frame, .. }) = &self.optics else { return false; };"
+        },
+        {
+          "line": 474,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ramp=edit.ramp.filter(pion_ui::ScalarRamp::validate).ok_or(\"invalid Ramp payload\")?;"
+        },
+        {
+          "line": 478,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.check_error();"
+        },
+        {
+          "line": 480,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edit.ramp.is_some() { return Err(\"Ramp payload requires its typed target\".into()); }"
+        },
+        {
+          "line": 482,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !value.is_finite() { return Err(\"panel value must be finite\".into()); }"
+        },
+        {
+          "line": 486,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp => return Err(\"Ramp payload requires its typed target\".into()),"
+        },
+        {
+          "line": 505,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.check_error();"
+        },
+        {
+          "line": 509,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.check_error();"
+        },
+        {
+          "line": 513,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.check_error();"
+        },
+        {
+          "line": 517,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.check_error();"
+        },
+        {
+          "line": 521,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.check_error();"
+        },
+        {
+          "line": 531,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return self.check_error();"
+        },
+        {
+          "line": 558,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 559,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "next.validate()?;"
+        },
+        {
+          "line": 591,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 599,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 641,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(Optics { frame, .. }) = &self.optics else { return false; };"
+        },
+        {
+          "line": 657,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(Optics { frame, .. }) = &self.optics else { return false; };"
+        },
+        {
+          "line": 686,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 687,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let dots = self.dot_matrix.as_mut().ok_or(\"procedural Dawn background unavailable\")?;"
+        },
+        {
+          "line": 694,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 695,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let dots = self.dot_matrix.as_ref().ok_or(\"SVG background unavailable\")?;"
+        },
+        {
+          "line": 698,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()"
+        },
+        {
+          "line": 702,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 710,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = validation { return Err(format!(\"wallpaper validation: {error}\")); }"
+        },
+        {
+          "line": 711,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 731,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.image_background.is_some() { return Err(\"image background already configured\".into()); }"
+        },
+        {
+          "line": 736,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 743,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!(\"image background validation: {error}\")); }"
+        },
+        {
+          "line": 745,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 767,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 777,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = validation { return Err(format!(\"media frame validation: {error}\")); }"
+        },
+        {
+          "line": 778,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 784,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 785,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "snapshot.validate()?;"
+        },
+        {
+          "line": 790,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Err(error) = self.scene.validate() {"
+        },
+        {
+          "line": 796,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 807,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 815,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.scene.validate()?;"
+        },
+        {
+          "line": 824,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 894,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.chat_glass == chat { return false; }"
+        },
+        {
+          "line": 901,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 907,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if lights.len() as u64 > max { return Err(\"UI lights exceed device limits\".into()); }"
+        },
+        {
+          "line": 910,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ids.insert(light.id) { return Err(\"duplicate UI light id\".into()); }"
+        },
+        {
+          "line": 914,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let capacity = gpu.len().checked_next_power_of_two().filter(|&n| n as u64 <= max).unwrap_or(gpu.len());"
+        },
+        {
+          "line": 921,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!(\"UI lights validation: {error}\")); }"
+        },
+        {
+          "line": 922,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 942,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid Composer clip\".into());"
+        },
+        {
+          "line": 993,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 994,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let surface = self.surface.as_ref().ok_or(\"standalone render requires a surface\")?;"
+        },
+        {
+          "line": 1002,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1007,
+          "kinds": [
+            "reject"
+          ],
+          "text": "status => return Err(format!(\"surface acquisition stopped: {status:?}\")),"
+        },
+        {
+          "line": 1020,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1022,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"panel invalid size or scale\".into());"
+        },
+        {
+          "line": 1041,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = validation { return Err(format!(\"panel validation: {error}\")); }"
+        },
+        {
+          "line": 1042,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1056,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1066,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"forced-colors renderer requires a forced-colors target\".into());"
+        },
+        {
+          "line": 1069,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1070,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if forced_colors && self.capture_pending.is_some() { return Err(\"capture disabled in forced colors\".into()); }"
+        },
+        {
+          "line": 1078,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(validation.map_or(error.clone(), |gpu| format!(\"{error}; GPU validation: {gpu}\")));"
+        },
+        {
+          "line": 1097,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!(\"frame validation: {error}\")); }"
+        },
+        {
+          "line": 1099,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1111,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let foreground_seat = foreground_id.checked_sub(3100)"
+        },
+        {
+          "line": 1120,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let extra = layered::image_bytes(size).and_then(|b| b.checked_add(popup?)?.checked_add(replay_bytes?)?.checked_add(transcript_frost.byte_size(size)?));"
+        },
+        {
+          "line": 1123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"layered Screen images exceed the checked 1 GiB budget; choose an explicit render scale\".into());"
+        },
+        {
+          "line": 1222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(validation.map_or(error.clone(), |gpu| format!(\"{error}; GPU validation: {gpu}\")));"
+        },
+        {
+          "line": 1229,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(validation.map_or(error.clone(), |gpu| format!(\"{error}; GPU validation: {gpu}\")));"
+        },
+        {
+          "line": 1261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(error) => { let _ = pollster::block_on(scope.pop()); return Err(error); }"
+        },
+        {
+          "line": 1265,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"capture exceeds GPU buffer limit\".into());"
+        },
+        {
+          "line": 1302,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 1309,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 1315,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = validation { buffer.unmap(); return Err(format!(\"frame validation: {error}\")); }"
+        },
+        {
+          "line": 1316,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "if let Err(error) = self.check_error() { buffer.unmap(); return Err(error); }"
+        },
+        {
+          "line": 1319,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(error) => { buffer.unmap(); return Err(format!(\"capture mapped range: {error}\")); }"
+        },
+        {
+          "line": 1331,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = validation { return Err(format!(\"frame validation: {error}\")); }"
+        },
+        {
+          "line": 1332,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1334,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 1455,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = &self.capture_unknown { return Err(error.clone()); }"
+        },
+        {
+          "line": 1457,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let error = self.check_error().err();"
+        },
+        {
+          "line": 1459,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(format!(\"renderer finish: GPU completion unknown: device lost ({reason})\"));"
+        },
+        {
+          "line": 1467,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn check_error(&self) -> Result<(), String> {"
+        },
+        {
+          "line": 1468,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_device_error(&self.errors, &self.device_loss)"
+        },
+        {
+          "line": 1472,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn check_device_error(errors: &Mutex<Option<String>>, device_loss: &std::sync::OnceLock<String>) -> Result<(), String> {"
+        },
+        {
+          "line": 1473,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(reason) = device_loss.get() { return Err(format!(\"GPU completion unknown: device lost ({reason})\")); }"
+        },
+        {
+          "line": 1474,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let error = errors.lock().map_err(|_| \"GPU error state poisoned\")?;"
+        },
+        {
+          "line": 1496,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if source == 0 { return Err(\"media source zero is reserved for still images\".into()); }"
+        },
+        {
+          "line": 1507,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if let Ok(mut error) = errors.lock() { if error.is_none() { *error = Some(message.chars().take(1024).collect()); } }"
+        },
+        {
+          "line": 1513,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const FRAME_IMAGE_BUDGET: u64 = 1024 * 1024 * 1024;"
+        },
+        {
+          "line": 1515,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_lens_limits(limits: &wgpu::Limits, owner: &str) -> Result<(), String> {"
+        },
+        {
+          "line": 1518,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(format!(\"{owner} requires three storage buffers per shader stage\"));"
+        },
+        {
+          "line": 1521,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(format!(\"{owner} requires five sampled textures for Screen composition\"));"
+        },
+        {
+          "line": 1525,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(format!(\"{owner} requires 32 bytes of compute workgroup storage\"));"
+        },
+        {
+          "line": 1533,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(format!(\"{owner} requires four uniform buffers per stage and a {uniform_bytes}-byte uniform binding\"));"
+        },
+        {
+          "line": 1541,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_target_size(width, height, limits)?;"
+        },
+        {
+          "line": 1544,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_lens_limits(limits, \"device\")?;"
+        },
+        {
+          "line": 1547,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_target_size(width: u32, height: u32, limits: &wgpu::Limits) -> Result<(), String> {"
+        },
+        {
+          "line": 1549,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if width == 0 || height == 0 || width > max || height > max { return Err(\"frame dimensions exceed GPU limits\".into()); }"
+        },
+        {
+          "line": 1553,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_target_size(width, height, limits)?;"
+        },
+        {
+          "line": 1556,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if frame_image_bytes(size).is_none_or(|bytes| bytes > FRAME_IMAGE_BUDGET) {"
+        },
+        {
+          "line": 1557,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"HDR frame images exceed the 1 GiB image budget; choose an explicit render scale\".into());"
+        },
+        {
+          "line": 1562,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "frame_image_bytes(size).and_then(|base| base.checked_add(replay?)?.checked_add(host?))"
+        },
+        {
+          "line": 1563,
+          "kinds": [
+            "limit"
+          ],
+          "text": ".is_some_and(|bytes| bytes <= FRAME_IMAGE_BUDGET)"
+        },
+        {
+          "line": 1570,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pixels.checked_mul(stride)?.checked_add(lens::FrostFrame::byte_size(size)?)"
+        },
+        {
+          "line": 1574,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if bytes.len() as u64 > device.limits().max_storage_buffer_binding_size as u64 { return Err(format!(\"{label} exceeds storage binding limit\")); }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/renderer_layered.rs",
+      "lines": 237,
+      "sha256": "060289bcc82f1dc960f1d28169b796dab4feaacafcac39fc64a424dd9a46e0a7",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 237,
+      "candidates": [
+        {
+          "line": 17,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "(u64::from(size.0)*u64::from(size.1)).checked_mul(24)?"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_add(lens::FrostFrame::byte_size(size)?)"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.layered_seats().is_empty() { return None; }"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "u64::from(rect[2]).checked_mul(u64::from(rect[3]))?.checked_mul(16)"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/renderer_reflections.rs",
+      "lines": 102,
+      "sha256": "130e8509aad5cd21c924cc3332a5b7a9f9815ab4326512f46b15992db3a3e196",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 102,
+      "candidates": [
+        {
+          "line": 29,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_device_error(&errors, &device_loss)?;"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_device_error(&errors, &device_loss)?;"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/renderer_settings.rs",
+      "lines": 716,
+      "sha256": "5774da1661bb7a44d824448dd2e90c248b319b2bee372114f59ae22307cff9a3",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 20,
+      "start": 1,
+      "end": 716,
+      "candidates": [
+        {
+          "line": 80,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_global(edit)?;"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"invalid global settings entry\".into());"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_global(edit)?;"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !c.has_theme_default() || edit != PanelEdit::inherit(c) { return Err(\"invalid global rollback\".into()); }"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_global(edit)?;"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edit != PanelEdit::inherit(c) { return Err(\"invalid quality rollback\".into()); }"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_global(edit)?;"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edit.ramp.is_some() || edit.inherit || !edit.value.is_finite() { return Err(\"invalid defaults action\".into()); }"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "launch.validate()?;"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !targets.insert(*id) { return Err(\"duplicate instance settings\".into()); }"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edit.inherit || edit.ramp.is_some() || !fields.insert(edit.control.key()) { return Err(\"invalid instance settings entry\".into()); }"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edit.ramp.is_some() || edit.inherit || !edit.value.is_finite() || edit.value.fract()!=0.0 || edit.value<0.0 || edit.value as usize>=UI_TARGETS.len() { return Err(\"invalid settings target\".into()); }"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edit.inherit { return Err(\"global defaults have no parent override\".into()); }"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()"
+        },
+        {
+          "line": 318,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "snapshot.validate()?;"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_error()?;"
+        },
+        {
+          "line": 368,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(super) fn validate_global(edit: PanelEdit) -> Result<(),String> {"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if edit.control.ramp_target().is_some() { return if edit.ramp.is_some_and(|r|r.validate()) {Ok(())} else {Err(\"invalid saved ramp\".into())}; }"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if edit.inherit || edit.ramp.is_some() || !edit.value.is_finite() { return Err(\"invalid scalar setting\".into()); }"
+        }
+      ]
+    },
+    {
+      "file": "native/raytrace/src/renderer_transcript.rs",
+      "lines": 490,
+      "sha256": "71f0903e61658122fd7ef9d699d2429019170de8214657ee36c760f3030aafb9",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 24,
+      "start": 1,
+      "end": 490,
+      "candidates": [
+        {
+          "line": 35,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "w != 0 && h != 0 && x.checked_add(w).is_some_and(|v| v <= size.0)"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "&& y.checked_add(h).is_some_and(|v| v <= size.1)"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "_ => lens::FrostFrame::byte_size(size)?.checked_mul(u64::from(self.layers())),"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub const MAX_LAYOUT_GLASS: usize = chat_glass::MAX_SURFACES;"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !owns_source { return false; }"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(size) = self.native_replay_size() else { return false; };"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "&& frost.byte_size(size).and_then(|s| s.checked_add(bytes)?.checked_add(layered?))"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(size) = self.native_replay_size() else { return false; };"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(bar) = self.topbar_glass.filter(|_| self.oneiron_ui && self.element_values(3003).glass) else { return false; };"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(bounds) = surface_bounds(bar) else { return false; };"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| disjoint(crop, projected_bounds(bounds, size, 0.0)) { return false; }"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(bytes) = local_bytes([rect[2], rect[3]]) else { return false; };"
+        },
+        {
+          "line": 272,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.admits_replay(bytes, owner, Some(rect)) { return false; }"
+        },
+        {
+          "line": 278,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(atlas) = crops.atlas() else { return false; };"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(size) = self.native_replay_size() else { return false; };"
+        },
+        {
+          "line": 334,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(bytes) = local_bytes([rect[2], rect[3]]) else { return false; };"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.admits_replay(bytes, owner, Some(rect)) { return false; }"
+        },
+        {
+          "line": 337,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if foreground.is_some_and(|(_, owner)| owner == 0) { return false; }"
+        },
+        {
+          "line": 340,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(atlas) = crops.atlas() else { return false; };"
+        },
+        {
+          "line": 349,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".and_then(|popup| atlas.bytes.checked_add(popup)?.checked_add(layered::image_bytes(size)?)?"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_add(self.replay_frost(crops, foreground.map_or(0, |(_, id)| id)).byte_size(size)?))"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"paint source outside the admitted native Oneiron frame\".into());"
+        },
+        {
+          "line": 410,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let atlas = crops.atlas().ok_or(\"invalid admitted replay atlas\")?;"
+        }
+      ]
+    }
+  ]
+}

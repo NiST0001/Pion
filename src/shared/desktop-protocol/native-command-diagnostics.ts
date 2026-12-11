@@ -1,7 +1,6 @@
 import type { NativeConversationErrorCode } from './native-conversation'
 
 export const NATIVE_DIAGNOSTICS_OPERATION = 'diagnostics'
-export const NATIVE_DIAGNOSTICS_LIMIT = 6
 
 /** The only stderr fragments eligible for display; their variable suffixes stay private. */
 export const NATIVE_STDERR_FRAGMENTS = {

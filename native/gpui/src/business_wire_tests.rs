@@ -7,6 +7,33 @@ fn response(request: &BusinessRequest, epoch: u64) -> Response {
     Response { ticket: request.ticket, connection_epoch: epoch, id: 1, method: AgentMethod::BusinessRequest, result: Ok(result) }
 }
 #[test]
+fn latest_read_plan_survives_old_and_current_failures() {
+    let mut state = BusinessPanelState::new("models", Rc::new(Cell::new(0)));
+    state.set_scope(scope(2, true));
+    let mut reads = PanelReadQueue::new();
+    reads.restart([("old", json!({}))]);
+    let old = reads.next(&mut state).unwrap();
+    reads.restart([("new", json!({})), ("last", json!({}))]);
+    assert!(reads.next(&mut state).is_none());
+    state.rejected(old.ticket);
+    assert!(!reads.settled(false));
+    let new = reads.next(&mut state).unwrap();
+    assert_eq!(new.params["operation"], "new");
+    state.rejected(new.ticket);
+    assert!(reads.settled(false));
+    let last = reads.next(&mut state).unwrap();
+    assert_eq!(last.params["operation"], "last");
+    state.rejected(last.ticket);
+    assert!(reads.settled(false));
+    assert!(reads.is_empty());
+}
+#[test]
+fn global_read_needs_owner_and_no_session_selection() {
+    let mut state = BusinessPanelState::new("capabilities", Rc::new(Cell::new(0)));
+    state.set_scope(BusinessScope { target: None, epoch: 2, selection: 0, active: true });
+    assert_eq!(state.request("question.get", json!({})).unwrap().params["target"], Value::Null);
+}
+#[test]
 fn shared_tickets_and_explicit_reads_only() {
     let tickets = Rc::new(Cell::new(5));
     let mut models = BusinessPanelState::new("models", tickets.clone());
@@ -45,17 +72,18 @@ fn hidden_panes_drain_without_publication_or_timeout_release() {
     panel.owner_closed(2); assert!(!panel.busy());
 }
 #[test]
-fn same_target_new_selection_and_invalid_echo_retire_publication() {
+fn same_target_new_selection_retires_publication_without_strict_echo_matching() {
     let mut panel = BusinessPanelState::new("git", Rc::new(Cell::new(0)));
     panel.set_scope(scope(1, true));
     let request = panel.request("snapshot", json!({})).unwrap();
     let mut next = scope(1, true); next.selection += 1; panel.set_scope(next);
     assert!(!panel.receive(&response(&request, 1)).unwrap().current);
     let request = panel.request("snapshot", json!({})).unwrap();
-    let mut invalid = response(&request, 1);
-    invalid.result.as_mut().unwrap()["intentRevision"] = json!(0);
-    let reply = panel.receive(&invalid).unwrap();
-    assert!(reply.current && reply.error); assert!(reply.payload.is_null());
+    let mut extended = response(&request, 1);
+    extended.result.as_mut().unwrap()["intentRevision"] = json!(0);
+    extended.result.as_mut().unwrap()["future"] = json!(true);
+    let reply = panel.receive(&extended).unwrap();
+    assert!(reply.current && !reply.error); assert_eq!(reply.payload, json!({"ok":true}));
 }
 #[test]
 fn same_domain_panels_share_frame_highwater_without_resetting_local_aba() {

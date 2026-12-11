@@ -24,9 +24,9 @@ function childFixture() {
     }
   }
 }
-function receipt(source: Uint8Array) {
+function receipt(source: Uint8Array, size = 33) {
   // Full PNG verification belongs to NativeAttachmentPreviewService.
-  const png = Buffer.alloc(33)
+  const png = Buffer.alloc(size)
   Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(png)
   png.writeUInt32BE(1, 16); png.writeUInt32BE(1, 20)
   const header = Buffer.alloc(20); header.write('PJP1'); header.writeUInt32BE(source.length, 4)
@@ -52,6 +52,8 @@ describe('NativeJpegPreviewWorker private process lifetime', () => {
     let settled = false; void operation.then(() => { settled = true })
     await Promise.resolve()
     expect(mock.spawn).toHaveBeenLastCalledWith('/native/pion', ['--jpeg-preview-worker'], expect.objectContaining({ env: {}, stdio: ['pipe', 'pipe', 'pipe'] }))
+    fixture.child.stderr.emit('data', Buffer.from('ordinary diagnostic'))
+    expect(fixture.child.kill).not.toHaveBeenCalled()
     fixture.child.stdout.emit('data', receipt(source))
     fixture.close()
     await Promise.resolve(); expect(settled).toBe(false)
@@ -76,18 +78,21 @@ describe('NativeJpegPreviewWorker private process lifetime', () => {
     await rejected; await shutdown
     expect(shutdownClosed).toBe(true)
   })
-  it('rejects bounded-output violations without retry or fallback and waits for close', async () => {
-    const fixture = childFixture(); mock.spawn.mockReset().mockReturnValue(fixture.child)
-    const owner = {}, helper = new NativeJpegPreviewWorker(owner, '/native/pion')
-    const operation = helper.encode(owner, source, guard)
-    const rejected = expect(operation).rejects.toThrow('failed')
-    await Promise.resolve()
-    fixture.child.stdout.emit('data', Buffer.alloc(96 * 1024 + 21))
-    expect(fixture.child.kill).toHaveBeenCalledTimes(1)
-    expect(() => helper.encode(owner, source, guard)).toThrow('pending')
-    fixture.finishInput(); fixture.close(1)
-    await rejected
-    expect(mock.spawn).toHaveBeenCalledTimes(1)
-    await helper.shutdown()
+  it('has no output-byte or twelve-second host cap and still joins the real callbacks', async () => {
+    vi.useFakeTimers()
+    try {
+      const fixture = childFixture(); mock.spawn.mockReset().mockReturnValue(fixture.child)
+      const owner = {}, helper = new NativeJpegPreviewWorker(owner, '/native/pion')
+      const operation = helper.encode(owner, source, guard)
+      await Promise.resolve()
+      fixture.child.stdout.emit('data', receipt(source, 1024 * 1024 + 21))
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(fixture.child.kill).not.toHaveBeenCalled()
+      expect(() => helper.encode(owner, source, guard)).toThrow('pending')
+      fixture.finishInput(); fixture.close()
+      expect((await operation).length).toBe(1024 * 1024 + 21)
+      expect(mock.spawn).toHaveBeenCalledTimes(1)
+      await helper.shutdown()
+    } finally { vi.useRealTimers() }
   })
 })

@@ -9,7 +9,7 @@ import {
   resolveCodexImageRequestQuality, resolveCodexImageRequestSize, validateImageReferencePaths,
   type GeneratedImageDetails
 } from '../../shared/image-generation'
-import { decodeImageBase64, inspectRasterImage, MAX_TOOL_IMAGE_BASE64_LENGTH, MAX_TOOL_IMAGE_BYTES, MAX_TOOL_IMAGE_DIMENSION } from '../../shared/tool-images'
+import { MAX_TOOL_IMAGE_DIMENSION } from '../../shared/tool-images'
 import {
   checkedImageTimeout, checkImageAbort, CodexImageError, createCodexImageGenerator,
   createImageAbortScope, inspectGeneratedPng, MAX_IMAGE_PROMPT_LENGTH, validateImagePrompt,
@@ -315,10 +315,7 @@ function waitForSaveAdmission<T>(operation: Promise<T>, signal: AbortSignal, sta
 
 function checkedPreview(result: Awaited<ReturnType<typeof resizeImage>>): AgentToolResult<unknown>['content'][number] | undefined {
   if (!result || (result.mimeType !== 'image/png' && result.mimeType !== 'image/jpeg')
-    || typeof result.data !== 'string' || result.data.length > MAX_TOOL_IMAGE_BASE64_LENGTH) return undefined
-  const bytes = decodeImageBase64(result.data, MAX_TOOL_IMAGE_BYTES)
-  const dimensions = bytes && inspectRasterImage(bytes, result.mimeType)
-  if (!dimensions || dimensions.width !== result.width || dimensions.height !== result.height) return undefined
+    || typeof result.data !== 'string') return undefined
   return { type: 'image', data: result.data, mimeType: result.mimeType }
 }
 
@@ -332,9 +329,7 @@ function tryResizePreview(resize: typeof resizeImage, bytes: Uint8Array): Return
   const release = () => { previewResizeInFlight = false }
   try {
     const operation = resize(bytes, 'image/png', {
-      maxWidth: MAX_TOOL_IMAGE_DIMENSION, maxHeight: MAX_TOOL_IMAGE_DIMENSION,
-      // SDK's maxBytes limit is BASE64 ENCODED length, not raw bytes.
-      maxBytes: MAX_TOOL_IMAGE_BASE64_LENGTH
+      maxWidth: MAX_TOOL_IMAGE_DIMENSION, maxHeight: MAX_TOOL_IMAGE_DIMENSION
     })
     // Both branches handle late settlement even after the caller stops waiting.
     // Unlike a finally on the abort race, this cannot release a hung decoder.
@@ -357,7 +352,7 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
   const readReferences = options.readReferences ?? readImageReferences
   const files = options.files ?? localFiles
   const mutationQueue = options.mutationQueue ?? withFileMutationQueue
-  const previewTimeoutMs = Math.min(15_000, checkedImageTimeout(options.previewTimeoutMs ?? 10_000))
+  const previewTimeoutMs = options.previewTimeoutMs === undefined ? undefined : checkedImageTimeout(options.previewTimeoutMs)
   let inFlight = false
   return defineTool<typeof parameters, ImageGenerationToolDetails | undefined>({
     name: IMAGE_GENERATION_TOOL_NAME,
@@ -466,18 +461,19 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
         let previewBusy = false
         if (!signal.aborted) {
           progress('原图已保存，正在生成缩略图…')
-          const previewScope = createImageAbortScope(signal, previewTimeoutMs)
+          const previewScope = previewTimeoutMs === undefined ? undefined : createImageAbortScope(signal, previewTimeoutMs)
+          const previewSignal = previewScope?.signal ?? signal
           try {
-            checkImageAbort(previewScope.signal)
+            checkImageAbort(previewSignal)
             // The decoder first receives original bytes after publication.
             const operation = tryResizePreview(resize, image.bytes)
             if (operation) {
-              const resized = await waitForImageOperation(operation, previewScope.signal)
-              checkImageAbort(previewScope.signal)
+              const resized = await waitForImageOperation(operation, previewSignal)
+              checkImageAbort(previewSignal)
               preview = checkedPreview(resized)
             } else previewBusy = true
           } catch { /* the complete original is already committed */ }
-          finally { previewScope.dispose() }
+          finally { previewScope?.dispose() }
         }
         if (signal.aborted) preview = undefined
         const details: GeneratedImageDetails = {

@@ -80,10 +80,9 @@ export function createNativeP4SessionEffects(ports: NativeSessionEffectPorts) {
           const newDraft = effect.kind === 'new-draft'
           if (newDraft ? request.target.sessionPath !== null || request.target.sessionId !== null || effect.text !== '' || effect.images.length !== 0
             : !request.target.sessionPath || !request.target.sessionId) throw new Error('Actual effect target required')
-          if (typeof effect.text !== 'string' || effect.text.includes('\0')) throw new Error('Invalid effect text')
+          if (typeof effect.text !== 'string') throw new Error('Invalid effect text')
           // Stage complete private bytes before changing NativeConvo selection.
           const attachments = ports.attachments.importImages(ports.owner, request.target, request.effectId, effect.images, guard, effect.images.length ? Buffer.byteLength(effect.text, 'utf8') : 0)
-          if (Buffer.byteLength(JSON.stringify({ target: request.target, attachments }), 'utf8') > 512 * 1024) throw new Error('Effect payload exceeds native frame budget')
           guard()
           const target = ports.conversation.adopt(request.target, guard, newDraft ? { allowNewDraft: true } : undefined)
           taken.set(request.effectId, { target, ownerId: context.ownerId, viewEpoch: request.viewEpoch, draftRevision: request.draftRevision })

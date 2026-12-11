@@ -1,12 +1,11 @@
-import { SUBAGENT_LIMITS, SUBAGENT_THINKING_LEVELS, validateSubagentModelSelection, type SubagentSettings } from '../subagents'
+import type { AddModelProviderInput } from '../types'
+import { SUBAGENT_SETTING_KEYS, SUBAGENT_THINKING_LEVELS, validSubagentSetting, validateSubagentModelSelection, type SubagentSettings } from '../subagents'
 
-export const NATIVE_P4_MODEL_OPERATIONS = ['snapshot', 'pageSnapshot', 'resolveCommand', 'setModel', 'setThinking', 'setProviderVisible', 'setSubagentDefaults', 'setSubagentSettings', 'login', 'logout', 'cancelAuth', 'authState', 'prepareAuth', 'replyAuth', 'openAuthUrl'] as const
+export const NATIVE_P4_MODEL_OPERATIONS = ['snapshot', 'pageSnapshot', 'resolveCommand', 'setModel', 'setThinking', 'setProviderVisible', 'addProvider', 'setSubagentDefaults', 'setSubagentSettings', 'login', 'logout', 'cancelAuth', 'authState', 'prepareAuth', 'replyAuth', 'openAuthUrl'] as const
 export type NativeP4ModelsOperation = typeof NATIVE_P4_MODEL_OPERATIONS[number]
 export interface NativeP4ModelIdentity { provider: string; id: string; transport: string }
 export interface NativeP4ModelOption extends NativeP4ModelIdentity { name?: string; reasoning: boolean }
 export interface NativeP4Provider { id: string; name: string; visible: boolean; configured: boolean | 'unknown' }
-// Target stride. The host reduces it to fit the unchanged G1 metadata budget.
-export const NATIVE_P4_MODELS_PAGE_SIZE = 32
 export interface NativeCatalogModel extends NativeP4ModelOption {
   /** Session picker decoration only; catalogue membership stays complete. */
   visible?: boolean
@@ -30,7 +29,7 @@ export interface NativeP4ModelsPagination {
   catalogModelTotal: number
   runtimeModelTotal: number
   subagentModelTotal: number
-  /** Accepted common stride (1–32), not the requested target. Advance each
+  /** Accepted common stride, not the requested target. Advance each
    * unfinished array cursor by this value; the final array slice may be shorter. */
   pageSize: number
 }
@@ -54,22 +53,23 @@ export interface NativeP4ModelsSnapshot {
   subagentModels: { provider: string; id: string }[]
   authentication: 'unsupported' | 'available'
 }
-export type NativeP4SubagentSettings = Pick<SubagentSettings, keyof typeof SUBAGENT_LIMITS>
+/** Public configuration only; API keys use the existing replyAuth secret channel. */
+export type NativeP4AddProvider = Omit<AddModelProviderInput, 'apiKey'>
+export type NativeP4SubagentSettings = Pick<SubagentSettings, typeof SUBAGENT_SETTING_KEYS[number]>
 export type NativeP4ModelArgs = Record<string, unknown>
 function object(value: unknown): NativeP4ModelArgs {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid models arguments')
   for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) if (!('value' in descriptor)) throw new Error('Invalid models property')
   return value as NativeP4ModelArgs
 }
-export function nativeModelText(value: unknown, max = 256): string {
-  if (typeof value !== 'string' || !value.length || value.length > max || /[\s\u0000-\u001f\u007f]/u.test(value)) throw new Error('Invalid model identity')
+export function nativeModelText(value: unknown, _max = 256): string {
+  if (typeof value !== 'string' || !value.length) throw new Error('Invalid model identity')
   return value
 }
 /** Missing SDK metadata supplies no choices. Keep the order of valid levels;
  * absent entries never become slider positions or submitted values. */
 export function nativeThinkingLevels(value: unknown): string[] {
   if (!Array.isArray(value)) return []
-  if (value.length > 32) throw new Error('Invalid thinking levels metadata')
   const levels: string[] = []
   for (const entry of value) {
     try { levels.push(nativeModelText(entry, 64)) } catch { /* No choice for this entry. */ }
@@ -78,10 +78,10 @@ export function nativeThinkingLevels(value: unknown): string[] {
 }
 /** Optional SDK display metadata; spaces are valid and identity is separate. */
 export function nativeModelDisplayName(value: unknown): string | undefined {
-  if (typeof value === 'string' && value.length && value.length <= 256 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value)) return value
+  if (typeof value === 'string' && value.length) return value
 }
 function exact(args: NativeP4ModelArgs, keys: string[]): void {
-  if (Reflect.ownKeys(args).length !== keys.length || keys.some(key => !Object.prototype.propertyIsEnumerable.call(args, key))) throw new Error('Invalid models fields')
+  if (keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid models fields')
 }
 function pageOffset(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid models page offset')
@@ -113,7 +113,7 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
       exact(args, ['operationId']); return { operationId: nativeModelText(args.operationId) }
     case 'replyAuth':
       exact(args, ['operationId', 'requestId', 'value'])
-      if (typeof args.value !== 'string' || args.value.length > 16000) throw new Error('Invalid auth reply')
+      if (typeof args.value !== 'string') throw new Error('Invalid auth reply')
       return { operationId: nativeModelText(args.operationId), requestId: nativeModelText(args.requestId), value: args.value }
     case 'openAuthUrl':
       exact(args, ['operationId', 'linkId'])
@@ -131,14 +131,28 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
       return { provider: nativeModelText(args.provider, 128), visible: args.visible,
         ...(paged ? { snapshotId: nativeModelText(args.snapshotId), providerOffset: pageOffset(args.providerOffset) } : {}) }
     }
+    case 'addProvider': {
+      exact(args, ['providerId', 'baseUrl', 'api', 'modelIds', 'contextWindow', 'maxTokens', 'reasoning', 'imageInput', 'authHeader'])
+      if (typeof args.providerId !== 'string' || !args.providerId.length) throw new Error('Invalid provider ID')
+      if (!['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai'].includes(args.api as string)) throw new Error('Invalid provider API')
+      if (typeof args.baseUrl !== 'string') throw new Error('Invalid provider URL')
+      let url: URL
+      try { url = new URL(args.baseUrl) } catch { throw new Error('Invalid provider URL') }
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid provider URL')
+      if (!Array.isArray(args.modelIds) || !args.modelIds.length) throw new Error('Invalid provider models')
+      const modelIds = [...new Set(args.modelIds.map(id => nativeModelText(id, 200)))]
+      if (typeof args.contextWindow !== 'number' || !Number.isSafeInteger(args.contextWindow) || args.contextWindow < 1) throw new Error('Invalid context window')
+      if (typeof args.maxTokens !== 'number' || !Number.isSafeInteger(args.maxTokens) || args.maxTokens < 1 || args.maxTokens > args.contextWindow) throw new Error('Invalid max tokens')
+      for (const key of ['reasoning', 'imageInput', 'authHeader']) if (typeof args[key] !== 'boolean') throw new Error('Invalid provider capability')
+      return { ...args, modelIds }
+    }
     case 'setSubagentSettings': {
-      const keys = Object.keys(SUBAGENT_LIMITS) as (keyof NativeP4SubagentSettings)[]
+      const keys = [...SUBAGENT_SETTING_KEYS]
       exact(args, keys)
       const result = {} as NativeP4SubagentSettings
       for (const key of keys) {
         const number = args[key]
-        const { min, max } = SUBAGENT_LIMITS[key]
-        if (typeof number !== 'number' || !Number.isInteger(number) || number < min || number > max) throw new Error(`Invalid subagent limit: ${key}`)
+        if (!validSubagentSetting(key, number)) throw new Error(`Invalid subagent limit: ${key}`)
         result[key] = number
       }
       return result

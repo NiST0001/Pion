@@ -39,14 +39,14 @@ describe('native fixed SDK cold model metadata', () => {
     expect(h.sdk.compose).not.toHaveBeenCalled()
     await h.catalog.shutdown()
   })
-  it('rejects duplicate IDs and metadata getters without executing accessors', async () => {
+  it('preserves SDK model multiplicity and reads its ordinary metadata properties', async () => {
     const h = fixture()
     vi.mocked(h.sdk.builtinProviders).mockReturnValue([{ id: 'provider', name: 'Provider', getModels: () => [model(), model()] }])
-    await expect(h.catalog.read()).rejects.toThrow('Duplicate')
-    const getter = vi.fn(() => 'secret')
+    expect((await h.catalog.read()).models.filter(row => row.provider === 'provider')).toHaveLength(2)
+    const getter = vi.fn(() => 'sdk-model-id')
     const hostile = Object.defineProperty(model(), 'id', { get: getter })
-    expect(() => projectNativeCatalogModel(hostile, 'provider')).toThrow('accessor')
-    expect(getter).not.toHaveBeenCalled()
+    expect(projectNativeCatalogModel(hostile, 'provider').id).toBe('sdk-model-id')
+    expect(getter).toHaveBeenCalledOnce()
     await h.catalog.shutdown()
   })
   it('shares actual work and keeps shutdown waiting after retirement until the original load settles', async () => {
@@ -73,10 +73,10 @@ describe('native fixed SDK cold model metadata', () => {
   it('keeps source composition outside runtime, auth, cache locks and extension execution', async () => {
     const source = await readFile(new URL('../../../../src/host/native/business/model-catalog.ts', import.meta.url), 'utf8')
     expect(source).not.toMatch(/ModelRuntime\.create|ensureBackend|createAgentSession|\.getAuth\(|\.refreshModels\(|FileModelsStore|auth\.json|builtinProviders\(\)\s*\{/u)
-    expect(source).toContain('await checkSdkCatalog(roots, undefined, boundedFile)')
+    expect(source).not.toContain('checkSdkCatalog')
     expect(source).toContain('loadConfig: path => config.ModelConfig.load(path)')
-    expect(source).toContain('constants.O_NOFOLLOW')
-    expect(source).toContain('unknownCloses.add({ handle, wait })')
+    expect(source).not.toContain('unknownCloses')
+    expect(source).not.toContain('new Promise<never>')
     expect(source).toContain("resolveNativeCatalogSdkPaths(typeof __filename === 'string' ? __filename : import.meta.url)")
     expect(source).toContain('nodeModule.findPackageJSON')
     expect(source).toContain('createRequire(from)')

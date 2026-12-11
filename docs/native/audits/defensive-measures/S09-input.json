@@ -1,0 +1,1254 @@
+{
+  "id": "S09",
+  "name": "工具子代理任务与事件投影",
+  "files": [
+    {
+      "file": "src/main/agent/ask-user.ts",
+      "lines": 123,
+      "sha256": "078fe7648686286b6a8cf43624187b9aa64e7e99126c77e39ad858611def955d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 123,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (process.env.PION_POLICY_OWNER_REQUIRED === '1') throw new Error('AI 提问设置所属 owner 端口尚未接线')"
+        },
+        {
+          "line": 13,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (settingsRead) throw new Error('AI 提问设置仍在读取，请稍后再试；未提供答案或授权')"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无法读取 AI 提问设置；未提供答案或授权')"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (length > QUESTION_SETTINGS_MAX_BYTES) throw new Error('AI 提问设置文件过大')"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateQuestionSettings(JSON.parse(buffer.subarray(0, length).toString('utf8')))"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无法读取 AI 提问设置；未提供答案或授权')"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "limit"
+          ],
+          "text": "question: Type.String({ minLength: 1, maxLength: 2000, description: 'A specific question in the user’s language, with necessary context' }),"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "limit"
+          ],
+          "text": "options: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 300 }), { minItems: 2, maxItems: 8, description: 'Optional concise choices; a custom-answer option is added automatically' }))"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!question) throw new Error('问题不能为空')"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (options.some((option) => !option)) throw new Error('选项不能为空')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const settings = validateQuestionSettings(await readSettings())"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const timeoutMs = deadline === null ? null : Math.max(1, Math.ceil(deadline - performance.now()))"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const metadata: QuestionWaitMetadata = { version: 1, nonce, toolCallId, phase, timeoutMs }"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "limit"
+          ],
+          "text": "try { return await request(timeoutMs === null ? { signal } : { signal, timeout: timeoutMs }) }"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (index < 0) throw new Error('无效的回答选项')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/backend-events.ts",
+      "lines": 111,
+      "sha256": "f631e6207b4d9315aabfbf92a0cc4c265ea8b5481b91a590556ace061d8484f0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 111,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_COMPLETION_CONTENT_PARTS = 4096"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Array.isArray(content) || content.length > MAX_COMPLETION_CONTENT_PARTS) return false"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!part || typeof part !== 'object' || !['text', 'thinking', 'image'].includes(part.type)) return false"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/completed-tool-receipts.ts",
+      "lines": 34,
+      "sha256": "8372f06efa57527a4e38a76105d00d8669e9c222829d7ca19c968e9ccefe732e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 34,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/conversation-timing.ts",
+      "lines": 186,
+      "sha256": "5ac161cd5076ca3ab578a739e1c00cd3248477d4f425285c3a12126886dc0443",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 186,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/message-display-source.ts",
+      "lines": 12,
+      "sha256": "e2438328500542d1f524d98170d0e396739846b615875f9c5facd5c7cb1e4264",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 12,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/message-identities.ts",
+      "lines": 252,
+      "sha256": "1c39ad48583f3b4906bdd0426e5a6e9932bcd94188a8d94f86dbf3dc366dbf75",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 252,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (item.id === id) { ids++; if (item !== entry) return false }"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (item.type === 'message' && item.message === message) { objects++; if (item !== entry) return false }"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "|| !uniqueEntry(manager.getBranch(), entryId, message, entry)) { retire(message); continue }"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return entry && validate() ? entry : undefined"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (attempted.has(message)) retire(message)"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "catch (error) { retire(message); throw error }"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "else retire(message)"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} catch { retire(message) }"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/message-revert.ts",
+      "lines": 338,
+      "sha256": "e3d277e739ea88e8bec95682c36183456738b99d251bcb60988267045ceb43dc",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 41,
+      "start": 1,
+      "end": 338,
+      "candidates": [
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isRecord(value) || !isRecord(value.cost)) return false"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(value) || !value.every(isRecord)) return false"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& !value.every((part) => ['text', 'thinking', 'toolCall'].includes(String(part.type)))) return false"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!nonemptyString(entry.targetId)) return false"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| target.message.role === 'assistant' || target.message.role === 'toolResult')))) return false"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ancestor !== entry.targetId) return false"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isRecord(message) || !nonemptyString(message.role)) return false"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function validateSessionFile(sessionPath: string, nativeBytes?: Buffer) {"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!nativeBytes && !statSync(sessionPath).isFile()) throw new Error('会话尚未持久化或文件为空')"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话文件不完整，无法安全回退')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话文件包含损坏的记录，无法安全回退')"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话记录格式无效，无法安全回退')"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话格式无效或需要升级，无法安全回退')"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('会话树记录无效，无法安全回退')"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!header) throw new Error('会话文件为空，无法安全回退')"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.keys(message).some((key) => !['role', 'content', 'timestamp'].includes(key))) throw unsupported()"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(message.content)) throw unsupported()"
+        },
+        {
+          "line": 196,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isRecord(part)) throw unsupported()"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw unsupported()"
+        },
+        {
+          "line": 204,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw unsupported()"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw unsupported()"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source.leafId !== target.expectedLeafId) throw new Error('Persisted rewind leaf mismatch')"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| entry.type !== 'message' || !isRecord(entry.message) || entry.message.role !== 'user') throw new Error('Persisted rewind entry mismatch')"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ancestor.type === 'context_edit' && ancestor.targetId === target.entryId) throw new Error('Edited rewind message unsupported')"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (id === null) throw new Error('Rewind entry is outside the current branch')"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Rewind content ordering unsupported')"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK || realpathSync(path) !== path) throw new Error('Rewind source path changed')"
+        },
+        {
+          "line": 253,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || before.nlink !== 1n || stamp(before) !== stamp(statSync(path, { bigint: true }))) throw new Error('Rewind source identity changed')"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| realpathSync(path) !== path || stamp(statSync(path, { bigint: true })) !== stamp(before)) throw new Error('Rewind source changed during read')"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const source = validateSessionFile(path, bytes)"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source.header.id !== target.sessionId || source.header.cwd !== target.cwd) throw new Error('Rewind source header changed')"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('无效的消息回退目标')"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Prepared rewind source changed')"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} else validateSessionFile(sessionPath)"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (manager.getSessionId() !== target.sessionId) throw new Error('会话已变化，请刷新后重试')"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (previousLeafId !== target.expectedLeafId) throw new Error('会话分支已变化，请刷新后重试')"
+        },
+        {
+          "line": 287,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('只能回退当前分支上的用户消息')"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !isDeepStrictEqual(prepared.images, proof.prepared.images))) throw new Error('Prepared rewind payload changed')"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Rewind marker persistence unconfirmed')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/native-task-receipts.ts",
+      "lines": 97,
+      "sha256": "22b5f62b89ae21e23008879cbb3cd33c3a5b563dab27fada4d7127b40b33f969",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 97,
+      "candidates": [
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!options.channel.publishNativeTasks) throw new Error('Native task owner port unavailable')"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (disposed || generation !== factoryGeneration || !options.isCurrent() || !owner) throw new Error('Native task factory retired')"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (actualManager !== owner.sessionManager) throw new Error('Native task factory retired')"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!await clearProjection()) throw new Error('Native task projection unavailable')"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| owner?.sessionManager !== manager || !branchCurrent()) throw new Error('Native task publication retired')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (projectionUnavailable) throw new Error('Native task projection unavailable')"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| branch.some(entry => manager.getEntry(entry.id) !== entry)) throw new Error('Native task branch source changed')"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(input)) throw new Error('Native task full snapshot unavailable')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| revision !== capturedRevision || !branchCurrent()) throw new Error('Native task publication retired')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (owner || disposed) throw new Error('Native task owner already attached')"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire() { disposed = true; owner = undefined }"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/pending-requests.ts",
+      "lines": 140,
+      "sha256": "5682eed38b715d115387b950055c0afd73ae06c5b0f85c8147975a07ae898755",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 140,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/queue-projection.ts",
+      "lines": 64,
+      "sha256": "785ef7bd68195514432689da53b4d9a48063a3667ae1558e0d9e2303ab3e2be1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 64,
+      "candidates": [
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/subagent-session-observer.ts",
+      "lines": 224,
+      "sha256": "a4af61d8f1cde25cb72da3cb08141d06c8d0901add53e29c11a45461d5a82d59",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 224,
+      "candidates": [
+        {
+          "line": 24,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const FIELD_LIMIT = 8192"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_RUNTIME_CHILDREN = 256"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!captured || slots.size >= MAX_RUNTIME_CHILDREN) return undefined"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const clip = (text: string, limit = FIELD_LIMIT) => {"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (closed || halted) return false"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!current || !sameContext(captured, current)) { close(); return false }"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (packet.length > SUBAGENT_SESSION_MAX_PACKET_CHARS) { close(); return false }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { close(); return false }"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const remaining = FIELD_LIMIT - text.length"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/subagent-session-store.ts",
+      "lines": 258,
+      "sha256": "5603974605b971117b796f0cab8e7ad1abb145ed8b7da7794c71a64817a148ec",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 258,
+      "candidates": [
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!object(event) || event.widgetKey !== SUBAGENT_SESSION_WIDGET_KEY) return false"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/subagents.ts",
+      "lines": 450,
+      "sha256": "8763d94e25197a9b103c5cba1ede0c9ed7075c847c602346fe7b333aeebf4bca",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 37,
+      "start": 1,
+      "end": 450,
+      "candidates": [
+        {
+          "line": 3,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { DEFAULT_SUBAGENTS_ENABLED, DEFAULT_SUBAGENT_SETTINGS, SUBAGENT_LIMITS, validateSubagentSettings, validateSubagentModelSelection, type SubagentModelSelection, type SubagentSettings } from '../../shared/subagents'"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { return validateSubagentSettings(JSON.parse(await readFile(path, { encoding: 'utf8', signal: AbortSignal.timeout(5000) }))) }"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(`无法读取子代理设置：${String(error)}`)"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const selection = validateSubagentModelSelection(value)"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const settings = validateSubagentSettings(await getSettings())"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const batching = settings.maxParallel > 1"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.trim() === 'on' && !capabilityAllowed()) throw new Error('子代理已在设置中关闭。')"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.trim() === 'on' && !ctx.isIdle()) throw new Error('请等待当前执行完成后开启子代理')"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args.trim() !== 'on' && args.trim() !== 'off') throw new Error('用法：/pion-subagents on|off')"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "limit"
+          ],
+          "text": "name: Type.String({ minLength: 1, maxLength: 80 }),"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "limit"
+          ],
+          "text": "task: Type.String({ minLength: 1, maxLength: 12000 }),"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "limit"
+          ],
+          "text": "provider: Type.String({ minLength: 1, maxLength: 128, pattern: '^[^\\\\s\\\\u0000-\\\\u001f\\\\u007f]+$' }),"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "limit"
+          ],
+          "text": "id: Type.String({ minLength: 1, maxLength: 256, pattern: '^[^\\\\s\\\\u0000-\\\\u001f\\\\u007f]+$' })"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}), { minItems: 1, maxItems: SUBAGENT_LIMITS.maxParallel.max,"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!enabled || !capabilityAllowed()) throw new Error('子代理已关闭；请由用户通过输入框或设置开启。')"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!toolAvailable()) throw new Error('当前模式已停用子代理。')"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!Array.isArray(params.tasks) || params.tasks.length < 1 || params.tasks.length > SUBAGENT_LIMITS.maxParallel.max) throw new Error('子代理任务数量超出安全上限。')"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (batchActive) throw new Error('已有子代理批次正在运行，请等待完成。')"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal?.aborted) throw new Error('子代理调用已中止。')"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const validated = validateSubagentSettings(await getSettings())"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!enabled || !capabilityAllowed() || !toolAvailable() || controller.signal.aborted) throw new Error('子代理调用已中止。')"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (tasks.length > settings.maxParallel) throw new Error(`当前设置每批最多 ${settings.maxParallel} 个子代理，请减少任务数量。`)"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (controller.signal.aborted) throw new Error('已中止')"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('已中止')"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "limit"
+          ],
+          "text": "result = { name: task.name, status: controller.signal.aborted ? 'aborted' : 'failed', text: String(error).slice(0, Math.min(2000, settings.maxResultChars)) }"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!parent.model) throw new Error('当前会话没有可用模型')"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof modelRuntime.getModel !== 'function' || typeof modelRuntime.getAvailableSnapshot !== 'function') throw new Error('子代理模型目录不可用，未启动；不会回退模型')"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!model) throw new Error('指定的子代理模型不存在，未启动；请检查 provider 和 id，不会回退模型')"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!modelRuntime.getAvailableSnapshot().some((candidate) => candidate.provider === selection.provider && candidate.id === selection.id)) throw new Error('指定的子代理模型当前不可用，请检查已有认证；未启动且不会回退模型')"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted) throw new Error('子代理已中止')"
+        },
+        {
+          "line": 329,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!call || call.state !== 'prepared' || call.context.toolCall.id !== id || call.context.toolCall.name !== tool.name) throw new Error('子代理工具调用上下文不可用')"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (reason) throw new Error(reason)"
+        },
+        {
+          "line": 392,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (event.type === 'turn_start' && ++turns > settings.maxTurns) { limited = true; abort() }"
+        },
+        {
+          "line": 407,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted) { abort(); throw new Error('子代理已中止') }"
+        },
+        {
+          "line": 415,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return { name: task.name, status, text: (limited ? '达到子代理轮数上限。\\n' : '') + text.slice(0, settings.maxResultChars) + (text.length > settings.maxResultChars ? '\\n[结果已截断]' : ''), usage }"
+        },
+        {
+          "line": 418,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return { name: task.name, status: finalStatus, text: String(error).slice(0, Math.min(2000, settings.maxResultChars)), usage }"
+        },
+        {
+          "line": 444,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/task-planning.ts",
+      "lines": 381,
+      "sha256": "f4995dde8041d6189f69f7de9b4f6b55ac6ae4d7e0e099f9afe0d0f306f3a027",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 381,
+      "candidates": [
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!authority || authority.manager !== manager || !ownedEntries.has(authority.entry)) return false;"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { return authorityCurrent(manager); } catch { return false; }"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isFinite(params.id)) throw new Error(\"pion_task requires a numeric id for \" + params.action);"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!task) throw new Error(\"pion_task #\" + params.id + \" was not found\");"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertSingleActive(id: number | string) {"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (active) throw new Error(\"pion_task #\" + active.id + \" is already in_progress; complete or pause it first\");"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(\"Native task append outcome unknown; reopen the runtime before another mutation\");"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error;"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(\"Native task append source unavailable\");"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!subject) throw new Error(\"pion_task create requires subject\");"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (status === \"in_progress\") assertSingleActive(-1);"
+        },
+        {
+          "line": 312,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (params.status === \"in_progress\") assertSingleActive(task.id);"
+        },
+        {
+          "line": 324,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (blockedBy.includes(task.id)) throw new Error(\"A Pion task cannot block itself\");"
+        },
+        {
+          "line": 342,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!params.includeDeleted && task.status === \"deleted\") return false;"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/tool-permission-request.ts",
+      "lines": 80,
+      "sha256": "7415185e160d3bc7acd2f8305b8bfc34bccaf96ef60f92a1f91ca6adf1afdfc2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 80,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/tool-receipt-archive.ts",
+      "lines": 89,
+      "sha256": "c615c5d924b26c84beb972f30cdb459aa7804b7b31ef27cf759b6406d20297ff",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 89,
+      "candidates": [
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw this.failure"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.failure !== undefined) throw this.failure"
+        },
+        {
+          "line": 61,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.failure !== undefined) throw this.failure"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed) throw new Error('Tool receipt archive is closed')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw this.failure"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    }
+  ]
+}

@@ -19,7 +19,6 @@ interface RunStoreFile {
 }
 
 export const MAX_USAGE_RECEIPTS = 2048
-const MAX_PERSISTED_RUNS = 250
 const WRITE_DEBOUNCE_MS = 300
 const ACTIVE_STATES = new Set<RunOperationState>(['dispatching', 'running', 'ending'])
 
@@ -84,7 +83,7 @@ function normalizeRun(value: unknown): RunOperation | null {
   }
 }
 
-/** Atomic, bounded ledger for Agent runs and recovery intents. */
+/** Atomic ledger for Agent runs and recovery intents. */
 export class RunStore {
   private readonly runs = new Map<string, RunOperation>()
   private readonly listeners = new Set<(run: RunOperation) => void>()
@@ -95,8 +94,6 @@ export class RunStore {
   private loadPromise: Promise<void> | null = null
   private shutdownPromise: Promise<void> | null = null
   private closing = false
-  private failure: unknown
-  private failed = false
   private dirty = false
   private writeTimer: ReturnType<typeof setTimeout> | null = null
   private writeQueue: Promise<void> = Promise.resolve()
@@ -109,8 +106,7 @@ export class RunStore {
     if (this.closing) return Promise.reject(new Error('运行记录存储正在关闭'))
     if (this.loadPromise) return this.loadPromise
     this.loadPromise = this.loadFile().catch((error: unknown) => {
-      this.failed = true
-      this.failure = error
+      this.loadPromise = null
       throw error
     })
     return this.loadPromise
@@ -165,7 +161,6 @@ export class RunStore {
         // into the live queue when their session activates again.
         this.runs.set(run.id, run)
       }
-      this.trim()
     }
     if (recovered) {
       this.dirty = true
@@ -176,7 +171,6 @@ export class RunStore {
 
   private assertWritable(): void {
     if (this.closing) throw new Error('运行记录存储正在关闭')
-    if (this.failed) throw this.failure
     if (!this.loaded) throw new Error('运行记录存储尚未加载')
   }
 
@@ -199,7 +193,6 @@ export class RunStore {
       }
       await this.writeQueue
       if (loadFailed) throw loadError
-      if (this.failed) throw this.failure
       if (this.loaded && this.dirty) await this.enqueueWrite()
     })()
     return this.shutdownPromise
@@ -216,7 +209,6 @@ export class RunStore {
     if (!normalized) throw new Error('无效的运行记录')
     const stored = cloneRun(normalized)
     this.runs.set(stored.id, stored)
-    this.trim()
     this.changed(stored)
     return cloneRun(stored)
   }
@@ -229,7 +221,7 @@ export class RunStore {
   list(query: RunTelemetryQuery = {}): RunOperation[] {
     const sessionPath = query.sessionPath ? resolve(query.sessionPath) : undefined
     const cwd = query.cwd ? resolve(query.cwd) : undefined
-    const limit = Math.max(1, Math.min(query.limit ?? 20, 100))
+    const limit = query.limit === undefined ? undefined : Math.max(1, query.limit)
     return [...this.runs.values()]
       .filter((run) => !sessionPath || run.sessionPath === sessionPath)
       .filter((run) => !cwd || run.cwd === cwd)
@@ -239,7 +231,7 @@ export class RunStore {
       .map(cloneRun)
   }
 
-  /** Safety gates must examine the entire bounded ledger, not a display page. */
+  /** Pending checks examine the entire ledger. */
   hasUnsettledSessionRuns(sessionPath: string): boolean {
     const target = resolve(sessionPath)
     return [...this.runs.values()].some((run) => run.sessionPath === target
@@ -338,17 +330,6 @@ export class RunStore {
     for (const listener of this.listeners) listener(snapshot)
   }
 
-  private trim(): void {
-    if (this.runs.size <= MAX_PERSISTED_RUNS) return
-    const oldestTerminal = [...this.runs.values()]
-      .filter((run) => !ACTIVE_STATES.has(run.state) && run.state !== 'queued')
-      .sort((left, right) => left.createdAt - right.createdAt)
-    while (this.runs.size > MAX_PERSISTED_RUNS && oldestTerminal.length > 0) {
-      const victim = oldestTerminal.shift()
-      if (victim) this.runs.delete(victim.id)
-    }
-  }
-
   private scheduleWrite(): void {
     this.dirty = true
     if (this.closing || this.writeTimer) return
@@ -360,7 +341,7 @@ export class RunStore {
 
   flush(): Promise<void> {
     // A status-only bridge may stop before initialization ever touched this store.
-    if (!this.loaded && !this.loadPromise && !this.dirty && !this.closing && !this.failed) return Promise.resolve()
+    if (!this.loaded && !this.loadPromise && !this.dirty && !this.closing) return Promise.resolve()
     if (!this.loaded && this.loadPromise && !this.closing) return this.loadPromise.then(() => this.flush())
     try {
       this.assertWritable()
@@ -375,9 +356,7 @@ export class RunStore {
   }
 
   private enqueueWrite(): Promise<void> {
-    if (!this.dirty) return this.writeQueue.then(() => {
-      if (this.failed) throw this.failure
-    })
+    if (!this.dirty) return this.writeQueue
     const target = this.filePath
     const temp = `${target}.${randomUUID()}.tmp`
     const payload: RunStoreFile = {
@@ -390,21 +369,18 @@ export class RunStore {
     try {
       serialized = `${JSON.stringify(payload, null, 2)}\n`
     } catch (error) {
-      this.failed = true
-      this.failure = error
       return Promise.reject(error)
     }
     this.dirty = false
     const write = this.writeQueue.then(async () => {
-      if (this.failed) throw this.failure
       await mkdir(dirname(target), { recursive: true })
       await writeFile(temp, serialized, 'utf8')
       await rename(temp, target)
+    }).catch((error: unknown) => {
+      this.dirty = true
+      throw error
     })
-    this.writeQueue = write.catch((error: unknown) => {
-      this.failed = true
-      this.failure = error
-    })
+    this.writeQueue = write.catch(() => {})
     return write
   }
 }

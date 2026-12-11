@@ -1,0 +1,1247 @@
+{
+  "id": "S47",
+  "name": "GPUI Linux上游及Pion补丁",
+  "files": [
+    {
+      "file": "native/gpui-linux/src/gpui_linux.rs",
+      "lines": 7,
+      "sha256": "ac99202f030ff6f92cffe071d2b99d1fada8b8d0614396d18b8c0277c170d3a8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 7,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux.rs",
+      "lines": 55,
+      "sha256": "03df58e8f0a69513e756850afdafc38f45403b4020b8de20457171fc3b80712d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 55,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/dispatcher.rs",
+      "lines": 372,
+      "sha256": "ad54b0169239a2e8fef273a2eff73b50fe565b954fc423b8a1b430b302822363",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 372,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/display_connection.rs",
+      "lines": 223,
+      "sha256": "f42775d55eb9410f9e9d8ba0285fca4e7c4ea6669c7949910fb768b1d19ad189",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 223,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/headless.rs",
+      "lines": 48,
+      "sha256": "eff630b013ffbf984f050970dc3c6c686bb2d85680bc364934be750a46b15666",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 48,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/headless/window.rs",
+      "lines": 209,
+      "sha256": "b2c15ac54c42a8943a20be86df26e508411f2690aeb3a36f4a88506163dd1503",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 209,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/keyboard.rs",
+      "lines": 23,
+      "sha256": "9d25b21ec5530c3e66e40196a924f12aa89cfe6075b5a769feff65dfcfde0a88",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 23,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/platform.rs",
+      "lines": 2132,
+      "sha256": "362e92eddfd63d5489650c628ab9fd413ea8d63f1914adec3f5ce2a809061836",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 2132,
+      "candidates": [
+        {
+          "line": 1243,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_xkb_context(xkb::Context::new(xkb::CONTEXT_NO_DEFAULT_INCLUDES))"
+        },
+        {
+          "line": 1247,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn validate_xkb_context(context: xkb::Context) -> anyhow::Result<xkb::Context> {"
+        },
+        {
+          "line": 1248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "ensure!("
+        },
+        {
+          "line": 1278,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub(super) const PIPE_READ_TIMEOUT: Duration = Duration::from_secs(4);"
+        },
+        {
+          "line": 1301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(err) => return Err(err.into()),"
+        },
+        {
+          "line": 1304,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"timed out waiting for data on pipe after {timeout:?}\");"
+        },
+        {
+          "line": 1312,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(err) => return Err(err.into()),"
+        },
+        {
+          "line": 1411,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/system_notifications.rs",
+      "lines": 155,
+      "sha256": "49030ee41edb842c996d32870c4d9846f12bd8a50f4a6db0bea9dc658329f1b5",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 155,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/text_system.rs",
+      "lines": 2,
+      "sha256": "afc6712696eed6749cc277b800cfb62690af9cbfe275961ad1df1c8d190d4028",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 2,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland.rs",
+      "lines": 45,
+      "sha256": "ec7b7f92fd029e4da7c611ddb4a4d368ca0996395e11f040f6b88b47f42e1399",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 45,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/client.rs",
+      "lines": 3492,
+      "sha256": "8b77669647d397a32cdcb233ca8ec2ad9c7824cb72e247522d69c77a9d10ab92",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 3492,
+      "candidates": [
+        {
+          "line": 88,
+          "kinds": [
+            "limit"
+          ],
+          "text": "DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 497,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 609,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 669,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 676,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 682,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 938,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!("
+        },
+        {
+          "line": 953,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!("
+        },
+        {
+          "line": 1298,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| anyhow::anyhow!(\"popup parent window not found\"))?;"
+        },
+        {
+          "line": 1730,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_sub(Duration::from_millis(u64::from(age_millis)))"
+        },
+        {
+          "line": 2383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 2921,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let buffer = read_fd_with_timeout(fd, PIPE_READ_TIMEOUT)?;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/clipboard.rs",
+      "lines": 269,
+      "sha256": "a4f3d4df5eb2e2946069203c92abc1381bf29e8dbc034d1e023b7a954b3188e4",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 269,
+      "candidates": [
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "limit"
+          ],
+          "text": "match read_fd_with_timeout(fd, PIPE_READ_TIMEOUT) {"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/clipboard/composer_offer.rs",
+      "lines": 206,
+      "sha256": "ffdec29b5467592683cc297b4392943b40a9ea7833e3b8a214a871a5f6ec9f9d",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 206,
+      "candidates": [
+        {
+          "line": 59,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let deadline = Instant::now() + PIPE_READ_TIMEOUT;"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if Instant::now() >= deadline || epoch.strong_count() == 0 || !offer.inner.is_alive() { return None; }"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if Instant::now() >= deadline || epoch.strong_count() == 0 || !offer.inner.is_alive() { return None; }"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if n > limit - buffer.len() { return None; }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if copied_files && !matches!(lines.next(), Some(\"copy\" | \"cut\")) { return None; }"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if paths.len() == FILE_COUNT { return None; }"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if uri.len() > 3 * 4096 + 16 { return None; }"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !host.is_empty() && !host.eq_ignore_ascii_case(\"localhost\") { return None; }"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value == b'/' { return None; }"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "b'?' | b'#' | b' ' => return None,"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if decoded < 0x20 || decoded == 0x7f || decoded == b'\\\\' || path.len() == 4096 { return None; }"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/cursor.rs",
+      "lines": 153,
+      "sha256": "1645dc1e70fe9bb766ee65ab78fa6590538a7a52125de4d86dde18a26004c821",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 153,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/display.rs",
+      "lines": 78,
+      "sha256": "79253d4d1860ea5e36e733e35f820600e51a288c7504c2e731d4b86866dc1113",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 78,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/layer_shell.rs",
+      "lines": 27,
+      "sha256": "d3b341e348e5f871e6ec0bdb03ea69601f9755a1843cadf46bc07426aee0f9cc",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 27,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/popup.rs",
+      "lines": 39,
+      "sha256": "d8afee747e08fb9166923d996597627a1d1fe3b502656f7dbd4453d7572f1011",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 39,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/serial.rs",
+      "lines": 127,
+      "sha256": "e45add908e937b0af6897e1a462357e0fc99dcc0c53c802d912c5659ffedc72c",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 127,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/wayland/window.rs",
+      "lines": 2535,
+      "sha256": "12df1f2cb32ac5f63de2755c3ee1ab6a2086659f149631575a59277f9c7d8e34",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 2535,
+      "candidates": [
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LayerShellNotSupportedError.into());"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(anyhow::anyhow!(\"popup parent window not found\"));"
+        },
+        {
+          "line": 795,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(window) = self.0.upgrade() else { return false; };"
+        },
+        {
+          "line": 800,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1799,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let c_ptr = NonNull::new(surface).ok_or(rwh::HandleError::Unavailable)?;"
+        },
+        {
+          "line": 1813,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or(rwh::HandleError::Unavailable)?"
+        },
+        {
+          "line": 1816,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let c_ptr = NonNull::new(display).ok_or(rwh::HandleError::Unavailable)?;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/x11.rs",
+      "lines": 14,
+      "sha256": "df1e4f889ecaccf9ea9d7cc9f539fa4cdaac463998bbbd8367ff919f49e4ddf3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 14,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/x11/client.rs",
+      "lines": 3216,
+      "sha256": "9312432f6a5cea2e816dea192395faf92fe8e88bc52d35e0eb13d090283fc6b4",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 25,
+      "start": 1,
+      "end": 3216,
+      "candidates": [
+        {
+          "line": 397,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 419,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let compositor_present = check_compositor_present(&xcb_connection, root);"
+        },
+        {
+          "line": 421,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_gtk_frame_extents_supported(&xcb_connection, &atoms, root);"
+        },
+        {
+          "line": 434,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(xkb.supported, \"X server does not support XKB\");"
+        },
+        {
+          "line": 447,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 726,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(EventHandlerError::from(err));"
+        },
+        {
+          "line": 960,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1352,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1560,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1572,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1732,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1788,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1953,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or(anyhow!(\"bug: XIM connection not set\"))"
+        },
+        {
+          "line": 2176,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 2207,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 2276,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn check_compositor_present(xcb_connection: &XCBConnection, root: xproto::Window) -> bool {"
+        },
+        {
+          "line": 2313,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return false,"
+        },
+        {
+          "line": 2332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return false,"
+        },
+        {
+          "line": 2345,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn check_gtk_frame_extents_supported("
+        },
+        {
+          "line": 2362,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 2425,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 2448,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 2787,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 2837,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_SCALE: f64 = 20.0;"
+        },
+        {
+          "line": 2842,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let validated_factor = if dpi_factor <= MAX_SCALE {"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/x11/clipboard.rs",
+      "lines": 1289,
+      "sha256": "580eb2519d8c38422b3e5baba24a11e6fa5e942392c9a9e74abedfa3fa84c0f3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 20,
+      "start": 1,
+      "end": 1289,
+      "candidates": [
+        {
+          "line": 104,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or(Error::unknown(\"no screen found\"))?;"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(Error::unknown("
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut guard = selection.mutex.lock();"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(Error::ContentNotAvailable);"
+        },
+        {
+          "line": 336,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(Error::ConversionFailure);"
+        },
+        {
+          "line": 361,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(e);"
+        },
+        {
+          "line": 407,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let mut timeout_end = Instant::now() + LONG_TIMEOUT_DUR;"
+        },
+        {
+          "line": 435,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeout_end += SHORT_TIMEOUT_DUR;"
+        },
+        {
+          "line": 551,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(Error::ContentNotAvailable);"
+        },
+        {
+          "line": 665,
+          "kinds": [
+            "limit"
+          ],
+          "text": "*timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;"
+        },
+        {
+          "line": 797,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut handover_state = self.handover_state.lock();"
+        },
+        {
+          "line": 880,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let _guard = selection.mutex.lock();"
+        },
+        {
+          "line": 897,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let handover_state = context.handover_state.lock();"
+        },
+        {
+          "line": 922,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let handover_state = context.handover_state.lock();"
+        },
+        {
+          "line": 958,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut global_cb = CLIPBOARD.lock();"
+        },
+        {
+          "line": 1088,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut global_cb = CLIPBOARD.lock();"
+        },
+        {
+          "line": 1105,
+          "kinds": [
+            "latch"
+          ],
+          "text": "Ok(handover) => HANDOVERS.lock().push(handover),"
+        },
+        {
+          "line": 1123,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let handovers = std::mem::take(&mut *HANDOVERS.lock());"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/x11/display.rs",
+      "lines": 57,
+      "sha256": "d625c6aa288b8d302cd86f704a507c947d4b09d3d746d3004ea917fd6dbaaa35",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 57,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/x11/event.rs",
+      "lines": 155,
+      "sha256": "6303b0fd823f7fd7bcdab70ec085b31705f1e82fc254c385a523df309462e5b5",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 155,
+      "candidates": [
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/x11/window.rs",
+      "lines": 2068,
+      "sha256": "87b737ecda518123196c3f60369120c6a8fb8021b43a4830cc21bf7834eda438",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 40,
+      "start": 1,
+      "end": 2068,
+      "candidates": [
+        {
+          "line": 322,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(rwh::HandleError::Unavailable);"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(rwh::HandleError::Unavailable);"
+        },
+        {
+          "line": 343,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(rwh::HandleError::Unavailable);"
+        },
+        {
+          "line": 356,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(rwh::HandleError::Unavailable);"
+        },
+        {
+          "line": 385,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".and_then(|response| response.check().map_err(|reply_error| anyhow!(reply_error)))"
+        },
+        {
+          "line": 430,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 480,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(PopupNotSupportedError.into());"
+        },
+        {
+          "line": 503,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 536,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 567,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 586,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 594,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 604,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 617,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 635,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 661,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 675,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 687,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 703,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 708,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 733,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 744,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 793,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 814,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 865,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 895,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 983,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1015,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1036,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1315,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1445,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1571,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1583,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1604,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1618,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1662,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1799,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1820,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1902,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check_reply("
+        },
+        {
+          "line": 1936,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let success = check_reply("
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-linux/src/linux/x11/xim_handler.rs",
+      "lines": 134,
+      "sha256": "5a1f5b1a6a436a82c6bbbf9222a7470d537c5fac6b06da4e898aca497ee2adf2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 134,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-linux/src/linux/xdg_desktop_portal.rs",
+      "lines": 193,
+      "sha256": "2e3a8eb44718dbd31b21fc368ad2f5c2105b340ef04f7e002ee0029adb9f3cc1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 193,
+      "candidates": []
+    }
+  ]
+}

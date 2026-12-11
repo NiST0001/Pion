@@ -70,6 +70,17 @@ const exporting: MigrationExportIntent = { operation: 'export', requestId: 'expo
 const importing: MigrationImportIntent = { operation: 'import', requestId: 'import_1', sourceProfile: '/source', bundlePath: '/exports/bundle.json', targetProfile: '/targets/native' }
 
 describe('offline data migration foundation (pure mock)', () => {
+  it('continues independent domains after one publication failure without replaying writes', async () => {
+    const f = fixture(), tool = createNativeDataMigration(f.ports)
+    f.put('/source/pion-questions.json', '{"timeoutMinutes":10,"future":"preserved"}\n')
+    await tool.exportData({ ...exporting, files: ['pion-theme.json', 'pion-questions.json'] })
+    f.failLink('pion-theme.json')
+    const result = await tool.importData(importing)
+    expect(result.receipts.find(receipt => receipt.domain === 'pion-theme.json')?.status).toBe('failed')
+    expect(result.receipts.find(receipt => receipt.domain === 'pion-questions.json')?.status).toBe('published')
+    expect(f.calls.filter(call => call === 'link:/targets/native/pion-theme.json')).toHaveLength(1)
+    expect(f.nodes.get('/targets/native/pion-questions.json')?.data.toString()).toBe('{"timeoutMinutes":10,"future":"preserved"}\n')
+  })
   it('defaults to every lightweight owner validator and publishes original unknown fields', async () => {
     const f = fixture(), tool = createNativeDataMigration(f.ports)
     const files: Array<[MigrationConfigFile, unknown]> = [
@@ -146,12 +157,13 @@ describe('offline data migration foundation (pure mock)', () => {
     expect(f.nodes.get('/targets/native/pion-questions.json')!.data.toString()).toBe(raw)
   })
 
-  it('denies locks, symlink aliases, unknown files, nested roots and existing empty targets', async () => {
+  it('ignores unrelated lock/tmp names while preserving explicit selections and new targets', async () => {
     const f = fixture(), tool = createNativeDataMigration(f.ports)
     f.put('/source/unknown.lock', 'other')
-    await expect(tool.exportData(exporting)).rejects.toThrow('lock')
-    expect(f.acquired).toEqual([])
-    f.nodes.delete('/source/unknown.lock')
+    f.put('/source/clock-notes.tmp-draft', 'notes')
+    await tool.exportData({ ...exporting, bundlePath: '/exports/with-unrelated-files.json' })
+    expect(f.nodes.get('/source/unknown.lock')!.data.toString()).toBe('other')
+    expect(f.calls.some(call => call === 'open:/source/unknown.lock')).toBe(false)
     await expect(tool.exportData({ ...exporting, files: ['auth.json' as never] })).rejects.toThrow('selection')
     await expect(tool.exportData({ ...exporting, bundlePath: '/source/export.json' })).rejects.toThrow('overlap')
     f.realpath.mockResolvedValueOnce('/aliased')
@@ -212,14 +224,44 @@ describe('offline data migration foundation (pure mock)', () => {
     expect(bundle.files[0].raw).toContain('"unknown":true')
   })
 
-  it('retains unknown close descriptors and profile admission with no retry', async () => {
+  it('keeps a blocked write on its original owner through drain', async () => {
+    const f = fixture(), tool = createNativeDataMigration(f.ports)
+    let finish!: () => void
+    f.gateSync(new Promise<void>(resolve => { finish = resolve }))
+    const work = tool.exportData(exporting)
+    await vi.waitFor(() => expect(f.calls.some(call => call.startsWith('sync:') && call.includes('.tmp-'))).toBe(true))
+    let drained = false
+    const drain = tool.drain().then(() => { drained = true })
+    await expect(tool.exportData(exporting)).rejects.toThrow('busy')
+    expect(f.released).toEqual([])
+    expect(drained).toBe(false)
+    finish()
+    await work
+    await drain
+    expect(f.released).toEqual(['/source'])
+  })
+
+  it('keeps a reviewed content selection independent of preview directory IDs', async () => {
+    const f = fixture(), tool = createNativeDataMigration(f.ports)
+    await tool.exportData(exporting)
+    const plan = await tool.planImport(importing)
+    f.put('/source', '', true)
+    f.put('/targets', '', true)
+    const result = await tool.executeImport(importing, plan.planSha256)
+    expect(result.error).toBeUndefined()
+    expect(result.sourcePreserved).toBe(true)
+  })
+
+  it('reports settled close failure locally and admits a later explicit operation', async () => {
     const f = fixture(), tool = createNativeDataMigration(f.ports)
     f.failClose('/source/pion-theme.json')
-    await expect(tool.exportData(exporting)).rejects.toThrow('closure unknown')
-    expect(f.released).toEqual([])
-    expect(f.nodes.has('/source/.pion-profile-writer.lock')).toBe(true)
+    await expect(tool.exportData(exporting)).rejects.toThrow('closure failed')
+    expect(f.released).toEqual(['/source'])
+    expect(f.nodes.has('/source/.pion-profile-writer.lock')).toBe(false)
     expect(f.calls.filter((call) => call === 'close:/source/pion-theme.json')).toHaveLength(1)
-    await expect(tool.exportData(exporting)).rejects.toThrow('quarantined')
+    f.failClose('')
+    await tool.exportData(exporting)
+    await tool.drain()
   })
 
   it('binds the pure legacy converter and preserves source tree/origin separately from v3', async () => {
@@ -321,7 +363,7 @@ describe('offline data migration foundation (pure mock)', () => {
     expect(inspection.observations[1]).toMatchObject({ recorded: 'published', observed: 'unknown' })
   })
 
-  it('retains linked/synced physical facts and the original unknown close handle', async () => {
+  it('retains partial linked/synced facts without poisoning unrelated later work', async () => {
     const f = fixture(), tool = createNativeDataMigration(f.ports)
     await tool.exportData(exporting)
     f.failClose('pion-theme.json.tmp-')
@@ -331,7 +373,9 @@ describe('offline data migration foundation (pure mock)', () => {
       link: 'confirmed', targetVerified: true, directorySynced: true, fileClosed: false
     } })
     expect(f.calls.filter((call) => call.startsWith('close:') && call.includes('pion-theme.json.tmp-'))).toHaveLength(1)
-    expect(f.nodes.has('/source/.pion-profile-writer.lock')).toBe(true)
-    expect(f.nodes.has('/targets/native/.pion-profile-writer.lock')).toBe(true)
+    expect(f.nodes.has('/source/.pion-profile-writer.lock')).toBe(false)
+    expect(f.nodes.has('/targets/native/.pion-profile-writer.lock')).toBe(false)
+    f.failClose('')
+    await expect(tool.exportData({ ...exporting, bundlePath: '/exports/after-close-error.json' })).resolves.toMatchObject({ usageExcluded: true })
   })
 })

@@ -313,9 +313,7 @@ impl SidebarView {
                 let sidebar = sidebar.upgrade()?;
                 let view = sidebar.read(cx);
                 let ordinary = window.is_visible()
-                    && view.motion.mode() == SidebarMode::Sessions
-                    && view.motion.target() == SidebarMode::Sessions
-                    && !view.motion.is_animating();
+                    && (view.motion.mode() == SidebarMode::Sessions || view.motion.destination() == SidebarMode::Sessions);
                 let allowed = ordinary
                     && !view.panel_open
                     && !view.session_marks_blocked

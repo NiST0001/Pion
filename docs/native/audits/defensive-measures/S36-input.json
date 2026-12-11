@@ -1,0 +1,835 @@
+{
+  "id": "S36",
+  "name": "Rust侧栏顶栏和状态导航",
+  "files": [
+    {
+      "file": "native/gpui/src/session_drag.rs",
+      "lines": 192,
+      "sha256": "bec98eac812ad7c71af2e4ef39e2abf68246f52ca77eb6bc8f265ff861718b10",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 192,
+      "candidates": [
+        {
+          "line": 37,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Some(next) = self.next.checked_add(1) else { return; };"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if self.active.as_ref().is_some_and(|drag| !self.matches(drag, scope, snapshot)) { self.retire(); }"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn retire(&mut self) {"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.valid(drag, scope, snapshot) { self.clear(drag); return None; }"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.draggable(source) { return None; }"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if target == source || !self.draggable(target) || self.parent(target)? != parent { return None; }"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if items.iter().any(|item| !self.draggable(item)) { return None; }"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if items == self.siblings(parent.as_deref()) { return None; }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if parent == *destination { return None; }"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(id) = destination { if !self.folders.iter().any(|f| &f.id == id) { return None; } }"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if current == id { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/bots.rs",
+      "lines": 3,
+      "sha256": "0e51022709f89dd78f51dcab5936d59a0a6d7d47b2e49ac4509b2ac75b5cd3a2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 3,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/sidebar/footer_unread.rs",
+      "lines": 300,
+      "sha256": "0fefa1b04a5b1a9c64734302e3cc19a98f7afbed4fefbc5153efcae5db8987a2",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 300,
+      "candidates": [
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| matches!(c, '\\u{200b}'..='\\u{200f}' | '\\u{202a}'..='\\u{202e}' | '\\u{2060}'..='\\u{206f}' | '\\u{feff}')) { return None; }"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if clause.is_empty() { return None; }"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.read_here.get(path).is_some_and(|r| r.generation == entry.generation) { return None; }"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_read(&receipt) { return false; }"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if layout.footer_height < 22. { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/mod.rs",
+      "lines": 785,
+      "sha256": "dec6bfce217de1b0c7d369efaa91ffdf8772dcab71758e659d5ec4f1eaf38d02",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 785,
+      "candidates": [
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "section.checked_sub(SECTIONS.len()).and_then(|index| BUSINESS_SECTIONS.get(index))"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "_ => section.checked_sub(SECTIONS.len()).and_then(|index| BUSINESS_SECTIONS.get(index)).map(|&(_, destination)| destination),"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.tree.set_project_catalog(catalog, organizations) { return false; }"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(row) = self.tree.session(key) else { return false; };"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if catalog.is_none() && route.is_none() { return false; }"
+        },
+        {
+          "line": 298,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.tree.remove_backend_local_drafts(cwd, routes) { return false; }"
+        },
+        {
+          "line": 405,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.tree.recent().iter().any(|row| &row.key == key) { return false; }"
+        },
+        {
+          "line": 406,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.bot_target() && !self.toggle_chat_mode(window, cx) { return false; }"
+        },
+        {
+          "line": 407,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.request_session_chat(key) { return false; }"
+        },
+        {
+          "line": 492,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 501,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.panel_open || !window.is_visible() || !window.is_window_active() { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/rail.rs",
+      "lines": 356,
+      "sha256": "c9d27f0b2823867404aa37181b1fb71fb437f18e6797b1b91aa8a3366d1e07c4",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 356,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_MARK_OUTER: f32 = BOT_HIT * 0.5;"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MARK_FADE_CLEARANCE: f32 = MAX_MARK_OUTER + 1.0;"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let reserve = (mark_room * 0.75).min(MAX_MARK_OUTER);"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let outer = 3.0 + (MAX_MARK_OUTER - 3.0) * weight;"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(power.is_finite() && power > 0.0) { return None; }"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.start[1] >= dark_y { return None; }"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if start_power <= 0.0 { return None; }"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if end[1] <= start[1] { return None; }"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if length <= start_trim + end_trim { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/session_list.rs",
+      "lines": 1081,
+      "sha256": "a3f6bcd66bf99d160fc09f7af268edca41be2f14dca43e949f96ec34590d17e2",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 1081,
+      "candidates": [
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.display_preferences == *preferences { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/session_list/card.rs",
+      "lines": 161,
+      "sha256": "d93966d8b66c90a2889255287c5c3f11cb38aa18c4b6a3174a6a249d1d23b09f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 161,
+      "candidates": [
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !window.is_visible() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/session_list/measured_row.rs",
+      "lines": 239,
+      "sha256": "a6ab51ba065e9a695cdd5704adbbe2d1879dc8026563a3f47b387b8429a3f40f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 239,
+      "candidates": [
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/session_list/row_band.rs",
+      "lines": 234,
+      "sha256": "f3016e7e8e50a5c445c7f2e7c3476cff1f979514931721c3ab65083a76356b29",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 234,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/sidebar/session_list/selected_glass.rs",
+      "lines": 61,
+      "sha256": "df6e9e604860e15686b67f1f775ac13917d750ca3288668f812aa5e4f1ae12ea",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 61,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !window.is_visible() { return None; }"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/session_marker.rs",
+      "lines": 700,
+      "sha256": "f862332b47ef36992dae1d399d00cc75077955017e56d275058255fca8ac5f60",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 700,
+      "candidates": [
+        {
+          "line": 311,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/slash_catalog.rs",
+      "lines": 247,
+      "sha256": "645e1c1a1c2cc08e35aadbb9d95c235a06317499dc2efabf945554117ec0ce7f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 247,
+      "candidates": [
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/slash_panel.rs",
+      "lines": 592,
+      "sha256": "29fa8816045e31e1f329de5de38fbfadc3502692bda375b5f09ea90e8505ad28",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 592,
+      "candidates": [
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.trigger == trigger { return false; }"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.editor.saw_preedit { return false; }"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if picker.is_busy() || picker.closing() { return false; }"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !selection.is_empty() { return None; }"
+        },
+        {
+          "line": 164,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if retired_slash_command(&text) { return None; }"
+        },
+        {
+          "line": 189,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if mounted.generation != generation { return None; }"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(trigger) = self.slash.trigger.clone() else { return false; };"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !slash_catalog::matching(&trigger.prefix).any(|cmd| cmd.name == name) { return false; }"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if slash_catalog::trigger(&text, input.selected_range()).as_ref() != Some(&trigger) { return None; }"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(changed) = outcome else { return false; };"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if confirm.is_none() && !matches!(key, \"escape\" | \"up\" | \"down\") { return false; }"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(eligible || requested) || view.slash.trigger.is_none() || !view.slash_available(window, cx) { return false; }"
+        },
+        {
+          "line": 366,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if slash.generation != generation || slash.mounted.get().is_none() { return false; }"
+        },
+        {
+          "line": 448,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/status_disclosure.rs",
+      "lines": 32,
+      "sha256": "67efdc2f8b0958681bc11aafa35bac0b71c49ae8b4b893207f202a2074f139b8",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 32,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/status_hover.rs",
+      "lines": 157,
+      "sha256": "2ed25ed8e2ac48e3a98e55de427cbe362df05e902f5b5b46fd8a40003bcd6e54",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 157,
+      "candidates": [
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(super) fn retire(&self) -> bool {"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Pointer::Move(hit) = event else { return self.retire(); };"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/topbar.rs",
+      "lines": 1550,
+      "sha256": "e4f0bf3ea019c4ca0b77b0c228ee68736a8f9b09d33cdc9fe86565c0cd6b92cd",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 1550,
+      "candidates": [
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.in_window(p) { return None; }"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(rise > 0. && run >= 0. && radius > 0.) { return None; }"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if visible.size.width <= px(0.) || visible.size.height <= px(0.) { return None; }"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(order) = model::parse_order(keys) else { return false; };"
+        },
+        {
+          "line": 480,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.title_fade.is_none() { return false; }"
+        },
+        {
+          "line": 497,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.reduced_motion || self.forced || self.layout_changed { return None; }"
+        },
+        {
+          "line": 555,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.accepts_input(window) || event.is_held || event.prefer_character_input { return false; }"
+        },
+        {
+          "line": 557,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if mods.alt || mods.platform || mods.function { return false; }"
+        },
+        {
+          "line": 569,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(tab) = tab else { return false; };"
+        },
+        {
+          "line": 794,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.valid_gesture(window) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/topbar/oneiron.rs",
+      "lines": 378,
+      "sha256": "97a68e2dabfc36f5bf6432b8dea7f10e3fa2a3c6644e81146a32ab67d6b6e71b",
+      "excluded": null,
+      "inlineTestSpans": 4,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 378,
+      "candidates": [
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(r > l && radius > px(0.)) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/topbar_model.rs",
+      "lines": 338,
+      "sha256": "bd9bb14beb0529e7c2f78b4698123623201b0bfb9c92ea3c7faa5327e5b52ea7",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 338,
+      "candidates": [
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if order[..i].contains(&id) { return None; }"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.dragging() { return None; }"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "now.saturating_sub(self.down).checked_sub(HOLD)"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.ready_age(now).is_none() { return false; }"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if published <= 0.0 || age >= TITLE_FADE { return None; }"
+        }
+      ]
+    }
+  ]
+}

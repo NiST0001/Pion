@@ -1,14 +1,14 @@
 //! Local history navigation UI. Only native button activation publishes an intent.
-use std::{cell::RefCell, collections::HashMap, hash::{DefaultHasher, Hash, Hasher}, rc::Rc, sync::Arc, time::Instant};
+use std::{cell::{Cell, RefCell}, collections::HashMap, hash::{DefaultHasher, Hash, Hasher}, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{App, FocusHandle, IntoElement, RenderOnce, SharedString, Window, canvas, div, prelude::*, px, rgb};
 use gpui_base::Button;
 use pion_native_dev::history_index::HistoryIndex;
 use pion_raytrace_lab::{glass_surface::ChatGlassSurface, ui_material::{UiLight, UiLightShape}};
-use pion_ui::animation::ScalarTransition;
+use pion_ui::{animation::ScalarTransition, scroll::SmoothScroll};
 
 use super::HistoryReadingGesture;
-use crate::{chat_view::ChatGlassFrame, controls::primary_activation};
+use crate::{chat_view::{ChatGlassFrame, OverlayGlass, overlay_glass_layer}, controls::primary_activation};
 
 const PITCH: f32 = 26.;
 const LIMIT: usize = 40;
@@ -39,15 +39,22 @@ struct TrackLayout {
 }
 
 impl TrackLayout {
+    #[cfg(test)]
     fn fit(width: f32, height: f32, count: usize) -> Option<Self> {
+        Self::fit_preferences(width, height, count, &Default::default())
+    }
+
+    fn fit_preferences(width: f32, height: f32, count: usize, prefs: &pion_native_dev::p7_display::Preferences) -> Option<Self> {
         let available = height - 2. * GAP;
-        let limit = ((available / PITCH) as usize).min(LIMIT).min(count);
+        let wanted_gap = prefs.history_nav_gap.map(|gap| gap.clamp(2., 16.) as f32);
+        let maximum = prefs.history_nav_max_visible.map_or(LIMIT, |n| n.clamp(8, 120) as usize);
+        let limit = (((available + wanted_gap.unwrap_or(0.)) / (PITCH + wanted_gap.unwrap_or(0.))) as usize).min(maximum).min(count);
         if limit < 2 || width < TRACK_WIDTH { return None; }
         let slots = limit as f32 * PITCH;
         let gaps = (limit - 1) as f32;
         // Spare height makes the rail longer without changing the hit slots
         // or sacrificing visible landmarks in a compact pane.
-        let gap = ((available - slots) / gaps).clamp(0., MAX_SLOT_GAP);
+        let gap = ((available - slots) / gaps).clamp(0., wanted_gap.unwrap_or(MAX_SLOT_GAP));
         let top = ((height - slots - gaps * gap) * 0.5).max(GAP);
         Some(Self { height, limit, gap, top })
     }
@@ -193,29 +200,158 @@ impl MarkPose {
     }
 }
 
+// Pixel offset owns both the clipped marks and their input geometry. Only the
+// intersecting slots are materialized, including at most one partial slot.
+#[derive(Clone, Copy, PartialEq)]
+struct TrackMetrics {
+    size: (f32, f32),
+    scale: f32,
+    stride: f32,
+    max_start: usize,
+    display_ticket: u64,
+}
+
+#[derive(Default)]
+struct TrackScroll {
+    spring: SmoothScroll,
+    last_time: Option<Instant>,
+    geometry: Option<TrackMetrics>,
+    source: String,
+}
+
+impl TrackScroll {
+    fn cancel(&mut self) {
+        self.spring.cancel();
+        self.last_time = None;
+    }
+
+    fn sync(&mut self, geometry: TrackMetrics, source: &str, start: usize, now: Instant, immediate: bool) {
+        let stride = f64::from(geometry.stride);
+        if self.geometry != Some(geometry) || self.source != source {
+            self.geometry = Some(geometry);
+            self.source = source.into();
+            self.spring.set_bounds(0., geometry.max_start as f64 * stride);
+            self.spring.jump_to(start as f64 * stride);
+            self.last_time = None;
+        } else if start != (self.spring.position() / stride).floor() as usize {
+            // The reading position moved outside this window. First mount or
+            // replacement snaps above; a same-source reveal can glide into view.
+            let target = start as f64 * stride;
+            if target != self.spring.target() {
+                self.spring.cancel();
+                self.spring.scroll_by(target - self.spring.position(), immediate);
+                self.last_time = self.spring.is_animating().then_some(now);
+            }
+        }
+    }
+
+    fn wheel(&mut self, delta: f32, precise: bool, now: Instant) -> bool {
+        let changed = self.spring.scroll_by(-f64::from(delta), precise);
+        self.last_time = self.spring.is_animating().then_some(self.last_time.unwrap_or(now));
+        changed
+    }
+
+    fn advance(&mut self, now: Instant, immediate: bool) {
+        if let Some(last) = self.last_time {
+            self.spring.advance(now.saturating_duration_since(last).as_secs_f64(), !immediate);
+            self.last_time = self.spring.is_animating().then_some(now);
+        }
+    }
+
+    fn visible(&self, stride: f32, extent: f32, count: usize) -> (usize, usize, f32) {
+        let offset = self.spring.position();
+        let stride = f64::from(stride);
+        let start = (offset / stride).floor() as usize;
+        let partial = offset - start as f64 * stride;
+        let slots = ((partial + f64::from(extent)) / stride).ceil() as usize;
+        (start, (start + slots).min(count), partial as f32)
+    }
+}
+
+fn group_separator(index: usize, count: usize) -> bool {
+    (index + 1) % 5 == 0 && index + 1 < count
+}
+
+#[derive(Clone)]
+struct Preview {
+    ordinal: u64,
+    count: usize,
+    snippet: String,
+    top: f32,
+    width: f32,
+    height: f32,
+    forced: bool,
+}
+
+/// Paint after the workspace's Popup closing barrier, alongside the existing
+/// menu/dialog overlays. The pane's current prepaint owns position and clip;
+/// the card's glyphs stay after the source closing barrier and remain sharp.
+pub(super) fn preview_overlay(state: Rc<RefCell<State>>) -> impl IntoElement {
+    canvas(move |_, window, cx| {
+        let state = state.borrow();
+        state.preview_glass.set(None);
+        let preview = state.preview.as_ref()?;
+        let pane = state.pane_bounds?;
+        let clip = pane.intersect(&window.content_mask().bounds);
+        if clip.size.width <= px(0.) || clip.size.height <= px(0.) { return None; }
+        let mut card = div().relative().w(px(preview.width)).max_h(px(preview.height)).overflow_hidden()
+            .rounded(px(6.))
+            .when(preview.forced, |card| card.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))
+            .when(!preview.forced, |card| card.child(overlay_glass_layer(&state.preview_glass, 6.)))
+            .text_color(rgb(0xffffff)).p_3().text_size(px(16.)).line_height(px(24.))
+            .child(div().child(format!("第 {} / {} 条", preview.ordinal, preview.count)))
+            .child(div().child(preview.snippet.clone())).into_any_element();
+        let origin = pane.origin + gpui::point(px(PREVIEW_LEFT), px(preview.top));
+        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+            use gpui::AvailableSpace::Definite;
+            card.prepaint_as_root(origin, gpui::size(Definite(px(preview.width)), gpui::AvailableSpace::MinContent), window, cx);
+        });
+        Some((card, clip))
+    }, |_, card, window, cx| {
+        if let Some((mut card, clip)) = card {
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| card.paint(window, cx));
+        }
+    }).absolute().inset_0().size_full()
+}
+
 #[derive(Default)]
 pub(super) struct State {
+    preferences: pion_native_dev::p7_display::Preferences,
     owner: Option<u64>,
     size: (f32, f32),
     start: Option<usize>,
     count: usize,
     active_entry: Option<String>,
     active_ticket: Option<u64>,
+    active_slot: Option<usize>,
     visible: Vec<String>,
     hovered: Option<String>,
     focus: HashMap<String, FocusHandle>,
     motion: HashMap<String, MarkMotion>,
     moving: bool,
+    scroll: TrackScroll,
+    pane_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    preview: Option<Preview>,
+    preview_glass: OverlayGlass,
+    preview_allowed: Rc<Cell<bool>>,
 }
 
 impl State {
+    pub(super) fn preview_allowed(&self) -> Rc<Cell<bool>> { self.preview_allowed.clone() }
+    pub(super) fn bind_preview_glass(&mut self, glass: OverlayGlass) { self.preview_glass = glass; }
+
     fn sample_active(&mut self, ticket: u64, sample: &ActiveEntry, index: &HistoryIndex) -> Option<usize> {
         let entry = match sample {
             ActiveEntry::Pending | ActiveEntry::SourcePending if self.active_ticket == Some(ticket) => self.active_entry.as_deref(),
             ActiveEntry::Measured(entry) => entry.as_deref(),
             _ => None,
         };
-        let slot = entry.and_then(|id| index.landmarks.iter().position(|mark| mark.entry_id == id));
+        // Fractional scroll frames usually share the same reading witness.
+        // Verify the cached slot by identity before scanning a long index.
+        let slot = entry.and_then(|id| self.active_slot
+            .filter(|&i| index.landmarks.get(i).is_some_and(|m| m.entry_id == id))
+            .or_else(|| index.landmarks.iter().position(|m| m.entry_id == id)));
+        self.active_slot = slot;
         if let Some(i) = slot {
             self.active_entry.get_or_insert_with(String::new).clone_from(&index.landmarks[i].entry_id);
         } else { self.active_entry = None; }
@@ -224,7 +360,7 @@ impl State {
     }
 
     fn track_layout(&mut self, count: usize) -> Option<TrackLayout> {
-        let layout = TrackLayout::fit(self.size.0, self.size.1, count);
+        let layout = TrackLayout::fit_preferences(self.size.0, self.size.1, count, &self.preferences);
         if layout.is_none() {
             self.retire();
             self.focus.clear();
@@ -232,13 +368,30 @@ impl State {
         layout
     }
 
+    pub(super) fn reset(&mut self) {
+        self.preview_glass.set(None);
+        *self = Self { preferences: self.preferences.clone(), preview_glass: self.preview_glass.clone(), preview_allowed: self.preview_allowed.clone(), ..Self::default() };
+    }
+
+    pub(super) fn set_preferences(&mut self, preferences: &pion_native_dev::p7_display::Preferences) -> bool {
+        if self.preferences == *preferences { return false; }
+        self.preferences = preferences.clone();
+        self.scroll.cancel();
+        self.retire_effects();
+        true
+    }
+
     pub(super) fn retire(&mut self) {
+        self.scroll.cancel();
         self.retire_effects();
         self.active_entry = None;
         self.active_ticket = None;
+        self.active_slot = None;
     }
 
     pub(super) fn retire_effects(&mut self) {
+        self.preview = None;
+        self.preview_glass.set(None);
         self.hovered = None;
         self.motion.clear();
         self.moving = false;
@@ -266,8 +419,11 @@ impl Rail {
         let Self { projection, state, forced, frame, gesture } = self;
         let mut model = state.borrow_mut();
         if model.owner != Some(projection.selection) {
-            *model = State { owner: Some(projection.selection), ..State::default() };
+            model.reset();
+            model.owner = Some(projection.selection);
         }
+        model.preview = None;
+        model.preview_glass.set(None);
         let (width, _) = model.size;
         // Measure the pane sibling independently of the reading clip and
         // Composer fold. The absolute rail adds no scroll extent.
@@ -277,14 +433,16 @@ impl Rail {
             .child(canvas(move |bounds, window, _| {
                 let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                 let mut model = measure.borrow_mut();
+                model.pane_bounds = Some(bounds.intersect(&window.content_mask().bounds));
                 if model.size != size {
                     model.size = size;
+                    model.scroll.cancel();
                     window.on_next_frame(|window, _| window.refresh());
                 }
             }, |_, _, _, _| {}).absolute().inset_0());
         let marks = &projection.index.landmarks;
         let Some(TrackLayout { height, limit, gap, top }) = model.track_layout(marks.len()) else { return root; };
-        let mut overlay = div().absolute().inset_0().overflow_hidden();
+        let overlay = div().absolute().inset_0().overflow_hidden();
         let max_start = marks.len() - limit;
         let previous_active = model.active_entry.clone();
         let active = model.sample_active(projection.display_ticket, &projection.active, &projection.index);
@@ -296,23 +454,34 @@ impl Rail {
         else if model.start.is_some() && marks.len() > model.count && start >= model.count.saturating_sub(limit) {
             start = max_start;
         }
+        let source_pending = projection.active == ActiveEntry::SourcePending;
+        let effect_visible = window_allows_input(window, cx);
+        let interactive = effect_visible && !projection.busy && !source_pending;
+        let immediate = forced || cx.reduce_motion();
+        let now = Instant::now();
+        let stride = PITCH + gap;
+        let extent = limit as f32 * stride - gap;
+        let geometry = TrackMetrics { size: model.size, scale: window.scale_factor(), stride, max_start,
+            display_ticket: projection.display_ticket };
+        model.scroll.sync(geometry, &projection.index.source_revision, start, now, immediate || !interactive);
+        if !interactive { model.scroll.cancel(); }
+        model.scroll.advance(now, immediate);
+        let (start, end, partial) = model.scroll.visible(stride, extent, marks.len());
         model.start = Some(start);
         model.count = marks.len();
-        let shown = &marks[start..start + limit];
+        let shown = &marks[start..end];
         let ids: Vec<_> = shown.iter().map(|m| m.entry_id.clone()).collect();
         // Within one visible entry window the position highlight crossfades
         // between the measured marks. Across windows it snaps to real entries.
         let snap_current = model.visible != ids
             || previous_active.as_ref().is_none_or(|id| !ids.contains(id))
-            || active.is_none_or(|slot| !(start..start + limit).contains(&slot));
+            || active.is_none_or(|slot| !(start..end).contains(&slot));
         if model.visible != ids {
-            model.retire_effects();
+            model.hovered = model.hovered.take().filter(|id| ids.contains(id));
+            model.motion.retain(|id, _| ids.contains(id));
             model.focus.retain(|id, _| ids.contains(id));
             model.visible = ids;
         }
-        let source_pending = projection.active == ActiveEntry::SourcePending;
-        let effect_visible = window_allows_input(window, cx);
-        let interactive = effect_visible && !projection.busy && !source_pending;
         if !effect_visible || projection.busy && !source_pending { model.retire_effects(); }
         if !interactive { model.hovered = None; }
         let preview = if interactive {
@@ -320,29 +489,35 @@ impl Rail {
                 shown.iter().position(|mark| model.focus.get(&mark.entry_id).is_some_and(|f| f.is_focused(window)))
             })
         } else { None };
-        let immediate = forced || cx.reduce_motion();
         // Sample once for the whole rail on GPUI's frame path.
-        let now = Instant::now();
-        let mut moving = false;
+        let mut moving = model.scroll.spring.is_animating();
         let scroll = state.clone();
         let mut track = div().id("history-preview-rail").absolute().left(px(GAP)).top(px(top))
-            .w(px(TRACK_WIDTH)).flex().flex_col().gap(px(gap)).occlude()
+            .w(px(TRACK_WIDTH)).h(px(extent)).overflow_hidden().occlude()
             .on_scroll(move |event, window, cx| {
                 // The track owns wheel hits even while showing a retained index.
                 cx.stop_propagation();
-                if !interactive || !window_allows_input(window, cx) { return; }
+                let mut rail = scroll.borrow_mut();
+                if !interactive || !window_allows_input(window, cx) {
+                    rail.scroll.cancel();
+                    return;
+                }
                 let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
                 if !dy.is_finite() || dy == 0. { return; }
-                let mut rail = scroll.borrow_mut();
-                let current = rail.start.unwrap_or(max_start).min(max_start);
-                let steps = ((dy.abs() / 36.).round() as usize).clamp(1, limit);
-                let next = if dy > 0. { current.saturating_sub(steps) } else { (current + steps).min(max_start) };
-                if current != next {
-                    rail.start = Some(next);
+                let precise = crate::controls::precise_scroll(event);
+                // A wheel detent keeps the old whole-slot step; high-resolution
+                // devices own their exact pixel delta and platform inertia.
+                let distance = if precise { dy } else {
+                    dy.signum() * (dy.abs() / 36.).round().clamp(1., limit as f32) * stride
+                };
+                if rail.scroll.wheel(distance, precise || immediate, Instant::now()) {
+                    rail.start = Some((rail.scroll.spring.position() / f64::from(stride)).floor() as usize);
                     rail.hovered = None;
                     window.refresh();
                 }
             });
+        let mut items = div().absolute().top(px(-partial)).left_0().w_full()
+            .flex().flex_col().gap(px(gap));
         for (slot, mark) in shown.iter().enumerate() {
             let focus = model.focus.entry(mark.entry_id.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
             let active = Some(start + slot) == active;
@@ -363,7 +538,14 @@ impl Rail {
             let guard = gesture.clone();
             let (selection, ticket) = (projection.selection, projection.ticket);
             let label = format!("跳到第 {} 条历史消息{}：{}", mark.ordinal, if active { "（当前）" } else { "" }, mark.snippet);
-            track = track.child(div().id(SharedString::from(format!("history-hover-{selection}-{}", mark.entry_id)))
+            items = items.child(div().id(SharedString::from(format!("history-hover-{selection}-{}", mark.entry_id)))
+                .relative().flex_none().h(px(PITCH))
+                .when(group_separator(start + slot, marks.len()), |row| row.child(
+                    // Pure foreground ink: no hitbox, semantics, glass or lamp.
+                    div().absolute().left(px(8.)).top(px(PITCH + gap * 0.5 - 0.5))
+                        .w(px(32.)).h(px(1.))
+                        .bg(rgb(if forced { 0xffffff } else { 0x77736e }))
+                ))
                 .on_hover(move |over, window, cx| {
                     let mut state = hover.borrow_mut();
                     if state.owner != Some(selection) || !state.visible.contains(&hover_id) { return; }
@@ -397,37 +579,61 @@ impl Rail {
                         }
                     })));
         }
-        if let Some(slot) = preview.filter(|_| width > PREVIEW_LEFT + GAP) {
+        if let Some(slot) = preview.filter(|_| model.preview_allowed.get() && width > PREVIEW_LEFT + GAP) {
             let mark = &shown[slot];
-            let y = (top + slot as f32 * (PITCH + gap) + (PITCH - PREVIEW_HEIGHT) * 0.5)
+            let y = (top + slot as f32 * stride - partial + (PITCH - PREVIEW_HEIGHT) * 0.5)
                 .clamp(0., (height - PREVIEW_HEIGHT).max(0.));
-            // The hover card borrows body space only while visible. The
-            // transparent overlay carries no occlusion or wheel handler.
-            overlay = overlay.child(div().absolute().top(px(y)).left(px(PREVIEW_LEFT))
-                .w(px(PREVIEW_WIDTH.min(width - PREVIEW_LEFT - GAP)))
-                .min_w_0().max_h(px(PREVIEW_HEIGHT.min(height))).overflow_hidden()
-                .rounded(px(6.)).when(forced, |card| card.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))
-                .when(!forced, |card| card.child(crate::controls::content_glass::surface(
-                    crate::controls::content_glass::SurfaceLevel::Raised, 6.)))
-                .text_color(rgb(0xffffff)).p_3().text_size(px(16.)).line_height(px(24.))
-                .child(div().child(format!("第 {} / {} 条", mark.ordinal, marks.len())))
-                .child(div().child(mark.snippet.clone())));
+            // Root paints this separately, after the Popup closing barrier.
+            // Keeping it out of the transcript also keeps its own glyphs sharp.
+            model.preview = Some(Preview { ordinal: mark.ordinal, count: marks.len(), snippet: mark.snippet.clone(),
+                top: y, width: PREVIEW_WIDTH.min(width - PREVIEW_LEFT - GAP),
+                height: PREVIEW_HEIGHT.min(height), forced });
         }
         model.moving = moving;
         if moving {
             let state = Rc::downgrade(&state);
-            window.on_next_frame(move |window, _| {
-                if window.is_visible() && window.is_window_active()
-                    && state.upgrade().is_some_and(|state| state.borrow().moving) { window.refresh(); }
+            window.on_next_frame(move |window, cx| {
+                let Some(state) = state.upgrade() else { return; };
+                let mut state = state.borrow_mut();
+                if !window_allows_input(window, cx) {
+                    state.scroll.cancel();
+                    state.retire_effects();
+                } else if state.moving { window.refresh(); }
             });
         }
-        root.child(overlay.child(track))
+        track = track.child(items);
+        drop(model);
+        root.child(overlay.child(track)).child(gpui::deferred(preview_overlay(state)))
     }
 }
 
 #[cfg(test)]
+#[path = "history_rail_preview_tests.rs"]
+mod preview_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_preferences_bound_the_viewport_and_keep_full_index_scrollable() {
+        let preferences = pion_native_dev::p7_display::Preferences {
+            history_nav_gap: Some(16.), history_nav_max_visible: Some(8), ..Default::default()
+        };
+        let layout = TrackLayout::fit_preferences(60., 900., 663, &preferences).unwrap();
+        assert_eq!((layout.limit, layout.gap), (8, 16.));
+        let max_start = 663 - layout.limit;
+        assert_eq!(max_start, 655);
+        let dense = TrackLayout::fit_preferences(60., 5000., 663, &pion_native_dev::p7_display::Preferences {
+            history_nav_gap: Some(2.), history_nav_max_visible: Some(120), ..Default::default()
+        }).unwrap();
+        assert_eq!((dense.limit, dense.gap), (120, 2.));
+        let mut state = State::default();
+        assert!(state.set_preferences(&preferences));
+        state.reset();
+        assert_eq!(state.preferences, preferences);
+        assert_eq!(GUTTER_WIDTH, 60.);
+    }
 
     #[test]
     fn transcript_width_wrapper_retains_content_height_for_scrolling() {
@@ -448,6 +654,98 @@ mod tests {
         assert_eq!((roomy.limit, roomy.gap), (3, 4.));
         assert_eq!(roomy.top + 3. * PITCH + 2. * roomy.gap, roomy.height - roomy.top);
         assert!(TrackLayout::fit(96., 63., 9).is_none());
+    }
+
+    #[test]
+    fn rail_scroll_is_fractional_bounded_and_reverses_from_displayed_offset() {
+        use std::time::Duration;
+        let now = Instant::now();
+        let mut scroll = TrackScroll::default();
+        let geometry = TrackMetrics { size: (96., 120.), scale: 1., stride: 30., max_start: 97, display_ticket: 1 };
+        scroll.sync(geometry, "source", 0, now, false);
+        assert!(scroll.wheel(-120., false, now));
+        assert_eq!(scroll.spring.position(), 0.);
+        scroll.advance(now + Duration::from_millis(16), false);
+        let shown = scroll.spring.position();
+        assert!(shown > 0. && shown < 120.);
+        let (start, end, partial) = scroll.visible(30., 86., 100);
+        assert!(end - start <= 4 && partial > 0. && partial < 30.);
+        assert!(scroll.wheel(10., false, now + Duration::from_millis(16)));
+        assert_eq!(scroll.spring.target(), (shown - 10.).max(0.));
+        scroll.advance(now + Duration::from_millis(32), false);
+        assert!(scroll.spring.position() < shown);
+        let before = scroll.spring.position();
+        scroll.wheel(-0.75, true, now);
+        assert_eq!(scroll.spring.position(), before + 0.75);
+        assert!(!scroll.spring.is_animating());
+        scroll.wheel(-10000., true, now);
+        assert_eq!(scroll.visible(30., 86., 100), (97, 100, 0.));
+        scroll.wheel(10000., true, now);
+        assert_eq!(scroll.visible(30., 86., 100), (0, 3, 0.));
+        scroll.sync(geometry, "source", 50, now, false);
+        assert_eq!((scroll.spring.position(), scroll.spring.target()), (0., 1500.));
+        scroll.advance(now + Duration::from_millis(16), false);
+        assert!(scroll.spring.position() > 0. && scroll.spring.position() < 1500.);
+    }
+
+    #[test]
+    fn rail_scroll_retires_on_source_geometry_and_input_loss_or_static_mode() {
+        use std::time::Duration;
+        let now = Instant::now();
+        let mut scroll = TrackScroll::default();
+        let geometry = TrackMetrics { size: (96., 120.), scale: 1., stride: 30., max_start: 97, display_ticket: 1 };
+        scroll.sync(geometry, "source", 4, now, false);
+        scroll.wheel(-90., false, now);
+        scroll.advance(now + Duration::from_millis(16), false);
+        scroll.cancel();
+        let shown = scroll.spring.position();
+        scroll.advance(now + Duration::from_secs(1), false);
+        assert_eq!(scroll.spring.position(), shown);
+        scroll.wheel(-90., false, now);
+        scroll.sync(geometry, "replacement", 4, now, false);
+        assert_eq!(scroll.spring.position(), 120.);
+        assert!(!scroll.spring.is_animating());
+        scroll.wheel(-90., false, now);
+        scroll.sync(TrackMetrics { scale: 2., ..geometry }, "replacement", 4, now, false);
+        assert!(!scroll.spring.is_animating());
+        scroll.wheel(-90., false, now);
+        scroll.advance(now, true);
+        assert_eq!(scroll.spring.position(), 210.);
+        assert!(!scroll.spring.is_animating());
+        let mut state = State { scroll, ..State::default() };
+        state.scroll.wheel(-30., false, now);
+        state.retire();
+        assert!(!state.scroll.spring.is_animating());
+    }
+
+    #[test]
+    fn preview_retirement_preserves_the_bound_same_frame_cell() {
+        let glass = OverlayGlass::default();
+        let mut state = State::default();
+        state.bind_preview_glass(glass.clone());
+        let allowed = state.preview_allowed();
+        allowed.set(true);
+        let face = ChatGlassSurface { surface: pion_raytrace_lab::glass_surface::GlassSurface {
+            x: 66., y: 120., width: 280., height: 112., corner_radius: 6., viewport_width: 900., viewport_height: 680.,
+        }, clip: [0., 91., 900., 620.] };
+        glass.set(Some(face));
+        state.retire_effects();
+        assert_eq!(glass.get(), None);
+        glass.set(Some(face));
+        state.reset();
+        assert_eq!(glass.get(), None);
+        assert!(Rc::ptr_eq(&glass, &state.preview_glass));
+        assert!(Rc::ptr_eq(&allowed, &state.preview_allowed()));
+        glass.set(Some(face));
+        assert_eq!(state.preview_glass.get(), Some(face));
+    }
+
+    #[test]
+    fn rail_group_separator_uses_full_index_and_omits_global_last() {
+        assert_eq!((0..16).filter(|&i| group_separator(i, 16)).collect::<Vec<_>>(), vec![4, 9, 14]);
+        assert_eq!((7..15).filter(|&i| group_separator(i, 15)).collect::<Vec<_>>(), vec![9]);
+        assert!(!(0..5).any(|i| group_separator(i, 5)));
+        assert!(!group_separator(0, 0));
     }
 
     #[test]
@@ -612,7 +910,8 @@ mod tests {
                     for mark in [first, second] {
                         assert_eq!((mark.surface.height, mark.surface.corner_radius), (6., 3.));
                         assert_eq!(mark.surface.x + mark.surface.width * 0.5, GAP + TRACK_WIDTH * 0.5);
-                        assert_eq!(mark.clip, [0., 0., 96., 50.]);
+                        let top = TrackLayout::fit(96., 100., 4).unwrap().top;
+                        assert_eq!(mark.clip, [GAP, top, GAP + TRACK_WIDTH, 50.]);
                     }
                     assert_eq!(second.surface.y - first.surface.y, PITCH + MAX_SLOT_GAP);
                     assert!(second.surface.y < 50. && second.surface.y + second.surface.height > 50.);
@@ -640,8 +939,8 @@ mod tests {
                 click(first, window, cx);
                 assert_eq!(current_jump(), Some((1, 2, "2".into(), newer)), "a rejected activation leaves the slot alone");
 
-                let wheel = |position, window: &mut Window, cx: &mut App| window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
-                    position, delta: ScrollDelta::Pixels(point(px(0.), px(-36.))), ..Default::default()
+                let wheel = |position, dy, window: &mut Window, cx: &mut App| window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                    position, delta: ScrollDelta::Pixels(point(px(0.), px(dy))), ..Default::default()
                 }), cx).propagate;
                 let draw = |window: &mut Window, cx: &mut App| {
                     window.refresh();
@@ -650,15 +949,25 @@ mod tests {
                 view.update(cx, |probe, _| probe.pending = true);
                 draw(window, cx);
                 assert_eq!(snapshot.borrow().history_marks[1].surface.width, 24., "retained current mark stays visible");
-                assert!(!wheel(first, window, cx));
+                assert!(!wheel(first, -36., window, cx));
                 assert_eq!(state.borrow().start, Some(0));
                 assert_eq!(transcript.offset().y, px(0.));
                 view.update(cx, |probe, _| probe.pending = false);
                 draw(window, cx);
-                assert!(!wheel(first, window, cx));
+                assert!(!wheel(first, -36., window, cx));
                 assert_eq!(state.borrow().start, Some(1));
+                draw(window, cx);
+                assert!(!wheel(first, 9., window, cx));
+                draw(window, cx);
+                // The first face is now row 2, nine pixels below row 1's old
+                // position; the previous row is clipped out of paint and hit.
+                let center = px(snapshot.borrow().history_marks[0].surface.y + 3.);
+                assert_eq!(center, first.y + px(9.));
+                gesture.set(Some(newer));
+                click(point(first.x, center), window, cx);
+                assert_eq!(current_jump().unwrap().2, "2");
                 assert_eq!(transcript.offset().y, px(0.));
-                wheel(point(px(80.), first.y), window, cx);
+                wheel(point(px(80.), first.y), -36., window, cx);
                 assert!(transcript.offset().y < px(0.), "wheel outside the track still reaches the transcript");
             }).unwrap();            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });

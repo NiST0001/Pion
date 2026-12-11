@@ -1,5 +1,5 @@
 //! Display-only bridge between the organizer Store, resident Sessions and sidebar.
-use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 use gpui::{App, Entity};
 use serde::{Deserialize, Deserializer};
@@ -9,7 +9,6 @@ use crate::{p4_sessions::OrganizerProjection, sidebar::{SidebarView, organizer::
 use super::{OwnerState, Workspace};
 
 const FILE: &str = "pion-session-organization.json";
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const SAFE: u64 = 9_007_199_254_740_991;
 
 #[derive(Default)]
@@ -75,24 +74,18 @@ struct StorePlacement {
     folder_id: Option<String>,
     #[serde(default)]
     archived: bool,
-    #[serde(default, deserialize_with = "present")]
-    title: Option<String>,
+    #[serde(default, rename = "title", deserialize_with = "present")]
+    _title: Option<String>,
     #[serde(default, deserialize_with = "present")]
     order: Option<u64>,
 }
 
-fn text(value: &str) -> bool { !value.trim().is_empty() && !value.contains('\0') }
+fn text(value: &str) -> bool { !value.trim().is_empty() }
 
 impl InitialOrganization {
     fn read(profile: &Path) -> Option<Self> {
         if !profile.is_absolute() { return None; }
-        let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(profile.join(FILE)).ok()?;
-        let metadata = file.metadata().ok()?;
-        if !metadata.is_file() || metadata.len() > MAX_BYTES { return None; }
-        let mut bytes = Vec::new();
-        file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 > MAX_BYTES { return None; }
+        let bytes = fs::read(profile.join(FILE)).ok()?;
         Self::parse(&bytes)
     }
 
@@ -101,7 +94,7 @@ impl InitialOrganization {
         if data.version != 1 || data.revision > SAFE { return None; }
         let mut folders = BTreeMap::new();
         for f in &data.folders {
-            if !text(&f.id) || !text(&f.cwd) || !text(&f.name) || f.order.is_some_and(|n| n > SAFE)
+            if !text(&f.id) || !text(&f.cwd) || f.cwd.contains('\0') || !text(&f.name) || f.order.is_some_and(|n| n > SAFE)
                 || folders.insert(f.id.as_str(), f).is_some() { return None; }
         }
         let mut checked = BTreeSet::new();
@@ -118,7 +111,7 @@ impl InitialOrganization {
         }
         let mut worktrees = BTreeMap::<String, Worktree>::new();
         for p in data.sessions {
-            if !text(&p.cwd) || !text(&p.path) || p.title.is_some_and(|s| s.contains('\0'))
+            if !text(&p.cwd) || !text(&p.path) || p.cwd.contains('\0') || p.path.contains('\0')
                 || p.order.is_some_and(|n| n > SAFE)
                 || p.folder_id.as_deref().is_some_and(|id| folders.get(id).is_none_or(|f| f.cwd != p.cwd)) { return None; }
             let worktree = worktrees.entry(p.cwd).or_default();
@@ -149,7 +142,7 @@ mod tests {
     use std::{fs, os::unix::fs::symlink, time::{SystemTime, UNIX_EPOCH}};
 
     #[test]
-    fn organizer_startup_reads_only_bounded_metadata_and_restores_exact_worktree() {
+    fn organizer_startup_reads_complete_metadata_and_restores_exact_worktree() {
         let root = std::env::temp_dir().join(format!("pion-organizer-{}-{}", std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir(&root).unwrap();
@@ -175,10 +168,14 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), json);
         fs::rename(&path, root.join("elsewhere.json")).unwrap();
         symlink(root.join("elsewhere.json"), &path).unwrap();
+        assert!(InitialOrganization::read(&root).is_some());
+        let mut large = json.to_vec();
+        large.extend(std::iter::repeat_n(b' ', 2 * 1024 * 1024));
+        fs::write(&path, &large).unwrap();
+        assert!(InitialOrganization::read(&root).is_some());
+        fs::write(&path, b"{broken-json").unwrap();
         assert!(InitialOrganization::read(&root).is_none());
-        fs::remove_file(&path).unwrap();
-        fs::File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
-        assert!(InitialOrganization::read(&root).is_none());
+        assert_eq!(fs::read(&path).unwrap(), b"{broken-json");
     }
 
     #[test]

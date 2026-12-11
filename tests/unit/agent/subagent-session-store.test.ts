@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SubagentSessionStore } from '../../../src/main/agent/subagent-session-store'
 import {
-  SUBAGENT_SESSION_WIDGET_KEY, SUBAGENT_SESSION_RETENTION_MS,
-  SUBAGENT_SESSION_MAX_RECORDS, SUBAGENT_SESSION_MAX_ROWS, SUBAGENT_SESSION_MAX_CHARS,
-  SUBAGENT_SESSION_MAX_PACKET_CHARS
+  SUBAGENT_SESSION_WIDGET_KEY, SUBAGENT_SESSION_RETENTION_MS
 } from '../../../src/shared/subagent-sessions'
 import type { SubagentSessionNotice } from '../../../src/shared/subagent-sessions'
 
@@ -51,23 +49,22 @@ describe('SubagentSessionStore first-packet display', () => {
     expect(h.store.get('child-1', scope.backendId)).toMatchObject({ revision: 2, status: 'completed' })
   })
 
-  it('counts current records only, retains every unexpired child and fences expired IDs for the live root', () => {
+  it('admits all sourced children and fences expired IDs for the live root', () => {
     const h = fixture()
-    for (let i = 0; i < SUBAGENT_SESSION_MAX_RECORDS; i++) {
+    for (let i = 0; i < 260; i++) {
       h.publish({ id: `child-${i}` })
       if (i === 0) h.publish({ id: 'child-0', status: 'completed', revision: 2 })
     }
     h.getReceipt.mockClear()
     h.publish({ id: 'overflow' })
-    expect(h.getReceipt).not.toHaveBeenCalled()
-    expect(h.store.list().sessions).toHaveLength(SUBAGENT_SESSION_MAX_RECORDS)
+    expect(h.getReceipt).toHaveBeenCalledOnce()
+    expect(h.store.list().sessions).toHaveLength(261)
     expect(h.store.get('child-0', scope.backendId)?.status).toBe('completed')
     h.advance(SUBAGENT_SESSION_RETENTION_MS)
     h.publish({ id: 'child-0', revision: 99 })
     expect(h.store.get('child-0', scope.backendId)).toBeNull()
     h.publish({ id: 'overflow' })
-    expect(h.store.list().sessions).toHaveLength(SUBAGENT_SESSION_MAX_RECORDS)
-    expect(SUBAGENT_SESSION_MAX_RECORDS).toBe(256)
+    expect(h.store.list().sessions).toHaveLength(260)
   })
 
   it('binds one runtime per actual root object and reclaims expired sources without a lifetime gate', () => {
@@ -123,7 +120,7 @@ describe('SubagentSessionStore memory-only display projection', () => {
 
   it.each([
     { method: 'other' }, { type: 'wrong' }, { widgetLines: [] }, { widgetLines: ['{broken'] },
-    { widgetLines: ['{}', '{}'] }, { widgetLines: ['x'.repeat(SUBAGENT_SESSION_MAX_PACKET_CHARS + 1)] },
+    { widgetLines: ['{}', '{}'] }, { widgetLines: ['invalid'] },
     { parentToolCallId: 'nested' }, { parentToolCallId: '' }, { parentToolCallId: null }
   ])('swallows malformed/nested private widgets (%j)', (overrides) => {
     const h = fixture()
@@ -135,15 +132,11 @@ describe('SubagentSessionStore memory-only display projection', () => {
 
   it.each([
     { nonce: 'wrong' }, { source: 'plugin' }, { cwd: '/other' }, { parentSessionPath: '/other' },
-    { revision: 0 }, { revision: 1.5 }, { status: 'unknown' }, { id: '' }, { id: 'x'.repeat(257) },
-    { name: 'x'.repeat(257) }, { version: 2 }, { usage: { cost: 1 } }, { images: [] },
+    { revision: 0 }, { revision: 1.5 }, { status: 'unknown' }, { id: '' }, { version: 2 },
     { rows: [{ id: 'a', kind: 'image', text: '' }] },
-    { rows: [{ id: 'a', kind: 'tool', text: '', images: [] }] },
     { rows: [{ id: 'a', kind: 'tool', text: '', state: 'unknown' }] },
-    { rows: [{ id: 'a', kind: 'assistant', text: '' }, { id: 'a', kind: 'thinking', text: '' }] },
-    { rows: Array.from({ length: SUBAGENT_SESSION_MAX_ROWS + 1 }, (_, i) => ({ id: String(i), kind: 'assistant', text: '' })) },
-    { rows: [{ id: 'a', kind: 'assistant', text: 'x'.repeat(SUBAGENT_SESSION_MAX_CHARS) }] }
-  ])('rejects non-whitelisted or oversized snapshots (%j)', (overrides) => {
+    { rows: [{ id: 'a', kind: 'assistant', text: '' }, { id: 'a', kind: 'thinking', text: '' }] }
+  ])('rejects malformed or mismatched snapshots (%j)', (overrides) => {
     const h = fixture()
     h.store.consume(scope, widget({ ...packet(), ...overrides }), h.getReceipt)
     expect(h.store.list().sessions).toEqual([])

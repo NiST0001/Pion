@@ -94,7 +94,7 @@ it('uses provider/id for one SDK setter each, preserves the dirty hint and repor
     entry: { type: 'model_change' }, _pionLive: h.backend.liveState.metadata(h.target.cwd, h.target.sessionPath)
   }))
   await expect(lease.read()).resolves.toMatchObject({ selected: h.selection, thinking: 'xhigh' })
-  expect(h.capability.quarantined).not.toBe(true)
+  expect(h.capability).not.toHaveProperty('quarantined')
 })
 
 it('reads and changes only selected A while Bridge has B active and other business is busy', async () => {
@@ -103,10 +103,8 @@ it('reads and changes only selected A while Bridge has B active and other busine
   const otherWork = new Promise<void>(() => {})
   Object.assign(a.bridge, {
     activeKey: b.backend.key, activeSessionPath: b.target.sessionPath,
-    providerReloading: true, providerMutationInFlight: true, newSessionInFlight: otherWork, messageRevertInFlight: true,
-    quarantinedSessionPaths: new Set([a.target.sessionPath])
+    providerReloading: true, providerMutationInFlight: true, newSessionInFlight: otherWork, messageRevertInFlight: true
   })
-  a.capability.quarantined = true
   b.capability.applyPromise = otherWork
   const lease = a.lease()
   await expect(lease.read()).resolves.toMatchObject({ selected: a.selection })
@@ -125,8 +123,9 @@ it('reads and changes only selected A while Bridge has B active and other busine
     _pionLive: a.backend.liveState.metadata(a.target.cwd, a.target.sessionPath)
   }))
   expect(b.capability.applyPromise).toBe(otherWork)
-  expect(a.capability.quarantined).toBe(true)
-  // Other domains still use the original admission.
+  expect(a.capability).not.toHaveProperty('quarantined')
+  // Actual runtime retirement remains separate from unrelated work.
+  a.backend.phase = 'error'
   await expect((a.bridge as unknown as AgentBridge).getNativeConversationState(a.target)).rejects.toThrow('backend is retired')
 })
 
@@ -176,7 +175,7 @@ it('returns an ordinary SDK failure unchanged, releases its control, and allows 
   await expect(lease.setModel(h.selection)).rejects.toBe(failure)
   expect(h.record.modelControlPromises?.size).toBe(0)
   expect(h.backend.controlDispatchPromises.size).toBe(0)
-  expect(h.capability.quarantined).not.toBe(true)
+  expect(h.capability).not.toHaveProperty('quarantined')
   expect(h.client.setModel).toHaveBeenCalledTimes(1)
   expect(h.publish).not.toHaveBeenCalled()
   expect(h.bridge.sessionModelPreferences.setSessionModel).not.toHaveBeenCalled()
@@ -286,7 +285,7 @@ it('waits for the model writer before replacing the runtime and fences leases du
     await Promise.resolve() // Allow the scheduler to retire the application receipt.
     expect(h.capability.applyPromise).toBeUndefined()
     expect(h.capability).toMatchObject({ state: 'applied', appliedResourceGeneration: 1, notice: { runtimeId: 'replacement' } })
-    expect(h.capability.quarantined).not.toBe(true)
+    expect(h.capability).not.toHaveProperty('quarantined')
     expect(() => lease.assertCurrent()).toThrow('target retired')
     await expect(h.lease().read()).resolves.toMatchObject({ selected: h.selection })
   } finally { await rm(root, { recursive: true, force: true }) }
@@ -324,6 +323,6 @@ it('keeps normal shutdown pending after process close until the captured model w
   expect(finished).toHaveBeenCalledTimes(1)
   expect(h.pool.get(h.backend.key)).toBeUndefined()
   expect(h.record.modelControlPromises?.size).toBe(0)
-  expect(h.capability.quarantined).not.toBe(true)
+  expect(h.capability).not.toHaveProperty('quarantined')
   expect(h.publish).not.toHaveBeenCalled()
 })

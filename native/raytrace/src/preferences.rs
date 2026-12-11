@@ -12,7 +12,7 @@ impl Preferences {
                 None => Ok(false),
                 Some(value) if value == "0" => Ok(false),
                 Some(value) if value == "1" => Ok(true),
-                Some(_) => Err(format!("{name} must be 0 or 1")),
+                Some(_) => Ok(false),
             }
         }
         Ok(Self {

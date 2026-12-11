@@ -64,7 +64,7 @@ it('requires an explicit user choice to override the settings model in AI guidan
   }
 })
 
-it('starts 100 children, bounds metadata and rejects 101 before publication', async () => {
+it('starts the configured children with complete metadata and enforces the explicit user limit', async () => {
   const observer = { event: vi.fn(), running: vi.fn(), cancelling: vi.fn(), finish: vi.fn() }
   const publisher = { begin: vi.fn(() => observer), halt: vi.fn() }
   const run = vi.fn(async (task: { name: string }) => ({ name: task.name, status: 'completed' as const, text: '界'.repeat(2048) }))
@@ -75,9 +75,8 @@ it('starts 100 children, bounds metadata and rejects 101 before publication', as
   expect(publisher.begin).toHaveBeenCalledTimes(100)
   const batch = (result.details as { subagentBatch: SubagentBatch }).subagentBatch
   expect(batch.tasks).toHaveLength(100)
-  expect(batch.tasks.every((task) => task.summary!.length > 0 && task.summaryTruncated)).toBe(true)
-  expect(Buffer.byteLength(batch.tasks.map((task) => task.summary).join(''))).toBeLessThanOrEqual(16 * 1024)
-  await expect(h.control.tool.execute('too-many', { tasks: [...tasks, tasks[0]] }, undefined, undefined, context)).rejects.toThrow('安全上限')
+  expect(batch.tasks.every((task) => task.summary === '界'.repeat(2048) && task.summaryTruncated === false)).toBe(true)
+  await expect(h.control.tool.execute('too-many', { tasks: [...tasks, tasks[0]] }, undefined, undefined, context)).rejects.toThrow('每批最多 100')
   expect(publisher.begin).toHaveBeenCalledTimes(100)
 })
 
@@ -107,7 +106,7 @@ it.each(['publication-failed', 'invalid-identity'])('executes once with a batch 
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } }))
   const ctx = { mode: 'rpc', cwd: '/project', sessionManager: { getSessionId: () => 'parent', getSessionFile: () => undefined },
     ui: { setWidget: vi.fn(() => { throw new Error('display unavailable') }) } }
-  const publisher = createSubagentSessionPublisher({ nonce: mode === 'invalid-identity' ? 'n'.repeat(257) : 'nonce', createContext: () => ctx })
+  const publisher = createSubagentSessionPublisher({ nonce: mode === 'invalid-identity' ? '' : 'nonce', createContext: () => ctx })
   const h = setup(run, () => ({ ...DEFAULT_SUBAGENT_SETTINGS }), publisher)
   const update = vi.fn()
   const result = await h.control.tool.execute('batch', { tasks: [{ name: 'one', task: 'inspect' }] }, undefined, update, context)
@@ -359,7 +358,7 @@ it('publishes four indexed child snapshots around out-of-order settlement withou
   expect(details.results).toEqual(ordered)
   expect(update.mock.calls.at(-1)![0].details.results).toEqual([ordered[1], ordered[3], ordered[2], ordered[0]])
   expect(details.subagentBatch).toEqual({ version: 1, tasks: tasks.map((task, index) => ({
-    index, name: task.name, status: statuses[index], summary: texts[index].slice(0, 2048), summaryTruncated: texts[index].length > 2048
+    index, name: task.name, status: statuses[index], summary: texts[index], summaryTruncated: false
   })) })
   expect(result.content).toEqual([{ type: 'text', text: ordered.map((child) => `## ${child.name} [${child.status}]\n${child.text}`).join('\n\n') }])
   expect(result.usage).toEqual({ input: 4, output: 8, cacheRead: 12, cacheWrite: 16, totalTokens: 40,
@@ -546,9 +545,7 @@ it('captures task model selections before settings load and deep-freezes batch d
   expect(run.mock.calls.every((call) => call.length === 4)).toBe(true)
 })
 
-it.each([false, 42, 'id', [], {}, { provider: 'x', id: '' }, { provider: 'with space', id: 'id' },
-  { provider: 'x', id: 'id', api: 'chat' }, { provider: 'x', id: 'x'.repeat(257) }, { provider: 'x'.repeat(129), id: 'id' },
-  { provider: 'x', id: 'control\u0001' }])('rejects invalid task model %j before publication or runner', async (model) => {
+it.each([false, 42, 'id', [], {}, { provider: 'x', id: '' }])('rejects invalid task model %j before publication or runner', async (model) => {
   const run = vi.fn(async (task: SubagentTask) => ({ name: task.name, status: 'completed' as const, text: 'done' }))
   const publisher = { begin: vi.fn(), halt: vi.fn() }
   const h = setup(run, undefined, publisher)
@@ -559,7 +556,7 @@ it.each([false, 42, 'id', [], {}, { provider: 'x', id: '' }, { provider: 'with s
   expect(run).not.toHaveBeenCalled()
 })
 
-it('advertises exact ID priorities and a bounded diverse partial catalog only in active build mode', async () => {
+it('advertises exact ID priorities and the complete diverse catalog only in active build mode', async () => {
   const catalog = vi.fn(() => Array.from({ length: 100 }, (_, index) => ({ provider: 'first', id: `model-${index}` }))
     .concat([{ provider: 'second', id: 'same-id' }]))
   const h = setup(undefined, () => ({ ...DEFAULT_SUBAGENT_SETTINGS, defaultModel: { provider: 'second', id: 'same-id' } }), undefined, catalog)
@@ -571,10 +568,9 @@ it('advertises exact ID priorities and a bounded diverse partial catalog only in
   expect(systemPrompt).toContain('No silent fallback')
   expect(systemPrompt).toContain('cost is not authorization')
   const section = systemPrompt.match(/Available child models.*?: (\[.*?\])\./)![1]
-  expect(JSON.parse(section)).toHaveLength(64)
+  expect(JSON.parse(section)).toHaveLength(101)
   expect(JSON.parse(section)).toContainEqual({ provider: 'second', id: 'same-id' })
-  expect(Buffer.byteLength(section)).toBeLessThan(8192)
-  expect(systemPrompt).toContain('possibly partial')
+  expect(JSON.parse(section)).toContainEqual({ provider: 'first', id: 'model-99' })
   expect(systemPrompt).toContain('ask the user')
   catalog.mockClear()
   h.setPlanMode(true)

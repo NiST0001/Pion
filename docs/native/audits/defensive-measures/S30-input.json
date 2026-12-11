@@ -1,0 +1,1457 @@
+{
+  "id": "S30",
+  "name": "Rust草稿阅读与收藏",
+  "files": [
+    {
+      "file": "native/gpui/src/backend_drafts.rs",
+      "lines": 1738,
+      "sha256": "b14f48cacdce88cc517f7cf574eca80803abdc9253d7e3295291c02cec48b923",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 80,
+      "start": 1,
+      "end": 1738,
+      "candidates": [
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(INVALID);"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let revision = value[\"revision\"].as_u64().filter(|r| *r <= SAFE).ok_or(INVALID)?;"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let present = value[\"present\"].as_bool().ok_or(INVALID)?;"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if revision == 0 && present { return Err(INVALID); }"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let media = DraftMedia::parse(&value[\"attachments\"], &value[\"references\"]).ok_or(INVALID_MEDIA)?;"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let text = value[\"text\"].as_str().filter(|t| text_ok(t)).ok_or(INVALID)?;"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !present && (!text.is_empty() || !media.is_empty()) { return Err(INVALID); }"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if f.expected_revision.checked_add(1) != Some(revision) || present != (f.method == Method::DraftsSave) {"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(INVALID);"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(INVALID),"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.journal.failed = true;"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.lock_generation = self.lock_generation.and_then(|n| n.checked_add(1));"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "&& draft[\"revision\"].as_u64() == guard.cas.checked_add(1)"
+        },
+        {
+          "line": 288,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !(1..=SAFE).contains(&editor.revision) || !editor.text.is_empty() || !media_empty(editor) { return None; }"
+        },
+        {
+          "line": 318,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| p.revision != r.cas || r.entity != entity || &r.editor != editor { return None; }"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 341,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if a.rewind.is_some() { a.lock(REWIND_UNKNOWN); }"
+        },
+        {
+          "line": 358,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(REWIND_UNKNOWN);"
+        },
+        {
+          "line": 368,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.rewind_status_guard(&guard.selection, entity, editor).as_ref() != Some(guard) { return None; }"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| a.journal.loaded_target.as_ref() != Some(&guard.selection.target.wire(guard.selection.revision)) { return None; }"
+        },
+        {
+          "line": 387,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(REWIND_UNKNOWN);"
+        },
+        {
+          "line": 400,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(crate) fn check_rewind_editor(&mut self, s: &Selection, entity: Option<gpui::EntityId>, editor: Option<&DraftReceipt>) {"
+        },
+        {
+          "line": 406,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if entity != Some(r.entity) || editor.is_some_and(|d| d != &r.editor) { a.lock(CONFLICT); }"
+        },
+        {
+          "line": 423,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(ticket) = ack[\"intentRevision\"].as_u64().filter(|n| (1..=SAFE).contains(n)) else { return false; };"
+        },
+        {
+          "line": 428,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| args[\"draftRevision\"].as_u64() != Some(editor.revision - 1) || !text_ok(&editor.text) { return false; }"
+        },
+        {
+          "line": 441,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(a) = source_id(s).and_then(|id| self.sources.get_mut(&id)).filter(|a| &a.selection == s) else { return false; };"
+        },
+        {
+          "line": 442,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((ticket, expected)) = a.staged.as_mut().and_then(|stage| stage.ack.take()) else { return false; };"
+        },
+        {
+          "line": 445,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(CONFLICT);"
+        },
+        {
+          "line": 471,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.owns_transport(owner) { return Err(NOT_DISPATCHED); }"
+        },
+        {
+          "line": 478,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.stopped || self.is_pending() { return Err(NOT_DISPATCHED); }"
+        },
+        {
+          "line": 479,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let id = local_id(route).ok_or(INVALID)?;"
+        },
+        {
+          "line": 484,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(NOT_DISPATCHED);"
+        },
+        {
+          "line": 492,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !valid_params(method, &params) { return Err(INVALID); }"
+        },
+        {
+          "line": 493,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let ticket = tickets.get().checked_add(1).filter(|t| *t <= SAFE).ok_or(NOT_DISPATCHED)?;"
+        },
+        {
+          "line": 509,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "&& value[\"revision\"].as_u64().is_some_and(|n| n <= SAFE && f.cas.checked_add(u64::from(f.present)) == Some(n)) => Ok(()),"
+        },
+        {
+          "line": 514,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 563,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_retry(s, editor) { return Err(\"draft retry unavailable\"); }"
+        },
+        {
+          "line": 568,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "a.lock_generation = a.lock_generation.and_then(|n| n.checked_add(1));"
+        },
+        {
+          "line": 586,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if a.error != Some(error) { a.lock(error); }"
+        },
+        {
+          "line": 615,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.stopped { return Err(\"draft owner retired\"); }"
+        },
+        {
+          "line": 617,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.view = self.view.checked_add(1).ok_or(\"draft view exhausted\")?;"
+        },
+        {
+          "line": 626,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let key = key_for(selection).ok_or(\"draft requires a persisted session or UUID local route\")?;"
+        },
+        {
+          "line": 630,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"stale draft selection\");"
+        },
+        {
+          "line": 635,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"draft editor route or key changed\");"
+        },
+        {
+          "line": 638,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if source.staged.is_some() { source.lock(CONFLICT); }"
+        },
+        {
+          "line": 662,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !owned { return Err(\"draft requires its interactive owner\"); }"
+        },
+        {
+          "line": 686,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if editor != &stage.editor { return Err(CONFLICT); }"
+        },
+        {
+          "line": 728,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if a.staged.as_ref().is_some_and(|stage| &stage.editor != editor) { return Err(CONFLICT); }"
+        },
+        {
+          "line": 730,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let target = p.loaded_target.clone().ok_or(\"missing loaded draft authority\")?;"
+        },
+        {
+          "line": 732,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !owned { return Err(\"draft requires its interactive owner\"); }"
+        },
+        {
+          "line": 736,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.sources.get_mut(&source_id(s).unwrap()).unwrap().lock(reason);"
+        },
+        {
+          "line": 755,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_send(s, draft) { return Err(\"draft not ready to send\"); }"
+        },
+        {
+          "line": 815,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !owned { return Err(\"draft requires its interactive owner\"); }"
+        },
+        {
+          "line": 847,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(CONFLICT);"
+        },
+        {
+          "line": 848,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(CONFLICT);"
+        },
+        {
+          "line": 867,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(CONFLICT);"
+        },
+        {
+          "line": 868,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(CONFLICT);"
+        },
+        {
+          "line": 884,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let id = source_id(s).ok_or(\"missing draft source\")?;"
+        },
+        {
+          "line": 886,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let key = p.key.clone().ok_or(\"missing draft key\")?;"
+        },
+        {
+          "line": 890,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"missing original draft clear CAS\");"
+        },
+        {
+          "line": 893,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if expected_revision >= SAFE { return Err(\"draft revision exhausted\"); }"
+        },
+        {
+          "line": 897,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !valid_params(method, &params) { return Err(\"invalid draft request\"); }"
+        },
+        {
+          "line": 898,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let ticket = tickets.get().checked_add(1).filter(|t| *t <= SAFE).ok_or(\"draft ticket exhausted\")?;"
+        },
+        {
+          "line": 912,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if owner_epoch != self.epoch { return None; }"
+        },
+        {
+          "line": 920,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if a.journal.uncertain.is_some() || a.journal.clear.is_some() { a.lock(UNKNOWN); }"
+        },
+        {
+          "line": 925,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 941,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 952,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 956,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(NOT_DISPATCHED);"
+        },
+        {
+          "line": 957,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 963,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if matches!(reply, Err(INVALID_MEDIA)) { a.lock(INVALID_MEDIA); }"
+        },
+        {
+          "line": 964,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 966,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if f.method == Method::DraftsBind && a.selection != selection { return None; }"
+        },
+        {
+          "line": 972,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(OCCUPIED);"
+        },
+        {
+          "line": 973,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 975,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.stopped || view != self.view || a.journal.failed { return None; }"
+        },
+        {
+          "line": 985,
+          "kinds": [
+            "latch"
+          ],
+          "text": "a.lock(reason);"
+        },
+        {
+          "line": 988,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1004,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_favorites.rs",
+      "lines": 136,
+      "sha256": "3d48a3c844a5832dd8ea0072700e24588076d2f4ae51f2cd1743fde95b6b1364",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 136,
+      "candidates": [
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Some(ticket) = tickets.get().checked_add(1) else { self.fail(); return; };"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"version\"] != 1 || !matches!(value[\"state\"].as_str(), Some(\"ready\" | \"absent\")) { return None; }"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !schema(value, 5, \"favorite-snapshot\", cwd) { return None; }"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| serde_json::to_vec(value).ok()?.len() > 32 * 1024 { return None; }"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for item in items { if !paths.insert(item.as_str().filter(|p| valid_path(p))?.to_owned()) { return None; } }"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else { value[\"nextOffset\"].as_u64() != Some(paths.len() as u64) } { return None; }"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if *value != expected { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_reading.rs",
+      "lines": 475,
+      "sha256": "6783a8f4716f089678176939e8620c1609db69c21acc82af791db26fafedd7e0",
+      "excluded": null,
+      "inlineTestSpans": 3,
+      "candidateSites": 20,
+      "start": 1,
+      "end": 475,
+      "candidates": [
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.valid().then(|| json!({\"target\": self.encode()})).ok_or(INVALID)"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "})).ok_or(INVALID)"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let fields = value.as_object().filter(|fields| fields.len() == 2).ok_or(INVALID)?;"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let target: ReadingTarget = serde_json::from_value(fields.get(\"target\").ok_or(INVALID)?.clone()).map_err(|_| INVALID)?;"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() || &target != expected { return Err(INVALID); }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let value = fields.get(\"position\").ok_or(INVALID)?;"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let fields = value.as_object().ok_or(INVALID)?;"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(INVALID);"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "position.valid().then_some(Some(position)).ok_or(INVALID)"
+        },
+        {
+          "line": 155,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if epoch != self.epoch || !close_observed { return false; }"
+        },
+        {
+          "line": 172,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() { return Err(INVALID); }"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.generation = self.generation.checked_add(1).ok_or(\"reading scope exhausted\")?;"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.generation = self.generation.checked_add(1).ok_or(\"reading scope exhausted\")?;"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else { return false; };"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"reading requires its interactive owner\");"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let ticket = tickets.get().checked_add(1).filter(|t| *t <= SAFE_INTEGER).ok_or(\"reading ticket exhausted\")?;"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if owner_epoch != self.epoch { return None; }"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None; // Unknown completion continues to occupy the slot."
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/draft_catalog.rs",
+      "lines": 223,
+      "sha256": "0d11fe978fa2a5f52fd865416194ac3edee3e3666714b60d605b821208c5f937",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 223,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PAGES: usize = 128;"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_ROWS: usize = 4096;"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const LIMIT: &str = \"draft catalog metadata limit exceeded\";"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let rows = value[\"drafts\"].as_array().ok_or(INVALID)?.len();"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.pages >= MAX_PAGES || rows > MAX_ROWS - self.rows {"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "return Err(LIMIT);"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (keys, next) = self.validator.accept(value).ok_or(INVALID)?;"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if next.is_some() && self.pages == MAX_PAGES {"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "return Err(LIMIT);"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "for (key, row) in keys.into_iter().zip(value[\"drafts\"].as_array().ok_or(INVALID)?) {"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "self.revisions.insert(route.clone(), row[\"revision\"].as_u64().ok_or(INVALID)?);"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if cwd != self.cwd { return None; }"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "_ => { self.retire(); return Ok(None); }"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Some(ticket) = tickets.get().checked_add(1).filter(|ticket| *ticket <= 9_007_199_254_740_991) else {"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"draft catalog ticket space exhausted\");"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if owner_epoch != self.epoch { return None; }"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn retire(&mut self) { self.snapshot = None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/draft_media.rs",
+      "lines": 245,
+      "sha256": "bfcda863a5b1401c5ff3922c1198ef4bc64f7e633a0ed62165a2e45e98906635",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 24,
+      "start": 1,
+      "end": 245,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub(crate) const MAX_ITEMS: usize = 32;"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_REFERENCE_BYTES: u64 = 3 * 1024 * 1024;"
+        },
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_MESSAGE_BYTES: u64 = 24 * 1024 * 1024;"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_IMAGE_SIDE: u64 = 9_007_199_254_740_991;"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_DISPLAY_METADATA: usize = 192 * 1024;"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let width = bounded_int(&item[\"width\"], 0, MAX_IMAGE_SIDE)?;"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let height = bounded_int(&item[\"height\"], 0, MAX_IMAGE_SIDE)?;"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let bytes = bounded_int(&item[\"byteLength\"], 1, MAX_ATTACHMENT_BYTES)?;"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let bytes = bounded_int(&item[\"byteLength\"], 0, MAX_REFERENCE_BYTES)? + reference_overhead(name);"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "limit"
+          ],
+          "text": "(budget <= MAX_MESSAGE_BYTES && metadata <= MAX_DISPLAY_METADATA)"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if self.attachments.len() + added.attachments.len() > MAX_ITEMS"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| self.references.len() + added.references.len() > MAX_ITEMS"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| text.contains('\\0') { return false; }"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ids.insert(&item.id) { return false; }"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if budget > MAX_MESSAGE_BYTES || metadata > MAX_DISPLAY_METADATA { return false; }"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let items = value.as_array().filter(|items| items.len() <= MAX_ITEMS)?;"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let bytes = validate(item, name)?;"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "limit"
+          ],
+          "text": "(*metadata <= MAX_DISPLAY_METADATA).then(|| DraftMediaItem { id: id.to_owned(), name: name.to_owned(), bytes, metadata: cost })"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/draft_persistence.rs",
+      "lines": 271,
+      "sha256": "168fc4bfa7638e0ad43c231b6e6fa50546caf7b0d41a21e2ac0d02b3ee09c949",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 19,
+      "start": 1,
+      "end": 271,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if o.len() != 4 || ![\"cwd\", \"sessionPath\", \"sessionId\", \"localDraftId\"].iter().all(|k| o.contains_key(*k)) { return None; }"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !key.cwd.starts_with('/') || key.cwd.contains('\\0') || key.cwd.encode_utf16().count() > 4096 { return None; }"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if composing || pending { return false; }"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(snapshot) = snapshot else { return false; };"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.failed = true;"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "revision == old.expected_revision || (old.expected_revision.checked_add(1) == Some(revision)"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.drained_or_untouched(&content) || epoch == 0 || selection == 0 { return None; }"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.loaded && (self.key.is_none() || self.loaded_target.is_none()) { return None; }"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if o.len() != 2 || !o.contains_key(\"drafts\") || !o.contains_key(\"nextCursor\") { return None; }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !list_cursor(s) || self.cursors.contains(s) { return None; }"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if rows.is_empty() && next.is_some() { return None; }"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| row[\"present\"] != true || !row[\"revision\"].as_u64().is_some_and(|n| n <= SAFE) { return None; }"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.keys.contains(&id) || !keys.insert(id) { return None; }"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let fields: &[&str] = match method { AgentMethod::DraftsLoad | AgentMethod::DraftsBind => &[\"key\", \"target\"], AgentMethod::DraftsClear => &[\"key\", \"target\", \"expectedRevision\"], AgentMethod::DraftsSave => &[\"key\", \"target\", \"expectedRevision\", \"text\", \"attachm"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !p.as_object().is_some_and(|o| o.len() == fields.len() && fields.iter().all(|f| o.contains_key(*f))) { return false; }"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(key) = DraftKey::parse(&p[\"key\"]) else { return false; };"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| t[\"cwd\"] != key.cwd || !t[\"selectionRevision\"].as_u64().is_some_and(|n| n > 0 && n <= SAFE) { return false; }"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& (t[\"sessionPath\"] != json!(key.session_path) || t[\"sessionId\"] != json!(key.session_id))) { return false; }"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(method, AgentMethod::DraftsLoad | AgentMethod::DraftsBind) && !p[\"expectedRevision\"].as_u64().is_some_and(|n| n <= SAFE) { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/reading_session.rs",
+      "lines": 635,
+      "sha256": "7dd64432f0e76ac37f39c52336ea63e4e1cd27e33458a71729150502c1d0e38d",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 635,
+      "candidates": [
+        {
+          "line": 179,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn retire(&mut self, chat: &mut BackendChat) {"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !chat.panel_active() { return None; }"
+        },
+        {
+          "line": 291,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if self.view.is_some() { self.retire(chat); }"
+        },
+        {
+          "line": 292,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire(chat);"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Ok(Some(receipt)) = self.rpc.set_scope(Some(target)) else { return false; };"
+        },
+        {
+          "line": 313,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 329,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(browser) = chat.history().filter(|b| !b.pending() || b.is_context_preview()) else { return false; };"
+        },
+        {
+          "line": 333,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(position) = &v.position else { v.finish(false); return false; };"
+        },
+        {
+          "line": 340,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 349,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !present && browser.is_context_preview() { return false; }"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 365,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 389,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 400,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 420,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(_) => { v.finish(true); return false; }"
+        },
+        {
+          "line": 475,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let Some(token) = self.tickets.get().checked_add(1).filter(|token| *token <= 9_007_199_254_740_991)"
+        },
+        {
+          "line": 498,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.rpc.observe_owner_close(&self.owner.borrow()) { return false; }"
+        }
+      ]
+    }
+  ]
+}

@@ -1,7 +1,10 @@
 // Finite direct-light/pane shared-footprint AA, independent of Screen optics.
 #[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
-fn front_menu_occludes_only_the_covered_part_of_a_back_light() {
+fn single_approximation_menu_masks_shared_footprint_without_transmission() {
+    // Historical nearest-face baseline only. Current transparent multilayer
+    // transmission is checked by layered_screen_direct_lamp_is_composed_once_and_transmitted_by_popup.
+    let _single = super::super::layered::SingleApproximation::enter();
     use super::{lens_hardware_fixture_with_options, RenderOptions};
     use crate::glass_surface::ChatGlassSurface;
 
@@ -45,6 +48,13 @@ fn front_menu_occludes_only_the_covered_part_of_a_back_light() {
     assert!((red(&menu_only, &behind, 71, 20) - 0.5).abs() < 0.009, "light outside the rounded silhouette");
     assert_eq!(behind.hdr, menu_only.hdr, "direct layer touched transmission");
     no_reflection(&behind, "transmission recipe");
+    // The same menu at the last descriptor must still block the lamp. This
+    // exercises the highest mask word and the expanded foreground guide range.
+    r.set_oneiron_layout_glass(&[], &[(menu, 0.62)], &[card; Renderer::MAX_LAYOUT_GLASS - 1]).unwrap();
+    let high_menu = draw(&mut r, "last-word foreground hides the same finite light");
+    assert_eq!(high_menu.guide[idx(65, 32)][3], 3355.0);
+    assert_eq!(high_menu.rgba, behind.rgba);
+    r.set_oneiron_layout_glass(&[], &[(menu, 0.62)], &[card]).unwrap();
 
     // A subpixel source wholly inside the pane must vanish even when both
     // shapes have only partial coverage of this pixel.

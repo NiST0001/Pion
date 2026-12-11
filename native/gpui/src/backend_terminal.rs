@@ -5,14 +5,32 @@ use pion_native_dev::read_only_owner::OwnerEvent;
 use pion_native_dev::agent_wire::AgentMethod;
 use serde_json::{Value, json};
 
-use crate::p6_terminal_state::{MAX_DATA, MAX_SESSIONS, Metadata, Output, Size, Vt};
+use crate::p6_terminal_state::{Metadata, Output, Size, Vt};
 
 #[cfg(test)]
 #[path = "backend_terminal_tests.rs"]
 mod tests;
 
-// Headroom for worst-case JSON escaping inside the G1 business envelope.
-const INPUT_BYTES: usize = MAX_DATA - 1024;
+// Encode the complete envelope, reserving the valid wire IDs' full decimal width.
+fn input_chunk(id: &str, data: &str) -> usize {
+    let fits = |end| pion_native_dev::agent_wire::encode(&json!({
+        "kind":"request", "id":9_007_199_254_740_991u64, "method":"business.request",
+        "params":{"domain":"terminal","operation":"write","target":null,
+            "intentRevision":9_007_199_254_740_991u64,"args":{"terminalId":id,"data":&data[..end]}}
+    })).is_ok();
+    let mut low = 0;
+    let mut high = data.len().min(pion_native_dev::agent_wire::FRAME_BYTES);
+    while !data.is_char_boundary(high) { high -= 1; }
+    while low < high {
+        let mut end = low + (high - low).div_ceil(2);
+        while !data.is_char_boundary(end) { end += 1; }
+        if fits(end) { low = end; } else {
+            high = end - 1;
+            while !data.is_char_boundary(high) { high -= 1; }
+        }
+    }
+    low
+}
 const PULL: Duration = Duration::from_millis(100);
 const BACKGROUND_PULL: Duration = Duration::from_millis(350);
 const READ_FAILED: &str = "终端输出读取失败 · 进程状态未确认";
@@ -64,7 +82,7 @@ pub(super) struct Session {
     next_read: Instant,
     read_failed: bool,
     drained_exit: bool,
-    close_unknown: bool,
+    input_paused: bool,
     bad_size: Option<Size>,
     input: String,
 }
@@ -77,11 +95,12 @@ pub(super) struct TerminalModel {
     order: VecDeque<String>,
     open: Option<(String, Size)>,
     pub open_error: Option<String>,
+    exposed: bool,
 }
 impl TerminalModel {
     pub fn new(epoch: u64, configured: bool) -> Self {
         Self { availability: if configured { Availability::Checking } else { Availability::Unavailable },
-            epoch, flights: BTreeMap::new(), sessions: BTreeMap::new(), order: VecDeque::new(), open: None, open_error: None }
+            epoch, flights: BTreeMap::new(), sessions: BTreeMap::new(), order: VecDeque::new(), open: None, open_error: None, exposed: false }
     }
     pub fn current(&self, cwd: &str) -> Option<&Session> {
         self.order.iter().rev().filter_map(|id| self.sessions.get(id)).find(|s| s.vt.meta.cwd == cwd || s.opened_from.as_deref() == Some(cwd))
@@ -92,6 +111,10 @@ impl TerminalModel {
     }
     pub fn opening(&self) -> bool { self.open.is_some() || self.flights.values().any(|op| matches!(op, Op::Open(..))) }
     pub fn request_open(&mut self, cwd: &str, size: Size) {
+        if self.availability == Availability::Failed || self.current(cwd).is_some_and(|s| s.read_failed) {
+            self.availability = Availability::Checking;
+            return;
+        }
         if self.availability != Availability::Ready || self.opening()
             || self.current(cwd).is_some_and(|s| !s.vt.closed) { return; }
         self.open_error = None;
@@ -105,15 +128,12 @@ impl TerminalModel {
     }
     pub fn accepts_input(&self, cwd: &str) -> bool {
         self.availability == Availability::Ready && self.current(cwd).is_some_and(|s|
-            !s.vt.closed && !s.vt.close_requested && !s.read_failed && s.vt.meta.exit_code.is_none())
+            !s.vt.closed && !s.vt.close_requested && s.vt.meta.exit_code.is_none())
     }
     pub fn input(&mut self, cwd: &str, data: &str) -> bool {
         if !self.accepts_input(cwd) || data.is_empty() || data.contains('\0') { return false; }
         let s = self.current_mut(cwd).unwrap();
-        if s.input.len() + data.len() > INPUT_BYTES {
-            s.notice = Some("输入队列已满 · 此次输入未发送");
-            return false;
-        }
+        s.input_paused = false;
         s.input.push_str(data);
         true
     }
@@ -131,6 +151,11 @@ impl TerminalModel {
     }
     pub fn drive(&mut self, exposed: bool, view: Option<(&str, Size)>, now: Instant, send: &mut Send<'_>) -> bool {
         let mut changed = false;
+        if exposed && !self.exposed && (self.availability == Availability::Failed
+            || self.sessions.values().any(|s| s.read_failed)) {
+            self.availability = Availability::Checking;
+        }
+        self.exposed = exposed;
         if self.availability == Availability::Checking && exposed && !self.pending("snapshot", None) {
             if !self.admit(Op::Snapshot, send) { self.availability = Availability::Failed; return true; }
         }
@@ -144,7 +169,7 @@ impl TerminalModel {
         for id in self.order.clone() {
             let shown = shown_id.as_deref() == Some(id.as_str());
             let s = &self.sessions[&id];
-            if s.vt.closed || s.close_unknown { continue; }
+            if s.vt.closed { continue; }
             if s.vt.close_requested {
                 // The host closes by removing the pull record. Finish any
                 // admitted read/write/resize before sending the close intent.
@@ -153,10 +178,15 @@ impl TerminalModel {
                 }
                 continue;
             }
-            if !self.pending("write", Some(&id)) {
-                let input = std::mem::take(&mut self.sessions.get_mut(&id).unwrap().input);
-                if !input.is_empty() && !self.admit(Op::Write(id.clone(), input), send) {
-                    self.fail(Op::Write(id.clone(), String::new())); changed = true;
+            if !self.pending("write", Some(&id)) && !self.sessions[&id].input_paused {
+                let s = self.sessions.get_mut(&id).unwrap();
+                let end = input_chunk(&id, &s.input);
+                if end > 0 {
+                    let input: String = s.input.drain(..end).collect();
+                    if !self.admit(Op::Write(id.clone(), input.clone()), send) {
+                        self.sessions.get_mut(&id).unwrap().input.insert_str(0, &input);
+                        self.fail(Op::Write(id.clone(), String::new())); changed = true;
+                    }
                 }
             }
             let s = &self.sessions[&id];
@@ -219,14 +249,9 @@ impl TerminalModel {
             if opened_from.is_some() { existing.opened_from = opened_from; }
             return Some(());
         }
-        if self.sessions.len() == MAX_SESSIONS {
-            let index = self.order.iter().position(|id| self.sessions[id].vt.closed || (self.sessions[id].vt.meta.exit_code.is_some()
-                && self.sessions[id].vt.cursor.is_none() && !self.flights.values().any(|op| op.id() == Some(id))))?;
-            self.sessions.remove(&self.order.remove(index)?);
-        }
         self.order.push_back(id.clone());
         self.sessions.insert(id, Session { vt: Vt::new(meta, size, self.epoch), notice: None, opened_from, next_read: Instant::now(),
-            read_failed: false, drained_exit: false, close_unknown: false, bad_size: None, input: String::new() });
+            read_failed: false, drained_exit: false, input_paused: false, bad_size: None, input: String::new() });
         Some(())
     }
     fn accept(&mut self, op: &Op, value: &Value) -> Option<bool> {
@@ -235,8 +260,14 @@ impl TerminalModel {
             (Op::Snapshot, "snapshot") => {
                 let available = value["available"].as_bool()?;
                 let terminals: Vec<Metadata> = serde_json::from_value(value["terminals"].clone()).ok()?;
-                if terminals.len() > MAX_SESSIONS || terminals.iter().any(|m| !m.valid() || !std::path::Path::new(&m.cwd).is_absolute()) { return None; }
-                for meta in terminals { self.insert(meta, Size::bounded(80, 24), None)?; }
+                if terminals.iter().any(|m| !m.valid() || !std::path::Path::new(&m.cwd).is_absolute()) { return None; }
+                for meta in terminals {
+                    let id = meta.terminal_id.clone();
+                    self.insert(meta, Size::bounded(80, 24), None)?;
+                    let s = self.sessions.get_mut(&id)?;
+                    s.read_failed = false;
+                    if s.notice == Some(READ_FAILED) { s.notice = None; }
+                }
                 self.availability = if available { Availability::Ready } else { Availability::Unavailable };
             }
             (Op::Open(cwd, size), "opened") => {
@@ -264,7 +295,7 @@ impl TerminalModel {
                             if s.vt.cursor.is_none() { s.drained_exit = true; s.notice = None; }
                         }
                         for reply in s.vt.replies() {
-                            if !s.vt.close_requested && s.vt.meta.exit_code.is_none() && s.input.len() + reply.len() <= INPUT_BYTES {
+                            if !s.vt.close_requested && s.vt.meta.exit_code.is_none() {
                                 s.input.push_str(&reply);
                             }
                         }
@@ -288,8 +319,8 @@ impl TerminalModel {
             Op::Snapshot => self.availability = Availability::Failed,
             Op::Open(cwd, _) => self.open_error = Some(cwd),
             Op::Read(id) => { let s = self.sessions.get_mut(&id).unwrap(); s.read_failed = true; s.notice = Some(READ_FAILED); }
-            Op::Close(id) => { let s = self.sessions.get_mut(&id).unwrap(); s.close_unknown = true; s.notice = Some(CLOSE_UNKNOWN); }
-            Op::Write(id, _) => { let s = self.sessions.get_mut(&id).unwrap(); s.input.clear(); s.notice = Some("输入未获确认 · 不自动重发"); }
+            Op::Close(id) => { let s = self.sessions.get_mut(&id).unwrap(); s.vt.close_requested = false; s.notice = Some(CLOSE_UNKNOWN); }
+            Op::Write(id, _) => { let s = self.sessions.get_mut(&id).unwrap(); s.input_paused = true; s.notice = Some("输入未获确认 · 不自动重发 · 后续输入留存至下次明确输入"); }
             Op::Resize(id, size) => { let s = self.sessions.get_mut(&id).unwrap(); s.bad_size = Some(size); s.notice = Some("终端尺寸未获确认"); }
         }
     }

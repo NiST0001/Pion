@@ -86,13 +86,13 @@ describe('usage ledger without artificial capacity limits', () => {
       data: { ...data, revision: 8, collectedAt: expect.any(Number) } })
   }, 30_000)
 
-  it('checks only the direct parent and exact lock identity before releasing a transaction', async () => {
+  it('checks only the exact owned lock identity before releasing a transaction', async () => {
     const { dir, path, store } = await fixture()
     vi.mocked(fs.lstat).mockClear()
     await store.transaction(async () => ({ value: undefined, dirty: false }))
     const checked = vi.mocked(fs.lstat).mock.calls.map(([file]) => String(file))
-    expect(checked.filter(file => file === dir)).toHaveLength(2)
-    expect(checked.every(file => file === dir || file === `${path}.lock`)).toBe(true)
+    expect(checked.filter(file => file === dir)).toHaveLength(0)
+    expect(checked).toEqual([`${path}.lock`])
   })
 
   it('reports genuine arithmetic overflow as invalid data rather than capacity', async () => {
@@ -126,7 +126,7 @@ describe('usage ledger without artificial capacity limits', () => {
     }
   })
 
-  it('probes actual host directory sync and reports unsupported durability as a retryable error', async () => {
+  it('probes actual host directory sync and retains publication on unsupported durability', async () => {
     const { dir, path, store } = await fixture()
     const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
     // Bypass the fixture model for both the probe and the complete store transaction.
@@ -145,7 +145,7 @@ describe('usage ledger without artificial capacity limits', () => {
       await expect(transaction()).resolves.toMatchObject({ data: { revision: 1 } })
       await expect(actual.stat(`${path}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
     } else {
-      await expect(transaction()).rejects.toMatchObject({ code: 'collection-failed' })
+      await expect(transaction()).resolves.toMatchObject({ data: { revision: 1 } })
       await expect(actual.stat(`${path}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
       expect(JSON.parse(await actual.readFile(path, 'utf8')).data.revision).toBe(1)
       await expect(store.transaction(async data => ({ value: data.revision, dirty: false })))
@@ -167,7 +167,7 @@ describe('usage ledger without artificial capacity limits', () => {
       }
       return actual.open(file, flags, mode)
     })
-    await expect(ledger.getOverview()).rejects.toMatchObject({ code: 'collection-failed' })
+    await expect(ledger.getOverview()).resolves.toMatchObject({ revision: 1 })
     expect(sync).toHaveBeenCalledTimes(1)
     expect(close).toHaveBeenCalledTimes(1)
     await expect(ledger.flush()).resolves.toBeUndefined()
@@ -178,7 +178,7 @@ describe('usage ledger without artificial capacity limits', () => {
     expect(sync).toHaveBeenCalledTimes(1)
     const store = new UsageLedgerStore(path)
     const unchanged = async () => ({ value: undefined, dirty: false })
-    await expect(store.transaction(unchanged, undefined, true)).rejects.toMatchObject({ code: 'collection-failed' })
+    await expect(store.transaction(unchanged, undefined, true)).resolves.toMatchObject({ data: { revision: 1 } })
     expect(sync).toHaveBeenCalledTimes(2)
     sync.mockResolvedValue(undefined)
     await expect(store.transaction(unchanged, undefined, true)).resolves.toMatchObject({ data: { revision: 1 } })
@@ -191,7 +191,7 @@ describe('usage ledger without artificial capacity limits', () => {
     const lockPath = `${path}.lock`
     vi.mocked(fs.unlink).mockRejectedValueOnce(Object.assign(new Error('unlink denied'), { code: 'EACCES' }))
     await expect(store.transaction(async () => ({ value: undefined, dirty: true })))
-      .rejects.toMatchObject({ code: 'collection-failed' })
+      .resolves.toMatchObject({ data: { revision: 1 } })
     expect((await fs.stat(lockPath)).isFile()).toBe(true)
     const source = await fs.readFile(path, 'utf8')
     const retired = ['replaced', 'missing', 'replaced-foreign'].includes(state) ? `${dir}.retired` : undefined
@@ -229,7 +229,7 @@ describe('usage ledger without artificial capacity limits', () => {
     if (retired) expect((await fs.stat(`${original}.lock`)).isFile()).toBe(true)
   })
 
-  it('refuses publication through a ledger parent replaced during temporary close', async () => {
+  it('publishes without repeated parent inode proofs after temporary close', async () => {
     const { dir, path, store } = await fixture()
     await store.transaction(async () => ({ value: undefined, dirty: true }))
     const before = await fs.readFile(path, 'utf8')
@@ -249,17 +249,17 @@ describe('usage ledger without artificial capacity limits', () => {
       return stat
     })
     await expect(store.transaction(async () => ({ value: undefined, dirty: true })))
-      .rejects.toMatchObject({ code: 'collection-failed' })
+      .resolves.toMatchObject({ data: { revision: 2 } })
     expect(replaced).toBe(true)
-    expect(await fs.readFile(path, 'utf8')).toBe(before)
-    expect((await fs.stat(`${path}.lock`)).isFile()).toBe(true)
+    expect(await fs.readFile(path, 'utf8')).not.toBe(before)
+    await expect(fs.stat(`${path}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
     vi.mocked(fs.lstat).mockImplementation(actual.lstat)
     const opens = vi.mocked(fs.open).mock.calls.length
     const change = vi.fn(async () => ({ value: undefined, dirty: false }))
-    await expect(store.transaction(change)).rejects.toMatchObject({ code: 'collection-failed' })
-    expect(change).not.toHaveBeenCalled()
-    expect(fs.open).toHaveBeenCalledTimes(opens + 1)
-    expect((await fs.stat(`${path}.lock`)).isFile()).toBe(true)
+    await expect(store.transaction(change)).resolves.toMatchObject({ data: { revision: 2 } })
+    expect(change).toHaveBeenCalledOnce()
+    expect(fs.open).toHaveBeenCalledTimes(opens + 2)
+    await expect(fs.stat(`${path}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('retains a failed private temporary, releases its lock, and permits a later save after close rejects', async () => {

@@ -56,13 +56,11 @@ export function createNativeP4CommandSource(ports: NativeP4CommandSourceDependen
     prepareExisting(context) {
       const scope = capture(context)
       if (!scope) return Promise.resolve(null)
-      if (pending.size) throw new Error('Native command source still pending')
-      return track(ports.bridge.withSessionOperation(() => ports.bridge.prepareNativeCommandLease(scope.target, scope.stableCheck)))
+      return track(ports.bridge.prepareNativeCommandLease(scope.target, scope.stableCheck))
     },
     async readChangelog(context) {
       const scope = capture(context)
       if (!scope) throw new Error('Native command selection unavailable')
-      if (pending.size) throw new Error('Native command source still pending')
       scope.check()
       const result = await track(ports.bridge.getPiChangelog(context.ownerId))
       scope.check()
@@ -71,7 +69,6 @@ export function createNativeP4CommandSource(ports: NativeP4CommandSourceDependen
     executeDesktopCommand(raw, lease, context) {
       const scope = capture(context)
       if (!scope) throw new Error('Native command selection unavailable')
-      if (pending.size) throw new Error('Native command source still pending')
       if (/^\/copy(?:\s|$)/i.test(raw.trim()) && !ports.clipboardAvailable) throw new Error('System clipboard unsupported')
       return track(execute(raw, lease, { ...context, assertCurrent: scope.check }))
     },

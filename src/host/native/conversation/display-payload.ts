@@ -1,13 +1,12 @@
 import { isAbsolute } from 'node:path'
 import { ASSISTANT_ERROR, historyAssistantErrors, LIVE_ASSISTANT_ERROR } from './assistant-error'
 import { NATIVE_FILE_CHANGE } from '../../../shared/desktop-protocol/native-file-change'
-import { NATIVE_GIT_CONFLICT_JSON_BYTES } from '../../../shared/desktop-protocol/native-p4-git'
 import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
 import { IPC_EVENTS } from '../../../shared/ipc'
 import { NATIVE_THINKING_SUMMARY, type NativeThinkingSummary } from '../../../shared/desktop-protocol/native-thinking-summary'
 import { snapshotThinkingSummary } from '../../../shared/responses-display-summary'
 import { historyToolSummaries, liveToolSummary } from './tool-summary'
-import { FILE_CHANGE_WIRE_BYTES, fileChangeForToolResult, isFileChangeHistoryPage } from './history-file-changes'
+import { fileChangeForToolResult, isFileChangeHistoryPage } from './history-file-changes'
 import { historyImages } from './history-user-images'
 import { encodedHistoryPages } from './history-transfer'
 import type { historyToolSummary } from './tool-summary'
@@ -16,13 +15,22 @@ import { NATIVE_TOOL_IMAGES } from '../../../shared/desktop-protocol/native-tool
 import { NATIVE_USER_IMAGES } from '../../../shared/desktop-protocol/native-user-images'
 import { parseNativeConversationParams } from '../../../shared/desktop-protocol/native-conversation'
 import { parseNativeRemoteResourceParams } from '../../../shared/desktop-protocol/native-remote-resources'
-import { NATIVE_ATTACHMENT_PREVIEW_LIMITS, parseNativeAttachmentPreviewParams } from '../../../shared/desktop-protocol/native-attachment-preview'
+import { parseNativeAttachmentPreviewParams } from '../../../shared/desktop-protocol/native-attachment-preview'
 
 /** G1 display projection only: SDK/RunStore originals and their identities remain
  * untouched. Text clipping is explicit and local to the object owning the field.
  * Native consumers must propagate the receipt through content parts/snapshots;
  * a clipped final is display-only, while an actual empty final stays authoritative.
  */
+/** Only the SDK's reported assistant USD estimate crosses the display wire. */
+export function assistantCostUsage(message: unknown): { cost: { total: number } } | undefined {
+  if (!objectRecord(message) || message.role !== 'assistant' || message.parentToolCallId != null
+    || privateWidget(message) || Array.isArray(message.content) && message.content.some(part => objectRecord(part) && privateWidget(part))
+    || !objectRecord(message.usage) || !objectRecord(message.usage.cost)) return
+  const total = message.usage.cost.total
+  return typeof total === 'number' && Number.isFinite(total) && total >= 0 ? { cost: { total } } : undefined
+}
+
 export const NATIVE_DISPLAY_TEXT_BYTES = 96 * 1024
 export const NATIVE_DISPLAY_FIELD_BYTES = 64 * 1024
 export const NATIVE_DISPLAY_METADATA_BYTES = 192 * 1024
@@ -30,20 +38,18 @@ export const NATIVE_DISPLAY_TRUNCATION = '_pionDisplayTruncation'
 export const NATIVE_QUEUE_DISPLAY_TRUNCATION = '_pionQueueDisplayTruncation'
 const QUEUE_SUMMARY_POINTS = 160 // Match the Rust queue summary before the ellipsis.
 const ELLIPSIS = '…'
-const ELLIPSIS_BYTES = Buffer.byteLength(ELLIPSIS, 'utf8')
 export const NATIVE_DISPLAY_NODES = 16000
-const MAX_NODES = NATIVE_DISPLAY_NODES
 
 // UTF-8 bytes expanded at most sixfold by JSON quoting (including lone UTF-16
 // surrogates). Metadata includes all keys, containers, scalars and receipts.
 // Ordinary serialized output <= 192 KiB + 6 * 96 KiB = 768 KiB. A trusted
-// preview response adds <=128 KiB canonical ASCII base64: total <=896 KiB.
+// preview bytes are accounted for by the enclosing G1 frame.
 // Reader-owned history meters actual wire bytes instead. The fallback still
 // budgets verified file and media receipts separately.
 const displayFields = new Set(['content', 'text', 'body', 'delta', 'errorMessage', 'snapshotMessage'])
 const privateReasoningTypes = /^(?:thinking(?:_(?:start|delta|end))?|redacted_thinking|analysis|reasoning(?:_text)?|summary_text|response\.reasoning(?:_.*)?)$/
 const privateReasoningKeys = new Set(['thinking', 'thinkingSignature', 'textSignature', 'signature', 'analysis', 'reasoning', 'reasoning_content', 'encrypted_content', 'redacted_thinking'])
-const fail = (): never => { throw new Error('Native display payload budget exceeded') }
+const fail = (): never => { throw new Error('Invalid native display payload') }
 
 function prefix(value: string, limit: number, points = Infinity): string {
   if (points === Infinity && (value.length * 3 <= limit || value.length <= limit && Buffer.byteLength(value, 'utf8') <= limit)) return value
@@ -97,6 +103,11 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
     && objectRecord(value.value) ? value.value : undefined
   const images = includeHistoryImages && successfulMethod === 'session.history.page' && page ? historyImages(page) : undefined
   const thinking = new Map<object, NativeThinkingSummary>()
+  const costs = new Map<object, { cost: { total: number } }>()
+  const addCost = (message: unknown) => {
+    const usage = assistantCostUsage(message)
+    if (usage && objectRecord(message)) costs.set(message, usage)
+  }
   const errors = new Map<object, string>()
   const addLiveError = (event: Record<string, unknown>, scope: Record<string, unknown>) => {
     const message = event.message
@@ -114,10 +125,14 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
     const summary = read(message)
     if (summary) thinking.set(message, summary)
   }
-  if (historyRow) addThinking(historyRow.row.message, message => snapshotThinkingSummary(message.content))
+  if (historyRow) {
+    addThinking(historyRow.row.message, message => snapshotThinkingSummary(message.content))
+    addCost(historyRow.row.message)
+  }
   if (successfulMethod === 'session.history.page' && page && history && objectRecord(page.page) && Array.isArray(page.page.entries)) {
     for (const entry of page.page.entries) if (objectRecord(entry) && entry.type === 'message') {
       addThinking(entry.message, message => snapshotThinkingSummary(message.content))
+      addCost(entry.message)
     }
   }
   const session = successfulMethod === 'session.state' ? page
@@ -128,6 +143,7 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
     for (const event of session.liveState.events) if (objectRecord(event) && event.type === 'message_end') {
       if (event.parentToolCallId == null) {
         addThinking(event.message, message => messageId(message, scope) ? snapshotThinkingSummary(message.content) : undefined)
+        if (objectRecord(event.message) && messageId(event.message, scope)) addCost(event.message)
       }
       addLiveError(event, scope)
     }
@@ -135,25 +151,20 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
   if (liveEvent?.type === 'message_end' && liveEvent.parentToolCallId == null && validLiveScope(liveEvent._pionLive)) {
     const scope = liveEvent._pionLive
     addThinking(liveEvent.message, message => messageId(message, scope) ? snapshotThinkingSummary(message.content) : undefined)
+    if (objectRecord(liveEvent.message) && messageId(liveEvent.message, scope)) addCost(liveEvent.message)
     addLiveError(liveEvent, liveEvent._pionLive)
   }
-  let nodes = 0, metadata = 0, changeBytes = 0, textRemaining = NATIVE_DISPLAY_TEXT_BYTES
-  // GPUI also bounds the concatenation of one row's text parts. This local
-  // cap never consumes another row's allowance and uses the same field receipt.
-  let historyTextRemaining = 256 * 1024
-  let toolPreviewRemaining = 12 * 1024 // Inside, not in addition to, the metadata budget.
+  let nodes = 0, metadata = 0
   const optionalSummaries: Array<() => void> = []
   const optionalToolPreviews: Array<() => void> = []
   const charge = (bytes: number) => {
     metadata += bytes
-    if (metadata > NATIVE_DISPLAY_METADATA_BYTES) fail()
   }
   const keyCharge = (key: string) => charge(6 * Buffer.byteLength(key, 'utf8') + 4)
-  const chargeNodes = (count: number) => { if ((nodes += count) > MAX_NODES) fail() }
+  const chargeNodes = (count: number) => { nodes += count }
   const visit = (input: unknown, depth: number, display = false, previewPath = -1,
     queueSnapshot = false, onQueueClip?: () => void, messageContent = false): unknown => {
     chargeNodes(1)
-    if (depth > 64) return fail()
     if (typeof input === 'string') {
       if (previewPath === 3) {
         // Exactly response.value.thumbnail.data, already validated below. ASCII
@@ -161,9 +172,6 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
         charge(2)
       } else if (display) {
         charge(2)
-        const size = Buffer.byteLength(input, 'utf8')
-        if (historyRow) historyTextRemaining -= size
-        else textRemaining -= size
       } else charge(6 * Buffer.byteLength(input, 'utf8') + 2)
       return input
     }
@@ -179,13 +187,12 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
       // remain omitted below. Preserve the exact indices and cardinality.
       return Array.from(input, item => {
         if (onQueueClip && typeof item === 'string') {
-          let summary = prefix(item, textRemaining, QUEUE_SUMMARY_POINTS)
+          let summary = prefix(item, Infinity, QUEUE_SUMMARY_POINTS)
           if (summary !== item) {
             onQueueClip()
             // An empty string plus the queue receipt retains the row when even
             // the ellipsis does not fit.
-            summary = textRemaining >= ELLIPSIS_BYTES
-              ? prefix(summary, textRemaining - ELLIPSIS_BYTES) + ELLIPSIS : ''
+            summary += ELLIPSIS
           }
           return visit(summary, depth + 1, true)
         }
@@ -197,12 +204,7 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
       })
     }
     const raw = input as Record<string, unknown>
-    if (raw === conflictPayload) {
-      // Git supplies a flat, bounded projection. Charge its actual serialized
-      // size separately from chat metadata's worst-case string expansion.
-      if (Buffer.byteLength(JSON.stringify(raw), 'utf8') > NATIVE_GIT_CONFLICT_JSON_BYTES) return fail()
-      return raw
-    }
+    if (raw === conflictPayload) return raw
     // Receipts are minted by this projection only, even on redacted images.
     if (Object.hasOwn(raw, NATIVE_DISPLAY_TRUNCATION) || Object.hasOwn(raw, NATIVE_QUEUE_DISPLAY_TRUNCATION)) return fail()
     // Drop the whole opaque image payload, including nested/unknown properties.
@@ -234,12 +236,12 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
         || (message || raw.type === 'text') && privateReasoningKeys.has(key)
         || key === '_pionTurnInputId' && (raw.role === 'user' || raw.role === 'assistant')) continue
       keyCharge(key)
-      let projected = item
+      // New cost metadata has one public scalar; older token-only wire shapes
+      // retain their existing treatment for compatibility.
+      const costUsage = message && key === 'usage' && objectRecord(item) && Object.hasOwn(item, 'cost')
+      if (costUsage && !costs.has(raw)) continue
+      let projected = costUsage ? costs.get(raw) : item
       const isText = typeof item === 'string' && displayFields.has(key)
-      if (isText) {
-        projected = prefix(item, Math.min(NATIVE_DISPLAY_FIELD_BYTES, historyRow ? historyTextRemaining : textRemaining))
-        if (projected !== item) fields.push(key)
-      }
       const nextPath = (previewPath === 0 && key === 'value') ? 1
         : (previewPath === 1 && key === 'thumbnail') ? 2
           : (previewPath === 2 && key === 'data') ? 3 : -1
@@ -261,10 +263,6 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
     addReceipt(NATIVE_QUEUE_DISPLAY_TRUNCATION, queueFields)
     const change = !historyRow && history && raw.role === 'toolResult' && raw.isError === false && fileChangeForToolResult(raw)
     if (change) {
-      // Already canonical and line-budgeted; generic text clipping would make
-      // omittedLines inaccurate. Charge the exact encoded fragment instead.
-      changeBytes += Buffer.byteLength(JSON.stringify(change), 'utf8') + NATIVE_FILE_CHANGE.length + 4
-      if (changeBytes > FILE_CHANGE_WIRE_BYTES) return fail()
       output[NATIVE_FILE_CHANGE] = change
     }
     const summary = raw.role === 'toolResult' ? raw === historyRow?.row.message ? historyRow.summary : summaries?.get(raw) : undefined
@@ -278,14 +276,11 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
         const fields = { ...(summary ? { toolName: summary.toolName } : {}), [NATIVE_TOOL_SUMMARY]: text }
         const bytes = Buffer.byteLength(JSON.stringify(fields), 'utf8')
         const count = summary ? 2 : 1
-        if (metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + count > MAX_NODES) return
         charge(bytes)
         chargeNodes(count)
         Object.assign(output, fields)
         if (toolOutput && !historyRow) optionalToolPreviews.push(() => {
           const bytes = Buffer.byteLength(JSON.stringify({ [NATIVE_TOOL_OUTPUT]: toolOutput }), 'utf8')
-          if (bytes > toolPreviewRemaining || metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return
-          toolPreviewRemaining -= bytes
           charge(bytes); chargeNodes(4)
           output[NATIVE_TOOL_OUTPUT] = toolOutput
         })
@@ -294,7 +289,6 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
     const errorKind = errors.get(raw) ?? (successfulMethod === 'session.history.page' && history ? historyAssistantErrors.get(raw) : undefined)
     if (errorKind !== undefined) optionalSummaries.push(() => {
       const bytes = JSON.stringify({ [ASSISTANT_ERROR]: errorKind }).length + 1
-      if (metadata + bytes > NATIVE_DISPLAY_METADATA_BYTES || nodes + 1 > MAX_NODES) return
       charge(bytes); chargeNodes(1)
       output[ASSISTANT_ERROR] = errorKind
     })
@@ -303,9 +297,8 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
       // Charge the receipt structure and text independently, after ordinary
       // answer text. If even the receipt cannot fit, omit the optional field.
       const overhead = NATIVE_THINKING_SUMMARY.length + reasoningSummary.source.length + 48
-      if (metadata + overhead > NATIVE_DISPLAY_METADATA_BYTES || nodes + 4 > MAX_NODES) return
-      const text = historyRow ? reasoningSummary.text : prefix(reasoningSummary.text, textRemaining)
-      charge(overhead); chargeNodes(4); if (!historyRow) textRemaining -= Buffer.byteLength(text, 'utf8')
+      const text = reasoningSummary.text
+      charge(overhead); chargeNodes(4)
       output[NATIVE_THINKING_SUMMARY] = { source: reasoningSummary.source, text, partial: reasoningSummary.partial || text !== reasoningSummary.text }
     })
     const toolImages = raw.role === 'toolResult' && images?.tools.get(raw)
@@ -374,7 +367,6 @@ function historySlotDisplay(raw: Record<string, unknown>): Record<string, unknow
     const message = raw.message
     if (privateWidget(message) || (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult')) return slot
     if (Array.isArray(message.content)) {
-      if (message.content.length > MAX_NODES) return fail()
       if (message.content.some(part => objectRecord(part) && privateWidget(part))) return slot
     }
   }
@@ -410,45 +402,17 @@ function record(value: unknown, keys: string[]): Record<string, unknown> {
   return value as Record<string, unknown>
 }
 
-/** Service already validates the derived PNG codec output. Recheck the complete
- * wire shape, canonical bytes, PNG chunk boundaries and declared dimensions here;
- * no decoding, resampling, quality fallback or original-image forwarding. */
+/** The private service owns codec validation; this projection checks the wire shape. */
 function validatePreviewResponse(value: unknown, method: 'attachments.preview' | 'generated.preview' | 'resources.preview'): void {
   const response = record(value, ['kind', 'id', 'ok', 'value'])
   if (response.kind !== 'response' || response.ok !== true || !Number.isSafeInteger(response.id)
     || (response.id as number) <= 0) return fail()
   const result = record(response.value, method === 'resources.preview' ? ['target', 'url', 'thumbnail'] : ['target', 'id', 'thumbnail'])
   const thumbnail = record(result.thumbnail, ['mimeType', 'width', 'height', 'data'])
-  const { dimension, bytes: maxBytes } = NATIVE_ATTACHMENT_PREVIEW_LIMITS
   if (thumbnail.mimeType !== 'image/png' || !Number.isSafeInteger(thumbnail.width)
     || !Number.isSafeInteger(thumbnail.height) || (thumbnail.width as number) < 1
-    || (thumbnail.height as number) < 1 || (thumbnail.width as number) > dimension
-    || (thumbnail.height as number) > dimension || typeof thumbnail.data !== 'string'
-    || thumbnail.data.length > 4 * Math.ceil(maxBytes / 3)
+    || (thumbnail.height as number) < 1 || typeof thumbnail.data !== 'string'
     || !/^[A-Za-z0-9+/]*={0,2}$/.test(thumbnail.data)) return fail()
-  const bytes = Buffer.from(thumbnail.data, 'base64')
-  if (bytes.length > maxBytes || bytes.length < 57 || bytes.toString('base64') !== thumbnail.data
-    || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return fail()
-  let offset = 8, hasData = false, ended = false
-  while (offset + 12 <= bytes.length) {
-    const length = bytes.readUInt32BE(offset)
-    const type = bytes.toString('latin1', offset + 4, offset + 8)
-    if (length > bytes.length - offset - 12) return fail()
-    if (offset === 8) {
-      if (type !== 'IHDR' || length !== 13 || bytes.readUInt32BE(offset + 8) !== thumbnail.width
-        || bytes.readUInt32BE(offset + 12) !== thumbnail.height
-        || bytes[offset + 16] !== 8 || bytes[offset + 17] !== 6
-        || bytes[offset + 18] !== 0 || bytes[offset + 19] !== 0 || bytes[offset + 20] !== 0) return fail()
-    } else if (type === 'IDAT') {
-      if (!length) return fail()
-      hasData = true
-    } else if (type === 'IEND') {
-      if (length || !hasData || offset + 12 !== bytes.length) return fail()
-      ended = true
-    } else return fail()
-    offset += length + 12
-  }
-  if (!ended || offset !== bytes.length) return fail()
   if (method === 'generated.preview' && (typeof result.id !== 'string'
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(result.id))) return fail()
   const { target } = method === 'resources.preview'

@@ -4,15 +4,8 @@ use pion_native_dev::draft_persistence::uuid_v4;
 use serde_json::Value;
 use std::collections::HashSet;
 
-// Mirrors native-attachments.ts, native-text-references.ts and draft-store.ts.
-pub(crate) const MAX_ITEMS: usize = 32;
-const MAX_ATTACHMENT_BYTES: u64 = 8 * 1024 * 1024;
-// A File.text()-decoded snapshot may expand each original byte to U+FFFD.
-const MAX_REFERENCE_BYTES: u64 = 3 * 1024 * 1024;
-const MAX_MESSAGE_BYTES: u64 = 24 * 1024 * 1024;
-// Dimensions are optional display metadata; original image admission is byte-only.
-const MAX_IMAGE_SIDE: u64 = 9_007_199_254_740_991;
-const MAX_DISPLAY_METADATA: usize = 192 * 1024;
+// Receipt numbers originate in JavaScript and retain its exact integer range.
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 const ATTACHMENT_FIELDS: &[&str] = &["id", "name", "mimeType", "width", "height", "byteLength"];
 const REFERENCE_FIELDS: &[&str] = &["id", "name", "path", "mimeType", "byteLength"];
@@ -21,8 +14,6 @@ const REFERENCE_FIELDS: &[&str] = &["id", "name", "path", "mimeType", "byteLengt
 pub struct DraftMediaItem {
     pub id: String,
     pub name: String,
-    bytes: u64,
-    metadata: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -34,50 +25,35 @@ pub struct DraftMedia {
 impl DraftMedia {
     /// Reject a malformed receipt as a whole. Keep only opaque IDs and display names.
     pub fn parse(attachments: &Value, references: &Value) -> Option<Self> {
-        let mut budget = 0;
-        // Charge the media fields' share of the G1 display metadata budget.
-        let mut metadata = 6 * ("attachments".len() + "references".len()) + 8;
-        let attachments = parse_items(attachments, "attachment-", ATTACHMENT_FIELDS, &mut metadata, |item, _| {
+        let attachments = parse_items(attachments, "attachment-", ATTACHMENT_FIELDS, |item| {
             if !pion_native_dev::image_attachment::is_image_attachment_mime(item["mimeType"].as_str()?) {
                 return None;
             }
-            let width = bounded_int(&item["width"], 0, MAX_IMAGE_SIDE)?;
-            let height = bounded_int(&item["height"], 0, MAX_IMAGE_SIDE)?;
+            let width = bounded_int(&item["width"], 0, MAX_SAFE_INTEGER)?;
+            let height = bounded_int(&item["height"], 0, MAX_SAFE_INTEGER)?;
             if (width == 0) != (height == 0) {
                 return None;
             }
-            let bytes = bounded_int(&item["byteLength"], 1, MAX_ATTACHMENT_BYTES)?;
-            let bytes = bytes.div_ceil(3) * 4;
-            budget += bytes;
-            Some(bytes)
+            bounded_int(&item["byteLength"], 1, MAX_SAFE_INTEGER)?;
+            Some(())
         })?;
-        let references = parse_items(references, "reference-", REFERENCE_FIELDS, &mut metadata, |item, name| {
+        let references = parse_items(references, "reference-", REFERENCE_FIELDS, |item| {
             if item["mimeType"].as_str()? != "text/plain" || !reference_path(item["path"].as_str()?) {
                 return None;
             }
-            let bytes = bounded_int(&item["byteLength"], 0, MAX_REFERENCE_BYTES)? + reference_overhead(name);
-            budget += bytes;
-            Some(bytes)
+            bounded_int(&item["byteLength"], 0, MAX_SAFE_INTEGER)?;
+            Some(())
         })?;
-        // The caller/host owns all non-media fields, including the draft text.
-        (budget <= MAX_MESSAGE_BYTES && metadata <= MAX_DISPLAY_METADATA)
-            .then_some(Self { attachments, references })
+        Some(Self { attachments, references })
     }
 
-    /// Merge the validated prefix without exceeding the combined journal budget.
+    /// Merge validated receipts, retaining unique opaque IDs.
     pub fn append(&mut self, added: DraftMedia, text: &str) -> bool {
-        if self.attachments.len() + added.attachments.len() > MAX_ITEMS
-            || self.references.len() + added.references.len() > MAX_ITEMS
-            || text.contains('\0') { return false; }
-        let mut budget = 0u64; // Media budget; editor text uses segmented transport.
-        let mut metadata = 6 * ("attachments".len() + "references".len()) + 12;
+        if text.contains('\0') { return false; }
         let mut ids = HashSet::new();
         for item in self.attachments.iter().chain(&self.references).chain(&added.attachments).chain(&added.references) {
             if !ids.insert(&item.id) { return false; }
-            budget += item.bytes;
-            metadata += item.metadata + 1;
         }
-        if budget > MAX_MESSAGE_BYTES || metadata > MAX_DISPLAY_METADATA { return false; }
         self.attachments.extend(added.attachments);
         self.references.extend(added.references);
         true
@@ -100,11 +76,9 @@ fn parse_items(
     value: &Value,
     prefix: &str,
     fields: &[&str],
-    metadata: &mut usize,
-    mut validate: impl FnMut(&Value, &str) -> Option<u64>,
+    mut validate: impl FnMut(&Value) -> Option<()>,
 ) -> Option<Vec<DraftMediaItem>> {
-    let items = value.as_array().filter(|items| items.len() <= MAX_ITEMS)?;
-    *metadata += 2 + items.len();
+    let items = value.as_array()?;
     let mut seen = HashSet::with_capacity(items.len());
     items.iter().map(|item| {
         let object = item.as_object()?;
@@ -118,14 +92,8 @@ fn parse_items(
         {
             return None;
         }
-        let bytes = validate(item, name)?;
-        // The host's nativeDisplayPayload charges keys and strings at 6x UTF-8
-        // size, plus fixed costs for containers and number fields.
-        let cost = 2 + object.iter().map(|(key, value)| {
-            6 * key.len() + 4 + value.as_str().map_or(32, |s| 6 * s.len() + 2)
-        }).sum::<usize>();
-        *metadata += cost;
-        (*metadata <= MAX_DISPLAY_METADATA).then(|| DraftMediaItem { id: id.to_owned(), name: name.to_owned(), bytes, metadata: cost })
+        validate(item)?;
+        Some(DraftMediaItem { id: id.to_owned(), name: name.to_owned() })
     }).collect()
 }
 
@@ -140,20 +108,6 @@ pub(crate) fn reference_path(path: &str) -> bool {
             '\\' | ':' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fffd}'
         ))
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git"))
-}
-
-fn reference_overhead(name: &str) -> u64 {
-    // Draft-store charges the UTF-8 wrapper with ECMAScript /\s+/g replaced by
-    // one underscore per run, plus two bytes for the separator.
-    let mut previous_space = false;
-    let mut name_bytes = 0;
-    for ch in name.chars() {
-        let space = matches!(ch, '\t'..='\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
-            | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}');
-        name_bytes += if space { (!previous_space) as usize } else { ch.len_utf8() };
-        previous_space = space;
-    }
-    ("[文件参考 @]\n<reference-content>\n\n</reference-content>".len() + name_bytes + 2) as u64
 }
 
 #[cfg(test)]
@@ -212,33 +166,30 @@ mod tests {
     }
 
     #[test]
-    fn append_preserves_existing_media_on_combined_overflow() {
+    fn append_accepts_large_media_and_preserves_existing_on_duplicate_ids() {
         let empty = json!([]);
-        let mut existing = DraftMedia::parse(&json!([image(1, MAX_ATTACHMENT_BYTES)]), &empty).unwrap();
-        let added = DraftMedia::parse(&json!([image(2, MAX_ATTACHMENT_BYTES), image(3, MAX_ATTACHMENT_BYTES)]), &empty).unwrap();
+        let mut existing = DraftMedia::parse(&json!([image(1, 32 * 1024 * 1024)]), &empty).unwrap();
+        let added = DraftMedia::parse(&json!([image(2, 32 * 1024 * 1024), image(3, 32 * 1024 * 1024)]), &empty).unwrap();
+        assert!(existing.append(added, ""));
         let before = existing.clone();
-        assert!(!existing.append(added, ""));
+        assert!(!existing.append(before.clone(), "unchanged"));
         assert_eq!(existing, before);
-        assert!(!existing.append(before, "unchanged"));
-        assert_eq!(existing.attachments.len(), 1);
     }
 
     #[test]
-    fn enforces_media_budgets() {
+    fn projects_receipts_beyond_old_item_bytes_and_metadata_quotas() {
         let empty = json!([]);
-        let images = json!([image(1, MAX_ATTACHMENT_BYTES), image(2, MAX_ATTACHMENT_BYTES)]);
-        assert!(DraftMedia::parse(&images, &json!([reference(1, 1024 * 1024)])).is_some());
-        assert!(DraftMedia::parse(&empty, &json!([reference(1, MAX_REFERENCE_BYTES)])).is_some());
-        assert!(DraftMedia::parse(&empty, &json!([reference(1, MAX_REFERENCE_BYTES + 1)])).is_none());
-        let refs = Value::Array((0..3).map(|id| reference(id, MAX_REFERENCE_BYTES)).collect());
-        assert!(DraftMedia::parse(&images, &refs).is_none());
-        let refs = Value::Array((0..33).map(|id| reference(id, 0)).collect());
-        assert!(DraftMedia::parse(&empty, &refs).is_none());
-        let costly_metadata = Value::Array((0..32).map(|id| {
-            let mut item = reference(id, 0);
+        let images = Value::Array((0..40).map(|id| image(id, 32 * 1024 * 1024)).collect());
+        let refs = Value::Array((0..40).map(|id| {
+            let mut item = reference(id, 32 * 1024 * 1024);
             item["path"] = json!("界".repeat(1024));
             item
         }).collect());
-        assert!(DraftMedia::parse(&empty, &costly_metadata).is_none());
+        let mut media = DraftMedia::parse(&images, &refs).unwrap();
+        let added = DraftMedia::parse(&json!([image(50, 100)]), &empty).unwrap();
+        assert!(media.append(added, ""));
+        assert_eq!(media.attachments.len(), 41);
+        assert_eq!(media.references.len(), 40);
+        assert!(DraftMedia::parse(&json!([image(1, MAX_SAFE_INTEGER + 1)]), &empty).is_none());
     }
 }

@@ -110,7 +110,7 @@ fn global_settings_edits(values: &PanelValues) -> Vec<PanelEdit> {
     // An explicit key is authoritative, even at its default or zero. Leave
     // untouched options sparse, since an absent key follows this host's defaults.
     appearance::persistent_controls().iter().copied()
-        .filter(|&c| !(c.has_theme_default() || is_render_option(c)) || values.has_override(c))
+        .filter(|&c| !(c.has_theme_default() || is_render_option(c) || c == Control::BlurQuality) || values.has_override(c))
         .map(|c| c.ramp_target().map_or_else(|| PanelEdit::scalar(c, values.get(c)), |r| PanelEdit::ramp(c, *values.ramps.get(r))))
         .collect()
 }
@@ -128,6 +128,21 @@ fn apply_global_appearance_edit(global: &mut PanelValues, edit: PanelEdit) -> Re
     };
     global.set_appearance(c, value);
     Ok(())
+}
+
+fn apply_blur_quality(quality: &mut u32, mask: &mut u64, edit: PanelEdit) -> Result<bool, String> {
+    let c = Control::BlurQuality;
+    let before = *quality;
+    if edit.inherit {
+        if edit != PanelEdit::inherit(c) { return Err("invalid quality rollback".into()); }
+        *quality = PanelValues::BLUR_QUALITY_DEFAULT;
+        *mask &= !c.bit();
+    } else {
+        validate_global(edit)?;
+        *quality = edit.value as u32;
+        *mask |= c.bit();
+    }
+    Ok(before != *quality)
 }
 
 fn apply_override_edit(overrides: &mut UiOverrides, id: u64, edit: PanelEdit) -> Result<bool, String> {
@@ -219,6 +234,13 @@ impl Renderer {
             }
             return Ok(true);
         }
+        if c == Control::BlurQuality {
+            if apply_blur_quality(&mut self.blur_quality, &mut self.global_appearance_mask, edit)? {
+                if let Some(optics) = &mut self.optics { optics.frame.lens_valid = false; }
+            }
+            self.check_error()?;
+            return Ok(true);
+        }
         if !appearance::supported(3001, c) {
             if edit.inherit { return Err("global defaults have no parent override".into()); }
             return Ok(false);
@@ -248,6 +270,7 @@ impl Renderer {
         self.glass_roughness = v.reflection_roughness;
         self.background_blur = v.background_blur;
         self.glass_dispersion = v.glass_dispersion;
+        self.blur_quality = v.blur_quality;
         self.glass_brightness = v.glass_brightness;
         self.ui_color = v.ui_color;
         self.ui_brightness = v.ui_brightness;
@@ -363,11 +386,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blur_quality_preserves_sparse_explicit_default_and_rejects_fractions() {
+        let c = Control::BlurQuality;
+        let mut values = PanelValues::default();
+        assert!(!global_settings_edits(&values).iter().any(|e| e.control == c));
+        for invalid in [0.0, 4.0, 1.5, 2.0001, f32::NAN, f32::INFINITY] {
+            let before = values;
+            assert!(apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::scalar(c, invalid)).is_err());
+            assert_eq!(values, before);
+        }
+        for quality in [1.0, 2.0, 3.0] {
+            apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::scalar(c, quality)).unwrap();
+            assert!(global_settings_edits(&values).contains(&PanelEdit::scalar(c, quality)));
+        }
+        assert!(apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::inherit(c)).unwrap());
+        assert_eq!(values.blur_quality, 2);
+        assert!(!global_settings_edits(&values).iter().any(|e| e.control == c));
+        assert_eq!(PanelValues::default().blur_quality, 2);
+    }
+
+    #[test]
     fn dispersion_keeps_zero_override_and_independent_defaults() {
         let c = Control::GlassDispersion;
         let mut global = PanelValues::default();
         let mut overrides = UiOverrides::default();
-        for invalid in [-0.01, 1.01, f32::NAN] {
+        for invalid in [f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
             assert!(apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, invalid)).is_err());
             assert!(apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(c, invalid)).is_err());
         }
@@ -636,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_controls_share_slider_bounds_without_snapping() {
+    fn saved_controls_preserve_finite_values_beyond_slider_bounds() {
         use Control::*;
         assert!(validate_global(PanelEdit::scalar(AntiAlias, 0.5)).is_err());
         let mut overrides = UiOverrides::default();
@@ -654,14 +697,14 @@ mod tests {
             let range = control_spec::slider_range(control).unwrap();
             assert_eq!((range.min, range.max), (min, max), "{control:?}");
             assert_ne!(range.constrain(off_step), Some(off_step), "{control:?}");
-            for value in [min, max, off_step] {
+            for value in [min, max, off_step, max + 0.01] {
                 assert!(validate_global(PanelEdit::scalar(control, value)).is_ok(), "{control:?}: {value}");
                 if let Some(id) = target {
                     overrides.set(id, control, value).unwrap();
                     assert_eq!(overrides.resolve(id, &global).get(control).to_bits(), value.to_bits());
                 }
             }
-            for value in [min - 0.01, max + 0.01, f32::NAN, f32::INFINITY] {
+            for value in [f32::NAN, f32::INFINITY] {
                 assert!(validate_global(PanelEdit::scalar(control, value)).is_err(), "{control:?}: {value}");
                 if let Some(id) = target {
                     assert!(overrides.set(id, control, value).is_err(), "{control:?}: {value}");

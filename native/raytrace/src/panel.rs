@@ -7,7 +7,7 @@ use crate::panel_layout::{Category, CATEGORIES, SECTION_COUNT, sections};
 // Keep the legacy discriminants as well as the keys in appearance.rs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
-pub enum Control { CurveBrightnessRamp, CurveWidthRamp, CurveSaturationRamp, ParticleBrightnessRamp, ParticleSizeRamp, ParticleSaturationRamp, Paused, CurveBrightness, CurveWidth, CurveSaturation, ParticleBrightness, ParticleSize, ParticleSaturation, MotionSpeed, AntiAlias, AaStrength, AaThreshold, AaRadius, Glass, EdgeWidth, GlassRed, GlassGreen, GlassBlue, Opacity, ReflectionStrength, ReflectionRoughness, BackgroundBlur, Exposure, Sharpen, UiRed, UiGreen, UiBlue, Defaults, Target, UiBrightness, GlassBrightness, GlassDispersion, UiLights, GlassReflections }
+pub enum Control { CurveBrightnessRamp, CurveWidthRamp, CurveSaturationRamp, ParticleBrightnessRamp, ParticleSizeRamp, ParticleSaturationRamp, Paused, CurveBrightness, CurveWidth, CurveSaturation, ParticleBrightness, ParticleSize, ParticleSaturation, MotionSpeed, AntiAlias, AaStrength, AaThreshold, AaRadius, Glass, EdgeWidth, GlassRed, GlassGreen, GlassBlue, Opacity, ReflectionStrength, ReflectionRoughness, BackgroundBlur, Exposure, Sharpen, UiRed, UiGreen, UiBlue, Defaults, Target, UiBrightness, GlassBrightness, GlassDispersion, UiLights, GlassReflections, BlurQuality }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PanelValues {
     pub ramps: RampSet,
@@ -19,12 +19,14 @@ pub struct PanelValues {
     pub glass_edge_width: f32, pub glass_color: [f32; 3], pub glass_opacity: f32, pub sharpen: f32,
     pub ui_brightness: f32, pub ui_color: [f32; 3], pub glass_brightness: f32,
     pub ui_lights: bool, pub glass_reflections: bool,
+    pub blur_quality: u32,
     /// Selected global or measured element target.
     pub target_index: u32,
     // Fields authored at this target (theme-sensitive fields for the global target).
     pub override_mask: u64,
 }
 impl PanelValues {
+    pub(crate) const BLUR_QUALITY_DEFAULT: u32 = 2;
     pub(crate) const BACKGROUND_BLUR_DEFAULT: f32 = 0.0;
     pub(crate) const GLASS_DISPERSION_DEFAULT: f32 = 0.5;
     pub(crate) fn has_override(&self, control: Control) -> bool { self.override_mask & control.bit() != 0 }
@@ -39,7 +41,7 @@ impl Default for PanelValues {
             background_blur: Self::BACKGROUND_BLUR_DEFAULT, glass_dispersion: Self::GLASS_DISPERSION_DEFAULT,
             exposure: 0.0, glass_edge_width: crate::scene::GLASS_EDGE_WIDTH_DEFAULT,
             glass_color: [1.0; 3], glass_opacity: 0.0, sharpen: 2.0, ui_brightness: 1.0, ui_color: [1.0; 3],
-            glass_brightness: 1.0, ui_lights: true, glass_reflections: true, target_index: 0, override_mask: 0 }
+            glass_brightness: 1.0, ui_lights: true, glass_reflections: true, blur_quality: Self::BLUR_QUALITY_DEFAULT, target_index: 0, override_mask: 0 }
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +130,7 @@ fn label(c: Control) -> &'static str { match c {
     Control::ReflectionRoughness => "反射粗糙度", Control::BackgroundBlur => "毛玻璃模糊", Control::GlassDispersion => "色散强度",
     Control::Exposure => "曝光", Control::Defaults => "恢复默认",
     Control::Target => "对象", Control::UiBrightness => "光源亮度", Control::UiRed => "光源颜色 R (倍率)", Control::UiGreen => "光源颜色 G (倍率)", Control::UiBlue => "光源颜色 B (倍率)", Control::GlassBrightness => "透射亮度",
-    Control::UiLights => "动态灯光", Control::GlassReflections => "玻璃反射",
+    Control::UiLights => "动态灯光", Control::GlassReflections => "玻璃反射", Control::BlurQuality => "模糊质量",
 } }
 fn value(c: Control, v: &PanelValues) -> f32 { match c {
     Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp => 0.0,
@@ -150,6 +152,7 @@ fn value(c: Control, v: &PanelValues) -> f32 { match c {
     Control::GlassBrightness => v.glass_brightness,
     Control::UiLights => v.ui_lights as u8 as f32,
     Control::GlassReflections => v.glass_reflections as u8 as f32,
+    Control::BlurQuality => v.blur_quality as f32,
 } }
 impl PanelValues { pub fn get(&self, control: Control) -> f32 { value(control, self) } }
 fn fraction(c: Control, v: f32) -> f32 {
@@ -474,6 +477,7 @@ impl Panel {
             self.set_target(next);
             return Some(PanelEdit::scalar(c, next as f32));
         }
+        if c == Control::BlurQuality && matches!(key, PanelKey::Delete) { return Some(PanelEdit::inherit(c)); }
         if values.target_index != 0 && matches!(key, PanelKey::Delete) && c != Control::Defaults { return Some(PanelEdit::inherit(c)); }
         let current = value(c, values);
         let next = if slider(c) {
@@ -550,6 +554,7 @@ impl Panel {
                 let (x, w) = track(size); let f = fraction(c, v);
                 let display = match c {
                     Control::GlassRed | Control::GlassGreen | Control::GlassBlue => format!("{:.0}", (v * 255.0).round()),
+                    Control::BlurQuality => match v as u32 { 1 => "低 · 4 taps", 3 => "高 · 16 taps", _ => "中 · 8 taps" }.into(),
                     Control::AaThreshold => format!("{v:.4}"),
                     Control::EdgeWidth => format!("{v:.3}"),
                     _ => format!("{v:.2}"),
@@ -830,7 +835,7 @@ mod numeric_tests {
             glass_opacity: 0.0, reflection_strength: 0.4, reflection_roughness: 0.1,
             background_blur: 0.0, glass_dispersion: 0.5, exposure: 0.0, sharpen: 2.0,
             ui_brightness: 1.0, ui_color: [1.0; 3], glass_brightness: 1.0,
-            ui_lights: true, glass_reflections: true, target_index: 0, override_mask: 0,
+            ui_lights: true, glass_reflections: true, blur_quality: 2, target_index: 0, override_mask: 0,
         });
     }
     #[test]
@@ -849,7 +854,7 @@ mod numeric_tests {
             Focus::Control(c) => Some(c), _ => None,
         }).collect();
         assert_eq!(controls, [Target, Exposure, UiBrightness, UiRed, UiGreen, UiBlue, Sharpen, AntiAlias,
-            AaStrength, AaThreshold, AaRadius, UiLights, GlassReflections]);
+            AaStrength, AaThreshold, AaRadius, UiLights, GlassReflections, BlurQuality]);
     }
     #[test]
     fn global_effects_toggle_by_click_and_keyboard() {
@@ -880,6 +885,21 @@ mod numeric_tests {
         values.target_index = 1;
         assert_eq!(p.key(PanelKey::Activate, false, &values, size), None);
         assert!(p.items().iter().all(|item| !matches!(item.focus, Focus::Control(UiLights | GlassReflections))));
+    }
+    #[test]
+    fn blur_quality_is_discrete_global_and_resettable() {
+        let size = (800, 1000);
+        let mut p = Panel::default(); p.toggle();
+        let values = PanelValues::default();
+        p.focus = Some(Focus::Control(Control::BlurQuality));
+        assert_eq!(p.key(PanelKey::Right, false, &values, size), Some(PanelEdit::scalar(Control::BlurQuality, 3.0)));
+        assert_eq!(p.key(PanelKey::Delete, false, &values, size), Some(PanelEdit::inherit(Control::BlurQuality)));
+        for i in 0..=100 {
+            let value = from_fraction(Control::BlurQuality, i as f32 / 100.0).unwrap();
+            assert!(matches!(value, 1.0 | 2.0 | 3.0));
+        }
+        p.target_index = 1;
+        assert!(p.items().iter().all(|item| item.focus != Focus::Control(Control::BlurQuality)));
     }
     #[test]
     fn compact_viewport_keeps_control_space() {

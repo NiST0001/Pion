@@ -1,6 +1,6 @@
 import type { CapabilityChange } from '../capability-settings'
 import type { ToolPermissionRules } from '../types'
-import type { QuestionSettings } from '../question-settings'
+import { validateQuestionSettings, type QuestionSettings } from '../question-settings'
 
 export const NATIVE_P4_CAPABILITY_OPERATIONS = ['snapshot', 'update', 'policy.get', 'policy.set', 'policy.reset', 'question.get', 'question.set', 'mode.get', 'yolo.set', 'plan.set'] as const
 export type NativeP4CapabilityOperation = typeof NATIVE_P4_CAPABILITY_OPERATIONS[number]
@@ -47,7 +47,7 @@ export function parseNativeP4CapabilityArgs(operation: string, value: unknown): 
     } else {
       record(c, ['type', 'id', 'enabled'])
       if (c.type !== 'toggle' || typeof c.enabled !== 'boolean' || typeof c.id !== 'string'
-        || !/^(?:tool:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|(?:mcp|skill|extension):[a-f0-9]{64})$/.test(c.id)
+        || !/^(?:tool:[A-Za-z0-9_][A-Za-z0-9_.-]*|(?:mcp|skill|extension):[a-f0-9]{64})$/.test(c.id)
         || ['tool:__proto__', 'tool:prototype', 'tool:constructor'].includes(c.id)) return invalid()
       change = { type: 'toggle', id: c.id, enabled: c.enabled }
     }
@@ -68,13 +68,12 @@ export function parseNativeP4CapabilityArgs(operation: string, value: unknown): 
   }
   if (operation === 'question.set') {
     const p = record(value, ['timeoutMinutes'])
-    if (p.timeoutMinutes !== null && (typeof p.timeoutMinutes !== 'number' || !Number.isInteger(p.timeoutMinutes) || p.timeoutMinutes < 1 || p.timeoutMinutes > 300)) return invalid()
-    return { timeoutMinutes: p.timeoutMinutes as number | null }
+    return validateQuestionSettings(p)
   }
   const enablingYolo = operation === 'yolo.set' && value !== null && typeof value === 'object'
     && Object.getOwnPropertyDescriptor(value, 'enabled')?.value === true
   const p = record(value, enablingYolo ? ['expectedBackendId', 'enabled', 'confirmed'] : ['expectedBackendId', 'enabled'])
-  if (typeof p.expectedBackendId !== 'string' || !p.expectedBackendId.length || p.expectedBackendId.length > 256
+  if (typeof p.expectedBackendId !== 'string' || !p.expectedBackendId.length
     || /[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(p.expectedBackendId)
     || typeof p.enabled !== 'boolean' || (enablingYolo && p.confirmed !== true)) return invalid()
   return { expectedBackendId: p.expectedBackendId, enabled: p.enabled, ...(enablingYolo ? { confirmed: true as const } : {}) }

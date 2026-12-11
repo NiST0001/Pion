@@ -95,9 +95,9 @@ export interface NativeHistoryResponses {
 
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
-const text = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0')
+  && keys.every(key => Object.hasOwn(value, key))
+const text = (value: unknown, _max: number): value is string =>
+  typeof value === 'string' && value.length > 0 && !value.includes('\0')
 const unsigned = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const target = (value: unknown): value is NativeHistoryTarget =>
@@ -124,11 +124,11 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
         ...(['cursor', 'limit', 'snapshotId'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))])
     || !target(p.target) || !sourceRevision(p.sourceRevision)
     || (page && !((p.before === null || unsigned(p.before)) && (p.limit === null
-      ? Object.hasOwn(p, 'transfer') : unsigned(p.limit) && p.limit >= 1 && p.limit <= 200)))) {
+      ? Object.hasOwn(p, 'transfer') : unsigned(p.limit) && p.limit >= 1)))) {
     throw new Error('Invalid native history parameters')
   }
   if (!page && ((Object.hasOwn(p, 'cursor') && (!unsigned(p.cursor) || (p.cursor > 0 && p.sourceRevision === null)))
-    || (Object.hasOwn(p, 'limit') && (!unsigned(p.limit) || p.limit < 1 || p.limit > 4096)))) {
+    || (Object.hasOwn(p, 'limit') && (!unsigned(p.limit) || p.limit < 1)))) {
     throw new Error('Invalid native history index cursor')
   }
   if (Object.hasOwn(p, 'snapshotId') && (!snapshotId(p.snapshotId) || p.sourceRevision === null)) {
@@ -154,8 +154,7 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
   }
   if (Object.hasOwn(p, 'liveProbes')) {
     const probes = p.liveProbes
-    if (!Array.isArray(probes) || probes.length > 256 || new Set(probes).size !== probes.length
-      || new TextEncoder().encode(JSON.stringify(probes)).length > 30_002
+    if (!Array.isArray(probes) || new Set(probes).size !== probes.length
       || !probes.every(item => typeof item === 'string' && (item.startsWith('sdk:')
         ? text(item.slice(4), 512) : item.startsWith('input:') && text(item.slice(6), 512)))) {
       throw new Error('Invalid native history live probes')

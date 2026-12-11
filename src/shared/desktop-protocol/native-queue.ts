@@ -1,5 +1,5 @@
 import { parseDesktopJson } from './handshake'
-import { isNativeAttachmentMimeType, NATIVE_ATTACHMENT_LIMITS } from './native-attachments'
+import { isNativeAttachmentMimeType } from './native-attachments'
 
 export const NATIVE_QUEUE_METHODS = ['queue.remove', 'queue.edit', 'queue.send'] as const
 export type NativeQueueMethod = typeof NATIVE_QUEUE_METHODS[number]
@@ -44,15 +44,15 @@ export interface NativeQueueResponse {
 }
 const fields = (value: unknown, keys: string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
-const text = (value: unknown, max: number): value is string =>
-  typeof value === 'string' && value.trim().length > 0 && value.length <= max && !value.includes('\0')
+  && keys.every(key => Object.hasOwn(value, key))
+const text = (value: unknown, _max: number): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && !value.includes('\0')
 const integer = (value: unknown, min: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min
 
 /** Raw JSON preserves duplicate decoded keys and canonical safe-integer tokens. */
 export function parseNativeQueueParams(method: NativeQueueMethod, raw: unknown): NativeQueueParameters {
-  const parsed = parseDesktopJson(raw, 24 * 1024)
+  const parsed = parseDesktopJson(raw, 1024 * 1024)
   const p = parsed.ok ? parsed.value : undefined
   if (!(NATIVE_QUEUE_METHODS as readonly string[]).includes(method)
     || !fields(p, ['target', 'queue'])
@@ -72,7 +72,7 @@ export function parseNativeQueueParams(method: NativeQueueMethod, raw: unknown):
 /** Copy only whitelisted opaque metadata. Never spread a retention result into G1. */
 export function projectNativeQueueEdit(value: NativeQueueEditPayload): NativeQueueEditPayload {
   if (!value || typeof value.text !== 'string'
-    || !Array.isArray(value.attachments) || value.attachments.length > NATIVE_ATTACHMENT_LIMITS.count) {
+    || !Array.isArray(value.attachments)) {
     throw new Error('Invalid retained queue edit')
   }
   const ids = new Set<string>()

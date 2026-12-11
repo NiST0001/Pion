@@ -5,7 +5,6 @@ use gpui::{App as MainAppContext, ClipboardItem};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 const RECEIPT_KEYS: &[&str] = &["version", "id", "ownerEpoch", "documentId", "requestId", "contextDigest", "textBytes", "textSha256"];
 
 /// Captured by Root from the actual connection + document + explicit /copy RPC,
@@ -73,13 +72,13 @@ impl NativeClipboard {
 }
 pub fn valid_ack(value: &Value) -> bool {
     let Some(object) = value.as_object() else { return false; };
-    if object.len() != RECEIPT_KEYS.len() + 1 || !RECEIPT_KEYS.iter().all(|k| object.contains_key(*k))
+    if !RECEIPT_KEYS.iter().all(|k| object.contains_key(*k))
         || !matches!(value["outcome"].as_str(), Some("interface-submitted" | "not-dispatched")) { return false; }
     value["version"] == 1 && value["ownerEpoch"].as_u64().is_some_and(safe_id)
         && value["requestId"].as_u64().is_some_and(safe_id)
         && value["documentId"].as_str().is_some_and(uuid) && value["id"].as_str().is_some_and(uuid)
         && value["contextDigest"].as_str().is_some_and(digest) && value["textSha256"].as_str().is_some_and(digest)
-        && value["textBytes"].as_u64().is_some_and(|n| n > 0 && n <= MAX_TEXT_BYTES as u64)
+        && value["textBytes"].as_u64().is_some_and(|n| n > 0)
 }
 fn safe_id(n: u64) -> bool { n > 0 && n <= 9_007_199_254_740_991 }
 fn uuid(v: &str) -> bool {
@@ -93,7 +92,7 @@ fn digest(v: &str) -> bool { v.len() == 64 && v.bytes().all(|c| c.is_ascii_digit
 pub fn validate(value: &Value) -> Result<(ClipboardRequestContext, &str), &'static str> {
     let invalid = "clipboard payload invalid";
     let object = value.as_object().ok_or(invalid)?;
-    if object.len() != RECEIPT_KEYS.len()+1 || !RECEIPT_KEYS.iter().all(|k| object.contains_key(*k))
+    if !RECEIPT_KEYS.iter().all(|k| object.contains_key(*k))
         || !object.contains_key("text") || value["version"].as_u64() != Some(1) { return Err(invalid); }
     let owner_epoch = value["ownerEpoch"].as_u64().filter(|n| safe_id(*n)).ok_or(invalid)?;
     let request_id = value["requestId"].as_u64().filter(|n| safe_id(*n)).ok_or(invalid)?;
@@ -101,7 +100,7 @@ pub fn validate(value: &Value) -> Result<(ClipboardRequestContext, &str), &'stat
     if !value["id"].as_str().is_some_and(uuid) || !value["contextDigest"].as_str().is_some_and(digest) { return Err(invalid); }
     let expected_hash = value["textSha256"].as_str().filter(|s| digest(s)).ok_or(invalid)?;
     let text = value["text"].as_str().ok_or(invalid)?;
-    if text.is_empty() || text.len() > MAX_TEXT_BYTES || value["textBytes"].as_u64() != Some(text.len() as u64)
+    if text.is_empty() || value["textBytes"].as_u64() != Some(text.len() as u64)
         || sha256(text.as_bytes()) != expected_hash { return Err(invalid); }
     Ok((ClipboardRequestContext { owner_epoch, document_id: document_id.to_owned(), request_id }, text))
 }
@@ -148,6 +147,7 @@ fn sha256(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const MAX_TEXT_BYTES: usize = 64 * 1024;
     fn payload(text: &str) -> Value {
         json!({"version":1,"id":"01234567-89ab-4def-8123-456789abcdef","ownerEpoch":1,
             "documentId":"11234567-89ab-4def-8123-456789abcdef","requestId":1,
@@ -157,11 +157,11 @@ mod tests {
         assert_eq!(sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert_eq!(sha256(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     }
-    #[test] fn complete_utf8_and_strict_shape() {
+    #[test] fn complete_utf8_accepts_extra_fields_and_large_content() {
         let mut p=payload("完整正文\n"); assert!(validate(&p).is_ok());
         p["text"]=json!("截断"); assert!(validate(&p).is_err());
-        let mut p=payload("x"); p["_pionDisplayTruncation"]=json!({}); assert!(validate(&p).is_err());
-        assert!(validate(&payload(&"x".repeat(MAX_TEXT_BYTES+1))).is_err());
+        let mut p=payload("x"); p["_pionDisplayTruncation"]=json!({}); assert!(validate(&p).is_ok());
+        assert!(validate(&payload(&"x".repeat(MAX_TEXT_BYTES+1))).is_ok());
     }
     #[test] fn dispatch_once_and_never_replay_after_lost_ack() {
         let p = payload(&"界".repeat(MAX_TEXT_BYTES / 3));

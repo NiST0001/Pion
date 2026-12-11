@@ -66,14 +66,18 @@ export type AgentDomainRequest = { [M in keyof AgentDomainParameters]:
   { kind: 'request'; id: number; method: M; params: AgentDomainParameters[M] }
 }[keyof AgentDomainParameters]
 export interface AgentRequest { kind: 'request'; id: number; method: AgentMethod; params: unknown }
+/** Private G1 continuation of one encoded response; sequence starts at zero. */
+export interface AgentResponseChunk { kind: 'response-chunk'; id: number; sequence: number; done: boolean; data: string }
+/** Negotiated eventChunks continuation; eventSequence is the original event sequence. */
+export interface AgentEventChunk { kind: 'event-chunk'; eventSequence: number; sequence: number; done: boolean; data: string }
 export const AGENT_HELLO = JSON.stringify({ kind: 'desktop-hello', bootstrap: 1,
   versions: [{ major: 1, minor: 0, supported: ['control', 'agent'], required: ['control', 'agent'] }] })
 
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+  && keys.every(key => Object.hasOwn(value, key))
 function displayLayoutEdit(value: unknown): value is AgentDomainParameters['display.layout.set'] {
-  if (!fields(value, ['expected', 'next']) || Buffer.byteLength(JSON.stringify(value)) > 8192
+  if (!fields(value, ['expected', 'next'])
     || !fields(value.expected, ['layout', 'visibility'])) return false
   const { layout, visibility } = value.expected
   if (!optionalFields(visibility, [], DOCK_PANELS)
@@ -84,14 +88,14 @@ function displayLayoutEdit(value: unknown): value is AgentDomainParameters['disp
       && isDeepStrictEqual(value.next, parseNativeDockEdit(value.next))
   } catch { return false }
 }
-const text = (value: unknown, max = 4096): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= max && !value.includes('\0')
+const text = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && !value.includes('\0')
 const optionalCwd = (p: unknown): boolean => p === null || (fields(p, ['cwd']) && text(p.cwd))
 const resolution = (value: unknown): value is ToolPermissionResolution =>
   value === 'deny' || value === 'allow-once' || value === 'allow-session' || value === 'allow-project'
 const response = (value: unknown): value is ExtensionUiResponse =>
-  (fields(value, ['value']) && typeof value.value === 'string' && value.value.length <= 12000)
-  || (fields(value, ['customAnswer']) && text(value.customAnswer, 12000) && value.customAnswer.trim().length > 0)
+  (fields(value, ['value']) && typeof value.value === 'string')
+  || (fields(value, ['customAnswer']) && text(value.customAnswer) && value.customAnswer.trim().length > 0)
   || (fields(value, ['confirmed']) && typeof value.confirmed === 'boolean')
   || (fields(value, ['cancelled']) && value.cancelled === true)
 const rules = (value: unknown): value is Partial<ToolPermissionRules> | null => {
@@ -105,22 +109,21 @@ const capabilityUpdate = (v: unknown): v is CapabilitySettingsUpdate => {
   const p = v as Record<string, unknown>
   if (!(fields(p, ['expectedRevision', 'catalogueRevision', 'change']) || fields(p, ['cwd', 'expectedRevision', 'catalogueRevision', 'change']))
     || ('cwd' in p && !text(p.cwd)) || typeof p.expectedRevision !== 'number' || !Number.isSafeInteger(p.expectedRevision)
-    || p.expectedRevision < 0 || !text(p.catalogueRevision, 512)) return false
+    || p.expectedRevision < 0 || !text(p.catalogueRevision)) return false
   const c = p.change
   return (fields(c, ['type', 'preset']) && c.type === 'preset' && ['minimal', 'standard', 'no-skills'].includes(c.preset as string))
-    || (fields(c, ['type', 'id', 'enabled']) && c.type === 'toggle' && text(c.id, 512) && typeof c.enabled === 'boolean')
+    || (fields(c, ['type', 'id', 'enabled']) && c.type === 'toggle' && text(c.id) && typeof c.enabled === 'boolean')
 }
-const optionalFields = (value: unknown, required: readonly string[], optional: readonly string[]): value is Record<string, unknown> =>
+const optionalFields = (value: unknown, required: readonly string[], _optional: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
   && required.every(key => Object.hasOwn(value, key))
-  && Object.keys(value).every(key => required.includes(key) || optional.includes(key))
 const verificationOptions = (value: unknown): value is StartVerificationOptions => {
   if (!optionalFields(value, [], ['kinds', 'sessionPath', 'sourceRunId', 'repairAttempt'])) return false
   return (!('kinds' in value) || (Array.isArray(value.kinds) && value.kinds.length <= 4
     && value.kinds.every(kind => ['typecheck', 'lint', 'test', 'build'].includes(kind))
     && new Set(value.kinds).size === value.kinds.length))
     && (!('sessionPath' in value) || text(value.sessionPath))
-    && (!('sourceRunId' in value) || text(value.sourceRunId, 512))
+    && (!('sourceRunId' in value) || text(value.sourceRunId))
     && (!('repairAttempt' in value) || (typeof value.repairAttempt === 'number'
       && Number.isSafeInteger(value.repairAttempt) && value.repairAttempt >= 0))
 }
@@ -136,7 +139,7 @@ function agentTokenRules(envelope: unknown): DesktopJsonTokenRules | undefined {
   if (envelope.method === 'reading.set') return {
     number(path, value) {
       if (path.length === 3 && path[0] === 'params' && path[1] === 'position' && path[2] === 'offset') {
-        return Number.isFinite(value) && !Object.is(value, -0) && Math.abs(value) <= 10_000_000
+        return Number.isFinite(value) && !Object.is(value, -0)
       }
     }
   }
@@ -148,11 +151,37 @@ function agentTokenRules(envelope: unknown): DesktopJsonTokenRules | undefined {
   }
 }
 
+/** Additional cached-source bits in pion:display-invalidated. Consumers reread
+ * only the corresponding existing caches, without invoking mutations. */
+export const AGENT_CACHED_DISPLAY_DOMAINS: Readonly<Record<string, number>> = Object.freeze({
+  'pion:git-snapshot': 16,
+  'pion:verification-runs': 32,
+  'pion:native-generated-image': 64
+})
+
+/** The event never entered the transport output queue. Its capability owner may
+ * settle this attempt as not-dispatched; this says nothing about prior events. */
+export class AgentEventNotDispatchedError extends Error {}
+export class AgentRequestParameterError extends Error {
+  constructor(readonly requestId: number, options?: ErrorOptions) { super('Invalid agent parameters', options) }
+}
 export function parseAgentRequest(input: string): AgentRequest {
   const parsed = parseDesktopJson(input, 1024 * 1024, agentTokenRules)
+  if (!parsed.ok) {
+    // Keep canonical envelope identity checks while distinguishing a parameter
+    // numeric rejection from broken JSON/framing. Duplicate keys remain invalid.
+    const envelope = parseDesktopJson(input, 1024 * 1024, () => ({
+      number: path => path[0] === 'params' ? true : undefined
+    }))
+    const value = envelope.ok ? envelope.value : undefined
+    if (fields(value, ['kind', 'id', 'method', 'params']) && value.kind === 'request'
+      && typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
+      && AGENT_METHODS.includes(value.method as AgentMethod)) throw new AgentRequestParameterError(value.id)
+  }
   const v = parsed.ok ? parsed.value : undefined
   if (!fields(v, ['kind', 'id', 'method', 'params']) || v.kind !== 'request' || typeof v.id !== 'number'
     || !Number.isSafeInteger(v.id) || v.id < 1 || !AGENT_METHODS.includes(v.method as AgentMethod)) throw new Error('Invalid agent request')
+  try {
   if (NATIVE_TEXT_METHODS.includes(v.method as NativeTextMethod)) {
     parseNativeTextParams(v.method as NativeTextMethod, JSON.stringify(v.params))
     return v as unknown as AgentRequest
@@ -207,10 +236,10 @@ export function parseAgentRequest(input: string): AgentRequest {
     case 'display.favorite.set': parseNativeDisplayFavoriteSetParams(JSON.stringify(p)); valid = true; break
     case 'reading.get': case 'reading.set': parseNativeReadingParams(v.method, JSON.stringify(p)); valid = true; break
     case 'pending.target': valid = fields(p, ['kind', 'requestId', 'cwd', 'sessionPath'])
-      && (p.kind === 'permission' || p.kind === 'question') && text(p.requestId, 512)
+      && (p.kind === 'permission' || p.kind === 'question') && text(p.requestId)
       && text(p.cwd) && text(p.sessionPath); break
-    case 'permission.resolve': valid = fields(p, ['requestId', 'resolution']) && text(p.requestId, 512) && resolution(p.resolution); break
-    case 'question.resolve': valid = fields(p, ['requestId', 'response']) && text(p.requestId, 512) && response(p.response); break
+    case 'permission.resolve': valid = fields(p, ['requestId', 'resolution']) && text(p.requestId) && resolution(p.resolution); break
+    case 'question.resolve': valid = fields(p, ['requestId', 'response']) && text(p.requestId) && response(p.response); break
     case 'question.settings.set':
       try { validateQuestionSettings(p); valid = fields(p, ['timeoutMinutes']) } catch { valid = false }
       break
@@ -223,10 +252,11 @@ export function parseAgentRequest(input: string): AgentRequest {
       && (!('cwd' in p) || text(p.cwd)) && (!('sessionPath' in p) || text(p.sessionPath))); break
     case 'verification.start': valid = optionalFields(p, ['cwd'], ['options']) && text(p.cwd)
       && (!('options' in p) || verificationOptions(p.options)); break
-    case 'verification.cancel': valid = fields(p, ['runId']) && text(p.runId, 512); break
+    case 'verification.cancel': valid = fields(p, ['runId']) && text(p.runId); break
   }
   if (!valid) throw new Error('Invalid agent parameters')
   return v as unknown as AgentRequest
+  } catch (cause) { throw new AgentRequestParameterError(v.id as number, { cause }) }
 }
 export function isAgentAccept(input: string): boolean {
   const parsed = parseDesktopJson(input)

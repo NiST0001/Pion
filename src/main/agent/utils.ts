@@ -11,7 +11,7 @@ export async function pathExists(path: string): Promise<boolean> {
 }
 
 export function safeExternalUrl(value: unknown): string | null {
-  if (typeof value !== 'string' || value.length > 4_096) return null
+  if (typeof value !== 'string') return null
   try {
     const url = new URL(value)
     return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null

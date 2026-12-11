@@ -25,6 +25,7 @@ pub(crate) struct WallpaperEditor {
     active: bool,
     status: Option<String>,
     topbar_inset: Pixels,
+    embedded: bool,
     palette: NativePalette,
     started: Instant,
     hover: [ScalarTransition; RESET_BUTTON + 1],
@@ -35,7 +36,7 @@ impl WallpaperEditor {
         Self {
             svg: cx.new(|cx| InputState::new(window, cx).placeholder("/完整/本机风景.svg")),
             dawn_seed: cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_DAWN_SEED.to_string())),
-            choice: Choice::Dawn, active: false, status: None, topbar_inset: px(0.),
+            choice: Choice::Dawn, active: false, status: None, topbar_inset: px(0.), embedded: false,
             palette: if forced_colors { NativePalette::Contrast } else { NativePalette::Tidal },
             started: Instant::now(), hover: std::array::from_fn(|_| ScalarTransition::new(0.)),
         }
@@ -43,6 +44,13 @@ impl WallpaperEditor {
     pub(crate) fn set_active(&mut self, active: bool) {
         self.active = active;
         if !active { self.hover = std::array::from_fn(|_| ScalarTransition::new(0.)); }
+    }
+    /// Share the PreferencesPanel scroller while retaining the same inputs and drafts.
+    pub(crate) fn set_embedded(&mut self, embedded: bool, cx: &mut Context<Self>) {
+        if self.embedded != embedded {
+            self.embedded = embedded;
+            cx.notify();
+        }
     }
     pub(crate) fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
         if self.topbar_inset == inset { return; }
@@ -133,7 +141,6 @@ impl Render for WallpaperEditor {
             Some(|radius| surface(SurfaceLevel::Raised, radius).into_any_element()));
         let input = field(self.visible_input());
         let form = div().flex().flex_col().gap_3().pr(px(24.))
-            .child("主题（暂未开放）")
             .child(div().mt(px(12.)).text_size(px(20.)).child("背景"))
             .child(choices)
             .when(self.choice == Choice::Dawn, |body| body
@@ -163,6 +170,9 @@ impl Render for WallpaperEditor {
                         cx.emit(settings);
                     }))))
             .when_some(self.status.clone(), |body, status| body.child(status));
+        if self.embedded {
+            return form.w_full().into_any_element();
+        }
         // Keep the original title/form spacing within the scrollable body.
         let body = div().flex().flex_col().pt(px(24.))
             .child(div().min_h(px(48.)).text_size(px(24.))
@@ -170,7 +180,7 @@ impl Render for WallpaperEditor {
                 .child("外观"))
             .child(form);
         div().id("wallpaper-editor").size_full().flex().flex_col().overflow_y_scroll()
-            .child(panel_style::scroll_body(self.topbar_inset, body))
+            .child(panel_style::scroll_body(self.topbar_inset, body)).into_any_element()
     }
 }
 

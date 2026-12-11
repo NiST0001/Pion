@@ -68,7 +68,15 @@ test('argv uses checked package identities, paired library roots and independent
   assert.ok(!command.argv.includes('--notification-executable'))
   const incomplete = manifestFixture()
   incomplete.files = incomplete.files.filter(file => !file.path.endsWith('/pi-ai/package.json'))
-  assert.throws(() => nativeLaunchCommand(prepareNativeLaunch(roots), incomplete), /Missing explicit.*pi-ai\/package\.json/)
+  assert.ok(!nativeLaunchCommand(prepareNativeLaunch(roots), incomplete).argv.includes('--catalog-ai-root'))
+})
+
+test('SDK pins and administrative release evidence stay outside ordinary launch argv', () => {
+  const manifest = manifestFixture()
+  manifest.sdk = { version: 'future-sdk', hostPatchVersion: 99 }
+  manifest.blockers = []
+  manifest.release = 'local-only'
+  assert.equal(nativeLaunchCommand(roots, manifest).executable, '/synthetic/candidate/bin/pion-native')
 })
 
 test('interactive helpers require explicit mode, candidate P6 identity and helper path', () => {
@@ -107,15 +115,16 @@ test('execution checks before spawn, preserves original child and observes actua
   assert.equal(running.stop, undefined); assert.equal(running.kill, undefined)
 })
 
-test('missing exit, signal and stream error remain unknown after actual child closure', async () => {
-  for (const variant of ['missing-exit', 'signal', 'stream-error']) {
+test('missing exit, signal and stream error fail only the closed process', async () => {
+  for (const variant of ['missing-exit', 'signal', 'stream-error', 'nonzero', 'spawn-error']) {
     const fake = dependencies(), running = await launchNativeCandidate(roots, fake.options)
     if (variant !== 'missing-exit') fake.child.emit('exit', variant === 'signal' ? null : 0, variant === 'signal' ? 'SIGTERM' : null)
     if (variant === 'stream-error') fake.child.stdio[1].emit('error', Object.assign(new Error('private text'), { code: 'EIO' }))
-    fake.child.emit('close', 0, null)
+    if (variant === 'spawn-error') fake.child.emit('error', Object.assign(new Error('private text'), { code: 'ENOENT' }))
+    fake.child.emit('close', variant === 'nonzero' ? 1 : 0, null)
     for (const stream of fake.child.stdio.slice(1)) stream.emit('close')
     const result = await running.settled
-    assert.equal(result.status, 'unknown'); assert.equal(result.release, 'blocked')
+    assert.equal(result.status, 'failed'); assert.equal(result.release, 'blocked')
     assert.ok(!JSON.stringify(result).includes('private text'))
   }
 })

@@ -153,7 +153,6 @@ export class AppSettings implements SessionModelPreferenceStore {
       if (next === this.settings) return
       await writeAtomicJson(this.filePath, next, assertCurrent)
       this.settings = next
-      assertCurrent()
     })
   }
 

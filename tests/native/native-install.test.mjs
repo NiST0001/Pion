@@ -38,20 +38,21 @@ test('uninstall remains Linux-only and rejects unsupported platforms before IO',
 })
 
 // All paths and descriptors below are synthetic; no filesystem operations occur.
-function maintenanceIO({ lockError, lockCloseError, prefixFile = false } = {}) {
+function maintenanceIO({ lockError, lockCloseError, lockWriteError, prefixFile = false } = {}) {
   const calls = []
   let lockCloses = 0
   const stat = directory => ({ isDirectory: () => directory, isSymbolicLink: () => false })
   const io = {
-    lstat: async path => { calls.push(['lstat', path]); return stat(!(prefixFile && path === options.prefix)) },
+    lstat: async path => { calls.push(['lstat', path]); return path.endsWith('.native-maintenance.lock')
+      ? { isFile: () => true, dev: 1, ino: 2 } : stat(!(prefixFile && path === options.prefix)) },
     realpath: async path => path,
     mkdir: async path => { calls.push(['mkdir', path]); throw Object.assign(new Error('exists'), { code: 'EEXIST' }) },
     open: async (path, flags) => {
       calls.push(['open', path, flags])
       if (path.endsWith('.native-maintenance.lock')) {
         if (lockError) throw Object.assign(new Error('exists'), { code: 'EEXIST' })
-        return { writeFile: async () => {}, sync: async () => {}, stat: async () => ({ dev: 1, ino: 2 }),
-          close: async () => { lockCloses++; if (lockCloseError) throw new Error('close unknown') } }
+        return { writeFile: async () => { if (lockWriteError) throw lockWriteError }, sync: async () => {}, stat: async () => ({ dev: 1, ino: 2 }),
+          close: async () => { lockCloses++; if (lockCloseError) throw lockCloseError } }
       }
       return { sync: async () => {}, close: async () => {} }
     },
@@ -109,15 +110,35 @@ test('different candidate architecture refuses application before creating the p
   assert.equal(mock.calls.some(([op]) => op === 'mkdir' || op === 'open'), false)
 })
 
-test('unknown lock close keeps lock and descriptor; later calls refuse without retry', async () => {
-  const mock = maintenanceIO({ lockCloseError: true })
+test('settled lock close errors release the owned marker and allow explicit maintenance', async () => {
+  const mock = maintenanceIO({ lockCloseError: Object.assign(new Error('explicit close unknown'), { closeUnknown: true }) })
   const installer = createNativeInstaller({ io: mock.io, platform: 'linux', checkCandidate: candidateOK })
   await assert.rejects(installer.install(options), { closeUnknown: true })
   const count = mock.calls.length
   await assert.rejects(installer.upgrade(options))
-  assert.equal(mock.calls.length, count)
-  assert.equal(mock.lockCloses(), 1)
-  assert.equal(mock.calls.some(([op]) => op === 'unlink'), false)
+  assert.ok(mock.calls.length > count)
+  assert.equal(mock.lockCloses(), 2)
+  assert.equal(mock.calls.filter(([op]) => op === 'unlink').length, 2)
+})
+
+test('ordinary lock close rejection ends only that operation and allows later maintenance', async () => {
+  const failure = new Error('ordinary close failure')
+  const mock = maintenanceIO({ lockCloseError: failure })
+  const installer = createNativeInstaller({ io: mock.io, platform: 'linux', checkCandidate: candidateOK })
+  await assert.rejects(installer.install(options), error => error === failure)
+  const count = mock.calls.length
+  await assert.rejects(installer.upgrade(options))
+  assert.ok(mock.calls.length > count, 'the next explicit operation reaches IO')
+  assert.equal(failure.closeUnknown, undefined)
+})
+
+test('partial marker write retains acquired inode proof and leaves later maintenance usable', async () => {
+  const mock = maintenanceIO({ lockWriteError: new Error('partial write') })
+  const installer = createNativeInstaller({ io: mock.io, platform: 'linux', checkCandidate: candidateOK })
+  await assert.rejects(installer.install(options), /partial write/)
+  await assert.rejects(installer.upgrade(options), /partial write/)
+  assert.equal(mock.lockCloses(), 2)
+  assert.equal(mock.calls.filter(([op]) => op === 'unlink').length, 2)
 })
 
 const manifestName = 'native-runtime.manifest.json'

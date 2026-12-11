@@ -36,7 +36,7 @@ it('uses the injected loader lazily and preserves unavailable errors without a d
   await h.service.shutdown()
 })
 
-it('retains contiguous flush deltas and exposes segment/character gaps without inventing sequences', async () => {
+it('retains all contiguous flush deltas without segment or character loss', async () => {
   vi.useFakeTimers()
   const h = setup(), terminal = await h.open(0)
   expect(h.service.readSince(1, terminal.id, 0)).toMatchObject({ sequence: 0, data: '', reset: true, lostOutput: false })
@@ -51,18 +51,18 @@ it('retains contiguous flush deltas and exposes segment/character gaps without i
     h.processes[0].data?.('x')
     h.service.snapshot(1, terminal.id)
   }
-  expect(h.service.readSince(1, terminal.id, delta.sequence)).toMatchObject({ reset: true, lostOutput: true })
-  // Two individually complete updates exceed the aggregate character budget.
+  expect(h.service.readSince(1, terminal.id, delta.sequence)).toMatchObject({ data: 'x'.repeat(129), reset: false, lostOutput: false })
+  // Large updates retain their original sequence and complete bytes.
   const before = h.service.snapshot(1, terminal.id).sequence
   h.processes[0].data?.('a'.repeat(150000)); h.service.snapshot(1, terminal.id)
   h.processes[0].data?.('b'.repeat(150000)); h.service.snapshot(1, terminal.id)
-  expect(h.service.readSince(1, terminal.id, before)).toMatchObject({ reset: true, lostOutput: true })
+  expect(h.service.readSince(1, terminal.id, before)).toMatchObject({ data: 'a'.repeat(150000) + 'b'.repeat(150000), reset: false, lostOutput: false })
   const latest = h.service.snapshot(1, terminal.id).sequence
   expect(h.service.readSince(1, terminal.id, latest - 1)).toMatchObject({ data: 'b'.repeat(150000), reset: false, lostOutput: false })
-  expect(h.service.readSince(1, terminal.id, 0)).toMatchObject({ reset: true, lostOutput: true })
-  // Pending truncation is a gap even if its real sequence is contiguous.
+  expect(h.service.readSince(1, terminal.id, 0)).toMatchObject({ reset: true, lostOutput: false })
+  // A single large pending flush is still one complete real update.
   h.processes[0].data?.('c'.repeat(400000))
-  expect(h.service.readSince(1, terminal.id, latest)).toMatchObject({ reset: true, lostOutput: true })
+  expect(h.service.readSince(1, terminal.id, latest)).toMatchObject({ data: 'c'.repeat(400000), reset: false, lostOutput: false })
   const truncated = h.service.snapshot(1, terminal.id).sequence
   h.processes[0].data?.('recovered')
   expect(h.service.readSince(1, terminal.id, truncated)).toMatchObject({ data: 'recovered', reset: false, lostOutput: false })
@@ -70,17 +70,16 @@ it('retains contiguous flush deltas and exposes segment/character gaps without i
   expect(h.service.readSince(1, terminal.id, truncated + 1)).toMatchObject({ sequence: truncated + 2, data: '', reset: false, lostOutput: false, exitCode: 3 })
 })
 
-it('retains 8 live closing slots, joins actual exit, and keeps 8 independent exited LRU snapshots', async () => {
+it('allows explicit terminals beyond eight while joining exit and caching eight exited snapshots', async () => {
   const h = setup()
   const live = []
   for (let i = 0; i < 8; i++) live.push(await h.open(i))
   let closed = false
   const closing = h.service.closeAndWait(1, live[0].id).then(() => { closed = true })
-  await expect(h.open(8)).rejects.toThrow(/8/)
+  await expect(h.open(8)).resolves.toMatchObject({ cwd: resolve('/native-8') })
   await Promise.resolve()
   expect(closed).toBe(false)
   h.processes[0].exit?.({ exitCode: 0 }); await closing
-  await h.open(8)
   for (const p of h.processes.slice(1)) p.exit?.({ exitCode: 0 })
   const oldest = h.service.snapshots(1)[0]
   h.service.snapshot(1, oldest.id) // Refresh replay LRU.

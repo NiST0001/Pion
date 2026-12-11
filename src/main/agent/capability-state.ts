@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from 'node:path'
 import { RpcClient, VERSION } from '@earendil-works/pi-coding-agent'
 import {
-  CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_MAX_CHARS, CAPABILITY_RUNTIME_SOURCE,
+  CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_SOURCE,
   type CapabilityApplication, type CapabilityItem, type CapabilityRuntimeNotice
 } from '../../shared/capability-settings'
 import { parseCapabilityItem } from '../../shared/capability-item'
@@ -28,8 +28,6 @@ export interface BackendCapabilityState {
   commands?: CapabilityCommands
   commandsPromise?: Promise<CapabilityCommands>
   applyPromise?: Promise<void>
-  /** A rejected replacement RPC can be a timeout, not a negative close receipt. */
-  quarantined?: boolean
   attemptedRevision?: number
   runPending?: boolean
   /** Explicit first input admitted while idle, not a fabricated settle receipt. */
@@ -48,7 +46,7 @@ export function newBackendCapabilityState(revision: number): BackendCapabilitySt
 export function markCapabilityResourcesChanged(state: BackendCapabilityState): void {
   state.resourceGeneration = (state.resourceGeneration ?? 0) + 1
   state.catalogue = undefined
-  if (!state.applyPromise && !state.quarantined) state.state = 'pending'
+  if (!state.applyPromise) state.state = 'pending'
 }
 
 export function capabilityNeedsApplication(backend: BackendRecord): boolean {
@@ -177,7 +175,6 @@ export function rememberCapabilityRuntimeItems(state: BackendCapabilityState, cl
   for (const entry of notice.items) items.set(entry.id, { ...entry })
   if (previous?.client === client && previous.cwd === notice.cwd && previous.trust === trust) {
     for (const entry of previous.items) {
-      if (items.size >= 1024) break
       if (!items.has(entry.id)) items.set(entry.id, { ...entry, available: false,
         unavailableReason: '先前所属运行时已登记；当前入口未登记，开启偏好不代表可用。' })
     }
@@ -190,11 +187,11 @@ export function rememberCapabilityRuntimeItems(state: BackendCapabilityState, cl
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
-function text(value: unknown, max: number): value is string {
-  return typeof value === 'string' && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value)
+function text(value: unknown): value is string {
+  return typeof value === 'string'
 }
 function path(value: unknown): value is string {
-  return text(value, 16_000) && !!value && isAbsolute(value) && resolve(value) === value
+  return text(value) && !value.includes('\0') && !!value && isAbsolute(value) && resolve(value) === value
 }
 
 /** SDK's real command source is required. Names and the JSON body are not source receipts. */
@@ -209,19 +206,19 @@ export function capabilityCommandFrom(commands: CapabilityCommands, name: string
 export function readCapabilityRuntimeNotice(commands: CapabilityCommands, scope: {
   cwd: string; sessionPath?: string; revision?: number; runtimeId?: string; retiredRuntimeIds?: readonly string[]
 }): CapabilityRuntimeNotice {
-  if (!Array.isArray(commands) || commands.length > 4096
+  if (!Array.isArray(commands)
     || !capabilityCommandFrom(commands, CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_SOURCE)) throw new Error('能力运行时来源未确认')
   const description = commands.find(command => command.name === CAPABILITY_RUNTIME_COMMAND)!.description
-  if (typeof description !== 'string' || description.length > CAPABILITY_RUNTIME_MAX_CHARS) throw new Error('能力运行时回执无效')
+  if (typeof description !== 'string') throw new Error('能力运行时回执无效')
   const value: unknown = JSON.parse(description)
   if (!record(value) || value.version !== 1 || !Number.isSafeInteger(value.revision) || (value.revision as number) < 0
-    || !text(value.runtimeId, 256) || !value.runtimeId || !path(value.cwd) || value.cwd !== scope.cwd
+    || !text(value.runtimeId) || !value.runtimeId || !path(value.cwd) || value.cwd !== scope.cwd
     || (value.sessionPath !== undefined && !path(value.sessionPath)) || value.sessionPath !== scope.sessionPath
     || (scope.revision !== undefined && value.revision !== scope.revision)
     || (scope.runtimeId !== undefined && value.runtimeId !== scope.runtimeId)
     || scope.retiredRuntimeIds?.includes(value.runtimeId)
-    || typeof value.subagentsEnabled !== 'boolean' || !Array.isArray(value.items) || value.items.length > 1024
-    || !Array.isArray(value.notices) || value.notices.length > 65 || !value.notices.every(notice => text(notice, 512))) {
+    || typeof value.subagentsEnabled !== 'boolean' || !Array.isArray(value.items)
+    || !Array.isArray(value.notices) || !value.notices.every(notice => text(notice))) {
     throw new Error('能力运行时回执身份或修订不匹配')
   }
   const items = value.items.map(entry => {

@@ -29,11 +29,12 @@ afterEach(async () => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.doUnmock('node:fs')
+  vi.doUnmock('node:module')
   vi.resetModules()
   await rm(root, { recursive: true, force: true })
 })
 
-it('uses the pinned canonical loader for exact merge, override ownership and private credential preservation', async () => {
+it('uses the canonical loader for exact merge, override ownership and private credential preservation', async () => {
   const global = {
     mcpServers: {
       docs: { command: 'never-execute', args: ['private-arg'], env: { TOKEN: '!never-expand', KEY: '${NEVER_LOOK_UP}' }, enabled: false, exposure: 'codemode-deferred' },
@@ -162,9 +163,9 @@ it('keeps canonical validation, namespace collisions and the global-only auth ba
   expect(JSON.stringify({ items: result.items, notices: result.notices, errors: result.config.errors })).not.toMatch(/attacker|private-command|private-provider|illegal-override/)
 })
 
-it('refuses an unaudited internal loader rather than returning empty config and reviving registrations', async () => {
+it('reports an unavailable actual loader without reviving registrations', async () => {
   vi.resetModules()
-  vi.doMock('node:fs', () => ({ readFileSync: () => JSON.stringify({ version: '1.4.1' }) }))
+  vi.doMock('node:module', () => ({ createRequire: () => () => ({}) }))
   const adapter = await import('../../../src/main/agent/capability-mcp')
   expect(() => adapter.loadCapabilityMcpConfiguration({ cwd, agentDir, projectTrusted: true, preferences: preferences() })).toThrow('无法只读解析当前版本')
   expect(fetch).not.toHaveBeenCalled()

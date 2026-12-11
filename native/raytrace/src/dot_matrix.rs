@@ -13,8 +13,8 @@ fn validate_color(width: u32, height: u32, rgba: &[u8], limit: u32) -> Result<u3
     let stride = width.checked_mul(4).ok_or("SVG canvas RGBA stride overflow")?;
     let bytes = u64::from(stride) * u64::from(height);
     if width == 0 || height == 0 || width > limit || height > limit
-        || bytes > 16 * 1024 * 1024 || u64::try_from(rgba.len()).ok() != Some(bytes) {
-        return Err("SVG canvas dimensions or RGBA byte budget invalid".into());
+        || u64::try_from(rgba.len()).ok() != Some(bytes) {
+        return Err("SVG canvas dimensions or RGBA byte count invalid".into());
     }
     Ok(stride)
 }
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn svg_canvas_budget_and_frame_keys() {
+    fn svg_canvas_dimensions_and_frame_keys() {
         assert_eq!(validate_color(2, 2, &[255; 16], 4096), Ok(8));
         for (width, height, bytes, limit) in [(0, 2, 0, 4096), (2, 2, 15, 4096),
             (2, 2, 16, 1), (4096, 4096, 0, 4096), (u32::MAX, u32::MAX, 0, u32::MAX)] {

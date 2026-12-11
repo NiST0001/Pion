@@ -1,0 +1,844 @@
+{
+  "id": "S01",
+  "name": "Bridge分段1",
+  "files": [
+    {
+      "file": "src/main/agent/agent-bridge.ts",
+      "lines": 8418,
+      "sha256": "b69d13558cfbb27c3e087f8966871ebcb518acb3836b5058ca705755e0059285",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 869,
+      "start": 1,
+      "end": 1400,
+      "candidates": [
+        {
+          "line": 97,
+          "kinds": [
+            "limit"
+          ],
+          "text": "TOOL_PERMISSION_TIMEOUT_MS,"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { COMPUTER_USE_ACT_TOOL, COMPUTER_USE_OBSERVE_TOOL, COMPUTER_USE_AGENT_LIMITS, COMPUTER_USE_AGENT_SOURCE_FIELD, isComputerUseAgentTitle, parseComputerUseAgentSource, stripComputerUseAgentImages, type ComputerUseAgentRequest, type ComputerUseAgentSource "
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "limit"
+          ],
+          "text": "EXTENSION_UI_TIMEOUT_MS,"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertSubagentOwner(ownerId: number): void {"
+        },
+        {
+          "line": 263,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('只允许所属主窗口读取子会话')"
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSubagentOwner(ownerId)"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertSubagentOwner(ownerId)"
+        },
+        {
+          "line": 276,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!valid(id) || !valid(backendId)) throw new Error('子会话标识无效')"
+        },
+        {
+          "line": 338,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.policyPipes?.get(client)?.retire()"
+        },
+        {
+          "line": 437,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.toolReceiptArchive) throw new Error('工具回执回收已配置')"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (scope.retired || scope.client !== backend.client || archive.has(scope.id, toolCallId)) return false"
+        },
+        {
+          "line": 458,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false"
+        },
+        {
+          "line": 461,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false // Failed replay lookup/publication never grants a fresh source."
+        },
+        {
+          "line": 468,
+          "kinds": [
+            "latch"
+          ],
+          "text": "scope.retired = true"
+        },
+        {
+          "line": 500,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!scope) return false"
+        },
+        {
+          "line": 551,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertDispatchLease(lease: { owns: () => boolean }): void {"
+        },
+        {
+          "line": 552,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!lease.owns()) throw new Error('Agent 运行状态已改变，请重试')"
+        },
+        {
+          "line": 561,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertDispatchLease(lease)"
+        },
+        {
+          "line": 562,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (capabilityNeedsApplication(backend)) throw new Error('能力开关尚未应用，输入保持未发送')"
+        },
+        {
+          "line": 563,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.promptDispatch || backend.controlDispatchPromises?.size) throw new Error('上一条输入的派发仍在收尾，请稍后再试')"
+        },
+        {
+          "line": 622,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 644,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.capability?.applyPromise || backend.capability?.quarantined) throw new Error('能力开关应用中或收尾未知，未插入消息')"
+        },
+        {
+          "line": 681,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertNativeGitMutationReady(cwd)"
+        },
+        {
+          "line": 689,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Native Git mutation owner retired')"
+        },
+        {
+          "line": 743,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')"
+        },
+        {
+          "line": 750,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.host?.nativeScopedEvents !== true || this.hostServicesClosing || this.nativeGeneratedImageObserver) throw new Error('Native generated image observer unavailable')"
+        },
+        {
+          "line": 763,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.hostServicesClosing || this.stopping) throw new Error('Agent 宿主已退休')"
+        },
+        {
+          "line": 764,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "options.assertCurrent()"
+        },
+        {
+          "line": 767,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.questionSettings) throw new Error('AI 提问设置服务尚未接线')"
+        },
+        {
+          "line": 777,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.host) throw new Error('Agent 宿主服务尚未接线')"
+        },
+        {
+          "line": 790,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')"
+        },
+        {
+          "line": 795,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.hostServicesClosing) throw new Error('Agent 宿主正在关闭')"
+        },
+        {
+          "line": 801,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\\0')) throw new Error('Agent 宿主配置目录无效')"
+        },
+        {
+          "line": 814,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.capabilitySettings) throw new Error('能力开关设置已配置')"
+        },
+        {
+          "line": 843,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !isAbsolute(cwd) || resolve(cwd) !== cwd || /[\\u0000-\\u001f\\u007f]/.test(cwd))) throw new Error('能力设置项目目录无效')"
+        },
+        {
+          "line": 845,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!store) throw new Error('能力开关设置尚未配置')"
+        },
+        {
+          "line": 855,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 860,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| JSON.stringify(this.getProjectTrust(cwd)) !== trustKey))) throw new Error('能力设置所属窗口、项目或信任状态已改变')"
+        },
+        {
+          "line": 862,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 873,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.quarantineCapabilityBackend(backend)"
+        },
+        {
+          "line": 874,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('能力回执所属客户端已改变')"
+        },
+        {
+          "line": 879,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (state.noticeTrust !== undefined && state.noticeTrust !== trust) throw new Error('能力回执所属项目信任已改变')"
+        },
+        {
+          "line": 891,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.dispatchLifecycle(backend).generation !== generation) throw new Error('能力运行时所属会话已改变')"
+        },
+        {
+          "line": 897,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.quarantineCapabilityBackend(backend)"
+        },
+        {
+          "line": 898,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('能力运行时回执来源或身份未确认')"
+        },
+        {
+          "line": 901,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!desired || notice.revision > desired.revision || (replacement && revision !== undefined && notice.revision < revision)) throw new Error('能力运行时修订尚未确认')"
+        },
+        {
+          "line": 910,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (receipts.length > 8) throw new Error('原生命令来源存在冲突')"
+        },
+        {
+          "line": 925,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.assertOwned()"
+        },
+        {
+          "line": 935,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| backend.capability?.resourceGeneration !== resourceGeneration)) throw new Error('能力设置所属运行时已改变')"
+        },
+        {
+          "line": 944,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.assertOwned()"
+        },
+        {
+          "line": 945,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRuntime()"
+        },
+        {
+          "line": 956,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.assertOwned()"
+        },
+        {
+          "line": 957,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRuntime()"
+        },
+        {
+          "line": 963,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.assertOwned()"
+        },
+        {
+          "line": 964,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertRuntime()"
+        },
+        {
+          "line": 985,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| typeof request.catalogueRevision !== 'string' || !/^[a-f0-9]{64}$/.test(request.catalogueRevision)) throw new Error('能力开关请求无效')"
+        },
+        {
+          "line": 992,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.assertOwned()"
+        },
+        {
+          "line": 993,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (current.catalogueRevision !== catalogueRevision || current.revision !== expectedRevision) throw new Error('能力目录或设置已变更，请刷新后重试')"
+        },
+        {
+          "line": 995,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.assertOwned()"
+        },
+        {
+          "line": 1003,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private quarantineCapabilityBackend(backend: BackendRecord): void {"
+        },
+        {
+          "line": 1004,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (backend.capability) { backend.capability.state = 'failed'; backend.capability.quarantined = true }"
+        },
+        {
+          "line": 1036,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (backend.capability.quarantined || backend.capability.applyPromise) throw new Error('能力运行时正在应用或收尾未知')"
+        },
+        {
+          "line": 1043,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.backendStillOwned(backend) || backend.client !== client) throw new Error('原生命令所属后端已改变')"
+        },
+        {
+          "line": 1058,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (invoked && !knownCapabilityRpcRejection(client, error, expected)) this.quarantineCapabilityBackend(backend)"
+        },
+        {
+          "line": 1059,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 1150,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| this.sessionCommandExportInFlight || this.newSessionInFlight || this.providerMutationInFlight) throw new Error('能力应用所属会话或实际空闲状态已改变')"
+        },
+        {
+          "line": 1155,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| before.sessionFile !== originalPath) throw new Error('SDK 尚未确认能力应用所需的空闲会话身份')"
+        },
+        {
+          "line": 1164,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!file.isFile()) throw new Error('会话不是普通文件')"
+        },
+        {
+          "line": 1166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }"
+        },
+        {
+          "line": 1167,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1172,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (resolve(manager.getCwd()) !== cwd || manager.getSessionId() !== before.sessionId) throw new Error('持久会话归属已改变')"
+        },
+        {
+          "line": 1173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if (before.messageCount !== 0) throw new Error('未落盘会话包含消息，未替换运行时')"
+        },
+        {
+          "line": 1174,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result.cancelled) { invoked = false; throw new Error('扩展取消了能力运行时替换') }"
+        },
+        {
+          "line": 1185,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1193,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1196,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (!persisted && after.messageCount !== 0)) throw new Error('替代运行时会话身份未确认')"
+        },
+        {
+          "line": 1207,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (after.sessionFile && (!isAbsolute(after.sessionFile) || resolve(after.sessionFile) !== after.sessionFile)) throw new Error('替代运行时路径无效')"
+        },
+        {
+          "line": 1219,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1221,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1231,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if (!before.model && after.model) throw new Error('空会话原无模型，替代运行时意外选择了模型')"
+        },
+        {
+          "line": 1235,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.sessionName) throw new Error('替代运行时意外设置了原本未命名的会话')"
+        },
+        {
+          "line": 1240,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1242,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (before.steeringMode !== after.steeringMode) { await client.setSteeringMode(before.steeringMode); assertOwned() }"
+        },
+        {
+          "line": 1243,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (before.followUpMode !== after.followUpMode) { await client.setFollowUpMode(before.followUpMode); assertOwned() }"
+        },
+        {
+          "line": 1244,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (before.autoCompactionEnabled !== after.autoCompactionEnabled) { await client.setAutoCompaction(before.autoCompactionEnabled); assertOwned() }"
+        },
+        {
+          "line": 1245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!capability.planCommandPath || !capabilityCommandFrom(commands, 'plan', capability.planCommandPath)) throw new Error('Pion 计划模式命令来源未确认')"
+        },
+        {
+          "line": 1246,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await client.prompt(mode === 'plan' ? '/plan start' : '/plan exit') !== 'handled') throw new Error('Pion 模式恢复未被原生命令处理')"
+        },
+        {
+          "line": 1247,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!capabilityCommandFrom(commands, 'pion-subagents', '<inline:pion-subagents>')) throw new Error('Pion 子代理命令来源未确认')"
+        },
+        {
+          "line": 1252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (await client.prompt('/pion-subagents off') !== 'handled') throw new Error('Pion 子代理偏好未恢复')"
+        },
+        {
+          "line": 1253,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1257,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1259,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| final.thinkingLevel !== before.thinkingLevel) throw new Error('能力应用后的会话、名称或模型未确认')"
+        },
+        {
+          "line": 1279,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.quarantineCapabilityBackend(backend)"
+        },
+        {
+          "line": 1281,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 1287,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwned()"
+        },
+        {
+          "line": 1288,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.sessionModelPreferences !== modelPreferences) throw new Error('会话模型偏好存储已改变')"
+        },
+        {
+          "line": 1291,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPreferenceOwned()"
+        },
+        {
+          "line": 1293,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPreferenceOwned()"
+        },
+        {
+          "line": 1297,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertPreferenceOwned() } catch { return }"
+        },
+        {
+          "line": 1304,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.computerUseAgent) throw new Error('ComputerUse Agent already configured')"
+        },
+        {
+          "line": 1316,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (computerUsePolicyCategories(operation).some(category => policy.rules[category] === 'deny')) throw new ComputerUseAgentProtocolError('permission-denied')"
+        },
+        {
+          "line": 1322,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertComputerUseAgentOwned(owner: Readonly<ComputerUseOwner>, operation: 'start' | 'capture' | 'act'): void {"
+        },
+        {
+          "line": 1323,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.computerUseAgent) throw new ComputerUseAgentProtocolError('unavailable')"
+        },
+        {
+          "line": 1324,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.computerUseAgent.assertOwned(owner, operation)"
+        },
+        {
+          "line": 1359,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!host?.enabled) throw new ComputerUseAgentProtocolError('unavailable')"
+        },
+        {
+          "line": 1363,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| watch.request.runtimeNonce !== request.runtimeNonce || watch.request.provider !== request.provider || watch.request.modelId !== request.modelId) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1367,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!watch.cleanup) throw error"
+        },
+        {
+          "line": 1370,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.computerUseWatchAdmissions?.get(backend)?.get(request.watchRequestId!) !== watch) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1371,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "admission.assertCleanupCurrent()"
+        },
+        {
+          "line": 1382,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!source || source.runtimeId !== request.runtimeId || source.runtimeNonce !== request.runtimeNonce) throw new ComputerUseAgentProtocolError('source-unverified')"
+        },
+        {
+          "line": 1398,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !sessionIdentity || this.computerUseSessionIdentities?.get(backend)?.identity !== sessionIdentity || watchSessionChanged) throw new ComputerUseAgentProtocolError('source-unverified')"
+        }
+      ]
+    }
+  ]
+}

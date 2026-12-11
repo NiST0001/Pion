@@ -8,7 +8,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 #[derive(Default)]
 pub(super) struct HistoryNavigation {
     selection: Option<u64>,
-    index_attempt: Option<String>,
+    pub(super) index_attempt: Option<(u64, u64, String)>,
     active: Option<(u64, history_rail::ActiveEntry)>,
     cache: RefCell<Option<RailIndex>>,
     jump: Rc<RefCell<Option<history_rail::Jump>>>,
@@ -27,17 +27,46 @@ pub(super) enum PageGuard {
     Explicit,
     Edge(HistoryEdgeInput),
     Jump(HistoryReadingGesture),
+    // Local complete-branch jumps own an SDK target, not a sampled scroll offset.
+    CompleteJump { gesture: HistoryReadingGesture, ticket: u64 },
     Bottom(HistoryReadingGesture),
 }
 
 impl PageGuard {
     pub(super) fn is_bottom(&self) -> bool { matches!(self, Self::Bottom(_)) }
 
+    pub(super) fn is_complete_jump(&self) -> bool { matches!(self, Self::CompleteJump { .. }) }
+
+    fn accepts_jump(&self, complete: bool) -> bool { complete && self.is_complete_jump() }
+
+    fn reading_current(&self, current: Option<HistoryReadingGesture>) -> bool {
+        match self {
+            Self::Jump(gesture) | Self::Bottom(gesture) | Self::CompleteJump { gesture, .. } => current == Some(*gesture),
+            _ => false,
+        }
+    }
+
+    pub(super) fn complete_jump_current(&self, browser: Option<&HistoryBrowser>, placement: &HistoryPlacement) -> bool {
+        let Self::CompleteJump { ticket, .. } = self else { return false; };
+        let HistoryPlacement::Jump { entry_id } = placement else { return false; };
+        let Some(browser) = browser.filter(|browser| browser.is_complete_mode() && browser.index_ticket() == Some(*ticket))
+            else { return false; };
+        // Context and Full share the root. A completed-read ticket is absent
+        // during Context, so requiring one would retire its first valid click.
+        // The complete index contains unique SDK users. Its physical position lookup
+        // avoids scanning the full body; placement verifies the published user row.
+        browser.index().and_then(|index| index.landmarks.iter().find(|mark| mark.entry_id == *entry_id))
+            .is_some_and(|mark| if browser.loaded() {
+                browser.physical_position(entry_id) == Some(mark.entry_index)
+            } else { browser.context_user_anchor(entry_id) })
+    }
+
     pub(super) fn current(&self, view: &MainView, route: &str) -> bool {
         match self {
             Self::Explicit => true,
             Self::Edge(input) => view.history_edge_current(route, input),
-            Self::Jump(gesture) | Self::Bottom(gesture) => view.history_reading_gesture(route) == Some(*gesture),
+            Self::Jump(_) | Self::Bottom(_) | Self::CompleteJump { .. } =>
+                self.reading_current(view.history_reading_gesture(route)),
         }
     }
 }
@@ -140,10 +169,11 @@ impl Workspace {
         if self.chat.history().is_some_and(|browser| browser.is_complete_mode()) { return false; }
         let Some(browser) = self.chat.history().filter(|b| b.needs_index() && !b.needs_source_refresh() && !b.pending() && b.error().is_none()) else { return false; };
         let Some(source) = browser.source_revision() else { return false; };
-        if self.history_navigation.index_attempt.as_deref() == Some(source) && !browser.index_continuation() { return false; }
+        let attempt = (selection, browser.completed_read_ticket().unwrap_or(0), source.to_owned());
+        if self.history_navigation.index_attempt.as_ref() == Some(&attempt) && !browser.index_continuation() { return false; }
         let Some(gesture) = self.chat.route().and_then(|route| content.read(cx).history_reading_gesture(route)) else { return false; };
-        self.history_navigation.index_attempt = Some(source.to_owned());
         let Ok(ticket) = self.chat.read_history(HistoryAction::Index, None) else { return false; };
+        self.history_navigation.index_attempt = Some(attempt);
         self.history_navigation.index_read = Some((ticket, selection, gesture));
         true
     }
@@ -151,7 +181,8 @@ impl Workspace {
     /// The host locates the measured SDK ID in its newly verified branch. The
     /// old page remains visible until both the source and exact row are proven.
     fn refresh_history_source(&mut self, content: &Entity<MainView>, cx: &App) -> bool {
-        if !self.chat.history().is_some_and(|b| b.loaded() && !b.pending() && b.needs_source_refresh()) { return false; }
+        if !self.chat.history().is_some_and(|b| b.loaded() && !b.pending()) { return false; }
+        let source_refresh = self.chat.history().is_some_and(|b| b.needs_source_refresh());
         let Some(route) = self.chat.route().map(str::to_owned) else { return false; };
         let view = content.read(cx);
         let (Some(gesture), Some(viewport)) = (
@@ -166,13 +197,18 @@ impl Workspace {
                     || history.assistant_error(&entry.id).is_some()
                     || history.tool_activity_groups().iter().any(|group| group.assistant_id == entry.id))));
             if has_sdk_rows && !view.history_layout_measured(&route) { return false; }
-            // An empty/status-only measured viewport has no SDK row to preserve.
-            // Spend the same one-shot source refresh on Latest without inventing
-            // a user anchor or a bottom-follow intent. Keep its existing offset.
+            // Consume the display hint only after the real pending slot and
+            // measurement are ready. A measured anchorless page uses Latest;
+            // this retains its old source/index until adoption and sets no unread
+            // or bottom-follow intent. Admission/ordinary failure spends the hint.
+            let display_refresh = self.chat.take_display_history_refresh();
+            if !source_refresh && !display_refresh { return false; }
             let started = self.chat.read_history(HistoryAction::Latest, None).is_ok();
             if started { self.history_navigation.index_attempt = None; }
             return started;
         };
+        let display_refresh = self.chat.take_display_history_refresh();
+        if !source_refresh && !display_refresh { return false; }
         let selection = self.chat.selection_revision();
         let Ok(ticket) = self.chat.read_history(HistoryAction::Refresh { entry_id: entry_id.clone() }, Some(&entry_id)) else { return false; };
         self.history_navigation.index_attempt = None;
@@ -187,30 +223,34 @@ impl Workspace {
         let browser = self.chat.history().filter(|b| b.loaded() || b.has_early_index()).ok_or("no history page")?;
         if self.history_navigation.selection != Some(selection)
             || intent.selection != selection || browser.index_ticket() != Some(intent.ticket)
-            || (browser.pending() && !browser.is_complete_mode()) || self.placement.is_some()
+            || (browser.pending() && !browser.is_complete_mode())
+            || self.placement.as_ref().is_some_and(|flight| !flight.guard.accepts_jump(browser.is_complete_mode()))
             || view.history_reading_gesture(&route) != Some(intent.gesture)
             || !browser.index().is_some_and(|i| i.landmarks.iter().any(|mark| mark.entry_id == intent.entry_id)) {
             return Err("retired index controls");
         }
-        let viewport = view.history_viewport(&route).ok_or("history viewport missing")?;
         let complete = browser.is_complete_mode();
+        let viewport = view.history_viewport(&route);
+        if !complete && viewport.is_none() { return Err("history viewport missing"); }
         let wait_for_body = complete && !browser.loaded() && !browser.context_user_anchor(&intent.entry_id);
         if wait_for_body && !browser.pending() { return Err("history target unavailable"); }
         self.reading.cancel_restore(&mut self.chat);
         if wait_for_body {
             // The complete index is ready before the body. Keep only the last
             // explicit click, under its original ticket and reading gesture.
+            self.placement = None;
             *self.history_navigation.jump.borrow_mut() = Some(intent);
             return Ok(false);
         }
         let entry_id = intent.entry_id;
         if complete {
-            self.placement = Some(PageFlight { route, selection, viewport: Some(viewport),
-                placement: HistoryPlacement::Jump { entry_id }, guard: PageGuard::Jump(intent.gesture) });
+            self.placement = Some(PageFlight { route, selection, viewport,
+                placement: HistoryPlacement::Jump { entry_id },
+                guard: PageGuard::CompleteJump { gesture: intent.gesture, ticket: intent.ticket } });
             return Ok(true);
         }
         let ticket = self.chat.read_history(HistoryAction::Jump { entry_id: entry_id.clone() }, Some(&entry_id))?;
-        self.page.insert(ticket, PageFlight { route, selection, viewport: Some(viewport),
+        self.page.insert(ticket, PageFlight { route, selection, viewport,
             placement: HistoryPlacement::Jump { entry_id }, guard: PageGuard::Jump(intent.gesture) });
         Ok(true)
     }
@@ -221,13 +261,18 @@ impl Workspace {
         let view = content.read(cx);
         let edge = view.take_history_edge();
         let selection = self.chat.selection_revision();
+        let deliverable = self.active && allowed && window.is_visible() && window.is_window_active();
         let mut changed = self.history_navigation.synchronize(selection, self.active && allowed);
+        if !deliverable && self.placement.as_ref().is_some_and(|flight| flight.guard.is_complete_jump()) {
+            self.placement = None;
+            changed = true;
+        }
         if changed && let Some((ticket, captured, _)) = self.history_navigation.index_read
             && (!allowed || !self.active || captured != selection) {
             self.chat.retire_history(ticket);
         }
         let jump = self.history_navigation.jump.borrow_mut().take();
-        if let Some(jump) = jump && allowed && self.active && window.is_window_active()
+        if let Some(jump) = jump && deliverable
             && let Ok(placed) = self.jump_from_rail(jump, view) {
             return changed || placed;
         }
@@ -302,4 +347,8 @@ impl Workspace {
 #[cfg(test)]
 #[path = "history_tests.rs"]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "display_history_recovery_tests.rs"]
+mod display_history_recovery_tests;
 

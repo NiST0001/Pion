@@ -9,6 +9,7 @@ pub(super) struct CompleteCache {
     rows: Vec<Entry>,
     times: BTreeMap<EntryId, MessageTime>,
     summaries: BTreeMap<EntryId, ThinkingSummary>,
+    costs: BTreeMap<EntryId, crate::chat_state::MessageCost>,
     errors: BTreeMap<EntryId, &'static str>,
     positions: BTreeMap<String, u64>,
     skipped: usize,
@@ -148,6 +149,7 @@ impl CompleteCache {
         let keep = |id: &EntryId| matches!(id, EntryId::Sdk(id) if positions.contains_key(id));
         let rows: Vec<_> = self.rows.iter().filter(|row| keep(&row.id)).cloned().collect();
         Ok(Self { raw: self.raw[..end].to_vec(), skipped: end - rows.len(), rows,
+            costs: self.costs.iter().filter(|(id, _)| keep(id)).map(|(id, value)| (id.clone(), *value)).collect(),
             times: self.times.iter().filter(|(id, _)| keep(id)).map(|(id, value)| (id.clone(), value.clone())).collect(),
             summaries: self.summaries.iter().filter(|(id, _)| keep(id)).map(|(id, value)| (id.clone(), value.clone())).collect(),
             errors: self.errors.iter().filter(|(id, _)| keep(id)).map(|(id, value)| (id.clone(), *value)).collect(), positions })
@@ -211,6 +213,7 @@ impl HistoryBrowser {
                 HistoryWindow { entries: cache.rows.clone(), has_newer: false }, cache.times.clone())?;
             if installed {
                 self.chat.apply_history_summaries(cache.summaries.clone(), true);
+                self.chat.apply_history_costs(cache.costs.clone(), true);
                 self.chat.replace_history_errors(cache.errors.clone());
             }
             installed
@@ -312,6 +315,7 @@ impl HistoryBrowser {
                 return Err("invalid history context window");
             }
             display.apply_history_summaries(page.thinking_summaries, true);
+            display.apply_history_costs(page.costs, true);
             display.replace_history_errors(page.assistant_errors);
             self.context_preview = Some(Arc::new(ContextPreview { chat: display, root: transfer.origin_wire_ticket,
                 revision: page.source_revision.clone(), cursor: page.cursor.clone(), full_total: total,
@@ -389,6 +393,7 @@ impl HistoryBrowser {
         transfer.data.rows.extend(page.window.entries);
         transfer.data.times.extend(page.times);
         transfer.data.summaries.extend(page.thinking_summaries);
+        transfer.data.costs.extend(page.costs);
         transfer.data.errors.extend(page.assistant_errors);
         transfer.data.skipped += page.skipped_entries;
         transfer.user_images.extend(page.user_images);
@@ -435,6 +440,7 @@ impl HistoryBrowser {
             return Err("invalid complete history");
         }
         self.chat.apply_history_summaries(transfer.data.summaries.clone(), true);
+        self.chat.apply_history_costs(transfer.data.costs.clone(), true);
         self.chat.replace_history_errors(transfer.data.errors.clone());
         self.user_images.retain(|id, _| matches!(id, EntryId::Sdk(id) if transfer.data.positions.get(id).is_some_and(|p| *p < prefix)));
         self.tool_images.retain(|id, _| transfer.data.positions.get(id).is_some_and(|p| *p < prefix));

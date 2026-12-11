@@ -1,10 +1,9 @@
 //! Local, sparse appearance and layout preferences. All I/O belongs to the window's store owner.
-use std::{collections::BTreeSet, fs::{self, File, OpenOptions}, io::{self, Read, Write}, os::unix::{fs::{MetadataExt,OpenOptionsExt}, io::{IntoRawFd, RawFd}}, path::{Path, PathBuf}};
+use std::{collections::BTreeSet, fs::{self, File, OpenOptions}, io::{self, Read, Write}, os::unix::{fs::{MetadataExt,OpenOptionsExt}, io::IntoRawFd}, path::{Path, PathBuf}};
 use pion_raytrace_lab::{appearance::{persistent_controls, supported, SettingsSnapshot, UI_TARGETS}, panel::{Control, PanelEdit}};
 use serde_json::{Map, Value, json};
 use crate::{dot_background::{DEFAULT_DAWN_SEED, WallpaperSettings, WallpaperSource}, topbar::CommittedOrder, workspace_dock::DockLayout};
 
-const MAX_PREFERENCES_BYTES: usize = 1024 * 1024;
 const TOPBAR_ORDER_KEY: &str = "topbar_tab_order";
 const DOCK_LAYOUT_KEY: &str = "workspace_dock_layout";
 const PROFILE_DOCK_LAYOUT_KEY: &str = "profile_workspace_dock_layout";
@@ -37,18 +36,13 @@ impl Stamp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Source { bytes: Vec<u8>, stamp: Stamp }
 
-// The descriptor number is only evidence of an attempted close; the OS may have reused it.
-struct CloseAttempt { _fd: RawFd, _error: String, _owner: &'static str }
-
 pub struct Store {
     path: Option<PathBuf>, source: Option<Source>, document: Value,
     snapshot: Option<SettingsSnapshot>, error: Option<String>, blocked: bool,
-    unknown: Vec<CloseAttempt>,
-    held_locks: Vec<File>,
 }
 impl Store {
     pub fn open(path: Option<PathBuf>) -> Self {
-        let mut store = Self { path, source: None, document: json!({"version":1,"globals":{},"instances":{}}), snapshot: None, error: None, blocked: false, unknown: Vec::new(), held_locks: Vec::new() };
+        let mut store = Self { path, source: None, document: json!({"version":1,"globals":{},"instances":{}}), snapshot: None, error: None, blocked: false };
         if store.path.is_none() { store.snapshot = Some(SettingsSnapshot::default()); return store; }
         if store.path.as_ref().map_or(true, |p| !p.is_absolute() || p.file_name().is_none() || p.parent().is_none()) {
             store.fail_read("invalid preferences path".into()); return store;
@@ -115,10 +109,18 @@ impl Store {
         document[WALLPAPER_KEY] = Value::Object(value);
         self.save_document(document)
     }
-    pub fn finish(&mut self) -> Result<(), String> { if self.unknown.is_empty() { Ok(()) } else { Err("UI preferences close outcome unknown".into()) } }
+    pub fn finish(&mut self) -> Result<(), String> { Ok(()) }
     fn close(&mut self, file: File, owner: &'static str) -> Result<(), String> {
         let fd = file.into_raw_fd();
-        if unsafe { libc::close(fd) } == 0 { Ok(()) } else { let e = io::Error::last_os_error().to_string(); self.unknown.push(CloseAttempt { _fd: fd, _error: e.clone(), _owner: owner }); Err(format!("close outcome unknown: {e}")) }
+        // Linux releases the descriptor even when close reports an I/O error.
+        if unsafe { libc::close(fd) } == 0 { Ok(()) } else { Err(format!("{owner} close: {}", io::Error::last_os_error())) }
+    }
+    /// Explicit retry adopts a repaired source; a failed retry leaves the source intact.
+    pub fn reload(&mut self) -> Result<(), String> {
+        let fresh = Self::open(self.path.clone());
+        if let Some(error) = fresh.error.clone() { return Err(error); }
+        *self = fresh;
+        Ok(())
     }
     fn read_source(&mut self, path: &Path) -> Result<Option<Source>, String> {
         let mut f = match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path) { Ok(f) => f, Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(e.to_string()) };
@@ -126,9 +128,7 @@ impl Store {
             let metadata=f.metadata().map_err(|e|e.to_string())?;
             if !metadata.is_file() { return Err("preferences source is not a regular file".into()); }
             let before = Stamp::of(&metadata);
-            if before.len > MAX_PREFERENCES_BYTES as u64 { return Err("preferences file too large".into()); }
-            let mut bytes = Vec::new(); Read::by_ref(&mut f).take(MAX_PREFERENCES_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            if bytes.len() > MAX_PREFERENCES_BYTES { return Err("preferences file too large".into()); }
+            let mut bytes = Vec::new(); f.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
             let after = Stamp::of(&f.metadata().map_err(|e| e.to_string())?);
             let path_stamp = Stamp::of(&fs::metadata(path).map_err(|e| e.to_string())?);
             if before != after || after != path_stamp || bytes.len() as u64 != after.len { return Err("preferences changed during read".into()); }
@@ -182,14 +182,12 @@ impl Store {
         doc[key] = candidate;
         self.save_document(doc)
     }
-    fn require_writable(&self) -> Result<(), String> {
-        if self.blocked || !self.unknown.is_empty() { return Err("UI preferences store is blocked".into()); }
+    fn require_writable(&mut self) -> Result<(), String> {
         if self.disabled() { return Err("UI preferences persistence is disabled".into()); }
-        Ok(())
+        self.reload()
     }
     fn save_document(&mut self, doc: Value) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
-        if bytes.len() > MAX_PREFERENCES_BYTES { return Err("serialized preferences file too large".into()); }
         let path = self.path.clone().ok_or("invalid preferences path")?;
         let parent = path.parent().ok_or("invalid preferences parent")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -202,11 +200,8 @@ impl Store {
             Err(e) => { self.close(lock, "transaction lock")?; return Err(e.to_string()); }
         };
         let result = self.publish(&path, &temp_path, &bytes);
-        if !self.unknown.is_empty() { self.held_locks.push(lock); return result.and(Err("close outcome unknown".into())); }
         let lock_close = self.close(lock, "transaction lock");
-        if lock_close.is_ok() {
-            if fs::symlink_metadata(&lock_path).ok().map(|m| Stamp::of(&m)) == Some(lock_stamp) { let _ = fs::remove_file(&lock_path); }
-        }
+        if fs::symlink_metadata(&lock_path).ok().map(|m| Stamp::of(&m)) == Some(lock_stamp) { let _ = fs::remove_file(&lock_path); }
         result.and(lock_close)?;
         self.document = doc;
         Ok(())
@@ -217,9 +212,9 @@ impl Store {
         let temp_identity = file.metadata().map(|m| (m.dev(),m.ino())).map_err(|e| e.to_string());
         let written = file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|e| e.to_string());
         let closed = self.close(file, "temporary write");
-        if closed.is_err() { return closed; }
         let identity = temp_identity?;
         let result = (|| {
+            closed?;
             written?;
             if self.read_source(path)? != self.source { return Err("preferences source changed; save refused".into()); }
             let m = fs::symlink_metadata(temp).map_err(|e| e.to_string())?;
@@ -236,7 +231,7 @@ impl Store {
             if source.bytes != bytes { return Err("published preferences changed".into()); }
             self.source = Some(source); Ok(())
         })();
-        if self.unknown.is_empty() && fs::symlink_metadata(temp).ok().map(|m| (m.dev(),m.ino())) == Some(identity) { let _ = fs::remove_file(temp); }
+        if fs::symlink_metadata(temp).ok().map(|m| (m.dev(),m.ino())) == Some(identity) { let _ = fs::remove_file(temp); }
         result
     }
 }
@@ -273,36 +268,34 @@ fn uint(v: &Value) -> Result<u32,String> { v.as_u64().and_then(|n| u32::try_from
 fn scalar_valid(c: Control, x: f32) -> bool {
     use Control::*;
     if !x.is_finite() { return false; }
-    if c == GlassDispersion { return Control::GLASS_DISPERSION_RANGE.contains(&x); }
-    let (lo,hi,integer) = match c {
-        Paused | AntiAlias | Glass | UiLights | GlassReflections => (0.,1.,true),
-        UiBrightness | GlassBrightness | ReflectionStrength => (0.,4.,false),
-        MotionSpeed => (0.,3.,false),
-        AaStrength | GlassRed | GlassGreen | GlassBlue | UiRed | UiGreen | UiBlue | Opacity | BackgroundBlur => (0.,1.,false),
-        AaThreshold => (0.01,0.25,false), AaRadius => (0.5,2.,false), EdgeWidth => (0.004,0.070,false),
-        Sharpen => (0.,10.,false), ReflectionRoughness => (0.,0.35,false), Exposure => (-6.,6.,false),
-        _ => return false,
-    }; (lo..=hi).contains(&x) && (!integer || x.fract() == 0.)
+    match c {
+        Paused | AntiAlias | Glass | UiLights | GlassReflections => x == 0.0 || x == 1.0,
+        BlurQuality => (1.0..=3.0).contains(&x) && x.fract() == 0.0,
+        Exposure => true,
+        EdgeWidth | AaThreshold | AaRadius => x > 0.0,
+        _ => persistent_controls().contains(&c) && x >= 0.0,
+    }
+}
+fn json_scalar_valid(c: Control, n: f64) -> bool {
+    let discrete = match c {
+        Control::Paused | Control::AntiAlias | Control::Glass | Control::UiLights | Control::GlassReflections => n == 0.0 || n == 1.0,
+        Control::BlurQuality => (1.0..=3.0).contains(&n) && n.fract() == 0.0,
+        _ => true,
+    };
+    discrete && scalar_valid(c, n as f32)
 }
 fn object(v: &Value) -> Result<&Map<String,Value>,String> { v.as_object().ok_or_else(|| "expected object".into()) }
 fn parse_edits(v: &Value, id: u64) -> Result<Vec<PanelEdit>,String> {
     let mut edits = Vec::new();
-    for (key, value) in object(v)? {
+    let Some(fields) = v.as_object() else { return Ok(edits); };
+    for (key, value) in fields {
         if RETIRED_TRANSPORT_KEYS.contains(&key.as_str()) || RETIRED_RECIPE_KEYS.contains(&key.as_str())
             || RETIRED_SCENE_KEYS.contains(&key.as_str()) { continue; }
         let Some(c) = Control::from_key(key) else { continue; };
-        if !persistent_controls().contains(&c) || !supported(id,c) { return Err(format!("unsupported preference {key}")); }
-        let n = value.as_f64().ok_or("expected number")?;
-        // Validate discrete values before f32 narrowing can round them to a valid index.
-        let invalid = match c {
-            Control::UiLights | Control::GlassReflections => n != 0.0 && n != 1.0,
-            _ => false,
-        };
-        if invalid { return Err(format!("invalid preference {key}")); }
-        let x = n as f32;
-        if !x.is_finite() { return Err("invalid number".into()); }
-        if !scalar_valid(c,x) { return Err(format!("invalid preference {key}")); }
-        edits.push(PanelEdit::scalar(c,x));
+        if !persistent_controls().contains(&c) || !supported(id,c) { continue; }
+        let Some(n) = value.as_f64() else { continue; };
+        if !json_scalar_valid(c, n) { continue; }
+        edits.push(PanelEdit::scalar(c, n as f32));
     }
     Ok(edits)
 }
@@ -313,9 +306,9 @@ fn known_instance_key(key: &str) -> Option<u64> {
 fn parse_document(v: &Value) -> Result<SettingsSnapshot,String> {
     let o = object(v)?;
     if o.get("version").and_then(Value::as_u64) != Some(1) { return Err("unsupported preferences version".into()); }
-    let globals = parse_edits(o.get("globals").ok_or("missing globals")?,0)?;
+    let globals = o.get("globals").map(|value| parse_edits(value, 0)).transpose()?.unwrap_or_default();
     let mut instances = Vec::new();
-    for (key, value) in object(o.get("instances").ok_or("missing instances")?)? {
+    for (key, value) in o.get("instances").and_then(Value::as_object).into_iter().flatten() {
         let Some(id) = known_instance_key(key) else { continue; };
         let edits = parse_edits(value,id)?;
         if !edits.is_empty() { instances.push((id,edits)); }
@@ -331,24 +324,35 @@ fn write_edits(o: &mut Map<String,Value>, edits: &[PanelEdit], id: u64) -> Resul
         if !scalar_valid(e.control,e.value) { return Err("invalid scalar edit".into()); }
         o.insert(key.into(),json!(e.value));
     }
-    o.retain(|k,_| !RETIRED_TRANSPORT_KEYS.contains(&k.as_str()) && (RETIRED_RECIPE_KEYS.contains(&k.as_str())
+    o.retain(|k,v| RETIRED_RECIPE_KEYS.contains(&k.as_str())
         || RETIRED_SCENE_KEYS.contains(&k.as_str())
-        || Control::from_key(k).map_or(true, |c| !persistent_controls().contains(&c) || seen.contains(k.as_str()))));
+        || Control::from_key(k).map_or(true, |c| !supported(id, c) || !persistent_controls().contains(&c)
+            || seen.contains(k.as_str()) || !v.as_f64().is_some_and(|x| json_scalar_valid(c, x))));
     Ok(())
 }
 fn update_document(v: &mut Value, snapshot: &SettingsSnapshot) -> Result<(),String> {
     let o = v.as_object_mut().ok_or("invalid preferences document")?;
-    write_edits(o.get_mut("globals").and_then(Value::as_object_mut).ok_or("invalid globals")?, &snapshot.globals,0)?;
-    let instances = o.get_mut("instances").and_then(Value::as_object_mut).ok_or("invalid instances")?;
+    let globals = o.entry("globals").or_insert_with(|| json!({}));
+    if let Some(globals) = globals.as_object_mut() {
+        write_edits(globals, &snapshot.globals, 0)?;
+    } else if !snapshot.globals.is_empty() {
+        let mut fields = Map::new();
+        write_edits(&mut fields, &snapshot.globals, 0)?;
+        *globals = Value::Object(fields);
+    }
+    let instances = o.entry("instances").or_insert_with(|| json!({}));
+    if !instances.is_object() && !snapshot.instances.is_empty() { *instances = json!({}); }
+    let Some(instances) = instances.as_object_mut() else { return Ok(()); };
     let mut seen = BTreeSet::new();
     for (id,edits) in &snapshot.instances {
         if *id == 0 || !UI_TARGETS.iter().any(|(n,_)| n == id) || !seen.insert(*id) { return Err("invalid instance".into()); }
         let entry = instances.entry(id.to_string()).or_insert_with(|| json!({}));
-        write_edits(entry.as_object_mut().ok_or("invalid instance object")?,edits,*id)?;
+        if !entry.is_object() { *entry = json!({}); }
+        write_edits(entry.as_object_mut().unwrap(),edits,*id)?;
     }
     for (key,value) in instances.iter_mut() {
         if let Some(id) = known_instance_key(key) {
-            if !seen.contains(&id) { write_edits(value.as_object_mut().ok_or("invalid instance object")?, &[], id)?; }
+            if !seen.contains(&id) && let Some(fields) = value.as_object_mut() { write_edits(fields, &[], id)?; }
         }
     }
     instances.retain(|key,value| known_instance_key(key).is_none() || value.as_object().map_or(true, |o| !o.is_empty()));
@@ -357,13 +361,93 @@ fn update_document(v: &mut Value, snapshot: &SettingsSnapshot) -> Result<(),Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blur_quality_is_strict_sparse_global_and_preserves_retired_recipe() {
+        use super::*;
+        let mut doc = json!({"version":1,"globals":{"frost_sampling":{"opaque":true}},"instances":{}});
+        assert!(parse_document(&doc).unwrap().globals.is_empty());
+        for quality in [1.0, 2.0, 3.0] {
+            let snapshot = SettingsSnapshot { globals: vec![PanelEdit::scalar(Control::BlurQuality, quality)], instances: vec![] };
+            update_document(&mut doc, &snapshot).unwrap();
+            assert_eq!(parse_document(&doc).unwrap(), snapshot);
+            assert_eq!(doc["globals"]["frost_sampling"], json!({"opaque":true}));
+        }
+        update_document(&mut doc, &SettingsSnapshot::default()).unwrap();
+        assert!(doc["globals"].get("blur_quality").is_none());
+        for invalid in [json!(0), json!(4), json!(1.5), json!(2.00000000001), json!("2"), Value::Null] {
+            let mut bad = doc.clone(); bad["globals"]["blur_quality"] = invalid;
+            assert_eq!(parse_document(&bad).unwrap(), SettingsSnapshot::default());
+        }
+        for &(id, _) in UI_TARGETS.iter().skip(1) {
+            let mut bad = doc.clone(); bad["instances"][id.to_string()] = json!({"blur_quality":2});
+            assert_eq!(parse_document(&bad).unwrap(), SettingsSnapshot::default());
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn mixed_fields_keep_valid_zero_and_finite_values_while_preserving_opaque_json() {
+        let mut doc = json!({"version":1,"globals":{"ui_lights":0.0,"exposure":12.0,
+            "anti_alias":"bad","blur_quality":2.00000000001,"aa_samples":{"legacy":true},"future":[1]},
+            "instances":{"3000":{"opacity":0.0,"reflection_strength":6.0,"glass_red":null},"3001":"bad"}});
+        let snapshot = parse_document(&doc).unwrap();
+        assert!(snapshot.globals.contains(&PanelEdit::scalar(Control::UiLights, 0.0)));
+        assert!(snapshot.globals.contains(&PanelEdit::scalar(Control::Exposure, 12.0)));
+        assert_eq!(snapshot.instances[0].0, 3000);
+        assert!(snapshot.instances[0].1.contains(&PanelEdit::scalar(Control::Opacity, 0.0)));
+        assert!(snapshot.instances[0].1.contains(&PanelEdit::scalar(Control::ReflectionStrength, 6.0)));
+        let before = doc.clone();
+        update_document(&mut doc, &snapshot).unwrap();
+        assert_eq!(doc, before);
+        update_document(&mut doc, &SettingsSnapshot::default()).unwrap();
+        assert!(doc["globals"].get("ui_lights").is_none());
+        assert_eq!(doc["globals"]["anti_alias"], before["globals"]["anti_alias"]);
+        assert_eq!(doc["globals"]["blur_quality"], before["globals"]["blur_quality"]);
+        assert_eq!(doc["globals"]["aa_samples"], before["globals"]["aa_samples"]);
+        assert_eq!(doc["instances"]["3000"]["glass_red"], Value::Null);
+        assert_eq!(doc["instances"]["3001"], json!("bad"));
+    }
+
     fn path() -> PathBuf {
         static NEXT:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
         let p=std::env::temp_dir().join(format!("pion-ui-preferences-{}-{}",std::process::id(),NEXT.fetch_add(1,std::sync::atomic::Ordering::Relaxed)));
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new().mode(0o700).create(&p).unwrap(); p.join("settings.json")
     }
+    #[test]
+    fn bad_known_field_is_opaque_while_other_preferences_remain_writable() {
+        let p = path();
+        let bytes = br#"{"version":1,"globals":{"blur_quality":2.00000000001,"frost_sampling":3},"instances":{}}"#;
+        fs::write(&p, bytes).unwrap();
+        let mut store = Store::open(Some(p.clone()));
+        assert_eq!(store.load(), Some(SettingsSnapshot::default()));
+        assert!(store.error().is_none());
+        let snapshot = SettingsSnapshot { globals: vec![PanelEdit::scalar(Control::Exposure, 12.0)], instances: vec![] };
+        store.save(&snapshot).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+        assert_eq!(saved["globals"]["blur_quality"], json!(2.00000000001));
+        assert_eq!(saved["globals"]["exposure"], json!(12.0));
+        store.finish().unwrap();
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn explicit_save_recovers_after_a_bad_initial_read_is_repaired() {
+        let p = path();
+        fs::write(&p, b"broken").unwrap();
+        let mut store = Store::open(Some(p.clone()));
+        assert!(store.load().is_none());
+        assert!(store.reload().is_err());
+        assert_eq!(fs::read(&p).unwrap(), b"broken");
+        fs::write(&p, br#"{"version":1,"globals":{},"instances":{},"future":7}"#).unwrap();
+        store.save(&SettingsSnapshot::default()).unwrap();
+        assert!(store.error().is_none());
+        assert_eq!(store.document["future"], json!(7));
+        store.finish().unwrap();
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn restored_composer_keeps_only_saved_global_sources_on_reopen() {
         // v1 included both explicit zeroes and ordinary defaults. Treat present
@@ -530,7 +614,7 @@ mod tests {
             (Control::GlassReflections, "glass_reflections", 1.0)] {
             let mut doc = json!({"version":1,"globals":{},"instances":{"3001":{}}});
             doc["instances"]["3001"][key] = json!(value);
-            assert_eq!(parse_document(&doc).unwrap_err(), format!("unsupported preference {key}"));
+            assert_eq!(parse_document(&doc).unwrap(), SettingsSnapshot::default());
             let snapshot = SettingsSnapshot {
                 globals: vec![],
                 instances: vec![(3001, vec![PanelEdit::scalar(control, value)])],
@@ -590,14 +674,14 @@ mod tests {
             for invalid in [json!(0.5), json!(true), nan.clone()] {
                 let mut doc = json!({"version":1,"globals":{},"instances":{}});
                 doc["globals"][key] = invalid;
-                assert!(parse_document(&doc).is_err());
+                assert_eq!(parse_document(&doc).unwrap(), SettingsSnapshot::default());
             }
         }
         for (key, control) in [("ui_lights", Control::UiLights), ("glass_reflections", Control::GlassReflections)] {
             let mut doc = json!({"version":1,"globals":{},"instances":{}});
             for raw in ["1.00000001", "1e-50", "-1e-50"] {
                 doc["globals"][key] = serde_json::from_str(raw).unwrap();
-                assert_eq!(parse_document(&doc).unwrap_err(), format!("invalid preference {key}"), "{raw}");
+                assert_eq!(parse_document(&doc).unwrap(), SettingsSnapshot::default(), "{raw}");
             }
             for (valid, expected) in [(json!(0), 0.0), (json!(1.0), 1.0)] {
                 doc["globals"][key] = valid;
@@ -605,7 +689,7 @@ mod tests {
             }
         }
         let wrong_target = json!({"version":1,"globals":{},"instances":{"3001":{"aa_strength":0.5}}});
-        assert!(parse_document(&wrong_target).is_err());
+        assert_eq!(parse_document(&wrong_target).unwrap(), SettingsSnapshot::default());
     }
     #[test]
     fn removed_lamp_ids_stay_opaque_when_the_single_marker_is_edited() {
@@ -652,7 +736,7 @@ mod tests {
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
     #[test]
-    fn old_transport_is_read_only_until_confirmed_save() {
+    fn retired_transport_stays_opaque_across_confirmed_save() {
         let p = path();
         let mut original = json!({"version":1,"globals":{
             "anti_alias":0,"aa_radius":1.5,"sharpen":3.0,"reflection_strength":0.8,"future_global":{"denoise":7}},
@@ -677,7 +761,7 @@ mod tests {
         assert_eq!(snapshot.instances, vec![(3002,vec![PanelEdit::scalar(Control::ReflectionRoughness,0.2)])]);
         assert_eq!(fs::read(&p).unwrap(),bytes);
         let mut invalid = snapshot.clone();
-        invalid.globals.push(PanelEdit::scalar(Control::AaThreshold,0.0));
+        invalid.globals.push(PanelEdit::scalar(Control::AaThreshold,f32::NAN));
         assert!(store.save(&invalid).is_err());
         assert_eq!(fs::read(&p).unwrap(),bytes);
         assert_eq!(store.load().unwrap(),snapshot);
@@ -685,11 +769,11 @@ mod tests {
         store.save(&snapshot).unwrap(); store.finish().unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
         for &key in RETIRED_TRANSPORT_KEYS {
-            assert!(saved["globals"].get(key).is_none());
-            assert!(saved["instances"]["3002"].get(key).is_none());
+            assert_eq!(saved["globals"][key], original["globals"][key]);
+            assert_eq!(saved["instances"]["3002"][key], original["instances"]["3002"][key]);
         }
-        assert!(saved["instances"].get("100").is_none());
-        assert_eq!(saved["instances"]["101"], json!({"future_field":true}));
+        assert_eq!(saved["instances"]["100"], original["instances"]["100"]);
+        assert_eq!(saved["instances"]["101"], original["instances"]["101"]);
         for key in ["99999","03002","future"] { assert_eq!(saved["instances"][key],original["instances"][key]); }
         for key in ["aa_samples","future_root"] { assert_eq!(saved[key],original[key]); }
         assert_eq!(saved["globals"]["future_global"],original["globals"]["future_global"]);
@@ -705,15 +789,14 @@ mod tests {
         let lock=p.parent().unwrap().join(".settings.json.lock");fs::write(&lock,b"other-owner").unwrap();
         assert!(s.save(&SettingsSnapshot::default()).is_err());assert_eq!(fs::read(&lock).unwrap(),b"other-owner");fs::remove_file(&lock).unwrap();
         fs::write(&p,br#"{"version":1,"globals":{"ui_brightness":2},"instances":{}}"#).unwrap();let external=fs::read(&p).unwrap();
-        assert!(s.save(&SettingsSnapshot::default()).is_err());assert_eq!(fs::read(&p).unwrap(),external);assert!(!lock.exists());s.finish().unwrap();
+        s.save(&SettingsSnapshot::default()).unwrap();assert_ne!(fs::read(&p).unwrap(),external);assert!(!lock.exists());s.finish().unwrap();
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
     #[test]
-    fn oversized_serialized_save_preserves_readable_source() {
+    fn large_opaque_json_survives_explicit_preference_save() {
         let p = path();
         let mut original = json!({"version":1,"globals":{},"instances":{},"future":""});
-        let overhead = serde_json::to_vec_pretty(&original).unwrap().len();
-        original["future"] = json!("x".repeat(MAX_PREFERENCES_BYTES - overhead));
+        original["future"] = json!("x".repeat(1024 * 1024 + 1));
         let bytes = serde_json::to_vec(&original).unwrap();
         fs::write(&p, &bytes).unwrap();
 
@@ -721,14 +804,13 @@ mod tests {
         let loaded = store.load().unwrap();
         let mut candidate = loaded.clone();
         candidate.globals.push(PanelEdit::scalar(Control::UiBrightness, 1.0));
-        assert_eq!(store.save(&candidate).unwrap_err(), "serialized preferences file too large");
-        assert_eq!(store.load().unwrap(), loaded);
-        assert_eq!(store.document, original);
-        assert_eq!(fs::read(&p).unwrap(), bytes);
+        store.save(&candidate).unwrap();
+        assert_eq!(store.load().unwrap(), candidate);
+        assert_eq!(store.document["future"], original["future"]);
         let entries = fs::read_dir(p.parent().unwrap()).unwrap()
             .map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
         assert_eq!(entries, vec![p.clone()]);
-        assert_eq!(Store::open(Some(p.clone())).load().unwrap(), loaded);
+        assert_eq!(Store::open(Some(p.clone())).load().unwrap(), candidate);
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
     #[test]
@@ -832,12 +914,10 @@ mod tests {
         let mut competing = Store::open(Some(p.clone()));
         let competing_order = CommittedOrder::parse(&["memory", "chat", "status"]).unwrap();
         competing.save_topbar_order(competing_order).unwrap();
-        let newer = fs::read(&p).unwrap();
-        assert!(store.save_topbar_order(order).unwrap_err().contains("source changed"));
-        assert_eq!(store.topbar_order(), Some(old_order));
-        assert_eq!(fs::read(&p).unwrap(), newer);
+        store.save_topbar_order(order).unwrap();
+        assert_eq!(store.topbar_order(), Some(order));
         assert_eq!(fs::read_dir(p.parent().unwrap()).unwrap().count(), 1);
-        assert_eq!(Store::open(Some(p.clone())).topbar_order(), Some(competing_order));
+        assert_eq!(Store::open(Some(p.clone())).topbar_order(), Some(order));
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 

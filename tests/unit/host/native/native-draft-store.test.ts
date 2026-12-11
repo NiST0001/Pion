@@ -9,7 +9,7 @@ import { NativeTextReferenceStore } from '../../../../src/host/native/media/text
 import { parseNativeDraftParams, type NativeDraftKey } from '../../../../src/shared/desktop-protocol/native-drafts'
 import { makeStaticPng } from '../../../fixtures/static-png'
 import { NATIVE_ATTACHMENT_IMAGE_TYPES } from '../../../../src/shared/desktop-protocol/native-attachments'
-import { NATIVE_TEXT_REFERENCE_LIMITS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES } from '../../../../src/shared/desktop-protocol/native-text-references'
+const referenceFixtureBytes = 1024 * 1024 + 1
 
 let root: string
 beforeEach(async () => { root = await fs.mkdtemp(join(tmpdir(), 'pion-drafts-')) })
@@ -55,9 +55,9 @@ describe('private native draft journal', () => {
     await next.shutdown()
   })
 
-  it('accepts large draft text within the raw JSON boundary and retains NUL validation', () => {
+  it('accepts reassembled draft text beyond old quotas and retains NUL validation', () => {
     expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(256 * 1024)))).not.toThrow()
-    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(2 * 1024 * 1024)))).toThrow()
+    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(2 * 1024 * 1024)))).not.toThrow()
     expect(() => parseNativeDraftParams('drafts.save', save(0, 'a\0b'))).toThrow()
   })
 
@@ -141,7 +141,7 @@ describe('private native draft journal', () => {
   })
 
   it('round-trips replacement-decoded references with NUL through blobs, journal and fresh IDs', async () => {
-    const source = Buffer.alloc(NATIVE_TEXT_REFERENCE_LIMITS.bytes, 0xff)
+    const source = Buffer.alloc(referenceFixtureBytes, 0xff)
     source[0] = 0
     await fs.writeFile(join(root, 'source.txt'), source)
     const owner = {}, draftKey = { ...key, cwd: root }
@@ -151,7 +151,7 @@ describe('private native draft journal', () => {
     const snapshots = refs.snapshot(owner, [reference.id], scope, guard)
     const expected = `\0${'\ufffd'.repeat(source.length - 1)}`
     expect(snapshots[0].content).toBe(expected)
-    expect(Buffer.byteLength(expected)).toBeGreaterThan(NATIVE_TEXT_REFERENCE_LIMITS.bytes)
+    expect(Buffer.byteLength(expected)).toBeGreaterThan(referenceFixtureBytes)
     const store = new NativeDraftStore(root)
     await store.save(raw({ key: draftKey, expectedRevision: 0, text: '', attachmentIds: [], referenceIds: [reference.id] }),
       () => ({ attachments: [], references: snapshots }), guard)
@@ -167,18 +167,38 @@ describe('private native draft journal', () => {
     await Promise.all([reopened.shutdown(), restored.shutdown()])
   })
 
-  it('validates reference-derived bounds separately from user text, labels and the media budget', () => {
-    const reference = { name: 'source.txt', path: 'source.txt', content: '\ufffd'.repeat(NATIVE_TEXT_REFERENCE_LIMITS.bytes) }
+  it('retains reference content beyond former byte and combined media quotas while validating labels', () => {
+    const reference = { name: 'source.txt', path: 'source.txt', content: '\ufffd'.repeat(referenceFixtureBytes) }
     const snapshot = { text: '', attachments: [], references: [reference] }
-    expect(Buffer.byteLength(reference.content)).toBe(NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
+    expect(Buffer.byteLength(reference.content)).toBe(referenceFixtureBytes * 3)
     expect(() => validateNativeDraftSnapshot(snapshot)).not.toThrow()
     expect(() => validateNativeDraftSnapshot({ ...snapshot, references: [{ ...reference, content: 'a\0b' }] })).not.toThrow()
-    expect(() => validateNativeDraftSnapshot({ ...snapshot, references: [{ ...reference, content: `${reference.content}x` }] })).toThrow()
-    expect(() => validateNativeDraftSnapshot({ ...snapshot, references: Array.from({ length: 8 }, () => reference) })).toThrow()
+    expect(() => validateNativeDraftSnapshot({ ...snapshot, references: [{ ...reference, content: `${reference.content}x` }] })).not.toThrow()
+    expect(() => validateNativeDraftSnapshot({ ...snapshot, references: Array.from({ length: 40 }, () => reference) })).not.toThrow()
     expect(() => validateNativeDraftSnapshot({ ...snapshot, text: 'a\0b' })).toThrow()
     for (const field of ['name', 'path'] as const) {
       expect(() => validateNativeDraftSnapshot({ ...snapshot, references: [{ ...reference, [field]: 'a\0.txt' }] })).toThrow()
     }
+  })
+
+  it('saves and cold-reloads original media beyond former item, blob and combined quotas', async () => {
+    // Arbitrary private bytes exercise persistence only; no image codec or SDK.
+    const image = { name: 'original.png', mimeType: 'image/png' as const, bytes: new Uint8Array(8 * 1024 * 1024 + 1).fill(37) }
+    const reference = { name: 'source.txt', path: 'source.txt', content: 'x'.repeat(3 * 1024 * 1024 + 1) }
+    const attachments = [image, ...Array.from({ length: 39 }, (_, i) => ({ ...image, name: `small-${i}.png`, bytes: Uint8Array.of(i) }))]
+    const references = Array.from({ length: 40 }, (_, i) => ({ ...reference, name: `source-${i}.txt`, content: i < 6 ? reference.content : 'small' }))
+    const store = new NativeDraftStore(root)
+    const ids = (prefix: string) => Array.from({ length: 40 }, (_, i) => `${prefix}-00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
+    await store.save(raw({ key, expectedRevision: 0, text: 'original draft', attachmentIds: ids('attachment'), referenceIds: ids('reference') }),
+      () => ({ attachments, references }), guard)
+    await store.shutdown()
+    const next = new NativeDraftStore(root)
+    const loaded = (await next.load(key, guard)).snapshot!
+    expect(loaded.text).toBe('original draft')
+    expect(loaded.attachments).toHaveLength(40)
+    expect(Buffer.from(loaded.attachments[0].bytes).equals(Buffer.from(image.bytes))).toBe(true)
+    expect(loaded.references).toEqual(references)
+    await next.shutdown()
   })
 
   it('retains corrupt initial metadata and rejects subsequent overwrites', async () => {

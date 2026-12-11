@@ -31,7 +31,6 @@ export class ThemeSettingsStore {
       const path = this.path()
       await this.read(path)
       await writeAtomicJson(path, value, assertCurrent)
-      assertCurrent()
       return value
     })
   }

@@ -59,14 +59,30 @@ test('diagnostics handshake and real close, fragmented or coalesced', async () =
     ])
   }
 })
-test('rejects invalid version, duplicate fields and business requests', async () => {
-  for (const text of ['{"type":"hello","version":2}', '{"type":"hello","version":1,"version":1}', '{"type":"prompt","text":"never dispatch"}']) {
+test('accepts alternate JSON formatting and extension fields', async () => {
+  const result = await exchange(Buffer.concat([
+    frame('{ "version": 1, "future": true, "type": "hello" }'),
+    frame('{ "version": 1, "type": "shutdown", "extra": {} }')
+  ]))
+  assert.equal(result.code, 0)
+  assert.deepEqual(result.messages.map(message => message.type), ['ready', 'stopped'])
+})
+test('accepts extension data larger than the retired private input limit', async () => {
+  const result = await exchange(Buffer.concat([
+    frame(JSON.stringify({ type: 'hello', version: 1, future: 'x'.repeat(20_000) })), shutdown
+  ]))
+  assert.equal(result.code, 0)
+  assert.deepEqual(result.messages.map(message => message.type), ['ready', 'stopped'])
+})
+
+test('rejects invalid versions and business requests', async () => {
+  for (const text of ['{"type":"hello","version":2}', '{"type":"hello","version":"1"}', '{"type":"prompt","text":"never dispatch"}']) {
     const result = await exchange(frame(text))
     assert.equal(result.code, 1)
     assert.deepEqual(result.messages, [])
   }
 })
-test('rejects zero/oversized frames, invalid UTF-8 and truncated EOF', async () => {
+test('rejects zero-length frames, invalid UTF-8 and truncated EOF', async () => {
   for (const input of [Buffer.alloc(4), Buffer.from([0, 0, 32, 0]), Buffer.from([0, 0, 0, 1, 255]), hello.subarray(0, 7)]) {
     assert.equal((await exchange(input)).code, 1)
   }

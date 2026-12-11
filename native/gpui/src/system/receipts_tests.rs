@@ -115,13 +115,15 @@ fn png_roundtrip_preserves_rgba_channels_alpha_and_full_dimensions() {
         vec![255, 0, 0, 255, 0, 0, 255, 97, 1, 23, 45, 0, 0, 255, 0, 255]);
 }
 #[test]
-fn png_pixel_frame_and_complete_container_budgets_fail_closed() {
+fn png_pixel_arithmetic_frames_and_complete_container_are_preserved() {
     assert_eq!(clipboard_image::pixel_budget(2000, 2000, 1).unwrap(), 16_000_000);
-    for (w, h, f) in [(0, 1, 1), (1, 0, 1), (2001, 1, 1), (1, 2001, 1), (1, 1, 0), (1, 1, 2), (u32::MAX, u32::MAX, 1)] {
+    assert_eq!(clipboard_image::pixel_budget(2001, 1, 1).unwrap(), 8004);
+    assert_eq!(clipboard_image::pixel_budget(1, 2001, 1).unwrap(), 8004);
+    for (w, h, f) in [(0, 1, 1), (1, 0, 1), (1, 1, 0), (1, 1, 2), (u32::MAX, u32::MAX, 1)] {
         assert!(clipboard_image::pixel_budget(w, h, f).is_err());
     }
     assert!(clipboard_image::snapshot_rgba(2, 2, vec![0; 15]).is_err());
-    assert!(clipboard_image::decode_png(&vec![0; clipboard_image::PNG_BYTES + 1]).is_err());
+    assert!(clipboard_image::decode_png(&[0; 16]).is_err());
     let snapshot = clipboard_image::snapshot_rgba(1, 1, vec![1, 2, 3, 255]).unwrap();
     let valid = clipboard_image::encode_png(&snapshot).unwrap();
     for end in [0, 8, valid.len() - 1, valid.len() - 12] {
@@ -133,13 +135,16 @@ fn png_pixel_frame_and_complete_container_budgets_fail_closed() {
     assert!(clipboard_image::decode_png(&trailing).is_err());
 }
 #[test]
-fn incompressible_full_size_png_hits_the_output_budget_without_truncation() {
+fn incompressible_png_above_old_output_limit_keeps_all_pixels() {
     let mut state = 0x1234_5678u32;
     let rgba = (0..16_000_000).map(|_| {
         state ^= state << 13; state ^= state >> 17; state ^= state << 5; state as u8
     }).collect();
     let snapshot = clipboard_image::snapshot_rgba(2000, 2000, rgba).unwrap();
-    assert!(clipboard_image::encode_png(&snapshot).is_err());
+    let png = clipboard_image::encode_png(&snapshot).unwrap();
+    assert!(png.len() > 8 * 1024 * 1024);
+    let decoded = clipboard_image::decode_png(&png).unwrap();
+    assert_eq!((decoded.width, decoded.height, decoded.byte_len()), (2000, 2000, 16_000_000));
 }
 #[test]
 fn png_derivation_drops_metadata_and_rejects_animation_before_pixels() {

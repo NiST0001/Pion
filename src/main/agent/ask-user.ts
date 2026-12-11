@@ -1,47 +1,28 @@
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
-import { open } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { QUESTION_CUSTOM_ANSWER_OPTION, decodeQuestionCustomAnswer } from '../../shared/question-answer'
-import { DEFAULT_QUESTION_SETTINGS, QUESTION_SETTINGS_MAX_BYTES, QUESTION_WAIT_WIDGET_KEY, parseQuestionWaitMetadata, validateQuestionSettings, type QuestionSettings, type QuestionWaitMetadata } from '../../shared/question-settings'
+import { DEFAULT_QUESTION_SETTINGS, QUESTION_WAIT_WIDGET_KEY, parseQuestionWaitMetadata, validateQuestionSettings, type QuestionSettings, type QuestionWaitMetadata } from '../../shared/question-settings'
 
-// Shared across SDK replacements; a timed-out disk operation retains its slot.
+// Shared across SDK replacements; actual disk I/O retains its slot.
 let settingsRead: Promise<QuestionSettings> | undefined
 export async function readRuntimeQuestionSettings(): Promise<QuestionSettings> {
   if (process.env.PION_POLICY_OWNER_REQUIRED === '1') throw new Error('AI 提问设置所属 owner 端口尚未接线')
   const path = process.env.PION_QUESTION_SETTINGS_FILE
   if (!path) return { ...DEFAULT_QUESTION_SETTINGS }
-  if (settingsRead) throw new Error('AI 提问设置仍在读取，请稍后再试；未提供答案或授权')
+  if (settingsRead) return settingsRead.then(value => ({ ...value }))
   const pending = (async () => {
-    let file
     try {
-      file = await open(path, 'r')
+      return validateQuestionSettings(JSON.parse(await readFile(path, 'utf8')))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...DEFAULT_QUESTION_SETTINGS }
-      throw new Error('无法读取 AI 提问设置；未提供答案或授权')
-    }
-    try {
-      try {
-        const buffer = Buffer.alloc(QUESTION_SETTINGS_MAX_BYTES + 1)
-        let length = 0
-        while (length < buffer.length) {
-          const { bytesRead } = await file.read(buffer, length, buffer.length - length, length)
-          if (!bytesRead) break
-          length += bytesRead
-        }
-        if (length > QUESTION_SETTINGS_MAX_BYTES) throw new Error('AI 提问设置文件过大')
-        return validateQuestionSettings(JSON.parse(buffer.subarray(0, length).toString('utf8')))
-      } finally { await file.close() }
-    } catch {
       throw new Error('无法读取 AI 提问设置；未提供答案或授权')
     }
   })()
   settingsRead = pending
   const clear = () => { if (settingsRead === pending) settingsRead = undefined }
   void pending.then(clear, clear)
-  let timer: ReturnType<typeof setTimeout>
-  return Promise.race([pending, new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('读取 AI 提问设置超时；未提供答案或授权')), 5000)
-  })]).finally(() => clearTimeout(timer)).then((value) => ({ ...value }))
+  return pending.then((value) => ({ ...value }))
 }
 
 /** Compiled into Pion's SDK host; not an extension or an installed plugin. */

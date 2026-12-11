@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Type } from 'typebox'
 import { runToolCall } from '@earendil-works/pi-agent-core'
 import { DefaultResourceLoader, SettingsManager, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition, type ToolResultEvent, type ToolResultEventResult, type ResourceLoader } from '@earendil-works/pi-coding-agent'
-import { createPionNativeExtensions, createPionNativeLoadoutBoundary, NATIVE_SCRIPT_DEADLINE_MS, NATIVE_SCRIPT_MAX_MODEL_CALLS } from '../../../src/main/agent/native-extensions'
+import { createPionNativeExtensions, createPionNativeLoadoutBoundary } from '../../../src/main/agent/native-extensions'
 import { loadAgentCapabilities } from '../../../src/main/agent/capabilities'
 import { DEFAULT_CAPABILITY_PREFERENCES, type CapabilityItem } from '../../../src/shared/capability-settings'
 
@@ -197,17 +197,16 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
-it('budgets mixed classifier/image calls per script before dispatch and leaves global registry untouched', async () => {
+it('allows mixed classifier/image calls beyond the old eight-call cap and leaves global registry untouched', async () => {
   const usage = { cost: { total: 1 } }
   const registry = { classify: vi.fn(async () => ({ usage })), generateImages: vi.fn(async () => ({ usage })) }
   const originalClassify = registry.classify
-  // Budget rejection is synchronous preflight, before the underlying never-reject SDK API.
   const safeTool = await guardedTool(async (_id, _params, _signal, _update, ctx) => {
-    for (let n = 0; n < NATIVE_SCRIPT_MAX_MODEL_CALLS; n++) {
+    for (let n = 0; n < 20; n++) {
       if (n % 2) await ctx.modelRegistry.generateImages({} as never, {} as never)
       else await ctx.modelRegistry.classify({} as never, {} as never)
     }
-    expect(() => ctx.modelRegistry.classify({} as never, {} as never)).toThrow('budget')
+    await ctx.modelRegistry.classify({} as never, {} as never)
     return { content: [{ type: 'text', text: 'done' }], details: undefined, usage: usage as never }
   })
   for (let run = 0; run < 2; run++) {
@@ -215,8 +214,8 @@ it('budgets mixed classifier/image calls per script before dispatch and leaves g
     expect(result.usage).toBe(usage) // the SDK result is the sole usage carrier
   }
   expect(registry.classify).toBe(originalClassify)
-  expect(registry.classify).toHaveBeenCalledTimes(8)
-  expect(registry.generateImages).toHaveBeenCalledTimes(8)
+  expect(registry.classify).toHaveBeenCalledTimes(22)
+  expect(registry.generateImages).toHaveBeenCalledTimes(20)
 })
 
 it('binds public methods and model dispatch to private-field registry receivers', async () => {
@@ -295,7 +294,7 @@ it('supports SDK defineProperties tool contexts without reading guarded getters 
   expect(Object.getOwnPropertyDescriptors(context)).toEqual(descriptors)
 })
 
-it('scopes frozen own registry methods without changing source descriptors or bypassing the shared budget', async () => {
+it('scopes frozen own registry methods without changing source descriptors or imposing a call cap', async () => {
   const readStatus = vi.fn()
   class Registry {
     #value = 'private'
@@ -325,24 +324,24 @@ it('scopes frozen own registry methods without changing source descriptors or by
     expect(ctx.modelRegistry.getError()).toBe('private')
     expect(Reflect.get(ctx.modelRegistry, 'status')).toBe('private')
     expect(readStatus).toHaveBeenCalledTimes(1)
-    for (let n = 0; n < NATIVE_SCRIPT_MAX_MODEL_CALLS; n++) {
+    for (let n = 0; n < 20; n++) {
       const result = n % 2
         ? await ctx.modelRegistry.generateImages({} as never, {} as never)
         : await ctx.modelRegistry.classify({} as never, {} as never)
       expect(result).toBe('private')
     }
-    expect(() => ctx.modelRegistry.classify({} as never, {} as never)).toThrow('budget')
+    await ctx.modelRegistry.classify({} as never, {} as never)
     return { content: [], details: undefined }
   })
   await tool.execute('run', {}, undefined, undefined, context)
-  expect(classify).toHaveBeenCalledTimes(4)
-  expect(generateImages).toHaveBeenCalledTimes(4)
+  expect(classify).toHaveBeenCalledTimes(11)
+  expect(generateImages).toHaveBeenCalledTimes(10)
   expect(Object.getOwnPropertyDescriptors(registry)).toEqual(descriptors)
   expect(Object.isFrozen(registry)).toBe(true)
   expect(Object.getOwnPropertyDescriptor(context, 'modelRegistry')).toMatchObject({ value: registry, writable: false, configurable: false })
 })
 
-it('enforces the host deadline but keeps a hung SDK execution pending until its late usage result', async () => {
+it('has no host deadline and joins the original SDK execution after explicit parent cancellation', async () => {
   vi.useFakeTimers()
   try {
     const modelResult = deferred<{ usage: NonNullable<ToolResultEvent['usage']> }>()
@@ -359,13 +358,17 @@ it('enforces the host deadline but keeps a hung SDK execution pending until its 
       return { content: [{ type: 'text', text: 'late output' }], details: { summary: 'late details' },
         structuredContent: { late: true }, usage: result.usage }
     })
-    const running = tool.execute('run', { code: '// @options: {"timeout_ms":2147483647}' }, undefined, onUpdate, contextWith(registry))
+    const parent = new AbortController()
+    const running = tool.execute('run', { code: '// @options: {"timeout_ms":2147483647}' }, parent.signal, onUpdate, contextWith(registry))
     const settled = vi.fn()
     void running.then(settled, settled)
-    await vi.advanceTimersByTimeAsync(NATIVE_SCRIPT_DEADLINE_MS * 2)
+    await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
     expect(settled).not.toHaveBeenCalled()
+    expect(signal.aborted).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+    parent.abort(new Error('Explicit script cancellation'))
     expect(signal.aborted).toBe(true)
-    expect(signal.reason.message).toContain('five-minute')
+    expect(signal.reason.message).toContain('Explicit')
     expect(registry.generateImages.mock.calls[0][2].signal.aborted).toBe(true)
     expect(() => scoped.modelRegistry.generateImages({} as never, {} as never)).toThrow('cancelled')
     expect(registry.generateImages).toHaveBeenCalledTimes(1)
@@ -664,7 +667,7 @@ it.each([false, true])('keeps the MCP CallToolResult through SDK tool_result com
   expect(executeTool).toHaveBeenCalledTimes(1)
 })
 
-it('projects the codemode final result once, retaining four static previews and bounded text/details', async () => {
+it('projects the codemode final result once and preserves full text/details', async () => {
   expect(await resultHandler('codemode')).toBeUndefined()
   const image = { type: 'image' as const, data: safePng, mimeType: 'image/png' }
   const event = eventWith('codemode', [
@@ -678,9 +681,9 @@ it('projects the codemode final result once, retaining four static previews and 
   expect(result.content!.filter((part) => part.type === 'image')).toHaveLength(4)
   expect(result.content![0]).toEqual({ type: 'text', text: 'literal base64 text remains: ' + safePng })
   const details = result.details as { summary: string; calls: unknown[] }
-  expect(details.summary).toHaveLength(4096)
-  expect(details.calls).toHaveLength(128)
-  expect(result.content!.filter((part) => part.type === 'text').reduce((sum, part) => sum + (part.type === 'text' ? part.text.length : 0), 0)).toBeLessThan(66_000)
+  expect(details.summary).toHaveLength(8000)
+  expect(details.calls).toHaveLength(200)
+  expect(result.content!.filter((part) => part.type === 'text').some(part => part.type === 'text' && part.text === 'X'.repeat(80_000))).toBe(true)
 })
 
 function boundaryHarness(selection: string[] | undefined, initial: string[]) {

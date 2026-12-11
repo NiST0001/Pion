@@ -45,7 +45,7 @@ describe('native P4 command route', () => {
     await x.domain.execute('execute', { rawSlash: '/session extra', scope }, x.context)
     expect(x.executeDesktopCommand).not.toHaveBeenCalled()
   })
-  it('retains true pending across retirement and rejects late selection publication', async () => {
+  it('retains true pending across retirement and preserves the completed mutation', async () => {
     const x = setup()
     let resolve!: (v: string) => void
     x.executeDesktopCommand.mockImplementation(() => new Promise<string>(r => { resolve = r }))
@@ -55,14 +55,14 @@ describe('native P4 command route', () => {
     const shutdown = x.domain.shutdown!().then(() => { drained = true })
     await Promise.resolve(); expect(drained).toBe(false)
     resolve('finished')
-    await expect(first).rejects.toThrow('retired')
+    await expect(first).resolves.toEqual({ status: 'display', text: 'finished' })
     await shutdown; expect(drained).toBe(true)
   })
-  it('bounds display text without interpreting markup', async () => {
+  it('retains complete display text without interpreting markup', async () => {
     const x = setup()
     expect(await x.domain.execute('execute', { rawSlash: '/session', scope }, x.context)).toMatchObject({ text: 'literal <a href="https://example.invalid">text</a>' })
     x.executeDesktopCommand.mockResolvedValue('a'.repeat(20000))
-    expect((await x.domain.execute('execute', { rawSlash: '/session', scope }, x.context) as { text: string }).text).toHaveLength(16000)
+    expect((await x.domain.execute('execute', { rawSlash: '/session', scope }, x.context) as { text: string }).text).toHaveLength(20000)
   })
   it('uses the retained Bridge export path and actual operation reservation', async () => {
     const x = setup()
@@ -102,7 +102,7 @@ describe('native P4 command route', () => {
     const bridge = { withSessionOperation: async <T>(work: () => T | Promise<T>) => work(),
       exportSessionForCommand: async () => { x.retireSelection(); return '/project/published.jsonl' } } as unknown as NativeP4CommandBridge
     await expect(createNativeP4DesktopCommandExecutor(bridge)('/export published.jsonl', x.lease, x.context))
-      .rejects.toThrow('已导出到 /project/published.jsonl；显示所属意图已退休')
+      .resolves.toBe('/project/published.jsonl')
   })
   it('checks rename before mutation with its one owned control and accepts the resulting revision change', async () => {
     const x = setup()

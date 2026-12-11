@@ -124,10 +124,6 @@ function fixedTools(defaultTools: readonly string[], resources: ResolvedPaths): 
     id: `tool:${name}`, kind: 'tool', name, label: name, description: '原生 MCP 资源工具；目录不连接服务器。',
     origin: 'pi', enabled: true, available: false, unavailableReason: '需所属运行时实际登记 MCP 资源。'
   })
-  for (const name of ['pion_computer_observe', 'pion_computer_act']) tools.push({
-    id: `tool:${name}`, kind: 'tool', name, label: name, description: '实验性 ComputerUse；开关不授予捕获、外发或输入许可。',
-    origin: 'pion', enabled: true, available: false, unavailableReason: '需明确启用的开发实例与所属运行时；目录不探测桌面或授予许可。'
-  })
   return tools
 }
 

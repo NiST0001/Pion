@@ -45,7 +45,7 @@ impl State {
         self.preferred_scale.unwrap_or_else(|| self.outputs.iter().filter(|o| o.entered).map(|o| o.scale).max().unwrap_or(1)).max(1)
     }
     fn animating(&self) -> bool {
-        self.running && self.configured && self.focused && !self.suspended && !self.paused
+        self.running && self.configured && !self.paused
             && !self.preferences.reduced_motion && !self.preferences.forced_colors
             && !self.renderer.as_ref().is_some_and(|r| r.is_dragging() || !r.motion_running())
     }
@@ -219,7 +219,7 @@ fn parse_comparison(value: Option<&str>) -> Result<bool, String> {
     match value {
         None | Some("0") => Ok(false),
         Some("1") => Ok(true),
-        Some(_) => Err("PION_NATIVE_BACKGROUND_REFERENCE must be 0 or 1".into()),
+        Some(_) => Ok(false),
     }
 }
 
@@ -265,12 +265,12 @@ mod tests {
     }
     use std::cell::Cell;
     #[test]
-    fn comparison_fixture_is_strict_and_opt_in() {
+    fn comparison_fixture_is_opt_in_with_default_for_invalid_flags() {
         assert_eq!(parse_comparison(None), Ok(false));
         assert_eq!(parse_comparison(Some("0")), Ok(false));
         assert_eq!(parse_comparison(Some("1")), Ok(true));
-        assert!(parse_comparison(Some("")).is_err());
-        assert!(parse_comparison(Some("true")).is_err());
+        assert_eq!(parse_comparison(Some("")), Ok(false));
+        assert_eq!(parse_comparison(Some("true")), Ok(false));
     }
     #[test]
     fn completion_keeps_all_independent_errors() {
@@ -312,7 +312,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, on
     let comparison_value = std::env::var_os("PION_NATIVE_BACKGROUND_REFERENCE");
     let comparison = match comparison_value.as_ref() {
         None => parse_comparison(None)?,
-        Some(value) => parse_comparison(Some(value.to_str().ok_or("PION_NATIVE_BACKGROUND_REFERENCE must be 0 or 1")?))?,
+        Some(value) => parse_comparison(value.to_str())?,
     };
     let desired = if comparison { capture.as_ref().and_then(|c| c.expected_size).unwrap_or((1600, 1000)) } else { (1280, 800) };
     let comparison_size = if comparison {

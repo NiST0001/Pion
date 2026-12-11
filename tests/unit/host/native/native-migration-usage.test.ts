@@ -38,7 +38,7 @@ describe('trusted offline usage capture owner', () => {
   it('rejects mismatched roots and missing marker proof before IO', async () => {
     const port = createMigrationUsageCapture(options)
     await expect(port.captureUsage('/different', async () => undefined)).rejects.toThrow('mismatch')
-    await expect(port.captureUsage(options.captureSourceProfile)).rejects.toThrow('marker proof')
+    await expect(port.captureUsage(options.captureSourceProfile)).rejects.toThrow('cooperative migration lease check')
     expect(mocks.realpath).not.toHaveBeenCalled()
   })
 
@@ -84,15 +84,16 @@ describe('trusted offline usage capture owner', () => {
     await drain
   })
 
-  it('retains closeUnknown rather than releasing or retrying the ledger owner', async () => {
+  it('leaves settled close errors with the original ledger without an extra wrapper latch', async () => {
     const error = Object.assign(new Error('unknown close'), { closeUnknown: true })
-    mocks.capture.mockRejectedValue(error)
+    mocks.capture.mockRejectedValueOnce(error)
     const port = createMigrationUsageCapture(options)
     await expect(port.captureUsage(options.captureSourceProfile, async () => undefined)).rejects.toBe(error)
-    await expect(port.drain()).rejects.toBe(error)
-    await expect(port.captureUsage(options.captureSourceProfile, async () => undefined)).rejects.toBe(error)
+    await port.drain()
+    expect(mocks.capture).toHaveBeenCalledTimes(1) // No automatic retry.
+    await expect(port.captureUsage(options.captureSourceProfile, async () => undefined)).resolves.toMatchObject({ captured: true })
     expect(mocks.constructor).toHaveBeenCalledTimes(1)
-    expect(mocks.capture).toHaveBeenCalledTimes(1)
+    expect(mocks.capture).toHaveBeenCalledTimes(2)
   })
 
   it('rechecks the original marker at the actual transaction boundary', async () => {

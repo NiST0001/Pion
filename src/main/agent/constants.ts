@@ -16,7 +16,6 @@ export const TREE_CHANNEL = IPC_EVENTS.AgentTree
 
 /** Global pool size shared by every project and worktree. */
 export const MAX_RETAINED_BACKENDS = 10
-export const EXTENSION_UI_TIMEOUT_MS = 10 * 60 * 1000
 
 /** Pi's RPC get_commands returns only resource commands. Share the desktop
     catalog with the renderer, including explicitly pending Pi integrations. */

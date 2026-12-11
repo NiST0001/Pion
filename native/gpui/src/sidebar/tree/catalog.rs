@@ -104,6 +104,17 @@ fn with_availability(name: &str, status: &str, unavailable: bool) -> String {
 }
 
 impl Tree {
+    pub(in crate::sidebar) fn session_preview_details(&self, key: &SessionKey, density: Option<&str>) -> Option<String> {
+        let facts = self.facts(key);
+        let mut details = Vec::new();
+        if let Some(tokens) = facts.tokens { details.push(format!("{tokens} tokens")); }
+        if let Some(updated) = facts.updated.filter(|n| n.is_finite() && *n > 0.)
+            && (density == Some("detailed") || details.is_empty()) {
+            details.push(format!("文件更新 {}", pion_native_dev::conversation_time::absolute(updated)));
+        }
+        (!details.is_empty()).then(|| details.join(" · "))
+    }
+
     pub(in crate::sidebar) fn set_project_catalog(&mut self, catalog: &ProjectCatalog,
         organizations: &BTreeMap<String, SidebarOrganizerProjection>,
     ) -> bool {

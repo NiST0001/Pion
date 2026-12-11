@@ -116,10 +116,11 @@ fn independent_ui_appearances_preserve_current_and_rest_geometry() {
     assert_eq!(scene.primitives[0].b, scene.rest_primitives[0].b);
     assert_eq!(scene.materials[2].optical[3], 3.0);
     for i in [0, 1, 3] { assert_eq!(scene.materials[i].optical[3], GLASS_REFLECTANCE_DEFAULT); }
-    for (id, edge, roughness) in [(3004, 0.01, 0.1), (3000, f32::NAN, 0.1), (3000, 0.01, 0.36)] {
+    for (id, edge, roughness) in [(3004, 0.01, 0.1), (3000, f32::NAN, 0.1), (3000, 0.01, -0.01)] {
         assert!(scene.set_ui_appearance(id, edge, roughness, 0.4).is_err());
     }
     assert!(!scene.set_pose(0.0, &offsets));
+    assert!(scene.set_ui_appearance(3002, 0.08, 0.5, 6.0).is_ok());
     scene.validate().unwrap();
     scene.rest_primitives[0].data[1] = 3;
     assert!(scene.set_ui_appearance(3000, 0.03, 0.3, 0.4).is_err());

@@ -28,6 +28,11 @@ impl Workspace {
         })
     }
 
+    fn status_mode_selection(&self, _cx: &App) -> Option<&Selection> {
+        self.model_selection().filter(|selection|
+            !self.models.pending_at(selection.revision))
+    }
+
     fn status_picker_admission(&self, selection: &Selection, navigation: &CommandNavigation) -> Option<PickerAdmission> {
         if self.model_scope.as_ref() == Some(selection)
             && self.models.can_reuse_picker(selection, navigation) {
@@ -38,13 +43,11 @@ impl Workspace {
         } else { None }
     }
 
-    pub(super) fn status_control_admission(&self, route: &str, freeze_draft: bool, cx: &App) -> (bool, bool, bool, bool) {
+    pub(super) fn status_control_admission(&self, route: &str, _freeze_draft: bool, cx: &App) -> (bool, bool, bool, bool) {
         let Some(selection) = self.status_selection(route) else {
             return (false, false, false, false);
         };
-        let can_mode = !freeze_draft && self.mode_action_selection(cx) == Some(selection)
-            && !self.models.pending() && self.chat.status_can_mode()
-            && (selection.target.session_path.is_none() || self.slash_idle_saved_session(selection, cx));
+        let can_mode = self.status_mode_selection(cx) == Some(selection) && self.chat.status_can_mode();
         let can_model = self.status_picker_admission(selection, &picker_navigation(SessionControl::Model)).is_some();
         let can_think = self.status_picker_admission(selection, &picker_navigation(SessionControl::Thinking)).is_some();
         let can_yolo = can_mode && self.chat.current_yolo().is_some();
@@ -70,8 +73,8 @@ impl Workspace {
             SessionControl::Yolo => {
                 let Some(mode) = request.mode.filter(|mode| self.chat.current_mode() == Some(*mode)) else { return; };
                 let Some(enabled) = yolo_target(request.yolo, self.chat.current_yolo()) else { return; };
-                if self.mode_action_selection(cx) != Some(&selection) || self.models.pending()
-                    || !self.chat.status_can_mode() || !self.slash_idle_saved_session(&selection, cx)
+                if self.status_mode_selection(cx) != Some(&selection)
+                    || !self.chat.status_can_mode() || selection.target.session_path.is_none()
                     || content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
                 self.retire_command_display();
                 self.retire_inline_references(cx);
@@ -81,10 +84,10 @@ impl Workspace {
             SessionControl::Build | SessionControl::Plan => {
                 let target = if request.control == SessionControl::Plan { ConversationMode::Plan } else { ConversationMode::Build };
                 let current = self.chat.current_mode();
-                if self.mode_action_selection(cx) != Some(&selection) || self.models.pending()
+                if self.status_mode_selection(cx) != Some(&selection)
                     || !self.chat.status_can_mode() || !mode_change(request.mode, current, target) { return; }
                 let live = if selection.target.session_path.is_some() {
-                    let Some(current) = current.filter(|_| self.slash_idle_saved_session(&selection, cx)) else { return; };
+                    let Some(current) = current else { return; };
                     Some(current)
                 } else { None };
                 if content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }

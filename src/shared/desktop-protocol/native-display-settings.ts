@@ -9,7 +9,7 @@ export type NativeDisplayCollectionsParams = { kind: 'snapshot' }
 export type NativeDisplayFavoriteTarget = { cwd: string; sessionPath: string }
 export type NativeDisplayFavoriteSetParams = NativeDisplayFavoriteTarget & { snapshotId: string; favorite: boolean }
 const snapshotId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
-export const isNativeDisplayPath = (value: unknown): value is string => typeof value === 'string' && value.length <= 4096
+export const isNativeDisplayPath = (value: unknown): value is string => typeof value === 'string'
   && !/[\u0000-\u001f]/.test(value) && isAbsolute(value) && resolve(value) === value
 
 export function parseNativeDisplayFavoriteSetParams(raw: unknown): NativeDisplayFavoriteSetParams {
@@ -32,7 +32,7 @@ export function parseNativeDisplayCollectionsParams(raw: unknown): NativeDisplay
   if (((p.kind === 'favorites' || p.kind === 'sort') && keys.length === 4
       || p.kind === 'favorite-paths' && keys.length === 5 && isNativeDisplayPath(p.cwd))
     && snapshotId(p.snapshotId)
-    && Number.isSafeInteger(p.offset) && (p.offset as number) >= 0 && Number.isSafeInteger(p.limit) && (p.limit as number) >= 1 && (p.limit as number) <= 64) return p as unknown as NativeDisplayCollectionsParams
+    && Number.isSafeInteger(p.offset) && (p.offset as number) >= 0 && Number.isSafeInteger(p.limit) && (p.limit as number) >= 1) return p as unknown as NativeDisplayCollectionsParams
   throw new Error('Invalid display.collections parameters')
 }
 /** Raw JSON is required so duplicate keys and extra parameters remain observable. */

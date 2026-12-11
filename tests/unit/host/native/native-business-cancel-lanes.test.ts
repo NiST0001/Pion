@@ -31,7 +31,8 @@ describe('native host-derived cancellation lanes', () => {
     await expect(service.request(request('workflows', 'verification.cancel', 11, { id: 'run', expectedRevision: 1 }))).resolves.toMatchObject({ payload: { accepted: 'verification.cancel' } })
     // Control high water never retires the original start scope.
     expect(() => original.assertCurrent()).not.toThrow()
-    expect(() => service.request(request('workflows', 'verification.list', 12))).toThrow('pending')
+    await expect(service.request(request('workflows', 'verification.list', 12))).resolves.toMatchObject({ payload: { accepted: 'verification.list' } })
+    expect(() => original.assertCurrent()).not.toThrow()
     expect(() => service.request(request('workflows', 'verification.cancel', 11))).toThrow('Stale')
     expect(service.operationPending).toBe(true)
     start.resolve(); await running

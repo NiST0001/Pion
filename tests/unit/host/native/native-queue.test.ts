@@ -133,7 +133,7 @@ describe('native queue identity adapter', () => {
     await entered.promise
     if (retirement === 'Stop') {
       expect(await conversation.request('conversation.abort', JSON.stringify({ target }))).toMatchObject({ phase: 'accepted' })
-      expect(invoke).toHaveBeenCalledWith('agent.abort', { target, expectedBackendId: queue.backendId })
+      expect(invoke).toHaveBeenCalledExactlyOnceWith('agent.abort', { target })
     } else {
       await select({ ...target, sessionPath: '/project/b.jsonl', sessionId: 'session-b', selectionRevision: 2 })
       await select({ ...target, selectionRevision: 3 })
@@ -154,7 +154,7 @@ describe('native queue identity adapter', () => {
       } })
     const wire = JSON.stringify({ target })
     await conversation.request('conversation.select', wire)
-    expect(await conversation.request('conversation.abort', wire)).toMatchObject({ phase: 'unknown' })
+    expect(await conversation.request('conversation.abort', wire)).toMatchObject({ phase: 'not-sent', errorCode: 'preparation-failed' })
     const dispatch = vi.fn().mockResolvedValue(undefined)
     const guard = conversation.assertSelected(target)
     expect(dispatch).not.toHaveBeenCalled()
@@ -222,7 +222,7 @@ describe('native queue identity adapter', () => {
     h.invoke.mockResolvedValue({ runId: 'run-1', text: 'original', images: [] })
     h.retainEdit.mockRejectedValueOnce(new QueuedMessageTargetError('retention failed after take'))
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'unknown' })
-    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ errorCode: 'edit-recovery-pending' })
+    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
   })
 
@@ -235,8 +235,8 @@ describe('native queue identity adapter', () => {
     h.invoke.mockRejectedValueOnce(new QueuedMessageTargetError('run already dispatched or missing'))
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'rejected' })
     expect(await h.service.request('queue.send', raw())).toMatchObject({ errorCode: 'edit-recovery-pending' })
-    expect(await h.service.request('queue.edit', raw('other'))).toMatchObject({ errorCode: 'edit-recovery-pending' })
-    expect(h.invoke).toHaveBeenCalledTimes(2)
+    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
+    expect(h.invoke).toHaveBeenCalledTimes(3)
     h.invoke.mockResolvedValueOnce({ runId: 'run-1', text: 'original', images: [] })
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
     expect(h.invoke).toHaveBeenLastCalledWith('queue.edit', expect.objectContaining({
@@ -290,12 +290,25 @@ describe('native queue identity adapter', () => {
     h.invoke.mockResolvedValue({ runId: 'run-1', text: 'original', images: [] })
     h.retainEdit.mockRejectedValueOnce(new Error('retired after take'))
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'unknown' })
-    expect(await h.service.request('queue.edit', raw('other'))).toMatchObject({ errorCode: 'edit-recovery-pending' })
+    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
     expect(await h.service.request('queue.send', raw())).toMatchObject({ errorCode: 'edit-recovery-pending' })
-    expect(h.invoke).toHaveBeenCalledTimes(1)
+    expect(h.invoke).toHaveBeenCalledTimes(2)
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
     h.invoke.mockRejectedValueOnce(new Error('RPC failure after dispatch'))
     expect(await h.service.request('queue.send', raw())).toMatchObject({ phase: 'unknown' })
-    expect(h.invoke).toHaveBeenCalledTimes(3)
+    expect(h.invoke).toHaveBeenCalledTimes(4)
+  })
+
+  it('scopes unresolved takes to backend, run and target without blocking another session', async () => {
+    const h = harness()
+    h.invoke.mockRejectedValueOnce(new Error('take response failed'))
+    expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'unknown' })
+    const other = params()
+    other.target = { ...other.target, sessionId: 'session-2', sessionPath: '/project/other.jsonl' }
+    other.queue.backendId = 'backend-2'
+    expect(await h.service.request('queue.send', JSON.stringify(other))).toMatchObject({ phase: 'accepted' })
+    expect(await h.service.request('queue.remove', raw())).toMatchObject({ errorCode: 'edit-recovery-pending' })
+    h.invoke.mockResolvedValueOnce({ runId: 'run-1', text: 'original', images: [] })
+    expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
   })
 })

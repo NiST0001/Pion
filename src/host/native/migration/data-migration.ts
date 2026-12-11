@@ -1,5 +1,5 @@
 import * as fs from 'node:fs/promises'
-import { constants, type BigIntStats } from 'node:fs'
+import { constants } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { ProfileWriter } from '../../profile-writer'
@@ -12,7 +12,7 @@ import { parseDisabledProviders } from '../../../main/provider-visibility'
 import { parsePermissionFile } from '../../../main/tool-permissions'
 import { validateCapabilityPreferences } from '../../../main/capability-settings'
 import { validateUsageLedgerDocument } from '../../../main/usage-ledger-store'
-import { validateQuestionSettings, QUESTION_SETTINGS_MAX_BYTES } from '../../../shared/question-settings'
+import { validateQuestionSettings } from '../../../shared/question-settings'
 import { validateSubagentSettings } from '../../../shared/subagents'
 import { validateSessionOrganization } from '../../../shared/session-organization'
 import {
@@ -21,8 +21,6 @@ import {
   type RendererMigrationSnapshot, type MigrationPublicationFacts
 } from '../../../shared/native-data-migration'
 
-export const MIGRATION_CONFIG_MAX_BYTES = 4 * 1024 * 1024
-export const MIGRATION_RENDERER_MAX_BYTES = 8 * 1024 * 1024
 const PLAN = '.pion-migration-plan.json'
 const FINAL = '.pion-migration-result.json'
 const BACKUP = '.pion-migration-source-bundle.json'
@@ -53,8 +51,6 @@ const DEFAULT_VALIDATORS: Record<Exclude<MigrationConfigFile,
     validateUsageLedgerDocument(value.data)
   }
 }
-const identity = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino
-const stamp = (a: BigIntStats, b: BigIntStats) => identity(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
 
 type Lease = Pick<ProfileWriter, 'userData' | 'assertOwned' | 'release'>
 export interface NativeDataMigrationPorts {
@@ -69,7 +65,7 @@ export interface NativeDataMigrationPorts {
   convertLayout?: (value: unknown) => unknown
 }
 
-/** An instance retains admitted work, open descriptors, and uncertain leases. No deadline or auto retry. */
+/** Admitted work keeps its original owner until settlement. No deadline or auto retry. */
 export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) {
   const io = ports.io ?? fs
   const convertLayout = ports.convertLayout ?? normalizeDockLayout
@@ -77,11 +73,12 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
   const held = new Set<fs.FileHandle>()
   const leases = new Set<Lease>()
   let pending: Promise<unknown> | undefined
-  let uncertainty = false
+  const closeErrors: unknown[] = []
 
   async function close(handle: fs.FileHandle): Promise<void> {
-    try { await handle.close(); held.delete(handle) }
-    catch (error) { uncertainty = true; throw error }
+    try { await handle.close() }
+    catch (error) { closeErrors.push(error); throw error }
+    finally { held.delete(handle) }
   }
   async function open(path: string, flags: number, mode?: number): Promise<fs.FileHandle> {
     const handle = await io.open(path, flags, mode)
@@ -109,35 +106,15 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
     const before = await io.lstat(path, { bigint: true })
     if (!before.isDirectory() || before.isSymbolicLink()) throw new Error('Migration directory required')
     const handle = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-    const check = async () => {
-      await canonical(path)
-      const after = await io.lstat(path, { bigint: true })
-      const fd = await handle.stat({ bigint: true })
-      if (!after.isDirectory() || !identity(before, after) || !identity(before, fd)) throw new Error('Migration directory changed')
-    }
-    try { await check() } catch (error) { await close(handle); throw error }
-    return { handle, check, id: `${before.dev}:${before.ino}` }
+    return { handle, id: `${before.dev}:${before.ino}` }
   }
-  async function read(path: string, budget?: number): Promise<string> {
-    const before = await io.lstat(path, { bigint: true })
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) throw new Error('Regular private migration file required')
-    if (budget !== undefined && before.size > BigInt(budget)) throw new Error('Migration file budget exceeded')
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  async function read(path: string): Promise<string> {
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
     try {
-      const first = await handle.stat({ bigint: true })
-      if (!stamp(before, first)) throw new Error('Migration read identity changed')
       const bytes = await handle.readFile()
-      const last = await handle.stat({ bigint: true })
-      const after = await io.lstat(path, { bigint: true })
-      if (!stamp(first, last) || !stamp(last, after) || BigInt(bytes.length) !== last.size) throw new Error('Migration read snapshot changed')
       const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
       return raw
     } finally { await close(handle) }
-  }
-  async function locks(root: string): Promise<void> {
-    // Only names: excluded Chromium/SDK/auth files are never opened or recursively scanned.
-    const names = await io.readdir(root)
-    if (names.some((name) => /lock|\.tmp-/i.test(name))) throw new Error('Existing or unknown source lock/staging entry')
   }
   async function lease(root: string): Promise<Lease> {
     const result = await acquire(root)
@@ -147,59 +124,39 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
     return result
   }
   async function releaseAll(): Promise<void> {
-    const errors: unknown[] = []
     // Every admitted operation awaited its own IO before reaching this drain.
     for (const handle of [...held]) {
-      // A prior failed close has unknown outcome: retain original descriptor, no second close.
-      if (uncertainty) break
-      try { await close(handle) } catch (error) { errors.push(error) }
+      try { await close(handle) } catch { /* Recorded for this operation below. */ }
     }
     for (const writer of [...leases]) {
-      if (uncertainty || held.size) continue
-      try { await writer.release(async () => undefined); leases.delete(writer) }
-      catch (error) { uncertainty = true; errors.push(error) }
+      try { await writer.release(async () => undefined) }
+      catch (error) { closeErrors.push(error) }
+      finally { leases.delete(writer) }
     }
-    if (uncertainty || held.size || leases.size || errors.length) throw new Error('Migration resource closure unknown; profile markers retained', { cause: errors })
+    const errors = closeErrors.splice(0)
+    if (errors.length) throw new AggregateError(errors, 'Migration resource closure failed; inspect retained profile markers')
   }
   async function publish(root: Awaited<ReturnType<typeof directory>>, path: string, raw: string,
     facts?: MigrationPublicationFacts): Promise<void> {
-    await root.check()
     const temporary = join(dirname(path), `.${basename(path)}.tmp-${randomUUID()}`)
     const handle = await open(temporary, constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
     let closed = false
     try {
       await handle.writeFile(raw, 'utf8')
       await handle.sync()
-      const before = await handle.stat({ bigint: true })
-      await root.check()
-      const staged = await io.lstat(temporary, { bigint: true })
-      if (!staged.isFile() || staged.nlink !== 1n || !stamp(before, staged)) throw new Error('Migration staging changed')
       // link is exclusive/no-replace. rename would overwrite an existing destination.
       if (facts) facts.link = 'unknown'
       await io.link(temporary, path)
       if (facts) facts.link = 'confirmed'
-      const target = await io.lstat(path, { bigint: true })
-      const owned = await io.lstat(temporary, { bigint: true })
-      if (!identity(staged, target) || !identity(target, owned) || target.nlink !== 2n || owned.nlink !== 2n) {
-        uncertainty = true
-        throw new Error('Migration publication identity unknown')
-      }
       await io.unlink(temporary)
-      const final = await io.lstat(path, { bigint: true })
-      const finalFd = await handle.stat({ bigint: true })
-      if (!stamp(final, finalFd) || !identity(final, target) || final.nlink !== 1n
-        || final.size !== before.size || final.mtimeNs !== before.mtimeNs) {
-        uncertainty = true; throw new Error('Migration target identity unknown')
-      }
       if (facts) facts.targetVerified = true
-      await root.check()
       await root.handle.sync()
       if (facts) facts.directorySynced = true
       await close(handle); closed = true
       if (facts) facts.fileClosed = true
     } catch (error) {
       // Keep failed staging and any published destination for explicit inspection.
-      if (!closed && held.has(handle) && !uncertainty) {
+      if (!closed && held.has(handle)) {
         await close(handle); closed = true
         if (facts) facts.fileClosed = true
       }
@@ -213,7 +170,6 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
     // Known schema versions are checked by the owning validator. No normalizing writeback.
     if (name === 'pion-theme.json') { if (!isThemeId(value)) throw new Error('Invalid theme'); return }
     if (name === 'pion-questions.json') {
-      if (Buffer.byteLength(raw) > QUESTION_SETTINGS_MAX_BYTES) throw new Error('Question settings budget exceeded')
       validateQuestionSettings(pick(value, ['timeoutMinutes'])); return
     }
     if (name === 'pion-subagents.json') {
@@ -233,7 +189,6 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
   }
   function snapshot(value: unknown): asserts value is RendererMigrationSnapshot {
     if (!object(value) || value.version !== 1 || typeof value.origin !== 'string' || !value.origin || !Array.isArray(value.entries)) throw new Error('Invalid renderer snapshot envelope')
-    if (Buffer.byteLength(JSON.stringify(value)) > MIGRATION_RENDERER_MAX_BYTES) throw new Error('Renderer snapshot budget exceeded')
     const seen = new Set<string>()
     for (const entry of value.entries) {
       if (!object(entry) || typeof entry.key !== 'string' || !entry.key || seen.has(entry.key) || !Number.isSafeInteger(entry.version) || (entry.version as number) < 1
@@ -255,18 +210,12 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
   }
   async function capture(root: string, assertCurrent: () => Promise<void>): Promise<void> {
     if (!ports.captureUsage) throw new Error('usageExcluded/blocked: durable capture port unavailable')
-    try {
-      await assertCurrent()
-      const receipt = await ports.captureUsage(root, assertCurrent)
-      await assertCurrent()
-      if (receipt?.captured !== true || receipt.sourceProfile !== root) throw new Error('Usage capture receipt mismatch')
-    } catch (error) {
-      if ((error as { closeUnknown?: unknown } | null)?.closeUnknown === true) uncertainty = true
-      throw error
-    }
+    await assertCurrent()
+    const receipt = await ports.captureUsage(root, assertCurrent)
+    if (receipt?.captured !== true || receipt.sourceProfile !== root) throw new Error('Usage capture receipt mismatch')
   }
   function intent(value: MigrationExportIntent | MigrationImportIntent): void {
-    if (!value || typeof value.requestId !== 'string' || !/^[A-Za-z0-9_-]{1,96}$/.test(value.requestId)) throw new Error('Explicit migration requestId required')
+    if (!value || typeof value.requestId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value.requestId)) throw new Error('Explicit migration requestId required')
     separate(value.sourceProfile, value.bundlePath)
     if (value.operation === 'import') { separate(value.sourceProfile, value.targetProfile); separate(value.targetProfile, value.bundlePath) }
   }
@@ -279,7 +228,6 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       if (!object(file) || typeof file.name !== 'string' || !MIGRATION_CONFIG_FILES.includes(file.name as MigrationConfigFile)
         || seen.has(file.name) || typeof file.raw !== 'string' || file.sha256 !== hash(file.raw)) throw new Error('Invalid migration bundle file')
       seen.add(file.name)
-      if (file.name !== 'pion-usage-ledger.json' && Buffer.byteLength(file.raw) > MIGRATION_CONFIG_MAX_BYTES) throw new Error('Config budget exceeded')
       validate(file.name as MigrationConfigFile, file.raw)
     }
     if (seen.has('pion-usage-ledger.json') !== (value.usage === 'captured')) throw new Error('Usage bundle coverage mismatch')
@@ -287,7 +235,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
     return value as unknown as MigrationBundle
   }
   function run<T>(operation: () => Promise<T>): Promise<T> {
-    if (pending || uncertainty || held.size || leases.size) return Promise.reject(new Error('Migration instance busy or quarantined'))
+    if (pending) return Promise.reject(new Error('Migration instance busy'))
     const result = operation()
     pending = result
     void result.then(() => { pending = undefined }, () => { pending = undefined })
@@ -300,32 +248,22 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       if (input.operation !== 'export' || !Array.isArray(input.files) || new Set(input.files).size !== input.files.length
         || input.files.some((name) => !MIGRATION_CONFIG_FILES.includes(name))) throw new Error('Invalid export selection')
       try {
-        const source = await directory(input.sourceProfile)
-        await locks(input.sourceProfile)
+        await directory(input.sourceProfile)
         const owner = await lease(input.sourceProfile)
-        await source.check(); await owner.assertOwned()
         const destination = await directory(dirname(input.bundlePath))
         if (input.rendererSnapshot !== undefined) snapshot(input.rendererSnapshot)
         const usage = input.files.includes('pion-usage-ledger.json')
         if (usage) {
           if (!ports.captureUsage) throw new Error('usageExcluded/blocked: durable capture port unavailable')
-          // Reject every known bad schema before invoking the live owner's durable capture.
-          for (const name of input.files) {
-            await owner.assertOwned(); await source.check()
-            validate(name, await read(join(input.sourceProfile, name), name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES))
-          }
-          await capture(input.sourceProfile, async () => { await source.check(); await owner.assertOwned() })
+          await capture(input.sourceProfile, () => owner.assertOwned())
         }
         const files: MigrationBundle['files'] = []
         for (const name of input.files) {
-          await owner.assertOwned(); await source.check()
-          const raw = await read(join(input.sourceProfile, name), name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)
+          await owner.assertOwned()
+          const raw = await read(join(input.sourceProfile, name))
           validate(name, raw)
           files.push({ name, raw, sha256: hash(raw) })
         }
-        // Re-read each selected file. Matching hashes detect changes per file, with no atomic profile snapshot.
-        for (const file of files) if (hash(await read(join(input.sourceProfile, file.name), file.name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)) !== file.sha256) throw new Error('Source changed during export')
-        await owner.assertOwned(); await source.check()
         const data: MigrationBundle = { format: 'pion-offline-data', version: 1, requestId: input.requestId, sourceProfile: input.sourceProfile,
           files, usage: usage ? 'captured' : 'excluded', ...(input.rendererSnapshot ? { rendererSnapshot: input.rendererSnapshot } : {}) }
         const raw = JSON.stringify(data) + '\n'
@@ -352,7 +290,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
   }
   async function verifyImportSource(input: MigrationImportIntent, data: MigrationBundle): Promise<void> {
     for (const file of data.files) {
-      if (hash(await read(join(input.sourceProfile, file.name), file.name === 'pion-usage-ledger.json' ? undefined : MIGRATION_CONFIG_MAX_BYTES)) !== file.sha256) throw new Error(`Source differs from export: ${file.name}`)
+      if (hash(await read(join(input.sourceProfile, file.name))) !== file.sha256) throw new Error(`Source differs from export: ${file.name}`)
     }
   }
   async function requireNewTarget(path: string): Promise<void> {
@@ -363,8 +301,9 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
     const plan = { version: 1, mode: 'offline-import', requestId: input.requestId, sourceProfile: input.sourceProfile,
       targetProfile: input.targetProfile, bundlePath: input.bundlePath, bundleSha256: prepared.bundleSha256,
       domains: prepared.domains.map(({ name, raw }) => ({ name, bytes: Buffer.byteLength(raw), sha256: hash(raw) })),
-      excluded: OFFLINE_EXCLUSIONS, targetPolicy: 'new-only/no-overwrite', sourceId, targetParentId }
-    return { ...plan, planSha256: hash(JSON.stringify(plan)) }
+      excluded: OFFLINE_EXCLUSIONS, targetPolicy: 'new-only/no-overwrite' }
+    // Directory IDs describe this preview; they add no file-selection authority.
+    return { ...plan, sourceId, targetParentId, planSha256: hash(JSON.stringify(plan)) }
   }
   async function planImport(input: MigrationImportIntent) {
     input = structuredClone(input)
@@ -374,13 +313,10 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       try {
         // Preview is a read-only observation; execution rechecks under a cooperative lease.
         const source = await directory(input.sourceProfile)
-        await locks(input.sourceProfile)
         const targetParent = await directory(dirname(input.targetProfile))
         await requireNewTarget(input.targetProfile)
         const prepared = await prepareImport(input, true)
         await verifyImportSource(input, prepared.data)
-        await source.check(); await locks(input.sourceProfile); await targetParent.check(); await prepared.bundleDirectory.check()
-        await requireNewTarget(input.targetProfile)
         return offlinePlan(input, prepared, source.id, targetParent.id)
       } finally { await releaseAll() }
     })
@@ -398,9 +334,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       let manifest: MigrationManifest | undefined
       try {
         const source = await directory(input.sourceProfile)
-        await locks(input.sourceProfile)
         const owner = await lease(input.sourceProfile)
-        await source.check(); await owner.assertOwned()
         const targetParent = await directory(dirname(input.targetProfile))
         await requireNewTarget(input.targetProfile)
         const prepared = await prepareImport(input, reviewedPlan !== undefined)
@@ -408,13 +342,12 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
         if (reviewedPlan !== undefined && offlinePlan(input, prepared, source.id, targetParent.id).planSha256 !== reviewedPlan) {
           throw new Error('Import plan changed; review a new plan before executing')
         }
-        if (data.usage === 'captured') await capture(input.sourceProfile, async () => { await source.check(); await owner.assertOwned() })
+        if (data.usage === 'captured') await capture(input.sourceProfile, () => owner.assertOwned())
         // Verify bundle contents against individually observed source files while holding the cooperative marker.
         await verifyImportSource(input, data)
-        await source.check(); await owner.assertOwned(); await prepared.bundleDirectory.check(); await targetParent.check()
+        await owner.assertOwned()
         // mkdir without recursive is the exclusive admission for a brand-new target (even empty existing directories reject).
         await io.mkdir(input.targetProfile, { mode: 0o700 })
-        await targetParent.check()
         const target = await directory(input.targetProfile)
         const targetOwner = await lease(input.targetProfile)
         manifest = { version: 1, requestId: input.requestId, sourceProfile: input.sourceProfile, targetProfile: input.targetProfile,
@@ -425,10 +358,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
         for (let index = 0; index < domains.length; index++) {
           const domain = domains[index], receipt = manifest.receipts[index]
           try {
-            await owner.assertOwned(); await source.check(); await targetOwner.assertOwned()
-            // Last source check immediately before each config publication.
-            if (MIGRATION_CONFIG_FILES.includes(domain.name as MigrationConfigFile)
-              && hash(await read(join(input.sourceProfile, domain.name))) !== receipt.sha256) throw new Error('Source changed before publication')
+            await targetOwner.assertOwned()
             receipt.publication = { link: 'not-attempted', targetVerified: false, directorySynced: false, fileClosed: false }
             await publish(target, join(input.targetProfile, domain.name), domain.raw, receipt.publication)
             receipt.status = 'published'
@@ -445,7 +375,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
               }
             }
             manifest.error = message(error)
-            break
+            // Preserve this domain's facts and continue independent domains.
           }
         }
         try { await publish(target, join(input.targetProfile, FINAL), JSON.stringify(manifest) + '\n') }
@@ -468,7 +398,7 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
       intent({ ...input, operation: 'import' })
       if (!['inspect', 'reconcile'].includes(input.operation)) throw new Error('Read-only inspection intent required')
       try {
-        const target = await directory(input.targetProfile)
+        await directory(input.targetProfile)
         let raw: string
         try { raw = await read(join(input.targetProfile, FINAL)) }
         catch (error) { if (!absent(error)) throw error; raw = await read(join(input.targetProfile, PLAN)) }
@@ -498,7 +428,6 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
           } catch (error) { if (absent(error)) observed = 'not-published' }
           observations.push({ domain: receipt.domain, recorded: receipt.status, observed })
         }
-        await target.check()
         // On-disk records precede the original drain (including legacy records marked
         // closed). Marker absence and matching files do not prove closure or quiescence.
         value.resourceState = 'unknown'
@@ -507,6 +436,6 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
     })
   }
   return { exportData, importData, planImport, executeImport, inspect, reconcile: inspect,
-    /** Waits actual admitted work. An uncertain instance remains quarantined. */
-    async drain(): Promise<void> { if (pending) await pending; if (uncertainty || held.size || leases.size) throw new Error('Migration resources unknown') } }
+    /** Waits the actual admitted operation, including its resource drain. */
+    async drain(): Promise<void> { if (pending) await pending } }
 }

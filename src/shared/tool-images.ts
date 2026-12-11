@@ -1,7 +1,4 @@
-/** Small static tool-result previews. Originals stay in the project, not IPC. */
-export const MAX_TOOL_IMAGES = 4
-export const MAX_TOOL_IMAGE_BYTES = 96 * 1024
-export const MAX_TOOL_IMAGE_BASE64_LENGTH = Math.ceil(MAX_TOOL_IMAGE_BYTES / 3) * 4
+/** Static tool-result previews retain original content positions. */
 export const MAX_TOOL_IMAGE_DIMENSION = 512
 
 export interface ToolResultImage {
@@ -20,25 +17,22 @@ export interface ImageDimensions {
 }
 
 export interface RasterImageLimits {
-  maxDimension: number
-  maxPixels: number
+  maxDimension?: number
+  maxPixels?: number
   /** Only callers with their own bounded PNG inflate validator may opt in. */
   allowCompressedPngMetadata?: boolean
 }
 
-const PREVIEW_LIMITS: RasterImageLimits = {
-  maxDimension: MAX_TOOL_IMAGE_DIMENSION,
-  maxPixels: MAX_TOOL_IMAGE_DIMENSION ** 2
-}
+const PREVIEW_LIMITS: RasterImageLimits = { allowCompressedPngMetadata: true }
 
-/** Strict, bounded base64 decoding, usable in both Node and the renderer. */
-export function decodeImageBase64(data: unknown, maxBytes = MAX_TOOL_IMAGE_BYTES): Uint8Array | undefined {
-  if (typeof data !== 'string' || !Number.isSafeInteger(maxBytes) || maxBytes < 1) return undefined
-  if (!data.length || data.length > Math.ceil(maxBytes / 3) * 4 || data.length % 4 !== 0) return undefined
+/** Canonical base64 decoding; an explicit caller budget remains caller-owned. */
+export function decodeImageBase64(data: unknown, maxBytes?: number): Uint8Array | undefined {
+  if (typeof data !== 'string' || (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 1))) return undefined
+  if (!data.length || (maxBytes !== undefined && data.length > Math.ceil(maxBytes / 3) * 4) || data.length % 4 !== 0) return undefined
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return undefined
   try {
     const binary = atob(data)
-    if (binary.length > maxBytes || btoa(binary) !== data) return undefined
+    if ((maxBytes !== undefined && binary.length > maxBytes) || btoa(binary) !== data) return undefined
     return Uint8Array.from(binary, (character) => character.charCodeAt(0))
   } catch {
     return undefined
@@ -51,11 +45,12 @@ export function inspectRasterImage(
   mimeType: string,
   limits: RasterImageLimits = PREVIEW_LIMITS
 ): ImageDimensions | undefined {
-  if (!Number.isSafeInteger(limits.maxDimension) || limits.maxDimension < 1
-    || !Number.isSafeInteger(limits.maxPixels) || limits.maxPixels < 1) return undefined
+  if ((limits.maxDimension !== undefined && (!Number.isSafeInteger(limits.maxDimension) || limits.maxDimension < 1))
+    || (limits.maxPixels !== undefined && (!Number.isSafeInteger(limits.maxPixels) || limits.maxPixels < 1))) return undefined
   const valid = (width: number, height: number): ImageDimensions | undefined => (
-    width > 0 && height > 0 && width <= limits.maxDimension && height <= limits.maxDimension
-      && width * height <= limits.maxPixels ? { width, height } : undefined
+    width > 0 && height > 0 && Number.isSafeInteger(width * height)
+      && (limits.maxDimension === undefined || (width <= limits.maxDimension && height <= limits.maxDimension))
+      && (limits.maxPixels === undefined || width * height <= limits.maxPixels) ? { width, height } : undefined
   )
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   if (mimeType === 'image/png') {
@@ -66,7 +61,7 @@ export function inspectRasterImage(
     if (!dimensions) return undefined
     let offset = 8
     let hasImageData = false
-    for (let chunks = 0; chunks < 4096 && offset + 12 <= bytes.length; chunks++) {
+    while (offset + 12 <= bytes.length) {
       const length = view.getUint32(offset)
       const type = view.getUint32(offset + 4)
       const next = offset + length + 12
@@ -96,7 +91,7 @@ export function inspectRasterImage(
     || bytes[0] !== 0xff || bytes[1] !== 0xd8
     || bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) return undefined
   let offset = 2
-  for (let segments = 0; segments < 4096 && offset + 4 <= bytes.length; segments++) {
+  while (offset + 4 <= bytes.length) {
     if (bytes[offset++] !== 0xff) return undefined
     while (bytes[offset] === 0xff) offset++
     const marker = bytes[offset++]
@@ -114,16 +109,16 @@ export function inspectRasterImage(
   return undefined
 }
 
-/** Do not let arbitrary extension results create unbounded browser decodes. */
+/** Preserve every supported image and its original content-array position. */
 export function collectToolImages(content: unknown): { images: ToolResultImage[]; notice?: string } {
   const images: ToolResultImage[] = []
   if (!Array.isArray(content)) return { images }
-  let rejected = content.length > 128
-  for (let partIndex = 0; partIndex < Math.min(content.length, 128); partIndex++) {
+  let rejected = false
+  for (let partIndex = 0; partIndex < content.length; partIndex++) {
     const part: unknown = content[partIndex]
     if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'image') continue
     const { data, mimeType } = part as { data?: unknown; mimeType?: unknown }
-    if (images.length >= MAX_TOOL_IMAGES || (mimeType !== 'image/png' && mimeType !== 'image/jpeg')) {
+    if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') {
       rejected = true
       continue
     }
@@ -135,5 +130,5 @@ export function collectToolImages(content: unknown): { images: ToolResultImage[]
     }
     images.push({ type: 'image', data, mimeType, ...dimensions, partIndex })
   }
-  return { images, ...(rejected ? { notice: '部分图片因格式或大小限制未显示。' } : {}) }
+  return { images, ...(rejected ? { notice: '部分图片格式未识别。' } : {}) }
 }

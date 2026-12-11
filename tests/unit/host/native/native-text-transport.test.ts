@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NativeTextTransport } from '../../../../src/host/native/conversation/text-transport'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
-import { NATIVE_TEXT_CHUNK_BYTES } from '../../../../src/shared/desktop-protocol/native-text-transport'
+import { AGENT_FRAME_BYTES } from '../../../../src/host/agent-pipe'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 const target = { cwd: '/project', sessionPath: null, sessionId: null, selectionRevision: 1 }
 const params = { target, message: '', kind: 'send', mode: 'build' }
@@ -15,7 +15,7 @@ describe('connection-private segmented text', () => {
   it('uploads UTF-8 chunks and resolves a one-shot receipt to the complete original text', () => {
     const { transport } = fixture()
     const { id } = transport.request('session.text.begin', raw({ operation: 'conversation.send', params })) as { id: string }
-    const chunk = '界'.repeat(10_000), count = 40
+    const chunk = '界😀\0'.repeat(10_000), count = 40
     for (let sequence = 0; sequence < count; sequence++) {
       const append = { target, id, sequence, text: chunk }
       expect(() => parseAgentRequest(raw({ kind: 'request', id: sequence + 1, method: 'session.text.append', params: append }))).not.toThrow()
@@ -30,21 +30,23 @@ describe('connection-private segmented text', () => {
     prepared.settle(true)
     expect(() => transport.resolve('conversation.send', opaque)).toThrow()
   })
-  it('rejects extra original fields, target changes, wrong sequence and oversized chunks', () => {
+  it('accepts extension fields and frame-sized text while rejecting target and sequence changes', () => {
     const { transport } = fixture()
-    expect(() => transport.request('session.text.begin', raw({ operation: 'conversation.send', params: { ...params, injected: true } }))).toThrow()
+    expect(transport.request('session.text.begin', raw({ operation: 'conversation.send', params: { ...params, injected: true } }))).toHaveProperty('id')
     const { id } = transport.request('session.text.begin', raw({ operation: 'conversation.send', params })) as { id: string }
     expect(() => transport.request('session.text.append', raw({ target, id, sequence: 1, text: 'x' }))).toThrow()
-    expect(() => transport.request('session.text.append', raw({ target, id, sequence: 0, text: 'x'.repeat(NATIVE_TEXT_CHUNK_BYTES + 1) }))).toThrow()
+    const append = { target, id, sequence: 0, text: '界'.repeat(200_000) }
+    expect(() => parseAgentRequest(raw({ kind: 'request', id: 1, method: 'session.text.append', params: append }))).not.toThrow()
+    expect(transport.request('session.text.append', raw(append))).toEqual({ sequence: 1 })
     expect(() => transport.request('session.text.release', raw({ target: { ...target, selectionRevision: 2 }, id }))).toThrow()
   })
   it('downloads losslessly through the unchanged G1 display budget and retires ownership', () => {
-    const f = fixture(), text = '\n界🙂'.repeat(170_000)
+    const f = fixture(), text = '\n界🙂\0'.repeat(170_000)
     const { textReceipt: id } = f.transport.download({ target }, text)
     let actual = '', sequence = 0
     for (;;) {
       const value = f.transport.request('session.text.read', raw({ target, id, sequence })) as { text: string; sequence: number; done: boolean }
-      expect(Buffer.byteLength(value.text)).toBeLessThanOrEqual(NATIVE_TEXT_CHUNK_BYTES)
+      expect(Buffer.byteLength(JSON.stringify({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value }))).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
       expect(nativeDisplayPayload(value)).toEqual(value)
       actual += value.text; sequence = value.sequence
       if (value.done) break

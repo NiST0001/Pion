@@ -49,16 +49,16 @@ export interface NativeWorkspaceResponses {
 
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+  && keys.every(key => Object.hasOwn(value, key))
 const cwd = (value: unknown): value is string =>
-  typeof value === 'string' && value.length > 0 && value.length <= 4096 && !value.includes('\0')
+  typeof value === 'string' && value.length > 0 && !value.includes('\0')
   && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\'))
 
 /** Accept raw JSON only, retaining duplicate-key and numeric-token validation. */
 export function parseNativeWorkspaceParams<M extends NativeWorkspaceMethod>(
   method: M, input: unknown
 ): NativeWorkspaceParameters[M] {
-  const parsed = parseDesktopJson(input, 16 * 1024)
+  const parsed = parseDesktopJson(input)
   const p = parsed.ok ? parsed.value : undefined
   if (method === 'project.catalog') {
     if (!fields(p, ['generation', 'offset']) || typeof p.generation !== 'number'

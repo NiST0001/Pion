@@ -151,8 +151,7 @@ fn row_identities(queue: &Value) -> Option<RowIdentities> {
     }
     let mut counts = BTreeMap::new();
     let ids: Vec<_> = ids.iter().skip(native).map(|value| {
-        let id = value.as_str().filter(|id| !id.trim().is_empty() && !id.contains('\0')
-            && id.encode_utf16().count() <= 256);
+        let id = value.as_str().filter(|id| !id.trim().is_empty());
         if let Some(id) = id { *counts.entry(id).or_insert(0usize) += 1; }
         id
     }).collect();

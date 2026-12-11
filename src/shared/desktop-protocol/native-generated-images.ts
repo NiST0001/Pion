@@ -10,7 +10,7 @@ export interface NativeGeneratedImageParameters {
 
 const validId = (value: unknown): value is string => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
-const entryId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[^!-~]/.test(value)
+const entryId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && !/[^!-~]/.test(value)
 function fail(): never { throw new Error('Invalid native generated image request') }
 
 export function parseNativeGeneratedImageBinding(value: unknown): NativeGeneratedImageBinding {
@@ -23,7 +23,7 @@ export function parseNativeGeneratedImageBinding(value: unknown): NativeGenerate
 }
 
 export function parseNativeGeneratedImageParams<M extends keyof NativeGeneratedImageParameters>(method: M, raw: unknown): NativeGeneratedImageParameters[M] {
-  const parsed = parseDesktopJson(raw, 32 * 1024)
+  const parsed = parseDesktopJson(raw)
   if (!parsed.ok || !parsed.value || Object.getPrototypeOf(parsed.value) !== Object.prototype) fail()
   const v = parsed.value as Record<string, unknown>
   const withId = method !== 'generated.list', bound = Object.hasOwn(v, 'binding')

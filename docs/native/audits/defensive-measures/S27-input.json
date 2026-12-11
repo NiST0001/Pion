@@ -1,0 +1,1103 @@
+{
+  "id": "S27",
+  "name": "Rust传输协议Owner与认证",
+  "files": [
+    {
+      "file": "native/gpui/src/agent_client.rs",
+      "lines": 958,
+      "sha256": "e3a7fece63cb0b6f06dd4d4d5183e600d7d51f52f105294ddf9b627709b3e72f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 37,
+      "start": 1,
+      "end": 958,
+      "candidates": [
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate(&self)->Result<(),&'static str> {"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) { return Err(\"explicit absolute paths required\"); }"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"explicit absolute preview executable required\");"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"explicit absolute external opener required\");"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) { return Err(\"explicit absolute system helper path required\"); }"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_catalog_paths(self.catalog_coding_root.as_ref(),self.catalog_ai_root.as_ref())?;"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate_catalog_paths(coding:Option<&PathBuf>,ai:Option<&PathBuf>)->Result<(),&'static str> {"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if tx.send(event).is_err() {return false;}"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let lane=self.lane.upgrade().ok_or(\"owner client unavailable\")?;"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if lane.closing.load(Ordering::SeqCst) {return Err(\"connection retiring\");}"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_request(self.mode,method,&params)?;"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if history_retired(retired.as_deref()) {return Err(\"history read retired\");}"
+        },
+        {
+          "line": 181,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 258,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "paths.validate()?;"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if mode==AgentMode::ReadOnly && (paths.preview_executable.is_some() || paths.external_opener.is_some() || paths.node_pty_root.is_some() || paths.notification_executable.is_some()) {return Err(\"read-only system executable forbidden\");}"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if epoch==0 {return Err(\"missing connection epoch\");}"
+        },
+        {
+          "line": 292,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.is_retiring() && method!=AgentMethod::ClipboardAck {return Err(\"connection retiring\");}"
+        },
+        {
+          "line": 293,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ticket==0 {return Err(\"missing request ticket\");}"
+        },
+        {
+          "line": 294,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_request(self.mode,method,&params)?;"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if method==AgentMethod::AttachmentsImportClipboard {return Err(\"clipboard import requires owned bytes\");}"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| bytes.is_empty() || bytes.len()>clipboard_transfer::MAX_BYTES || !crate::agent_wire::conversation_target(&target,true) {"
+        },
+        {
+          "line": 302,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"clipboard image admission rejected\");"
+        },
+        {
+          "line": 304,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let mime=match mime_type {\"image/png\"=>\"image/png\", \"image/jpeg\"=>\"image/jpeg\", _=>return Err(\"unsupported clipboard image\")};"
+        },
+        {
+          "line": 317,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.close_delivered{return None;}"
+        },
+        {
+          "line": 319,
+          "kinds": [
+            "reject"
+          ],
+          "text": "match self.closed.try_recv(){Ok(result)=>self.close_result=Some(result),Err(TryRecvError::Empty)=>return None,"
+        },
+        {
+          "line": 322,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.guardian.as_ref().is_some_and(|guardian|!guardian.is_finished()){return None;}"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn request_shutdown(&self) {"
+        },
+        {
+          "line": 335,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.close_delivered{return Err(failure(self.epoch,None,\"close receipt already consumed\"));}"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.request_shutdown();"
+        },
+        {
+          "line": 383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !publish(tx,event) {return false;}"
+        },
+        {
+          "line": 397,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if closing.load(Ordering::SeqCst){return Err(failure(epoch,None,\"start retired\"));}"
+        },
+        {
+          "line": 398,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !fs::metadata(path).is_ok_and(|m|m.is_file()){return Err(failure(epoch,None,\"explicit regular executable/entry required\"));}"
+        },
+        {
+          "line": 400,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if closing.load(Ordering::SeqCst){return Err(failure(epoch,None,\"start retired\"));}"
+        },
+        {
+          "line": 485,
+          "kinds": [
+            "forever"
+          ],
+          "text": "loop {thread::park();}"
+        },
+        {
+          "line": 509,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if bad {failed.store(true,Ordering::SeqCst);closing.store(true,Ordering::SeqCst);wire.retire();writer_tx.take();}"
+        },
+        {
+          "line": 544,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if staged.is_some() || sequence>=9_007_199_254_740_991 {return Err(\"clipboard transfer unavailable\");}"
+        },
+        {
+          "line": 545,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (root,window)=clipboard.as_ref().ok_or(\"clipboard transfer unavailable\")?;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/agent_wire.rs",
+      "lines": 1645,
+      "sha256": "04295e4f471c4658e4a87e93893672d90cd87654c1fbae74cb9733dd72a7bf83",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 57,
+      "start": 1,
+      "end": 1645,
+      "candidates": [
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.depth > 64 || remaining == 0 { return Err(de::Error::custom(\"JSON budget\")); }"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Number::from_f64(v).map(Value::Number).ok_or_else(|| E::custom(\"nonfinite number\"))"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if values.contains_key(&key) { return Err(de::Error::custom(\"duplicate key\")); }"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if bytes.is_empty() || bytes.len() > FRAME_BYTES { return Err(\"frame budget\"); }"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if payload.is_empty() || payload.len() > FRAME_BYTES { return Err(\"frame budget\"); }"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if result.is_err() { self.retired = true; self.buffered.clear(); }"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.retired { return Err(\"decoder retired\"); }"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.buffered.len().saturating_add(bytes.len()) > 2 * (FRAME_BYTES + 4) { return Err(\"input budget\"); }"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if size == 0 || size > FRAME_BYTES { return Err(\"frame budget\"); }"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if frames.len() == 256 { return Err(\"receive batch budget\"); }"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.retired { return Err(\"decoder retired\"); }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.retired = true;"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !exact(params, &keys) { return false; }"
+        },
+        {
+          "line": 190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(probes) = value.as_array().filter(|items| items.len() <= 256) else { return false; };"
+        },
+        {
+          "line": 196,
+          "kinds": [
+            "reject"
+          ],
+          "text": "})) { return false; }"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !text(anchor, 512) || !params[\"sourceRevision\"].is_null() || !params[\"before\"].is_null() { return false; }"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else { params[\"sourceRevision\"].is_null() }) { return false; }"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !params[\"transfer\"][\"snapshotId\"].is_null() { return false; }"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !snapshot.as_str().is_some_and(history_snapshot_id) || !text(&params[\"sourceRevision\"], 512) { return false; }"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !cursor.as_u64().is_some_and(|n| n <= SAFE_INTEGER && (n == 0 || !params[\"sourceRevision\"].is_null())) { return false; }"
+        },
+        {
+          "line": 224,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !limit.as_u64().is_some_and(|n| (1..=4096).contains(&n)) { return false; }"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> WireResult<()> {"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !method.allowed(mode) { return Err(\"read-only method rejected\"); }"
+        },
+        {
+          "line": 244,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validate_request(mode,method,&original);"
+        },
+        {
+          "line": 353,
+          "kinds": [
+            "reject"
+          ],
+          "text": "(AgentMethod::GeneratedReference, true) => return Err(\"invalid method parameters\"),"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& transfer[\"byteLength\"].as_u64().is_some_and(|n| (1..=crate::clipboard_transfer::MAX_BYTES as u64).contains(&n))"
+        },
+        {
+          "line": 429,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 451,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if depth > 8 || *nodes > 4096 { return false; }"
+        },
+        {
+          "line": 535,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if target.is_null() { return false; }"
+        },
+        {
+          "line": 599,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(ids) = value.as_array().filter(|a| a.len() <= 32) else { return false; };"
+        },
+        {
+          "line": 602,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(uuid) = s.strip_prefix(prefix) else { return false; };"
+        },
+        {
+          "line": 610,
+          "kinds": [
+            "reject"
+          ],
+          "text": "value.as_u64().filter(|v| *v > 0 && *v <= SAFE_INTEGER).ok_or(\"unsafe identity\")"
+        },
+        {
+          "line": 624,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 631,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !exact(value, &[\"assistantEntryId\", \"toolCallId\", \"resultEntryId\"]) { return None; }"
+        },
+        {
+          "line": 634,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !exact(value, &[\"toolCallId\", \"resultEntryId\"]) { return None; }"
+        },
+        {
+          "line": 655,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !exact(value, &[\"domains\"]) { return None; }"
+        },
+        {
+          "line": 676,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if connection_epoch == 0 { return Err(\"missing connection epoch\"); }"
+        },
+        {
+          "line": 680,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.phase != Phase::New { return Err(\"hello order\"); }"
+        },
+        {
+          "line": 686,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.phase != Phase::Accept { return Err(\"accept order\"); }"
+        },
+        {
+          "line": 696,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.phase != Phase::Ready && !(self.phase == Phase::Stopping && method == AgentMethod::ClipboardAck) { return Err(\"connection not ready\"); }"
+        },
+        {
+          "line": 698,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ticket == 0 || self.pending.len() >= limit || self.next_id > SAFE_INTEGER { return Err(\"request admission\"); }"
+        },
+        {
+          "line": 699,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_request(self.mode, method, &params)?;"
+        },
+        {
+          "line": 708,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.phase == Phase::Retired { return Err(\"connection retired\"); }"
+        },
+        {
+          "line": 710,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if result.is_err() { self.retire(); }"
+        },
+        {
+          "line": 722,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value != expected { return Err(\"ready mode mismatch\"); }"
+        },
+        {
+          "line": 728,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(\"handshake or connection order\"),"
+        },
+        {
+          "line": 737,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(\"response error\"),"
+        },
+        {
+          "line": 739,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(\"response schema\"),"
+        },
+        {
+          "line": 741,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (method, ticket) = self.pending.remove(&request_id).ok_or(\"unknown response\")?;"
+        },
+        {
+          "line": 744,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"display metadata budget\");"
+        },
+        {
+          "line": 750,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "if Some(sequence) != self.sequence.checked_add(1) { return Err(\"event sequence gap\"); }"
+        },
+        {
+          "line": 753,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return Err(\"unknown channel\"),"
+        },
+        {
+          "line": 756,
+          "kinds": [
+            "reject"
+          ],
+          "text": "display_invalidated_domains(&value[\"value\"]).ok_or(\"invalid display invalidation\")?;"
+        },
+        {
+          "line": 759,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.mode != AgentMode::Interactive { return Err(\"read-only clipboard event\"); }"
+        },
+        {
+          "line": 760,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "crate::native_clipboard::validate(&value[\"value\"])?;"
+        },
+        {
+          "line": 769,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.phase != Phase::Ready { return Err(\"shutdown order\"); }"
+        },
+        {
+          "line": 774,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn retire(&mut self) { self.phase = Phase::Retired; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_auth.rs",
+      "lines": 949,
+      "sha256": "a93d26ae74cfcd182d1d7c12bc9b18136b5563170261df9fa52d7a3472543e85",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 24,
+      "start": 1,
+      "end": 949,
+      "candidates": [
+        {
+          "line": 166,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.owner_ready() || self.busy(Request::Reply) { return None; }"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.text.as_ref() != Some(challenge) || self.busy(Request::Reply) { return Err(STALE); }"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.busy(Request::Read) { return Err(REFRESHING); }"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !valid_reply_length(&value) { return Err(TOO_LONG); }"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "}) { return Err(STALE); }"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (operation, id) = self.device_identity().ok_or(STALE)?;"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let id = self.snapshot.as_ref().and_then(|s| s.providers.get(i)).ok_or(STALE)?.id.clone();"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let id = self.snapshot.as_ref().and_then(|s| s.providers.get(i)).ok_or(STALE)?.id.clone();"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "reject"
+          ],
+          "text": "AuthAction::Confirm => match self.confirm.take().ok_or(STALE)? {"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "reject"
+          ],
+          "text": "AuthAction::Cancel => (Request::Cancel, json!({\"operationId\":self.operation().ok_or(STALE)?})),"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let s = self.snapshot.as_ref().ok_or(STALE)?;"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let link = s.links.get(i).ok_or(STALE)?;"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject"
+          ],
+          "text": "(Request::OpenLink, json!({\"operationId\":self.operation().ok_or(STALE)?,\"linkId\":link.id}))"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let s = self.snapshot.as_ref().ok_or(STALE)?;"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let challenge = s.challenge.as_ref().ok_or(STALE)?;"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let value = challenge.options.as_ref().and_then(|v| v.get(i)).ok_or(STALE)?;"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let op = self.operation().ok_or(STALE)?;"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.visible || self.token == u64::MAX { return None; }"
+        },
+        {
+          "line": 442,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.visible || self.notice == UNKNOWN || self.busy(Request::Cancel) { return None; }"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 469,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.text = TEXT_GENERATIONS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))"
+        },
+        {
+          "line": 475,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (ticket, _) = self.wire.request(operation, &args).ok_or(NOT_SENT)?;"
+        },
+        {
+          "line": 483,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(NOT_SENT);"
+        },
+        {
+          "line": 564,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/business_wire.rs",
+      "lines": 95,
+      "sha256": "a35e0d684a0f5aa933df4ee19c86e42cb6ba8c1e5e2dd600cc7389d21186453e",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 95,
+      "candidates": [
+        {
+          "line": 27,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.flight.is_some() || state.busy() { return None; }"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn retire(&mut self) {"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.busy() || !self.scope.active || self.scope.epoch == 0 || (self.scope.target.is_some() && self.scope.selection == 0) || self.revision >= MAX { return None; }"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let ticket = self.tickets.get().checked_add(1).filter(|n| *n <= MAX)?;"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if p.scope.epoch != response.connection_epoch || response.method != AgentMethod::BusinessRequest { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/read_only_owner.rs",
+      "lines": 418,
+      "sha256": "b63a2a056e1d9fa1dcf185daf3bd5c9a52b6cd65a1ec84b33005ccb7ba5786a0",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 25,
+      "start": 1,
+      "end": 418,
+      "candidates": [
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.history_wake.is_some() {return None;}"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.retired || self.state!=OwnerState::Ready {return None;}"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.retired || self.state!=OwnerState::Dormant {return Err(\"owner already used or retired\");}"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Err(code)=>{self.fault(code);Err(code)},"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ack && (self.retired || self.state!=OwnerState::Ready) {return Err(\"owner not ready\");}"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ticket==0 || self.pending.contains_key(&ticket) {return Err(\"owner request admission\");}"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate_request(self.mode,method,&params)?;"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let client=self.client.as_ref().ok_or(\"owner client unavailable\")?;"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"owner clipboard admission rejected\");"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let client=self.client.as_ref().ok_or(\"owner client unavailable\")?;"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn request_shutdown(&mut self) {"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.retired=true;"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "client.request_shutdown();"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn fault(&mut self,code:&'static str) {"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.request_shutdown();"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.fault(\"owner response identity mismatch\");return;"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if self.pending.remove(&ticket).is_none() {self.fault(\"owner rejection identity mismatch\");return;}"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ClientEvent::Fault {epoch,code} if epoch==self.epoch=>self.fault(code),"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "_=>self.fault(\"owner event identity mismatch\"),"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if self.client.as_ref().is_some_and(|client|client.is_retiring()) {self.request_shutdown();}"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.close_observed=true;self.retired=true;"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Ok(_)=>self.fault(\"owner close identity mismatch\"),"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "Err(error)=>self.fault(error.code),"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.request_shutdown();"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.request_shutdown();"
+        }
+      ]
+    }
+  ]
+}

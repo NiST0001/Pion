@@ -14,6 +14,7 @@ mod frame_clock;
 mod graphics_frame;
 mod history_bottom_style;
 mod oneiron_home;
+mod page_motion;
 pub(crate) mod project_picker;
 mod replay_layout;
 mod reflection_task;
@@ -79,6 +80,7 @@ struct GraphicsState {
     selected_session_glass: OverlayGlass,
     session_card_glass: Rc<RefCell<Vec<ChatGlassSurface>>>,
     session_menu_glass: OverlayGlass,
+    history_preview_glass: OverlayGlass,
     composer_hidden: bool,
     page_animating: bool,
     status_animating: bool,
@@ -301,6 +303,8 @@ pub(super) struct RootView {
     settings_open: bool,
     oneiron_home: bool,
     oneiron_recents: oneiron_home::Recents,
+    page_motion: page_motion::PageMotion,
+    settings_metadata: Option<pion_native_dev::p7_display::Metadata>,
     context_page: Option<Destination>,
     slash_auth_provider: Option<Option<String>>,
     context_scope: Option<crate::business_wire::BusinessScope>,
@@ -584,7 +588,29 @@ impl RootView {
             && !self.workbench_child_open(cx)
     }
 
+    fn adopt_settings_metadata(&mut self, metadata: pion_native_dev::p7_display::Metadata, cx: &mut App) {
+        if self.graphics.borrow().closing || !metadata.ready || self.settings_metadata.as_ref().is_some_and(|old|
+            old.theme_id == metadata.theme_id && old.preferences == metadata.preferences) { return; }
+        let forced = self.graphics.borrow().preferences.forced_colors;
+        let palette = if forced { crate::theme::NativePalette::Contrast } else {
+            metadata.palette().unwrap_or_default()
+        };
+        if let Some(backend) = &mut self.backend {
+            backend.adopt_settings_metadata(&metadata, &self.content, &self.sidebar, cx);
+            if let Some(view) = backend.workbench() { view.update(cx, |view, cx| view.set_palette(palette, cx)); }
+        }
+        self.settings_metadata = Some(metadata);
+    }
+
+    fn workbench_presented(&self, window: &Window) -> bool {
+        window.is_visible() && !self.graphics.borrow().closing && (self.settings_destination().is_some()
+            || self.context_page.is_some() || self.dock.pane_visible(TabId::Review) || self.dock.pane_visible(TabId::GitTree))
+    }
+
     fn sync_workbench(&mut self, window: &Window, cx: &mut App) {
+        if let Some(metadata) = self.backend.as_ref().and_then(|backend| backend.display_metadata()) {
+            self.adopt_settings_metadata(metadata, cx);
+        }
         if self.context_page.is_some() && self.backend.as_ref().is_none_or(|backend| {
             !backend.workbench_scope_matches(self.context_scope.as_ref(), true)
         }) {
@@ -594,6 +620,7 @@ impl RootView {
         let clone = self.clone_drawer_allowed(window, cx)
             && self.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx));
         let allowed = clone || self.workbench_input_allowed(window, cx) || self.dock_git_allowed(window, cx);
+        let presented = clone || self.workbench_presented(window);
         let destination = self.context_page.or_else(|| self.settings_destination())
             .or(clone.then_some(Destination::Clone));
         let review = self.dock_page_exposed(TabId::Review, window);
@@ -603,7 +630,8 @@ impl RootView {
             if !clone { backend.retire_clone_drawer(cx); }
             backend.set_workbench_destination(destination, cx);
             if let Some(view) = backend.workbench() { view.update(cx, |view, cx| view.set_dock_git(dock, cx)); }
-            backend.sync_workbench(allowed, cx);
+            backend.set_workbench_input_enabled(allowed, cx);
+            backend.sync_workbench(presented, cx);
         }
     }
 
@@ -1045,7 +1073,7 @@ impl RootView {
             if open {
                 if let Some(backend) = &mut self.backend {
                     backend.set_auth_surface(false, cx);
-                    backend.sync_workbench(false, cx);
+                    backend.set_workbench_input_enabled(false, cx);
                 }
                 self.sidebar.update(cx, |view, _| view.suspend_scroll());
             }
@@ -1288,7 +1316,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         status_animating: false, static_wallpaper, underlay: AcceptedUnderlay::default(), layout_inputs: LayoutInputs::default(),
         renderer: None, gpu_watch: None, gpu_paused: None, window: None, background, wallpaper_settings, oneiron, pending_wallpaper: None, svg: None, svg_task_running: false, video, pending_video: None, video_has_frame: false, video_frame_reports: 0, tick_pending: false, gpu_errors: None, gpu_device: None, gpu_identity_changed: false, registration_error: None, error_generation: 0, error: None, format: None,
         bounds: bounds.clone(), chat_frame: chat_frame.clone(), content_glass: Default::default(), divider_glass: Default::default(),
-        dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), history_bottom_glass: Default::default(), selected_session_glass: Default::default(), session_card_glass: Default::default(), session_menu_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), sidebar_glass: Default::default(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
+        dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), history_bottom_glass: Default::default(), selected_session_glass: Default::default(), session_card_glass: Default::default(), session_menu_glass: Default::default(), history_preview_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), sidebar_glass: Default::default(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
         closing: false, finished: false, reported_frame: false, startup_probe, started: Instant::now(), scroll_last: None, clock: MotionClock::default(), preferences, options,
         lights_need_prepaint: false, panel, ui_store, ui_store_ready: false, ui_save_error: None, panel_edit_notice: None, drag_snapshot: None,
         pending_reflections: None, reflection_task: None,
@@ -1330,6 +1358,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             window.on_window_should_close(cx, move |_, cx| { wm_close(cx); false });
             graphics_frame::register(window, cx, &window_state, &app_registration, startup_probe);
             let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame));
+            window_state.borrow_mut().history_preview_glass = content.read(cx).history_preview_glass();
             let settings = window_state.borrow().wallpaper_settings.clone();
             let preparation_error = if oneiron && !preferences.forced_colors {
                 let (mut source, error) = match prepare_background(&settings, || cx.svg_renderer()) {
@@ -1365,6 +1394,10 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                 let auth_panel = cx.new(|cx| InteractionPanel::new(window, cx));
                 let mut backend = startup.attach(panel, dialog, auth_panel, terminal.clone(), cx);
                 backend.mount_workbench(window, cx);
+                if let Some(view) = backend.workbench() {
+                    let wallpaper = content.read(cx).wallpaper_editor();
+                    view.update(cx, |view, cx| view.set_appearance_extra(Rc::new(move || wallpaper.clone().into_any_element()), cx));
+                }
                 if preferences.forced_colors && let Some(view) = backend.workbench() {
                     view.update(cx, |view, cx| view.set_palette(crate::theme::NativePalette::Contrast, cx));
                 }
@@ -1445,7 +1478,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         this.cancel_divider();
                         this.dock.enabled(false);
                         if let Some(backend) = &mut this.backend {
-                            backend.sync_workbench(false, cx);
+                            backend.set_workbench_input_enabled(false, cx);
                             backend.set_auth_surface(false, cx);
                             backend.retire_inline_references(cx);
                             backend.retire_media_input(false, window, cx);
@@ -1499,6 +1532,34 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                             backend.project_sidebar_organizer(&this.sidebar, event, cx);
                         }
                     }).detach();
+                    cx.subscribe_in(view, window, |this: &mut RootView, view, event: &crate::business_workbench::PreferencesEvent, window, cx| {
+                        if this.backend.as_ref().and_then(|backend| backend.workbench()) != Some(&view) { return; }
+                        match event {
+                            crate::business_workbench::PreferencesEvent::Display { metadata } => {
+                                this.adopt_settings_metadata(metadata.clone(), cx);
+                            }
+                            crate::business_workbench::PreferencesEvent::Navigate { page }
+                                if this.workbench_input_allowed(window, cx) => {
+                                let destination = match *page {
+                                    "notifications" => Destination::Notifications, "usage" => Destination::Usage,
+                                    "questions" => Destination::Questions, "subagents" => Destination::Subagents,
+                                    _ => return,
+                                };
+                                this.graphics.borrow().sidebar.borrow_mut().settings_section_request =
+                                    Some(crate::sidebar::destination_section(destination));
+                            }
+                            crate::business_workbench::PreferencesEvent::Command { name, scope }
+                                if this.settings_destination() == Some(Destination::Session)
+                                    && this.workbench_input_allowed(window, cx) => {
+                                if let Some(backend) = &mut this.backend {
+                                    backend.settings_command(scope, name, &this.content, window, cx);
+                                }
+                            }
+                            _ => {},
+                        }
+                        cx.notify();
+                        window.refresh();
+                    }).detach();
                     cx.observe(view, |_: &mut RootView, _, cx| cx.notify()).detach();
                     // GitTree is a second projection of GitPanel, not its Render impl.
                     let git = view.read(cx).git();
@@ -1508,7 +1569,9 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     cx.subscribe_in(view, window, |this: &mut RootView, view, event: &crate::business_wire::BusinessRequest, window, cx| {
                         let tab = if event.params["operation"] == "history" { TabId::GitTree } else { TabId::Review };
                         let dock_allowed = this.dock_page_exposed(tab, window) && this.dock_git_allowed(window, cx);
-                        let allowed = (this.workbench_input_allowed(window, cx) || dock_allowed) && !this.workbench_child_open(cx);
+                        let read = crate::business_workbench::settings_read(event);
+                        let allowed = if read { this.workbench_presented(window) }
+                            else { (this.workbench_input_allowed(window, cx) || dock_allowed) && !this.workbench_child_open(cx) };
                         if let Some(backend) = &mut this.backend && backend.workbench() == Some(&view) {
                             backend.workbench_request(event, allowed, cx);
                         }
@@ -1767,9 +1830,8 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                 if !menu_exposed { backend.retire_session_menu(); }
                                 let visibility_changed = backend.set_active(owner_visible, cx);
                                 this.sync_workbench(window, cx);
-                                let workbench_visible = (this.clone_drawer_allowed(window, cx)
-                                    && this.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx)))
-                                    || this.workbench_input_allowed(window, cx) || this.dock_git_allowed(window, cx);
+                                let workbench_presented = this.workbench_presented(window) || (this.clone_drawer_allowed(window, cx)
+                                    && this.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx)));
                                 let Some(backend) = &mut this.backend else { return false; };
                                 let mut sidebar_admitted = false;
                                 if queued_sidebar {
@@ -1786,10 +1848,10 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                     }
                                 }
                                 let auth_changed = backend.set_auth_surface(auth_visible, cx);
-                                backend.sync_workbench(workbench_visible, cx);
+                                backend.sync_workbench(workbench_presented, cx);
                                 backend.retire_history_bottom(bottom_allowed, &this.content, cx);
                                 let (keep, changed) = backend.poll(submitted, history_visible, model_visible, history_input_allowed, catalog_input_allowed, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
-                                backend.sync_workbench(workbench_visible, cx);
+                                backend.sync_workbench(workbench_presented, cx);
                                 let destination_committed = backend.take_workbench_destination_committed();
                                 if destination_committed && this.context_page.is_some() {
                                     this.context_page = None;
@@ -1814,6 +1876,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                 RootView { terminal, content, sidebar, topbar, dock, graphics: root_graphics, panel_focus: cx.focus_handle(),
                     panel_search_focus: None, divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false,
                     oneiron_home: starts_on_oneiron_home(oneiron, configured_workspace), oneiron_recents: Default::default(),
+                    page_motion: Default::default(), settings_metadata: None,
                     context_page: None, slash_auth_provider: None, context_scope: None,
                     history_bottom_hover: None, backend,
                     #[cfg(target_os = "linux")]

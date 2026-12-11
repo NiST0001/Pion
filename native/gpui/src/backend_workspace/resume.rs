@@ -46,9 +46,7 @@ impl Workspace {
     }
 
     fn resume_navigation_clear(&self) -> bool {
-        !self.slash_modes.busy() && !self.commands.pending() && !self.chat.mutation_pending()
-            && !self.media.is_busy() && !self.reference_preparing() && self.removed.is_none()
-            && self.pending_jump.is_none() && !self.workbench_destination_pending()
+        self.pending_jump.is_none() && !self.workbench_destination_pending()
     }
 
     pub(super) fn open_resume(&mut self, editor: MediaContext, content: &Entity<MainView>, cx: &mut App) -> Result<(), &'static str> {

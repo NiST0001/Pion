@@ -1,0 +1,691 @@
+{
+  "id": "S34",
+  "name": "Rust编辑器输入焦点与发送",
+  "files": [
+    {
+      "file": "native/gpui/src/composer_view.rs",
+      "lines": 2699,
+      "sha256": "c367a3f8cdfd5d46b6282b47b9528d519ed8665bd9e2172d87f5bcfe8014d035",
+      "excluded": null,
+      "inlineTestSpans": 3,
+      "candidateSites": 76,
+      "start": 1,
+      "end": 2699,
+      "candidates": [
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let next = clock.get().checked_add(1).expect(\"composer draft revision exhausted\");"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "BackendComposerAdmission::Stop => return None,"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(next) = tokens.edit(text, plan, image) else { return false; };"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.media.clone().append(DraftMedia::default(), &next) { return false; }"
+        },
+        {
+          "line": 238,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !media.clone().append(DraftMedia::default(), &next) { return false; }"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if input.marked_text_range(window, cx).is_some() { return false; }"
+        },
+        {
+          "line": 266,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !replaced { return false; }"
+        },
+        {
+          "line": 382,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some(remaining) = recorded_changes.get().checked_sub(1) {"
+        },
+        {
+          "line": 423,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.editor_key == key { return false; }"
+        },
+        {
+          "line": 476,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let EditorKey::Backend(Some(route)) = &self.editor_key else { return None; };"
+        },
+        {
+          "line": 484,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.model_search.is_some() { return None; }"
+        },
+        {
+          "line": 491,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| gpui_base::active_focus_trap(window, cx).is_some() { return None; }"
+        },
+        {
+          "line": 494,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if picker.is_busy() || picker.closing() { return None; }"
+        },
+        {
+          "line": 498,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| input.marked_text_range(window, cx).is_some() { return None; }"
+        },
+        {
+          "line": 511,
+          "kinds": [
+            "limit"
+          ],
+          "text": "|| !(1..=crate::draft_media::MAX_ITEMS).contains(&paths.len())"
+        },
+        {
+          "line": 532,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.backend_media_selection == selection { return false; }"
+        },
+        {
+          "line": 608,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if route.is_empty() { return None; }"
+        },
+        {
+          "line": 617,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if route.is_empty() { return None; }"
+        },
+        {
+          "line": 673,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !self.editor.input.read(cx).focus_handle(cx).is_focused(window) { return false; }"
+        },
+        {
+          "line": 676,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (action.is_none() && !desktop_command(&text)) || !self.can_activate_sender(window, cx) { return false; }"
+        },
+        {
+          "line": 682,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.model_search.is_some() { return None; }"
+        },
+        {
+          "line": 1254,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.corner_focus.borrow_mut().retire();"
+        },
+        {
+          "line": 1351,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.chat.set_session_controls(route, controls) { return false; }"
+        },
+        {
+          "line": 1383,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.chat_visible() || self.panel_open || self.pane_too_short() { return None; }"
+        },
+        {
+          "line": 1414,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.history_reading_gesture(route) != Some(gesture) { return false; }"
+        },
+        {
+          "line": 1450,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.chat_visible() || self.panel_open || self.pane_too_short() { return None; }"
+        },
+        {
+          "line": 1455,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.chat_visible() || self.panel_open || self.pane_too_short() { return None; }"
+        },
+        {
+          "line": 1485,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if matches!(view.editor_key, EditorKey::Bot(_)) { return false; }"
+        },
+        {
+          "line": 1531,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(slot) = view.backend_slot_mut(route).filter(|slot| slot.input.entity_id() == entity) else { return false; };"
+        },
+        {
+          "line": 1532,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if slot.frozen == frozen { return false; }"
+        },
+        {
+          "line": 1535,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !active { return false; }"
+        },
+        {
+          "line": 1569,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1572,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((draft, live)) = view.capture_inline_trigger(route, window, cx) else { return false; };"
+        },
+        {
+          "line": 1573,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if draft != *expected || live != *trigger { return false; }"
+        },
+        {
+          "line": 1574,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((token, text)) = inline_trigger::replacement(&draft.text, &live, path) else { return false; };"
+        },
+        {
+          "line": 1576,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !media.append(added, &text) { return false; }"
+        },
+        {
+          "line": 1580,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !view.editor.apply_reference_edit(&draft.text, &plan, None, window, cx) { return false; }"
+        },
+        {
+          "line": 1596,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| view.editor.receipt(cx) != *expected { return false; }"
+        },
+        {
+          "line": 1602,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !input.is_editable() || input.marked_text_range(window, cx).is_some() { return None; }"
+        },
+        {
+          "line": 1606,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(selection) = selection else { return false; };"
+        },
+        {
+          "line": 1614,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(plan) = plan else { return false; };"
+        },
+        {
+          "line": 1616,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1631,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.composer_hidden() { return None; }"
+        },
+        {
+          "line": 1635,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| view.editor.has_preedit(window, cx) { return None; }"
+        },
+        {
+          "line": 1653,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.owns_text_focus(window, cx) { return None; }"
+        },
+        {
+          "line": 1664,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if slot.clipboard_revision == u64::MAX || slot.paste_focus_revision == u64::MAX || !input.is_editable() { return None; }"
+        },
+        {
+          "line": 1687,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| gpui_base::active_focus_trap(window, cx).is_some() { return None; }"
+        },
+        {
+          "line": 1692,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| view.editor.paste_focus_revision == u64::MAX { return None; }"
+        },
+        {
+          "line": 1703,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| view.editor.has_preedit(window, cx) || view.editor.receipt(cx) != *expected { return false; }"
+        },
+        {
+          "line": 1706,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1757,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if view.backend.is_none() || !self.composer_input_presented(view) { return false; }"
+        },
+        {
+          "line": 1766,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !expected.text.is_empty() || !expected.attachment_ids.is_empty() || !expected.reference_ids.is_empty() { return None; }"
+        },
+        {
+          "line": 1770,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if slot.receipt(cx) != *expected || !slot.replace_draft(text, media, &clock, window, cx) { return None; }"
+        },
+        {
+          "line": 1778,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let applied_revision = source.revision.checked_add(1)?;"
+        },
+        {
+          "line": 1781,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| destination.is_empty() { return None; }"
+        },
+        {
+          "line": 1784,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if picker.is_busy() || picker.closing() { return None; }"
+        },
+        {
+          "line": 1788,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| view.backend_slot(destination).is_some() { return None; }"
+        },
+        {
+          "line": 1791,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "clock.get().checked_add(2)?; // Creation and the complete draft write each advance the clock."
+        },
+        {
+          "line": 1793,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !slot.replace_draft(text, media, &clock, window, cx) { return None; }"
+        },
+        {
+          "line": 1811,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if view.blocked || view.active_backend_route() != Some(route) || view.editor.saw_preedit { return None; }"
+        },
+        {
+          "line": 1813,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if picker.is_busy() || picker.closing() { return None; }"
+        },
+        {
+          "line": 1819,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.queue_edit_draft(route, cx).as_ref() != Some(expected) { return false; }"
+        },
+        {
+          "line": 1846,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if slot.has_preedit(window, cx) { return None; }"
+        },
+        {
+          "line": 1858,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else if !slot.replace_draft(&remainder.text, &media, &clock, window, cx) { return None; }"
+        },
+        {
+          "line": 1869,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !desktop_command(&expected.text) || !expected.attachment_ids.is_empty() || !expected.reference_ids.is_empty() { return false; }"
+        },
+        {
+          "line": 1872,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !view.editor.media.is_empty() || view.editor.saw_preedit || view.editor.receipt(cx) != *expected { return false; }"
+        },
+        {
+          "line": 1873,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !view.editor.replace_draft(\"\", &DraftMedia::default(), &view.revision_clock, window, cx) { return false; }"
+        },
+        {
+          "line": 1996,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.chat_visible() || !self.status_window_visible(window) { return None; }"
+        },
+        {
+          "line": 2041,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !self.chat.open_command_drawer(route, cx) { return false; }"
+        },
+        {
+          "line": 2066,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.composer.read(cx).search_draining() { return false; }"
+        },
+        {
+          "line": 2110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if composer.editor_backend().is_some() { return None; }"
+        },
+        {
+          "line": 2112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if composer.route.as_ref() != Some(route) { return None; }"
+        },
+        {
+          "line": 2188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.composer_hidden() { return false; }"
+        },
+        {
+          "line": 2190,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if view.active_backend_route() != Some(route) || view.composition_blocks(false, window, cx) { return false; }"
+        },
+        {
+          "line": 2686,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "else { corner.retire(); }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/composer_view/model_search.rs",
+      "lines": 578,
+      "sha256": "cfda9dd53642d87de7e9e3269bcc032b6d1972febdebf0103a8b5a02b40b3322",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 578,
+      "candidates": [
+        {
+          "line": 125,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(search) = &mut self.model_search else { return false; };"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if search.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_none()) { return false; }"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !self.model_search_exit_ready(window, cx) { return false; }"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(search) = self.model_search.take() else { return false; };"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.chat.backend_drawer_requested(false) { return None; }"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.picker_input_allowed(window, cx) || !self.model_search_current(cx) { return None; }"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(search) = &composer.model_search else { return false; };"
+        },
+        {
+          "line": 368,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| mods.control || mods.alt || mods.platform || mods.function { return false; }"
+        },
+        {
+          "line": 370,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !escape && stroke.key != \"tab\" { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/composer_view/oneiron.rs",
+      "lines": 224,
+      "sha256": "72f1624a43c1a3840195c536069577f701784ff7179ca332c3243e6762d1d267",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 224,
+      "candidates": [
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(super) fn retire(&mut self) {"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/composer_view/sender_button.rs",
+      "lines": 233,
+      "sha256": "595fdf9476a26457fc7b55a530e26b31b590ddf7ba5213525450463cc8fc6c4d",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 233,
+      "candidates": [
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.hovered == hovered { return false; }"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return None; }"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if gain <= 0. { return None; }"
+        }
+      ]
+    }
+  ]
+}

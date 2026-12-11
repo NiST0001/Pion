@@ -1,0 +1,1953 @@
+{
+  "id": "S19",
+  "name": "Node会话整理命令和业务调度",
+  "files": [
+    {
+      "file": "src/host/native/business/command-source.ts",
+      "lines": 82,
+      "sha256": "bb9141df52cc9414d02292bff11773c9da631d78cbe07b34766a54a9e4923602",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 82,
+      "candidates": [
+        {
+          "line": 18,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void"
+        },
+        {
+          "line": 24,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| receipt.target.sessionId !== snapshot.sessionId || receipt.target.selectionRevision !== snapshot.selectionRevision) throw new Error('Native command selection retired')"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "receipt.assertCurrent()"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = () => { context.assertCurrent(); stableCheck() }"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.size) throw new Error('Native command source still pending')"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!scope) throw new Error('Native command selection unavailable')"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.size) throw new Error('Native command source still pending')"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.check()"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "scope.check()"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!scope) throw new Error('Native command selection unavailable')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.size) throw new Error('Native command source still pending')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (/^\\/copy(?:\\s|$)/i.test(raw.trim()) && !ports.clipboardAvailable) throw new Error('System clipboard unsupported')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/commands.ts",
+      "lines": 224,
+      "sha256": "8f54b3b75370b7e9fbb12e01f0cee62b28f8e363bcaeca5f67f0c9b5c1256c55",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 39,
+      "start": 1,
+      "end": 224,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertIdle(ownControl?: boolean): void"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "renameSession(name: string, path?: string, intent?: { assertCurrent(): void; beforeMutation(): void; committed(): void }): Promise<void>"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!version || version.length > 128 || /[^\\w.+-]/.test(version)) throw new Error('Invalid Pi version')"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!text.trim()) throw new Error('Empty Pi changelog')"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function assertCommandDisplayCurrent(name: string, result: string, check: () => void): void {"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { check() } catch (error) {"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (name === 'export') throw new Error(`已导出到 ${result}；显示所属意图已退休：${error instanceof Error ? error.message : 'owner retired'}`)"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!parsed) throw new Error('Resource commands remain SDK-owned')"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const check = () => { context.assertCurrent(); lease.assertCurrent() }"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const idle = () => { check(); lease.assertIdle() }"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "lease.assertIdle()"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "lease.assertIdle()"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!target.sessionPath) throw new Error('Saved session target required')"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "beforeMutation() { check(); lease.assertIdle(true) }, committed() {} })"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "case 'compact': lease.assertIdle(); await lease.compact(argument || undefined, context.assertCurrent); result = '压缩操作已收口。'; break"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "default: throw new Error('Unsupported desktop command')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCommandDisplayCurrent(name, result, () => {"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (!['compact', 'name'].includes(name)) lease.assertCurrent()"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (isRetiredSlashCommand(rawSlash)) { context.assertCurrent(); return retiredCommand() }"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "lease?.assertCurrent()"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| value.text.length > 16000 || !('status' in value) || !['display', 'unsupported', 'unavailable'].includes(String(value.status))) throw new Error('Invalid native command projection')"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const check = () => { context.assertCurrent(); if (retired) throw new Error('Command owner retired') }"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 148,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending) throw new Error('Command still pending')"
+        },
+        {
+          "line": 153,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const lease = await work; check(); lease?.assertCurrent()"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "lease?.assertCurrent()"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending) throw new Error('Command still pending')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "lease.assertCurrent()"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCommandDisplayCurrent(parsed.name, result, check)"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/destinations.ts",
+      "lines": 52,
+      "sha256": "270807383bf8f0c2c9bf5a7ce4b7cdffa1d2364c6ba43c937d674dfabd2446b2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 52,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.includes('\\0') || realpathSync(cwd) !== cwd) throw new Error('Canonical destination required')"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Destination directory unavailable')"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const rows = new Map<string, { cwd: string; title: string; project: string; assertMembership(): void }>()"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!row) throw new Error('Destination is absent from registered projects/worktrees')"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "return () => { guard(); row.assertMembership(); if (directory(cwd) !== identity) throw new Error('Destination identity changed') }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/preferences.ts",
+      "lines": 138,
+      "sha256": "f27578d07371fb3706244f88945c4f7433bcc3e6ab5120756f3026cb27d16446",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 26,
+      "start": 1,
+      "end": 138,
+      "candidates": [
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid preferences arguments')"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (keys.length !== 1) throw new Error('Exactly one session preference required')"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'boolean') throw new Error('Invalid session boolean')"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (value !== 'all' && value !== 'one-at-a-time') throw new Error('Invalid session mode')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} else throw new Error('Unsupported session preference')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (keys.length !== 1 || !isThemeId(args.themeId)) throw new Error('Invalid theme')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (keys.length !== 1 || !Object.hasOwn(args, 'patch')) throw new Error('Invalid display patch')"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (keys.length !== 2 || typeof args.expectedBackendId !== 'string' || !args.expectedBackendId) throw new Error('Invalid session owner')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (keys.length !== 1 || !Number.isSafeInteger(args.offset) || (args.offset as number) < 0) throw new Error('Invalid release notes offset')"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(operations as readonly string[]).includes(operation) || keys.length) throw new Error('Invalid preferences operation')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (ports.readOnly && operation.endsWith('.set')) throw new Error('Read-only preferences')"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (session && !context.target) throw new Error('Session target required')"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!session && operation !== 'diagnostics.read' && context.target) throw new Error('Global preferences target required')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await ports.setTheme(args.themeId, context.assertCurrent); context.assertCurrent()"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation === 'session.set') throw new Error('Existing session required')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (lease.backendId !== args.expectedBackendId) throw new Error('Session backend changed')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await lease.set(args.patch); context.assertCurrent(); lease.assertCurrent()"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const result = await lease.read(); context.assertCurrent(); lease.assertCurrent()"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (offset > releaseNotes.length) throw new Error('Release notes offset outside history')"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!notes.length) throw new Error('Release note exceeds preferences page budget')"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify(result()), 'utf8') > 32 * 1024) throw new Error('About metadata exceeds preferences page budget')"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent(); lease?.assertCurrent()"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsupported preferences operation')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/registry.ts",
+      "lines": 157,
+      "sha256": "aece028f8f40ef908f5cfc8cb112e2d5f6af4c744de96438506d17b7da70024d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 25,
+      "start": 1,
+      "end": 157,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertTarget(target: NativeConversationTarget, domain?: NativeBusinessDomainName): void | (() => void)"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid native business domain registration')"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(deps.ownerId) || deps.ownerId <= 0) throw new Error('Invalid native business owner')"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Native business owner retired')"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "deps.assertCurrent()"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function retire(): void {"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!entry || !entry.operations.has(p.operation)) throw new Error('Unsupported native business operation')"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !capturedLane.startsWith(`${p.domain}:`))) throw new Error('Invalid captured business lane')"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending.has(lane)) throw new Error('Native business operation pending')"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (p.intentRevision <= (highWater.get(lane) ?? 0)) throw new Error('Stale native business intent')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const captured = p.target ? deps.assertTarget(p.target, p.domain) : undefined"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (stale) throw new Error('Native business intent retired')"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (highWater.get(lane) !== p.intentRevision) throw new Error('Stale native business intent')"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "else deps.assertTarget(p.target, p.domain)"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch (error) { stale = true; throw error }"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertCurrent() } catch { /* publication is retired; mutation outcome remains unknown */ }"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 128,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertCurrent() } catch {"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (p.operation === 'revert.commit' && isSettledNativeRewindCommit(payload)))) throw new NativeBusinessPublicationRetiredError()"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire()"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (errors.length) throw new AggregateError(errors, 'Native business shutdown incomplete')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/session-effects.ts",
+      "lines": 110,
+      "sha256": "1457dd1487d54f8d0047a886d7e12e0d4428a868c8fb953811c7e2f65c0711ce",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 23,
+      "start": 1,
+      "end": 110,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export interface NativeSessionEffectPublication { readonly payload: unknown; assertPublishable(): void }"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(SESSION_EFFECT_OPERATIONS as readonly string[]).includes(envelope.operation)) throw new Error('Invalid effect publication')"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "result.assertPublishable()"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid effect arguments')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Reflect.ownKeys(value).length !== keys.length || keys.some(key => !fields[key]?.enumerable || !('value' in fields[key]))) throw new Error('Invalid effect arguments')"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!take && operation !== 'effect.ack') throw new Error('Unsupported session effect operation')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (take ? value.rootEmpty !== true || !integer(value.selectionEpoch) || !integer(value.selectionIntent) : !integer(value.appliedReceipt))) throw new Error('Invalid session effect receipt')"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((target.sessionPath === null) !== (target.sessionId === null)) throw new Error('Invalid effect target identity')"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner(ownerId: number, viewEpoch: number): void"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertAdopted(target: NativeConversationTarget, viewEpoch: number, ownerId: number,"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertOwner(context.ownerId, args.viewEpoch)"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!context.target || context.target.selectionRevision !== request.selectionIntent || taken.has(request.effectId)) throw new Error('Effect source selection mismatch')"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return ports.source.takeEffect(request, () => { context.assertCurrent(); ports.assertOwner(context.ownerId, request.viewEpoch) }, (effect, guard) => {"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": ": !request.target.sessionPath || !request.target.sessionId) throw new Error('Actual effect target required')"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof effect.text !== 'string' || effect.text.includes('\\0')) throw new Error('Invalid effect text')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Buffer.byteLength(JSON.stringify({ target: request.target, attachments }), 'utf8') > 512 * 1024) throw new Error('Effect payload exceeds native frame budget')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertPublishable = () => { ports.assertOwner(context.ownerId, request.viewEpoch); ports.conversation.assertSelected(target)(); ports.assertAdopted(target, request.viewEpoch, context.ownerId) }"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPublishable()"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !same(context.target, request.target) || !same(receipt.target, request.target)) throw new Error('Effect application ACK mismatch')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const assertPublishable = () => { ports.assertOwner(context.ownerId, request.viewEpoch); ports.assertAdopted(request.target, request.viewEpoch, context.ownerId,"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "{ effectId: request.effectId, draftRevision: request.draftRevision, appliedReceipt: request.appliedReceipt }); ports.conversation.assertSelected(request.target)() }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/session-rewind.ts",
+      "lines": 155,
+      "sha256": "9a001c30b0d955433ac852c0df77c65410565f524777db01aa6069c228e7c27a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 24,
+      "start": 1,
+      "end": 155,
+      "candidates": [
+        {
+          "line": 5,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_ATTACHMENT_LIMITS, isNativeAttachmentMimeType, nativeAttachmentExtension } from '../../../shared/desktop-protocol/native-attachments'"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertOwner(): void"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertMedia(target: NativeConversationTarget, snapshot: NativeDraftSnapshot, guard: () => void): void"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function rejected(): never { throw new Error('Native rewind source, draft or ticket unavailable') }"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (prepared.images.length > NATIVE_ATTACHMENT_LIMITS.count || (!prepared.text.trim() && !prepared.images.length)"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!isNativeAttachmentMimeType(mimeType) || data.length > Math.ceil(NATIVE_ATTACHMENT_LIMITS.bytes / 3) * 4) rejected()"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeDraftSnapshot(result)"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true; prepared = undefined },"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async assertNoRecovery(target: NativeConversationTarget, guard: () => void): Promise<void> {"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (status.phase === 'unknown') throw new Error('Resolve the retained rewind recovery before moving or deleting its session')"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const sourceGuard = () => { if (ports.selection() !== selection) rejected(); selection.assertCurrent() }"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = () => { if (retired) rejected(); assertCurrent(); sourceGuard() }"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { attempt.sourceGuard(); attempt.draftGuard(); attempt.bridge.assertIdle(); live = true }"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await ports.store.checkRewindEmpty(key, args.expectedDraftRevision, check)"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertMedia(target, payload, check)"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); bridge.assertIdle()"
+        },
+        {
+          "line": 137,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(); bridge.assertIdle()"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertMedia(target, snapshot, check)"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "beforeAppend: () => { ports.assertMedia(target, snapshot, check); beforeAppend() } }, check)"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/session-source.ts",
+      "lines": 307,
+      "sha256": "4082ff0b57695ff74617f119c4afe5f302e01f2dca297a08c1737219c2be03a3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 32,
+      "start": 1,
+      "end": 307,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired || pending || unknown) throw new Error('Native session source closed, pending or unknown')"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !receipt.connection || !receipt.selection) throw new Error('Actual native session selection receipt required')"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const conversationGuard = ports.conversation.assertSelected(snapshot)"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| receipt.selectionEpoch !== epoch || receipt.ownerId !== ownerId) throw new Error('Native session selection retired')"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "receipt.assertCurrent()"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "catch { context.assertCurrent(); assertCurrent(); return [] }"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (operation === 'migrate' && (!ports.validateDestination || !args.destinationCwd))) throw new Error('Native session mutation unavailable')"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| args.selectionIntent !== lease.target.selectionRevision) throw new Error('Native session intent retired')"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation !== 'rename' && !Number.isSafeInteger(args.selectionIntent + 1)) throw new Error('Fresh selection revision exhausted')"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof destinationGuard !== 'function') throw new Error('Registered destination receipt required')"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Actual session publication source receipt required')"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (publication && path !== publication.path) throw new Error('Session publication commit path mismatch')"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (effect) throw new Error('Duplicate actual session effect')"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (effect) throw new Error('Unexpected new-draft effect')"
+        },
+        {
+          "line": 235,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (outcome.phase === 'unknown' || (committed && !completed)) unknown = true"
+        },
+        {
+          "line": 256,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Native session effect unavailable or target changed')"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!transactionOpen) throw new Error('Native effect transaction ended')"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retained.guard(); assertRootEmptyAndCurrent()"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (result && typeof (result as { then?: unknown }).then === 'function') throw new Error('Synchronous effect adoption required')"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired || pending || !retained?.takenTarget || !same(retained.takenTarget, adoptedTarget)) throw new Error('Native effect ACK mismatch')"
+        },
+        {
+          "line": 284,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = ports.conversation.assertSelected(adoptedTarget)"
+        },
+        {
+          "line": 285,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "guard(); assertRootAdopted(); guard()"
+        },
+        {
+          "line": 295,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!fact || (receipt.effect && (!fact.completed || receipt.effect.effectId !== fact.retainedEffect?.effectId))) throw new Error('Native session fact receipt mismatch')"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 301,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (unknown) throw new Error('Native session file/FD completion unknown; preserve profile isolation')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/sessions.ts",
+      "lines": 231,
+      "sha256": "c0bfbbec82922a24e9d7734ebf70d50f315f63cc568e477db255cae04499affb",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 37,
+      "start": 1,
+      "end": 231,
+      "candidates": [
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!payload || typeof payload !== 'object' || !fileResults.has(payload)) return false"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (row.title !== undefined && (typeof row.title !== 'string' || row.title.includes('\\0')))) throw new Error('Invalid exact-cwd discovery snapshot')"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (row.temporary !== undefined && typeof row.temporary !== 'boolean') || (row.deleting !== undefined && typeof row.deleting !== 'boolean')) throw new Error('Invalid session source receipt')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ('cwd' in change && change.cwd !== cwd) throw new Error('Cross-worktree organization change rejected')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& !organization.folders.some(folder => folder.id === change.id && folder.cwd === cwd)) throw new Error('Unknown scoped folder')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!restoreMissing && (!row || row.temporary || row.deleting)) throw new Error('Unknown or unavailable scoped session path')"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (expected.size !== requested.length || requested.some(key => !expected.has(key))) throw new Error('Complete current sibling list required')"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (change.items.some(item => item.kind === 'session' && blocked.has(item.path))) throw new Error('Sibling session unavailable')"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const assertCurrent = (): void => { if (retired) throw new Error('Sessions owner retired'); context.assertCurrent() }"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (target.sessionPath !== null && !exactPath(target.sessionPath))) throw new Error('Explicit native session scope required')"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.rewind || (unknownMutation && (operation === 'revert.prepare' || operation === 'revert.commit'))) throw new Error('Native rewind unavailable')"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const organization = validateSessionOrganization(await ports.organization.get())"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(warning)"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 159,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!exactPath(row.cwd) || seen.has(row.cwd) || (row.title !== undefined && (typeof row.title !== 'string' || row.title.includes('\\0')))) throw new Error('Invalid registered project destination')"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.source || !selected || !available.some(op => op === 'fork' || op === 'revert')) throw new Error('Session source unavailable')"
+        },
+        {
+          "line": 169,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| typeof point.preview !== 'string' || point.preview.length > 2000) throw new Error('Invalid source entry identity')"
+        },
+        {
+          "line": 176,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (points.leafId !== null && (typeof points.leafId !== 'string' || !points.leafId || points.leafId.includes('\\0'))) throw new Error('Invalid source leaf')"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.source || !available.includes(operation) || unknownMutation || target.sessionPath === null) throw new Error('Session mutation disabled or unknown')"
+        },
+        {
+          "line": 182,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (intent.selectionIntent !== target.selectionRevision) throw new Error('Stale selection generation')"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { await ports.rewind.assertNoRecovery(target, assertCurrent) } catch (error) {"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(error instanceof Error) || error.message !== 'Resolve the retained rewind recovery before moving or deleting its session') throw error"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertCurrent() } catch { displayCurrent = false }"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (expectedRevision !== organization.revision) throw new Error('Organization changed; refresh before saving')"
+        },
+        {
+          "line": 217,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 218,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const next = validateSessionOrganization(await ports.organization.update(change, assertCurrent, expectedRevision))"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 227,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true; ports.rewind?.retire() },"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "async shutdown() { retired = true; ports.rewind?.retire(); await pending?.then(() => undefined, () => undefined) }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/terminal.ts",
+      "lines": 145,
+      "sha256": "ca540c864e1f5939d0a203ea93d1f56664247d15415fe9c739e74e5d39724396",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 145,
+      "candidates": [
+        {
+          "line": 13,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 14,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCwd(cwd: string): void | (() => void) | Promise<void | (() => void)>"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired || context.target !== null || context.ownerId !== ports.ownerId) throw new Error('terminal.retired-or-owner')"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent(); ports.assertCurrent()"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (operation !== 'read' && ports.available === false) throw new Error('terminal.unavailable: PTY runtime unavailable')"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = await ports.assertCwd(cwd)"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!replay || replay.token !== v.cursor || replay.after !== v.after) throw new Error('terminal.invalid-cursor')"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (replays.has(terminalId)) throw new Error('terminal.cursor-required')"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertCurrent()"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('terminal.retired-or-owner')"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (lanes.has(key)) throw new Error('terminal.pending')"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true; replays.clear() },"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true; replays.clear()"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/types.ts",
+      "lines": 24,
+      "sha256": "d8e53e0dbd31999161f7dfb07432c76dfc63be5fd9e30356ad8d49ab62d97874",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 24,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/business/usage.ts",
+      "lines": 108,
+      "sha256": "f7b01c957666799678b139ffd3ec133e55e5397085e52fd639aea0f98c7cdaff",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 16,
+      "start": 1,
+      "end": 108,
+      "candidates": [
+        {
+          "line": 48,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Usage domain retired')"
+        },
+        {
+          "line": 58,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Usage domain retired')"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Usage domain retired')"
+        },
+        {
+          "line": 71,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.assertCurrent()"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Usage domain retired')"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!ports.preference) throw new Error('Persistent usage preference unavailable')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await ports.preference.saveStartDay((args as { startDay: number }).startDay, () => assertLive(context))"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLive(context)"
+        },
+        {
+          "line": 79,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await ports.settings.setUsageBackgroundCollectionEnabled((args as { enabled: boolean }).enabled, () => assertLive(context))"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertLive(context)"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Usage domain retired')"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true },"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true"
+        }
+      ]
+    }
+  ]
+}

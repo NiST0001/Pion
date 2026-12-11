@@ -19,6 +19,7 @@ pub(crate) fn slider_range(control: Control) -> Option<ValueRange> {
         ReflectionStrength => (0.0, 4.0, 0.01),
         ReflectionRoughness => (0.0, 0.35, 0.01),
         BackgroundBlur => (0.0, 1.0, 0.01),
+        BlurQuality => (1.0, 3.0, 1.0),
         GlassDispersion => return Some(GLASS_DISPERSION),
         Exposure => (-6.0, 6.0, 0.1),
         _ => return None,
@@ -26,9 +27,14 @@ pub(crate) fn slider_range(control: Control) -> Option<ValueRange> {
     Some(ValueRange { min, max, step })
 }
 
-/// Authored values use inclusive bounds.
+/// Slider endpoints guide pointer operations; stored continuous values remain finite.
 pub(crate) fn accepts_continuous(control: Control, value: f32) -> bool {
-    slider_range(control).is_some_and(|range| (range.min..=range.max).contains(&value))
+    value.is_finite() && slider_range(control).is_some() && match control {
+        Control::BlurQuality => (1.0..=3.0).contains(&value) && value.fract() == 0.0,
+        Control::Exposure => true,
+        Control::EdgeWidth | Control::AaThreshold | Control::AaRadius => value > 0.0,
+        _ => value >= 0.0,
+    }
 }
 
 #[cfg(test)]
@@ -38,6 +44,8 @@ mod tests {
     #[test]
     fn authored_values_preserve_non_step_values() {
         assert!(accepts_continuous(Control::AaThreshold, 0.0625));
+        assert!(accepts_continuous(Control::AaThreshold, 0.5));
+        assert!(accepts_continuous(Control::ReflectionStrength, 6.0));
         assert!(!accepts_continuous(Control::AaThreshold, f32::NAN));
     }
 }

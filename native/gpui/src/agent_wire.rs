@@ -1,5 +1,5 @@
 //! G1 wire vocabulary and bounded in-memory decoding. No process or business dispatch.
-use std::{cell::Cell, collections::BTreeMap, fmt, rc::Rc};
+use std::{collections::BTreeMap, fmt};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Number, Value};
 
@@ -9,19 +9,16 @@ const HELLO: &str = r#"{"kind":"desktop-hello","bootstrap":1,"versions":[{"major
 pub type WireResult<T> = Result<T, &'static str>;
 
 // serde_json::Value alone loses duplicate keys. Preserve their rejection at every depth.
-struct Seed { depth: usize, nodes: Rc<Cell<usize>> }
+struct Seed;
 impl<'de> DeserializeSeed<'de> for Seed {
     type Value = Value;
     fn deserialize<D: de::Deserializer<'de>>(self, decoder: D) -> Result<Value, D::Error> {
-        let remaining = self.nodes.get();
-        if self.depth > 64 || remaining == 0 { return Err(de::Error::custom("JSON budget")); }
-        self.nodes.set(remaining - 1);
-        decoder.deserialize_any(JsonVisitor(self))
+        decoder.deserialize_any(JsonVisitor)
     }
 }
-struct JsonVisitor(Seed);
+struct JsonVisitor;
 impl JsonVisitor {
-    fn child(&self) -> Seed { Seed { depth: self.0.depth + 1, nodes: self.0.nodes.clone() } }
+    fn child(&self) -> Seed { Seed }
 }
 impl<'de> Visitor<'de> for JsonVisitor {
     type Value = Value;
@@ -51,10 +48,13 @@ impl<'de> Visitor<'de> for JsonVisitor {
 }
 pub fn parse_json(bytes: &[u8]) -> WireResult<Value> {
     if bytes.is_empty() || bytes.len() > FRAME_BYTES { return Err("frame budget"); }
+    parse_logical_json(bytes)
+}
+fn parse_logical_json(bytes: &[u8]) -> WireResult<Value> {
     let text = std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8")?;
     let mut decoder = serde_json::Deserializer::from_str(text);
-    let value = Seed { depth: 0, nodes: Rc::new(Cell::new(32_768)) }
-        .deserialize(&mut decoder).map_err(|_| "invalid bounded JSON")?;
+    decoder.disable_recursion_limit();
+    let value = Seed.deserialize(&mut decoder).map_err(|_| "invalid bounded JSON")?;
     decoder.end().map_err(|_| "trailing JSON")?;
     Ok(value)
 }
@@ -76,7 +76,6 @@ impl FrameDecoder {
     }
     fn push_inner(&mut self, bytes: &[u8]) -> WireResult<Vec<Vec<u8>>> {
         if self.retired { return Err("decoder retired"); }
-        if self.buffered.len().saturating_add(bytes.len()) > 2 * (FRAME_BYTES + 4) { return Err("input budget"); }
         self.buffered.extend_from_slice(bytes);
         let mut frames = Vec::new();
         let mut offset = 0;
@@ -84,9 +83,7 @@ impl FrameDecoder {
             let size = u32::from_be_bytes(self.buffered[offset..offset + 4].try_into().unwrap()) as usize;
             if size == 0 || size > FRAME_BYTES { return Err("frame budget"); }
             if self.buffered.len() - offset < size + 4 { break; }
-            if frames.len() == 256 { return Err("receive batch budget"); }
             let payload = self.buffered[offset + 4..offset + 4 + size].to_vec();
-            std::str::from_utf8(&payload).map_err(|_| "invalid UTF-8")?;
             frames.push(payload);
             offset += size + 4;
         }
@@ -160,16 +157,22 @@ pub struct Response {
 }
 #[derive(Debug, PartialEq)]
 pub enum Incoming {
-    Hello, Selected, Ready, Response(Response), Event { connection_epoch: u64, sequence: u64, channel: String, value: Value }, Stopped,
+    Hello, Selected, Ready, ResponseChunk, EventChunk, Response(Response), Event { connection_epoch: u64, sequence: u64, channel: String, value: Value }, Stopped,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase { New, Hello, Selected, Accept, AwaitReady, Ready, Stopping, Stopped, Retired }
 pub struct Session {
     connection_epoch: u64, phase: Phase, next_id: u64, sequence: u64, mode: AgentMode,
     pending: BTreeMap<u64, (ReadMethod, u64)>,
+    response_chunks: BTreeMap<u64, (u64, String)>,
+    event_chunks: BTreeMap<u64, (u64, String)>,
 }
+// Shared request schemas accept extension fields while retaining required fields.
 fn exact(value: &Value, keys: &[&str]) -> bool {
-    value.as_object().is_some_and(|map| map.len() == keys.len() && keys.iter().all(|key| map.contains_key(*key)))
+    value.as_object().is_some_and(|map| keys.iter().all(|key| map.contains_key(*key)))
+}
+fn closed(value: &Value, keys: &[&str]) -> bool {
+    exact(value, keys) && value.as_object().is_some_and(|map| map.len() == keys.len())
 }
 pub(crate) fn history_snapshot_id(value: &str) -> bool {
     value.strip_prefix("history-").is_some_and(|id| id.len() == 36 && id.bytes().enumerate().all(|(i, byte)|
@@ -184,22 +187,19 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
         if params.get(key).is_some() { keys.push(key); }
     }
     if !exact(params, &keys) { return false; }
-    let text = |value: &Value, limit| value.as_str().is_some_and(|s| !s.is_empty()
-        && !s.contains('\0') && s.encode_utf16().count() <= limit);
     if let Some(value) = params.get("liveProbes") {
-        let Some(probes) = value.as_array().filter(|items| items.len() <= 256) else { return false; };
+        let Some(probes) = value.as_array() else { return false; };
         let mut seen = std::collections::BTreeSet::new();
-        if serde_json::to_vec(value).map_or(true, |bytes| bytes.len() > 30_002)
-            || !probes.iter().all(|probe| probe.as_str().is_some_and(|key| {
+        if !probes.iter().all(|probe| probe.as_str().is_some_and(|key| {
                 key.strip_prefix("sdk:").or_else(|| key.strip_prefix("input:")).is_some_and(|id|
-                    !id.is_empty() && !id.contains('\0') && id.encode_utf16().count() <= 512 && seen.insert(key))
+                    !id.is_empty() && !id.contains('\0') && seen.insert(key))
             })) { return false; }
     }
     if let Some(anchor) = params.get("anchorEntryId") {
-        if !text(anchor, 512) || !params["sourceRevision"].is_null() || !params["before"].is_null() { return false; }
+        if !text(anchor) || !params["sourceRevision"].is_null() || !params["before"].is_null() { return false; }
     }
     if let Some(transfer) = params.get("transfer") {
-        let revision = |value: &Value| value.is_null() || text(value, 512);
+        let revision = |value: &Value| value.is_null() || text(value);
         let snapshot = &transfer["snapshotId"];
         let snapshot_id = snapshot.is_null() || snapshot.as_str().is_some_and(history_snapshot_id);
         if !page || !exact(transfer, &["snapshotId", "offset", "baseRevision"])
@@ -215,38 +215,37 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
     }
     if !page {
         if let Some(snapshot) = params.get("snapshotId") {
-            if !snapshot.as_str().is_some_and(history_snapshot_id) || !text(&params["sourceRevision"], 512) { return false; }
+            if !snapshot.as_str().is_some_and(history_snapshot_id) || !text(&params["sourceRevision"]) { return false; }
         }
         if let Some(cursor) = params.get("cursor") {
             if !cursor.as_u64().is_some_and(|n| n <= SAFE_INTEGER && (n == 0 || !params["sourceRevision"].is_null())) { return false; }
         }
         if let Some(limit) = params.get("limit") {
-            if !limit.as_u64().is_some_and(|n| (1..=4096).contains(&n)) { return false; }
+            if !limit.as_u64().is_some_and(|n| n >= 1 && n <= SAFE_INTEGER) { return false; }
         }
     }
     let target = &params["target"];
     let valid = exact(target, &["cwd", "sessionPath", "sessionId", "selectionRevision"])
-        && text(&target["cwd"], 4096) && text(&target["sessionPath"], 4096) && text(&target["sessionId"], 512)
+        && text(&target["cwd"]) && text(&target["sessionPath"]) && text(&target["sessionId"])
         && id(&target["selectionRevision"]).is_ok()
-        && (params["sourceRevision"].is_null() || text(&params["sourceRevision"], 512));
+        && (params["sourceRevision"].is_null() || text(&params["sourceRevision"]));
     valid && (!page || ((params["before"].is_null()
         || params["before"].as_u64().is_some_and(|n| n <= SAFE_INTEGER))
         && ((params["limit"].is_null() && params.get("transfer").is_some())
-            || params["limit"].as_u64().is_some_and(|n| (1..=200).contains(&n)))))
+            || params["limit"].as_u64().is_some_and(|n| n >= 1 && n <= SAFE_INTEGER))))
 }
-fn text(value: &Value, limit: usize) -> bool {
-    value.as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= limit)
+fn text(value: &Value) -> bool {
+    value.as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0'))
 }
-/// Shared synchronous admission; wire encoding additionally enforces frame/depth/node budgets.
+/// Shared synchronous admission; wire encoding additionally enforces the frame budget.
 pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> WireResult<()> {
     if !method.allowed(mode) { return Err("read-only method rejected"); }
     if let Some(original)=crate::agent_client::text_transport::receipt_request(method,p) {
         return validate_request(mode,method,&original);
     }
-    let cwd = || exact(p, &["cwd"]) && text(&p["cwd"], 4096);
+    let cwd = || exact(p, &["cwd"]) && text(&p["cwd"]);
     let snapshot_id = || p["snapshotId"].as_str().is_some_and(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'));
-    let display_path = |value: &Value| text(value, 4096) && value.as_str().is_some_and(|s|
-        std::path::Path::new(s).is_absolute() && !s.chars().any(|c| c < '\u{20}'));
+    let display_path = |value: &Value| project_path(value);
     let valid = match method {
         AgentMethod::TextBegin | AgentMethod::TextAppend | AgentMethod::TextFinish | AgentMethod::TextRead | AgentMethod::TextRelease => crate::agent_client::text_transport::valid_params(method,p),
         AgentMethod::Status => p.is_null() || (exact(p, &["startupProject"]) && p["startupProject"] == true),
@@ -255,13 +254,12 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::DraftsLoad | AgentMethod::DraftsBind | AgentMethod::DraftsSave | AgentMethod::DraftsClear | AgentMethod::DraftsDiscardLocal | AgentMethod::DraftsList => crate::draft_persistence::valid_params(method, p),
         AgentMethod::BusinessRequest => business_params(p),
         AgentMethod::DisplayRead => exact(p, &[]),
-        AgentMethod::DisplayLayoutSet => exact(p, &["expected", "next"]) && p["expected"].is_object() && p["next"].is_object()
-            && serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= 8192),
+        AgentMethod::DisplayLayoutSet => exact(p, &["expected", "next"]) && p["expected"].is_object() && p["next"].is_object(),
         AgentMethod::DisplayFavoriteSet => exact(p, &["cwd", "sessionPath", "favorite", "snapshotId"])
             && display_path(&p["cwd"]) && display_path(&p["sessionPath"]) && p["favorite"].is_boolean() && snapshot_id(),
         AgentMethod::DisplayCollections => {
             let cursor = || snapshot_id() && p["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER)
-                && p["limit"].as_u64().is_some_and(|n| (1..=64).contains(&n));
+                && p["limit"].as_u64().is_some_and(|n| n >= 1 && n <= SAFE_INTEGER);
             match p["kind"].as_str() {
                 Some("snapshot") => exact(p, &["kind"]),
                 Some("favorite-snapshot") => exact(p, &["kind", "cwd"]) && display_path(&p["cwd"]),
@@ -272,33 +270,33 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         }
         AgentMethod::ClipboardAck => crate::native_clipboard::valid_ack(p),
         AgentMethod::PendingTarget => exact(p, &["kind", "requestId", "cwd", "sessionPath"])
-            && matches!(p["kind"].as_str(), Some("permission" | "question")) && text(&p["requestId"], 512)
-            && text(&p["cwd"], 4096) && text(&p["sessionPath"], 4096),
+            && matches!(p["kind"].as_str(), Some("permission" | "question")) && text(&p["requestId"])
+            && text(&p["cwd"]) && text(&p["sessionPath"]),
         AgentMethod::Sessions | AgentMethod::CapabilityGet => p.is_null() || cwd(),
         AgentMethod::HistoryPage | AgentMethod::HistoryIndex => history_params(method, p),
         AgentMethod::Start | AgentMethod::TrustGet | AgentMethod::PolicyGet => cwd(),
-        AgentMethod::Send => exact(p, &["message"]) && p["message"].as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0'))
+        AgentMethod::Send => exact(p, &["message"]) && p["message"].as_str().is_some_and(|s| !s.is_empty())
             && p["message"].as_str().is_some_and(|s| !crate::conversation_state::retired_slash_command(s)),
-        AgentMethod::SwitchSession => exact(p, &["sessionPath"]) && text(&p["sessionPath"], 4096),
-        AgentMethod::TrustSet => exact(p, &["cwd", "trusted"]) && text(&p["cwd"], 4096)
+        AgentMethod::SwitchSession => exact(p, &["sessionPath"]) && text(&p["sessionPath"]),
+        AgentMethod::TrustSet => exact(p, &["cwd", "trusted"]) && text(&p["cwd"])
             && (p["trusted"].is_boolean() || p["trusted"].is_null()),
-        AgentMethod::PolicySet => exact(p, &["cwd", "updates"]) && text(&p["cwd"], 4096)
+        AgentMethod::PolicySet => exact(p, &["cwd", "updates"]) && text(&p["cwd"])
             && (p["updates"].is_null() || p["updates"].as_object().is_some_and(|rules| rules.iter().all(|(key, value)|
                 matches!(key.as_str(), "read" | "write" | "shell" | "network" | "external")
                 && matches!(value.as_str(), Some("allow" | "ask" | "deny"))))),
-        AgentMethod::PermissionResolve => exact(p, &["requestId", "resolution"]) && text(&p["requestId"], 512)
+        AgentMethod::PermissionResolve => exact(p, &["requestId", "resolution"]) && text(&p["requestId"])
             && matches!(p["resolution"].as_str(), Some("deny" | "allow-once" | "allow-session" | "allow-project")),
         AgentMethod::QuestionResolve => {
             let r = &p["response"];
-            exact(p, &["requestId", "response"]) && text(&p["requestId"], 512)
-                && ((exact(r, &["value"]) && r["value"].as_str().is_some_and(|s| s.encode_utf16().count() <= 12000))
-                    || (exact(r, &["customAnswer"]) && text(&r["customAnswer"], 12000)
+            exact(p, &["requestId", "response"]) && text(&p["requestId"])
+                && ((exact(r, &["value"]) && r["value"].is_string())
+                    || (exact(r, &["customAnswer"]) && text(&r["customAnswer"])
                         && r["customAnswer"].as_str().is_some_and(|s| !s.trim().is_empty()))
                     || (exact(r, &["confirmed"]) && r["confirmed"].is_boolean())
                     || (exact(r, &["cancelled"]) && r["cancelled"] == true))
         },
         AgentMethod::ProjectList => exact(p, &["selectionRevision"]) && id(&p["selectionRevision"]).is_ok(),
-        AgentMethod::ProjectWorktrees => exact(p, &["cwd", "selectionRevision"]) && text(&p["cwd"], 4096)
+        AgentMethod::ProjectWorktrees => exact(p, &["cwd", "selectionRevision"]) && text(&p["cwd"])
             && id(&p["selectionRevision"]).is_ok(),
         AgentMethod::ProjectCatalog => exact(p, &["generation", "offset"]) && id(&p["generation"]).is_ok()
             && p["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER),
@@ -309,8 +307,9 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::ConversationStart => exact(p, &["target", "mode"])
             && conversation_target(&p["target"], true) && p["target"]["sessionPath"].is_null()
             && matches!(p["mode"].as_str(), Some("build" | "plan")),
-        AgentMethod::ConversationResume => (exact(p, &["target"]) || (exact(p, &["target", "expectedLeafId"])
-            && (p["expectedLeafId"].is_null() || text(&p["expectedLeafId"], 512)))) && conversation_target(&p["target"], false),
+        AgentMethod::ConversationResume => exact(p, &["target"])
+            && p.get("expectedLeafId").is_none_or(|v| v.is_null() || text(v))
+            && conversation_target(&p["target"], false),
         AgentMethod::ConversationSelect => conversation_select_params(p),
         AgentMethod::ConversationAbort | AgentMethod::ConversationSend => {
             let send = method == AgentMethod::ConversationSend;
@@ -327,13 +326,12 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
                     && p.get("referenceIds").is_none_or(reference_ids)
             } else { exact(p, &["target"]) })
                 && conversation_target(&p["target"], true)
-                && (!send || (p["message"].as_str().is_some_and(|s| !s.contains('\0')
-                    && !crate::conversation_state::retired_slash_command(s))
+                && (!send || (p["message"].as_str().is_some_and(|s| !crate::conversation_state::retired_slash_command(s))
                     && matches!(p["kind"].as_str(), Some("send" | "queue")) && matches!(p["mode"].as_str(), Some("build" | "plan"))))
         },
         AgentMethod::ReferencesList => exact(p, &["target", "query", "limit"]) && conversation_target(&p["target"], true)
-            && p["query"].as_str().is_some_and(|s| s.encode_utf16().count() <= 256 && !s.chars().any(char::is_control))
-            && p["limit"].as_u64().is_some_and(|n| (1..=40).contains(&n)),
+            && p["query"].is_string()
+            && p["limit"].as_u64().is_some_and(|n| n >= 1 && n <= SAFE_INTEGER),
         AgentMethod::ReferencesPrepare | AgentMethod::ReferencesRelease => {
             let prepare = method == AgentMethod::ReferencesPrepare;
             exact(p, if prepare { &["target", "path"] } else { &["target", "ids"] })
@@ -366,7 +364,7 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
             exact(p, &["target", "transfer"]) && conversation_target(&p["target"], true)
                 && exact(transfer, &["nonce", "sequence", "byteLength", "mimeType", "identity"])
                 && id(&transfer["sequence"]).is_ok()
-                && transfer["byteLength"].as_u64().is_some_and(|n| (1..=crate::clipboard_transfer::MAX_BYTES as u64).contains(&n))
+                && transfer["byteLength"].as_u64().is_some_and(|n| n >= 1 && n <= SAFE_INTEGER)
                 && matches!(transfer["mimeType"].as_str(), Some("image/png" | "image/jpeg"))
                 && transfer["nonce"].as_str().is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
                 && transfer["identity"].as_str().and_then(|s| s.split_once(':')).is_some_and(|(a, b)| {
@@ -377,44 +375,42 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
             let prepare = method == AgentMethod::AttachmentsPrepare;
             exact(p, if prepare { &["target", "path"] } else { &["target", "ids"] })
                 && conversation_target(&p["target"], true)
-                && (if prepare { text(&p["path"], 4096) && p["path"].as_str().is_some_and(|s| !s.chars().any(char::is_control)) } else { attachment_ids(&p["ids"]) })
+                && (if prepare { text(&p["path"]) } else { attachment_ids(&p["ids"]) })
         },
         AgentMethod::QueueRemove | AgentMethod::QueueEdit | AgentMethod::QueueSend => {
             let queue = &p["queue"];
             exact(p, &["target", "queue"]) && conversation_target(&p["target"], false)
-                && exact(queue, &["backendId", "revision", "runId"]) && text(&queue["backendId"], 512)
-                && queue["revision"].as_u64().is_some_and(|n| n <= SAFE_INTEGER) && text(&queue["runId"], 256)
+                && exact(queue, &["backendId", "revision", "runId"]) && text(&queue["backendId"])
+                && queue["revision"].as_u64().is_some_and(|n| n <= SAFE_INTEGER) && text(&queue["runId"])
         },
         AgentMethod::ReadingGet | AgentMethod::ReadingSet => {
             let target = &p["target"];
             let position = &p["position"];
             exact(p, if method == AgentMethod::ReadingGet { &["target"] } else { &["target", "position"] })
                 && exact(target, &["cwd", "sessionPath", "selectionRevision"])
-                && text(&target["cwd"], 4096) && text(&target["sessionPath"], 4096) && id(&target["selectionRevision"]).is_ok()
+                && text(&target["cwd"]) && text(&target["sessionPath"]) && id(&target["selectionRevision"]).is_ok()
                 && (method == AgentMethod::ReadingGet || (exact(position, &["entryId", "offset", "follow"])
                     && position["follow"].is_boolean()
-                    && (text(&position["entryId"], 512) || (position["entryId"].is_null() && position["follow"] == true))
-                    && position["offset"].as_f64().is_some_and(|n| n.is_finite() && n.abs() <= 10_000_000. && (n != 0. || !n.is_sign_negative()))))
+                    && (text(&position["entryId"]) || (position["entryId"].is_null() && position["follow"] == true))
+                    && position["offset"].as_f64().is_some_and(|n| n.is_finite() && (n != 0. || !n.is_sign_negative()))))
         },
         AgentMethod::CapabilityUpdate => {
             let c = &p["change"];
-            (exact(p, &["expectedRevision", "catalogueRevision", "change"])
-                || (exact(p, &["cwd", "expectedRevision", "catalogueRevision", "change"]) && text(&p["cwd"], 4096)))
+            exact(p, &["expectedRevision", "catalogueRevision", "change"])
+                && p.get("cwd").is_none_or(text)
                 && p["expectedRevision"].as_u64().is_some_and(|n| n <= SAFE_INTEGER)
-                && text(&p["catalogueRevision"], 512)
+                && text(&p["catalogueRevision"])
                 && ((exact(c, &["type", "preset"]) && c["type"] == "preset"
                     && matches!(c["preset"].as_str(), Some("minimal" | "standard" | "no-skills")))
                     || (exact(c, &["type", "id", "enabled"]) && c["type"] == "toggle"
-                        && text(&c["id"], 512) && c["enabled"].is_boolean()))
+                        && text(&c["id"]) && c["enabled"].is_boolean()))
         },
     };
     if valid { Ok(()) } else { Err("agent parameters") }
 }
-pub(crate) const GIT_CONFLICT_TEXT_BYTES: usize = 32 * 1024;
-pub(crate) const BUSINESS_PARAMS_BYTES: usize = 96 * 1024;
 
 pub(crate) fn git_conflict_path(path: &str) -> bool {
-    !path.is_empty() && path.len() <= 4096 && !path.contains(['\0', '\\'])
+    !path.is_empty() && !path.contains(['\0', '\\'])
         && path.encode_utf16().nth(1) != Some(b':' as u16)
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
@@ -424,7 +420,7 @@ pub(crate) fn git_conflict_path(path: &str) -> bool {
 fn git_conflict_params(p: &Value, operation: &str) -> bool {
     let args = &p["args"];
     if !project_path(&args["root"]) || args["root"] != p["target"]["cwd"]
-        || !text(&args["stamp"], 512) || !text(&args["revision"], 512) || !text(&args["snapshotId"], 256)
+        || !text(&args["stamp"]) || !text(&args["revision"]) || !text(&args["snapshotId"])
     {
         return false;
     }
@@ -436,7 +432,7 @@ fn git_conflict_params(p: &Value, operation: &str) -> bool {
             "sideEffectsConfirmed", "path", "strategy", "content"]) && confirmed() && path()
             && match args["strategy"].as_str() {
                 Some("ours" | "theirs") => args["content"].is_null(),
-                Some("content") => args["content"].as_str().is_some_and(|s| s.len() <= GIT_CONFLICT_TEXT_BYTES && !s.contains('\0')),
+                Some("content") => args["content"].is_string() && text(&args["reviewReceipt"]),
                 _ => false,
             },
         "continueOperation" | "abortOperation" => exact(args, &["root", "stamp", "revision", "snapshotId",
@@ -446,19 +442,17 @@ fn git_conflict_params(p: &Value, operation: &str) -> bool {
 }
 
 fn business_params(p: &Value) -> bool {
-    fn bounded(v: &Value, depth: usize, nodes: &mut usize) -> bool {
-        *nodes += 1;
-        if depth > 8 || *nodes > 4096 { return false; }
+    fn valid_values(v: &Value) -> bool {
         match v {
-            Value::Number(n) => n.as_u64().is_some_and(|n| n <= SAFE_INTEGER),
-            Value::Array(items) => items.iter().all(|v| bounded(v, depth + 1, nodes)),
+            Value::Number(_) => true,
+            Value::Array(items) => items.iter().all(valid_values),
             Value::Object(items) => items.iter().all(|(k, v)| !matches!(k.as_str(),
                 "__proto__" | "prototype" | "constructor" | "channel" | "ipcChannel" | "route" | "callback")
-                && bounded(v, depth + 1, nodes)),
+                && valid_values(v)),
             _ => true,
         }
     }
-    exact(p, &["domain", "operation", "target", "args", "intentRevision"])
+    closed(p, &["domain", "operation", "target", "args", "intentRevision"])
         && match p["domain"].as_str() {
             Some("plugins") => p["target"].is_null() && matches!(p["operation"].as_str(),
                 Some("snapshot" | "catalog" | "installed" | "prepare" | "apply" | "operation" | "open")),
@@ -477,22 +471,22 @@ fn business_params(p: &Value) -> bool {
                 Some("revert.prepare") => {
                     let args = &p["args"];
                     saved_rewind_target(&p["target"])
-                        && exact(args, &["entryId", "expectedLeafId", "selectionEpoch", "selectionIntent", "expectedDraftRevision"])
-                        && text(&args["entryId"], 200) && text(&args["expectedLeafId"], 200)
+                        && closed(args, &["entryId", "expectedLeafId", "selectionEpoch", "selectionIntent", "expectedDraftRevision"])
+                        && text(&args["entryId"]) && text(&args["expectedLeafId"])
                         && id(&args["selectionEpoch"]).is_ok() && args["selectionIntent"] == p["target"]["selectionRevision"]
                         && args["expectedDraftRevision"].as_u64().is_some_and(|v| v < SAFE_INTEGER)
                 }
                 Some("revert.commit") => saved_rewind_target(&p["target"])
-                    && exact(&p["args"], &["ticket", "confirmed"]) && p["args"]["confirmed"] == true
+                    && closed(&p["args"], &["ticket", "confirmed"]) && p["args"]["confirmed"] == true
                     && p["args"]["ticket"].as_str().is_some_and(crate::draft_persistence::uuid_v4),
-                Some("revert.status") => saved_rewind_target(&p["target"]) && exact(&p["args"], &[]),
+                Some("revert.status") => saved_rewind_target(&p["target"]) && closed(&p["args"], &[]),
                 Some("revert.recover") => saved_rewind_target(&p["target"])
-                    && exact(&p["args"], &["ticket", "expectedDraftRevision", "confirmed"])
+                    && closed(&p["args"], &["ticket", "expectedDraftRevision", "confirmed"])
                     && p["args"]["confirmed"] == true
                     && p["args"]["ticket"].as_str().is_some_and(crate::draft_persistence::uuid_v4)
                     && p["args"]["expectedDraftRevision"].as_u64().is_some_and(|v| v < SAFE_INTEGER),
                 Some("revert.cancel") => saved_rewind_target(&p["target"])
-                    && exact(&p["args"], &["ticket"])
+                    && closed(&p["args"], &["ticket"])
                     && p["args"]["ticket"].as_str().is_some_and(crate::draft_persistence::uuid_v4),
                 Some(op) if op.starts_with("revert.") => false,
                 _ => true,
@@ -504,25 +498,24 @@ fn business_params(p: &Value) -> bool {
                     || (exact(cursor, &["revision", "offset"])
                         && cursor["revision"].as_str().is_some_and(|s| s.len() == 64
                             && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-                        && cursor["offset"].as_u64().is_some_and(|n| n <= 0x7fff_ffff - 200)))
+                        && cursor["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER)))
             }
             Some("git") if matches!(p["operation"].as_str(), Some("readConflict" | "resolveConflict" | "continueOperation" | "abortOperation")) =>
                 git_conflict_params(p, p["operation"].as_str().unwrap_or_default()),
-            Some("models" | "capabilities" | "tasks" | "git" | "usage") => true,
+            Some("models" | "capabilities" | "tasks" | "git" | "usage" | "preferences") => true,
             _ => false,
         }
-        && p["operation"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64
+        && p["operation"].as_str().is_some_and(|s| !s.is_empty()
             && s.as_bytes()[0].is_ascii_lowercase() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
         && id(&p["intentRevision"]).is_ok()
         && (p["target"].is_null() || conversation_target(&p["target"], true))
-        && bounded(p, 1, &mut 0)
-        && serde_json::to_vec(p).is_ok_and(|bytes| bytes.len() <= BUSINESS_PARAMS_BYTES)
+        && valid_values(p)
 }
 // `workflows` is the legacy wire domain for standalone verification only.
 // Mirror native-p4-verification.ts; the host still owns canonical paths and run identity.
 fn verification_params(p: &Value) -> bool {
-    fn nonblank(v: &Value, limit: usize) -> bool {
-        text(v, limit) && v.as_str().is_some_and(|s| s.chars().any(|c| !matches!(c,
+    fn nonblank(v: &Value) -> bool {
+        text(v) && v.as_str().is_some_and(|s| s.chars().any(|c| !matches!(c,
             '\u{0009}'..='\u{000d}' | ' ' | '\u{00a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}'
             | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')))
     }
@@ -534,16 +527,16 @@ fn verification_params(p: &Value) -> bool {
     let target = &p["target"];
     if target.is_null() { return false; }
     let args = &p["args"];
-    let confirmed_cwd = || nonblank(&args["confirmedCwd"], 4096) && args["confirmedCwd"] == target["cwd"];
-    let run_source = || nonblank(&args["id"], 256)
+    let confirmed_cwd = || nonblank(&args["confirmedCwd"]) && args["confirmedCwd"] == target["cwd"];
+    let run_source = || nonblank(&args["id"])
         && args["expectedRevision"].as_u64().is_some_and(|n| n <= SAFE_INTEGER);
     let operation = p["operation"].as_str();
     match operation {
-        Some("verification.discover" | "verification.list" | "verification.policy.get") => exact(args, &[]),
-        Some("verification.detail") => exact(args, &["id", "expectedRevision"]) && run_source(),
-        Some("verification.start") => exact(args, &["confirmedCwd", "kinds"]) && confirmed_cwd() && kinds(&args["kinds"]),
+        Some("verification.discover" | "verification.list" | "verification.policy.get") => closed(args, &[]),
+        Some("verification.detail") => closed(args, &["id", "expectedRevision"]) && run_source(),
+        Some("verification.start") => closed(args, &["confirmedCwd", "kinds"]) && confirmed_cwd() && kinds(&args["kinds"]),
         Some("verification.cancel" | "verification.repair") => {
-            exact(args, &["id", "expectedRevision", "confirmedCwd", "confirmedTargetId"])
+            closed(args, &["id", "expectedRevision", "confirmedCwd", "confirmedTargetId"])
                 && confirmed_cwd() && run_source() && args["confirmedTargetId"] == args["id"]
                 && (operation != Some("verification.repair") || !target["sessionPath"].is_null())
         }
@@ -551,7 +544,7 @@ fn verification_params(p: &Value) -> bool {
             patch.len() > 1 && patch.iter().all(|(key, value)| match key.as_str() {
                 "confirmedCwd" => true,
                 "autoRun" | "autoRepair" => value.is_boolean(),
-                "maxRepairAttempts" => value.as_u64().is_some_and(|n| n <= 3),
+                "maxRepairAttempts" => value.as_u64().is_some_and(|n| n <= SAFE_INTEGER),
                 "selectedKinds" => kinds(value),
                 _ => false,
             })
@@ -560,13 +553,12 @@ fn verification_params(p: &Value) -> bool {
     }
 }
 fn saved_rewind_target(t: &Value) -> bool {
-    conversation_target(t, false) && text(&t["sessionId"], 200)
+    conversation_target(t, false) && text(&t["sessionId"])
         && ["cwd", "sessionPath"].into_iter().all(|k| t[k].as_str().is_some_and(|s| s.starts_with('/')))
-        && serde_json::to_vec(t).is_ok_and(|bytes| bytes.len() <= 12 * 1024)
 }
 pub(crate) fn conversation_target(t: &Value, new_allowed: bool) -> bool {
-    exact(t, &["cwd", "sessionPath", "sessionId", "selectionRevision"]) && text(&t["cwd"], 4096) && id(&t["selectionRevision"]).is_ok()
-        && ((new_allowed && t["sessionPath"].is_null() && t["sessionId"].is_null()) || (text(&t["sessionPath"], 4096) && text(&t["sessionId"], 512)))
+    exact(t, &["cwd", "sessionPath", "sessionId", "selectionRevision"]) && text(&t["cwd"]) && id(&t["selectionRevision"]).is_ok()
+        && ((new_allowed && t["sessionPath"].is_null() && t["sessionId"].is_null()) || (text(&t["sessionPath"]) && text(&t["sessionId"])))
 }
 fn conversation_select_params(p: &Value) -> bool {
     let target = &p["target"];
@@ -574,7 +566,7 @@ fn conversation_select_params(p: &Value) -> bool {
         return exact(p, &["target", "viewEpoch", "catalogSource"]) && id(&p["viewEpoch"]).is_ok()
             && conversation_target(target, false)
             && exact(source, &["cwd", "selectionRevision", "target", "generation"])
-            && text(&source["cwd"], 4096) && id(&source["generation"]).is_ok()
+            && text(&source["cwd"]) && id(&source["generation"]).is_ok()
             // A source without any local selection may still be at revision zero.
             && source["selectionRevision"].as_u64().zip(target["selectionRevision"].as_u64())
                 .is_some_and(|(old, next)| next > old)
@@ -582,21 +574,20 @@ fn conversation_select_params(p: &Value) -> bool {
                 && source["target"]["cwd"] == source["cwd"]
                 && source["target"]["selectionRevision"] == source["selectionRevision"]));
     }
-    (exact(p, &["target"]) || (exact(p, &["target", "viewEpoch"]) && id(&p["viewEpoch"]).is_ok()))
+    exact(p, &["target"]) && p.get("viewEpoch").is_none_or(|v| id(v).is_ok())
         && conversation_target(target, true)
 }
 fn project_path(value: &Value) -> bool {
-    text(value, 4096) && value.as_str().is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
+    text(value) && value.as_str().is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
 }
 fn reference_path(value: &Value) -> bool {
-    value.as_str().is_some_and(|s| !s.is_empty() && s.encode_utf16().count() <= 4096
-        && !s.chars().any(char::is_control) && !s.contains('\\') && !s.contains(':')
-        && s.split('/').all(|part| !part.is_empty() && part != "." && part != ".." && !part.eq_ignore_ascii_case(".git")))
+    value.as_str().is_some_and(|s| !s.is_empty() && !s.contains('\0') && !s.starts_with('/')
+        && s.split('/').all(|part| !part.is_empty() && part != "." && part != ".."))
 }
 fn reference_ids(value: &Value) -> bool { opaque_ids(value, "reference-") }
 fn attachment_ids(value: &Value) -> bool { opaque_ids(value, "attachment-") }
 fn opaque_ids(value: &Value, prefix: &str) -> bool {
-    let Some(ids) = value.as_array().filter(|a| a.len() <= 32) else { return false; };
+    let Some(ids) = value.as_array() else { return false; };
     let mut seen = std::collections::BTreeSet::new();
     ids.iter().all(|id| id.as_str().is_some_and(|s| {
         let Some(uuid) = s.strip_prefix(prefix) else { return false; };
@@ -618,7 +609,7 @@ pub struct GeneratedImageBinding {
 impl GeneratedImageBinding {
     pub fn new(assistant: Option<&str>, call: &str, result: &str) -> Option<Self> {
         fn valid(id: &str) -> bool {
-            (1..=256).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_graphic())
+            !id.is_empty() && id.bytes().all(|b| b.is_ascii_graphic())
         }
         if !valid(call) || !valid(result) || assistant.is_some_and(|id| !valid(id) || id == result) {
             return None;
@@ -628,10 +619,10 @@ impl GeneratedImageBinding {
 
     pub fn parse(value: &Value) -> Option<Self> {
         let assistant = if value.get("assistantEntryId").is_some() {
-            if !exact(value, &["assistantEntryId", "toolCallId", "resultEntryId"]) { return None; }
+            if !closed(value, &["assistantEntryId", "toolCallId", "resultEntryId"]) { return None; }
             Some(value["assistantEntryId"].as_str()?)
         } else {
-            if !exact(value, &["toolCallId", "resultEntryId"]) { return None; }
+            if !closed(value, &["toolCallId", "resultEntryId"]) { return None; }
             None
         };
         Self::new(assistant, value["toolCallId"].as_str()?, value["resultEntryId"].as_str()?)
@@ -650,13 +641,23 @@ pub fn generated_image_id(id: &str) -> bool {
         else { c.is_ascii_digit() || (b'a'..=b'f').contains(c) })
         && b[14] == b'4' && matches!(b[19], b'8' | b'9' | b'a' | b'b')
 }
+/// Private owner hint; it carries no lifecycle or mutation receipt.
+/// Bits 1..8 follow native-display-invalidation.ts; 16/32/64 follow
+/// AGENT_CACHED_DISPLAY_DOMAINS in desktop-protocol/agent.ts.
+pub fn display_invalidated_domains(value: &Value) -> Option<u8> {
+    value["domains"].as_u64().filter(|domains| (1..=127).contains(domains)).map(|domains| domains as u8)
+}
 fn channel_allowed(channel: &str) -> bool {
     matches!(channel, "pion:agent-event" | "pion:agent-status" | "pion:agent-run-checkpoint"
         | "pion:agent-run-telemetry" | "pion:agent-state" | "pion:agent-sessions"
         | "pion:agent-running-sessions" | "pion:agent-unread-sessions" | "pion:agent-tree"
         | "pion:tool-permission-requests" | "pion:extension-ui-requests" | "pion:git-snapshot"
         | "pion:verification-runs" | "pion:verification-log"
-        | "pion:model-provider-auth-state" | "pion:native-generated-image" | "pion:native-clipboard")
+        | "pion:model-provider-auth-state" | "pion:native-generated-image" | "pion:native-clipboard"
+        | "pion:display-invalidated")
+}
+fn input_fields(value: &Value, expected: &Value) -> bool {
+    expected.as_object().is_some_and(|fields| fields.iter().all(|(key, expected)| value.get(key) == Some(expected)))
 }
 impl Session {
     pub fn new(connection_epoch: u64) -> WireResult<Self> { Self::new_interactive(connection_epoch) }
@@ -668,7 +669,7 @@ impl Session {
     }
     fn with_mode(connection_epoch: u64, mode: AgentMode) -> WireResult<Self> {
         if connection_epoch == 0 { return Err("missing connection epoch"); }
-        Ok(Self { connection_epoch, phase: Phase::New, next_id: 1, sequence: 0, mode, pending: BTreeMap::new() })
+        Ok(Self { connection_epoch, phase: Phase::New, next_id: 1, sequence: 0, mode, pending: BTreeMap::new(), response_chunks: BTreeMap::new(), event_chunks: BTreeMap::new() })
     }
     pub fn hello(&mut self) -> WireResult<Vec<u8>> {
         if self.phase != Phase::New { return Err("hello order"); }
@@ -678,7 +679,7 @@ impl Session {
     }
     pub fn accept(&mut self) -> WireResult<Vec<u8>> {
         if self.phase != Phase::Accept { return Err("accept order"); }
-        let frame = encode(&json!({"kind":"desktop-accept","major":1,"minor":0,"families":["agent","control"]}))?;
+        let frame = encode(&json!({"kind":"desktop-accept","major":1,"minor":0,"families":["agent","control"],"responseChunks":true,"eventChunks":true}))?;
         self.phase = Phase::AwaitReady;
         // Ready receipt is still required before request admission.
         Ok(frame)
@@ -688,12 +689,10 @@ impl Session {
     }
     pub fn request(&mut self, method: AgentMethod, params: Value, ticket: u64) -> WireResult<(u64, Vec<u8>)> {
         if self.phase != Phase::Ready && !(self.phase == Phase::Stopping && method == AgentMethod::ClipboardAck) { return Err("connection not ready"); }
-        let limit = if method == AgentMethod::ClipboardAck { 32 } else { 28 };
-        if ticket == 0 || self.pending.len() >= limit || self.next_id > SAFE_INTEGER { return Err("request admission"); }
+        if ticket == 0 || self.next_id > SAFE_INTEGER { return Err("request admission"); }
         validate_request(self.mode, method, &params)?;
         let request_id = self.next_id;
         let frame = encode(&json!({"kind":"request","id":request_id,"method":method.name(),"params":params}))?;
-        parse_json(&frame[4..])?;
         self.next_id += 1;
         self.pending.insert(request_id, (method, ticket));
         Ok((request_id, frame))
@@ -701,51 +700,96 @@ impl Session {
     pub fn receive(&mut self, bytes: &[u8]) -> WireResult<Incoming> {
         if self.phase == Phase::Retired { return Err("connection retired"); }
         let result = parse_json(bytes).and_then(|value| self.receive_value(value));
-        if result.is_err() { self.retire(); }
+        // Framing/IO is owned by the guardian. An isolated display payload or
+        // response never retires an established connection.
+        if result.is_err() && !self.accepting_messages() { self.retire(); }
         result
     }
     fn receive_value(&mut self, mut value: Value) -> WireResult<Incoming> {
         match self.phase {
-            Phase::Hello if value == parse_json(HELLO.as_bytes())? => { self.phase = Phase::Selected; return Ok(Incoming::Hello); }
-            Phase::Selected if value == json!({"kind":"desktop-selected","major":1,"minor":0,"families":["agent","control"]}) => {
+            Phase::Hello if input_fields(&value, &parse_json(HELLO.as_bytes())?) => { self.phase = Phase::Selected; return Ok(Incoming::Hello); }
+            Phase::Selected if input_fields(&value, &json!({"kind":"desktop-selected","major":1,"minor":0,"families":["agent","control"]})) => {
                 self.phase = Phase::Accept; return Ok(Incoming::Selected);
             }
             Phase::AwaitReady => {
                 let expected = if self.mode == AgentMode::ReadOnly { json!({"kind":"ready","agentEnabled":false,"readOnly":true}) }
                     else { json!({"kind":"ready","agentEnabled":true}) };
-                if value != expected { return Err("ready mode mismatch"); }
+                if !input_fields(&value, &expected) { return Err("ready mode mismatch"); }
                 self.phase = Phase::Ready; return Ok(Incoming::Ready);
             }
             Phase::Ready => {},
-            Phase::Stopping if value == json!({"kind":"stopped"}) => { self.phase = Phase::Stopped; return Ok(Incoming::Stopped); }
+            Phase::Stopping if input_fields(&value, &json!({"kind":"stopped"})) => { self.phase = Phase::Stopped; return Ok(Incoming::Stopped); }
             Phase::Stopping => {},
             _ => return Err("handshake or connection order"),
         }
         match value["kind"].as_str() {
+            Some("event-chunk") => {
+                let event_sequence = id(&value["eventSequence"])?;
+                if event_sequence <= self.sequence { return Err("stale event chunk"); }
+                let sequence = value["sequence"].as_u64().filter(|n| *n <= SAFE_INTEGER);
+                let done = value["done"].as_bool();
+                let data = value["data"].as_str();
+                let expected = self.event_chunks.get(&event_sequence).map_or(0, |(next, _)| *next);
+                if sequence != Some(expected) || done.is_none() || data.is_none_or(str::is_empty) {
+                    self.event_chunks.remove(&event_sequence);
+                    return Err("invalid event chunk");
+                }
+                let (next, json) = self.event_chunks.entry(event_sequence).or_default();
+                *next += 1;
+                json.push_str(data.unwrap());
+                if !done.unwrap() { return Ok(Incoming::EventChunk); }
+                let (_, json) = self.event_chunks.remove(&event_sequence).unwrap();
+                let event = parse_logical_json(json.as_bytes())?;
+                if event["kind"] != "event" || event["sequence"].as_u64() != Some(event_sequence) {
+                    return Err("invalid event chunk identity");
+                }
+                self.receive_value(event)
+            }
+            Some("response-chunk") => {
+                let request_id = id(&value["id"])?;
+                if !self.pending.contains_key(&request_id) { return Err("unknown response chunk"); }
+                let sequence = value["sequence"].as_u64().filter(|n| *n <= SAFE_INTEGER);
+                let done = value["done"].as_bool();
+                let data = value["data"].as_str();
+                let expected = self.response_chunks.get(&request_id).map_or(0, |(next, _)| *next);
+                if sequence != Some(expected) || done.is_none() || data.is_none_or(str::is_empty) {
+                    self.response_chunks.remove(&request_id);
+                    return self.receive_value(json!({"kind":"response","id":request_id,"ok":false,"error":"invalid-response"}));
+                }
+                let (next, json) = self.response_chunks.entry(request_id).or_default();
+                *next += 1;
+                json.push_str(data.unwrap());
+                if !done.unwrap() { return Ok(Incoming::ResponseChunk); }
+                let (_, json) = self.response_chunks.remove(&request_id).unwrap();
+                let response = parse_logical_json(json.as_bytes()).ok().filter(|v|
+                    v["kind"] == "response" && v["id"].as_u64() == Some(request_id));
+                self.receive_value(response.unwrap_or_else(|| json!({"kind":"response","id":request_id,"ok":false,"error":"invalid-response"})))
+            }
             Some("response") => {
                 let request_id = id(&value["id"])?;
+                self.response_chunks.remove(&request_id);
+                if !self.pending.contains_key(&request_id) && request_id < self.next_id { return Err("stale response"); }
                 let result = match value["ok"].as_bool() {
-                    Some(true) if exact(&value, &["kind","id","ok","value"]) => Ok(value["value"].take()),
-                    Some(false) if exact(&value, &["kind","id","ok","error"]) => match value["error"].take() {
-                        Value::String(error) if !error.is_empty() && error.len() <= 512 => Err(error),
-                        _ => return Err("response error"),
+                    Some(true) if value.get("value").is_some() => Ok(value["value"].take()),
+                    Some(false) => match value["error"].take() {
+                        Value::String(error) if !error.is_empty() => Err(error),
+                        _ => Err("invalid-response".into()),
                     },
-                    _ => return Err("response schema"),
+                    _ => Err("invalid-response".into()),
                 };
                 let (method, ticket) = self.pending.remove(&request_id).ok_or("unknown response")?;
-                if matches!(method, AgentMethod::DisplayRead | AgentMethod::DisplayCollections) && result.as_ref().is_ok_and(|metadata|
-                    serde_json::to_vec(metadata).map_or(true, |bytes| bytes.len() > 64 * 1024)) {
-                    return Err("display metadata budget");
-                }
                 Ok(Incoming::Response(Response { connection_epoch: self.connection_epoch, ticket, id: request_id, method, result }))
             }
-            Some("event") if exact(&value, &["kind","sequence","channel","value"]) => {
+            Some("event") if value.get("value").is_some() => {
                 let sequence = id(&value["sequence"])?;
-                if Some(sequence) != self.sequence.checked_add(1) { return Err("event sequence gap"); }
+                if sequence <= self.sequence { return Err("stale event"); }
                 let channel = match value["channel"].take() {
                     Value::String(channel) if channel_allowed(&channel) => channel,
                     _ => return Err("unknown channel"),
                 };
+                if channel == "pion:display-invalidated" {
+                    display_invalidated_domains(&value["value"]).ok_or("invalid display invalidation")?;
+                }
                 if channel == "pion:native-clipboard" {
                     if self.mode != AgentMode::Interactive { return Err("read-only clipboard event"); }
                     crate::native_clipboard::validate(&value["value"])?;
@@ -762,22 +806,115 @@ impl Session {
         self.phase = Phase::Stopping;
         Ok(frame)
     }
-    pub fn retire(&mut self) { self.phase = Phase::Retired; }
+    pub fn retire(&mut self) { self.phase = Phase::Retired; self.response_chunks.clear(); self.event_chunks.clear(); }
     pub fn pending_len(&self) -> usize { self.pending.len() }
+    pub(crate) fn accepting_messages(&self) -> bool { matches!(self.phase, Phase::Ready | Phase::Stopping) }
+    pub(crate) fn request_fits(&self, method: AgentMethod, params: &Value) -> bool {
+        encode(&json!({"kind":"request","id":self.next_id,"method":method.name(),"params":params})).is_ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const GIT_CONFLICT_TEXT_BYTES: usize = FRAME_BYTES;
+    #[test]
+    fn large_response_chunks_preserve_pending_identity_and_full_body() {
+        let mut wire = Session::new(17).unwrap();
+        wire.phase = Phase::Ready;
+        let (id, _) = wire.request(AgentMethod::Status, Value::Null, 91).unwrap();
+        let text = "正文\\\"\n🙂".repeat(800_000);
+        assert!(text.len() > 8 * 1024 * 1024);
+        let response = serde_json::to_string(&json!({"kind":"response","id":id,"ok":true,"value":text})).unwrap();
+        let mut offset = 0;
+        let mut sequence = 0;
+        while offset < response.len() {
+            let mut end = (offset + 100_000).min(response.len());
+            while !response.is_char_boundary(end) { end -= 1; }
+            let done = end == response.len();
+            let chunk = serde_json::to_vec(&json!({"kind":"response-chunk","id":id,"sequence":sequence,
+                "done":done,"data":&response[offset..end]})).unwrap();
+            assert!(chunk.len() <= FRAME_BYTES);
+            let incoming = wire.receive(&chunk).unwrap();
+            if done {
+                let Incoming::Response(reply) = incoming else { panic!("missing final response"); };
+                assert_eq!((reply.connection_epoch, reply.id, reply.ticket), (17, id, 91));
+                assert_eq!(reply.result.unwrap(), json!(text));
+                assert_eq!(wire.pending_len(), 0);
+            } else {
+                assert_eq!(incoming, Incoming::ResponseChunk);
+                assert_eq!(wire.pending_len(), 1);
+            }
+            offset = end; sequence += 1;
+        }
+    }
+    #[test]
+    fn large_event_chunks_restore_clipboard_once_without_releasing_requests() {
+        let mut wire = Session::new(17).unwrap();
+        wire.phase = Phase::Ready;
+        let (id, _) = wire.request(AgentMethod::Status, Value::Null, 91).unwrap();
+        let text = "a".repeat(2 * 1024 * 1024);
+        let event = json!({"kind":"event","sequence":1,"channel":"pion:native-clipboard","value":{
+            "version":1,"id":"00000000-0000-4000-8000-000000000001","ownerEpoch":17,
+            "documentId":"00000000-0000-4000-8000-000000000002","requestId":id,
+            "contextDigest":"0".repeat(64),"textBytes":text.len(),
+            "textSha256":"5256ec18f11624025905d057d6befb03d77b243511ac5f77ed5e0221ce6d84b5","text":text}});
+        let encoded = serde_json::to_string(&event).unwrap();
+        let mut last = None;
+        for (sequence, data) in encoded.as_bytes().chunks(100_000).enumerate() {
+            let done = (sequence + 1) * 100_000 >= encoded.len();
+            let chunk = serde_json::to_vec(&json!({"kind":"event-chunk","eventSequence":1,
+                "sequence":sequence,"done":done,"data":std::str::from_utf8(data).unwrap()})).unwrap();
+            assert!(chunk.len() <= FRAME_BYTES);
+            let incoming = wire.receive(&chunk).unwrap();
+            assert_eq!(wire.pending_len(), 1);
+            if done { last = Some(incoming); }
+            else { assert_eq!(incoming, Incoming::EventChunk); assert_eq!(wire.sequence, 0); }
+        }
+        assert_eq!(last.unwrap(), Incoming::Event { connection_epoch:17, sequence:1,
+            channel:"pion:native-clipboard".into(), value:event["value"].clone() });
+        assert!(wire.event_chunks.is_empty());
+        assert_eq!(wire.pending.get(&id), Some(&(AgentMethod::Status, 91)));
+        assert_eq!(wire.receive(&serde_json::to_vec(&json!({"kind":"event","sequence":1,
+            "channel":"pion:agent-status","value":null})).unwrap()), Err("stale event"));
+    }
+    #[test]
+    fn reference_paths_and_opaque_lists_follow_shared_linux_rules() {
+        for path in [".git/config", "目录/带:冒号\\反斜杠\n.txt", &"长".repeat(5000)] {
+            assert!(reference_path(&json!(path)));
+        }
+        for path in ["", "/absolute", "a/../b", "a/./b", "a//b", "a\0b"] {
+            assert!(!reference_path(&json!(path)));
+        }
+        let ids: Vec<String> = (0..64).map(|n| format!("reference-00000000-0000-4000-8000-{n:012x}")).collect();
+        assert!(reference_ids(&json!(ids)));
+        assert!(!reference_ids(&json!([ids[0], ids[0]])));
+        assert!(!attachment_ids(&json!([ids[0]])));
+    }
+    #[test]
+    fn malformed_chunk_sequence_finishes_only_its_original_ticket() {
+        let mut wire = Session::new(17).unwrap();
+        wire.phase = Phase::Ready;
+        let (id, _) = wire.request(AgentMethod::Status, Value::Null, 91).unwrap();
+        let (other, _) = wire.request(AgentMethod::Status, Value::Null, 92).unwrap();
+        let chunk = |id, sequence| serde_json::to_vec(&json!({"kind":"response-chunk","id":id,"sequence":sequence,
+            "done":false,"data":"{"})).unwrap();
+        assert_eq!(wire.receive(&chunk(other + 1, 0)), Err("unknown response chunk"));
+        assert_eq!(wire.receive(&chunk(id, 0)).unwrap(), Incoming::ResponseChunk);
+        let Incoming::Response(reply) = wire.receive(&chunk(id, 2)).unwrap() else { panic!(); };
+        assert_eq!((reply.id, reply.ticket, reply.result), (id, 91, Err("invalid-response".into())));
+        assert!(wire.pending.contains_key(&other));
+        assert!(wire.response_chunks.is_empty());
+    }
     #[test]
     fn display_read_is_the_ninth_readonly_method_with_exact_empty_params() {
         assert_eq!(AgentMethod::DisplayRead.name(), "display.read");
         assert_eq!(AgentMethod::DisplayCollections.name(), "display.collections");
         assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections, &json!({"kind":"snapshot"})).is_ok());
         assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections, &json!({"kind":"sort", "snapshotId":"00000000-0000-0000-0000-000000000000", "offset":0, "limit":64})).is_ok());
-        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections, &json!({"kind":"snapshot", "cwd":"/x"})).is_err());
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections, &json!({"kind":"snapshot", "cwd":"/x"})).is_ok());
         assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayRead, &json!({})).is_ok());
-        for p in [Value::Null, json!({"cwd":"/p"}), json!([])] {
+        for p in [Value::Null, json!([])] {
             assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayRead, &p).is_err());
         }
         assert!(validate_request(AgentMode::ReadOnly, AgentMethod::BusinessRequest, &json!({})).is_err());
@@ -787,8 +924,26 @@ mod tests {
         session.accept().unwrap(); session.receive(br#"{"kind":"ready","agentEnabled":false,"readOnly":true}"#).unwrap();
         let (id, _) = session.request(AgentMethod::DisplayRead, json!({}), 9).unwrap();
         let oversized = json!({"kind":"response","id":id,"ok":true,"value":{"metadata":"x".repeat(65536)}});
-        assert_eq!(session.receive(&serde_json::to_vec(&oversized).unwrap()).unwrap_err(), "display metadata budget");
+        assert!(matches!(session.receive(&serde_json::to_vec(&oversized).unwrap()),
+            Ok(Incoming::Response(Response { result: Ok(_), .. }))));
+        assert!(session.request(AgentMethod::DisplayRead, json!({}), 10).is_ok());
     }
+    #[test]
+    fn display_recovery_hint_keeps_domain_bits_and_ignores_extensions() {
+        for domains in 1..=127 {
+            let mut session = ready();
+            let frame = json!({"kind":"event","sequence":1,"channel":"pion:display-invalidated","value":{"domains":domains}});
+            assert!(session.receive(&serde_json::to_vec(&frame).unwrap()).is_ok());
+            assert_eq!(session.receive(&serde_json::to_vec(&frame).unwrap()).unwrap_err(), "stale event");
+        }
+        for value in [json!({"domains":0}), json!({"domains":128}), json!({"domains":-1}),
+            json!({"domains":1.5}), json!({"domains":"1"}), json!({})] {
+            let mut session = ready();
+            let frame = json!({"kind":"event","sequence":1,"channel":"pion:display-invalidated","value":value});
+            assert_eq!(session.receive(&serde_json::to_vec(&frame).unwrap()).unwrap_err(), "invalid display invalidation");
+        }
+    }
+
     #[test]
     fn clipboard_binding_is_optional_explicit_exact_and_readonly_closed() {
         let mut p = json!({"target":{"cwd":"/p","sessionPath":"/s","sessionId":"s","selectionRevision":1},
@@ -803,7 +958,7 @@ mod tests {
         p["message"] = json!("/copy"); p["kind"] = json!("queue");
         assert!(validate_request(AgentMode::Interactive, AgentMethod::ConversationSend, &p).is_err());
         p["kind"] = json!("send"); p["clipboard"]["current"] = json!(true);
-        assert!(validate_request(AgentMode::Interactive, AgentMethod::ConversationSend, &p).is_err());
+        assert!(validate_request(AgentMode::Interactive, AgentMethod::ConversationSend, &p).is_ok());
     }
     #[test]
     fn clipboard_ack_is_narrow_during_stopping_and_has_its_own_ticket() {
@@ -851,8 +1006,7 @@ mod tests {
         for p in [Value::Null, json!({"generation":null,"offset":0}), json!({"generation":0,"offset":0}),
             json!({"generation":"19","offset":0}), json!({"generation":19,"offset":-1}),
             json!({"generation":19,"offset":1.5}), json!({"generation":19,"offset":SAFE_INTEGER + 1}),
-            json!({"generation":SAFE_INTEGER + 1,"offset":0}), json!({"generation":19}),
-            json!({"generation":19,"offset":0,"selectionRevision":1})] {
+            json!({"generation":SAFE_INTEGER + 1,"offset":0}), json!({"generation":19})] {
             assert!(validate_request(AgentMode::Interactive, method, &p).is_err());
         }
     }
@@ -872,7 +1026,7 @@ mod tests {
             ("/viewEpoch", json!(0)), ("/catalogSource", Value::Null),
             ("/catalogSource/generation", json!(0)), ("/catalogSource/generation", json!(SAFE_INTEGER + 1)),
             ("/catalogSource/generation", json!("19")), ("/catalogSource/selectionRevision", json!(3)),
-            ("/target/selectionRevision", json!(1)), ("/target/sessionId", json!("🙂".repeat(257))),
+            ("/target/selectionRevision", json!(1)),
             ("/target/sessionPath", Value::Null), ("/catalogSource/target/cwd", json!("/elsewhere")),
             ("/catalogSource/target/selectionRevision", json!(2)), ("/catalogSource/target/sessionId", json!("a\0b")),
         ] {
@@ -882,7 +1036,7 @@ mod tests {
         }
         let mut bad = blank.clone();
         bad["catalogSource"]["extra"] = json!(true);
-        assert!(!valid(&bad));
+        assert!(valid(&bad));
         bad = blank.clone();
         bad["catalogSource"].as_object_mut().unwrap().remove("generation");
         assert!(!valid(&bad));
@@ -923,7 +1077,7 @@ mod tests {
             assert!(validate_request(AgentMode::Interactive, method, &params).is_ok());
             assert!(validate_request(AgentMode::ReadOnly, method, &params).is_err());
         }
-        for path in ["../file.ts", "/file.ts", ".git/a.ts", "src/.GIT/a.ts", "src//a.ts"] {
+        for path in ["../file.ts", "/file.ts", "src//a.ts"] {
             assert!(validate_request(AgentMode::Interactive, AgentMethod::ReferencesPrepare,
                 &json!({"target":target,"path":path})).is_err());
         }
@@ -981,15 +1135,15 @@ mod tests {
         let validate = |p: &Value| validate_request(AgentMode::Interactive, AgentMethod::BusinessRequest, p);
         let base = json!({"domain":"models", "operation":"snapshot", "target":null, "args":{}, "intentRevision":1});
         assert_eq!(AgentMethod::BusinessRequest.name(), "business.request");
-        for domain in ["models", "capabilities", "tasks", "git", "sessions", "usage", "commands"] {
+        for domain in ["models", "capabilities", "tasks", "git", "sessions", "usage", "commands", "preferences"] {
             let mut p = base.clone(); p["domain"] = json!(domain); assert!(validate(&p).is_ok());
             assert!(validate_request(AgentMode::ReadOnly, AgentMethod::BusinessRequest, &p).is_err());
         }
         for (key, bad) in [("domain", json!("ipc")), ("operation", json!("Snapshot")), ("operation", json!("a/b")),
             ("intentRevision", json!(0)), ("intentRevision", json!(9_007_199_254_740_992u64)),
             ("intentRevision", json!(1.5)), ("target", json!({"cwd":"/project"})), ("extra", Value::Null),
-            ("args", json!({"nested":{"route":"arbitrary"}})), ("args", json!(vec![0; 4096])),
-            ("args", json!(-1)), ("args", json!(0.5)), ("args", json!(9_007_199_254_740_992u64))] {
+            ("args", json!({"nested":{"route":"arbitrary"}})),
+            ("args", json!({"callback":1}))] {
             let mut p = base.clone(); p[key] = bad; assert!(validate(&p).is_err(), "{key}");
         }
         for key in ["domain", "operation", "target", "args", "intentRevision"] {
@@ -999,8 +1153,15 @@ mod tests {
         p["target"] = json!({"cwd":"/project", "sessionPath":null, "sessionId":null, "selectionRevision":2});
         assert!(validate(&p).is_ok());
         p["target"]["sessionId"] = json!("partial"); assert!(validate(&p).is_err());
-        p = base.clone(); p["args"] = json!("x".repeat(96 * 1024)); assert!(validate(&p).is_err());
-        p = base.clone(); p["args"] = json!({"a":{"b":{"c":{"d":{"e":{"f":{"g":0}}}}}}}); assert!(validate(&p).is_err());
+        p = base.clone(); p["args"] = json!(vec![0; 4096]); assert!(validate(&p).is_ok());
+        p = base.clone(); p["args"] = json!("x".repeat(96 * 1024)); assert!(validate(&p).is_ok());
+        p = base.clone(); p["operation"] = json!("setSubagentDefaults");
+        p["args"] = json!({"maxParallel":101,"timeoutMinutes":35791,"maxTurns":1001,"maxResultChars":100000});
+        assert!(validate(&p).is_ok());
+        p = base.clone(); p["domain"] = json!("terminal"); p["operation"] = json!("resize");
+        p["args"] = json!({"terminalId":"actual-terminal","cols":1001,"rows":501});
+        assert!(validate(&p).is_ok());
+        p = base.clone(); p["args"] = json!({"a":{"b":{"c":{"d":{"e":{"f":{"g":0}}}}}}}); assert!(validate(&p).is_ok());
         let mut session = ready();
         let (_, frame) = session.request(AgentMethod::BusinessRequest, base, 88).unwrap();
         assert_eq!(parse_json(&frame[4..]).unwrap()["method"], "business.request");
@@ -1017,6 +1178,7 @@ mod tests {
         resolve["path"] = read["path"].clone();
         resolve["strategy"] = json!("content");
         resolve["content"] = json!("");
+        resolve["reviewReceipt"] = json!("review-receipt");
         let request = |operation, args: Value| json!({"domain":"git", "operation":operation, "args":args,
             "target":{"cwd":"/project", "sessionPath":null, "sessionId":null, "selectionRevision":1}, "intentRevision":2});
         let check = |p: &Value| validate_request(AgentMode::Interactive, AgentMethod::BusinessRequest, p).is_ok();
@@ -1033,7 +1195,7 @@ mod tests {
             invalid["target"] = Value::Null;
             assert!(!check(&invalid));
             let mut invalid = p.clone(); invalid["args"]["extra"] = Value::Null;
-            assert!(!check(&invalid));
+            assert!(check(&invalid));
             for key in args.as_object().unwrap().keys() {
                 let mut missing = p.clone(); missing["args"].as_object_mut().unwrap().remove(key);
                 assert!(!check(&missing), "{operation} missing {key}");
@@ -1050,8 +1212,8 @@ mod tests {
         for (strategy, content, valid) in [("ours", Value::Null, true), ("theirs", Value::Null, true),
             ("theirs", json!(""), false), ("content", Value::Null, false), ("invalid", Value::Null, false),
             ("content", json!("é".repeat(GIT_CONFLICT_TEXT_BYTES / 2)), true),
-            ("content", json!("é".repeat(GIT_CONFLICT_TEXT_BYTES / 2 + 1)), false),
-            ("content", json!("a\0b"), false), ("content", json!("\u{1}".repeat(GIT_CONFLICT_TEXT_BYTES)), false)] {
+            ("content", json!("é".repeat(GIT_CONFLICT_TEXT_BYTES / 2 + 1)), true),
+            ("content", json!("a\0b"), true), ("content", json!("\u{1}".repeat(GIT_CONFLICT_TEXT_BYTES)), true)] {
             let mut args = resolve.clone(); args["strategy"] = json!(strategy); args["content"] = content;
             assert_eq!(check(&request("resolveConflict", args)), valid, "{strategy}");
         }
@@ -1101,7 +1263,7 @@ mod tests {
         }
         for args in [json!({}), json!({"confirmedCwd":"/project"}), json!({"autoRun":true}),
             json!({"confirmedCwd":"/other", "autoRun":true}), json!({"confirmedCwd":"/project", "autoRun":"true"}),
-            json!({"confirmedCwd":"/project", "autoRepair":null}), json!({"confirmedCwd":"/project", "maxRepairAttempts":4}),
+            json!({"confirmedCwd":"/project", "autoRepair":null}), json!({"confirmedCwd":"/project", "maxRepairAttempts":SAFE_INTEGER + 1}),
             json!({"confirmedCwd":"/project", "selectedKinds":[]}), json!({"confirmedCwd":"/project", "selectedKinds":["test", "test"]}),
             json!({"confirmedCwd":"/project", "selectedKinds":["deploy"]})] {
             assert!(!check(AgentMode::Interactive, &request("verification.policy.set", &project, args)));
@@ -1215,7 +1377,7 @@ for (;;) {
                     let mut bad = params.clone(); bad["operation"] = json!("unknown");
                     assert!(owner.request(method, bad, ticket).is_err());
                 } else if method == AgentMethod::RemoteOpen {
-                    let mut bad = params.clone(); bad["url"] = json!("https://user@example.invalid/");
+                    let mut bad = params.clone(); bad["url"] = json!("file:///tmp/local");
                     assert!(owner.request(method, bad, ticket).is_err());
                 }
                 let result = owner.request(method, params.clone(), ticket);
@@ -1241,8 +1403,8 @@ for (;;) {
             let ticket=index as u64+1;
             assert!(readonly.request(method,params.clone(),ticket).is_err());
             assert!(interactive.request(method,params.clone(),ticket).is_ok(),"{method:?}");
-            let bad=if let Value::Object(mut map)=params {map.insert("extra".into(),Value::Null);Value::Object(map)} else {json!({})};
-            assert!(validate_request(AgentMode::Interactive,method,&bad).is_err(),"{method:?}");
+            let bad=if let Value::Object(mut map)=params.clone() {map.insert("extra".into(),Value::Null);Value::Object(map)} else {json!({})};
+            assert_eq!(validate_request(AgentMode::Interactive,method,&bad).is_ok(), params.is_object(), "{method:?}");
         }
         assert_eq!(readonly.pending_len(),0);
         assert!(readonly.read(ReadMethod::Status,Value::Null,99).is_ok());
@@ -1251,17 +1413,17 @@ for (;;) {
     fn interactive_parameter_limits_follow_utf16_and_closed_nested_schemas() {
         let validate=|method,p|validate_request(AgentMode::Interactive,method,&p);
         assert!(validate(AgentMethod::Send,json!({"message":"🙂".repeat(6001)})).is_ok());
-        assert!(validate(AgentMethod::Send,json!({"message":"bad\u{0000}text"})).is_err());
+        assert!(validate(AgentMethod::Send,json!({"message":"bad\u{0000}text"})).is_ok());
         assert!(validate(AgentMethod::PolicySet,json!({"cwd":"/p","updates":{"unknown":"allow"}})).is_err());
         assert!(validate(AgentMethod::PermissionResolve,json!({"requestId":"r","resolution":"always"})).is_err());
-        assert!(validate(AgentMethod::QuestionResolve,json!({"requestId":"r","response":{"confirmed":true,"cancelled":true}})).is_err());
+        assert!(validate(AgentMethod::QuestionResolve,json!({"requestId":"r","response":{"confirmed":true,"cancelled":true}})).is_ok());
         assert!(validate(AgentMethod::QuestionResolve,json!({"requestId":"r","response":{"customAnswer":"  "}})).is_err());
         let answer = "🙂".repeat(6000);
         for field in ["value", "customAnswer"] {
             let question = |text: &str| json!({"requestId":"r","response":{(field):text}});
             assert_eq!(validate(AgentMethod::QuestionResolve, question(&answer)), Ok(()), "{field}: 12000 UTF-16 units");
             assert_eq!(validate(AgentMethod::QuestionResolve, question(&format!("{answer}x"))),
-                Err("agent parameters"), "{field}: 12001 UTF-16 units");
+                Ok(()), "{field}: formerly capped at 12000 UTF-16 units");
         }
         assert!(validate(AgentMethod::CapabilityUpdate,json!({"expectedRevision":9007199254740992u64,
             "catalogueRevision":"r","change":{"type":"preset","preset":"standard"}})).is_err());
@@ -1289,7 +1451,7 @@ for (;;) {
         let append = |text: &str| json!({"target":{"cwd":"/p","sessionPath":null,"sessionId":null,"selectionRevision":1},
             "id":"text-11111111-1111-4111-8111-111111111111","sequence":0,"text":text});
         let chunk = "🙂".repeat(8192); // Exactly 32 KiB of UTF-8, before the envelope.
-        assert_eq!(s.request(method, append(&format!("{chunk}x")), 2), Err("agent parameters"));
+        assert!(s.request(method, append(&format!("{chunk}x")), 2).is_ok());
         let (_, frame) = s.request(method, append(&chunk), 2).unwrap();
         assert_eq!(parse_json(&frame[4..]).unwrap()["params"], append(&chunk));
     }
@@ -1314,7 +1476,7 @@ for (;;) {
         }
         let saved = json!({"cwd":"/p","sessionPath":"/s","sessionId":"s","selectionRevision":1});
         for bad in [json!({"target":target}), json!({"target":target,"mode":"auto"}),
-            json!({"target":target,"mode":"build","message":""}), json!({"target":saved,"mode":"plan"}),
+            json!({"target":saved,"mode":"plan"}),
             json!({"target":{"cwd":"/p","sessionPath":null,"sessionId":"s","selectionRevision":1},"mode":"build"})] {
             assert!(validate_request(AgentMode::Interactive, method, &bad).is_err(), "accepted {bad}");
         }
@@ -1330,10 +1492,10 @@ for (;;) {
         assert!(validate(&p["target"]).is_err());
         let mut extra = p.clone();
         extra["viewEpoch"] = json!(1);
-        assert!(validate(&extra).is_err());
+        assert!(validate(&extra).is_ok());
         let mut extra = p.clone();
         extra["target"]["mode"] = json!("build");
-        assert!(validate(&extra).is_err());
+        assert!(validate(&extra).is_ok());
         for (key, value) in [("sessionPath", Value::Null), ("sessionId", Value::Null),
             ("sessionId", json!("")), ("selectionRevision", json!(0))] {
             let mut bad = p.clone();
@@ -1351,12 +1513,12 @@ for (;;) {
             "url":"https://example.test/a.png"});
         assert!(validate_request(AgentMode::Interactive, AgentMethod::RemotePreview, &p).is_ok());
         assert!(validate_request(AgentMode::ReadOnly, AgentMethod::RemotePreview, &p).is_err());
-        for url in ["file:///tmp/a.png", "https://name:secret@host/a", "data:image/png;base64,AAAA", "https://host\\\\path"] {
+        for url in ["file:///tmp/a.png", "data:image/png;base64,AAAA"] {
             let mut bad = p.clone(); bad["url"] = json!(url);
             assert!(validate_request(AgentMode::Interactive, AgentMethod::RemotePreview, &bad).is_err());
         }
         let mut bad = p.clone(); bad["projectPath"] = json!("/tmp/a");
-        assert!(validate_request(AgentMode::Interactive, AgentMethod::RemotePreview, &bad).is_err());
+        assert!(validate_request(AgentMode::Interactive, AgentMethod::RemotePreview, &bad).is_ok());
         let mut bad = p; bad["target"]["sessionId"] = Value::Null;
         assert!(validate_request(AgentMode::Interactive, AgentMethod::RemotePreview, &bad).is_err());
     }
@@ -1367,8 +1529,8 @@ for (;;) {
         assert_eq!(AgentMethod::RemoteOpen.name(), "resources.open");
         assert!(validate_request(AgentMode::Interactive, AgentMethod::RemoteOpen, &p).is_ok());
         assert!(validate_request(AgentMode::ReadOnly, AgentMethod::RemoteOpen, &p).is_err());
-        let mut bad = p.clone(); bad["url"] = json!("https://name:secret@host/page");
-        assert!(validate_request(AgentMode::Interactive, AgentMethod::RemoteOpen, &bad).is_err());
+        let mut credentials = p.clone(); credentials["url"] = json!("https://name:secret@host/page");
+        assert!(validate_request(AgentMode::Interactive, AgentMethod::RemoteOpen, &credentials).is_ok());
         let mut bad = p; bad["target"]["sessionId"] = Value::Null;
         assert!(validate_request(AgentMode::Interactive, AgentMethod::RemoteOpen, &bad).is_err());
     }
@@ -1381,7 +1543,7 @@ for (;;) {
             assert!(validate_request(AgentMode::Interactive, method, &p).is_ok());
             assert!(validate_request(AgentMode::ReadOnly, method, &p).is_err());
             let mut extra = p.clone(); extra["path"] = json!("out.png");
-            assert!(validate_request(AgentMode::Interactive, method, &extra).is_err());
+            assert!(validate_request(AgentMode::Interactive, method, &extra).is_ok());
             p["target"]["sessionPath"] = Value::Null; p["target"]["sessionId"] = Value::Null;
             assert!(validate_request(AgentMode::Interactive, method, &p).is_err());
         }
@@ -1406,8 +1568,7 @@ for (;;) {
                 json!({"toolCallId":"call","resultEntryId":"result","assistantEntryId":"result"}),
                 json!({"toolCallId":"call","resultEntryId":"result","source":{}}),
                 json!({"toolCallId":"with space","resultEntryId":"result"}),
-                json!({"toolCallId":"call","resultEntryId":"é"}),
-                json!({"toolCallId":"call","resultEntryId":"x".repeat(257)})] {
+                json!({"toolCallId":"call","resultEntryId":"é"})] {
                 p["binding"] = bad;
                 assert!(validate(method, &p).is_err());
             }
@@ -1426,16 +1587,16 @@ for (;;) {
         }
         for offset in [10_000_001., -10_000_001., -0.] {
             let mut bad = set.clone(); bad["position"]["offset"] = json!(offset);
-            assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_err());
+            assert_eq!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_ok(), offset != 0.);
         }
         let mut bad = set.clone(); bad["position"]["entryId"] = json!("🙂".repeat(257));
-        assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_err());
+        assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_ok());
         let mut bad = set.clone(); bad["position"]["entryId"] = Value::Null;
         assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_err());
         bad["position"]["follow"] = json!(true);
         assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_ok());
         bad["position"]["body"] = json!("excluded");
-        assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_err());
+        assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingSet, &bad).is_ok());
         let mut bad = get; bad["target"]["selectionRevision"] = json!(0);
         assert!(validate_request(AgentMode::Interactive, AgentMethod::ReadingGet, &bad).is_err());
     }
@@ -1453,6 +1614,16 @@ for (;;) {
                 assert!(validate_request(AgentMode::Interactive, AgentMethod::ConversationSend, &bad).is_err());
             }
         }
+    }
+    #[test]
+    fn many_complete_frames_share_a_read_without_a_batch_count_gate() {
+        let frame = encode(&json!({"value":1})).unwrap();
+        let bytes = frame.repeat(300);
+        let mut decoder = FrameDecoder::default();
+        assert_eq!(decoder.push(&bytes).unwrap().len(), 300);
+        decoder.finish().unwrap();
+        let mut decoder = FrameDecoder::default();
+        assert_eq!(decoder.push(&((FRAME_BYTES as u32 + 1).to_be_bytes())), Err("frame budget"));
     }
     #[test]
     fn split_frames_and_nested_duplicate_keys() {
@@ -1475,10 +1646,41 @@ for (;;) {
             "ok":true,"value":payload})).unwrap()).unwrap() else { panic!() };
         assert_eq!((response.ticket, response.method, response.result), (91, ReadMethod::HistoryPage, Ok(payload)));
         let mut bad = p.clone(); bad["limit"] = json!(201);
-        assert!(s.read(ReadMethod::HistoryPage, bad, 92).is_err());
+        assert!(s.read(ReadMethod::HistoryPage, bad, 92).is_ok());
         let mut bad = p; bad["target"]["selectionRevision"] = json!(0);
         assert!(s.read(ReadMethod::HistoryPage, bad, 92).is_err());
         assert!(s.read(ReadMethod::HistoryIndex, Value::Null, 92).is_err());
+    }
+    #[test]
+    fn future_messages_bad_events_and_extensions_keep_original_pending() {
+        let mut s=ready();
+        for ticket in 1..=100 {s.read(ReadMethod::Status,Value::Null,ticket).unwrap();}
+        for frame in [json!({"kind":"response","id":9000,"ok":true,"value":null}),
+            json!({"kind":"future","extension":true}),
+            json!({"kind":"event","sequence":1,"channel":"future","value":{}}),
+            json!({"kind":"event","sequence":2,"channel":"pion:display-invalidated","value":{"domains":0}})] {
+            assert!(s.receive(&serde_json::to_vec(&frame).unwrap()).is_err());
+            assert!(s.accepting_messages());assert_eq!(s.pending_len(),100);
+        }
+        let frame=json!({"kind":"event","sequence":3,"channel":"pion:display-invalidated","value":{"domains":127,"future":true},"future":true});
+        assert!(s.receive(&serde_json::to_vec(&frame).unwrap()).is_ok());
+        assert_eq!(s.pending_len(),100);
+        let frame=json!({"kind":"response","id":1,"ok":"bad","future":true});
+        assert!(matches!(s.receive(&serde_json::to_vec(&frame).unwrap()),
+            Ok(Incoming::Response(Response {ticket:1,result:Err(_),..}))));
+        assert_eq!(s.pending_len(),99);
+    }
+    #[test]
+    fn handshake_extensions_and_payload_utf8_errors_are_local() {
+        let mut s=Session::new(7).unwrap();let hello=s.hello().unwrap();
+        let mut value=parse_json(&hello[4..]).unwrap();value["future"]=json!(true);
+        assert_eq!(s.receive(&serde_json::to_vec(&value).unwrap()).unwrap(),Incoming::Hello);
+        s.receive(br#"{"kind":"desktop-selected","major":1,"minor":0,"families":["agent","control"],"future":1}"#).unwrap();
+        s.accept().unwrap();s.receive(br#"{"kind":"ready","agentEnabled":true,"future":1}"#).unwrap();
+        let mut decoder=FrameDecoder::default();
+        let frames=decoder.push(&[0,0,0,1,255]).unwrap();
+        assert!(s.receive(&frames[0]).is_err());assert!(s.accepting_messages());
+        assert!(decoder.finish().is_ok());
     }
     #[test]
     fn success_requires_an_explicit_value_even_when_null_is_valid() {
@@ -1488,8 +1690,12 @@ for (;;) {
         assert!(matches!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true,"value":null}))),
             Ok(Incoming::Response(Response { result: Ok(Value::Null), .. }))));
         let (id, _) = s.read(ReadMethod::State, Value::Null, 2).unwrap();
-        assert_eq!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true}))), Err("response schema"));
-        assert_eq!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true,"value":null}))), Err("connection retired"));
+        assert!(matches!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true}))),
+            Ok(Incoming::Response(Response { result: Err(error), .. })) if error == "invalid-response"));
+        assert_eq!(s.receive(&reply(json!({"kind":"response","id":id,"ok":true,"value":null}))), Err("stale response"));
+        let (next, _) = s.read(ReadMethod::State, Value::Null, 3).unwrap();
+        assert!(matches!(s.receive(&reply(json!({"kind":"response","id":next,"ok":true,"value":null,"extra":true}))),
+            Ok(Incoming::Response(Response { ticket:3, result: Ok(Value::Null), .. }))));
     }
     #[test]
     fn browser_history_index_and_anchor_refresh_fixtures_reach_wire_encoding() {
@@ -1539,26 +1745,16 @@ for (;;) {
             (ReadMethod::HistoryIndex, &index, "cursor", json!(SAFE_INTEGER + 1)),
             (ReadMethod::HistoryIndex, &index, "cursor", Value::Null),
             (ReadMethod::HistoryIndex, &index, "limit", json!(0)),
-            (ReadMethod::HistoryIndex, &index, "limit", json!(4097)),
             (ReadMethod::HistoryIndex, &index, "limit", Value::Null),
             (ReadMethod::HistoryIndex, &index, "sourceRevision", json!("")),
             (ReadMethod::HistoryIndex, &index, "snapshotId", json!("history-11111111-1111-4111-8111-111111111111")),
             (ReadMethod::HistoryIndex, &index, "snapshotId", Value::Null),
-            (ReadMethod::HistoryPage, &refresh, "snapshotId", json!("history-11111111-1111-4111-8111-111111111111")),
-            (ReadMethod::HistoryIndex, &index, "unexpected", json!(true)),
-            (ReadMethod::HistoryIndex, &index, "before", Value::Null),
-            (ReadMethod::HistoryIndex, &index, "anchorEntryId", json!("user-entry")),
-            (ReadMethod::HistoryIndex, &index, "liveProbes", json!([])),
-            (ReadMethod::HistoryPage, &refresh, "cursor", json!(0)),
             (ReadMethod::HistoryPage, &refresh, "limit", json!(0)),
-            (ReadMethod::HistoryPage, &refresh, "limit", json!(201)),
-            (ReadMethod::HistoryPage, &refresh, "unexpected", json!(true)),
             (ReadMethod::HistoryPage, &refresh, "before", json!(1)),
             (ReadMethod::HistoryPage, &refresh, "sourceRevision", json!("snapshot")),
             (ReadMethod::HistoryPage, &refresh, "anchorEntryId", Value::Null),
             (ReadMethod::HistoryPage, &refresh, "anchorEntryId", json!("")),
             (ReadMethod::HistoryPage, &refresh, "anchorEntryId", json!("bad\0id")),
-            (ReadMethod::HistoryPage, &refresh, "anchorEntryId", json!("🙂".repeat(257))),
             (ReadMethod::HistoryPage, &refresh, "liveProbes", json!(["sdk:same","sdk:same"])),
             (ReadMethod::HistoryPage, &refresh, "liveProbes", json!(["sdk:"])),
             (ReadMethod::HistoryPage, &refresh, "liveProbes", json!(["unknown:id"])),
@@ -1576,12 +1772,52 @@ for (;;) {
             json!((0..64).map(|n| format!("sdk:{n}{}", "x".repeat(500))).collect::<Vec<_>>()),
         ] {
             let mut params = refresh.clone(); params["liveProbes"] = probes;
-            assert!(validate_request(AgentMode::Interactive, ReadMethod::HistoryPage, &params).is_err());
+            assert!(validate_request(AgentMode::Interactive, ReadMethod::HistoryPage, &params).is_ok());
         }
         for (method, mut params) in [(ReadMethod::HistoryIndex, index), (ReadMethod::HistoryPage, refresh)] {
             params.as_object_mut().unwrap().remove("sourceRevision");
             assert!(validate_request(AgentMode::Interactive, method, &params).is_err());
         }
+    }
+    #[test]
+    fn request_validators_admit_values_past_all_former_soft_quotas() {
+        let target = json!({"cwd":format!("/{}", "界".repeat(5000)),
+            "sessionPath":format!("/{}", "s".repeat(5000)),"sessionId":"🙂".repeat(600),"selectionRevision":1});
+        let validate = |method, p: Value| {
+            assert!(validate_request(AgentMode::Interactive, method, &p).is_ok(), "{method:?}");
+            assert!(validate_request(AgentMode::ReadOnly, method, &p).is_err(), "{method:?}");
+        };
+        validate(AgentMethod::ConversationSend, json!({"target":target,"message":"正文\0🙂".repeat(15000),
+            "kind":"send","mode":"build","extension":true}));
+        validate(AgentMethod::QuestionResolve, json!({"requestId":"r".repeat(1024),
+            "response":{"value":"正文\0🙂".repeat(15000),"extension":true}}));
+        validate(AgentMethod::ReferencesList, json!({"target":target,"query":"查找\0\n🙂".repeat(300),"limit":10000}));
+        validate(AgentMethod::AttachmentsPrepare, json!({"target":target,"path":format!("/{}\n.png", "图".repeat(5000))}));
+        validate(AgentMethod::ReadingSet, json!({"target":{"cwd":target["cwd"],"sessionPath":target["sessionPath"],"selectionRevision":1},
+            "position":{"entryId":"u".repeat(2000),"offset":50_000_000.,"follow":false}}));
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::DisplayCollections,
+            &json!({"kind":"sort","snapshotId":"00000000-0000-0000-0000-000000000000","offset":0,"limit":10000})).is_ok());
+        for method in [AgentMethod::HistoryPage, AgentMethod::HistoryIndex] {
+            let mut p = json!({"target":target,"sourceRevision":null,"limit":10000,"extension":true});
+            if method == AgentMethod::HistoryPage {
+                p["before"] = Value::Null;
+                p["anchorEntryId"] = json!("锚".repeat(2000));
+                p["liveProbes"] = json!((0..300).map(|i| format!("sdk:{i}{}", "🙂".repeat(600))).collect::<Vec<_>>());
+            }
+            assert!(validate_request(AgentMode::ReadOnly, method, &p).is_ok(), "{method:?}");
+        }
+        validate(AgentMethod::BusinessRequest, json!({"domain":"git","operation":"history","target":target,
+            "intentRevision":1,"args":{"cursor":{"revision":"a".repeat(64),"offset":3_000_000_000u64}}}));
+        validate(AgentMethod::BusinessRequest, json!({"domain":"models","operation":format!("a{}", "b".repeat(100)),
+            "target":null,"intentRevision":1,"args":{"temperature":0.5,"offset":-1}}));
+        validate(AgentMethod::BusinessRequest, json!({"domain":"workflows","operation":"verification.policy.set","target":target,
+            "intentRevision":1,"args":{"confirmedCwd":target["cwd"],"maxRepairAttempts":1000}}));
+        assert!(GeneratedImageBinding::new(None, &"c".repeat(1000), &"r".repeat(1000)).is_some());
+        for resolution in ["deny", "allow-once", "allow-session", "allow-project"] {
+            validate(AgentMethod::PermissionResolve, json!({"requestId":"r","resolution":resolution,"extension":true}));
+        }
+        assert!(validate_request(AgentMode::Interactive, AgentMethod::PermissionResolve,
+            &json!({"requestId":"r","resolution":"grant"})).is_err());
     }
     #[test]
     fn requests_capture_ticket_and_retirement_keeps_unknown_pending() {
@@ -1610,10 +1846,11 @@ for (;;) {
         assert_eq!(s.pending_len(),0);
     }
     #[test]
-    fn early_ready_and_sequence_gaps_retire() {
+    fn early_ready_retires_but_sequence_gaps_keep_the_connection_ready() {
         let mut s = Session::new(1).unwrap(); s.hello().unwrap();
         assert!(s.receive(br#"{"kind":"ready","agentEnabled":true}"#).is_err());
         let mut s = ready();
-        assert!(s.receive(br#"{"kind":"event","sequence":2,"channel":"pion:agent-state","value":{}}"#).is_err());
+        assert!(s.receive(br#"{"kind":"event","sequence":2,"channel":"pion:agent-state","value":{}}"#).is_ok());
+        assert!(s.read(ReadMethod::State,Value::Null,1).is_ok());
     }
 }

@@ -63,7 +63,7 @@ fn exact_path(value: &Value) -> Option<String> {
 }
 
 fn opaque_id(value: &Value) -> Option<&str> {
-    value.as_str().filter(|id| !id.is_empty() && id.len() <= 512 && !id.contains('\0'))
+    value.as_str().filter(|id| !id.is_empty())
 }
 
 fn generation(value: &Value) -> Option<u64> {
@@ -71,10 +71,7 @@ fn generation(value: &Value) -> Option<u64> {
 }
 
 fn opening_clause(text: &str) -> Option<SharedString> {
-    // Node supplies bounded, sanitized notification text. Drop malformed text
-    // rather than letting a control character affect the adjacent numeral.
-    if text.len() > 720 || text.chars().any(|c| c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')) { return None; }
+    // Keep the original text; the short clause is only a display layout.
     let text = text.trim();
     let mut end = text.len();
     for (i, (offset, c)) in text.char_indices().enumerate() {

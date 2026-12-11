@@ -47,9 +47,7 @@ const sameScope = (a: NativeConversationTarget | NativeDraftKey, b: NativeConver
   a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
 const sameTarget = (a: NativeConversationTarget, b: NativeConversationTarget): boolean => sameScope(a, b) && a.selectionRevision === b.selectionRevision
 function target(value: unknown): NativeConversationTarget {
-  const result = parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
-  if (Buffer.byteLength(JSON.stringify(result), 'utf8') > 12 * 1024) fail()
-  return result
+  return parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
 }
 
 /** Host-only admission. selected/acceptedSend are composition callbacks, never RPC methods.

@@ -1,7 +1,7 @@
 // Candidate-only tools. Import/inspect never execute supplied binaries or install dependencies.
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, realpath, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { isBuiltin } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -296,14 +296,8 @@ async function snapshotPlan(plan) {
   return snapshots
 }
 
-// Keep exact failed close attempts rooted; a candidate never supplies a clean receipt for them.
-const candidateUnknownClosures = new Set()
 async function closeCandidate(handle) {
-  const close = Promise.resolve().then(() => handle.close())
-  try { await close } catch (cause) {
-    candidateUnknownClosures.add({ handle, close, cause })
-    throw Object.assign(new Error('Candidate file closure unknown', { cause }), { closeUnknown: true })
-  }
+  await handle.close()
 }
 async function writeCandidate(path, bytes, mode = 0o600) {
   const handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), mode)
@@ -345,12 +339,14 @@ export async function prepareNativeCandidate(plan) {
   return { output: plan.output, manifest, manifestSha256: sha256(manifestBytes), status: 'candidate-only', release: 'blocked' }
 }
 
-export function validateNativeManifest(manifest) {
-  if (!keys(manifest, ['schemaVersion', 'platform', 'arch', 'node', 'sdk', 'pty', 'entries', 'files', 'release', 'blockers']) ||
-    manifest.schemaVersion !== 2 || manifest.release !== 'blocked' || !Array.isArray(manifest.files) ||
-    !Array.isArray(manifest.blockers) || RELEASE_BLOCKERS.some(blocker => !manifest.blockers.includes(blocker)) ||
+export function validateNativeManifest(manifest, { runtimeOnly = false } = {}) {
+  if ((!runtimeOnly && !keys(manifest, ['schemaVersion', 'platform', 'arch', 'node', 'sdk', 'pty', 'entries', 'files', 'release', 'blockers'])) ||
+    manifest?.schemaVersion !== 2 || !Array.isArray(manifest.files) ||
+    (!runtimeOnly && (manifest.release !== 'blocked' || !Array.isArray(manifest.blockers) ||
+      RELEASE_BLOCKERS.some(blocker => !manifest.blockers.includes(blocker)))) ||
     !keys(manifest.entries, Object.keys(NATIVE_ENTRIES)) ||
     Object.keys(NATIVE_ENTRIES).some(name => manifest.entries[name] !== `service/${name}.mjs`)) fail('Invalid schemaVersion 2 candidate manifest')
+  if (runtimeOnly) return manifest
   checkSdkManifest(manifest.sdk)
   // Full file/target semantics are checked by inspectNativePlan after sources are injected.
   for (const file of manifest.files) {
@@ -359,14 +355,23 @@ export function validateNativeManifest(manifest) {
   return manifest
 }
 
-export async function checkNativeCandidate(root, { expectedManifestSha256 } = {}) {
+export async function checkNativeCandidate(root, { expectedManifestSha256, runtimeOnly = false } = {}) {
   absolutePath(root)
-  if (root !== resolve(root) || await realpath(root) !== root) fail('Canonical candidate root required')
+  if (!runtimeOnly && (root !== resolve(root) || await realpath(root) !== root)) fail('Canonical candidate root required')
   const manifestPath = join(root, MANIFEST)
-  const bytes = await readCandidateFile(manifestPath)
+  const bytes = runtimeOnly ? await readFile(manifestPath) : await readCandidateFile(manifestPath)
   const manifestSha256 = sha256(bytes)
   if (expectedManifestSha256 !== undefined && (!hash(expectedManifestSha256) || manifestSha256 !== expectedManifestSha256)) fail('Candidate manifest digest mismatch')
-  const manifest = validateNativeManifest(JSON.parse(bytes.toString('utf8')))
+  const manifest = validateNativeManifest(JSON.parse(bytes.toString('utf8')), { runtimeOnly })
+  if (runtimeOnly) {
+    const layout = buildNativeArtifactLayout({ root, platform: manifest.platform })
+    for (const file of [layout.gpuiExecutable, layout.nodeExecutable, ...Object.values(layout.entries),
+      join(layout.sdkCodeRoot, 'dist/config.js'), join(layout.sdkCodeRoot, 'dist/modes/rpc/rpc-client.js')]) {
+      if (!(await lstat(file)).isFile()) fail(`Missing runtime file: ${file}`)
+    }
+    return { status: 'candidate-runtime-ready', release: 'blocked', root, manifestSha256, manifest,
+      uncovered: ['candidate bytes and release evidence', 'actual target execution'] }
+  }
   // Check performs no writes; reconstruct the source allowlist from this exact root.
   const plan = { ...manifest, output: join(dirname(root), '.native-check-unused'),
     files: manifest.files.map(file => ({ ...file, source: join(root, packagePath(file.path)) })) }

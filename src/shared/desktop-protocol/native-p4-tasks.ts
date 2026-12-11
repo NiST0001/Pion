@@ -68,7 +68,7 @@ export function parseNativeP4TaskArgs(operation: string, value: unknown): Native
   const args = value as Record<string, unknown>
   const detail = operation.endsWith('.detail')
   const keys = detail ? ['id', 'backendId', 'revision'] : operation === 'history.read' ? ['historyTarget'] : []
-  if (Object.keys(args).length !== keys.length || keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid tasks arguments')
+  if (keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid tasks arguments')
   if (detail && (!validId(args.id) || !validId(args.backendId) || !Number.isSafeInteger(args.revision) || (args.revision as number) < 0)) throw new Error('Invalid tasks identity')
   if (operation === 'history.read') {
     const { target } = parseNativeHistoryParams('session.history.index', JSON.stringify({ target: args.historyTarget, sourceRevision: null }))
@@ -77,5 +77,5 @@ export function parseNativeP4TaskArgs(operation: string, value: unknown): Native
   return args as NativeP4TaskArgs
 }
 function validId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 512 && !value.includes('\0')
+  return typeof value === 'string' && value.length > 0
 }

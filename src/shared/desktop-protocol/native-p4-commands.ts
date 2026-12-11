@@ -24,7 +24,6 @@ export interface NativeCommandNavigation {
   argument?: string
   authIntent?: 'login' | 'logout'
 }
-export const NATIVE_CHANGELOG_MAX_BYTES = 16_000
 export interface NativeCommandChangelog extends PiChangelog {
   truncated: boolean
 }
@@ -72,10 +71,10 @@ export function parseNativeP4CommandArgs(operation: string, value: unknown): Nat
   if (v.scope !== undefined) {
     const s = object(v.scope)
     if (Object.keys(s).some(k => !['cwd', 'sessionPath', 'sessionId', 'backendId', 'selectionRevision', 'revision', 'leafId'].includes(k))
-      || !['cwd', 'sessionId', 'backendId'].every(k => typeof s[k] === 'string' && (s[k] as string).length > 0 && (s[k] as string).length <= 16000 && !/[\x00-\x1f\x7f]/.test(s[k] as string))
-      || (s.sessionPath !== undefined && (typeof s.sessionPath !== 'string' || !s.sessionPath.length || s.sessionPath.length > 16000 || /[\x00-\x1f\x7f]/.test(s.sessionPath)))
+      || !['cwd', 'sessionId', 'backendId'].every(k => typeof s[k] === 'string' && (s[k] as string).length > 0 && !/[\x00-\x1f\x7f]/.test(s[k] as string))
+      || (s.sessionPath !== undefined && (typeof s.sessionPath !== 'string' || !s.sessionPath.length || /[\x00-\x1f\x7f]/.test(s.sessionPath)))
       || !['selectionRevision', 'revision'].every(k => Number.isSafeInteger(s[k]) && (s[k] as number) >= 0)
-      || !(s.leafId === null || (typeof s.leafId === 'string' && s.leafId.length > 0 && s.leafId.length <= 2048 && !/[\x00-\x1f\x7f]/.test(s.leafId)))) throw new Error('Invalid command scope')
+      || !(s.leafId === null || (typeof s.leafId === 'string' && s.leafId.length > 0 && !/[\x00-\x1f\x7f]/.test(s.leafId)))) throw new Error('Invalid command scope')
     scope = { cwd: s.cwd as string, sessionId: s.sessionId as string, backendId: s.backendId as string,
       ...(s.sessionPath === undefined ? {} : { sessionPath: s.sessionPath as string }),
       selectionRevision: s.selectionRevision as number, revision: s.revision as number, leafId: s.leafId as string | null }

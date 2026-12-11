@@ -4,10 +4,7 @@ import {
   collectToolImages,
   decodeImageBase64,
   inspectRasterImage,
-  MAX_TOOL_IMAGE_BASE64_LENGTH,
-  MAX_TOOL_IMAGE_BYTES,
-  MAX_TOOL_IMAGE_DIMENSION,
-  MAX_TOOL_IMAGES
+  MAX_TOOL_IMAGE_DIMENSION
 } from '../../../src/shared/tool-images'
 
 // Synthetic metadata fixtures, not decoder-valid images: CRCs are deliberately
@@ -140,13 +137,9 @@ describe('decodeImageBase64', () => {
     if (maxBytes % 3 !== 0) expect(base64(over).length).toBe(base64(exact).length)
   })
 
-  it('accepts exactly 96 KiB decoded / 128 KiB base64, but not the next quartet', () => {
-    expect(MAX_TOOL_IMAGE_BYTES).toBe(96 * 1024)
-    expect(MAX_TOOL_IMAGE_BASE64_LENGTH).toBe(128 * 1024)
-    const exact = base64(new Uint8Array(MAX_TOOL_IMAGE_BYTES))
-    expect(exact).toHaveLength(MAX_TOOL_IMAGE_BASE64_LENGTH)
-    expect(decodeImageBase64(exact)?.length).toBe(MAX_TOOL_IMAGE_BYTES)
-    expect(decodeImageBase64(`${exact}AAAA`)).toBeUndefined()
+  it('accepts complete canonical data beyond the former decoded-byte quota', () => {
+    const bytes = new Uint8Array(96 * 1024 + 3)
+    expect(decodeImageBase64(base64(bytes))).toEqual(bytes)
   })
 })
 
@@ -270,9 +263,10 @@ describe('inspectRasterImage limits', () => {
   it.each(['image/png', 'image/jpeg'])('enforces dimensions and pixel budgets for %s', (mimeType) => {
     expect(MAX_TOOL_IMAGE_DIMENSION).toBe(512)
     expect(inspectRasterImage(raster(mimeType, 512, 512), mimeType)).toEqual({ width: 512, height: 512 })
-    for (const [width, height] of [[0, 1], [1, 0], [513, 1], [1, 513]]) {
+    for (const [width, height] of [[0, 1], [1, 0]]) {
       expect(inspectRasterImage(raster(mimeType, width, height), mimeType)).toBeUndefined()
     }
+    expect(inspectRasterImage(raster(mimeType, 513, 1), mimeType)).toEqual({ width: 513, height: 1 })
     const limits = { maxDimension: 16, maxPixels: 63 }
     expect(inspectRasterImage(raster(mimeType, 9, 7), mimeType, limits)).toEqual({ width: 9, height: 7 })
     expect(inspectRasterImage(raster(mimeType, 8, 8), mimeType, limits)).toBeUndefined()
@@ -352,7 +346,7 @@ describe('collectToolImages', () => {
       images: [{ type: 'image', data: part.data, mimeType: 'image/png', width: 7, height: 3, partIndex: 1 }]
     })
     const oversized = { ...imagePart(png(513, 1)), width: 1, height: 1 }
-    expect(collectToolImages([oversized])).toEqual({ images: [], notice: REJECTION_NOTICE })
+    expect(collectToolImages([oversized])).toEqual({ images: [{ type: 'image', data: oversized.data, mimeType: 'image/png', width: 513, height: 1, partIndex: 0 }] })
   })
 
   it('keeps original partIndex values and image order across mixed valid, ignored and rejected parts', () => {
@@ -385,32 +379,24 @@ describe('collectToolImages', () => {
     })
   })
 
-  it('accepts the exact 128 KiB base64 / 96 KiB byte boundary and rejects one extra byte', () => {
-    const exactBytes = pngWithByteLength(96 * 1024)
-    const exact = imagePart(exactBytes)
-    expect(exactBytes).toHaveLength(MAX_TOOL_IMAGE_BYTES)
-    expect(exact.data).toHaveLength(128 * 1024)
-    expect(collectToolImages([exact])).toEqual({ images: [{ ...exact, width: 1, height: 1, partIndex: 0 }] })
-    const over = imagePart(pngWithByteLength(96 * 1024 + 1))
-    expect(over.data).toHaveLength(MAX_TOOL_IMAGE_BASE64_LENGTH + 4)
-    expect(collectToolImages([over])).toEqual({ images: [], notice: REJECTION_NOTICE })
+  it('accepts complete structured bytes beyond the former preview-byte quota', () => {
+    const part = imagePart(pngWithByteLength(96 * 1024 + 1))
+    expect(collectToolImages([part])).toEqual({ images: [{ ...part, width: 1, height: 1, partIndex: 0 }] })
   })
 
-  it.each(['image/png', 'image/jpeg'])('applies the 512px preview limit to %s', (mimeType) => {
+  it.each(['image/png', 'image/jpeg'])('accepts source dimensions beyond the 512px generation target for %s', (mimeType) => {
     const exact = imagePart(raster(mimeType, 512, 512), mimeType)
     expect(collectToolImages([exact])).toEqual({ images: [{ ...exact, width: 512, height: 512, partIndex: 0 }] })
     for (const [width, height] of [[513, 1], [1, 513]]) {
-      expect(collectToolImages([imagePart(raster(mimeType, width, height), mimeType)]))
-        .toEqual({ images: [], notice: REJECTION_NOTICE })
+      const part = imagePart(raster(mimeType, width, height), mimeType)
+      expect(collectToolImages([part])).toEqual({ images: [{ ...part, width, height, partIndex: 0 }] })
     }
   })
 
-  it('keeps four accepted images in order and reports, rather than replacing them with, a fifth', () => {
-    expect(MAX_TOOL_IMAGES).toBe(4)
-    const parts = Array.from({ length: 5 }, (_, index) => imagePart(png(index + 1, 1)))
-    const expected = parts.slice(0, 4).map((part, partIndex) => ({ ...part, width: partIndex + 1, height: 1, partIndex }))
-    expect(collectToolImages(parts.slice(0, 4))).toEqual({ images: expected })
-    expect(collectToolImages(parts)).toEqual({ images: expected, notice: REJECTION_NOTICE })
+  it('keeps every accepted image in original order beyond four entries', () => {
+    const parts = Array.from({ length: 7 }, (_, index) => imagePart(png(index + 1, 1)))
+    const expected = parts.map((part, partIndex) => ({ ...part, width: partIndex + 1, height: 1, partIndex }))
+    expect(collectToolImages(parts)).toEqual({ images: expected })
   })
 
   it('does not count a rejected image or ignored text against the four accepted-image slots', () => {
@@ -422,13 +408,14 @@ describe('collectToolImages', () => {
     })
   })
 
-  it('bounds content scanning at 128 parts while retaining the last permitted original index', () => {
+  it('scans all content while retaining original indices beyond 128 parts', () => {
     const content: unknown[] = Array.from({ length: 128 }, () => ({ type: 'text', text: 'gap' }))
     const part = imagePart()
     content[127] = part
     const images = [{ ...part, width: 1, height: 1, partIndex: 127 }]
     expect(collectToolImages(content)).toEqual({ images })
-    expect(collectToolImages([...content, imagePart(jpeg(), 'image/jpeg')]))
-      .toEqual({ images, notice: REJECTION_NOTICE })
+    const last = imagePart(jpeg(), 'image/jpeg')
+    expect(collectToolImages([...content, last]))
+      .toEqual({ images: [...images, { ...last, width: 1, height: 1, partIndex: 128 }] })
   })
 })

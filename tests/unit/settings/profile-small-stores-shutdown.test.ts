@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const io = vi.hoisted(() => ({ open: vi.fn(), mkdir: vi.fn(), rename: vi.fn(), unlink: vi.fn() }))
+const io = vi.hoisted(() => ({ open: vi.fn(), readFile: vi.fn(), mkdir: vi.fn(), rename: vi.fn(), unlink: vi.fn() }))
 vi.mock('node:fs/promises', () => io)
 import { CapabilitySettingsStore } from '../../../src/main/capability-settings'
 import { ProviderVisibilityStore } from '../../../src/main/provider-visibility'
@@ -283,28 +283,49 @@ it.each(['capability', 'provider'] as const)('%s retains an invalid source witho
   expect(io.rename).not.toHaveBeenCalled()
 })
 
-it.each(['capability', 'provider'] as const)('%s isolates unknown read close', async (kind) => {
+it.each(['capability'] as const)('%s releases a rejected read-close operation despite its legacy tag', async (kind) => {
   const store = setup(kind)
   const handle = reader(store.input)
   const failure = Object.assign(new Error('close failed'), { closeUnknown: true })
   handle.close.mockRejectedValue(failure)
   io.open.mockResolvedValue(handle)
   const observed = await store.read().catch((error: unknown) => error)
-  if (kind === 'capability') expect(observed).toMatchObject({ cause: failure, closeUnknown: true })
-  else expect(observed).toBe(failure)
-  await expect(store.read()).rejects.toBe(observed)
-  await expect(store.write(0)).rejects.toBe(observed)
-  await expect(store.shutdown()).rejects.toBe(observed)
-  expect(handle.close).toHaveBeenCalledTimes(1)
-  expect(io.open).toHaveBeenCalledTimes(1)
+  expect(observed).toMatchObject({ cause: failure, closeUnknown: true })
+  handle.close.mockResolvedValue(undefined)
+  await expect(store.read()).resolves.toBeDefined()
+  await expect(store.shutdown()).resolves.toBeUndefined()
+  expect(handle.close).toHaveBeenCalledTimes(2)
+  expect(io.open).toHaveBeenCalledTimes(2)
 })
 
-it.each(['capability', 'provider'] as const)('%s retains explicit unknown save-close isolation', async (kind) => {
+it('provider waits for a pending read and retries an already rejected tagged read', async () => {
+  const store = setup('provider')
+  const failure = Object.assign(new Error('read failed'), { closeUnknown: true })
+  const pending = deferred<string>()
+  io.readFile.mockReturnValueOnce(pending.promise)
+  const first = store.read()
+  const rejected = expect(first).rejects.toBe(failure)
+  let stopped = false
+  const shutdown = store.shutdown().then(() => { stopped = true })
+  await Promise.resolve()
+  expect(stopped).toBe(false)
+  pending.reject(failure)
+  await rejected
+  await shutdown
+  const next = setup('provider')
+  io.readFile.mockRejectedValueOnce(failure).mockResolvedValue(JSON.stringify(next.input))
+  await expect(next.read()).rejects.toBe(failure)
+  await expect(next.read()).resolves.toBeDefined()
+  await expect(next.shutdown()).resolves.toBeUndefined()
+})
+
+it.each(['capability', 'provider'] as const)('%s permits an explicit save retry after tagged close rejection', async (kind) => {
   const store = setup(kind)
   const handle = writer()
   const failure = Object.assign(new Error('close unknown'), { closeUnknown: true })
   handle.close.mockRejectedValue(failure)
   io.open.mockImplementation((_path, flags) => flags === 'r' ? Promise.reject(missing()) : Promise.resolve(handle))
+  io.readFile.mockRejectedValue(missing())
   await store.read()
   const snapshot = store.snapshot()
   const observed = await store.write(0).catch((error: unknown) => error)
@@ -314,9 +335,10 @@ it.each(['capability', 'provider'] as const)('%s retains explicit unknown save-c
   expect(io.rename).not.toHaveBeenCalled()
   expect(io.unlink).not.toHaveBeenCalled()
   io.open.mockClear().mockResolvedValue(writer())
-  await expect(store.write(0)).rejects.toBe(observed)
-  expect(io.open).not.toHaveBeenCalled()
-  await expect(store.shutdown()).rejects.toBe(observed)
+  await store.write(0)
+  expect(io.open).toHaveBeenCalledOnce()
+  expect(io.rename).toHaveBeenCalledOnce()
+  await expect(store.shutdown()).resolves.toBeUndefined()
 })
 
 it.each(['capability', 'provider'] as const)('%s permits explicit retry after settled ordinary close, rename and cleanup failures', async (kind) => {

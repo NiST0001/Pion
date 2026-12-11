@@ -142,7 +142,7 @@ impl Slot {
         // The slot provides the horizontal projection and available top, but
         // the seat is the visible outer bar edge, independent of its border.
         UiLight::topbar_tab(self.x, [top, bottom], [glass.viewport_width, glass.viewport_height],
-            (self.width - self.width.min(8.0) * 0.5).min(fit))
+            (self.width - self.width.min(8.0) * 0.5).min(fit)).map(UiLight::upward)
     }
 }
 
@@ -240,6 +240,8 @@ impl TitleFade {
 #[derive(Default)]
 pub struct TopbarShared {
     pub glass: Option<GlassSurface>,
+    // Outer host clip, captured before the central tab scroller narrows it.
+    pub(crate) glass_clip: Option<Bounds<Pixels>>,
     pub(crate) replay_body: Option<Bounds<Pixels>>,
     pub(crate) replay_crop: Option<Bounds<Pixels>>,
     pub lights: Vec<UiLight>,
@@ -436,6 +438,11 @@ impl TopbarView {
     }
 
     pub(crate) fn selected_tab(&self) -> TabId { self.selected }
+
+    pub(crate) fn selected_slot(&self) -> usize {
+        if self.dock.profile() { index(self.display_order(self.profile_order), self.selected) }
+        else { index(self.display_order(self.order), self.selected) }
+    }
 
     /// Stable, committed keys for an optional host-owned layout snapshot.
     pub fn committed_order(&self) -> [&'static str; TABS.len()] { self.order.map(TabId::key) }
@@ -821,6 +828,9 @@ impl TopbarView {
             self.tab_hover = Default::default();
             self.tab_hover_displayed = Default::default();
         }
+        if !visible || !active || panel_open || self.forced || !self.oneiron.enabled || !self.ui_lights {
+            self.oneiron.retire_indicator();
+        }
         let hold_style_changed = !self.forced && self.reduced_motion != reduced_motion
             && self.gesture.as_ref().is_some_and(|(g, _)| !g.dragging());
         self.reduced_motion = reduced_motion;
@@ -830,11 +840,7 @@ impl TopbarView {
         let snap = reduced_motion || self.forced || settings || changed || media_lamp_off
             || self.gesture.as_ref().is_some_and(|(g, _)| g.dragging());
         let moving = !snap && visible && active && !panel_open;
-        let target = if self.dock.profile() {
-            index(self.display_order(self.profile_order), self.selected)
-        } else {
-            index(self.display_order(self.order), self.selected)
-        };
+        let target = self.selected_slot();
         let elapsed = self.started.elapsed();
         let running = moving && (self.target != target || self.shared.borrow().animating);
         let now = self.clock.advance(elapsed, running);
@@ -906,7 +912,7 @@ impl Render for TopbarView {
         });
         let on_exit = cx.listener(|this, _: &MouseExitEvent, window, cx| this.rollback(window, cx));
         let on_scroll = cx.listener(|this, _: &ScrollEvent, window, cx| this.rollback(window, cx));
-        let geometry = canvas(move |bounds, _, _| {
+        let geometry = canvas(move |bounds, window, _| {
             *measured.borrow_mut() = None;
             let x = f32::from(bounds.origin.x); let y = f32::from(bounds.origin.y);
             let w = f32::from(bounds.size.width); let h = f32::from(bounds.size.height);
@@ -914,6 +920,10 @@ impl Render for TopbarView {
             state.lights.clear();
             state.held_title = None;
             state.glass = if visible { glass_layout([x, y], [w, h], viewport) } else { None };
+            state.glass_clip = state.glass.and_then(|_| {
+                let clip = bounds.intersect(&window.content_mask().bounds);
+                (!clip.is_empty()).then_some(clip)
+            });
         }, move |_, _, window, _| {
             // Capture across the window; the final release is evaluated at its own position.
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {

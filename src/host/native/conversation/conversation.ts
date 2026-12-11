@@ -9,7 +9,7 @@ import {
 } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeInputIds } from '../media/text-references'
 import { SdkHostPatchError } from '../../sdk-host-patch-error'
-import { NATIVE_DIAGNOSTICS_LIMIT, type NativeCommandDiagnostics, type NativeConversationDiagnostic } from '../../../shared/desktop-protocol/native-command-diagnostics'
+import { type NativeCommandDiagnostics, type NativeConversationDiagnostic } from '../../../shared/desktop-protocol/native-command-diagnostics'
 
 export interface NativeConversationSendLease {
   /** A scoped observation of the already selected backend, with no startup. */
@@ -82,22 +82,30 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
   let selected: Selection | undefined
   const selectionChecks = new WeakMap<Selection, { generation: number; check: () => void }>()
   let revision = 0
-  let sending = false
-  let aborting = false
-  let dispatching = false
+  const sending = new Set<Selection>()
+  const aborting = new Set<Selection>()
+  const dispatching = new Set<Selection>()
   let diagnosticActivity: { selection: Selection; operation: 'send' | 'resume' } | undefined
-  let externalMutation: Promise<unknown> | undefined
-  let sendWork: Promise<NativeConversationResponse> | undefined
+  const externalMutations = new Map<Selection, Promise<unknown>>()
+  const sendWork = new Map<Selection, Promise<NativeConversationResponse>>()
+  const sameRuntime = (a: Selection, b: Selection) => {
+    if (a === b) return true
+    const left = a.bound ?? a.modelRecovery?.target ?? a.intent
+    const right = b.bound ?? b.modelRecovery?.target ?? b.intent
+    return left.sessionPath !== null && left.cwd === right.cwd && left.sessionPath === right.sessionPath
+  }
+  const hasWork = (selections: Iterable<Selection>, selection: Selection) =>
+    [...selections].some(other => sameRuntime(other, selection))
+  const busy = (selection: Selection) => hasWork(sending, selection) || hasWork(aborting, selection)
+    || hasWork(externalMutations.keys(), selection)
   const discarded = new Set<Promise<void>>()
   let retired = false
   function replaceSelection(next?: Selection) {
     const old = selected
     selected = next
     if (!old?.modelRecovery?.discard) return
-    // Capture the original work before installing the cleanup barrier. A
-    // later selection may publish intent immediately, but its mutations must
-    // not race disposal of the previous active backend.
-    const cleanup = Promise.resolve(externalMutation ?? sendWork).catch(() => undefined).then(async () => {
+    // Disposal belongs to the previous selection and its actual work.
+    const cleanup = Promise.resolve(externalMutations.get(old) ?? sendWork.get(old)).catch(() => undefined).then(async () => {
       const recovery = old.modelRecovery
       if (!recovery?.discard) return // A dispatch already took ownership.
       delete old.modelRecovery
@@ -184,7 +192,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     if (!selection || selected !== selection || retired || ['stale-selection', 'cancelled', 'owner-retired'].includes(category)) return
     const entries = selection.diagnostics ??= []
     entries.unshift({ operation, outcome, category, at: new Date().toISOString() })
-    entries.length = Math.min(entries.length, NATIVE_DIAGNOSTICS_LIMIT)
   }
 
   async function start(target: NativeConversationTarget, mode: 'build' | 'plan'): Promise<NativeConversationResponse> {
@@ -270,8 +277,8 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     if (isRetiredSlashCommand(p.message)) return commandResponse({ status: 'unsupported', text: RETIRED_SLASH_COMMAND_NOTICE })
     if (command && p.kind === 'queue') return commandResponse({ status: 'display', text: '原生命令请使用发送执行；草稿保留，未入队。' })
     if (command || (executeCommand && p.message.trim().startsWith('/') && p.kind === 'send')) {
-      if (sending || aborting || externalMutation || discarded.size) return response(target, 'not-sent', 'operation-pending')
-      sending = true
+      if (busy(selection)) return response(target, 'not-sent', 'operation-pending')
+      sending.add(selection)
       const commandGeneration = selection.generation
       const guard = () => current(selection, commandGeneration)
       try {
@@ -289,11 +296,11 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
         if (!command) return response(target, 'not-sent', failure(error))
         return commandResponse({ status: 'unavailable', text: error instanceof Rejected && error.code === 'project-untrusted'
           ? '压缩需先明确批准项目信任；草稿保留。' : '命令未完成或结果待确认；草稿保留，请勿自动重试。' })
-      } finally { sending = false }
+      } finally { sending.delete(selection) }
     }
     if (!p.message.trim() && !p.attachmentIds?.length && !p.referenceIds?.length) return response(target, 'not-sent', 'empty-message')
-    if (sending || aborting || externalMutation || discarded.size) return response(target, 'not-sent', 'operation-pending')
-    sending = true
+    if (busy(selection)) return response(target, 'not-sent', 'operation-pending')
+    sending.add(selection)
     const generation = selection.generation
     const activity = diagnosticActivity = { selection, operation: 'send' as const }
     let invoked = false
@@ -383,7 +390,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       }
       // Transfer disposal ownership only when original dispatch may have
       // escaped; a pre-invocation failure still owns the unused draft lease.
-      dispatching = true
+      dispatching.add(selection)
       let accepted = false
       const onInvoked = () => {
         invoked = true
@@ -424,8 +431,8 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       return response(target, 'not-sent', category)
     } finally {
       if (diagnosticActivity === activity) diagnosticActivity = undefined
-      sending = false
-      dispatching = false
+      sending.delete(selection)
+      dispatching.delete(selection)
     }
   }
 
@@ -434,30 +441,26 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     try { selection = match(target) } catch (e) { return response(target, 'not-sent', failure(e)) }
     // Retire preparation synchronously; selection changes/abort never release its
     // original await or admit a competing preparation.
-    if (aborting || externalMutation || discarded.size) return response(target, 'not-sent', 'operation-pending')
+    if (hasWork(aborting, selection) || hasWork(externalMutations.keys(), selection)) return response(target, 'not-sent', 'operation-pending')
     ++selection.generation
-    if (sending && !dispatching) return response(selection.bound ?? target, 'not-sent', 'cancelled')
+    if (sending.has(selection) && !dispatching.has(selection)) return response(selection.bound ?? target, 'not-sent', 'cancelled')
     const generation = selection.generation
     // First prepared Send deliberately keeps the draft unbound until the
     // dispatch receipt. Stop still needs the captured backend in that window.
     const recovery = selection.modelRecovery
-    const dispatchLease = recovery?.staged && (dispatching || !recovery.discard) ? recovery : undefined
+    const dispatchLease = recovery?.staged && (dispatching.has(selection) || !recovery.discard) ? recovery : undefined
     const actualTarget = selection.bound ?? dispatchLease?.target ?? target
     if (actualTarget.sessionPath === null) return response(target, 'not-sent', 'scope-unverified')
-    aborting = true
-    let invoked = false
+    aborting.add(selection)
     try {
-      const info = verify(await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, dispatchLease?.backendId)
-      const backendId = info.liveState!.backendId
       current(selection, generation)
-      invoked = true
-      await invoke('agent.abort', { target: actualTarget, expectedBackendId: backendId })
+      await invoke('agent.abort', { target: actualTarget,
+        ...(dispatchLease ? { expectedBackendId: dispatchLease.backendId } : {}) })
       // Positive cleanup acceptance is an operation fact, independent of display retirement.
       return response(actualTarget, 'accepted')
     } catch (error) {
-      if (invoked) return response(actualTarget, 'unknown', 'dispatch-unknown')
       return response(actualTarget, 'not-sent', failure(error))
-    } finally { aborting = false }
+    } finally { aborting.delete(selection) }
   }
 
   /** Composition-only mutation lane. Selection may retire while the original
@@ -470,20 +473,17 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     const recovery = recoveryFor(candidate, normalized)
     const selection = candidate && recovery ? candidate : match(normalized)
     const generation = selection.generation
-    if (sending || aborting || externalMutation) return Promise.reject(new Rejected('operation-pending'))
+    if (busy(selection)) return Promise.reject(new Rejected('operation-pending'))
     if (recovery && expectedBackendId != null && expectedBackendId !== recovery.backendId) return Promise.reject(new Rejected('scope-unverified'))
     const guard = () => current(selection, generation)
     // Defer invocation until the slot is installed, including synchronous work.
-    const priorCleanup = [...discarded]
-    const original = Promise.resolve().then(async () => {
-      guard()
-      if (priorCleanup.length) await Promise.all(priorCleanup)
+    const original = Promise.resolve().then(() => {
       guard()
       return work(guard)
     })
-    externalMutation = original
-    void original.then(() => { if (externalMutation === original) externalMutation = undefined },
-      () => { if (externalMutation === original) externalMutation = undefined })
+    externalMutations.set(selection, original)
+    const release = () => { if (externalMutations.get(selection) === original) externalMutations.delete(selection) }
+    void original.then(release, release)
     return original
   }
 
@@ -514,9 +514,10 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     async dispatchQueuedSend(assertSelected: () => void,
       dispatch: (assertCurrent: () => void) => Promise<void>): Promise<void> {
       assertSelected()
-      if (sending || aborting || externalMutation || discarded.size) throw new QueuedMessageTargetError('Conversation mutation pending')
-      sending = dispatching = true
-      try { await dispatch(assertSelected) } finally { sending = dispatching = false }
+      const selection = selected
+      if (!selection || busy(selection)) throw new QueuedMessageTargetError('Conversation mutation pending')
+      sending.add(selection); dispatching.add(selection)
+      try { await dispatch(assertSelected) } finally { sending.delete(selection); dispatching.delete(selection) }
     },
     /** HOST-only synchronous takeover of a core/header-verified effect. Root
      * calls inside its empty-composer/epoch transaction; no SDK selection/start.
@@ -524,7 +525,6 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     adopt(verifiedTarget: NativeConversationTarget, oldIntentGuard: () => void, options?: Readonly<{ allowNewDraft: true }>): NativeConversationTarget {
       owner()
       oldIntentGuard()
-      if (sending || aborting || externalMutation || discarded.size) throw new Rejected('operation-pending')
       const target = normalize(verifiedTarget)
       const newDraft = target.sessionPath === null && target.sessionId === null && options?.allowNewDraft === true
       if ((!newDraft && (!target.sessionPath || !target.sessionId)) || !Number.isSafeInteger(target.selectionRevision)
@@ -537,7 +537,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     },
     retire(): void { retired = true; replaceSelection() },
     /** Bridge stop must begin before waiting for work that may be blocked on SDK RPC. */
-    async shutdownExternalMutations(): Promise<void> { await Promise.allSettled([externalMutation, ...discarded]) },
+    async shutdownExternalMutations(): Promise<void> { await Promise.allSettled([...externalMutations.values(), ...discarded]) },
     /** Host-only selected identity; never metadata-create a client. */
     selectedTarget(): NativeConversationTarget | null { owner(); return selected ? { ...(selected.bound ?? selected.intent) } : null },
     /** Model-only access to a verified allocation. It leaves the draft and other scopes unbound. */
@@ -575,7 +575,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       const selection = match(normalize(target))
       const operation = diagnosticActivity?.selection === selection ? diagnosticActivity.operation : undefined
       return { activity: operation === 'resume' ? 'preparing-resume' : operation === 'send'
-        ? dispatching ? 'dispatching' : 'preparing-send' : 'idle',
+        ? dispatching.has(selection) ? 'dispatching' : 'preparing-send' : 'idle',
         recent: (selection.diagnostics ?? []).map(entry => ({ ...entry })),
         runtimeTarget: { ...(selection.bound ?? selection.modelRecovery?.target ?? selection.intent) } }
     },
@@ -602,11 +602,12 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
           return resume(target as NativeExistingConversationTarget)
         }
         if (method === 'conversation.abort') return abort(target)
+        const selection = selected
         const work = send({ ...(p as NativeConversationParameters['conversation.send']), target })
-        // Do not overwrite the actual send with a competing, rejected request.
-        if (sending && !sendWork) {
-          sendWork = work
-          const done = () => { if (sendWork === work) sendWork = undefined }
+        // Keep each original send through actual settlement, including retired selections.
+        if (selection && sending.has(selection) && !sendWork.has(selection)) {
+          sendWork.set(selection, work)
+          const done = () => { if (sendWork.get(selection) === work) sendWork.delete(selection) }
           void work.then(done, done)
         }
         return work

@@ -2,21 +2,15 @@
 // This bootstrap intentionally has no SDK, user-data, authentication or tool access.
 import { TextDecoder } from 'node:util'
 
-const limit = 4096
+const limit = 0xffff_ffff // Four-byte wire length.
 let state = 'hello'
 let bytes = Buffer.alloc(0)
 let reading = false
 let failed = false
-let timer
-const deadline = () => {
-  clearTimeout(timer)
-  timer = setTimeout(() => fail(), 5000)
-}
 function fail() {
   if (failed) return
   failed = true
   state = 'failed'
-  clearTimeout(timer)
   process.exitCode = 1
   process.stderr.write('Pion development sidecar: protocol or transport failed\n')
   process.stdin.destroy()
@@ -40,17 +34,14 @@ async function consume() {
       if (bytes.length < length + 4) break
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(4, 4 + length))
       bytes = bytes.subarray(4 + length)
-      // Exact canonical messages also reject duplicate keys, extra fields and alternate encodings.
-      if (state === 'hello' && text === '{"type":"hello","version":1}') {
+      const message = JSON.parse(text)
+      if (state === 'hello' && message?.type === 'hello' && message.version === 1) {
         state = 'ready'
-        clearTimeout(timer)
         await write({ type: 'ready', version: 1, agentEnabled: false, mode: 'diagnostics' })
-      } else if (state === 'ready' && text === '{"type":"shutdown","version":1}' && bytes.length === 0) {
+      } else if (state === 'ready' && message?.type === 'shutdown' && message.version === 1 && bytes.length === 0) {
         state = 'stopping'
-        deadline()
         await write({ type: 'stopped', version: 1 })
         await new Promise((resolve, reject) => process.stdout.end(error => error ? reject(error) : resolve()))
-        clearTimeout(timer)
         state = 'stopped'
         process.stdin.destroy()
         return
@@ -62,7 +53,7 @@ async function consume() {
   }
 }
 process.stdin.on('data', chunk => {
-  if (failed || state === 'stopping' || bytes.length + chunk.length > 2 * (limit + 4)) return fail()
+  if (failed || state === 'stopping') return fail()
   bytes = Buffer.concat([bytes, chunk])
   void consume()
 })
@@ -70,4 +61,3 @@ process.stdin.on('end', () => { if (state !== 'stopped') fail() })
 process.stdin.on('error', fail)
 process.stdout.on('error', fail)
 process.stdout.on('close', () => { if (state !== 'stopped' && state !== 'stopping') fail() })
-deadline()

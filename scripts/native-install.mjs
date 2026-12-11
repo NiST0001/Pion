@@ -12,7 +12,7 @@ const quote = s => `'${s.replaceAll("'", "'\\''")}'`
 const keys = ['candidate', 'prefix', 'legacyRoot', 'userData', 'sdkAgentDir', 'actualHome', 'cwd']
 function normalize(o) {
   if (!o || keys.some(k => typeof o[k] !== 'string' || !isAbsolute(o[k]) || resolve(o[k]) !== o[k] || /[\x00-\x1f\x7f]/.test(o[k]))) fail()
-  if (typeof o.installationId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(o.installationId) || o.installationId === '.' || o.installationId === '..') fail()
+  if (typeof o.installationId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(o.installationId) || o.installationId === '.' || o.installationId === '..') fail()
   if (!['read-only', 'interactive'].includes(o.mode)) fail()
   if (['candidate', 'legacyRoot', 'userData', 'sdkAgentDir'].some(k => overlap(o.prefix, o[k])) ||
     ['actualHome', 'cwd'].some(k => inside(o.prefix, o[k]))) fail()
@@ -24,7 +24,8 @@ const paths = o => ({ version: join(o.prefix, 'versions', o.installationId), lau
 const removalReceipt = o => join(o.prefix, `uninstalled-${o.installationId}.json`)
 function launcher(o, manifest) {
   const cmd = nativeLaunchCommand({ ...o, candidate: paths(o).version }, manifest)
-  // env -i limits inheritance to the display/platform allowlist and explicit HOME.
+  if (o.mode === 'interactive') return `#!/bin/sh\nexec /usr/bin/env ${quote('HOME=' + o.actualHome)} ${[cmd.executable, ...cmd.argv].map(quote).join(' ')}\n`
+  // Explicit read-only launches retain their display-only environment.
   const names = ['LANG', 'LC_ALL', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XDG_DATA_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE', 'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH']
   if (o.notificationExecutable) names.push('DBUS_SESSION_BUS_ADDRESS')
   const setup = names.map(n => `[ "\${${n}+x}" ] && set -- "$@" ${n}="\$${n}"`).join('\n')
@@ -33,45 +34,23 @@ function launcher(o, manifest) {
 
 export function createNativeInstaller({ io = fs, checkCandidate = checkNativeCandidate, prepareCandidate = prepareNativeCandidate,
   platform = process.platform, arch = process.arch } = {}) {
-  // Retain unknown close operations and their handles for the lifetime of this owner.
-  const unknown = []
   const heldLocks = new Set()
   let pending
-  let poisoned = false
   async function close(fd) {
-    const pending = Promise.resolve().then(() => fd.close())
-    try { await pending } catch (cause) {
-      poisoned = true; unknown.push({ fd, pending, cause })
-      throw Object.assign(new Error('Native maintenance close unknown', { cause }), { closeUnknown: true })
-    }
+    await fd.close()
   }
   async function dirsync(path) {
     const fd = await io.open(path, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0) | (constants.O_NOFOLLOW ?? 0))
     try { await fd.sync() } finally { await close(fd) }
-  }
-  async function canonical(path) {
-    try {
-      const st = await io.lstat(path)
-      if (st.isSymbolicLink() || await io.realpath(path) !== path) fail()
-    } catch (e) {
-      if (e.code !== 'ENOENT') throw e
-      const parent = dirname(path); if (parent === path) throw e
-      await canonical(parent)
-    }
-  }
-  async function verifyRoots(o, action) {
-    for (const key of keys) if (key !== 'candidate' || action !== 'uninstall') await canonical(o[key])
   }
   async function requireAbsent(path) {
     try { await io.lstat(path) } catch (error) { if (error.code === 'ENOENT') return; throw error }
     fail()
   }
   async function makeDir(path) {
-    await canonical(dirname(path))
     try { await io.mkdir(path, { mode: 0o700 }); await dirsync(dirname(path)) } catch (e) {
       if (e.code !== 'EEXIST') throw e
       const s = await io.lstat(path); if (!s.isDirectory() || s.isSymbolicLink()) fail()
-      await canonical(path)
     }
   }
   async function writeNew(path, bytes, mode) {
@@ -80,21 +59,16 @@ export function createNativeInstaller({ io = fs, checkCandidate = checkNativeCan
     await dirsync(dirname(path))
   }
   async function snapshot(path) {
-    await canonical(dirname(path))
-    const before = await io.lstat(path, { bigint: true })
-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n) fail()
     const fd = await io.open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     try {
-      const st = await fd.stat({ bigint: true }); const bytes = await fd.readFile(); const after = await fd.stat({ bigint: true }); const now = await io.lstat(path, { bigint: true })
-      const same = x => x.dev === before.dev && x.ino === before.ino && x.size === before.size && x.mtimeNs === before.mtimeNs && x.ctimeNs === before.ctimeNs && x.nlink === 1n
-      if (!same(st) || !same(after) || !same(now) || BigInt(bytes.length) !== before.size) fail()
-      return { dev: String(before.dev), ino: String(before.ino), hash: sha256(bytes), bytes }
+      const st = await fd.stat({ bigint: true }), bytes = await fd.readFile()
+      return { dev: String(st.dev), ino: String(st.ino), hash: sha256(bytes), bytes }
     } finally { await close(fd) }
   }
   async function syncTree(version, manifest) {
     const dirs = new Set([version])
     for (const file of [...manifest.files.map(f => f.path), 'native-runtime.manifest.json']) {
-      packagePath(file); const p = join(version, file); await canonical(dirname(p))
+      packagePath(file); const p = join(version, file)
       const fd = await io.open(p, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0))
       try { await fd.chmod(file === 'native-runtime.manifest.json' ? 0o600 : manifest.files.find(f => f.path === file).executable ? 0o700 : 0o600); await fd.sync() } finally { await close(fd) }
       let d = dirname(p); while (inside(version, d)) { dirs.add(d); if (d === version) break; d = dirname(d) }
@@ -104,34 +78,20 @@ export function createNativeInstaller({ io = fs, checkCandidate = checkNativeCan
   }
   async function unlinkOwned(path, record, assertOwned) {
     await assertOwned()
-    await canonical(dirname(path))
     const fd = await io.open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-    let unverifiedUnlink = false
     try {
       const held = await fd.stat({ bigint: true }), named = await io.lstat(path, { bigint: true }), bytes = await fd.readFile()
-      if (!held.isFile() || !named.isFile() || named.isSymbolicLink() || held.nlink !== 1n || named.nlink !== 1n
+      if (!held.isFile() || !named.isFile() || named.isSymbolicLink()
         || String(held.dev) !== record.dev || String(held.ino) !== record.ino || held.dev !== named.dev || held.ino !== named.ino
         || sha256(bytes) !== record.hash) fail()
       await assertOwned()
-      const final = await io.lstat(path, { bigint: true }), finalHeld = await fd.stat({ bigint: true })
-      if (final.dev !== held.dev || final.ino !== held.ino || final.size !== held.size || final.ctimeNs !== held.ctimeNs
-        || finalHeld.dev !== held.dev || finalHeld.ino !== held.ino || finalHeld.size !== held.size || finalHeld.ctimeNs !== held.ctimeNs) fail()
       await io.unlink(path)
-      unverifiedUnlink = true
-      const after = await fd.stat({ bigint: true })
-      if (after.dev !== held.dev || after.ino !== held.ino || after.nlink !== 0n) fail()
-      unverifiedUnlink = false
-      await dirsync(dirname(path)); await assertOwned()
-    } catch (cause) {
-      if (!unverifiedUnlink) throw cause
-      poisoned = true; unknown.push({ fd, path, record, cause })
-      throw Object.assign(new Error('Native unlink identity unknown', { cause }), { closeUnknown: true })
-    } finally { if (!unverifiedUnlink) await close(fd) }
+      await dirsync(dirname(path))
+    } finally { await close(fd) }
   }
   async function checked(root) {
-    await canonical(root)
-    const c = await checkCandidate(root)
-    if (c?.status !== 'candidate-bytes-checked' || c.manifest?.platform !== platform || c.manifest.arch !== arch) fail()
+    const c = await checkCandidate(root, { runtimeOnly: true })
+    if (!['candidate-runtime-ready', 'candidate-bytes-checked'].includes(c?.status) || c.manifest?.platform !== platform || c.manifest.arch !== arch) fail()
     return c.manifest
   }
   async function verifyRecord(path, record) {
@@ -144,21 +104,25 @@ export function createNativeInstaller({ io = fs, checkCandidate = checkNativeCan
   }
   async function install(o, manifest) {
     const p = paths(o)
-    await canonical(dirname(p.version)); await canonical(dirname(p.launcher))
     for (const path of [p.version, p.launcher, p.inventory, removalReceipt(o)]) await requireAbsent(path)
     const script = launcher(o, manifest)
     await makeDir(o.prefix); await makeDir(join(o.prefix, 'versions')); await makeDir(join(o.prefix, 'bin'))
     const plan = { ...manifest, output: p.version, files: manifest.files.map(f => ({ ...f, source: join(o.candidate, packagePath(f.path)) })) }
-    await prepareCandidate(plan)
+    if (prepareCandidate !== prepareNativeCandidate) await prepareCandidate(plan)
+    else {
+      // Trial installation copies the runnable layout; release evidence stays in the candidate tool.
+      await io.mkdir(p.version, { mode: 0o700 })
+      for (const file of plan.files) {
+        const target = join(p.version, packagePath(file.path))
+        await io.mkdir(dirname(target), { recursive: true, mode: 0o700 })
+        await writeNew(target, await io.readFile(file.source), file.executable ? 0o700 : 0o600)
+      }
+      await writeNew(join(p.version, 'native-runtime.manifest.json'), JSON.stringify(manifest) + '\n', 0o600)
+    }
     await syncTree(p.version, manifest)
-    const installed = await checked(p.version)
-    const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
-      ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value
-    if (JSON.stringify(stable(installed)) !== JSON.stringify(stable(manifest))) fail()
     const records = []
     for (const file of [...manifest.files, { path: 'native-runtime.manifest.json' }]) {
-      const { dev, ino, hash, bytes } = await snapshot(join(p.version, file.path))
-      if (file.sha256 ? hash !== file.sha256 : JSON.stringify(stable(JSON.parse(bytes))) !== JSON.stringify(stable(manifest))) fail()
+      const { dev, ino, hash } = await snapshot(join(p.version, file.path))
       records.push({ path: file.path, dev, ino, hash })
     }
     await writeNew(p.launcher, script, 0o700)
@@ -175,17 +139,10 @@ export function createNativeInstaller({ io = fs, checkCandidate = checkNativeCan
     if (inv?.schemaVersion !== 1 || JSON.stringify(inv.binding) !== JSON.stringify(o) || inv.version !== p.version || !Array.isArray(inv.files)) fail()
     const manifest = await checked(p.version)
     const expected = [...manifest.files.map(f => f.path), 'native-runtime.manifest.json']
-    if (inv.files.length !== expected.length || expected.some((path, i) => inv.files[i]?.path !== path) ||
-      manifest.files.some((file, i) => file.sha256 !== inv.files[i].hash)) fail()
-    if (sha256(Buffer.from(launcher(o, manifest))) !== inv.launcher?.hash) fail()
+    if (inv.files.length !== expected.length || expected.some((path, i) => inv.files[i]?.path !== path)) fail()
     const program = [[p.launcher, inv.launcher], ...inv.files.map(r => [join(p.version, packagePath(r.path)), r])]
-    const verifyInventory = async () => {
-      for (const [path, record] of program) await verifyRecord(path, record)
-      await verifyRecord(p.inventory, invFile)
-    }
     // The prefix lock serializes cooperating maintenance only; it does not prove process exit.
-    await verifyInventory()
-    await requireAbsent(removalReceipt(o))
+    // Each original program file is checked once at its actual unlink boundary.
     for (const [path, record] of program) await unlinkOwned(path, record, assertOwned)
     const dirs = new Set([p.version])
     for (const file of expected) { let d = dirname(join(p.version, file)); while (inside(p.version, d)) { dirs.add(d); if (d === p.version) break; d = dirname(d) } }
@@ -200,11 +157,31 @@ export function createNativeInstaller({ io = fs, checkCandidate = checkNativeCan
     await assertOwned()
     return { status: 'uninstalled', release: 'blocked', scope: 'program-files-only' }
   }
+  async function checkLock(record) {
+    const current = await io.lstat(record.path, { bigint: true })
+    if (!current.isFile() || String(current.dev) !== record.proof.dev || String(current.ino) !== record.proof.ino) fail()
+  }
+  async function releaseLock(record) {
+    try { await checkLock(record) } catch (error) {
+      if (error.code === 'ENOENT') return
+      throw error
+    }
+    await io.unlink(record.path)
+  }
   async function maintain(action, options) {
-    if (pending || poisoned) fail()
+    if (pending) fail()
     const o = normalize(options); if (platform !== 'linux') fail()
     const operation = Promise.resolve().then(async () => {
-      await verifyRoots(o, action)
+      for (const record of heldLocks) {
+        if (record.path !== join(o.prefix, '.native-maintenance.lock')) continue
+        if (!record.proof) {
+          const st = await record.fd.stat({ bigint: true })
+          record.proof = { dev: String(st.dev), ino: String(st.ino) }
+          await close(record.fd)
+        }
+        await releaseLock(record)
+        heldLocks.delete(record)
+      }
       const manifest = action === 'uninstall' ? undefined : await checked(o.candidate)
       if (action === 'uninstall') {
         const prefix = await io.lstat(o.prefix); if (!prefix.isDirectory() || prefix.isSymbolicLink()) fail()
@@ -215,24 +192,21 @@ export function createNativeInstaller({ io = fs, checkCandidate = checkNativeCan
       let result, error, closeAttempted = false
       try {
         const bytes = JSON.stringify({ installationId: o.installationId, action }) + '\n'
-        await fd.writeFile(bytes); await fd.sync(); const st = await fd.stat({ bigint: true })
-        record.proof = { dev: String(st.dev), ino: String(st.ino), hash: sha256(Buffer.from(bytes)) }
+        const st = await fd.stat({ bigint: true })
+        record.proof = { dev: String(st.dev), ino: String(st.ino) }
+        await fd.writeFile(bytes); await fd.sync()
         closeAttempted = true; await close(fd); await dirsync(o.prefix)
-        const assertOwned = async () => {
-          try { await verifyRecord(lockPath, record.proof) }
-          catch (cause) { poisoned = true; throw cause }
-        }
+        const assertOwned = () => checkLock(record)
         result = await (action === 'uninstall' ? uninstall(o, assertOwned) : install(o, manifest))
       } catch (cause) {
-        if (!closeAttempted) { try { closeAttempted = true; await close(fd) } catch (closing) { poisoned = true; unknown.push({ cause, closing }) } }
-        if (cause?.closeUnknown === true) poisoned = true; error = cause
+        if (!closeAttempted && record.proof) { try { closeAttempted = true; await close(fd) } catch (closing) { error = closing } }
+        error ??= cause
       }
-      if (!poisoned && record.proof) {
-        try { await unlinkOwned(lockPath, record.proof, async () => {}); heldLocks.delete(record) }
-        catch (cause) { poisoned = true; error ??= cause }
+      if (record.proof) {
+        try { await releaseLock(record); heldLocks.delete(record) }
+        catch (cause) { error ??= cause }
       }
       if (error) throw error
-      if (poisoned) fail()
       return result
     })
     pending = operation

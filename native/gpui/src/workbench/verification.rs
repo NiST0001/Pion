@@ -34,6 +34,7 @@ pub struct VerificationPanel {
     state: BusinessPanelState, control: BusinessPanelState, palette: NativePalette,
     runs: Vec<Row>, plan: Vec<String>, notice: String, confirmation: Option<Rc<Confirmation>>,
     output_run: Option<String>, policy: Option<Policy>,
+    display_dirty: bool,
 }
 impl EventEmitter<BusinessRequest> for VerificationPanel {}
 fn bounded(value: &Value, max: usize) -> Option<String> {
@@ -77,7 +78,7 @@ impl VerificationPanel {
         Self { state: BusinessPanelState::new(DOMAIN, tickets.clone()), control: BusinessPanelState::new(DOMAIN, tickets),
             palette: NativePalette::default(), runs: Vec::new(), plan: Vec::new(),
             notice: String::new(), confirmation: None,
-            output_run: None, policy: None }
+            output_run: None, policy: None, display_dirty: false }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         let prior = self.state.scope();
@@ -90,6 +91,17 @@ impl VerificationPanel {
         self.control.set_scope(scope.clone()); self.state.set_scope(scope); cx.notify();
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
+    pub fn display_invalidated(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        if epoch == self.state.scope().epoch { self.display_dirty = true; cx.notify(); }
+    }
+    fn take_display_recovery(&mut self) -> Option<BusinessRequest> {
+        if !self.display_dirty || !self.ready() || self.state.busy() { return None; }
+        self.display_dirty = false;
+        self.state.request("verification.list", json!({}))
+    }
+    pub fn advance_display_recovery(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.take_display_recovery() { cx.emit(request); cx.notify(); }
+    }
     fn lane(&self, operation: &str) -> &BusinessPanelState {
         if operation == "verification.cancel" { &self.control } else { &self.state }
     }
@@ -139,6 +151,7 @@ impl VerificationPanel {
         let Some(reply) = self.state.receive(response).or_else(|| self.control.receive(response)) else { return; };
         if !reply.current { cx.notify(); return; }
         if reply.error { self.notice = "请求失败；保留原记录，执行与收尾状态须重新核对".into(); cx.notify(); return; }
+        if reply.operation_completed() { self.notice.clear(); cx.notify(); return; }
         let Some(target) = self.state.scope().target.clone() else { return; };
         let payload = reply.payload;
         let valid = match reply.operation.as_str() {
@@ -173,6 +186,7 @@ impl VerificationPanel {
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) { self.state.rejected(ticket); self.control.rejected(ticket); self.notice = "传输未准入；原记录保留".into(); cx.notify(); }
     pub fn closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         self.state.owner_closed(epoch); self.control.owner_closed(epoch);
+        if self.state.scope().epoch == epoch { self.display_dirty = false; }
         if self.state.scope().epoch == epoch {
             let mut scope = self.state.scope().clone();
             scope.active = false;
@@ -352,6 +366,35 @@ impl Render for VerificationPanel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_hint_reads_only_list_and_keeps_one_trailing_attempt() {
+        use super::*;
+        let tickets = Rc::new(Cell::new(0));
+        let mut pane = VerificationPanel {
+            state: BusinessPanelState::new(DOMAIN, tickets.clone()),
+            control: BusinessPanelState::new(DOMAIN, tickets), palette: NativePalette::default(),
+            runs: vec![], plan: vec![], notice: String::new(), confirmation: None,
+            output_run: None, policy: None, display_dirty: true,
+        };
+        let scope = BusinessScope { epoch: 7, selection: 3,
+            target: Some(ConversationTarget::new_session("/project".into())), active: false };
+        pane.state.set_scope(scope.clone());
+        assert!(pane.take_display_recovery().is_none());
+        assert!(pane.display_dirty);
+        pane.state.set_scope(BusinessScope { active: true, ..scope });
+        let first = pane.take_display_recovery().unwrap();
+        assert_eq!(first.params["operation"], "verification.list");
+        assert_eq!(first.params["target"], pane.state.scope().target.as_ref().unwrap().wire(3));
+        pane.display_dirty = true;
+        assert!(pane.take_display_recovery().is_none());
+        assert!(pane.display_dirty);
+        pane.state.rejected(first.ticket);
+        let trailing = pane.take_display_recovery().unwrap();
+        assert_eq!(trailing.params["operation"], "verification.list");
+        pane.state.rejected(trailing.ticket);
+        assert!(pane.take_display_recovery().is_none());
+        assert!(!pane.display_dirty);
+    }
     use super::*;
     use crate::agent_wire::AgentMethod;
 

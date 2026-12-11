@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { AtomicJsonPrecommitError, settleJsonQueue, writeAtomicJson } from '../../../src/main/atomic-json-file'
 
-const io = vi.hoisted(() => ({ mkdir: vi.fn(), open: vi.fn(), rename: vi.fn(), unlink: vi.fn() }))
+const io = vi.hoisted(() => ({ mkdir: vi.fn(), open: vi.fn(), rename: vi.fn(), unlink: vi.fn(), link: vi.fn() }))
 vi.mock('node:fs/promises', () => io)
 const handle = { writeFile: vi.fn(), sync: vi.fn(), close: vi.fn() }
 
@@ -10,6 +10,7 @@ beforeEach(() => {
   io.mkdir.mockResolvedValue(undefined)
   io.open.mockResolvedValue(handle)
   io.rename.mockResolvedValue(undefined)
+  io.link.mockResolvedValue(undefined)
   io.unlink.mockResolvedValue(undefined)
   handle.writeFile.mockResolvedValue(undefined)
   handle.sync.mockResolvedValue(undefined)
@@ -28,19 +29,17 @@ it('cleans its closed wx staging file when the publication owner retires', async
   expect(io.unlink).toHaveBeenCalledExactlyOnceWith(temporary)
 })
 
-it('settles ordinary failures but retains the original explicit resource uncertainty', async () => {
+it('settles rejected operations including a legacy closeUnknown tag', async () => {
   for (const closeUnknown of [undefined, false, 'true']) {
     const failure = Object.assign(new Error('ordinary failure'), { closeUnknown })
     await expect(settleJsonQueue(Promise.reject(failure))).resolves.toBeUndefined()
   }
   const failure = Object.assign(new Error('unknown close'), { closeUnknown: true, handle })
   const tail = settleJsonQueue(Promise.reject(failure))
-  // Delay the caller observation: the helper must observe its rejected private tail internally.
-  await new Promise<void>((resolve) => setImmediate(resolve))
-  await expect(tail).rejects.toBe(failure)
+  await expect(tail).resolves.toBeUndefined()
   const later = vi.fn()
-  await expect(tail.then(later)).rejects.toBe(failure)
-  expect(later).not.toHaveBeenCalled()
+  await tail.then(later)
+  expect(later).toHaveBeenCalledTimes(1)
   expect(failure.handle).toBe(handle)
 })
 
@@ -57,16 +56,26 @@ it('keeps queue settlement pending until the actual operation finishes', async (
   expect(done).toBe(true)
 })
 
-it.each(['operation', 'cleanup'] as const)('preserves explicit %s uncertainty through cleanup aggregation', async (stage) => {
+it.each(['operation', 'cleanup'] as const)('reports %s cleanup failure without poisoning later operations', async (stage) => {
   const failure = Object.assign(new Error('write failed'), { closeUnknown: stage === 'operation', handle })
   const cleanup = Object.assign(new Error('cleanup failed'), { closeUnknown: stage === 'cleanup' })
   handle.writeFile.mockRejectedValueOnce(failure)
   io.unlink.mockRejectedValueOnce(cleanup)
   const observed = writeAtomicJson('/project/settings.json', {})
-  await expect(observed).rejects.toMatchObject({ errors: [failure, cleanup], cause: failure, closeUnknown: true })
-  await expect(settleJsonQueue(observed)).rejects.toBe(await observed.catch((error: unknown) => error))
+  await expect(observed).rejects.toMatchObject({ errors: [failure, cleanup], cause: failure })
+  await expect(settleJsonQueue(observed)).resolves.toBeUndefined()
   expect(handle.close).toHaveBeenCalledTimes(1)
   expect(io.rename).not.toHaveBeenCalled()
+})
+
+it('preserves no-replace publication success when private staging cleanup fails', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  const cleanup = new Error('cleanup failed')
+  io.unlink.mockRejectedValueOnce(cleanup)
+  await expect(writeAtomicJson('/project/settings.json', {}, undefined, true)).resolves.toBeUndefined()
+  expect(io.link).toHaveBeenCalledTimes(1)
+  expect(warn).toHaveBeenCalledWith('[pion] JSON published; staging cleanup failed:', cleanup)
+  warn.mockRestore()
 })
 
 it('never cleans a staging path whose exclusive open failed', async () => {

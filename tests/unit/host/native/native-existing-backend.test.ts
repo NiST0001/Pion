@@ -33,10 +33,11 @@ function harness() {
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
     backendPool: pool, activeKey: b.backend.key, activeCwd: b.target.cwd, activeSessionPath: b.target.sessionPath,
     historyRevision: 1, sessionSelectionGeneration: 3, win, yoloSessions: new Set(), desiredModes: new Map(),
+    sessionInfoSnapshots: new WeakMap(),
     runStore: { get: (id: string) => runs.get(id), update: (id: string, update: (run: any) => void) => update(runs.get(id)) },
     projectedQueueSnapshot: vi.fn(() => []), pushQueueSnapshot: vi.fn(),
     pushRunningSessionPaths: vi.fn(), scheduleCapabilityApplications: vi.fn(),
-    dispatchNextLocalFollowUp: vi.fn(), revokeComputerUseAgent: vi.fn(), resetRunCheckpoint: vi.fn(),
+    dispatchNextLocalFollowUp: vi.fn(), resetRunCheckpoint: vi.fn(),
     syncBackendSession: vi.fn(async () => {}),
     ensureActiveBackend: vi.fn(() => { throw new Error('unexpected startup') }),
     readPersistedSessionInfo: vi.fn(() => { throw new Error('unexpected SDK open') })
@@ -104,8 +105,8 @@ describe('native exact existing backend controls with another active backend', (
     const h = harness(), wait = deferred<void>()
     h.a.client.abort.mockReturnValueOnce(wait.promise)
     const pending = h.bridge.abortNativeConversation(h.a.target, 'backend-A')
-    // Exact state validation completes before the original abort RPC is invoked.
-    await Promise.resolve(); await Promise.resolve()
+    // Stop captures the original client directly, with no preceding State RPC.
+    expect(h.a.client.getState).not.toHaveBeenCalled()
     expect(h.a.client.abort).toHaveBeenCalledTimes(1)
     expect(h.a.backend.busy).toBe(true)
     expect((h.a.backend as any).controlDispatchPromises.size).toBe(1)
@@ -119,17 +120,30 @@ describe('native exact existing backend controls with another active backend', (
     expect(h.bridge.dispatchNextLocalFollowUp).not.toHaveBeenCalled()
   })
 
-  it.each(['backend-id', 'session-id', 'quarantine', 'cleanup', 'owner'] as const)(
+  it.each(['backend-id', 'session-id', 'owner'] as const)(
     'rejects abort for %s without issuing a control RPC', async change => {
       const h = harness()
-      if (change === 'quarantine') h.bridge.quarantinedSessionPaths = new Set([h.a.target.sessionPath])
-      if (change === 'cleanup') (h.a.backend as any).historyStopFailed = true
+      if (change === 'session-id') {
+        await h.bridge.getNativeConversationState(h.a.target)
+        h.a.client.getState.mockClear()
+      }
       if (change === 'owner') h.bridge.win.isDestroyed = () => true
       const target = change === 'session-id' ? { ...h.a.target, sessionId: 'wrong' } : h.a.target
       await expect(h.bridge.abortNativeConversation(target, change === 'backend-id' ? 'backend-B' : 'backend-A')).rejects.toThrow()
       expect(h.a.client.abort).not.toHaveBeenCalled()
       expect(h.b.client.abort).not.toHaveBeenCalled()
     })
+
+  it('allows explicit Stop without a display pre-read or ordinary failure quarantine', async () => {
+    const h = harness()
+    h.a.client.getState.mockRejectedValue(new Error('display read failed'))
+    h.bridge.quarantinedSessionPaths = new Set([h.a.target.sessionPath])
+    ;(h.a.backend as any).historyStopFailed = true
+    await h.bridge.abortNativeConversation(h.a.target)
+    expect(h.a.client.abort).toHaveBeenCalledTimes(1)
+    expect(h.a.client.getState).not.toHaveBeenCalled()
+    expect(h.b.client.abort).not.toHaveBeenCalled()
+  })
 
   it.each(['edit', 'remove'] as const)('routes %s by exact existing backend without touching selection', async method => {
     const h = harness(), { request, run } = h.queue()

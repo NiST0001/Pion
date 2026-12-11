@@ -32,25 +32,26 @@ function setup(output = 'src/a.ts\0b.ts\0src/a.ts\0', result = closed) {
 }
 
 describe('native project filename candidates', () => {
-  it('requires raw strict JSON, bounded safe query, target IDs and limit', () => {
+  it('requires raw strict JSON, query format, target IDs and positive limit', () => {
     expect(parseNativeReferenceParams('references.list', raw('src', 1))).toEqual({ target, query: 'src', limit: 1 })
-    for (const value of [raw('', 41), raw('', 0), raw('\n'), raw('x'.repeat(257)),
-      raw().replace('"limit":40', '"limit":40,"limit":1'),
-      raw().replace('"sessionId":null', '"sessionId":"../bad"').replace('"sessionPath":null', '"sessionPath":"/session"'),
-      raw().replace('"selectionRevision":1', '"selectionRevision":1.0'),
-      raw().replace('"query":""', '"query":"","extra":true')]) {
+    expect(parseNativeReferenceParams('references.list', raw('x'.repeat(257), 41)).limit).toBe(41)
+    expect(parseNativeReferenceParams('references.list', raw('\n\0界😀', 41)).query).toBe('\n\0界😀')
+    for (const value of [raw('', 0), raw().replace('"limit":40', '"limit":40,"limit":1')]) {
       expect(() => parseNativeReferenceParams('references.list', value)).toThrow()
     }
     expect(() => parseNativeReferenceParams('references.list', { target, query: '', limit: 1 })).toThrow()
-    for (const path of ['../a', '/a', 'a\\b', '.git/index', 'a/./b', 'a\n.ts', 'https://host']) expect(isNativeReferencePath(path)).toBe(false)
+    for (const path of ['../a', '/a', 'a/./b', 'a\0.ts', 'https://host']) expect(isNativeReferencePath(path)).toBe(false)
+    for (const path of ['a\\b', '.git/index', 'a\n.ts']) expect(isNativeReferencePath(path)).toBe(true)
   })
-  it('uses local Git argv only; returns bounded deduplicated text and skips symlinks', async () => {
+  it('uses local Git argv only and follows candidate symlinks without repeated source proof', async () => {
     const { service, owner, run, files } = setup('link.ts\0../outside.ts\0src/a.ts\0src/a.ts\0b.ts\0')
     const response = await service.list(owner, raw('', 1), guard)
-    expect(response).toEqual({ target, query: '', entries: [{ path: 'src/a.ts', label: 'a.ts' }], truncated: true })
+    expect(response).toEqual({ target, query: '', entries: [{ path: 'link.ts', label: 'link.ts' }], truncated: true })
     expect(run.mock.calls[0][1]).toMatchObject({ executable: 'git', cwd, args: ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
       'ls-files', '--cached', '--others', '--exclude-standard', '-z'] })
-    expect((files.realpath as ReturnType<typeof vi.fn>).mock.calls.flat()).not.toContain(resolve(cwd, 'link.ts'))
+    expect((files.realpath as ReturnType<typeof vi.fn>).mock.calls.flat()).toContain(resolve(cwd, 'link.ts'))
+    expect(files.lstat).toHaveBeenCalledTimes(2)
+    expect(files.lstat).toHaveBeenCalledWith(resolve(cwd, 'link.ts'))
     await service.shutdown()
   })
   it('uses actual Git argv and preserves raw NUL separators through CommandRunner until real close', async () => {
@@ -74,12 +75,12 @@ describe('native project filename candidates', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
-  it('fails closed for changed cwd identity and stale owner guards', async () => {
+  it('keeps ordinary listing independent from repeated cwd stamps and honors stale owner guards', async () => {
     const { service, owner, run, replaceRoot } = setup()
     run.mockImplementationOnce(async (_id, _spec, chunk) => {
       chunk({ stream: 'stdout', text: 'a.ts\0' }); replaceRoot(); return closed
     })
-    await expect(service.list(owner, raw(), guard)).rejects.toThrow()
+    await expect(service.list(owner, raw(), guard)).resolves.toMatchObject({ entries: [{ path: 'a.ts', label: 'a.ts' }] })
     expect(() => service.list(owner, raw(), () => { throw new Error('stale') })).toThrow()
   })
   it('retirement and shutdown wait for actual runner close, and reject late results', async () => {
@@ -91,7 +92,8 @@ describe('native project filename candidates', () => {
     const rejected = expect(listing).rejects.toThrow()
     await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
     expect(service.hasPending()).toBe(true)
-    expect(() => service.list(owner, raw(), guard)).toThrow()
+    await expect(service.list(owner, raw(), guard)).resolves.toMatchObject({ target })
+    expect(run).toHaveBeenCalledTimes(2)
     let stopped = false
     const shutdown = service.shutdown().then(() => { stopped = true })
     await Promise.resolve()
@@ -101,11 +103,14 @@ describe('native project filename candidates', () => {
     await shutdown
     expect(service.hasPending()).toBe(false)
   })
-  it('retains unknown-close quarantine; a timeout alone supplies no receipt', async () => {
-    const { service, owner } = setup('', { ...closed, timedOut: true, closeReceipt: undefined })
-    await expect(service.list(owner, raw(), guard)).rejects.toThrow('closure unconfirmed')
-    expect(service.hasPending()).toBe(true)
-    await expect(service.shutdown()).rejects.toThrow('closure unconfirmed')
+  it.each(['receipt', 'rejection'])('releases a returned runner failure for explicit retry (%s)', async kind => {
+    const { service, owner, run } = setup('', { ...closed, timedOut: true, closeReceipt: undefined })
+    if (kind === 'rejection') run.mockRejectedValueOnce(new Error('runner failed'))
+    await expect(service.list(owner, raw(), guard)).rejects.toThrow(kind === 'receipt' ? 'closure unconfirmed' : 'command failed')
+    expect(service.hasPending()).toBe(false)
+    run.mockResolvedValueOnce(closed)
+    await expect(service.list(owner, raw(), guard)).resolves.toMatchObject({ entries: [] })
+    await expect(service.shutdown()).resolves.toBeUndefined()
   })
   it('reports unsupported local Git and rejects truncated streams without returning an empty success', async () => {
     const failed = setup('', { ...closed, exitCode: 128 })

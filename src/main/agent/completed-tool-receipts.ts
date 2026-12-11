@@ -9,7 +9,7 @@ export function reclaimCompletedToolReceipts(
   const retained = new Set<string>()
   const pending: string[] = []
   for (const [id, receipt] of receipts) {
-    if (receipt.state !== 'ended' || !receipt.usageConsumed || receipt.computerUseSource) pending.push(id)
+    if (receipt.state !== 'ended' || !receipt.usageConsumed) pending.push(id)
   }
   // Keep the complete parent/root dependency closure of every live receipt.
   while (pending.length) {

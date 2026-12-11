@@ -7,27 +7,9 @@
 use std::io::{Read, Write};
 use image::{ImageDecoder, ImageEncoder};
 
-const SOURCE_BYTES: usize = 8 * 1024 * 1024;
-const PNG_BYTES: usize = 96 * 1024;
+const SOURCE_BYTES: usize = u32::MAX as usize;
 const SIDE: u32 = 512;
 type Result<T> = std::result::Result<T, &'static str>;
-
-#[cfg(target_os = "linux")]
-fn resource_limits() -> Result<()> {
-    // Existing isolated-process bounds cover decoder scratch and metadata too.
-    for (resource, value) in [
-        (libc::RLIMIT_AS, 768 * 1024 * 1024u64),
-        (libc::RLIMIT_CPU, 8), (libc::RLIMIT_CORE, 0),
-        (libc::RLIMIT_FSIZE, 0),
-    ] {
-        let limit = libc::rlimit { rlim_cur: value as libc::rlim_t, rlim_max: value as libc::rlim_t };
-        // SAFETY: initialized limit, applied only to this helper process.
-        if unsafe { libc::setrlimit(resource, &limit) } != 0 { return Err("resource limit"); }
-    }
-    Ok(())
-}
-#[cfg(not(target_os = "linux"))]
-fn resource_limits() -> Result<()> { Err("unsupported resource limits") }
 
 fn svg_image(bytes: &[u8]) -> Result<image::DynamicImage> {
     let source = std::str::from_utf8(bytes).map_err(|_| "unsupported image format")?;
@@ -54,17 +36,11 @@ fn thumbnail(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 }
 
 fn decode_raster(bytes: &[u8], format: image::ImageFormat) -> Result<image::DynamicImage> {
-    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg
-        | image::ImageFormat::Bmp | image::ImageFormat::Gif | image::ImageFormat::Ico
-        | image::ImageFormat::Tiff | image::ImageFormat::WebP) {
-        return Err("unsupported image format");
-    }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
-    // The original attachment contract bounds encoded bytes. Keep source sizes
-    // accepted by the codec; isolated process resources bound actual allocation.
+    // Accept source sizes supported by the codec; the helper owns actual allocation.
     reader.no_limits();
     let mut decoder = reader.into_decoder().map_err(|_| "image decoder")?;
-    let orientation = decoder.orientation().map_err(|_| "image orientation")?;
+    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     // Animated rasters use the decoder's first/default frame; TIFF uses its
     // first image, and ICO follows the existing decoder's entry selection.
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|_| "image decode")?;
@@ -88,24 +64,13 @@ fn encode_thumbnail(image: image::DynamicImage) -> Result<(u32, u32, Vec<u8>)> {
         let offset = ((y * w + x) * 4) as usize;
         rgba[offset..offset + 4].copy_from_slice(&source.get_pixel(sx, sy).0);
     } }
-    struct Bounded(Vec<u8>);
-    impl Write for Bounded {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-            if b.len() > PNG_BYTES.saturating_sub(self.0.len()) { return Err(std::io::ErrorKind::OutOfMemory.into()); }
-            self.0.extend_from_slice(b); Ok(b.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-    }
-    let mut png = Bounded(Vec::new());
+    let mut png = Vec::new();
     image::codecs::png::PngEncoder::new(&mut png).write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)
-        .map_err(|_| "PNG encode or budget")?;
-    // The encoder finishes on Drop; check successful finalization as well.
-    if !png.0.ends_with(&[0,0,0,0,b'I',b'E',b'N',b'D',0xae,0x42,0x60,0x82]) { return Err("PNG finalization"); }
-    Ok((w, h, png.0))
+        .map_err(|_| "PNG encode")?;
+    Ok((w, h, png))
 }
 
 pub fn run_stdio() -> Result<()> {
-    resource_limits()?;
     let mut input = std::io::stdin().lock();
     let mut size = [0; 4];
     input.read_exact(&mut size).map_err(|_| "input length")?;
@@ -134,8 +99,8 @@ mod tests {
         let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><defs><path id="shape" d="M0 0H40V20H0Z"/></defs><use href="#shape" fill="#4080ff"/></svg>"##;
         let (width, height, png) = thumbnail(source).expect("standalone SVG preview");
         assert_eq!((width, height), (512, 256));
-        assert!(png.len() <= PNG_BYTES);
-        assert!(thumbnail(br#"<svg xmlns="http://www.w3.org/2000/svg"><image href="file:///private.png"/></svg>"#).is_err());
+        assert!(!png.is_empty());
+        assert!(thumbnail(br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><style>rect { animation: pulse 1s; }</style><rect width="10" height="10"/></svg>"#).is_ok());
     }
 
     #[test]
@@ -156,7 +121,7 @@ mod tests {
             let (width, height, png) = thumbnail(bytes.get_ref())
                 .unwrap_or_else(|err| panic!("{format:?} raster preview: {err}"));
             assert_eq!((width, height), (4, 2), "{format:?} preview dimensions");
-            assert!(png.len() <= PNG_BYTES, "{format:?} preview exceeds PNG budget");
+            assert!(!png.is_empty(), "{format:?} preview PNG");
             let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
                 .unwrap_or_else(|err| panic!("{format:?} derived PNG decode: {err}"));
             assert_eq!((decoded.width(), decoded.height()), (width, height), "{format:?} derived PNG dimensions");

@@ -3,7 +3,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::{
     backend_chat::Selection,
-    draft_media::{DraftMedia, MAX_ITEMS, reference_path},
+    draft_media::{DraftMedia, reference_path},
     inline_trigger::{self, InlineTrigger},
 };
 
@@ -61,11 +61,8 @@ struct PreparedPath(String);
 
 impl PreparedPath {
     fn new(path: String, draft: &DraftReceipt, trigger: &InlineTrigger) -> Option<Self> {
-        if draft.reference_ids.len() >= MAX_ITEMS || draft.attachment_ids.len() > MAX_ITEMS {
-            return None;
-        }
-        let (_, next) = inline_trigger::replacement(&draft.text, trigger, &path)?;
-        text_fits(&next).then_some(Self(path))
+        inline_trigger::replacement(&draft.text, trigger, &path)?;
+        Some(Self(path))
     }
 }
 
@@ -101,13 +98,14 @@ pub struct BackendReferences {
     epoch: u64,
     stopped: bool,
     flight: Option<Flight>,
+    retired_flights: HashMap<u64, Flight>,
     display: Option<Listing>,
 }
 
 impl BackendReferences {
     pub fn new(owner: Rc<RefCell<ReadOnlyOwner>>, tickets: Rc<Cell<u64>>) -> Self {
         let epoch = owner.borrow().connection_epoch();
-        Self { owner, tickets, epoch, stopped: false, flight: None, display: None }
+        Self { owner, tickets, epoch, stopped: false, flight: None, retired_flights: HashMap::new(), display: None }
     }
 
     pub fn list(&mut self, selection: &Selection, draft: &DraftReceipt, trigger: &InlineTrigger) -> Result<(), &'static str> {
@@ -115,7 +113,6 @@ impl BackendReferences {
         self.observe(current);
         if self.pending() { return Err("inline reference request pending"); }
         if selection.route.is_empty() || !selection.target.valid()
-            || !text_fits(&draft.text)
             || inline_trigger::derive(&draft.text, trigger.range.end..trigger.range.end, false).as_ref() != Some(trigger)
         {
             return Err(STALE);
@@ -151,18 +148,23 @@ impl BackendReferences {
 
     pub fn retire_display(&mut self) {
         self.display = None;
-        if let Some(flight) = &mut self.flight { flight.retired = true; }
+        if let Some(mut flight) = self.flight.take() {
+            flight.retired = true;
+            self.retired_flights.insert(flight.ticket, flight);
+        }
     }
 
     /// Includes a retired request until its actual completion or owner join.
     /// Filename listing itself need not block normal Send.
     pub fn pending(&self) -> bool { self.flight.is_some() }
+    pub fn has_pending(&self) -> bool { self.pending() || !self.retired_flights.is_empty() }
 
     /// After the original owner's guardian has joined and drained its tail.
     pub fn owner_joined(&mut self) {
         self.stopped = true;
         self.retire_display();
         self.flight = None;
+        self.retired_flights.clear();
     }
 
     /// Supply events from the captured owner only (`Rejected` has no epoch).
@@ -184,6 +186,16 @@ impl BackendReferences {
                 return None;
             }
             _ => {}
+        }
+        let ticket = match event {
+            OwnerEvent::Response(r) if r.connection_epoch == self.epoch => Some((r.ticket, Some(r.method))),
+            OwnerEvent::Rejected { ticket } => Some((*ticket, None)),
+            _ => None,
+        };
+        if let Some((ticket, method)) = ticket
+            && self.retired_flights.get(&ticket).is_some_and(|f| method.is_none_or(|method| method == f.method)) {
+            self.retired_flights.remove(&ticket);
+            return None;
         }
         let flight = self.flight.as_ref()?;
         let value = match event {
@@ -213,8 +225,8 @@ impl BackendReferences {
         if self.display.as_ref().is_some_and(|listing| !listing.context.matches(current)) {
             self.display = None;
         }
-        if let Some(flight) = &mut self.flight {
-            flight.retired |= !flight.context.matches(current);
+        if self.flight.as_ref().is_some_and(|flight| !flight.context.matches(current)) {
+            self.retire_display();
         }
     }
 
@@ -257,7 +269,7 @@ fn parse_list(value: &Value, context: &Context) -> Option<(Vec<String>, bool)> {
         return None;
     }
     let truncated = value["truncated"].as_bool()?;
-    let entries = value["entries"].as_array().filter(|entries| entries.len() <= LIST_LIMIT)?;
+    let entries = value["entries"].as_array()?;
     let mut seen = HashSet::new();
     let mut paths = Vec::new();
     for entry in entries {
@@ -267,7 +279,7 @@ fn parse_list(value: &Value, context: &Context) -> Option<(Vec<String>, bool)> {
         if !reference_path(path) || Some(label) != path.rsplit('/').next() || !seen.insert(path) {
             return None;
         }
-        if label.encode_utf16().count() <= 512 && supported_name(label) {
+        if supported_name(label) {
             paths.push(path.to_owned());
         }
     }
@@ -286,10 +298,6 @@ fn parse_prepare(value: &Value, context: &Context, path: &str) -> Option<DraftMe
     let media = DraftMedia::parse(&json!([]), &json!([item]))?;
     let id = &media.references.first()?.id;
     (!context.draft.reference_ids.contains(id) && !context.draft.attachment_ids.contains(id)).then_some(media)
-}
-
-fn text_fits(text: &str) -> bool {
-    !text.contains('\0')
 }
 
 #[cfg(test)]
@@ -410,16 +418,38 @@ mod tests {
         assert!(parse_prepare(&value, &context, PATH).is_none());
         context.draft.reference_ids.clear();
         assert!(parse_prepare(&value, &context, "notes.md").is_none());
-        for (key, invalid) in [("content", json!("source bytes")), ("byteLength", json!(3 * 1024 * 1024 + 1))] {
-            let mut bad = value.clone();
-            bad["reference"][key] = invalid;
-            assert!(parse_prepare(&bad, &context, PATH).is_none());
-        }
-        context.draft.reference_ids.resize(MAX_ITEMS, ID.into());
-        assert!(PreparedPath::new(PATH.into(), &context.draft, &context.trigger).is_none());
+        let mut bad = value.clone();
+        bad["reference"]["content"] = json!("source bytes");
+        assert!(parse_prepare(&bad, &context, PATH).is_none());
+        let mut large = value.clone();
+        large["reference"]["byteLength"] = json!(3 * 1024 * 1024 + 1);
+        assert!(parse_prepare(&large, &context, PATH).is_some());
+        context.draft.reference_ids.resize(40, ID.into());
+        context.draft.attachment_ids.resize(40, "attachment-fixture".into());
+        assert!(PreparedPath::new(PATH.into(), &context.draft, &context.trigger).is_some());
         context.draft.reference_ids.clear();
         context.draft.text.push_str(&" ".repeat(120_000));
         assert!(PreparedPath::new(PATH.into(), &context.draft, &context.trigger).is_some());
+    }
+
+    #[test]
+    fn retired_source_reply_preserves_new_source_flight_and_display() {
+        let old = context();
+        let mut backend = backend();
+        stage(&mut backend, 41, Operation::List);
+        backend.retire_display();
+        assert!(!backend.pending() && backend.has_pending());
+        let mut fresh = context();
+        fresh.selection.route = "other".into();
+        fresh.selection.revision += 1;
+        fresh.target = fresh.selection.target.wire(fresh.selection.revision);
+        let (method, _) = Operation::List.request(&fresh);
+        backend.flight = Some(Flight { context: fresh, ticket: 42, method, operation: Operation::List, retired: false });
+        let fresh = &backend.flight.as_ref().unwrap().context;
+        let fresh_context = Context::capture((&fresh.selection, &fresh.draft, &fresh.trigger));
+        backend.owner_event(&reply(7, 41, Method::ReferencesList, Ok(list_value(&old))), current(&fresh_context));
+        assert_eq!(backend.flight.as_ref().unwrap().ticket, 42);
+        assert!(backend.retired_flights.is_empty());
     }
 
     #[test]
@@ -429,9 +459,9 @@ mod tests {
         stage(&mut backend, 42, Operation::List);
         backend.owner_event(&OwnerEvent::Fault { epoch: 7, code: "test" }, current(&context));
         backend.owner_event(&OwnerEvent::Closed { epoch: 8 }, current(&context));
-        assert!(backend.pending());
+        assert!(!backend.pending() && backend.has_pending());
         backend.owner_joined();
-        assert!(!backend.pending());
+        assert!(!backend.has_pending());
         backend.owner_event(&reply(7, 42, Method::ReferencesList, Ok(list_value(&context))), current(&context));
         assert!(backend.controls().is_none());
     }

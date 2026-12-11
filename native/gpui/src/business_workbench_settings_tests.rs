@@ -1,0 +1,87 @@
+//! Actual mounted settings entities; transport is an in-memory envelope sink.
+use super::*;
+use gpui::{AnyWindowHandle, WindowOptions, WindowBounds, bounds, size};
+use std::cell::RefCell;
+
+struct Mounted {
+    workbench: Entity<BusinessWorkbench>,
+    _subscription: Subscription,
+}
+impl Render for Mounted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.workbench.clone())
+    }
+}
+
+#[test]
+fn settings_headless_mount_navigation_reads_and_input_gate() {
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let mut mounted = None;
+        let win = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds(gpui::point(px(0.), px(0.)), size(px(680.), px(480.))))),
+            ..Default::default()
+        }, |window, cx| cx.new(|cx| {
+            let auth = cx.new(|cx| crate::backend_interactions::InteractionPanel::new(window, cx));
+            let workbench = cx.new(|cx| BusinessWorkbench::new(Rc::new(Cell::new(0)), auth, window, cx));
+            let requests = Rc::new(RefCell::new(Vec::new()));
+            let sink = requests.clone();
+            let subscription = cx.subscribe(&workbench, move |_, _, request: &BusinessRequest, _| sink.borrow_mut().push(request.clone()));
+            mounted = Some((workbench.clone(), requests.clone()));
+            Mounted { workbench, _subscription: subscription }
+        })).unwrap();
+        let (workbench, requests) = mounted.unwrap();
+        cx.to_async().spawn(async move |cx| {
+            macro_rules! step { ($body:expr) => { cx.update($body) }; }
+            macro_rules! draw { () => { step!(|cx| AnyWindowHandle::from(win).update(cx, |_, window, cx| { window.draw(cx).clear(cx); assert!(window.viewport_size().width > px(0.) && window.viewport_size().height > px(0.)); }).unwrap()) }; }
+            let scope = BusinessScope { target: Some(pion_native_dev::conversation_state::ConversationTarget::new_session("/fixture".into())), epoch: 7, selection: 1, active: true };
+            step!(|cx| workbench.update(cx, |p, cx| p.set_scope(scope.clone(), cx)));
+            for (page, domain, operation) in [
+                (Destination::General, "preferences", "read"),
+                (Destination::Session, "preferences", "session.read"),
+                (Destination::Appearance, "preferences", "read"),
+                (Destination::Models, "models", "snapshot"),
+                (Destination::Providers, "models", "snapshot"),
+                (Destination::Subagents, "models", "snapshot"),
+                (Destination::Capabilities, "capabilities", "snapshot"),
+                (Destination::Security, "capabilities", "trust.get"),
+                (Destination::Questions, "capabilities", "question.get"),
+                (Destination::Notifications, "notifications", "settings"),
+                (Destination::Plugins, "plugins", "snapshot"),
+                (Destination::Usage, "usage", "settings"),
+                (Destination::About, "preferences", "about"),
+                (Destination::Diagnostics, "preferences", "diagnostics.read"),
+            ] {
+                requests.borrow_mut().clear();
+                step!(|cx| workbench.update(cx, |p, cx| p.set_destination(Some(page), cx)));
+                draw!();
+                assert!(requests.borrow().iter().any(|r| r.params["domain"] == domain && r.params["operation"] == operation), "{page:?}: {:?}", requests.borrow());
+                assert!(requests.borrow().iter().all(settings_read), "category opening only emits reads");
+                let before = requests.borrow().len();
+                let preferences = step!(|cx| workbench.read(cx).preferences.clone());
+                step!(|cx| workbench.update(cx, |p, cx| { p.set_input_enabled(false, cx); p.set_scope(scope.clone(), cx); p.set_input_enabled(true, cx); }));
+                draw!();
+                assert_eq!(requests.borrow().len(), before);
+                step!(|cx| assert_eq!(workbench.read(cx).preferences.entity_id(), preferences.entity_id()));
+                // Independent initial reads may continue after another lane fails;
+                // the failed operation itself must stay settled without a retry.
+                let mut failed = std::collections::BTreeSet::new();
+                let mut operations = std::collections::BTreeSet::new();
+                loop {
+                    let next = requests.borrow().iter().find(|request| !failed.contains(&request.ticket)).cloned();
+                    let Some(request) = next else { break; };
+                    let operation = (request.params["domain"].as_str().unwrap().to_owned(), request.params["operation"].as_str().unwrap().to_owned());
+                    assert!(operations.insert(operation), "{page:?}: failed operation was resent: {request:?}");
+                    failed.insert(request.ticket);
+                    let response = Response { id: request.ticket, ticket: request.ticket, connection_epoch: 7,
+                        method: request.method, result: Err("fixture read failure".into()) };
+                    step!(|cx| workbench.update(cx, |p, cx| p.receive(&response, cx)));
+                }
+                let settled = requests.borrow().len();
+                draw!();
+                assert_eq!(requests.borrow().len(), settled, "{page:?}: settled reads stay quiet");
+            }
+            step!(|cx| cx.quit());
+        }).detach();
+    });
+}

@@ -7,7 +7,7 @@ use pion_raytrace_lab::glass_surface::{ChatGlassSurface, GlassSurface};
 
 use crate::chat_view::measure_local_glass;
 
-pub(crate) const MAX_LAYERS: usize = 64;
+pub(crate) const MAX_LAYERS: usize = gpui_wgpu::UnderlayFrame::MAX_GLASS_LAYERS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SurfaceLevel { Base, Raised, BodyRaised, TranscriptRaised, BodyTranscriptRaised }

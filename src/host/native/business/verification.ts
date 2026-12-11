@@ -1,5 +1,5 @@
 import { isAbsolute, resolve } from 'node:path'
-import type { NativeBusinessDomain } from './types'
+import type { NativeBusinessDomain, NativeBusinessWriteCompleted } from './types'
 import type { VerificationService } from '../../../main/verification'
 import type { VerificationRun } from '../../../shared/operations'
 import {
@@ -28,7 +28,7 @@ export function createNativeP4VerificationDomain(ports: NativeP4VerificationPort
     operations: nativeP4VerificationOperations,
     parse: parseNativeP4VerificationArgs,
     retire() { retired = true },
-    async execute(operation: string, rawArgs: unknown, context: NativeP4VerificationContext): Promise<NativeP4VerificationPayload> {
+    async execute(operation: string, rawArgs: unknown, context: NativeP4VerificationContext): Promise<NativeP4VerificationPayload | NativeBusinessWriteCompleted> {
       const { target, intentRevision } = context
       const assertCurrent = () => { context.assertCurrent(); if (retired) throw new Error('Verification owner retired') }
       assertCurrent()
@@ -57,6 +57,7 @@ export function createNativeP4VerificationDomain(ports: NativeP4VerificationPort
       const slot = `${target.cwd}\0${op === 'verification.cancel' ? `cancel:${args.id}` : op}`
       if (pending.has(slot)) throw new Error('Verification actual request is pending')
       pending.add(slot)
+      let completed = false
       try {
         check()
         let payload: NativeP4VerificationPayload
@@ -68,12 +69,13 @@ export function createNativeP4VerificationDomain(ports: NativeP4VerificationPort
             check()
             {
               const run = await verification.start(target.cwd, { kinds: args.kinds, sessionPath: target.sessionPath ?? undefined }, undefined, check)
+              completed = true
               if (run.cwd !== target.cwd || run.sessionPath !== (target.sessionPath ?? undefined)) throw new Error('Another session owns verification')
               payload = { run }; break
             }
           case 'verification.cancel':
             runSource(); check()
-            payload = { run: await verification.cancel(args.id!) }
+            payload = { run: await verification.cancel(args.id!) }; completed = true
             await verification.waitForRun?.(args.id!); break
           case 'verification.policy.get':
             if (!verification.getPolicy) throw new Error('unsupported: verification policy')
@@ -84,17 +86,20 @@ export function createNativeP4VerificationDomain(ports: NativeP4VerificationPort
             payload = { policy: await verification.setPolicy(target.cwd, {
               ...(autoRun === undefined ? {} : { autoRun }), ...(autoRepair === undefined ? {} : { autoRepair }),
               ...(maxRepairAttempts === undefined ? {} : { maxRepairAttempts }), ...(selectedKinds === undefined ? {} : { selectedKinds })
-            }, check) }; break
+            }, check) }; completed = true; break
           }
           case 'verification.repair': {
             const source = runSource()
             if (!target.sessionPath || source.state !== 'failed' || !source.repairPrompt || !ports.repair) throw new Error('Repair requires a failed run from the selected persisted session')
             const guard = () => { check(); runSource() }
-            payload = { repairRunId: await ports.repair(source, guard) }; break
+            payload = { repairRunId: await ports.repair(source, guard) }; completed = true; break
           }
         }
         assertCurrent()
         return payload
+      } catch (error) {
+        if (completed) return { operationCompleted: true }
+        throw error
       } finally {
         pending.delete(slot)
       }

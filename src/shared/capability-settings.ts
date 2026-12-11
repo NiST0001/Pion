@@ -76,7 +76,6 @@ export function capabilityEnabled(
 /** Read through get_commands only; this command must never be sent as a prompt. */
 export const CAPABILITY_RUNTIME_COMMAND = 'pion-private-capability-state'
 export const CAPABILITY_RUNTIME_SOURCE = '<inline:pion-capability-policy>'
-export const CAPABILITY_RUNTIME_MAX_CHARS = 256 * 1024
 export interface CapabilityRuntimeNotice {
   version: 1
   revision: number

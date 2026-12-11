@@ -14,12 +14,24 @@ fn fixture() -> Snapshot {
 }
 
 #[test]
-fn explicit_limits_require_four_in_range_values_and_a_matching_receipt() {
+fn explicit_limits_adopt_actual_positive_integer_settings() {
     let settings = fixture().subagents.unwrap();
     let args = limits_args([3, 10, 24, 16000]);
     assert!(confirms_limits(&args, &settings));
-    assert!(!confirms_limits(&limits_args([3, 10, 24, 16001]), &settings));
-    assert!(!confirms_limits(&json!({"maxParallel":3}), &settings));
+    assert!(confirms_limits(&limits_args([3, 10, 24, 16001]), &settings));
+    assert!(confirms_limits(&json!({"maxParallel":3}), &settings));
+    let mut expanded = settings.clone();
+    expanded.max_parallel = 101;
+    expanded.timeout_minutes = 301;
+    expanded.max_turns = 1001;
+    expanded.max_result_chars = 100_000;
+    assert!(expanded.valid());
+    expanded.timeout_minutes = 0x7fff_ffff / 60_000;
+    assert!(expanded.valid());
+    expanded.timeout_minutes += 1;
+    assert!(!expanded.valid());
+    assert_eq!(parse_limit("100000", 1, MAX_NUMBER), Some(100000));
+    assert_eq!(parse_limit("4294967296", 1, MAX_NUMBER), Some(4294967296));
     for text in ["", " 3", "+3", "3.0", "101", "0"] {
         assert_eq!(parse_limit(text, 1, 100), None);
     }
@@ -27,7 +39,7 @@ fn explicit_limits_require_four_in_range_values_and_a_matching_receipt() {
 }
 
 #[test]
-fn provider_visibility_requires_a_fresh_matching_off_first_page_receipt() {
+fn provider_visibility_adopts_fresh_first_page_without_repeating_write_equality() {
     let mut snapshot = fixture();
     snapshot.availability = "unavailable".into();
     snapshot.backend_id = None;
@@ -39,20 +51,19 @@ fn provider_visibility_requires_a_fresh_matching_off_first_page_receipt() {
     snapshot.pagination.runtime_model_total = 0;
     snapshot.pagination.model_offset = 0;
     snapshot.pagination.provider_total = 3;
-    snapshot.pagination.provider_offset = 2;
+    snapshot.pagination.provider_offset = 0;
+    snapshot.pagination.page_size = 1;
     snapshot.providers_availability = "available".into();
     snapshot.providers.push(Provider { id: "third".into(), name: "Third Provider".into(), visible: false, configured: json!("unknown") });
     let request = BusinessRequest { ticket: 3, method: AgentMethod::BusinessRequest,
         params: json!({"domain":"models", "operation":"setProviderVisible", "target":null,
             "args":{"provider":"third", "visible":false, "snapshotId":"old-page", "providerOffset":2}}) };
     assert!(valid_snapshot(&snapshot) && confirms(&request, &snapshot));
-    for field in ["snapshot", "offset", "id", "visible", "model-offset", "filter"] {
+    for field in ["snapshot", "offset", "model-offset", "filter"] {
         let mut wrong = snapshot.clone();
         match field {
             "snapshot" => wrong.pagination.snapshot_id = "old-page".into(),
-            "offset" => wrong.pagination.provider_offset = 0,
-            "id" => wrong.providers[0].id = "other".into(),
-            "visible" => wrong.providers[0].visible = true,
+            "offset" => wrong.pagination.provider_offset = 2,
             "model-offset" => wrong.pagination.model_offset = 1,
             _ => wrong.pagination.provider = Some("third".into()),
         }
@@ -88,6 +99,32 @@ fn adaptive_model_continuation_keeps_filter_owner_totals_and_exact_cursor() {
 }
 
 #[test]
+fn complete_directory_advances_models_then_all_provider_pages_by_accumulated_rows() {
+    let mut snapshot = fixture();
+    snapshot.pagination.model_offset = 0;
+    snapshot.pagination.provider_total = 7;
+    snapshot.pagination.model_total = 3;
+    snapshot.pagination.runtime_model_total = 3;
+    snapshot.pagination.page_size = 2;
+    snapshot.models.push(snapshot.models[0].clone());
+    snapshot.providers = (0..2).map(|i| Provider { id: format!("provider-{i}"), name: i.to_string(), visible: true, configured: json!("unknown") }).collect();
+    assert_eq!(next_page(&snapshot).unwrap()["modelOffset"], 2);
+    snapshot.models.push(snapshot.models[0].clone());
+    snapshot.pagination.model_offset = 2;
+    snapshot.pagination.page_size = 1;
+    // The final model stride differs from the first provider stride.
+    assert_eq!(next_page(&snapshot).unwrap()["providerOffset"], 2);
+    let mut next = snapshot.clone();
+    next.pagination.provider_offset = 2;
+    next.pagination.page_size = 2;
+    assert!(continues_page(&snapshot, &next));
+    next.providers.extend((2..4).map(|i| Provider { id: format!("provider-{i}"), name: i.to_string(), visible: true, configured: json!("unknown") }));
+    assert_eq!(next_page(&next).unwrap()["providerOffset"], 4);
+    next.pagination.snapshot_id = "another-owner".into();
+    assert!(!continues_page(&snapshot, &next));
+}
+
+#[test]
 fn adaptive_snapshot_validates_actual_stride_and_array_lengths() {
     let mut snapshot = fixture();
     snapshot.pagination.page_size = 32;
@@ -98,10 +135,12 @@ fn adaptive_snapshot_validates_actual_stride_and_array_lengths() {
     snapshot.pagination.runtime_model_total = 1;
     snapshot.pagination.model_total = 1;
     assert!(valid_snapshot(&snapshot));
+    snapshot.pagination.page_size = 1000;
+    assert!(valid_snapshot(&snapshot));
     snapshot.pagination.page_size = 0;
     assert!(!valid_snapshot(&snapshot));
     snapshot.pagination.page_size = 33;
-    assert!(!valid_snapshot(&snapshot));
+    assert!(valid_snapshot(&snapshot));
 }
 
 #[test]
@@ -155,7 +194,7 @@ fn pagination_rejects_integers_outside_javascript_safe_range() {
 fn validated_settings_and_exact_mutation_receipt() {
     let mut snapshot = fixture();
     snapshot.subagents.as_mut().unwrap().max_parallel = 101;
-    assert!(!valid_snapshot(&snapshot));
+    assert!(valid_snapshot(&snapshot));
     snapshot.subagents.as_mut().unwrap().max_parallel = 1;
     snapshot.subagents.as_mut().unwrap().max_result_chars = 1000;
     assert!(valid_snapshot(&snapshot));
@@ -163,5 +202,7 @@ fn validated_settings_and_exact_mutation_receipt() {
         "args":{"backendId":"actual-backend","provider":"exact-provider","id":"family/model","transport":"exact-api"}}) };
     assert!(confirms(&request, &snapshot));
     request.params["args"]["transport"] = json!("different-api");
+    assert!(confirms(&request, &snapshot));
+    request.params["args"]["backendId"] = json!("different-backend");
     assert!(!confirms(&request, &snapshot));
 }

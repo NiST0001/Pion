@@ -9,11 +9,6 @@ use pion_native_dev::{
 };
 use serde_json::{Value, json};
 
-// Bound the complete scan, including metadata discarded by the cwd filter.
-// The wire also independently bounds each payload.
-const MAX_PAGES: usize = 128;
-const MAX_ROWS: usize = 4096;
-const LIMIT: &str = "draft catalog metadata limit exceeded";
 const INVALID: &str = "invalid draft catalog page";
 
 type Outcome = Result<Vec<String>, &'static str>;
@@ -21,8 +16,6 @@ type Outcome = Result<Vec<String>, &'static str>;
 #[derive(Default)]
 struct Snapshot {
     validator: ListPages,
-    pages: usize,
-    rows: usize,
     cursor: Option<String>,
     routes: Vec<String>,
     revisions: BTreeMap<String, u64>,
@@ -30,19 +23,11 @@ struct Snapshot {
 
 impl Snapshot {
     fn accept(&mut self, cwd: &str, value: &Value) -> Result<(), &'static str> {
-        let rows = value["drafts"].as_array().ok_or(INVALID)?.len();
-        if self.pages >= MAX_PAGES || rows > MAX_ROWS - self.rows {
-            return Err(LIMIT);
-        }
+        let rows = value["drafts"].as_array().ok_or(INVALID)?;
         let (keys, next) = self.validator.accept(value).ok_or(INVALID)?;
-        self.pages += 1;
-        self.rows += rows;
-        if next.is_some() && self.pages == MAX_PAGES {
-            return Err(LIMIT);
-        }
         // ListPages verifies UUID v4, exclusive local/persisted identity, and
         // global key uniqueness. Exact cwd makes each admitted UUID unique here.
-        for (key, row) in keys.into_iter().zip(value["drafts"].as_array().ok_or(INVALID)?) {
+        for (key, row) in keys.into_iter().zip(rows) {
             if key.cwd != cwd { continue; }
             if let Some(id) = key.local_draft_id {
                 let route = format!("local-draft:{id}");
@@ -71,13 +56,14 @@ pub struct DraftCatalog {
     cwd: String,
     snapshot: Option<Snapshot>,
     pending: Option<PageReceipt>,
+    refresh_after_pending: bool,
     revisions: BTreeMap<String, u64>,
 }
 
 impl DraftCatalog {
     /// Construct once per actual owner, using its fixed workspace cwd and epoch.
     pub fn new(epoch: u64, cwd: String) -> Self {
-        Self { epoch, cwd, snapshot: Some(Snapshot::default()), pending: None, revisions: BTreeMap::new() }
+        Self { epoch, cwd, snapshot: Some(Snapshot::default()), pending: None, refresh_after_pending: false, revisions: BTreeMap::new() }
     }
 
     pub(crate) fn cwd(&self) -> &str { &self.cwd }
@@ -85,6 +71,21 @@ impl DraftCatalog {
     pub(crate) fn revision(&self, cwd: &str, route: &str) -> Option<u64> {
         if cwd != self.cwd { return None; }
         self.revisions.get(route).copied()
+    }
+
+    /// Explicit refresh/new directory intent. Keep the adopted directory until
+    /// a complete replacement arrives, and let an old wire request settle first.
+    pub fn refresh(&mut self) {
+        self.refresh_after_pending = self.pending.is_some();
+        self.snapshot = if self.refresh_after_pending { None } else { Some(Snapshot::default()) };
+    }
+
+    fn settle_page(&mut self) -> bool {
+        self.pending = None;
+        if !self.refresh_after_pending { return false; }
+        self.refresh_after_pending = false;
+        self.snapshot = Some(Snapshot::default());
+        true
     }
 
     /// Drive after forwarding the current batch of owner events. At most one
@@ -121,7 +122,9 @@ impl DraftCatalog {
         if owner_epoch != self.epoch { return None; }
         match event {
             OwnerEvent::Fault { epoch, .. } if *epoch == self.epoch => {
-                self.snapshot.take().map(|_| Err("draft catalog owner fault"))
+                let scanning = self.snapshot.is_some();
+                self.retire();
+                scanning.then_some(Err("draft catalog owner fault"))
             }
             OwnerEvent::Closed { epoch } if *epoch == self.epoch => {
                 self.retire();
@@ -129,12 +132,12 @@ impl DraftCatalog {
                 None
             }
             OwnerEvent::Rejected { ticket } if self.owns_ticket(*ticket) => {
-                self.pending = None;
+                if self.settle_page() { return None; }
                 self.snapshot.take().map(|_| Err("draft catalog request rejected"))
             }
             OwnerEvent::Response(reply) if reply.connection_epoch == self.epoch
                 && reply.method == AgentMethod::DraftsList && self.owns_ticket(reply.ticket) => {
-                self.pending = None;
+                if self.settle_page() { return None; }
                 let mut snapshot = self.snapshot.take()?;
                 let result: Outcome = match &reply.result {
                     Ok(value) => match snapshot.accept(&self.cwd, value) {
@@ -162,7 +165,10 @@ impl DraftCatalog {
 
     /// Stop admission/publication before shutdown. A submitted page still holds
     /// its receipt until exact response/rejection or matching actual Closed.
-    pub fn retire(&mut self) { self.snapshot = None; }
+    pub fn retire(&mut self) {
+        self.snapshot = None;
+        self.refresh_after_pending = false;
+    }
 
     #[cfg(test)]
     fn is_pending(&self) -> bool { self.pending.is_some() }
@@ -206,6 +212,30 @@ mod tests {
         assert_eq!(catalog.revision("/work", &format!("local-draft:{FIRST}")), Some(1));
         assert_eq!(catalog.revision("/work/", &format!("local-draft:{FIRST}")), None);
         assert_eq!(catalog.handle_event(7, &final_page), None);
+    }
+
+    #[test]
+    fn failed_page_keeps_old_directory_until_explicit_refresh_completes() {
+        let mut catalog = DraftCatalog::new(7, "/work".into());
+        let route = format!("local-draft:{FIRST}");
+        catalog.revisions.insert(route.clone(), 3);
+        catalog.pending = Some(PageReceipt { ticket: 23, cursor: None });
+        assert!(matches!(catalog.handle_event(7, &reply(23, json!({}))), Some(Err(_))));
+        assert!(catalog.snapshot.is_none(), "ticks have no scan to retry");
+        assert_eq!(catalog.revision("/work", &route), Some(3));
+        catalog.refresh();
+        catalog.pending = Some(PageReceipt { ticket: 24, cursor: None });
+        catalog.refresh();
+        assert!(catalog.is_pending());
+        assert!(catalog.snapshot.is_none());
+        assert_eq!(catalog.handle_event(7, &reply(23, json!({}))), None);
+        assert!(catalog.is_pending());
+        assert_eq!(catalog.handle_event(7, &reply(24, json!({}))), None);
+        assert!(catalog.snapshot.is_some());
+        catalog.pending = Some(PageReceipt { ticket: 25, cursor: None });
+        assert_eq!(catalog.handle_event(7, &reply(25, json!({"drafts":[row("/work", SECOND)], "nextCursor":null}))),
+            Some(Ok(vec![format!("local-draft:{SECOND}")])));
+        assert_eq!(catalog.revision("/work", &route), None);
     }
 
     #[test]

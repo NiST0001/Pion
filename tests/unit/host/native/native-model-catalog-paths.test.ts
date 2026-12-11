@@ -45,25 +45,18 @@ describe('public catalog library path composition', () => {
       // These fixtures prove resolution, not actual SDK catalog compatibility.
     } finally { await rm(root, { recursive: true, force: true }) }
   })
-  it('rejects version and source mismatch on explicit read before SDK module execution', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'pion-catalog-pin-'))
+  it('uses actual metadata exports without whole-source or version pin prechecks', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-catalog-exports-'))
     try {
       const codingRoot = join(root, 'coding'), aiRoot = join(root, 'ai'), agentDir = join(root, 'agent')
-      await Promise.all([mkdir(codingRoot), mkdir(join(aiRoot, 'dist/providers'), { recursive: true }), mkdir(agentDir)])
+      await Promise.all([mkdir(join(codingRoot, 'dist/core'), { recursive: true }), mkdir(join(aiRoot, 'dist/providers'), { recursive: true }), mkdir(agentDir)])
       await writeFile(join(agentDir, 'auth.json'), 'private sentinel remains untouched')
-      const codingManifest = (version: string, name = '@earendil-works/pi-coding-agent') => writeFile(join(codingRoot, 'package.json'), JSON.stringify({ name, version }))
-      const aiManifest = (version: string) => writeFile(join(aiRoot, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-ai', version }))
-      await codingManifest('0.0.0')
-      await aiManifest('1.4.0')
+      for (const path of [codingRoot, aiRoot]) await writeFile(join(path, 'package.json'), JSON.stringify({ type: 'module', version: 'unlisted-version' }))
+      for (const path of [join(aiRoot, 'dist/providers/all.js'), join(codingRoot, 'dist/core/model-config.js'), join(codingRoot, 'dist/core/provider-composer.js')]) {
+        await writeFile(path, 'export const metadataFixture = true')
+      }
       const catalog = createNativeModelCatalog({ agentDir, fixedPaths: { codingRoot, aiRoot } })
-      await expect(catalog.read()).rejects.toThrow('version unsupported')
-      await codingManifest('1.5.2')
-      await expect(catalog.read()).rejects.toThrow('version unsupported or mismatched')
-      await codingManifest('1.4.0', 'unexpected-package')
-      await expect(catalog.read()).rejects.toThrow('package identity mismatch')
-      await codingManifest('1.4.0')
-      await writeFile(join(aiRoot, 'dist/providers/all.js'), "throw new Error('hash rejection precedes execution')")
-      await expect(catalog.read()).rejects.toThrow('source mismatch')
+      await expect(catalog.read()).rejects.toThrow('exports unsupported')
       expect(await readFile(join(agentDir, 'auth.json'), 'utf8')).toBe('private sentinel remains untouched')
       await catalog.shutdown()
     } finally { await rm(root, { recursive: true, force: true }) }

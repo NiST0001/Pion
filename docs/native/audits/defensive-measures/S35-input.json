@@ -1,0 +1,467 @@
+{
+  "id": "S35",
+  "name": "Rust项目树目录菜单整理",
+  "files": [
+    {
+      "file": "native/gpui/src/sidebar/favorites.rs",
+      "lines": 102,
+      "sha256": "8b1a7e1e8c1e205395ba9da7d20895139d0497e41eea3987c3b1f62f30350f9c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 102,
+      "candidates": [
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.tree.backend_project() != Some(projection.cwd.as_str()) { return false; }"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if state.projection == projection && state.targets == targets { return false; }"
+        },
+        {
+          "line": 70,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let SessionKey::Backend { project, route } = key else { return None; };"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.tree.backend_project() != Some(project.as_ref()) || state.projection.cwd != project.as_ref() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/organizer.rs",
+      "lines": 131,
+      "sha256": "0f3811419e4a84eba6794e7cb424ef7e32a2c1298be4ef16bfab7afb56e250ec",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 131,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/sidebar/pending_navigation.rs",
+      "lines": 168,
+      "sha256": "2306a611a65e73625e547accb2dffa0197f42e8abe0b0dba705d03c3158f3ad9",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 168,
+      "candidates": [
+        {
+          "line": 77,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "} else if let Some(token) = self.last_token.checked_add(1) {"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn retire(&mut self) {"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/pending_view.rs",
+      "lines": 212,
+      "sha256": "a1efd56aad6f62f99c26011ab4abfc42dbdde98da6d8e78525e034d11cf11c96",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 212,
+      "candidates": [
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.tree.is_backend() || self.motion.mode() != SidebarMode::Sessions || layout.footer_height < 22. { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/project.rs",
+      "lines": 710,
+      "sha256": "34859b10b1b9ba6ad328a9336cb0dcd8048127be12d5f1b31f3567973996ce5a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 710,
+      "candidates": [
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.warm_search { return false; }"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !enabled { fades.clear(); return false; }"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (self.project.catalog_notice, self.project.catalog_refresh_enabled) == (status, enabled) { return false; }"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.project_dialog_open() { return false; }"
+        },
+        {
+          "line": 394,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(key) = self.tree.new_draft() else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/project/dialogs.rs",
+      "lines": 301,
+      "sha256": "341b6f150fc1ef42ec29485b68af5f6b98d8f0f34e0370e858346c70caac745d",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 301,
+      "candidates": [
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(archive) = self.project.modal.current.as_mut().and_then(|m| m.archive.as_mut()) else { return false; };"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(modal) = self.project.modal.current.as_ref() else { glass.set(None); return None; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/project/visible_action.rs",
+      "lines": 83,
+      "sha256": "7f36e9434faa267b5c89dacd23dc34d5b37a5e186de950a811748203726872dd",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 83,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui/src/sidebar/session_menu.rs",
+      "lines": 306,
+      "sha256": "bc1f79b0544d7ca922bb5d48d4087e3a2e534f6b0304fa8e4525f507f242e47f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 306,
+      "candidates": [
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Row::Session { key, .. } = row else { return None; };"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.tree.is_archived(key) { return None; }"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.tree.target_contains(row, &self.project.query) { return None; }"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.row_menu_allowed(window, cx) { return false; }"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(source) = self.row_menu_source(row) else { return false; };"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Row::Session { key, .. } = row else { return false; };"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if blocked && !background_draft { return false; }"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Row::Session { name, .. } = &menu.row else { return None; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/tree.rs",
+      "lines": 1058,
+      "sha256": "ddc67519990655992c4c53337383f8c2b30259c11814048bf7446010d5e76db7",
+      "excluded": null,
+      "inlineTestSpans": 6,
+      "candidateSites": 22,
+      "start": 1,
+      "end": 1058,
+      "candidates": [
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !route.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4) { return None; }"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.drafts.iter().any(|draft| draft.key == key) { return None; }"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.next_draft = self.next_draft.checked_add(1)?;"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if backend.listed == listed { return false; }"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == project) else { return false; };"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if backend.facts == next { return false; }"
+        },
+        {
+          "line": 293,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = &self.backend else { return false; };"
+        },
+        {
+          "line": 356,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(key) = key else { return false; };"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.selected.as_ref() == Some(&key) { return false; }"
+        },
+        {
+          "line": 371,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_new_draft() { return None; }"
+        },
+        {
+          "line": 386,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let id = self.next_draft.checked_add(1)?;"
+        },
+        {
+          "line": 403,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let SessionKey::Local { path, .. } = key else { return None; };"
+        },
+        {
+          "line": 409,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };"
+        },
+        {
+          "line": 412,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if backend.drafts.len() == before { return false; }"
+        },
+        {
+          "line": 469,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if active.listed { return None; }"
+        },
+        {
+          "line": 509,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 519,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };"
+        },
+        {
+          "line": 532,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };"
+        },
+        {
+          "line": 534,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if backend.organizer_paths == paths { return false; }"
+        },
+        {
+          "line": 703,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let SessionKey::Backend { route, .. } = &s.key else { return None; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/sidebar/tree/catalog.rs",
+      "lines": 252,
+      "sha256": "8e292ab67db0c6734cb9220a353c1bd91708066bc0abc3495d291abea548b24c",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 252,
+      "candidates": [
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let SessionKey::Backend { route, .. } = &session.key else { return false; };"
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if old.is_some_and(|old| old.revision >= projection.revision) { return false; }"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let SessionKey::Backend { project, route } = key else { return None; };"
+        }
+      ]
+    }
+  ]
+}

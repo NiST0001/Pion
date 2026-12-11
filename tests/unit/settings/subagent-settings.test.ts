@@ -3,35 +3,37 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SubagentSettingsStore } from '../../../src/main/subagent-settings'
-import { DEFAULT_SUBAGENT_SETTINGS, SUBAGENT_LIMITS, SUBAGENT_THINKING_LEVELS, validateSubagentModelSelection, validateSubagentSettings } from '../../../src/shared/subagents'
+import { DEFAULT_SUBAGENT_SETTINGS, SUBAGENT_SETTING_KEYS, SUBAGENT_THINKING_LEVELS, validateSubagentModelSelection, validateSubagentSettings } from '../../../src/shared/subagents'
 import { readRuntimeSubagentSettings } from '../../../src/main/agent/subagents'
 
 const roots: string[] = []
 afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))) })
 
-it('accepts 1–100 children and 1–300 minutes without changing defaults', () => {
+it('accepts explicit concurrency and actual timer-compatible minutes without changing defaults', () => {
   expect(DEFAULT_SUBAGENT_SETTINGS).toMatchObject({ maxParallel: 3, timeoutMinutes: 10 })
   for (const [maxParallel, timeoutMinutes] of [[1, 1], [100, 300]]) {
     expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxParallel, timeoutMinutes }))
       .toMatchObject({ maxParallel, timeoutMinutes })
   }
-  expect(() => validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxParallel: 101 })).toThrow()
-  expect(() => validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, timeoutMinutes: 301 })).toThrow()
+  expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxParallel: 101 }).maxParallel).toBe(101)
+  expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, timeoutMinutes: 301 }).timeoutMinutes).toBe(301)
+  expect(() => validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, timeoutMinutes: 35792 })).toThrow()
 })
 
-it('accepts 1000 turns while retaining the 24-turn default and rejecting 1001', () => {
+it('accepts explicit turn counts while retaining the 24-turn default', () => {
   expect(DEFAULT_SUBAGENT_SETTINGS.maxTurns).toBe(24)
   for (const maxTurns of [1, 64, 65, 1000]) {
     expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxTurns }).maxTurns).toBe(maxTurns)
   }
-  expect(() => validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxTurns: 1001 })).toThrow('1–1000')
+  expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, maxTurns: 1001 }).maxTurns).toBe(1001)
 })
 
-it.each(Object.keys(SUBAGENT_LIMITS) as (keyof typeof SUBAGENT_LIMITS)[])('validates the hard bounds for %s', (key) => {
-  for (const value of [0, -1, NaN, Infinity, 1.5, '3', SUBAGENT_LIMITS[key].max + 1]) {
+it.each(SUBAGENT_SETTING_KEYS)('validates positive safe integer format for %s', (key) => {
+  for (const value of [0, -1, NaN, Infinity, 1.5, '3', Number.MAX_SAFE_INTEGER + 1]) {
     expect(() => validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, [key]: value })).toThrow()
   }
-  expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, [key]: SUBAGENT_LIMITS[key].max })[key]).toBe(SUBAGENT_LIMITS[key].max)
+  const value = key === 'timeoutMinutes' ? 35791 : 100001
+  expect(validateSubagentSettings({ ...DEFAULT_SUBAGENT_SETTINGS, [key]: value })[key]).toBe(value)
 })
 
 it('normalizes legacy settings to inherited model/thinking and clones exact model identities', () => {
@@ -59,8 +61,6 @@ it('accepts the locked SDK thinking levels and inheritance, rejecting arbitrary 
 })
 
 it.each([undefined, '', [], { provider: 'p' }, { provider: 'p', id: '' },
-  { provider: 'p'.repeat(129), id: 'm' }, { provider: 'p', id: 'i'.repeat(257) },
-  { provider: 'p ', id: 'm' }, { provider: 'p', id: 'm\n' },
   { provider: 'p', id: 'm', apiKey: 'do-not-save' }, { provider: 'p', id: 'm', name: 'display-only' }
 ])('rejects an invalid explicit model selection: %j', (model) => {
   expect(() => validateSubagentModelSelection(model)).toThrow()

@@ -21,9 +21,8 @@ pub(crate) struct PendingNavigation {
     unread: BTreeSet<String>,
 }
 fn identity(value: &Value) -> Option<PendingSession> {
-    if value["source"] == "provider-auth" || value["scope"] == "global" || value["secret"] == true { return None; }
     let cwd = value["cwd"].as_str().filter(|s| valid_cwd(s))?;
-    let path = value["sessionPath"].as_str().filter(|s| !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= 4096)?;
+    let path = value["sessionPath"].as_str().filter(|s| !s.is_empty() && !s.contains('\0'))?;
     Some(PendingSession { cwd: cwd.into(), path: path.into() })
 }
 impl PendingNavigation {
@@ -85,18 +84,18 @@ mod tests {
     use serde_json::json;
     fn request(id: &str, cwd: &str, path: &str) -> Value { json!({"id":id,"cwd":cwd,"sessionPath":path,"source":"extension"}) }
     #[test]
-    fn aggregate_exact_scopes_auth_exclusion_and_independent_unread() {
+    fn aggregate_exact_session_scopes_and_independent_unread() {
         let mut model = PendingNavigation::default(); model.start(3);
         model.observe(3, Kind::Questions.channel(), &json!([request("a","/p","/s"), request("b","/q","/s"),
             {"id":"auth","cwd":"/p","sessionPath":"/s","source":"provider-auth"},
             {"id":"global","cwd":"/p","sessionPath":"/s","scope":"global"}, {"id":"missing","cwd":"/p"}]));
         model.observe(3, Kind::Permissions.channel(), &json!([request("permission","/p","/s")]));
-        assert_eq!(model.count("/p", "/s"), 2); assert_eq!(model.sessions().len(), 2);
+        assert_eq!(model.count("/p", "/s"), 4); assert_eq!(model.sessions().len(), 2);
         model.observe(3, "pion:agent-unread-sessions", &json!(["/s"]));
         assert!(model.is_unread("/s"));
         model.observe(3, "pion:agent-unread-sessions", &json!([]));
-        assert!(!model.is_unread("/s")); assert_eq!(model.count("/p", "/s"), 2);
-        model.observe(4, Kind::Questions.channel(), &json!([])); assert_eq!(model.count("/p", "/s"), 2);
+        assert!(!model.is_unread("/s")); assert_eq!(model.count("/p", "/s"), 4);
+        model.observe(4, Kind::Questions.channel(), &json!([])); assert_eq!(model.count("/p", "/s"), 4);
         model.observe(3, Kind::Questions.channel(), &json!([])); assert_eq!(model.count("/p", "/s"), 1);
     }
     #[test]

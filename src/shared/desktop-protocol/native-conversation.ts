@@ -42,9 +42,9 @@ export interface NativeConversationResponse {
 const record = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v)
 const fields = (v: unknown, keys: string[]): v is Record<string, unknown> =>
-  record(v) && Object.keys(v).length === keys.length && keys.every(key => Object.hasOwn(v, key))
-const text = (v: unknown, max: number): v is string =>
-  typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0')
+  record(v) && keys.every(key => Object.hasOwn(v, key))
+const text = (v: unknown, _max: number): v is string =>
+  typeof v === 'string' && v.length > 0 && !v.includes('\0')
 
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
 const targetFields = (v: unknown): v is NativeConversationTarget =>
@@ -53,19 +53,19 @@ const targetFields = (v: unknown): v is NativeConversationTarget =>
   && positive(v.selectionRevision)
 
 /** Raw JSON only: retain duplicate-key/numeric-token rejection without evaluating accessors.
- * The serialized-parameter budget (96 * 1024 UTF-16 units) is a transport
- * boundary; message text has no independent character limit.
+ * Actual G1 frames are bounded by transport; privately reassembled message
+ * text keeps its complete value without an additional body limit.
  * Path normalization and selection authority belong to the host. */
 export function parseNativeConversationParams<M extends NativeConversationMethod>(method: M, raw: unknown): NativeConversationParameters[M] {
-  const parsed = parseDesktopJson(raw, method === 'conversation.send' && typeof raw === 'string' ? Math.max(96 * 1024, raw.length) : 96 * 1024)
+  const parsed = parseDesktopJson(raw, method === 'conversation.send' && typeof raw === 'string'
+    ? new TextEncoder().encode(raw).byteLength : 1024 * 1024)
   const p = parsed.ok ? parsed.value : undefined
   const send = method === 'conversation.send'
   const start = method === 'conversation.start'
   if (!record(p) || !NATIVE_CONVERSATION_METHODS.includes(method)) {
     throw new Error('Invalid native conversation parameters')
   }
-  if (!(send ? (['target', 'message', 'kind', 'mode'].every(key => Object.hasOwn(p, key))
-      && Object.keys(p).every(key => ['target', 'message', 'kind', 'mode', 'attachmentIds', 'referenceIds', 'clipboard'].includes(key)))
+  if (!(send ? ['target', 'message', 'kind', 'mode'].every(key => Object.hasOwn(p, key))
       : start ? fields(p, ['target', 'mode'])
         : method === 'conversation.select' && Object.hasOwn(p, 'catalogSource')
           ? fields(p, ['target', 'viewEpoch', 'catalogSource']) && positive(p.viewEpoch)
@@ -80,7 +80,7 @@ export function parseNativeConversationParams<M extends NativeConversationMethod
     || (method === 'conversation.resume' && p.target.sessionPath === null)
     || (start && p.target.sessionPath !== null)
     || ((start || send) && p.mode !== 'build' && p.mode !== 'plan')
-    || (send && (typeof p.message !== 'string' || p.message.includes('\0')
+    || (send && (typeof p.message !== 'string'
       || (p.kind !== 'send' && p.kind !== 'queue')))) {
     throw new Error('Invalid native conversation parameters')
   }

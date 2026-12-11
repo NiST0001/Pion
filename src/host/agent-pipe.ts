@@ -3,7 +3,7 @@ import { TextDecoder } from 'node:util'
 import { FrameDecoder, encodeFrame } from './frame-codec'
 import { openAgentService, type AgentService, type AgentServicePaths } from './agent-service'
 import { negotiateDesktopHello } from '../shared/desktop-protocol/handshake'
-import { AGENT_HELLO, isAgentAccept, parseAgentRequest } from '../shared/desktop-protocol/agent'
+import { AGENT_HELLO, AGENT_CACHED_DISPLAY_DOMAINS, AgentEventNotDispatchedError, AgentRequestParameterError, isAgentAccept, parseAgentRequest } from '../shared/desktop-protocol/agent'
 import { isDesktopShutdown } from '../shared/desktop-protocol/profile'
 import { agentReadOnlyMode, isAgentReadOnlyMethod } from './agent-read-only'
 import { nativeDisplayPayload, type NativeDisplaySuccessMethod } from './native/conversation/display-payload'
@@ -12,35 +12,54 @@ import { encodedHistoryIndexes, encodedHistoryPages, historyPublications, type H
 import { encodeHistoryEnvelope } from './native/conversation/history-encoding'
 import type { NativeHistoryPageResponse } from '../shared/desktop-protocol/native-history'
 import type { SessionInfo } from '../shared/types'
+import { NATIVE_DISPLAY_INVALIDATED, nativeDisplayInvalidationDomains } from '../shared/desktop-protocol/native-display-invalidation'
+import { IPC_EVENTS } from '../shared/ipc'
 
 export const AGENT_FRAME_BYTES = 1024 * 1024
-const OUTPUT_BUDGET = 4 * AGENT_FRAME_BYTES
-const MAX_REQUESTS = 32
-const RESERVED_REPLIES = 4
 const utf8 = new TextDecoder('utf-8', { fatal: true })
+const recoveryDomains = (channel: string) => nativeDisplayInvalidationDomains(channel) | (AGENT_CACHED_DISPLAY_DOMAINS[channel] ?? 0)
 
 const serialize = (value: unknown, method?: NativeDisplaySuccessMethod, images = false) =>
   Buffer.from(JSON.stringify(nativeDisplayPayload(value, method, images)))
 const controlFrame = (value: unknown) => encodeFrame(Buffer.from(JSON.stringify(value)), AGENT_FRAME_BYTES)
-type FailureCode = 'operation-failed' | 'operation-close-unknown' | 'operation-busy' | 'operation-stopping' | 'operation-read-only'
+type FailureCode = 'operation-failed' | 'operation-close-unknown' | 'operation-stopping' | 'operation-read-only'
 const failedFrame = (id: number, error: FailureCode = 'operation-failed') => controlFrame({ kind: 'response', id, ok: false, error })
-const maximumFailure = (error: FailureCode) => failedFrame(Number.MAX_SAFE_INTEGER, error).byteLength
 const stoppedFrame = controlFrame({ kind: 'stopped' })
-// Each dispatched slot may owe one failure, plus one undispatched refusal and
-// one stop receipt. These are part of the same hard 4 MiB total.
-const RECEIPT_BUDGET = MAX_REQUESTS * Math.max(maximumFailure('operation-failed'), maximumFailure('operation-close-unknown'))
-  + Math.max(maximumFailure('operation-busy'), maximumFailure('operation-stopping'), maximumFailure('operation-read-only'))
-  + stoppedFrame.byteLength
-export const AGENT_OUTPUT_DATA_BYTES = OUTPUT_BUDGET - RECEIPT_BUDGET
+
+/** Split logical JSON, measuring the complete escaped physical G1 frame. */
+function* agentMessageChunks(binding: { kind: 'response-chunk'; id: number } | { kind: 'event-chunk'; eventSequence: number },
+  payload: Buffer): Generator<Uint8Array> {
+  const json = utf8.decode(payload)
+  let offset = 0, sequence = 0
+  while (offset < json.length) {
+    let low = offset + 1, high = Math.min(json.length, offset + AGENT_FRAME_BYTES), end = offset
+    const encode = (stop: number) => Buffer.from(JSON.stringify({ ...binding, sequence,
+      done: stop === json.length, data: json.slice(offset, stop) }))
+    while (low <= high) {
+      const mid = Math.floor((low + high) / 2)
+      if (encode(mid).byteLength <= AGENT_FRAME_BYTES) { end = mid; low = mid + 1 } else high = mid - 1
+    }
+    if (end < json.length && /[\uD800-\uDBFF]/u.test(json[end - 1]!)) end--
+    if (end === offset) throw new Error('Message chunk encoding failed')
+    yield encodeFrame(encode(end), AGENT_FRAME_BYTES)
+    offset = end; sequence++
+  }
+}
+
+export const agentResponseChunks = (id: number, payload: Buffer) => agentMessageChunks({ kind: 'response-chunk', id }, payload)
+export const agentEventChunks = (eventSequence: number, payload: Buffer) => agentMessageChunks({ kind: 'event-chunk', eventSequence }, payload)
 
 type OutputItem = {
   frame: Uint8Array
+  chunks?: Generator<Uint8Array>
+  logicalBytes?: number
   receipt?: boolean
+  hint?: { domains: number; sequence: number }
   read?: { id: number; publication?: HistoryPublication; last?: boolean }
   legacy?: { stripped: Uint8Array; check: () => void }
   catalogPublished?: (published: boolean) => void
 }
-const heldBytes = (item: OutputItem) => item.frame.byteLength + (item.legacy?.stripped.byteLength ?? 0)
+const heldBytes = (item: OutputItem) => (item.logicalBytes ?? item.frame.byteLength) + (item.legacy?.stripped.byteLength ?? 0)
 
 function retiredRead(publication: HistoryPublication | undefined): boolean {
   if (!publication) return false
@@ -48,16 +67,20 @@ function retiredRead(publication: HistoryPublication | undefined): boolean {
 }
 
 function stateWithoutReplay(value: unknown) {
-  const response = value as { value: (SessionInfo & { nativeControls?: unknown }) | null }
-  const info = response.value
+  type Info = SessionInfo & { nativeControls?: unknown }
+  const response = value as { value: (Info & { info?: Info }) | null }
+  const result = response.value
+  const info = result?.info ?? result
   const live = info?.liveState
   if (!info?.nativeControls || !live?.events?.length) return undefined
   // Keep the verified source and controls, but leave this revision eligible
-  // for replay. Ordinary bounded snapshots can also be empty or truncated.
-  return { ...response, value: { ...info, liveState: { ...live, events: [], truncated: true, _pionReplayOmitted: true } } }
+  // for replay. Conversation start/resume/send nest the same State in info;
+  // retain their actual phase and target, including accepted send receipts.
+  const metadata = { ...info, liveState: { ...live, events: [], truncated: true, _pionReplayOmitted: true } }
+  return { ...response, value: result?.info ? { ...result, info: metadata } : metadata }
 }
 
-/** One inherited byte stream. Requests run concurrently; publication is bounded and ordered.
+/** One inherited byte stream. Requests run concurrently; publication is ordered.
  * The optional observer measures framed bytes held by this pipe, including its active write. */
 export async function serveAgentPipe(input: Readable, output: Writable, paths: AgentServicePaths,
   openService: typeof openAgentService = openAgentService, observeOutputBytes?: (bytes: number) => void): Promise<void> {
@@ -69,22 +92,23 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
   const canParse = () => state !== 'finishing' && !isStopped()
   let service: AgentService | undefined
   let alive = true
-  let lastId = 0, sequence = 0, inFlight = 0, dataBytes = 0, receiptBytes = 0
+  let responseChunks = false, eventChunks = false
+  let lastId = 0, sequence = 0, dataBytes = 0, receiptBytes = 0
+  let hintBytes = 0, hintSlots = 0, dirtyDomains = 0
+  let queuedHint: OutputItem | undefined
+  let flushDirty: () => void = () => {}
   let tail: Promise<void> = Promise.resolve()
   let refusalPending = false
   let wakeRefusal: (() => void) | undefined
   let parsedRefusal: Promise<void> | undefined
   let wakeParser: (() => void) | undefined
-  const queuedReads = new Set<OutputItem>()
   const retire = () => { alive = false; wakeRefusal?.(); wakeParser?.(); service?.retire(); input.destroy() }
   const physicalClosed = () => { service?.notifyNativeDocumentClosed?.(); retire() }
   const disconnected = () => { physicalClosed() }
   let shutdownWork: Promise<void> | undefined
-  const timeout = setTimeout(() => { retire() }, 5000)
   input.on('end', disconnected); input.on('close', disconnected); input.on('error', retire)
   output.on('error', retire); output.on('close', disconnected)
-  const trackBytes = () => observeOutputBytes?.(dataBytes + receiptBytes)
-  const hasRoom = (bytes: number) => dataBytes + bytes <= AGENT_OUTPUT_DATA_BYTES
+  const trackBytes = () => observeOutputBytes?.(dataBytes + receiptBytes + hintBytes)
   const loseRead = (item: OutputItem) => {
     const { id, publication } = item.read!
     if (publication) publication.canReuse = false
@@ -94,7 +118,6 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     item.read = undefined; item.legacy = undefined
     item.receipt = true
     receiptBytes += item.frame.byteLength
-    queuedReads.delete(item)
     trackBytes()
   }
   const chooseLegacyFrame = (item: OutputItem, withImages: boolean) => {
@@ -104,32 +127,16 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     item.legacy = undefined
     trackBytes()
   }
-  const makeRoom = (bytes: number) => {
-    // Only slots which have not entered write may shrink; preserve original
-    // frame order and prefer stale reads and optional media over failing live reads.
-    for (const item of queuedReads) {
-      if (hasRoom(bytes)) return
-      if (retiredRead(item.read?.publication)) loseRead(item)
-      else if (item.legacy) chooseLegacyFrame(item, false)
-    }
-    for (const item of queuedReads) {
-      if (hasRoom(bytes)) return
-      loseRead(item)
-    }
-  }
-  const writeInOrder = (item: OutputItem, reclaimable = false): Promise<void> => {
+  const writeInOrder = (item: OutputItem): Promise<void> => {
     if (!alive) return Promise.reject(new Error('Transport retired'))
     const bytes = heldBytes(item)
-    if (item.receipt ? receiptBytes + bytes > RECEIPT_BUDGET : !hasRoom(bytes)) {
-      retire(); return Promise.reject(new Error('Output budget exceeded'))
-    }
-    if (item.receipt) receiptBytes += bytes
+    if (item.hint) hintBytes += bytes
+    else if (item.receipt) receiptBytes += bytes
     else dataBytes += bytes
-    if (reclaimable) queuedReads.add(item)
     trackBytes()
     const written = tail.then(async () => {
       if (!alive) throw new Error('Transport retired')
-      queuedReads.delete(item)
+      if (queuedHint === item) queuedHint = undefined
       // Recheck at the original write slot, including zero suffixes and stripped frames.
       if (retiredRead(item.read?.publication)) loseRead(item)
       else if (item.legacy) {
@@ -137,7 +144,17 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
         try { item.legacy.check() } catch { withImages = false }
         chooseLegacyFrame(item, withImages)
       }
-      await new Promise<void>((resolve, reject) => output.write(item.frame, error => {
+      // A logical event owns one output slot. Each fragment waits for its actual
+      // callback, keeping later event sequences behind the complete JSON.
+      if (item.chunks) {
+        for (const frame of item.chunks) {
+          if (!alive) throw new Error('Transport retired')
+          await new Promise<void>((resolve, reject) => output.write(frame, error => {
+            if (error) reject(error)
+            else resolve()
+          }))
+        }
+      } else await new Promise<void>((resolve, reject) => output.write(item.frame, error => {
         try {
           if (!error && alive && item.read?.last) item.read.publication!.publishedLast()
           item.catalogPublished?.(!error && alive && !item.receipt && state === 'ready')
@@ -148,10 +165,11 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
       if (!alive) throw new Error('Transport retired')
     })
     tail = written.finally(() => {
-      queuedReads.delete(item)
-      if (item.receipt) receiptBytes -= heldBytes(item)
+      if (item.hint) { hintBytes -= heldBytes(item); hintSlots-- }
+      else if (item.receipt) receiptBytes -= heldBytes(item)
       else dataBytes -= heldBytes(item)
       trackBytes()
+      flushDirty()
     })
     // A failed output always retires; the stored chain remains rejected to block further writes.
     void tail.catch(retire)
@@ -170,8 +188,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
       wakeRefusal = undefined
       wake?.()
     })
-    if (error === 'operation-busy') void written.catch(retire)
-    else await written
+    await written
   }
   const refuse = async (id: number, error: FailureCode) => {
     // The single parser owns this refusal even before a receipt slot frees up.
@@ -188,7 +205,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     }
   }
   const enqueue = (value: unknown, successfulMethod?: NativeDisplaySuccessMethod | 'session.history.index',
-    projectionFailure?: { id: number; onBudget: boolean }, catalogPublished?: (published: boolean) => void): Promise<void> => {
+    projectionFailure?: { id: number }, catalogPublished?: (published: boolean) => void): Promise<void> => {
     if (!alive) return Promise.reject(new Error('Transport retired'))
     const projectionFailureId = projectionFailure?.id
     const index = successfulMethod === 'session.history.index'
@@ -207,6 +224,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     let last: boolean | undefined
     let legacy: OutputItem['legacy']
     let frame: Uint8Array
+    let largePayload: Buffer | undefined
     try {
       const encodedPage = page && encodedHistoryPages.get(page)
       const encoded = index && history ? encodedHistoryIndexes.get(history) : encodedPage
@@ -221,47 +239,113 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
             ? encodedPage.withImages ? encodeHistoryEnvelope(projectionFailureId, encodedPage.withImages) : undefined
             : serialize(value, displayMethod, true)
         } catch { /* optional images */ }
-        if (!payload || payload.byteLength > AGENT_FRAME_BYTES || !hasRoom(payload.byteLength + 4)) {
+        if (!payload || payload.byteLength > AGENT_FRAME_BYTES && !responseChunks) {
           if (publication) publication.canReuse = false
           payload = undefined
         } else if (!publication) {
           const stripped = plain()
           // Keep only bounded projections and the private guard, never the original page.
-          if (stripped.byteLength <= AGENT_FRAME_BYTES && hasRoom(payload.byteLength + stripped.byteLength + 8)) {
+          if (stripped.byteLength <= AGENT_FRAME_BYTES) {
             legacy = { stripped: encodeFrame(stripped, AGENT_FRAME_BYTES), check }
           } else payload = stripped
         }
       }
       payload ??= plain()
       last = page && publication ? encodedPage?.last ?? (page as NativeHistoryPageResponse).transfer!.done : undefined
-      if (projectionFailure?.onBudget && !hasRoom(payload.byteLength + 4 + (legacy?.stripped.byteLength ?? 0))) {
-        return rejectRead(projectionFailure.id)
-      }
-      frame = encodeFrame(payload, AGENT_FRAME_BYTES)
+      if (payload.byteLength > AGENT_FRAME_BYTES && responseChunks && projectionFailureId !== undefined) {
+        largePayload = payload
+        frame = new Uint8Array()
+      } else frame = encodeFrame(payload, AGENT_FRAME_BYTES)
     } catch (error) {
-      if (!readOnly && successfulMethod === 'session.state') {
-        // Retry encoding only; never repeat the SDK read.
+      if (!readOnly && projectionFailureId !== undefined) {
+        // Retry encoding only; never repeat an SDK read or mutation.
         const metadata = stateWithoutReplay(value)
-        if (metadata) return enqueue(metadata, successfulMethod, projectionFailure)
+        if (metadata) return enqueue(metadata, successfulMethod, projectionFailure, catalogPublished)
       }
       if (projectionFailureId !== undefined) return rejectRead(projectionFailureId)
       retire(); return Promise.reject(error)
     }
-    if (!hasRoom(frame.byteLength)) makeRoom(frame.byteLength)
+    if (largePayload && projectionFailureId !== undefined) {
+      const id = projectionFailureId, payload = largePayload
+      return (async () => {
+        for (const chunk of agentResponseChunks(id, payload)) {
+          if (retiredRead(publication)) { await rejectRead(id); return }
+          await writeInOrder({ frame: chunk })
+        }
+        // The logical response is published only after every actual writer callback.
+        if (last) publication!.publishedLast()
+        catalogPublished?.(alive && state === 'ready')
+      })()
+    }
     return writeInOrder({ frame, legacy, catalogPublished,
       read: projectionFailureId === undefined ? undefined : { id: projectionFailureId, publication, last }
-    }, projectionFailure?.onBudget)
+    })
+  }
+  const queueEvent = (channel: string, value: unknown, hint = false): boolean => {
+    if (sequence === Number.MAX_SAFE_INTEGER) { retire(); return false }
+    // Encode and admit before assigning a sequence. Queued sequence IDs stay fixed.
+    const payload = serialize({ kind: 'event', sequence: sequence + 1, channel, value })
+    const item: OutputItem = payload.byteLength > AGENT_FRAME_BYTES && eventChunks
+      ? { frame: new Uint8Array(), chunks: agentEventChunks(sequence + 1, payload), logicalBytes: payload.byteLength }
+      : { frame: encodeFrame(payload, AGENT_FRAME_BYTES) }
+    if (hint) {
+      hintSlots++
+      item.hint = { domains: (value as { domains: number }).domains, sequence: sequence + 1 }
+      queuedHint = item
+    }
+    void writeInOrder(item).catch(() => {})
+    sequence++
+    return true
+  }
+  flushDirty = () => {
+    if (!alive || state !== 'ready' || !dirtyDomains) return
+    const domains = dirtyDomains
+    dirtyDomains = 0
+    try {
+      if (queuedHint) {
+        // A queued successor has not entered output.write. Merge only its fixed
+        // bitset, retaining its original sequence.
+        const hint = queuedHint.hint!
+        const merged = hint.domains | domains
+        const frame = controlFrame({ kind: 'event', sequence: hint.sequence,
+          channel: NATIVE_DISPLAY_INVALIDATED, value: { domains: merged } })
+        hintBytes += frame.byteLength - queuedHint.frame.byteLength
+        queuedHint.frame = frame
+        hint.domains = merged
+        trackBytes()
+      } else if (hintSlots < 2) queueEvent(NATIVE_DISPLAY_INVALIDATED, { domains }, true)
+      else dirtyDomains |= domains
+    } catch { retire() }
   }
   const publish = (channel: string, value: unknown) => {
     if (state !== 'ready' || !alive) return
-    if (sequence === Number.MAX_SAFE_INTEGER) { retire(); return }
-    void enqueue({ kind: 'event', sequence: ++sequence, channel, value }).catch(() => {})
+    const domains = recoveryDomains(channel)
+    flushDirty()
+    try {
+      if ((!domains || !dirtyDomains) && queueEvent(channel, value)) return
+      // State replay can be dropped while preserving controls and replay eligibility.
+      if (!dirtyDomains && channel === IPC_EVENTS.AgentState) {
+        const metadata = stateWithoutReplay({ value })
+        if (metadata && queueEvent(channel, metadata.value)) return
+      }
+    } catch {
+      if (channel === IPC_EVENTS.AgentState) {
+        try {
+          const metadata = stateWithoutReplay({ value })
+          if (!dirtyDomains && metadata && queueEvent(channel, metadata.value)) return
+        } catch { /* Recover from the cached source below. */ }
+      }
+    }
+    if (channel === 'pion:native-clipboard') throw new AgentEventNotDispatchedError('Clipboard event was not queued')
+    if (!domains) return false
+    dirtyDomains |= domains
+    flushDirty()
   }
   try {
     for await (const chunk of input) {
       if (!alive) throw new Error('Transport retired')
       if (!canParse()) continue // Drain raw input so buffered bytes do not hide EOF.
-      if (!(chunk instanceof Uint8Array) || chunk.byteLength > 2 * (AGENT_FRAME_BYTES + 4)) throw new Error('Input budget exceeded')
+      if (!(chunk instanceof Uint8Array)) throw new Error('Invalid input bytes')
       let offset = 0
       while (offset < chunk.byteLength && canParse()) {
         const result = decoder.read(chunk.subarray(offset)); offset += result.bytesRead
@@ -275,9 +359,9 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
           state = 'accept'
         } else if (state === 'accept') {
           if (!isAgentAccept(text)) throw new Error('Version acknowledgement failed')
-          // This deadline covers the peer handshake, not loading an existing profile.
-          // Startup and its drain retain the actual service/lock until settled.
-          clearTimeout(timeout)
+          const capabilities = JSON.parse(text)
+          responseChunks = capabilities.responseChunks === true
+          eventChunks = capabilities.eventChunks === true
           service = await openService(paths, publish)
           if (!alive) throw new Error('Transport retired')
           await enqueue(readOnly ? { kind: 'ready', agentEnabled: false, readOnly: true } : { kind: 'ready', agentEnabled: true })
@@ -307,7 +391,14 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
             void shutdownWork.catch(retire)
             continue
           }
-          const request = parseAgentRequest(text)
+          let request
+          try { request = parseAgentRequest(text) }
+          catch (error) {
+            if (!(error instanceof AgentRequestParameterError) || error.requestId <= lastId) throw error
+            lastId = error.requestId
+            await refuse(error.requestId, 'operation-failed')
+            continue
+          }
           if (request.id <= lastId) throw new Error('Request identity invalid')
           lastId = request.id
           if (state === 'stopping' && request.method !== 'clipboard.ack') {
@@ -318,32 +409,21 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
             await refuse(request.id, 'operation-read-only')
             continue
           }
-          const reply = request.method === 'permission.resolve' || request.method === 'question.resolve' || request.method === 'clipboard.ack'
-          if (inFlight >= (reply ? MAX_REQUESTS : MAX_REQUESTS - RESERVED_REPLIES)) {
-            await refuse(request.id, 'operation-busy')
-            continue
-          }
           if (!alive) throw new Error('Transport retired')
-          inFlight++
           const business = request.method === 'business.request' ? request.params as { domain: string; operation: string } : undefined
           const conflictRead = business?.domain === 'git' && business.operation === 'readConflict'
-          const models = business?.domain === 'models'
-          const read = conflictRead || (business?.domain === 'git' && business.operation === 'history')
-            || (models && (business.operation === 'snapshot' || business.operation === 'pageSnapshot' || business.operation === 'authState'))
-            || request.method === 'project.list' || request.method === 'project.catalog' || request.method === 'session.state'
-            || request.method === 'session.list' || request.method === 'session.entries' || request.method === 'reading.get'
-            || request.method === 'session.history.page' || request.method === 'session.history.index'
-          const projectionFailure = read || models ? { id: request.id, onBudget: read } : undefined
+          // Projection failures settle only the original request.
+          const projectionFailure = { id: request.id }
           let catalogPublished: ((published: boolean) => void) | undefined
           const settleCatalog = (published: boolean) => {
             const settle = catalogPublished
             catalogPublished = undefined
             settle?.(published)
           }
-          const result = request.method === 'project.catalog'
+          // Synchronous admission failures share the same per-request settlement.
+          const result = (async () => request.method === 'project.catalog'
             ? service!.request(request, settle => { catalogPublished = settle })
-            // Keep synchronous model admission errors on the same request path as RPC rejection.
-            : models ? (async () => service!.request(request))() : service!.request(request)
+            : service!.request(request))()
           void result.then(
             value => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive ? enqueue({ kind: 'response', id: request.id, ok: true, value: value ?? null },
               conflictRead ? 'business.git.readConflict' : request.method === 'attachments.preview' || request.method === 'generated.preview' || request.method === 'resources.preview'
@@ -355,7 +435,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
               ? enqueueSmall(failedFrame(request.id,
                 request.method === 'attachments.importClipboard' && (error as { closeUnknown?: boolean } | null)?.closeUnknown === true
                   ? 'operation-close-unknown' : 'operation-failed')) : undefined
-          ).finally(() => { inFlight--; settleCatalog(false) }).catch(retire)
+          ).finally(() => { settleCatalog(false) }).catch(retire)
         } else throw new Error('Connection stopping')
       }
     }
@@ -365,7 +445,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
   } catch (error) {
     if (!isStopped()) throw error
   } finally {
-    clearTimeout(timeout); retire(); input.destroy()
+    retire(); input.destroy()
     try {
       try { await service?.shutdown() } finally {
         if (!isStopped()) output.destroy()

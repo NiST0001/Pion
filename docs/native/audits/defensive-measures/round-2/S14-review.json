@@ -1,0 +1,24 @@
+{
+  "scopeId": "S14",
+  "coverage": [],
+  "mechanisms": [],
+  "unresolved": [
+    {
+      "id": "S14-U001",
+      "issue": "分配输入 S14-input.json 缺失，文件范围与候选清单未知。",
+      "evidence": "已读取 REVIEW-CONTRACT.md；目录列举及 find docs/native/audits 均未发现 S14-input.json；git ls-files '*S14*' 无结果。",
+      "impact": "尚未核生产文件，旧 IPC 活跃／休眠／构件可达性、来源及 SDK 对照全部待核。",
+      "required": "提供 S14-input.json 后按原范围继续只读核查。"
+    }
+  ],
+  "summary": {
+    "status": "blocked-input-missing",
+    "reviewedFiles": 0,
+    "reviewedCandidates": 0,
+    "assignedFiles": null,
+    "assignedCandidates": null,
+    "mechanismCount": 0,
+    "unresolvedCount": 1,
+    "notes": "零机制表示尚未开始生产范围审计；缺分配清单，无法逐文件列 partial 与未读行范围。未执行测试、构建、GUI、SDK、网络认证或真实资料读取。仅新增本组 round-2 审计输出。"
+  }
+}

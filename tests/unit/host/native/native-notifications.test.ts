@@ -109,17 +109,14 @@ describe('NativeNotificationService (injected shared runner only)', () => {
     await service.shutdown()
   })
 
-  it('retains an unknown original operation and blocks new delivery without retry', async () => {
+  it('ends a returned missing-receipt failure locally and allows a later explicit delivery', async () => {
     const { service, run } = setup()
     run.mockResolvedValueOnce(closed({ closeReceipt: undefined }))
-    void service.completion(completion)
-    await flush()
-    expect(service.snapshot()).toMatchObject({ pending: 1, closeUnknown: true })
     await expect(service.completion(completion)).rejects.toThrow('Native notification helper request failed')
-    expect(run).toHaveBeenCalledOnce()
-    const joined = vi.fn()
-    void service.shutdown().then(joined)
     await flush()
-    expect(joined).not.toHaveBeenCalled()
+    expect(service.snapshot()).toMatchObject({ pending: 0, closeUnknown: false })
+    await service.completion(completion)
+    expect(run).toHaveBeenCalledTimes(2)
+    await service.shutdown()
   })
 })

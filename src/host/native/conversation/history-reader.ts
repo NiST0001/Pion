@@ -7,17 +7,16 @@ import { sessionDiscoveryDirectory } from '../../../main/agent/session-discovery
 import { sessionTasks } from '../../../main/agent/wire'
 import type { NativeP4PersistedTaskDisplay } from '../../../shared/desktop-protocol/native-p4-tasks'
 import type { TurnTiming } from '../../../shared/conversation-timing'
-import { stripComputerUseAgentImages } from '../../../shared/computer-use-agent'
 import { IMAGE_GENERATION_TOOL_NAME } from '../../../shared/image-generation'
 import { parseNativeHistoryParams } from '../../../shared/desktop-protocol/native-history'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import { historyLiveEvidence, scanHistoryLiveEvidence, type HistoryLiveIndex } from './history-live-evidence'
 import { HistoryPublication, historyPublications, scanHistoryFingerprints, scanHistoryPrefix, scopedHistoryGuards } from './history-transfer'
-import { encodeHistoryRow, historyFrameBudget, NATIVE_HISTORY_RESPONSE_BYTES, registerEncodedHistoryIndex, registerEncodedHistoryPage, type EncodedHistoryRow } from './history-encoding'
+import { encodeHistoryRow, historyFrameBudget, registerEncodedHistoryIndex, registerEncodedHistoryPage, type EncodedHistoryRow } from './history-encoding'
 import { scanHistoryBranch, type HistoryAncestry } from './history-branch'
 import { batchHistory, historyCheckpoint, historyTurn, type HistoryCheckpoint } from './history-work'
 import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
-import { attachHistoryUserImages, scanHistoryImageBlock, type HistoryImageSource, type HistoryJpegEncoder } from './history-user-images'
+import { attachHistoryUserImages, type HistoryImageSource, type HistoryJpegEncoder } from './history-user-images'
 import type { HistoryAssistantImagePrivacy } from './history-tool-images'
 import { attachHistoryFileChanges, scanHistoryTools, type HistoryToolLink } from './history-file-changes'
 import { historyToolSummary, privateToolDisplay } from './tool-summary'
@@ -27,6 +26,7 @@ import type {
 } from '../../../shared/desktop-protocol/native-history'
 import type { HistoryLandmark, WireContentPart, WireEntry, WireMessage } from '../../../shared/types'
 import { captureSnapshotThinkingSummary } from '../../../shared/responses-display-summary'
+import { assistantCostUsage } from './display-payload'
 
 export type { NativeHistoryPageParams, NativeHistoryPageResponse, NativeHistoryIndexParams, NativeHistoryIndexResponse }
 
@@ -95,10 +95,9 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
   const slot = historySlot(entry)
   if (entry.type !== 'message') return slot
   const original = entry.message
-  // Check the original before ComputerUse sanitization drops private markers.
   if (widget(original) || redacted(original)
     || (context && original.role === 'toolResult' && (privateToolDisplay(original) || privateToolDisplay(original.details)))) return slot
-  const message = stripComputerUseAgentImages(original)
+  const message = original
   if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'toolResult') return slot
   if (message.role === 'toolResult' && !identity(message.toolCallId)) return slot
   const parts: WireContentPart[] = []
@@ -132,9 +131,10 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
   // visible field. Ambiguous thinking-only entries remain unsupported slots.
   const failed = displaySummary && message.role === 'assistant' && message.stopReason === 'error'
     && (!('parentToolCallId' in message) || message.parentToolCallId == null)
-  if (!failed && !(summary && (summary.text || summary.partial)) && !parts.length
+  const usage = assistantCostUsage(message)
+  if (!usage && !failed && !(summary && (summary.text || summary.partial)) && !parts.length
     && message.content.length !== 0 && message.role !== 'toolResult') return slot
-  const projected: WireMessage = { role: message.role, content: parts, ...(timestamp === undefined ? {} : { timestamp }),
+  const projected: WireMessage = { role: message.role, content: parts, ...(usage ? { usage } : {}), ...(timestamp === undefined ? {} : { timestamp }),
     ...(message.role === 'user' && timing !== undefined ? { _pionTurnTiming: timing } : {}),
     ...(message.role === 'toolResult' ? { toolCallId: message.toolCallId,
       ...(typeof message.isError === 'boolean' ? { isError: message.isError } : {}) } : {}) }
@@ -147,7 +147,7 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
 }
 function userSnippet(message: { content: unknown }): string {
   // Same user-text privacy as visible(), without projecting rows, media or
-  // tool/ComputerUse payloads. A late widget part hides the whole message.
+  // tool payloads. A late widget part hides the whole message.
   if (widget(message) || redacted(message)) return ''
   let snippet = '', hasText = false, full = false
   const append = (value: string) => {
@@ -174,8 +174,7 @@ function userSnippet(message: { content: unknown }): string {
   return snippet
 }
 function budget<T>(response: T): T {
-  // Task metadata still goes through the generic pipe serializer.
-  if (Buffer.byteLength(JSON.stringify(response), 'utf8') > NATIVE_HISTORY_RESPONSE_BYTES - 16 * 1024) return fail()
+  // G1 splits large logical responses after the normal display projection.
   return response
 }
 interface Opened { path: string; handle: FileHandle; stamp: string; directory: boolean }
@@ -471,7 +470,7 @@ export class NativeHistoryReader {
       const row = visible(entry, derived?.timings.get(entry.id), true, context)
       const link = derived?.tools.get(entry.id)
       const summary = row.message?.role === 'toolResult' && link ? historyToolSummary(link, p.target.cwd) : undefined
-      try {
+      {
         const encoded = encodeHistoryRow(row, summary)
         encoded.file = row.message?.isError === false && (link?.name === 'edit' || link?.name === 'write')
         const content = entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'toolResult' && !!link)
@@ -479,8 +478,6 @@ export class NativeHistoryReader {
         encoded.media = !!images && !derived?.imageSource.blocked && !derived?.imageSource.edited.has(entry.id)
           && Array.isArray(content) && (link?.name === IMAGE_GENERATION_TOOL_NAME || content.some(part => record(part) && part.type === 'image'))
         return encoded
-      } catch {
-        return { ...encodeHistoryRow({ type: '_pion_omitted', id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp }), oversized: true }
       }
     }
     const prepared = new Map<number, EncodedHistoryRow>()
@@ -492,22 +489,12 @@ export class NativeHistoryReader {
       let index = forward ? from : upper - 1
       while (index >= lower && index < upper) {
         const pause = checkpoint(); if (pause) await pause
-        let row = prepared.get(index) ?? project(index)
+        const row = prepared.get(index) ?? project(index)
         const cost = liveCost(index)
         if (anchor !== undefined) prepared.set(index, row)
-        if ((row.oversized && rows.length && !context && p.limit !== null) || !fit(row, rows.length, cost)) {
-          if (rows.length) { pendingRow = { index, row }; break }
-          const { id, parentId, timestamp } = row.row
-          row = encodeHistoryRow({ type: '_pion_omitted', id, parentId, timestamp })
-          if (!fit(row, 0, cost)) return fail()
-          projectionLost = true
-        }
-        // A deferred row is still eligible on the next page. Only count shells
-        // actually substituted by the packer or by a failed row encode.
-        if (row.oversized) projectionLost = true
+        if (!fit(row, rows.length, cost)) { pendingRow = { index, row }; break }
         rows.push(row)
         index += forward ? 1 : -1
-        if (row.oversized && !context && p.limit !== null) break
       }
       return { rows: forward ? rows : rows.reverse(), start: forward ? from : index + 1,
         end: forward ? index : upper, pendingRow: forward ? pendingRow : undefined, projectionLost }
@@ -647,7 +634,7 @@ export class NativeHistoryReader {
     snapshot.tools ??= tools
     const imageSource = !media ? textImageSource : snapshot.imageSource ?? {
       edited: snapshot.displayEdits?.size ? new Set([...edited, ...snapshot.displayEdits]) : edited,
-      blocked: await batchHistory(scanHistoryImageBlock(snapshot.entries), checkpoint)
+      blocked: false
     }
     check()
     if (media) snapshot.imageSource ??= imageSource
@@ -694,7 +681,7 @@ export class NativeHistoryReader {
       snapshot.landmarks ??= landmarks
       const start = p.cursor ?? 0
       if (start > landmarks.length) return fail()
-      const limit = p.limit ?? 4096
+      const limit = p.limit ?? landmarks.length
       let end = Math.min(landmarks.length, start + Math.min(limit, snapshot.indexChunkHint ?? limit))
       let halved = false
       // Each G1 frame is bounded; the complete private index has no count cap.

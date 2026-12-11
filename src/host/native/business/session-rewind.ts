@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { AgentBridge } from '../../../main/agent/agent-bridge'
 import type { NativePreparedMessageRevert } from '../../../main/agent/message-revert'
 import type { NativeDraftKey } from '../../../shared/desktop-protocol/native-drafts'
-import { NATIVE_ATTACHMENT_LIMITS, isNativeAttachmentMimeType, nativeAttachmentExtension } from '../../../shared/desktop-protocol/native-attachments'
+import { isNativeAttachmentMimeType, nativeAttachmentExtension } from '../../../shared/desktop-protocol/native-attachments'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeP4RevertArgs, NativeP4RevertOperation, NativeP4RevertPrepare, NativeP4RevertReceipt, NativeP4RevertRecover, NativeP4RevertTicket } from '../../../shared/desktop-protocol/native-p4-sessions'
 import { validateNativeDraftSnapshot, type NativeDraftSnapshot, type NativeDraftStore } from '../conversation/draft-store'
@@ -31,13 +31,12 @@ const same = (a: NativeDraftKey | NativeConversationTarget, b: NativeDraftKey | 
 function rejected(): never { throw new Error('Native rewind source, draft or ticket unavailable') }
 
 function snapshot(prepared: NativePreparedMessageRevert): NativeDraftSnapshot {
-  if (prepared.images.length > NATIVE_ATTACHMENT_LIMITS.count || (!prepared.text.trim() && !prepared.images.length)
+  if ((!prepared.text.trim() && !prepared.images.length)
     || Buffer.from(prepared.text, 'utf8').toString('utf8') !== prepared.text) rejected()
   const attachments = prepared.images.map<NativeDraftSnapshot['attachments'][number]>((image, i) => {
     const { mimeType, data } = image
-    if (!isNativeAttachmentMimeType(mimeType) || data.length > Math.ceil(NATIVE_ATTACHMENT_LIMITS.bytes / 3) * 4) rejected()
+    if (!isNativeAttachmentMimeType(mimeType)) rejected()
     const bytes = Buffer.from(data, 'base64')
-    if (bytes.toString('base64') !== data) rejected()
     return { name: `image-${i + 1}.${nativeAttachmentExtension(mimeType)}`, mimeType, bytes }
   })
   const result = { text: prepared.text, attachments, references: [] }
@@ -65,9 +64,8 @@ export function createNativeSessionRewind(ports: Ports) {
       assertCurrent: () => void): Promise<NativeP4RevertReceipt> {
       assertCurrent()
       const target = context.target, selection = ports.selection()
-      if (!target?.sessionId || target.sessionId.length > 200 || !target.sessionPath || !selection || selection.ownerId !== context.ownerId
-        || !same(selection.target, target) || selection.target.selectionRevision !== target.selectionRevision
-        || Buffer.byteLength(JSON.stringify(target), 'utf8') > 12 * 1024) rejected()
+      if (!target?.sessionId || !target.sessionPath || !selection || selection.ownerId !== context.ownerId
+        || !same(selection.target, target) || selection.target.selectionRevision !== target.selectionRevision) rejected()
       const key = { cwd: target.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId, localDraftId: null }
       // AgentService preserves this frozen producer object across idempotent
       // refreshes; assertCurrent also catches retirement before receipt refresh.
@@ -96,9 +94,7 @@ export function createNativeSessionRewind(ports: Ports) {
         return ports.conversation.withExternalMutation(target, async lane => {
           const check = () => { lane(); guard(); draftGuard() }
           check()
-          const outcome = await ports.store.recoverRewind(key, ticket, expectedDraftRevision, check)
-          check()
-          return outcome
+          return ports.store.recoverRewind(key, ticket, expectedDraftRevision, check)
         })
       }
       if (operation === 'revert.prepare') {

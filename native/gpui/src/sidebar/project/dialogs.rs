@@ -31,8 +31,6 @@ struct ProjectDialog {
 struct Archive {
     input: Entity<InputState>,
     query: String,
-    saw_preedit: bool,
-    _observe: Subscription,
     _events: Subscription,
     _ime_tab: Subscription,
 }
@@ -50,7 +48,6 @@ impl SidebarView {
         use pion_ui::sidebar::SidebarMode::Sessions;
         !self.tree.is_backend() && !self.panel_open && !self.shared.borrow().project_dialog_blocked
             && self.motion.mode() == Sessions && self.motion.target() == Sessions
-            && !self.motion.is_animating()
     }
 
     pub(super) fn open_project_dialog(&mut self, kind: Browse, window: &mut Window, cx: &mut Context<Self>) {
@@ -79,12 +76,6 @@ impl SidebarView {
             state.set_accessibility(InputAccessibility::new(Some(Role::TextInput)).with_label(Some(SEARCH.into())));
             state
         });
-        let observe = cx.observe_in(&input, window, |view, input, window, cx| {
-            let Some(archive) = view.project.modal.current.as_mut().and_then(|m| m.archive.as_mut()) else { return; };
-            if archive.input == input {
-                archive.saw_preedit |= input.update(cx, |editor, cx| editor.marked_text_range(window, cx).is_some());
-            }
-        });
         let events = cx.subscribe_in(&input, window, |view, input, event: &InputEvent, window, cx| {
             let Some(modal) = view.project.modal.current.as_mut() else { return; };
             let Some(archive) = modal.archive.as_mut() else { return; };
@@ -111,15 +102,12 @@ impl SidebarView {
                 }
             });
         });
-        Archive { input, query: String::new(), saw_preedit: false, _observe: observe, _events: events, _ime_tab: ime_tab }
+        Archive { input, query: String::new(), _events: events, _ime_tab: ime_tab }
     }
 
-    fn archive_composing(&mut self, window: &mut Window, cx: &mut App, admit: bool) -> bool {
+    fn archive_composing(&mut self, window: &mut Window, cx: &mut App, _admit: bool) -> bool {
         let Some(archive) = self.project.modal.current.as_mut().and_then(|m| m.archive.as_mut()) else { return false; };
-        let marked = archive.input.update(cx, |editor, cx| editor.marked_text_range(window, cx).is_some());
-        let blocked = archive.saw_preedit || marked;
-        if admit { archive.saw_preedit = marked; }
-        blocked
+        archive.input.update(cx, |editor, cx| editor.marked_text_range(window, cx).is_some())
     }
 
     fn owns_project_dialog(&self, token: &FocusHandle, window: &Window, cx: &App) -> bool {

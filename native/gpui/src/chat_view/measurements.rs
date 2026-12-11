@@ -6,7 +6,7 @@ use gpui::{AnyElement, App, Bounds, Pixels, Window, px};
 
 use super::{BackendHistoryRows, HistoryAnchor, HistoryGeometry, HistoryRailLayout, HistoryRowPose,
     HistoryTurnSample, MergePlacement, VisibleMergeRows};
-use super::super::{BottomInput, HistoryEdge, HistoryPlacement, HistoryReadingGesture, HistoryReadingMeasurement,
+use super::super::{BottomInput, HistoryEdge, HistoryJumpMotion, HistoryPlacement, HistoryReadingGesture, HistoryReadingMeasurement,
     HistoryReadingPlacementResult, HistoryViewport, MergeRowIndex, ReadingPlacement, ReadingRelay, TranscriptRows,
     history_edge_at, history_scroll_max};
 
@@ -152,6 +152,8 @@ struct HistoryLayouts<'a> {
     origin: gpui::Point<Pixels>,
     width: Pixels,
     snapped_offset: gpui::Point<Pixels>,
+    // The exact intermediate pose whose visible rows were laid out this frame.
+    jump_step: Option<(Pixels, Option<HistoryJumpMotion>)>,
 }
 impl<'a> HistoryLayouts<'a> {
     fn at(&self, window: &Window) -> HistoryRowsAt<'a> {
@@ -352,7 +354,7 @@ impl BackendHistoryRows {
         if offset != preload.offset { return None; }
         let Some(merge) = &preload.merge else { return Some(offset.y); };
         let layouts = HistoryLayouts { measurements, origin: self.row_origin(bounds.origin), width,
-            snapped_offset: window.pixel_snap_point(window.element_offset()) };
+            snapped_offset: window.pixel_snap_point(window.element_offset()), jump_step: None };
         self.merge_offset(merge, &layouts, viewport, clip, offset, handle.max_offset().y, window)
     }
 
@@ -376,6 +378,13 @@ impl BackendHistoryRows {
         window: &mut Window, cx: &mut App,
     ) -> Vec<AnyElement> {
         let reading_visible = reading_clip.size.height > px(0.);
+        {
+            let mut state = self.viewport.borrow_mut();
+            if state.generation == self.generation && state.jump_motion.is_some_and(|m|
+                m.expected != old_offset || m.viewport != viewport || m.scale != window.scale_factor()
+                || !reading_visible || !window.is_window_active() || gpui_base::active_focus_trap(window, cx).is_some())
+            { state.cancel_jump_motion(); }
+        }
         let mut measurements = self.scroll.measurements.borrow_mut();
         let layout_visible = window.is_visible();
         #[cfg(test)]
@@ -432,6 +441,7 @@ impl BackendHistoryRows {
             let merge = if visible && settled && reading_visible { state.merge_placement.take() } else { None };
             if !settled || !reading_visible { state.measured = None; }
             if !visible {
+                state.cancel_jump_motion();
                 // A temporarily empty clip has no geometry receipt. Keep the
                 // request for the next owned layout; host retirement clears it.
                 state.touch_pan = false;
@@ -481,8 +491,14 @@ impl BackendHistoryRows {
                                 let y = Self::placement_y(layouts.bounds(index, window), self.reading_reference(viewport), old_offset, max, px(0.), window);
                                 let visible_target = window.with_element_offset(gpui::point(px(0.), y - old_offset.y), |window|
                                     history_row_relative_y(layouts.bounds(index, window), viewport, reading_clip).is_some());
-                                if visible_target { y } else { old_offset.y }
-                            } else { old_offset.y }
+                                if visible_target {
+                                    if let Some((next, Some(motion))) = layouts.jump_step {
+                                        state.jump_motion = Some(motion);
+                                        state.placement = Some(HistoryPlacement::Jump { entry_id });
+                                        next
+                                    } else { state.jump_motion = None; y }
+                                } else { state.jump_motion = None; old_offset.y }
+                            } else { state.jump_motion = None; old_offset.y }
                         }
                         HistoryPlacement::Preserve { entry_id, relative_y } => {
                             if !entry_id.is_empty() && f32::from(relative_y).is_finite()
@@ -511,6 +527,7 @@ impl BackendHistoryRows {
             self.scroll.smooth.cancel();
             handle.set_offset(offset);
         }
+        if visible && state.jump_motion.is_some() { window.request_animation_frame(); }
         let gesture = state.gesture;
         let following = state.following;
         drop(state);
@@ -684,7 +701,12 @@ impl BackendHistoryRows {
         }.or_else(|| merge_anchor.map(|(i, _)| i));
         let occupied = self.occupied_height(before, clearance);
         let tail_top = (occupied - viewport.size.height).max(px(0.)) - self.leading();
-        let admitted = (bounds.size.height - occupied).abs() <= px(0.5);
+        // GPUI snaps the two outer edges separately. Depending on the pane origin,
+        // a fixed height can occupy either adjacent integer number of device pixels.
+        let device_height = occupied.as_f32() * window.scale_factor();
+        let actual = (bounds.size.height.as_f32() * window.scale_factor()).round();
+        let admitted = (device_height.floor()..=device_height.ceil()).contains(&actual);
+        let mut jump_step = None;
         if let Some(i) = target.filter(|_| !seek) {
             let relative = match placement {
                 Some(HistoryPlacement::Preserve { relative_y, .. }) => *relative_y,
@@ -698,7 +720,25 @@ impl BackendHistoryRows {
                     reading_clip.top() - viewport.top() + px((0.38 * f32::from(reading_clip.size.height)).min(260.)),
                 _ => reference - viewport.top(),
             };
-            paint_top = measurements.tops()[i] - relative - reference;
+            // Animate only a measured path in the current window. A cold
+            // target keeps its original direct layout/placement, without
+            // animating over estimated rows or materializing the whole span.
+            if matches!(placement, Some(HistoryPlacement::Jump { .. }))
+                && can_measure && admitted && self.scroll.showed_rows.get()
+                && !self.blocked && !self.forced && !cx.reduce_motion() && window.is_window_active()
+                && gpui_base::active_focus_trap(window, cx).is_none()
+                && measurements.next_gap(previous_start.min(i)..=previous_start.max(i)).is_none()
+            {
+                let rows = HistoryRowsAt { measurements, origin, width, delta };
+                let old = self.scroll.handle.offset();
+                let target = Self::placement_y(rows.bounds(i), self.reading_reference(viewport), old,
+                    self.scroll.handle.max_offset().y, px(0.), window);
+                let step = HistoryJumpMotion::step(state.jump_motion, std::time::Instant::now(), old,
+                    target, viewport, window.scale_factor());
+                let total = window.element_offset().y;
+                paint_top = current_top - (window.pixel_snap(total + (step.0 - old.y)) - window.pixel_snap(total));
+                jump_step = Some(step);
+            } else { paint_top = measurements.tops()[i] - relative - reference; }
         } else if matches!(placement, Some(HistoryPlacement::Top)) {
             paint_top = -self.leading();
         } else if tail && !seek {
@@ -748,12 +788,14 @@ impl BackendHistoryRows {
         // Keep the old top while measuring; the cache can be rebuilt in place.
         let old_top = measurements.tops().get(read_start).copied();
         let mut elements = Vec::new();
+        let mut jump_reflow = false;
         if can_measure {
             elements = self.layout_row_window(start, paint_top, viewport.size.height, clearance, width, measurements, window, cx);
-            if seek && !seek_waiting && measurements.extent() != before {
-                // Even an exact tail can change on layout (e.g. a disclosure).
+            jump_reflow = jump_step.is_some() && measurements.extent() != before;
+            if jump_reflow || (seek && !seek_waiting && measurements.extent() != before) {
+                // Even a measured row can change on layout (e.g. a disclosure).
                 // Keep this frame at the physical offset and let the parent admit it.
-                seek_waiting = true;
+                seek_waiting |= seek;
                 let start = measurements.index_at(current_top);
                 elements = self.layout_row_window(start, current_top, viewport.size.height, clearance, width, measurements, window, cx);
             }
@@ -773,8 +815,8 @@ impl BackendHistoryRows {
             state.merge_placement = Some(MergePlacement { gesture: state.gesture,
                 rows: vec![(key, (origin.y + old) + delta.y - reference)] });
         }
-        let layouts = HistoryLayouts { measurements, origin, width, snapped_offset };
-        let settled = !seek_waiting && after == before && admitted;
+        let layouts = HistoryLayouts { measurements, origin, width, snapped_offset, jump_step };
+        let settled = !seek_waiting && !jump_reflow && after == before && admitted;
         // Optional work never drives the frame clock or participates in settled.
         if (!settled || necessary_pending) && can_measure { window.refresh(); }
         (layouts, elements, settled, self.occupied_height(after, clearance))

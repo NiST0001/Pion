@@ -7,14 +7,13 @@
 //! A new selection requires fresh state verification, including A→B→A. The
 //! explicit rebind path preserves same-backend associations only after that receipt.
 use std::collections::{BTreeMap, BTreeSet};
-use crate::history_projection::{collect_tool_receipts, root_tool, tool_id, tool_path, tool_detail, tool_summary, ToolCallReceipt, TOOL_LIMIT};
+use crate::history_projection::{collect_tool_receipts, root_tool, tool_id, tool_path, tool_detail, tool_summary, ToolCallReceipt};
 use crate::tool_activity::{ToolActivityCall, ToolStatus};
 use serde_json::Value;
 use crate::chat_state::{ChatScope, ChatState, Entry, EntryId, Frozen, Role, ThinkingSummary};
 use crate::conversation_time::{MessageTime, TurnTiming};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const TEXT_LIMIT: usize = 256 * 1024;
 
 /// Separate, display-only append receipts. The native host annotation is minted
 /// only after the real SDK append object/manager/branch check. Local live row IDs
@@ -32,7 +31,7 @@ impl LiveToolReceipts {
         if info["sessionFile"].as_str() != Some(path) || state["cwd"].as_str() != Some(cwd)
             || state["sessionPath"].as_str() != Some(path) { return Err(LiveError::InvalidSource); }
         let version = revision(&state["revision"]).ok_or(LiveError::InvalidSource)?;
-        let events = state["events"].as_array().filter(|v| v.len() <= 2048).ok_or(LiveError::Budget)?;
+        let events = state["events"].as_array().ok_or(LiveError::InvalidEvent)?;
         let mut next = Self { connection, selection, cwd: cwd.into(), path: path.into(), backend_id: backend.into(),
             revision: version, entries: Frozen::default(), calls: Frozen::default(), conflicts: Frozen::default() };
         for event in events { next.append(event)?; }
@@ -55,7 +54,6 @@ impl LiveToolReceipts {
             || source["cwd"].as_str() != Some(self.cwd.as_str())
             || source["sessionPath"].as_str() != Some(self.path.as_str()) { return Err(LiveError::InvalidSource); }
         let version = revision(&source["revision"]).filter(|v| *v > self.revision).ok_or(LiveError::Stale)?;
-        crate::agent_wire::encode(event).map_err(|_| LiveError::Budget)?;
         let mut staged = self.clone(); staged.append(event)?;
         staged.revision = version; *self = staged; Ok(())
     }
@@ -82,7 +80,7 @@ impl LiveToolReceipts {
                         let name = tool_id(&part["name"]);
                         let path = name.and_then(|name| tool_path(part, name));
                         Some(serde_json::json!({"type":"toolCall","id":id,"name":name,"path":path}))
-                    }).take(TOOL_LIMIT + 1).collect();
+                    }).collect();
                 serde_json::json!({"role":"assistant","content":parts})
             },
             Some("toolResult") => {
@@ -95,12 +93,10 @@ impl LiveToolReceipts {
             _ => return Ok(()),
         };
         let entry = serde_json::json!({"id":id,"message":narrow});
-        if self.entries.contains(&entry) || self.entries.len() >= TOOL_LIMIT { return Ok(()); }
+        if self.entries.contains(&entry) { return Ok(()); }
         self.entries.push(entry);
-        // Optional activity may saturate; preserve the transcript transaction.
-        // Exact replays coalesce, but distinct claims to one entry stay ambiguous.
-        if crate::agent_wire::encode(&serde_json::json!(&*self.entries)).is_ok()
-            && let Ok((calls, conflicts)) = collect_tool_receipts(&self.entries, false) {
+        // Exact replays coalesce; distinct claims to one entry stay ambiguous.
+        if let Ok((calls, conflicts)) = collect_tool_receipts(&self.entries, false) {
             self.calls = calls.into();
             self.conflicts = conflicts.into();
         } else {
@@ -168,10 +164,7 @@ struct Execution {
     summary: Option<String>,
     truncated: bool,
 }
-fn bounded(s: &str, limit: usize) -> bool {
-    !s.is_empty() && !s.contains('\0') && s.encode_utf16().count() <= limit
-}
-fn identity(value: &Value) -> Option<&str> { value.as_str().filter(|s| bounded(s, 512)) }
+fn identity(value: &Value) -> Option<&str> { value.as_str().filter(|s| !s.is_empty()) }
 fn revision(value: &Value) -> Option<u64> { value.as_u64().filter(|n| *n <= SAFE_INTEGER) }
 fn private(event: &Value) -> bool {
     // Consume reserved UI envelopes before touching any body/tool/error fields,
@@ -215,7 +208,7 @@ fn body(message: &Value) -> Result<(String, bool)> {
         || live_field_clipped(message, "text");
     match message.get("content") {
         Some(Value::String(s)) => text.push_str(s),
-        Some(Value::Array(parts)) if parts.len() <= 2048 => for part in parts {
+        Some(Value::Array(parts)) => for part in parts {
             match part["type"].as_str() {
                 Some("text") => {
                     text_clipped |= display_clipped(part)?;
@@ -226,12 +219,10 @@ fn body(message: &Value) -> Result<(String, bool)> {
                 Some(kind) if crate::history_projection::opaque_reasoning_type(kind) => {},
                 _ => { text_clipped = true; },
             }
-            if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
         },
         None => {},
         _ => { text_clipped = true; },
     }
-    if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
     Ok((text, text_clipped))
 }
 impl LiveProjection {
@@ -239,7 +230,7 @@ impl LiveProjection {
     /// caller's numeric ChatScope.backend epoch. No backend is inferred later.
     pub fn new(scope: ChatScope, backend_id: String) -> Result<Self> {
         ChatState::new(scope.clone()).map_err(LiveError::Display)?;
-        if !bounded(&backend_id, 512) { return Err(LiveError::InvalidSource); }
+        if backend_id.is_empty() { return Err(LiveError::InvalidSource); }
         let tools = LiveToolReceipts { connection: scope.connection, selection: scope.selection, cwd: scope.cwd.clone(),
             path: scope.session_path.clone(), backend_id: backend_id.clone(), revision: 0,
             entries: Frozen::default(), calls: Frozen::default(), conflicts: Frozen::default() };
@@ -338,7 +329,7 @@ impl LiveProjection {
                     prior.truncated = next.truncated;
                 }
             }
-        } else if self.execution.len() < TOOL_LIMIT {
+        } else {
             self.execution.insert(id.to_owned(), Some(next));
         }
     }
@@ -385,7 +376,6 @@ impl LiveProjection {
     pub fn accept_event(&mut self, scope: &ChatScope, display: &mut ChatState, event: &Value) -> Result<LiveOutcome> {
         let version = self.source(scope, display, &event["_pionLive"])?;
         if version <= self.revision { return Err(LiveError::Stale); }
-        crate::agent_wire::encode(event).map_err(|_| LiveError::Budget)?;
         validate_display_receipts(event)?;
         let mut staged = self.clone(); let mut chat = display.clone();
         let mut out = LiveOutcome::default();
@@ -405,9 +395,8 @@ impl LiveProjection {
         if version < self.revision { return Err(LiveError::Stale); }
         let omitted = state.get("_pionReplayOmitted");
         if omitted.is_none() && self.hydrated_revision == Some(version) { return Ok(LiveOutcome::default()); }
-        crate::agent_wire::encode(info).map_err(|_| LiveError::Budget)?;
         validate_display_receipts(info)?;
-        let events = state["events"].as_array().filter(|e| e.len() <= 2048).ok_or(LiveError::InvalidEvent)?;
+        let events = state["events"].as_array().ok_or(LiveError::InvalidEvent)?;
         if let Some(omitted) = omitted {
             if omitted.as_bool() != Some(true) || !events.is_empty() || state["truncated"].as_bool() != Some(true) {
                 return Err(LiveError::InvalidEvent);
@@ -440,7 +429,6 @@ impl LiveProjection {
     }
     fn create(&mut self, key: &RowKey, role: Role) -> Result<()> {
         if self.rows.contains_key(key) { return Ok(()); }
-        if self.rows.len() >= 2048 { return Err(LiveError::Budget); }
         let display_id = self.local_id()?;
         self.rows.insert(key.clone(), Row { identity: LiveIdentity { display_id,
             live_message_id: match key { RowKey::Message(id) => Some(id.clone()), _ => None },
@@ -595,15 +583,11 @@ impl LiveProjection {
                     // parser; the published anchor remains a typed EntryId.
                     let raw = serde_json::json!({"id":source,"message":message});
                     if let Ok((calls, conflicts)) = collect_tool_receipts(&[raw], false) {
-                        let prior = self.tool_claims.get(&key).map_or(0, Vec::len);
-                        if self.tool_claims.values().map(Vec::len).sum::<usize>() - prior + calls.len() <= TOOL_LIMIT
-                            && self.conflicting_claims.len() + conflicts.len() <= TOOL_LIMIT {
-                            if calls.is_empty() {
-                                // A compact state replay can omit tool blocks.
-                                if !snapshot { self.tool_claims.remove(&key); }
-                            } else { self.tool_claims.insert(key.clone(), calls); }
-                            self.conflicting_claims.extend(conflicts);
-                        }
+                        if calls.is_empty() {
+                            // A compact state replay can omit tool blocks.
+                            if !snapshot { self.tool_claims.remove(&key); }
+                        } else { self.tool_claims.insert(key.clone(), calls); }
+                        self.conflicting_claims.extend(conflicts);
                     }
                 }
                 if !ended && row.final_body {
@@ -617,7 +601,6 @@ impl LiveProjection {
                 }
                 let (mut text, text_clipped) = body(message)?;
                 let text_clipped = text_clipped || event_clipped;
-                if text.len() > TEXT_LIMIT { return Err(LiveError::Budget); }
                 let row = self.rows.get_mut(&key).unwrap();
                 // Snapshot starts rebuild their own deltas first; reconcile the
                 // old row after replay to avoid appending a prefix twice.
@@ -630,6 +613,9 @@ impl LiveProjection {
                 if ended && role == Role::Assistant {
                     let id = &self.rows[&key].identity.display_id;
                     display.set_assistant_error(id, crate::history_projection::assistant_error(message));
+                    if let Some(cost) = crate::chat_state::MessageCost::from_message(message) {
+                        display.apply_cost(&self.scope, id, cost);
+                    }
                     if let Some(summary) = ThinkingSummary::from_message(message) {
                         display.apply_thinking_summary(&self.scope, id, summary);
                     }
@@ -655,7 +641,6 @@ impl LiveProjection {
                 match sub["type"].as_str() {
                     Some("text_delta") => {
                         let delta = sub["delta"].as_str().ok_or(LiveError::InvalidEvent)?;
-                        if row.text.len().saturating_add(delta.len()) > TEXT_LIMIT { return Err(LiveError::Budget); }
                         let row = &mut **self.rows.get_mut(&key).unwrap();
                         row.text.push_str(delta);
                         row.text_truncated |= display_clipped(sub)? || event_clipped;
@@ -727,6 +712,20 @@ impl LiveProjection {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn consumers_final_live_receipts_follow_actual_arrays_and_text() {
+        let info = json!({"sessionFile":"/sdk/a.jsonl", "liveState":{"backendId":"actual-backend", "revision":0,
+            "cwd":"/work", "sessionPath":"/sdk/a.jsonl", "events":vec![json!({"type":"notice"}); 2100]}});
+        let mut tools = LiveToolReceipts::from_state(1, 2, "/work", "/sdk/a.jsonl", &info).unwrap();
+        let parts: Vec<_> = (0..2100).map(|i| json!({"type":"toolCall","id":format!("call-{i}"),"name":"read"})).collect();
+        let receipt = json!({"type":"entry_appended",
+            "entry":{"type":"custom","customType":"pion-message-identity","data":{"entryId":"assistant-sdk"}},
+            "_pionSdkToolEntry":{"id":"assistant-sdk","message":{"role":"assistant","content":parts}}});
+        tools.accept_event(1, 2, &event(1, receipt)).unwrap();
+        assert_eq!(tools.receipts().unwrap().len(), 2100);
+        let message = json!({"content":vec![json!({"type":"text","text":"x".repeat(128)}); 3000]});
+        assert_eq!(body(&message).unwrap().0.len(), 384000);
+    }
     #[test]
     fn tools_wait_for_sdk_append_receipts_and_reject_stale_or_foreign_sources() {
         let info = json!({"sessionFile":"/sdk/a.jsonl", "liveState":{"backendId":"actual-backend", "revision":0,

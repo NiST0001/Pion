@@ -1,0 +1,735 @@
+{
+  "id": "S08",
+  "name": "SDK能力权限MCP认证runtime",
+  "files": [
+    {
+      "file": "src/main/agent/capabilities.ts",
+      "lines": 47,
+      "sha256": "6239d6ca184ad549b386cd55f598fdd541b8b38e4afbb2f8bbddba10fc5ddae3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 47,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/capability-mcp.ts",
+      "lines": 115,
+      "sha256": "71680f760c631f59bed9c8e803411ef9f8c7a9c3a11b42a9a1c6c28a5c96051e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 115,
+      "candidates": [
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pkg.version !== SDK_VERSION) throw new Error(CONFIG_UNAVAILABLE)"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof module.loadMcpConfig !== 'function') throw new Error(CONFIG_UNAVAILABLE)"
+        },
+        {
+          "line": 73,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error(CONFIG_UNAVAILABLE)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/capability-policy.ts",
+      "lines": 320,
+      "sha256": "023665211f2de272cc404d780ef1f933c55d0e64089ad725e3f8178aa00b03a1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 320,
+      "candidates": [
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (description.length > CAPABILITY_RUNTIME_MAX_CHARS) throw new Error('能力运行时回执超过上限')"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire()"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pi.on('session_shutdown', () => { if (generation === noticeGeneration) retire() })"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/capability-state.ts",
+      "lines": 238,
+      "sha256": "a78fe1eced9c2ee97f291d82dfe6264ac55b1f022cfee930f16cf231ea592152",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 238,
+      "candidates": [
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 125,
+          "kinds": [
+            "limit"
+          ],
+          "text": "return typeof requestId === 'number' && Number.isSafeInteger(requestId) && requestId >= 0 && requestId < Number.MAX_SAFE_INTEGER"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| response.id !== requestId || typeof response.success !== 'boolean') throw new Error('Thinking level RPC response mismatch')"
+        },
+        {
+          "line": 160,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(error instanceof Error) || !expected) return false"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!receipt || receipt.client !== client || receipt.command !== expected.command) return false"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !capabilityCommandFrom(commands, CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_SOURCE)) throw new Error('能力运行时来源未确认')"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof description !== 'string' || description.length > CAPABILITY_RUNTIME_MAX_CHARS) throw new Error('能力运行时回执无效')"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('能力运行时回执身份或修订不匹配')"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!item) throw new Error('能力运行时条目无效')"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (new Set(items.map(entry => entry.id)).size !== items.length) throw new Error('能力运行时条目重复')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/mcp-status-bridge.ts",
+      "lines": 107,
+      "sha256": "76a80b5dde4123267f990c0b20b44a944cb2f82c7ba2a708ebd5bd8a8012de48",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 107,
+      "candidates": [
+        {
+          "line": 11,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_RETIRED_RUNTIME_IDS = 8"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!event || typeof event !== 'object' || Array.isArray(event)) return false"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (notice && (notice.cwd !== backend.cwd || notice.sessionPath !== backend.sessionPath)) return false"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (notice.runtimeId === previous?.runtimeId && notice.revision <= (previous?.runtimeRevision ?? 0)))) return false"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(revision)) return false"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "limit"
+          ],
+          "text": "retiredRuntimeIds: retiredRuntimeIds.slice(-MAX_RETIRED_RUNTIME_IDS),"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/mcp-status-observer.ts",
+      "lines": 173,
+      "sha256": "ec9c2b29372c1963c268183f68ef98dbb33e3bedd3bfadc1b1d5723d046ce352",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 173,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/native-extensions.ts",
+      "lines": 339,
+      "sha256": "8a0d98eeed9dee13b792dad56e4a81b77870b6eb32da2593ef0bec59a5bd9b30",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 339,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_RESULT_TEXT = 64 * 1024"
+        },
+        {
+          "line": 35,
+          "kinds": [
+            "limit"
+          ],
+          "text": "let remaining = MAX_RESULT_TEXT"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted) throw new Error('Native script cancelled; no new model request started')"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (calls >= NATIVE_SCRIPT_MAX_MODEL_CALLS) throw new Error('Native script model-call budget exhausted (8 calls)')"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (combined.aborted) throw new Error('Native script model request cancelled before dispatch')"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (signal.aborted) throw signal.reason"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!initial || empty) return false"
+        },
+        {
+          "line": 260,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!closing) throw new Error('原生 MCP 尚无收尾回执；未启动替代运行时。')"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failed) throw new Error('原生 MCP 收尾失败；未启动替代运行时。')"
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if (started) await assertClosed()"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "latch"
+          ],
+          "text": "catch { failed = true; result = Promise.reject(new Error('原生 MCP 收尾失败；未启动替代运行时。')) }"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "latch"
+          ],
+          "text": "failed = true"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('原生 MCP 收尾失败；未启动替代运行时。')"
+        },
+        {
+          "line": 312,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (closePromise) throw retired()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/permission-runtime.ts",
+      "lines": 182,
+      "sha256": "7cced30dd00b00670983dbf6538253d281cf0af83d21a5018b822a993525cd46",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 182,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof originalExecute !== 'function') throw new Error('SDK tool execute unavailable')"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (previousName !== tool.name) throw new Error('SDK wrapped tool identity changed')"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (tool.name !== toolName) throw new Error('SDK tool identity changed')"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (args[2]?.aborted) throw new Error('Tool execution aborted before admission')"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| JSON.stringify(classify(input)) !== JSON.stringify(categories)) throw new Error('SDK tool execution identity changed')"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (installed.has(session)) throw new Error('Permission execution boundary already installed')"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (session.getAllTools().find((tool) => tool.name === name)?.sourceInfo?.source !== source) throw new Error('SDK tool source changed')"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsupported SDK tool execution layout')"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(tools)) throw new Error('Unsupported SDK tools array')"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unsupported SDK tools setter')"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (oldHooks.some((hook) => hook && (!hook.configurable || !('value' in hook)))) throw new Error('Unsupported SDK hook layout')"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'function') throw new Error('Unsupported SDK hook')"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(next)) throw new Error('Unsupported SDK tools array')"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/plan-mode.ts",
+      "lines": 201,
+      "sha256": "517e5df4f8fe235154fb4900d82ecbadf5b1d4611aff29243150d8a420a3e661",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 201,
+      "candidates": []
+    },
+    {
+      "file": "src/main/agent/provider-auth-ui.ts",
+      "lines": 338,
+      "sha256": "0c76f2fa3cb787d888e7c26fe79c4b553261f9faede39d4e1d4bfe867dce50d4",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 14,
+      "start": 1,
+      "end": 338,
+      "candidates": [
+        {
+          "line": 15,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { EXTENSION_UI_TIMEOUT_MS } from './constants'"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!challenge || challenge.receipt !== receipt) throw new Error('认证请求已过期')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (request.method !== 'input' && request.method !== 'select') throw new Error('认证回复无效')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (request.method === 'select' && !request.options?.includes(response.value))) throw new Error('认证回复无效')"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!pending || pending.request !== receipt) throw new Error('认证请求已过期')"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "limit"
+          ],
+          "text": "timeoutAt: createdAt + EXTENSION_UI_TIMEOUT_MS"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "limit"
+          ],
+          "text": "}, EXTENSION_UI_TIMEOUT_MS)"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (options.length === 0) throw new Error('提供商认证没有可选项')"
+        },
+        {
+          "line": 205,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('提供商认证已取消')"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!('value' in response)) throw new Error('提供商认证返回了无效选择')"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!selected) throw new Error('提供商认证返回了未知选择')"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('提供商认证已取消')"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!('value' in response)) throw new Error('提供商认证没有返回输入内容')"
+        },
+        {
+          "line": 316,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!url || !allowed) throw new Error('认证链接无效或已过期')"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/runtime-host.ts",
+      "lines": 275,
+      "sha256": "044ba1d738c9beeb78b85e7d9faf548aa8105bf840fb52ffb1212bc156c87167",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 20,
+      "start": 1,
+      "end": 275,
+      "candidates": [
+        {
+          "line": 43,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (arg !== '--mode' && arg !== '--extension' && arg !== '--session' && arg !== '--tools') throw new Error(`Unsupported Pion runtime argument: ${arg}`)"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value || value.startsWith('--')) throw new Error(`Missing value for ${arg}`)"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (arg === '--mode' && value !== 'rpc') throw new Error('Pion runtime only supports RPC')"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!tools.length || new Set(tools).size !== tools.length || tools.some(name => !['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'powershell'].includes(name))) throw new Error('Invalid isolated tool set')"
+        },
+        {
+          "line": 54,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (tools && (!noExtensions || !noSkills)) throw new Error('Explicit worker tools require isolated resources')"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('会话目录与当前项目不匹配')"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (relative(root, resolve(cwd)) !== '' || relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('跨项目会话切换必须由 Pion 工作台发起')"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "const assertPolicyEpoch = () => { if (policyEpoch !== epoch) throw new Error('Permission runtime retired') }"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "previousTasks?.retire()"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPolicyEpoch()"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "try { assertPolicyEpoch(); return lease } catch (error) { await policy.endExecution(lease.leaseId); throw error }"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "async getQuestionSettings() { assertPolicyEpoch(); const value = await policy.getQuestionSettings(); assertPolicyEpoch(); return value },"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "previousComputerUseGate?.retire()"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "previousCapabilityPolicy?.retire()"
+        },
+        {
+          "line": 106,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await previousNativeClose?.assertClosed()"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "publish: proof => { assertPolicyEpoch(); return policy.bindGeneratedImage!(proof) } })"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!source) throw new Error('Builtin image source unavailable')"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPolicyEpoch()"
+        },
+        {
+          "line": 234,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (source.cwd !== cwd) throw new Error('Builtin image root retired')"
+        },
+        {
+          "line": 269,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "previousTasks?.retire()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/agent/runtime-lifecycle.ts",
+      "lines": 43,
+      "sha256": "5df18c761975002cfa0107e9e976b3a9200267f832c9c8e8953197523d73fb66",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 43,
+      "candidates": []
+    }
+  ]
+}

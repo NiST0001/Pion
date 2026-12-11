@@ -1,0 +1,950 @@
+{
+  "id": "S38",
+  "name": "Rust工作台",
+  "files": [
+    {
+      "file": "native/gpui/src/workbench/git/checks.rs",
+      "lines": 237,
+      "sha256": "c2b9a9f7dafb5a20faa21df11856782bec1f34e5409125bbaefb386ad9fe9551",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 7,
+      "start": 1,
+      "end": 237,
+      "candidates": [
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 110,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workbench/git/history.rs",
+      "lines": 335,
+      "sha256": "7bd8dc77be85d8a5f399166671fb5e509ee659116e4888ec474857564643dbcf",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 335,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_OFFSET: u64 = 0x7fff_ffff - PAGE_SIZE as u64;"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.get(\"page\")?.to_string().len() > PAGE_BYTES { return None; }"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& offset <= MAX_OFFSET"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& next.offset <= MAX_OFFSET && next.offset == offset + PAGE_SIZE as u64"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "{ return None; }"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.commit(index).is_none() || self.selected == Some(index) { return false; }"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let last = count.checked_sub(1)?;"
+        },
+        {
+          "line": 237,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !scroll_y.is_finite() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workbench/git/history_view.rs",
+      "lines": 434,
+      "sha256": "3a8a7c288c5fee83e7475a9b0d0ac2ed05429606c5650e4b23b6cae4dd695449",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 434,
+      "candidates": [
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(root) = self.selected_root() else { return false; };"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((page, cursor)) = HistoryPage::parse_reply(value, args, root) else { return false; };"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.history_stale && cursor.is_some() { return false; }"
+        },
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(publication) = self.history.publish(page, cursor.as_ref()) else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workbench/git/mod.rs",
+      "lines": 875,
+      "sha256": "65ac4965f95e0fc0aa8e44c68b8a72bd379d2380ec7ce2fca840ae4d8aa2a8b2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 875,
+      "candidates": [
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 328,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workbench/git/review.rs",
+      "lines": 976,
+      "sha256": "22f75c26d43921bb9aef86aaae4aad60c77f98ffb794be3ba217419282fafbc0",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 976,
+      "candidates": [
+        {
+          "line": 71,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.as_object()?.len() != 3 || value[\"refreshRequired\"] != true { return None; }"
+        },
+        {
+          "line": 448,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (Some(status), Some(content)) = (&self.status, ConflictContent::parse(value)) else { return false; };"
+        },
+        {
+          "line": 450,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 485,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if status.truncated { return None; }"
+        },
+        {
+          "line": 494,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 513,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(target) = &scope.target else { return false; };"
+        },
+        {
+          "line": 540,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(status) = &self.status else { return false; };"
+        },
+        {
+          "line": 542,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 547,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(path) = args[\"path\"].as_str() else { return false; };"
+        },
+        {
+          "line": 552,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return false,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workbench/sessions.rs",
+      "lines": 1227,
+      "sha256": "88ebdbbb4adb1d6879ad7fb5c7791a7fb93be89406b055a9d066352f7272e528",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 35,
+      "start": 1,
+      "end": 1227,
+      "candidates": [
+        {
+          "line": 56,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"cwd\"].as_str()? != cwd || value[\"organization\"][\"version\"] != 1 { return None; }"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ![\"copy\", \"fork\", \"revert\", \"rename\", \"delete\", \"migrate\"].contains(&op) || !mutations.insert(op.to_owned()) { return None; }"
+        },
+        {
+          "line": 66,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if unsupported != &expected { return None; }"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if f[\"cwd\"].as_str()? != cwd || !ids.insert(id.clone()) { return None; }"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !visiting.insert(id) { return None; }"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if p[\"cwd\"].as_str()? != cwd || placements.insert(path, p).is_some() { return None; }"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if optional_text(p, \"folderId\")?.is_some_and(|id| !ids.contains(&id)) { return None; }"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if p.get(\"title\").is_some() && !p[\"title\"].is_string() { return None; }"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if s[\"cwd\"].as_str()? != cwd || !paths.insert(path.clone()) { return None; }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !path.starts_with('/') || path == cwd || !destination_cwds.insert(path.clone()) { return None; }"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if reply.error || reply.payload[\"operation\"] != reply.operation { return None; }"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !matches!(self.payload[\"operation\"].as_str(), Some(\"copy\" | \"fork\")) { return None; }"
+        },
+        {
+          "line": 246,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !target[\"sessionPath\"].as_str().is_some_and(|s| s.starts_with('/')) { return None; }"
+        },
+        {
+          "line": 252,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.payload[\"selectionEpoch\"] != scope.epoch || self.payload[\"selectionIntent\"] != scope.selection { return None; }"
+        },
+        {
+          "line": 255,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(operation, \"copy\" | \"fork\" | \"migrate\" | \"delete\") { return None; }"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let revision = scope.selection.checked_add(1).filter(|n| *n <= SAFE)?;"
+        },
+        {
+          "line": 261,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if target.as_object()?.len() != 4 || target[\"selectionRevision\"] != revision { return None; }"
+        },
+        {
+          "line": 264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !target[\"sessionPath\"].is_null() || !target[\"sessionId\"].is_null() { return None; }"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| target[\"sessionId\"].as_str().is_none_or(|s| s.is_empty() || s.contains('\\0')) { return None; }"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if id.len() > 200 || !ids.insert(id.clone()) { return None; }"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.drag.retire(); self.migration_destination = None; self.confirmation = None; self.notice = None;"
+        },
+        {
+          "line": 438,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(path) = target.session_path.as_ref() else { return false; };"
+        },
+        {
+          "line": 441,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".map(|row| row.archived)) else { return false; };"
+        },
+        {
+          "line": 458,
+          "kinds": [
+            "latch"
+          ],
+          "text": "*blocked = true;"
+        },
+        {
+          "line": 511,
+          "kinds": [
+            "reject"
+          ],
+          "text": "cx.notify(); return None;"
+        },
+        {
+          "line": 516,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.drag.retire(); self.writable = false; self.source_scope = None;"
+        },
+        {
+          "line": 526,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.clone_available() { return None; }"
+        },
+        {
+          "line": 555,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(clone.phase, ClonePhase::Confirm) { return None; }"
+        },
+        {
+          "line": 562,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.state.busy() { return None; }"
+        },
+        {
+          "line": 564,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let ClonePhase::Created { receipt, opening, blocked } = &mut clone.phase else { return None; };"
+        },
+        {
+          "line": 565,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if *opening || receipt.take_candidate(&clone.scope).is_none() { return None; }"
+        },
+        {
+          "line": 692,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.confirmation = None; self.organizer_row = None; self.drag.retire();"
+        },
+        {
+          "line": 703,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.drag.retire(); self.writable = false;"
+        },
+        {
+          "line": 718,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.drag.retire();"
+        },
+        {
+          "line": 778,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let next = if down { index.checked_add(1).filter(|i| *i < items.len()) } else { index.checked_sub(1) };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workbench/tasks.rs",
+      "lines": 1266,
+      "sha256": "841c7a80172761a217ec56ff1f9438f801f3e2999198466db03f0a7c12ad7307",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 40,
+      "start": 1,
+      "end": 1266,
+      "candidates": [
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 205,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 220,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 233,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 241,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 270,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 273,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 283,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 293,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 342,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 345,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 360,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 363,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 366,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 388,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 403,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 411,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 421,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 429,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 464,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 483,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 487,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 494,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 498,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 502,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 683,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 710,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.transport.busy() || !self.transport.scope().active { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/workbench/verification.rs",
+      "lines": 422,
+      "sha256": "8527c8329d49c4d6361bfd2f082fe8df86788efe208f8eafc0b91b2b19f2075a",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 422,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"cwd\"].as_str()? != cwd { return None; }"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if kinds.is_empty() || kinds.len() > 4 { return None; }"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !belongs(value, target) { return None; }"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !matches!(state.as_str(), \"queued\" | \"running\" | \"passed\" | \"failed\" | \"cancelled\" | \"interrupted\" | \"infrastructure-error\") { return None; }"
+        },
+        {
+          "line": 197,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if plan[\"cwd\"].as_str() != Some(cwd) { return None; }"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_ROWS: usize = 1024;"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if entries.len() > MAX_ROWS { return false; }"
+        },
+        {
+          "line": 215,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(row) = row(entry, target) else { return false; };"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !ids.insert(row.id.clone()) { return false; }"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "limit"
+          ],
+          "text": "dest.truncate(MAX_ROWS);"
+        }
+      ]
+    }
+  ]
+}

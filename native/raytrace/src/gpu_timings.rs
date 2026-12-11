@@ -52,6 +52,25 @@ impl GpuFrame {
         self.mask |= 1u16 << i;
         (i * 2, i * 2 + 1)
     }
+    /// One aggregate interval around the bounded multi-pass Screen graph.
+    /// Empty timestamp passes use only the already negotiated TIMESTAMP_QUERY.
+    pub(crate) fn begin_layered_span(&mut self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let (start,end) = self.indices(Stage::LensOptics);
+        let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("layered Screen timing begin"), timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &self.queries, beginning_of_pass_write_index: Some(start), end_of_pass_write_index: None,
+            }),
+        });
+        end
+    }
+    pub(crate) fn end_layered_span(&self, encoder: &mut wgpu::CommandEncoder, end: u32) {
+        let _pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("layered Screen timing end"), timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &self.queries, beginning_of_pass_write_index: None, end_of_pass_write_index: Some(end),
+            }),
+        });
+    }
+
     pub(crate) fn compute_writes(&mut self, stage: Stage) -> wgpu::ComputePassTimestampWrites<'_> {
         let (start, end) = self.indices(stage);
         wgpu::ComputePassTimestampWrites { query_set: &self.queries, beginning_of_pass_write_index: Some(start), end_of_pass_write_index: Some(end) }
@@ -210,6 +229,16 @@ fn duration_ms(start: u64, end: u64, period: f32) -> Option<f64> {
 
 pub(crate) struct GpuTimings { slots: [Slot; 3], period: f32, aggregate: Aggregate }
 impl GpuTimings {
+    /// Bounded offline fixture drain. Keep ordinary stderr aggregation asleep;
+    /// each sample is collected after the original device reports completion.
+    #[cfg(test)]
+    pub(crate) fn test_take_intervals(&mut self) -> Vec<(u16, [f64; STAGES])> {
+        self.aggregate.last_report = Some(Instant::now() + Duration::from_secs(3600));
+        self.aggregate.since = Some(Instant::now() + Duration::from_secs(3600));
+        self.aggregate.groups.drain(..).map(|g| (g.key.mask,
+            std::array::from_fn(|i| g.passes[i].sum_ms))).collect()
+    }
+
     pub(crate) fn required_features(available: wgpu::Features, enabled: bool) -> wgpu::Features {
         if enabled { available & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() }
     }

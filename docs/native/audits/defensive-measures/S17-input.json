@@ -1,0 +1,1300 @@
+{
+  "id": "S17",
+  "name": "Node会话草稿阅读队列目录",
+  "files": [
+    {
+      "file": "src/host/native/conversation/conversation.ts",
+      "lines": 617,
+      "sha256": "2ac1c1442bebae465264418745c5b5d9856592ff4bbe61592080e2a7b374cf4e",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 39,
+      "start": 1,
+      "end": 617,
+      "candidates": [
+        {
+          "line": 12,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_DIAGNOSTICS_LIMIT, type NativeCommandDiagnostics, type NativeConversationDiagnostic } from '../../../shared/desktop-protocol/native-command-diagnostics'"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 63,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(value) || value.includes('\\0')) throw new Error('Explicit absolute conversation path required')"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Rejected('owner-retired')"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "reject",
+            "lifetime",
+            "latch"
+          ],
+          "text": "try { assertCurrent() } catch { retired = true; throw new Rejected('owner-retired') }"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (selected !== selection) throw new Rejected('stale-selection')"
+        },
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (selection.generation !== generation) throw new Rejected('cancelled')"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Rejected('stale-selection')"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Rejected('project-untrusted')"
+        },
+        {
+          "line": 162,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (backendId !== undefined && live.backendId !== backendId)) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "limit"
+          ],
+          "text": "entries.length = Math.min(entries.length, NATIVE_DIAGNOSTICS_LIMIT)"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (draft.bound || target.sessionPath !== null || target.sessionId !== null) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 203,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!recovery.discard) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (observed.messageCount !== 0) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 209,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!prepareNew) throw new Rejected('preparation-failed')"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (verified.messageCount !== 0) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!prepareResume) throw new Rejected('preparation-failed')"
+        },
+        {
+          "line": 306,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((ids.length && !resolveAttachments) || (referenceIds.length && !resolveReferences)) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 319,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPreparedCurrent()"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sendLease.mode !== p.mode) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 328,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPreparedCurrent()"
+        },
+        {
+          "line": 329,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!validateTarget) throw new Rejected('preparation-failed')"
+        },
+        {
+          "line": 330,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await validateTarget(actualTarget, assertPreparedCurrent)"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPreparedCurrent()"
+        },
+        {
+          "line": 337,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((result as { cancelled?: boolean } | null)?.cancelled) throw new Rejected('cancelled')"
+        },
+        {
+          "line": 346,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertPreparedCurrent()"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Rejected('model-unavailable')"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!accepted) throw error"
+        },
+        {
+          "line": 500,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!backendId || (mode !== 'build' && mode !== 'plan')) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 507,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!backendId) throw new Rejected('scope-unverified')"
+        },
+        {
+          "line": 516,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected()"
+        },
+        {
+          "line": 517,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sending || aborting || externalMutation || discarded.size) throw new QueuedMessageTargetError('Conversation mutation pending')"
+        },
+        {
+          "line": 527,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (sending || aborting || externalMutation || discarded.size) throw new Rejected('operation-pending')"
+        },
+        {
+          "line": 531,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| target.selectionRevision <= revision) throw new Rejected('stale-selection')"
+        },
+        {
+          "line": 538,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { retired = true; replaceSelection() },"
+        },
+        {
+          "line": 555,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelectionInstance(target: NativeConversationTarget): () => void {"
+        },
+        {
+          "line": 559,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (selected !== selection) throw new Rejected('stale-selection')"
+        },
+        {
+          "line": 563,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected(target: NativeConversationTarget): () => void {"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/draft-service.ts",
+      "lines": 368,
+      "sha256": "2056dcea880175aea25fb7b6f2b68e69c4767edc3aefc50deb2358b6f36abe7a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 368,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "owner: { assertCurrent(): void }"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected(target: NativeConversationTarget): () => void"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Native draft source rejected') }"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const owner = (): void => { ports.owner.assertCurrent(); if (retired) fail() }"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const guard = ports.assertSelected(receipt.target)"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "ports.assertSelected(intent)()"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "limit"
+          ],
+          "text": "try { nativeDisplayPayload({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true,"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!rows.length) throw error"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 338,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check()"
+        },
+        {
+          "line": 359,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { retired = true; listing = undefined },"
+        },
+        {
+          "line": 362,
+          "kinds": [
+            "latch"
+          ],
+          "text": "retired = true; listing = undefined"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/draft-store.ts",
+      "lines": 486,
+      "sha256": "2f67e7ca3762967d2e431b465040501fec3ca251eede747c7cfa127ea536eb5a",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 35,
+      "start": 1,
+      "end": 486,
+      "candidates": [
+        {
+          "line": 7,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_ATTACHMENT_LIMITS as IMAGES, isNativeAttachmentMimeType, type NativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'"
+        },
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "import { NATIVE_TEXT_REFERENCE_LIMITS as REFS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES } from '../../../shared/desktop-protocol/native-text-references'"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function fail(): never { throw new Error('Native draft operation rejected') }"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!stat.isFile() || stat.size < 0n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) fail()"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateNativeDraftSnapshot(value: NativeDraftSnapshot): void {"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true }"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "this.closing ??= this.tail.then(() => { if (this.unknownClosures.size || this.uncertainPublication) throw this.uncertainPublication?.error ?? this.blocked?.error ?? new Error('Native draft FD closure unconfirmed') })"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.retired) throw new Error('Native draft store retired')"
+        },
+        {
+          "line": 109,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.blocked) throw this.blocked.error"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 189,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const id = nativeDraftKeyId(validateNativeDraftKey(r.key)); if (records.has(id)) fail()"
+        },
+        {
+          "line": 199,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const key = validateNativeDraftKey(r.key), id = nativeDraftKeyId(key)"
+        },
+        {
+          "line": 225,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || await this.parents(current, true) !== parents) throw error"
+        },
+        {
+          "line": 267,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new AtomicJsonPrecommitError(error)"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkParents()"
+        },
+        {
+          "line": 278,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkParents()"
+        },
+        {
+          "line": 281,
+          "kinds": [
+            "reject"
+          ],
+          "text": "this.uncertainPublication = { error }; this.blocked = { error }; throw error"
+        },
+        {
+          "line": 305,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!key.sessionPath || !key.sessionId || !Number.isSafeInteger(expected) || expected >= Number.MAX_SAFE_INTEGER"
+        },
+        {
+          "line": 315,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeDraftSnapshot(snapshot)"
+        },
+        {
+          "line": 322,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "checkRewindEmpty(rawKey: NativeDraftKey, expected: number, guard: NativeDraftGuard): Promise<void> {"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const key = validateNativeDraftKey(rawKey)"
+        },
+        {
+          "line": 331,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const key = validateNativeDraftKey(rawKey)"
+        },
+        {
+          "line": 350,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const key = validateNativeDraftKey(rawKey)"
+        },
+        {
+          "line": 365,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const key = validateNativeDraftKey(rawKey)"
+        },
+        {
+          "line": 369,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return this.enqueue(() => { if (invoked) assertOwner(); else guard() }, async current => {"
+        },
+        {
+          "line": 375,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeDraftSnapshot(payload)"
+        },
+        {
+          "line": 419,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const key = validateNativeDraftKey(keyValue)"
+        },
+        {
+          "line": 429,
+          "kinds": [
+            "reject"
+          ],
+          "text": "current(); throw error"
+        },
+        {
+          "line": 444,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if ((previous?.revision ?? 0) !== params.expectedRevision || params.expectedRevision >= Number.MAX_SAFE_INTEGER) fail()"
+        },
+        {
+          "line": 445,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unreadSnapshots.has(nativeDraftKeyId(params.key))) throw this.unreadSnapshots.get(nativeDraftKeyId(params.key))"
+        },
+        {
+          "line": 452,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validateNativeDraftSnapshot(payload)"
+        },
+        {
+          "line": 477,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (revisionBefore >= Number.MAX_SAFE_INTEGER) fail()"
+        },
+        {
+          "line": 478,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unreadSnapshots.has(nativeDraftKeyId(params.key))) throw this.unreadSnapshots.get(nativeDraftKeyId(params.key))"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/project-catalog.ts",
+      "lines": 236,
+      "sha256": "d0c066a993342d0125caf35513b2800824b0a70c09a842f0ec9ef67a919fe28d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 21,
+      "start": 1,
+      "end": 236,
+      "candidates": [
+        {
+          "line": 86,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired || closeUnknown) throw new Error('Project catalog unavailable')"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(guard)"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(guard)"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(guard)"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!grouped.ok) throw new Error('Project list unavailable')"
+        },
+        {
+          "line": 111,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isExactPath(cwd) || registered.has(cwd)) throw new Error('Invalid grouped project identity')"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const topology = await read(guard, () => sources.readWorktrees(cwd, () => check(guard)))"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(guard)"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(guard)"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!items.length) throw new Error('Project catalog identity exceeds page budget')"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(nextOffset)) throw new Error('Project catalog offset exhausted')"
+        },
+        {
+          "line": 193,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(guard)"
+        },
+        {
+          "line": 195,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending || awaitingPublication) throw new Error('Project catalog read pending')"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!current || current.generation !== generation || current.nextOffset !== offset) throw new Error('Project catalog cursor retired')"
+        },
+        {
+          "line": 207,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "check(guard)"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 229,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire() { retired = true; awaitingPublication = false; discard() },"
+        },
+        {
+          "line": 230,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertClosed() {"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (closeUnknown) throw closeUnknown"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (pending || awaitingPublication) throw new Error('Project catalog read still pending')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/project-picker.ts",
+      "lines": 38,
+      "sha256": "fadc8fe27bf4825bedf3790af18918f1c59bf6c57ef46d52bbe62605051909ff",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 38,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(cwd) || resolve(cwd) !== cwd) throw new Error('Expected an exact project path')"
+        },
+        {
+          "line": 11,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!records.some(project => project.cwd === cwd)) throw new Error('Project is not registered')"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isAbsolute(cwd)) throw new Error('Expected a directory picker path')"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!(await stat(directory)).isDirectory() || directory.length > 4096) throw new Error('Expected a project directory')"
+        },
+        {
+          "line": 33,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !(await stat(cwd)).isDirectory()) throw new Error('Exact project directory unavailable')"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/queue.ts",
+      "lines": 128,
+      "sha256": "4b976e2e769e147983000a4c71657b2e1767f76042b49124d6822889ae09df1c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 10,
+      "start": 1,
+      "end": 128,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(): void"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent(target: NativeQueueTarget): void"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Queue owner retired')"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "deps.assertCurrent(target)"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { (assertSendCurrent ?? (() => current(target)))(); return true } catch { return false }"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { if (sendGuard) sendGuard.assertCurrent(); else current(p.target) } catch { return reply('rejected', 'stale-owner') }"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Unverified queue edit result')"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (retired) throw new Error('Queue owner retired')"
+        },
+        {
+          "line": 113,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertSelected()"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { retired = true },"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/reading-store.ts",
+      "lines": 158,
+      "sha256": "c711f9e6eb899c85683bd4699761c257867d5fd9801f6d24d4bd04fc3265c150",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 17,
+      "start": 1,
+      "end": 158,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "NATIVE_READING_LIMITS, parseNativeReadingDocument, parseNativeReadingParams,"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string' || !isAbsolute(value) || value.includes('\\0')) throw new Error('Explicit native reading file path required')"
+        },
+        {
+          "line": 37,
+          "kinds": [
+            "lifetime",
+            "latch"
+          ],
+          "text": "retire(): void { this.retired = true }"
+        },
+        {
+          "line": 40,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.retire()"
+        },
+        {
+          "line": 42,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.unknown) throw this.unknown.error"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.blocked) throw this.blocked.error"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!before.isFile() || before.size > BigInt(NATIVE_READING_LIMITS.fileBytes)) throw new Error('Native reading file exceeds budget')"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const buffer = Buffer.alloc(NATIVE_READING_LIMITS.fileBytes + 1)"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (length > NATIVE_READING_LIMITS.fileBytes) throw new Error('Native reading file exceeds budget')"
+        },
+        {
+          "line": 96,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw new Error('Native reading file changed during read')"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 105,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error instanceof AtomicJsonPrecommitError) throw error"
+        },
+        {
+          "line": 145,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/text-transport.ts",
+      "lines": 88,
+      "sha256": "333defb81371ac1718a1f7aa37a62dc887e29d771134b43d2a3ba18c4e24c473",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 13,
+      "start": 1,
+      "end": 88,
+      "candidates": [
+        {
+          "line": 14,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertCurrent()"
+        },
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!e || !isDeepStrictEqual(e.target, target)) throw new Error('Text source unavailable')"
+        },
+        {
+          "line": 17,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { e.guard() } catch (error) { this.entries.delete(id); throw error }"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertCurrent()"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (e.busy) throw new Error('Text operation pending')"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (p.sequence !== e.sequence) throw new Error('Text sequence retired')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!e.operation || e.text !== undefined) throw new Error('Text upload complete')"
+        },
+        {
+          "line": 41,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!e.operation || e.text !== undefined) throw new Error('Text upload complete')"
+        },
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (e.operation || e.text === undefined) throw new Error('Text download unavailable')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (e.busy || e.operation !== method || e.text === undefined || !isDeepStrictEqual(e.params, ref.original)) throw new Error('Text receipt retired')"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertCurrent()"
+        },
+        {
+          "line": 74,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertNativeTextUnicode(text)"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire(): void { this.entries.clear() }"
+        }
+      ]
+    },
+    {
+      "file": "src/host/native/conversation/workspace.ts",
+      "lines": 144,
+      "sha256": "584da5aea1f931b7d7879afc3f3969e2bcd8cf09c0f66bc053f97fc1d04cfc24",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 15,
+      "start": 1,
+      "end": 144,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Explicit canonical worktree cwd required')"
+        },
+        {
+          "line": 26,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 27,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { return await read() } finally { assertCurrent() }"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!output.endsWith('\\0')) throw new Error('Invalid Git worktree registry')"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (seen.has(record.path)) throw new Error('Ambiguous Git worktree registry')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!records[0] || !seen.has(root)) throw new Error('Requested worktree is not registered')"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Catalog Git discovery has environment overrides')"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& error.message.endsWith(')\\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).')))) throw noRepository"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Requested cwd is not an exact Git worktree root')"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (root !== worktree.cwd) throw new Error('Requested cwd is not an exact Git worktree root')"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    }
+  ]
+}

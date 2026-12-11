@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Backdrop pyramid for transmission (also used for wallpaper-only rear W).
 // Neither optics nor foreground light output feeds these passes.
+// The host explicitly selects wallpaper-only or admitted replay seeding.
+override FROST_REPLAY_SOURCE: bool = false;
 struct FrostUniforms {
     viewport: vec4u, look: vec4f, background: vec4f, counts: vec4u,
     reserved0: array<vec4u,2>, quality: vec4f, reserved1: vec4u,
     post: vec4f, glass_optics: vec4f, reserved2: vec4f,
 }
-struct LensInput { base: vec4u, crop: vec4u, topbar_crop: vec4u }
+struct LensInput { base: vec4u, crop: vec4u, topbar_crop: vec4u, foreground_crop: vec4u, composer_clip: vec4f }
 @group(0) @binding(0) var<uniform> u: FrostUniforms;
 @group(0) @binding(1) var<uniform> lens_source: LensInput;
 @group(0) @binding(2) var raster_background: texture_2d<f32>;
@@ -68,7 +70,7 @@ fn frost_cover_box(pixel: vec2i, view: vec2f, source: vec2f, span: f32) -> vec3f
 }
 
 fn frost_source_pixel(pixel: vec2i, view: vec2f, dimensions: vec2u, cover_scale: f32) -> vec3f {
-    if (lens_source.base.w == 0u) {
+    if (lens_source.base.w == 0u || lens_source.base.y != 0u) {
         return textureLoad(raster_background, pixel, 0).rgb;
     }
     if (all(dimensions == vec2u(view))) {
@@ -157,21 +159,24 @@ fn frost_seed(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) 
     let lo = max(vec2i(0), vec2i(floor((vec2f(origin) + 0.5) * ratio - 0.5)) - halo);
     let hi = min(vec2i(src) - 1, vec2i(floor((vec2f(last) + 0.5) * ratio - 0.5)) + 2 * halo);
     let extent = vec2u(hi - lo + 1);
-    // Host admission supplies a viewport-matched opaque Oneiron backdrop.
-    // The wall group binds the raster itself as the dummy atlas; a real atlas
-    // never has the viewport size. The wall layer always seeds from wallpaper.
+    // Host admission supplies viewport-matched opaque replay bands.
+    // Wallpaper seeding ignores the dummy atlas at every size.
     let lower = lens_source.crop;
     let bar = lens_source.topbar_crop;
-    let atlas_size = vec2u(max(lower.z, bar.z), lower.w + bar.w);
-    let use_atlas = lens_source.base.w != 0u && all(dimensions == src) &&
-        any(atlas_size != src) && all(textureDimensions(composer_crop) == atlas_size);
-    // ReplayFrost band bits: Lower=1, Topbar=2. A single band uses layer 0;
-    // in the dual case Lower stays at 0 and Topbar is layer 1 (see lens_t_backdrop).
+    let foreground = lens_source.foreground_crop;
+    let atlas_size = vec2u(max(max(lower.z, bar.z), foreground.z), lower.w + bar.w + foreground.w);
+    let use_atlas = FROST_REPLAY_SOURCE && lens_source.base.w != 0u && all(dimensions == src) &&
+        all(textureDimensions(composer_crop) == atlas_size);
+    // Array layers follow the mask's set bits: Lower=1, Topbar=2, Foreground=4.
     let mask = u32(u.glass_optics.w);
-    let topbar = mask == 2u || group.z == 1u;
-    let band = select(1u, 2u, topbar);
-    let crop = select(lower, bar, topbar);
-    let offset = vec2i(0, select(0, i32(lower.w), topbar));
+    var remaining = mask;
+    for (var layer = 0u; layer < group.z; layer++) { remaining &= remaining - 1u; }
+    let band = remaining & (0u - remaining);
+    var crop = lower;
+    var rows = 0u;
+    if (band == 2u) { crop = bar; rows = lower.w; }
+    if (band == 4u) { crop = foreground; rows = lower.w + bar.w; }
+    let offset = vec2i(0, i32(rows));
     let use_crop = use_atlas && (mask & band) != 0u && all(crop.zw > vec2u(0u)) &&
         all(crop.xy <= src) && all(crop.zw <= src - crop.xy) &&
         all(vec2u(hi) >= crop.xy) && all(vec2u(lo) < crop.xy + crop.zw);

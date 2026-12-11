@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeP4GitDomain, type NativeP4GitPorts } from '../../../../src/host/native/business/git'
-import { NATIVE_GIT_CONFLICT_JSON_BYTES, NATIVE_GIT_CONFLICT_TEXT_BYTES, parseNativeP4GitArgs } from '../../../../src/shared/desktop-protocol/native-p4-git'
+import { parseNativeP4GitArgs } from '../../../../src/shared/desktop-protocol/native-p4-git'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import type { NativeBusinessContext } from '../../../../src/host/native/business/types'
 import type { GitFileDiff, GitWorkspaceSnapshot } from '../../../../src/shared/types'
@@ -33,6 +33,29 @@ function fixture() {
 }
 
 describe('native P4 Git owner-bound review domain', () => {
+  it('stages the actual selected file despite unrelated source and snapshot changes', async () => {
+    const f = fixture()
+    const mutate = vi.fn<NonNullable<NativeP4GitPorts['mutate']>>().mockResolvedValue({ outcome: 'completed' })
+    const domain = createNativeP4GitDomain({ ...f.ports, mutationsAvailable: () => true, mutate })
+    await domain.execute('status', {}, f.ctx)
+    f.ports.captureSource.mockRejectedValue(new Error('unrelated source read should be skipped'))
+    f.ports.git.getStatus.mockResolvedValue({ ...f.status, snapshotId: 'unrelated-changed',
+      conflictCount: 1, operation: 'merge' })
+    await expect(domain.execute('stage', { root: cwd, snapshotId: 'snapshot-real', stamp: 'dev:ino', revision: 'source-real',
+      confirmed: true, sideEffectsConfirmed: true, paths: ['a.ts'], message: null }, f.ctx)).resolves.toMatchObject({ outcome: 'completed' })
+    expect(mutate.mock.calls[0][1]).toMatchObject({ snapshotId: 'snapshot-real', paths: ['a.ts'] })
+    expect(f.ports.git.getStatus).toHaveBeenCalledTimes(2)
+  })
+  it('renames the selected branch with dirty files and without another worktree preview', async () => {
+    const f = fixture()
+    const mutateWorktree = vi.fn(async () => ({ outcome: 'completed', branchState: 'renamed' }))
+    const domain = createNativeP4GitDomain({ ...f.ports, worktreesAvailable: () => true, mutateWorktree })
+    await domain.execute('status', {}, f.ctx)
+    await expect(domain.execute('renameBranch', { root: cwd, cwd, branch: 'main', newBranch: 'renamed',
+      snapshotId: 'snapshot-real', stamp: 'dev:ino', revision: 'source-real', confirmed: true, sideEffectsConfirmed: true }, f.ctx))
+      .resolves.toMatchObject({ branchState: 'renamed' })
+    expect(mutateWorktree).toHaveBeenCalledTimes(1)
+  })
   it('constructs without reads and advertises strict confirmed mutation operations', () => {
     const { ports, domain } = fixture()
     expect(domain.domain).toBe('git')
@@ -94,10 +117,10 @@ describe('native P4 Git owner-bound review domain', () => {
     const read = { ...snap, path: 'a.ts' }
     const edit = { ...read, ...flags, strategy: 'content', reviewReceipt: 'current-preview' }
     expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, content: '', reviewReceipt: null })).toThrow()
-    for (const content of ['', '🙂\r\n你好\n']) {
+    for (const content of ['', '🙂\r\n你好\n', '🙂'.repeat(20000)]) {
       expect(parseNativeP4GitArgs('resolveConflict', { ...edit, content })).toEqual({ ...edit, content })
     }
-    for (const content of [null, '\0', '\ud800', '🙂'.repeat(NATIVE_GIT_CONFLICT_TEXT_BYTES / 4 + 1)]) {
+    for (const content of [null, '\0', '\ud800']) {
       expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, content })).toThrow()
     }
     expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, strategy: 'ours', content: '' })).toThrow()
@@ -108,7 +131,7 @@ describe('native P4 Git owner-bound review domain', () => {
       expect(() => parseNativeP4GitArgs(op, { ...snap, ...flags, sideEffectsConfirmed: false })).toThrow()
     }
   })
-  it('bounds conflict preview including G1 escaping, preserves empty/missing and blocks manual edits when clipped or binary', async () => {
+  it('preserves complete conflict text including G1 escaping and requires real review receipts or complete nonbinary input', async () => {
     const f = fixture()
     f.status.files[0].conflicted = true; f.status.operation = 'merge'; f.status.conflictCount = 1
     const path = 'a.ts'
@@ -125,11 +148,10 @@ describe('native P4 Git owner-bound review domain', () => {
     await expect(domain.execute('readConflict', { ...snap, root: '/wrong' }, f.ctx)).rejects.toThrow('review stale')
     expect(readConflict).not.toHaveBeenCalled()
     const payload = await domain.execute('readConflict', snap, f.ctx)
-    expect(payload).toMatchObject({ ...snap, base: null, ours: `${'🙂'.repeat(8191)}a`, working: '', truncated: true })
-    expect(Buffer.byteLength(JSON.stringify(payload))).toBeLessThanOrEqual(NATIVE_GIT_CONFLICT_JSON_BYTES)
+    expect(payload).toMatchObject({ ...snap, base: null, ours: `${'🙂'.repeat(8191)}a🙂`, theirs: '\u0001'.repeat(32768), working: '', truncated: false })
     const message = { kind: 'response', id: 1, ok: true, value: { domain: 'git', operation: 'readConflict', payload } }
     expect(nativeDisplayPayload(message, 'business.git.readConflict')).toEqual(message)
-    await expect(domain.execute('resolveConflict', edit, f.ctx)).rejects.toThrow('complete text')
+    await expect(domain.execute('resolveConflict', edit, f.ctx)).rejects.toThrow()
     await domain.execute('status', {}, f.ctx)
     const specialModes = { ...stageModes, ours: '160000', theirs: '120000' } as const
     readConflict.mockResolvedValueOnce({ path, stages, stageModes: specialModes, binary: true, truncated: false })

@@ -115,12 +115,12 @@ describe('native P4 global usage adapter (mock collection only)', () => {
       published.resolve(); await writeClosed.promise
     })
     const work = h.domain.execute('setBackgroundCollection', { enabled: true }, h.context)
-    const rejected = expect(work).rejects.toThrow('UI retired')
+    const completed = expect(work).resolves.toMatchObject({ backgroundCollectionEnabled: true })
     await published.promise
     vi.mocked(h.context.assertCurrent).mockImplementation(() => { throw new Error('UI retired') })
     expect(h.settings.usageBackgroundCollectionEnabled).toBe(true)
     expect(h.ledger.setBackgroundCollectionEnabled).not.toHaveBeenCalled()
-    writeClosed.resolve(); await rejected
+    writeClosed.resolve(); await completed
     expect(h.settings.usageBackgroundCollectionEnabled).toBe(true)
     expect(h.ledger.setBackgroundCollectionEnabled).toHaveBeenCalledTimes(1)
     expect(h.ledger.setBackgroundCollectionEnabled).toHaveBeenCalledWith(true)
@@ -136,7 +136,7 @@ describe('native P4 global usage adapter (mock collection only)', () => {
       published.resolve(); await writeClosed.promise
     })
     const work = h.domain.execute('setBackgroundCollection', { enabled: true }, h.context)
-    const rejected = expect(work).rejects.toThrow('retired')
+    const completed = expect(work).resolves.toMatchObject({ backgroundCollectionEnabled: true })
     await published.promise
     let drained = false
     const shutdown = h.domain.shutdown!().then(() => { drained = true })
@@ -144,7 +144,7 @@ describe('native P4 global usage adapter (mock collection only)', () => {
     expect(drained).toBe(false)
     expect(h.settings.usageBackgroundCollectionEnabled).toBe(true)
     expect(h.ledger.setBackgroundCollectionEnabled).not.toHaveBeenCalled()
-    writeClosed.resolve(); await rejected; await shutdown
+    writeClosed.resolve(); await completed; await shutdown
     expect(drained).toBe(true)
     expect(h.settings.usageBackgroundCollectionEnabled).toBe(true)
     expect(h.ledger.setBackgroundCollectionEnabled).not.toHaveBeenCalled()

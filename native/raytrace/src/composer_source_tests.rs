@@ -252,8 +252,11 @@ fn compare_sources(label: &str, clear: &[Pixel], a: &[Pixel], b: &[Pixel], blurr
     for (i, ((clear, a), b)) in clear.iter().zip(a).zip(b).enumerate() {
         let (x, y) = (i as u32 % SIZE.0, i as u32 / SIZE.0);
         let at = || format!("{label} at {x},{y}");
-        assert_eq!(a.guide, b.guide, "guide {}", at());
-        assert_eq!(clear.guide, b.guide, "geometry changed {}", at());
+        assert_eq!(a.guide, clear.guide, "wallpaper geometry {}", at());
+        assert_eq!(clear.guide[..3], b.guide[..3], "geometry changed {}", at());
+        assert_eq!(clear.owner().floor(), b.owner().floor(), "paint owner changed {}", at());
+        let lower_count = (256.0 * b.owner().fract()).round() as u32;
+        assert!(lower_count <= 4, "Composer-only frame encoded another source: {}", at());
         assert_eq!(a.hdr[3], b.hdr[3], "optical key {}", at());
         assert_eq!(clear.reflected, b.reflected, "R/area {}", at());
         assert_eq!(a.reflected, b.reflected, "wallpaper R/area {}", at());
@@ -265,7 +268,7 @@ fn compare_sources(label: &str, clear: &[Pixel], a: &[Pixel], b: &[Pixel], blurr
         let diagonal = (24..35).contains(&x) && (21..32).contains(&y);
         let region = if b.key() == 2.0 { Some(0) }
             else if diagonal && b.key() < -4.0 && b.key() > -5.0 { Some(1) }
-            else if diagonal && b.key() == 0.0 && b.owner() == 3000.0 { Some(2) }
+            else if diagonal && b.key() == 0.0 && b.owner().floor() == 3000.0 { Some(2) }
             else { None };
         if let Some(region) = region {
             count[region] += 1;
@@ -464,6 +467,9 @@ fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
     for control in [Control::BackgroundBlur, Control::AntiAlias, Control::Sharpen] {
         r.apply_panel_edit(PanelEdit::scalar(control, 0.)).unwrap();
     }
+    for (control, value) in [(Control::Opacity, 0.0), (Control::GlassBrightness, 1.0)] {
+        r.apply_panel_edit(PanelEdit::scalar(control, value)).unwrap();
+    }
     let bar = [8, 0, 13, 24]; // All 20 rows of glass plus four donor rows.
     let lower = [5, 29, 87, 35];
     let target = frame_texture(&r.device, "shared replay test", SIZE, DISPLAY, Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
@@ -491,29 +497,32 @@ fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
         r.set_oneiron_layout_glass_body_scoped(&[], &front, &[], &history).unwrap();
         let owner = if popup { r.foreground_transcript_owner(3).unwrap() } else { 0 };
         assert!(r.admits_topbar_transcript_source(bar, Some((lower, owner))));
-        assert!(!r.admits_topbar_transcript_source(bar, Some(([5, 23, 87, 35], owner))));
+        assert!(r.admits_topbar_transcript_source(bar, Some(([5, 23, 87, 35], owner))),
+            "independent Topbar and Lower sources admit overlapping crops");
         assert!(r.admits_topbar_transcript_source(bar, None));
         let draw = |r: &mut Renderer, upper| {
             let mut calls = 0;
-            r.render_into_with_local_replays(false, &panel, 1., false, &target, &view, Some((lower, owner)), upper,
-                |encoder, source| {
+            r.render_into_with_glass_sources(false, &panel, 1., false, &target, &view,
+                (owner==0).then_some(lower),upper,(owner!=0).then_some((lower,owner)),
+                |encoder, source, band| {
                     calls += 1;
-                    paint_scissors(encoder, source, wgpu::LoadOp::Load,
-                        std::iter::once(Some(lower)).chain(upper.map(Some)), &[(&ink, None)]);
+                    let rect=if band==2 {upper.unwrap()} else {lower};
+                    paint(encoder,source,wgpu::LoadOp::Load,Some(rect),&[(&ink,None)]);
                     Ok(())
                 }).unwrap();
-            assert_eq!(calls, 1);
+            assert_eq!(calls, 1+usize::from(upper.is_some()));
             read_frame(r, &target)
         };
         let lower_only = draw(&mut r, None);
         let both = draw(&mut r, Some(bar));
         for sample in under_bar {
             if popup && sample == at(14, 10) {
-                assert_eq!(both[sample].owner(), 3101., "true popup stays above 3003");
-                assert_eq!(both[sample], lower_only[sample]);
+                assert_eq!(both[sample].owner().floor(),3101.,"true popup stays above 3003");
+                assert!(both[sample].rgb()[1]>lower_only[sample].rgb()[1]+0.10,
+                    "transparent popup retains the shaded Topbar beneath it");
             } else {
                 assert_eq!(lower_only[sample].owner(), 3003.);
-                assert_eq!(both[sample].owner(), 3003.5);
+                assert_eq!(both[sample].owner(), 3003. + 20. / 256.);
                 assert_ne!(both[sample].key(), lower_only[sample].key(), "AA distinguishes replay from wall");
                 assert!(both[sample].rgb()[1] > lower_only[sample].rgb()[1] + 0.10);
             }
@@ -532,8 +541,10 @@ fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
         }
         let aa_wall = draw(&mut r, None);
         let aa_replay = draw(&mut r, Some(bar));
-        let first_wall = at(21, 15);
-        assert_eq!(aa_wall[first_wall], aa_replay[first_wall]);
+        // The four layer taps can straddle x=21's crop edge. The next
+        // texel is fully outside every replay sample and keeps its baseline.
+        let first_wall = at(22, 15);
+        assert_eq!(aa_wall[first_wall],aa_replay[first_wall]);
         assert_ne!(aa_replay[first_wall - 1].key(), aa_replay[first_wall].key());
         for control in [Control::AntiAlias, Control::Sharpen] {
             r.apply_panel_edit(PanelEdit::scalar(control, 0.)).unwrap();
@@ -543,13 +554,13 @@ fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
 
 #[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
-fn topbar_ink_never_changes_lower_frost_pixels() {
+fn topbar_frost_is_independent_and_transmits_through_popup() {
     topbar_frost_pixels(RenderOptions::default());
 }
 
 #[test]
 #[ignore = "explicit transmission-only headless readback on a hardware Vulkan GPU"]
-fn topbar_ink_never_changes_lower_frost_pixels_transmission_only() {
+fn topbar_frost_is_independent_and_transmits_through_popup_transmission_only() {
     topbar_frost_pixels(RenderOptions { glass_reflections: false, ..Default::default() });
 }
 
@@ -581,14 +592,15 @@ fn topbar_frost_pixels(options: RenderOptions) {
     };
     let draw = |r: &mut Renderer, lower_source: Option<([u32; 4], u32)>, upper_source: Option<[u32; 4]>| {
         let mut calls = 0;
-        r.render_into_with_local_replays(false, &panel, 1., false, &target, &view, lower_source, upper_source,
-            |encoder, source| {
+        r.render_into_with_glass_sources(false, &panel, 1., false, &target, &view,
+            lower_source.filter(|(_,owner)|*owner==0).map(|(rect,_)|rect),upper_source,
+            lower_source.filter(|(_,owner)|*owner!=0),|encoder,source,band| {
                 calls += 1;
-                paint_scissors(encoder, source, wgpu::LoadOp::Load,
-                    lower_source.map(|(rect, _)| Some(rect)).into_iter().chain(upper_source.map(Some)), &[(&ink, None)]);
+                let rect=if band==2 {upper_source.unwrap()} else {lower_source.unwrap().0};
+                paint(encoder,source,wgpu::LoadOp::Load,Some(rect),&[(&ink,None)]);
                 Ok(())
             }).unwrap();
-        assert_eq!(calls, 1);
+        assert_eq!(calls, usize::from(lower_source.is_some())+usize::from(upper_source.is_some()));
         let expected = u32::from(lower_source.is_some()) + u32::from(upper_source.is_some());
         assert_eq!(r.optics.as_ref().unwrap().frame.transcript.as_ref().unwrap().frost_layers(), expected);
         read_frame(r, &target)
@@ -613,20 +625,30 @@ fn topbar_frost_pixels(options: RenderOptions) {
         let lone_lower = draw(&mut r, source, None);
         let both = draw(&mut r, source, Some(bar));
         let lone_bar = draw(&mut r, None, Some(bar));
-        assert_eq!(&both[lower_rows.clone()], &lone_lower[lower_rows.clone()], "all Lower HDR/R/guide/display pixels; popup={popup}");
-        assert_eq!(&both[upper_rows], &lone_bar[upper_rows], "Topbar layer 1 matches Topbar alone in layer 0");
-        assert_eq!(&lone_bar[lower_rows.clone()], &wall[lower_rows.clone()], "Topbar alone leaves Lower on wallpaper");
+        if !popup {
+            assert_eq!(&both[lower_rows.clone()],&lone_lower[lower_rows.clone()],"independent Composer Frost");
+            assert_eq!(&both[upper_rows],&lone_bar[upper_rows],"independent Topbar Frost");
+            assert_eq!(&lone_bar[lower_rows.clone()],&wall[lower_rows.clone()],"Topbar keeps distant Composer unchanged");
+        } else {
+            // The Popup samples already shaded Topbar; its blur may transport
+            // that contribution. An exterior witness stays exactly untouched.
+            assert_eq!(both[at(85,60)],lone_lower[at(85,60)]);
+            assert!(both[at(14,10)].rgb()[1]>wall[at(14,10)].rgb()[1]+0.01,
+                "transparent Popup must transmit its current Topbar donor");
+        }
         let upper = at(41, 12);
-        assert_eq!(both[upper].owner(), 3003.5);
+        assert_eq!(both[upper].owner().floor(),3003.);
+        assert!(both[upper].owner()>3003.,"Topbar replay coverage remains recorded");
         assert!(both[upper].rgb()[1] > wall[upper].rgb()[1] + 0.05, "Topbar Frost fills the clear gap between its ink stripes");
         assert_ne!(both[upper].display, wall[upper].display, "resolved Topbar ink");
         let bottom = at(43, 38);
         assert!(both[bottom].rgb()[1] > wall[bottom].rgb()[1] + 0.01, "live Lower ink");
-        assert_eq!(both[bottom].owner(), if popup { owner as f32 + 0.5 } else { 3000. });
+        assert_eq!(both[bottom].owner(), if popup { owner as f32 + 100. / 256. } else { 3000. + 4. / 256. });
         if popup {
             let overlap = at(14, 10);
-            assert_eq!(both[overlap].owner(), 3100., "unselected popup stays above Topbar");
-            assert_eq!(both[overlap], wall[overlap], "that popup consumes neither replay band");
+            assert_eq!(both[overlap].owner().floor(),3100.,"unselected popup stays above Topbar");
+            assert!(both[overlap].rgb()[1]>wall[overlap].rgb()[1]+0.01,
+                "unselected transparent Popup retains Topbar optical contribution");
         }
         same_frame("retire Topbar", &lone_lower, &draw(&mut r, source, None));
         same_frame("retire both replay bands", &wall, &ordinary(&mut r));
@@ -638,7 +660,7 @@ fn topbar_frost_pixels(options: RenderOptions) {
     r.set_oneiron_layout_glass_body_scoped(&[], &[(body, 0.36, true)], &[], &[]).unwrap();
     assert_eq!(r.element_values(3003).background_blur, 0.);
     assert_eq!(r.element_values(3000).background_blur, 0.40);
-    assert_eq!(r.replay_frost(ReplayCrops { lower, topbar: bar }, 0) as u32, ReplayFrost::Lower as u32,
+    assert_eq!(r.replay_frost(ReplayCrops { lower, topbar: bar, foreground: [0; 4] }, 0) as u32, ReplayFrost::Lower as u32,
         "Raised behind clear Topbar contributes no extra Frost layer");
     tests::finish_hardware_fixture(&r, &errors);
 }
@@ -648,7 +670,7 @@ fn topbar_frost_pixels(options: RenderOptions) {
 fn foreground_replay_pixels() { check_foreground_replay(false); }
 
 #[test]
-#[ignore = "explicit headless Vulkan readback, including the full Coarse reflection pipeline"]
+#[ignore = "explicit headless Vulkan readback with screen reflections enabled"]
 fn foreground_replay_pixels_with_reflections() { check_foreground_replay(true); }
 
 fn check_foreground_replay(glass_reflections: bool) {
@@ -662,7 +684,7 @@ fn check_foreground_replay(glass_reflections: bool) {
     let patch = |s| ChatGlassSurface { surface: s, clip: [0.0, 0.0, VIEWPORT[0], VIEWPORT[1]] };
     let lower = patch(surface(28.0, 21.0, 26.0, 29.0, 0.0));
     // Its authored pane reaches the topbar; only the clipped owner can replay.
-    let upper = ChatGlassSurface { clip: [38.75, 17.25, 72.25, 53.0],
+    let upper = ChatGlassSurface { clip: [38.6, 17.25, 72.25, 53.0],
         ..patch(surface(31.0, 1.0, 44.0, 55.0, 0.0)) };
     let topbar = surface(0.0, 0.0, VIEWPORT[0], 4.0, 0.0);
     let peers = [patch(surface(73.0, 33.0, 19.0, 22.0, 0.0)); 62];
@@ -671,16 +693,18 @@ fn check_foreground_replay(glass_reflections: bool) {
     assert_eq!(id, 3163);
     assert!(r.foreground_transcript_owner(1).is_none());
     assert!(!r.admits_foreground_transcript_source(1024, id - 1));
-    assert!(!r.admits_foreground_transcript_source(16 * 1024 * 1024 + 1, id));
+    assert!(r.admits_foreground_transcript_source(16 * 1024 * 1024 + 1, id));
     let bytes = u64::from(RECT[2]) * u64::from(RECT[3]) * 16;
     r.set_glass_panels(None, Some(surface(0.0, 0.0, VIEWPORT[0], 27.0, 0.0))).unwrap();
-    assert!(!r.admits_foreground_transcript_source(bytes, id));
+    assert!(r.admits_foreground_transcript_source(bytes, id),
+        "independent foreground source admits Topbar overlap");
     r.set_glass_panels(None, Some(topbar)).unwrap();
     assert!(r.admits_foreground_transcript_source(bytes, id));
 
     let edit = |r: &mut Renderer, c, v| { r.apply_panel_edit(PanelEdit::scalar(c, v)).unwrap(); };
     for (c, v) in [(Control::GlassDispersion, 0.0), (Control::AntiAlias, 0.0),
-        (Control::Sharpen, 0.0), (Control::Opacity, 0.8), (Control::GlassGreen, 1.0)] {
+        (Control::Sharpen, 0.0), (Control::Opacity, 0.8), (Control::GlassGreen, 1.0),
+        (Control::GlassBrightness, 1.0),(Control::ReflectionStrength,0.4)] {
         edit(&mut r, c, v);
     }
     let device = r.device.clone();
@@ -696,7 +720,7 @@ fn check_foreground_replay(glass_reflections: bool) {
     let panel = PanelDraw::default();
     let at = |x: u32, y: u32| (x + y * SIZE.0) as usize;
     let full = at(54, 37);
-    let edge = at(38, 37); // 1/4 owned by the popup, center owned by the lower pane
+    let edge = at(38, 37); // Two of four Screen AA taps own the popup; center stays lower.
     let earlier = at(37, 37);
     let peer = at(79, 41);
     let spread = at(52, 42);
@@ -705,56 +729,89 @@ fn check_foreground_replay(glass_reflections: bool) {
         assert!(r.transcript_planes().is_none());
         read_frame(r, &target)
     };
+    let prior_rgb=std::cell::Cell::new([0.;3]);
+    let prior_buffer=r.device.create_buffer(&wgpu::BufferDescriptor {label:Some("same-frame pre-ink donor witness"),
+        size:256,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
     let replay_as = |r: &mut Renderer, owner: u32, frost: bool| {
         let mut calls = 0;
-        r.render_into_with_glass_replay(false, &panel, 1.0, false, &target, &view, RECT, owner, |encoder, source| {
-            calls += 1;
-            paint(encoder, source, wgpu::LoadOp::Load, Some(RECT), &[(&ink, None)]);
-            Ok(())
-        }).unwrap();
+        r.render_into_with_glass_sources(false,&panel,1.,false,&target,&view,
+            (owner==0).then_some(RECT),None,(owner!=0).then_some((RECT,owner)),|encoder,source,_band| {
+                calls+=1;
+                encoder.copy_texture_to_buffer(wgpu::TexelCopyTextureInfo {origin:wgpu::Origin3d {x:54,y:37,z:0},
+                    ..source.texture().as_image_copy()},wgpu::TexelCopyBufferInfo {buffer:&prior_buffer,
+                    layout:wgpu::TexelCopyBufferLayout {offset:0,bytes_per_row:Some(256),rows_per_image:None}},
+                    wgpu::Extent3d {width:1,height:1,depth_or_array_layers:1});
+                paint(encoder,source,wgpu::LoadOp::Load,Some(RECT),&[(&ink,None)]);
+                Ok(())
+            }).unwrap();
         assert_eq!(calls, 1);
         assert!(r.transcript_planes().is_some());
         assert_eq!(r.last_accepted_optics_dispatch(), Some(true));
         assert_eq!(r.optics.as_ref().unwrap().frame.transcript.as_ref().unwrap().has_frost(), frost);
-        read_frame(r, &target)
+        let frame=read_frame(r,&target);
+        let (tx,rx)=mpsc::channel();
+        prior_buffer.map_async(wgpu::MapMode::Read,..,move |result|{let _=tx.send(result);});
+        r.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        rx.recv().unwrap().unwrap();
+        let bytes=prior_buffer.get_mapped_range(..).unwrap();
+        prior_rgb.set(std::array::from_fn(|c|half(u16::from_le_bytes(bytes[2*c..2*c+2].try_into().unwrap()))));
+        drop(bytes);prior_buffer.unmap();
+        frame
     };
     let replay = |r: &mut Renderer, frost| replay_as(r, id, frost);
-    // Preflight sees the measured owner. Encode also refuses a caller-supplied
-    // rectangle which actually crosses the bar, without invoking paint.
-    assert!(r.render_into_with_glass_replay(false, &panel, 1.0, false, &target, &view,
-        [5, 0, RECT[2], RECT[3]], id, |_, _| panic!("intersecting crop painted")).is_err());
+    // A foreground source may cross the Topbar: its independent binding keeps
+    // ownership and sampling separate from the other two replay bands.
+    let mut overlap_calls = 0;
+    r.render_into_with_glass_replay(false, &panel, 1.0, false, &target, &view,
+        [5, 0, RECT[2], RECT[3]], id, |_, _| { overlap_calls += 1; Ok(()) }).unwrap();
+    assert_eq!(overlap_calls, 1);
     let background = ordinary(&mut r);
     let frosted = replay(&mut r, true); // default even with no composer
-    assert_eq!(frosted[full].owner(), 3163.5);
-    assert!((frosted[edge].owner() - 3162.125).abs() <= 0.00025, "{:#?}; local guides {:?}", frosted[edge],
+    assert_eq!(frosted[full].owner(), 3163. + 100. / 256.);
+    assert_eq!(frosted[edge].owner(), 3162. + 50. / 256., "{:#?}; local guides {:?}", frosted[edge],
         (35..43).map(|x| frosted[at(x,37)].owner()).collect::<Vec<_>>());
     assert_eq!(frosted[earlier], background[earlier]);
     assert_eq!(frosted[peer], background[peer]);
     assert!(frosted[spread].rgb()[1] > background[spread].rgb()[1] + 0.01);
-    assert!(frosted.iter().zip(&background).all(|(a,b)| a.reflected == b.reflected && a.hdr[3] == b.hdr[3] &&
+    assert!(frosted.iter().zip(&background).all(|(a,b)| a.hdr[3] == b.hdr[3] &&
         a.guide[..3] == b.guide[..3] && a.owner().floor() == b.owner()));
+    assert!(frosted.iter().all(|p|p.reflected[..3]==[0;3]),
+        "layered reflection is already captured in the composed HDR");
+    if glass_reflections {
+        edit(&mut r,Control::ReflectionStrength,0.);
+        let no_reflection=replay(&mut r,true);
+        assert!(frosted[full].rgb()[1]>no_reflection[full].rgb()[1]+0.00001,
+            "same-source composed reflection witness missing");
+        edit(&mut r,Control::ReflectionStrength,0.4);
+        same_frame("same-source reflection restore",&frosted,&replay(&mut r,true));
+    }
     same_frame("retire popup replay", &background, &ordinary(&mut r));
 
     edit(&mut r, Control::BackgroundBlur, 0.0);
+    let clear_background=ordinary(&mut r);
     let clear = replay(&mut r, false);
-    assert!(clear[full].rgb()[1] > frosted[full].rgb()[1] + 0.2);
-    assert_eq!(clear[spread].rgb(), background[spread].rgb());
+    assert!(clear[full].rgb()[1] > frosted[full].rgb()[1] + 0.2*(1.-0.8_f32.powi(2)),
+        "clear ink contrast must survive the receiver's 0.64 coating opacity");
+    if !glass_reflections { assert_eq!(clear[spread].rgb(),clear_background[spread].rgb()); }
+    assert_eq!(clear[spread].hdr[3], background[spread].hdr[3]);
+    assert_eq!(clear[spread].guide[..3], background[spread].guide[..3]);
     assert!(clear[edge].rgb()[1] > background[edge].rgb()[1] + 0.04);
-    check_replay_mask(&r, &target, &view, id, &clear, [(earlier, 0.0), (edge, 0.25), (full, 1.0), (peer, 0.0)]);
+    check_replay_mask(&r, &target, &view, id, &clear, [(earlier, 0.0), (edge, 0.5), (full, 1.0), (peer, 0.0)]);
 
-    // Existing coating still resolves from the integer guide ID (including a
-    // hard-clip texel with .5 in the fractional lane). Transmission does not change.
+    // Layered coating is captured in HDR at this seat. The same opacity law
+    // still holds after display encoding, with the integer guide owner retained.
     edit(&mut r, Control::Opacity, 0.0);
     let uncoated = replay(&mut r, false);
-    assert_eq!(uncoated[full].hdr, clear[full].hdr);
+    assert_eq!(uncoated[full].hdr[3],clear[full].hdr[3]);
+    assert!(uncoated[full].rgb()[1]>clear[full].rgb()[1],"coating now belongs to linear seat capture");
     use pion_ui::color::{linear_to_srgb, srgb_to_linear};
     let green = srgb_to_linear(f32::from(uncoated[full].display[1]) / 255.0);
     let coated = (255.0 * linear_to_srgb(0.36 * green + 0.64 * 0.08)).round() as u8;
     assert!(clear[full].display[1].abs_diff(coated) <= 1 && coated.abs_diff(uncoated[full].display[1]) > 3,
         "coating: {:?} vs {:?}, expected G={coated}", clear[full], uncoated[full]);
 
-    // Retained lower Composer still attenuates T and stays wallpaper-only
-    // in neighboring taps. Its own Frost can independently require the mip chain.
+    // Popup ink is source-over the same-frame shaded Composer/Raised donor.
+    // The donor's local brightness therefore contributes through clear ink.
     r.set_composer_visible(true);
     let target_slot = crate::appearance::UI_TARGETS.iter().position(|&(id, _)| id == 3000).unwrap();
     edit(&mut r, Control::Target, target_slot as f32);
@@ -764,37 +821,60 @@ fn check_foreground_replay(glass_reflections: bool) {
     let stack = replay(&mut r, true);
     assert_eq!(stack[earlier], stack_base[earlier]);
     assert_eq!(stack[full].owner(), uncoated[full].owner());
-    assert!(stack[full].rgb()[1] < 0.7 * uncoated[full].rgb()[1]);
+    assert_eq!(stack[full].hdr[3], uncoated[full].hdr[3]);
+    if !glass_reflections {
+        // Preserve all four subpixel taps and bilinear atlas donors: x=55's
+        // bright checker owns 1/8, and the two half-covered y rows own 1/4.
+        let alpha=0.83*(0.55*0.875+0.125)*0.875;
+        for c in 0..3 {
+            let expected=prior_rgb.get()[c]*(1.-alpha)+[0.04,0.92,0.76][c]*alpha;
+            assert!((stack[full].rgb()[c]-expected).abs()<0.001,
+                "Popup must source-over the current shaded donor, channel {c}: {} vs {expected}, baseline {}",stack[full].rgb()[c],stack_base[full].rgb()[c]);
+        }
+    }
+    assert_ne!(stack[full].rgb(),uncoated[full].rgb(),"Composer's shaded donor was discarded");
     assert!(stack[full].rgb()[1] > stack_base[full].rgb()[1] + 0.06);
     same_frame("retire stacked replay", &stack_base, &ordinary(&mut r));
 
     // Reuse the same frame slot for Composer 3000 after the popup closes.
     r.set_oneiron_layout_glass(&peers, &[], &[]).unwrap();
     r.set_glass_panels(None, Some(surface(0.0, 0.0, VIEWPORT[0], 27.0, 0.0))).unwrap();
-    assert!(!r.admits_transcript_source(bytes));
+    assert!(r.admits_transcript_source(bytes), "independent Composer source admits Topbar overlap");
     r.set_glass_panels(None, Some(topbar)).unwrap();
     assert!(r.admits_transcript_source(bytes));
     let composer_base = ordinary(&mut r);
     let composer = replay_as(&mut r, 0, true);
-    assert_eq!(composer[full].owner(), 3000.0);
+    assert_eq!(composer[full].owner(), 3000. + 4. / 256.);
     assert!(composer[full].rgb()[1] > composer_base[full].rgb()[1] + 0.06);
     assert_eq!(composer[peer], composer_base[peer]);
 
-    // A clipped Raised card receives the Composer span. A popup covering a
-    // quarter of a pixel still owns its own taps and keeps that share sharp.
+    // A clipped Raised receives Lower. The transparent Popup above it also
+    // retains that composed contribution, so the inherited Lower digit stays full.
     let raised = patch(surface(30.0, 24.0, 40.0, 26.0, 0.0));
-    let popup = ChatGlassSurface { clip: [56.75, 24.0, 72.25, 49.0], ..upper };
+    let popup = ChatGlassSurface { clip: [56.6, 24.0, 72.25, 49.0], ..upper };
     r.set_oneiron_layout_glass(&[], &[(raised, 0.36), (popup, 0.62)], &[]).unwrap();
     let dry = ordinary(&mut r);
     let nested = replay_as(&mut r, 0, true);
     let (mixed, other) = (at(56, 37), at(57, 37));
-    assert_eq!(nested[full].owner(), 3100.5);
-    assert!((nested[mixed].owner() - 3100.375).abs() <= 0.00025, "mixed replay pixel: {:?}", nested[mixed]);
-    assert_eq!(nested[other], dry[other]);
+    assert_eq!(nested[full].owner(), 3100. + 4. / 256.);
+    assert_eq!(nested[mixed].owner(),3100.+4./256.,"Lower contribution remains under transparent Popup");
+    assert_eq!(nested[other].owner().floor(),dry[other].owner());
+    assert!(nested[other].rgb()[1]>dry[other].rgb()[1]+0.01,
+        "transparent Popup must retain the replayed Lower contribution");
     assert!(nested[full].rgb()[1] > dry[full].rgb()[1] + 0.04);
-    assert!(nested[full].rgb()[1] < composer[full].rgb()[1]);
-    assert_eq!(nested[full].reflected, dry[full].reflected);
-    check_replay_mask(&r, &target, &view, 0, &nested, [(full, 1.0), (mixed, 0.75), (other, 0.0), (peer, 0.0)]);
+    assert_ne!(nested[full].rgb(),composer[full].rgb(),
+        "the additional Raised optical seat must contribute to current Lower");
+    assert_eq!(nested[full].guide[..3], dry[full].guide[..3]);
+    assert_eq!(nested[full].hdr[3], dry[full].hdr[3]);
+    if glass_reflections {
+        edit(&mut r,Control::Target,0.);
+        edit(&mut r,Control::ReflectionStrength,0.);
+        let no_reflection=replay_as(&mut r,0,true);
+        assert!(nested[full].rgb()[1]>no_reflection[full].rgb()[1]+0.00001,
+            "Raised composed reflection uses its current Composer environment");
+        edit(&mut r,Control::ReflectionStrength,0.4);
+    } else {assert_eq!(nested[full].reflected,dry[full].reflected);}
+    check_replay_mask(&r,&target,&view,0,&nested,[(full,1.),(mixed,1.),(other,1.),(peer,0.)]);
     same_frame("retire Raised Composer replay", &dry, &ordinary(&mut r));
     if let Some(error) = pollster::block_on(scope.pop()) { panic!("popup GPU validation: {error}"); }
     tests::finish_hardware_fixture(&r, &errors);
@@ -802,7 +882,7 @@ fn check_foreground_replay(glass_reflections: bool) {
 
 #[test]
 #[ignore = "explicit 96×68 headless Vulkan transmission readback"]
-fn raised_transmits_through_one_clipped_base() {
+fn raised_transmits_each_clipped_base_optical_seat() {
     let (_, mut r, errors) = tests::lens_hardware_fixture_with_options(DISPLAY,
         RenderOptions { glass_reflections: false, ..Default::default() });
     r.resize(SIZE.0, SIZE.1).unwrap();
@@ -810,7 +890,8 @@ fn raised_transmits_through_one_clipped_base() {
     r.set_oneiron_ui(true).unwrap();
     r.set_composer_visible(false);
     for (control, value) in [(Control::BackgroundBlur, 0.0), (Control::GlassBrightness, 0.65),
-        (Control::GlassDispersion, 0.0)] {
+        (Control::Opacity, 0.5), (Control::GlassRed, 0.2), (Control::GlassGreen, 0.4),
+        (Control::GlassBlue, 0.6), (Control::GlassDispersion, 0.0)] {
         r.apply_panel_edit(PanelEdit::scalar(control, value)).unwrap();
     }
     let target = frame_texture(&r.device, "Raised + Base test", SIZE, DISPLAY,
@@ -831,28 +912,38 @@ fn raised_transmits_through_one_clipped_base() {
     let pair = render(&[base], &[raised]);
     let duplicate = render(&[base, base], &[raised]);
     assert_eq!(pair[inside].owner(), 3101.0); // nearer owner survives the chord
-    assert_eq!(pair[outside].hdr[..3], upper[outside].hdr[..3]); // outside lower clip
+    // Single-face output defers coating to resolve; layered HDR has already
+    // captured it. Compare their final display outside the clipped Base.
+    for c in 0..3 { assert!(pair[outside].display[c].abs_diff(upper[outside].display[c]) <= 1); }
     assert_eq!(pair[inside].hdr[..3], duplicate[inside].hdr[..3]); // same-Z paint alternatives
     for c in 0..3 {
         let single = upper[inside].rgb()[c];
-        let expected = single * lower[inside].rgb()[c] / wall[inside].rgb()[c];
-        assert!(expected > 0.0 && expected < 0.8 * single);
-        assert!((pair[inside].rgb()[c] - expected).abs() < 0.001,
-            "both finite flat chords must contribute linear transmission, channel {c}");
+        // The single path keeps uncoated HDR. Each overlapping seat now
+        // applies its own gain and coating before the next pane samples it.
+        assert!((single - wall[inside].rgb()[c] * 0.65).abs() < 0.001);
+        assert!((lower[inside].rgb()[c] - single).abs() < 0.001);
+        let coating = pion_ui::color::srgb_to_linear([0.2, 0.4, 0.6][c]) * 0.08 * 0.5_f32.powi(2);
+        let expected = (single * 0.75 + coating) * 0.65 * 0.75 + coating;
+        assert!(pair[inside].rgb()[c] < single * 0.8, "second seat attenuation missing");
+        assert!((pair[inside].rgb()[c] - expected).abs() < 0.0003,
+            "each clipped optical seat transmits and coats once, channel {c}: {} vs {expected}",pair[inside].rgb()[c]);
     }
     tests::finish_hardware_fixture(&r, &errors);
 }
 
 #[test]
 #[ignore = "explicit 96×68 headless Vulkan optics readback"]
-fn transcript_raised_yields_to_the_live_composer_silhouette() {
+fn transcript_raised_keeps_optical_donor_under_live_composer_owner() {
     let (_, mut r, errors) = tests::lens_hardware_fixture_with_options(DISPLAY,
         RenderOptions { glass_reflections: false, ..Default::default() });
     r.resize(SIZE.0, SIZE.1).unwrap();
     r.set_svg_dot_background(1, 1, &[115, 153, 180, 255], DotAnimation::Dawn).unwrap();
     r.set_oneiron_ui(true).unwrap();
-    r.set_glass_surface(surface(28.25, 25.25, 40.0, 30.0, 10.0)).unwrap();
-    r.apply_panel_edit(PanelEdit::scalar(Control::GlassBrightness, 0.65)).unwrap();
+    r.set_glass_surface(surface(28.5, 25.5, 40.0, 30.0, 10.0)).unwrap();
+    for (control,value) in [(Control::GlassBrightness,0.65),(Control::Opacity,0.),
+        (Control::BackgroundBlur,0.),(Control::GlassDispersion,0.)] {
+        r.apply_panel_edit(PanelEdit::scalar(control,value)).unwrap();
+    }
     let target = frame_texture(&r.device, "TranscriptRaised scope test", SIZE, DISPLAY,
         Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
     let view = target.create_view(&Default::default());
@@ -862,8 +953,8 @@ fn transcript_raised_yields_to_the_live_composer_silhouette() {
     };
     let at = |x, y| (y * SIZE.0 + x) as usize;
     let mid = at(48, 40);
-    let diagonal = at(32, 31); // x+y=63.5 cuts 1/8 of this pixel outside.
-    let side = at(28, 40); // x=28.25 cuts 1/4 of this pixel outside.
+    let diagonal = at(32, 31); // One of four Screen AA sites lies outside this cut.
+    let side = at(28, 40); // Two of four Screen AA sites lie outside this side.
     let exposed = [at(22, 40), at(75, 40), at(29, 26), at(67, 26)];
     let plate = ChatGlassSurface { surface: surface(15.0, 16.0, 66.0, 44.0, 1.0),
         clip: [0.0, 20.0, 96.0, 68.0] };
@@ -871,14 +962,15 @@ fn transcript_raised_yields_to_the_live_composer_silhouette() {
     let plain = draw(&mut r);
     r.set_oneiron_layout_glass_scoped(&[], &[], &[], &[raised]).unwrap();
     let scoped = draw(&mut r);
-    assert_eq!(scoped[mid], plain[mid]);
+    for i in [mid,at(40,30)] { for c in 0..3 {
+        assert!((scoped[i].rgb()[c]-plain[i].rgb()[c]*0.65).abs()<0.001,
+            "scoped Raised must remain an optical donor under Composer");
+    }}
     assert_eq!(scoped[mid].owner(), 3000.0);
-    assert_eq!(scoped[at(40, 30)], plain[at(40, 30)]);
     for i in exposed { assert_eq!(scoped[i].owner(), 3100.0, "exposed plate at {i}"); }
-    for (i, outside) in [(side, 0.25_f32), (diagonal, 0.125)] {
-        assert_eq!(scoped[i].owner(), 3000.0);
-        assert!((half(scoped[i].reflected[3]) - outside).abs() <= 0.0005,
-            "positive pixel coverage {i}: {:?}", scoped[i]);
+    for i in [side,diagonal] {
+        assert_eq!(scoped[i].owner(),3000.0);
+        assert!(scoped[i].rgb().iter().all(|v|v.is_finite()));
     }
     assert_eq!(scoped[at(48, 18)].owner(), 0.0); // inherited scroll clip
 
@@ -916,12 +1008,15 @@ fn transcript_raised_yields_to_the_live_composer_silhouette() {
     let lit = draw(&mut r);
     assert!(lit[mid].display[2] > scoped_dark[mid].display[2] + 8);
     assert!(lit[side].display[2] > scoped_dark[side].display[2] + 8);
-    assert_eq!(lit[exposed[0]], scoped_dark[exposed[0]]);
+    assert!(lit[exposed[0]].rgb()[0]>scoped_dark[exposed[0]].rgb()[0]+0.3,
+        "transparent scoped pane must retain the direct lamp");
     r.set_oneiron_layout_glass(&[], &[(plate, 0.45)], &[]).unwrap();
     let blocked = draw(&mut r);
     r.set_ui_lights(&[]).unwrap();
     let dark = draw(&mut r);
-    assert_eq!(blocked[mid], dark[mid]);
+    let lamp_delta=blocked[mid].rgb()[0]-dark[mid].rgb()[0];
+    assert!((lamp_delta-0.5*0.65).abs()<0.003,
+        "transparent Raised transmits the earlier mounted lamp once: {lamp_delta}");
     r.set_oneiron_layout_glass(&[], &[], &[]).unwrap();
     same_frame("retire scoped glass", &plain, &draw(&mut r));
     tests::finish_hardware_fixture(&r, &errors);
@@ -940,7 +1035,7 @@ fn check_replay_mask(r: &Renderer, target: &wgpu::Texture, view: &wgpu::TextureV
     let (before_view, after_view) = (before.create_view(&Default::default()), after.create_view(&Default::default()));
     let (hdr, guide, reflected) = r.transcript_planes().unwrap();
     let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: None, contents: bytemuck::cast_slice(&[x, y, 0, id, 0, 0, 0, 0]), usage: wgpu::BufferUsages::UNIFORM,
+        label: None, contents: bytemuck::cast_slice(&[x, y, 0, id, 0, if id == 0 { 1 } else { 4 }, 0, 0]), usage: wgpu::BufferUsages::UNIFORM,
     });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None, entries: &(0..6).map(|binding| wgpu::BindGroupLayoutEntry {

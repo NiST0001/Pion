@@ -4,8 +4,7 @@ import * as fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { AtomicJsonPrecommitError } from '../../../main/atomic-json-file'
-import { NATIVE_ATTACHMENT_LIMITS as IMAGES, isNativeAttachmentMimeType, type NativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
-import { NATIVE_TEXT_REFERENCE_LIMITS as REFS, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES } from '../../../shared/desktop-protocol/native-text-references'
+import { isNativeAttachmentMimeType, type NativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
 import { isNativeReferencePath } from '../../../shared/desktop-protocol/native-references'
 import {
   nativeDraftKeyId, parseNativeDraftParams, validateNativeDraftKey,
@@ -49,27 +48,21 @@ function stamp(stat: BigIntStats): string {
   if (!stat.isFile() || stat.size < 0n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) fail()
   return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
 }
-function blob(value: unknown, max: number): asserts value is BlobReceipt {
+function blob(value: unknown): asserts value is BlobReceipt {
   if (!fields(value, ['file', 'bytes', 'sha256']) || typeof value.file !== 'string' || !blobName.test(value.file)
-    || !Number.isSafeInteger(value.bytes) || (value.bytes as number) < 0 || (value.bytes as number) > max
+    || !Number.isSafeInteger(value.bytes) || (value.bytes as number) < 0
     || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) fail()
 }
 export function validateNativeDraftSnapshot(value: NativeDraftSnapshot): void {
   if (!value || typeof value.text !== 'string' || value.text.includes('\0')
-    || !Array.isArray(value.attachments) || value.attachments.length > IMAGES.count
-    || !Array.isArray(value.references) || value.references.length > REFS.count) fail()
-  let budget = 0 // Media budget; user text travels on the segmented lane.
+    || !Array.isArray(value.attachments) || !Array.isArray(value.references)) fail()
   for (const image of value.attachments) {
-    if (!label(image.name) || !(image.bytes instanceof Uint8Array) || image.bytes.length < 1 || image.bytes.length > IMAGES.bytes
+    if (!label(image.name) || !(image.bytes instanceof Uint8Array) || image.bytes.length < 1
       || !isNativeAttachmentMimeType(image.mimeType)) fail()
-    budget += Math.ceil(image.bytes.length / 3) * 4
   }
   for (const ref of value.references) {
-    if (!label(ref.name) || !isNativeReferencePath(ref.path) || typeof ref.content !== 'string'
-      || Buffer.byteLength(ref.content, 'utf8') > NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES) fail()
-    budget += Buffer.byteLength(`[文件参考 @${ref.name.replace(/\s+/g, '_')}]\n<reference-content>\n${ref.content}\n</reference-content>`, 'utf8') + 2
+    if (!label(ref.name) || !isNativeReferencePath(ref.path) || typeof ref.content !== 'string') fail()
   }
-  if (budget > REFS.messageBytes || budget > IMAGES.encodedCharacters) fail()
 }
 
 /** Connection-owned draft store for an explicit profile path. Immutable wx blobs
@@ -173,14 +166,14 @@ export class NativeDraftStore {
       || value.version !== 1 || !Array.isArray(value.records)) fail()
     const snapshot = (s: unknown): void => {
       if (!fields(s, ['text', 'attachments', 'references']) || typeof s.text !== 'string' || s.text.includes('\0')
-        || !Array.isArray(s.attachments) || s.attachments.length > IMAGES.count || !Array.isArray(s.references) || s.references.length > REFS.count) fail()
+        || !Array.isArray(s.attachments) || !Array.isArray(s.references)) fail()
       for (const a of s.attachments) {
         if (!fields(a, ['name', 'mimeType', 'blob']) || !label(a.name) || !isNativeAttachmentMimeType(a.mimeType)) fail()
-        blob(a.blob, IMAGES.bytes)
+        blob(a.blob)
       }
       for (const r of s.references) {
         if (!fields(r, ['name', 'path', 'blob']) || !label(r.name) || !isNativeReferencePath(r.path)) fail()
-        blob(r.blob, NATIVE_TEXT_REFERENCE_SNAPSHOT_BYTES)
+        blob(r.blob)
       }
     }
     const records = new Map<string, { revision: number; snapshot: unknown }>()

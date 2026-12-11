@@ -41,10 +41,10 @@ pub(crate) fn source_batches(
 /// One ordered traversal of the admitted source. Bit i marks a possible write
 /// to scissor i; a batch with no bits is absent. Plan whole batches, including
 /// any out-of-crop instances in a retained batch, especially path raster groups.
-pub(crate) fn replay_batches(
+pub(crate) fn replay_batches<const N: usize>(
     scene: &Scene,
     barriers: [usize; 2],
-    scissors: [Option<[u32; 4]>; 2],
+    scissors: [Option<[u32; 4]>; N],
     outline: Option<TextOutline>,
 ) -> impl Iterator<Item = (PrimitiveBatch, u8)> + '_ {
     let bytes = params_bytes(outline);
@@ -63,6 +63,80 @@ pub(crate) fn replay_batches(
         let mask = crops.for_batch(scene, &batch, glyph_radius);
         (mask != 0).then_some((batch, mask))
     })
+}
+
+/// Split at actual sorted Scene marker quads, before culling any drawing.
+/// Each segment retires its delta once: Lower takes the union of source 1/2,
+/// including while nested in Topbar. Composer chrome after Lower END stays sharp.
+/// This also works when only Popup was admitted; no admitted-source slot is guessed.
+pub(crate) fn composited_segments(
+    scene: &Scene, outer: [usize; 2], retired: u32,
+) -> anyhow::Result<Vec<([usize; 2], u32)>> {
+    use super::{BEGIN, END, TOPBAR_BEGIN, TOPBAR_END};
+    let mut scopes = Vec::new();
+    for (tags, mask) in [([BEGIN, END], retired & 3), ([TOPBAR_BEGIN, TOPBAR_END], retired & 2)] {
+        if mask == 0 { continue; }
+        let mut pair = [None; 2];
+        for (i, quad) in scene.quads.iter().enumerate() {
+            if quad.background.as_solid() != Some(BEGIN) { continue; }
+            let Some(slot) = tags.iter().position(|tag| *tag == quad.border_color) else { continue; };
+            anyhow::ensure!(quad.border_widths == Default::default() && pair[slot].replace(i).is_none(),
+                "ambiguous composited replay markers");
+        }
+        if pair == [None, None] { continue; }
+        let [Some(begin), Some(end)] = pair else { anyhow::bail!("incomplete composited replay markers"); };
+        let (a, b) = (&scene.quads[begin], &scene.quads[end]);
+        anyhow::ensure!(begin < end && a.order < b.order && a.bounds == b.bounds
+            && !a.bounds.intersect(&a.content_mask.bounds).is_empty()
+            && !b.bounds.intersect(&b.content_mask.bounds).is_empty(), "invalid composited replay markers");
+        scopes.push(([begin, end], mask));
+    }
+    Ok(segment_scopes(outer, &scopes))
+}
+
+fn segment_scopes(outer: [usize; 2], scopes: &[([usize; 2], u32)]) -> Vec<([usize; 2], u32)> {
+    let [begin, end] = outer;
+    let mut boundaries = vec![begin, end];
+    for (pair, _) in scopes {
+        boundaries.extend(pair.iter().copied().filter(|i| begin < *i && *i < end));
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    boundaries.windows(2).map(|w| {
+        let lower = scopes.iter().filter(|([a, b], _)| *a <= w[0] && w[0] < *b)
+            .fold(0, |mask, (_, active)| mask | active);
+        ([w[0], w[1]], lower)
+    }).collect()
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+    #[test]
+    fn scene_events_keep_original_markers_and_reject_ambiguity() {
+        let (mut scene, span) = super::super::tests::overlapping_sources_scene(false);
+        let outer = span.foreground.as_ref().unwrap().barriers;
+        assert_eq!(composited_segments(&scene, outer, 3).unwrap(),
+            vec![([0, 1], 0), ([1, 2], 2), ([2, 4], 3), ([4, 6], 2), ([6, 8], 0)]);
+        assert_eq!(composited_segments(&scene, outer, 1).unwrap(),
+            vec![([0, 2], 0), ([2, 4], 1), ([4, 8], 0)]);
+        // Re-tagging another real quad as a begin makes the Scene ambiguous.
+        scene.quads[3].background = scene.quads[2].background;
+        scene.quads[3].border_color = scene.quads[2].border_color;
+        assert!(composited_segments(&scene, outer, 3).is_err());
+        let (mut scene, _) = super::super::tests::overlapping_sources_scene(false);
+        scene.quads[4].border_color = Default::default();
+        assert!(composited_segments(&scene, outer, 3).is_err());
+    }
+
+    #[test]
+    fn nesting_splits_once_and_preserves_chrome() {
+        assert_eq!(segment_scopes([0, 12], &[([1, 8], 2), ([2, 5], 3)]),
+            vec![([0, 1], 0), ([1, 2], 2), ([2, 5], 3), ([5, 8], 2), ([8, 12], 0)]);
+        assert_eq!(segment_scopes([3, 12], &[([1, 8], 2), ([2, 5], 3)]),
+            vec![([3, 5], 3), ([5, 8], 2), ([8, 12], 0)]);
+        assert_eq!(segment_scopes([0, 12], &[]), vec![([0, 12], 0)]);
+    }
 }
 
 // Compare whole physical pixel footprints, with extra slack for the shader's
@@ -102,19 +176,19 @@ fn glyph_envelope(
     envelope(bounds, EDGE + radius + x, EDGE + radius + y)
 }
 
-struct Crops {
-    edges: [Option<Rect>; 2],
+struct Crops<const N: usize> {
+    edges: [Option<Rect>; N],
     all: u8,
 }
 
-impl Crops {
-    fn new(scissors: [Option<[u32; 4]>; 2]) -> Self {
+impl<const N: usize> Crops<N> {
+    fn new(scissors: [Option<[u32; 4]>; N]) -> Self {
         let edges = scissors.map(|scissor| {
             scissor.map(|[x, y, w, h]| {
                 [x as f32, y as f32, (u64::from(x) + u64::from(w)) as f32, (u64::from(y) + u64::from(h)) as f32]
             })
         });
-        let all = u8::from(edges[0].is_some()) | (u8::from(edges[1].is_some()) << 1);
+        let all = edges.iter().enumerate().fold(0, |mask, (i, crop)| mask | (u8::from(crop.is_some()) << i));
         Self { edges, all }
     }
 

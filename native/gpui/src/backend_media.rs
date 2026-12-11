@@ -2,7 +2,7 @@
 //! The parent owns the picker token, current editor/IME and selection, and all
 //! editor mutations. No filesystem, SDK, assets, worker, or owner pump here.
 
-use std::{cell::Cell, collections::{HashSet, VecDeque}, path::{Path, PathBuf}};
+use std::{cell::Cell, collections::{HashMap, HashSet, VecDeque}, path::{Path, PathBuf}};
 
 use pion_native_dev::private_preview::MediaPreview;
 
@@ -19,10 +19,9 @@ use pion_native_dev::{
 };
 use serde_json::{Value, json};
 
-use crate::{backend_chat::Selection, draft_media::{DraftMedia, MAX_ITEMS, reference_path}};
+use crate::{backend_chat::Selection, draft_media::{DraftMedia, reference_path}};
 
 const SAFE: u64 = 9_007_199_254_740_991;
-pub const MAX_PICKED_FILES: usize = MAX_ITEMS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaContext {
@@ -105,7 +104,7 @@ fn clean_absolute(path: &str) -> bool {
 fn classify(path: &Path, cwd: &str) -> Result<Picked, MediaError> {
     let failed = MediaError::InvalidPath;
     let absolute = path.to_str().filter(|s| clean_absolute(s) && *s != "/"
-        && s.encode_utf16().count() <= 4096 && !s.chars().any(char::is_control)).ok_or(failed)?;
+        && !s.chars().any(char::is_control)).ok_or(failed)?;
     let image = pion_native_dev::image_attachment::image_attachment_mime(absolute);
     if let Some(mime) = image {
         return Ok(Picked { kind: MediaKind::Attachment, path: absolute.to_owned(), mime, clipboard: None });
@@ -156,7 +155,7 @@ impl Batch {
         if self.retired || !next.append(added.clone(), &context.draft.text)
             || !self.base.clone().append(next.clone(), &context.draft.text)
         {
-            if self.paste { self.unused = added; }
+            self.unused = added;
             return Err(MediaError::DraftCapacity);
         }
         self.media = next;
@@ -184,11 +183,12 @@ pub struct BackendMedia {
     stopped: bool,
     intent: Option<Intent>,
     flight: Option<Flight>,
+    retired_flights: HashMap<u64, (Flight, Option<Intent>)>,
 }
 
 impl BackendMedia {
     pub fn new(epoch: u64) -> Self {
-        Self { epoch, stopped: !(1..=SAFE).contains(&epoch), intent: None, flight: None }
+        Self { epoch, stopped: !(1..=SAFE).contains(&epoch), intent: None, flight: None, retired_flights: HashMap::new() }
     }
 
     /// After an actual guardian join no reply can arrive. This is not a clean
@@ -197,14 +197,16 @@ impl BackendMedia {
         self.stopped = true;
         self.intent = None;
         self.flight = None;
+        self.retired_flights.clear();
     }
 
     /// Actual RPC slot, including after a logical cancel/fault but before join.
-    pub fn is_pending(&self) -> bool { self.flight.is_some() }
+    pub fn is_pending(&self) -> bool { self.flight.is_some() || !self.retired_flights.is_empty() }
     /// Includes queued work between requests in an explicit prepare batch.
-    pub fn is_busy(&self) -> bool { self.intent.is_some() || self.is_pending() }
+    pub fn is_busy(&self) -> bool { self.intent.is_some() || self.flight.is_some() }
 
-    fn admit(&self, context: &MediaContext) -> Result<(), &'static str> {
+    fn admit(&mut self, context: &MediaContext) -> Result<(), &'static str> {
+        if self.intent.as_ref().is_some_and(|i| i.context.selection != context.selection) { self.retire(); }
         let s = &context.selection;
         if self.stopped { return Err("media owner retired"); }
         if self.is_busy() { return Err("media lane busy"); }
@@ -223,7 +225,7 @@ impl BackendMedia {
 
     fn prepare_paths(&mut self, context: MediaContext, base: DraftMedia, paths: Vec<PathBuf>, dropped: bool, paste: bool) -> Result<(), &'static str> {
         self.admit(&context)?;
-        if !(1..=MAX_PICKED_FILES).contains(&paths.len()) { return Err("invalid media batch size"); }
+        if paths.is_empty() { return Err("invalid media batch size"); }
         let selected = paths.len();
         let mut picks = VecDeque::with_capacity(selected);
         let mut seen = HashSet::new();
@@ -305,7 +307,7 @@ impl BackendMedia {
     fn release_groups(&mut self, context: MediaContext, mut groups: Vec<(MediaKind, Vec<String>)>) -> Result<(), &'static str> {
         self.admit(&context)?;
         groups.retain(|(_, ids)| !ids.is_empty());
-        if groups.iter().any(|(kind, ids)| ids.len() > MAX_ITEMS || ids.iter().any(|id| {
+        if groups.iter().any(|(kind, ids)| ids.iter().any(|id| {
             !kind.valid_id(id) || kind.ids(&context.draft).contains(id)
         })) { return Err("release item still in draft or invalid"); }
         if !groups.is_empty() {
@@ -320,12 +322,15 @@ impl BackendMedia {
     /// may retain exact receipts for reclamation if the original scope survives.
     pub fn retire(&mut self) {
         match self.intent.as_mut().map(|i| &mut i.op) {
-            Some(Operation::Prepare(batch)) if batch.paste && (self.flight.is_some() || !batch.media.is_empty()) => {
+            Some(Operation::Prepare(batch)) if self.flight.is_some() || !batch.media.is_empty() => {
                 batch.retired = true;
                 batch.picks.clear();
             }
             Some(Operation::Release(groups)) if self.flight.is_some() => groups.truncate(1),
             _ => self.intent = None,
+        }
+        if let Some(flight) = self.flight.take() {
+            self.retired_flights.insert(flight.ticket, (flight, self.intent.take()));
         }
     }
 
@@ -350,14 +355,6 @@ impl BackendMedia {
                     Some(Err(error)) => return self.finish_unsent(error),
                     None => return self.finish_prepared(None),
                 };
-                let count = match picked.kind {
-                    MediaKind::Attachment => batch.media.attachments.len(),
-                    MediaKind::Reference => batch.media.references.len(),
-                };
-                if picked.kind.ids(&intent.context.draft).len().saturating_add(count) >= MAX_ITEMS {
-                    if batch.paste { continue; }
-                    return self.finish_unsent(MediaError::DraftCapacity);
-                }
                 if picked.clipboard.is_some() {
                     break (Method::AttachmentsImportClipboard, target, Some(picked));
                 }
@@ -397,12 +394,36 @@ impl BackendMedia {
     pub fn on_event(&mut self, owner_epoch: u64, event: &OwnerEvent, current: Option<&MediaContext>) -> Option<MediaEvent> {
         if owner_epoch != self.epoch { return None; }
         self.observe(current);
+        let ticket = match event {
+            OwnerEvent::Response(r) if r.connection_epoch == self.epoch => Some(r.ticket),
+            OwnerEvent::Rejected { ticket } => Some(*ticket),
+            _ => None,
+        };
+        if let Some(ticket) = ticket.filter(|ticket| self.retired_flights.contains_key(ticket)) {
+            let (flight, intent) = self.retired_flights.remove(&ticket)?;
+            let active_flight = self.flight.replace(flight);
+            let active_intent = std::mem::replace(&mut self.intent, intent);
+            let result = self.receive_event(event);
+            if let Some(flight) = self.flight.take() {
+                self.retired_flights.insert(flight.ticket, (flight, self.intent.take()));
+            }
+            self.flight = active_flight;
+            self.intent = active_intent;
+            return result;
+        }
+        self.receive_event(event)
+    }
+
+    fn receive_event(&mut self, event: &OwnerEvent) -> Option<MediaEvent> {
         match event {
             OwnerEvent::Fault { epoch, .. } | OwnerEvent::Closed { epoch } if *epoch == self.epoch => {
                 self.stopped = true;
-                let submitted = self.flight.is_some();
-                if matches!(event, OwnerEvent::Closed { .. }) { self.flight = None; }
-                let intent = self.intent.take()?;
+                let submitted = self.is_pending();
+                let intent = self.intent.take().or_else(|| self.retired_flights.values_mut().find_map(|(_, intent)| {
+                    if intent.as_ref().is_some_and(|intent| matches!(intent.op, Operation::Release(..))) { intent.take() } else { None }
+                }));
+                if matches!(event, OwnerEvent::Closed { .. }) { self.flight = None; self.retired_flights.clear(); }
+                let intent = intent?;
                 // A dead owner cannot supply usable prepared IDs or a preview.
                 if matches!(intent.op, Operation::Release(..)) {
                     let error = MediaError::OwnerUnavailable;
@@ -490,7 +511,6 @@ fn exact(value: &Value, keys: &[&str]) -> bool {
 fn decode_text_preview(value: &Value, id: &str) -> Option<DraftPreview> {
     if !exact(value, &["id", "text", "truncated"]) || value["id"].as_str()? != id { return None; }
     let text = value["text"].as_str()?;
-    if text.len() > 8 * 1024 || text.contains('\0') { return None; }
     Some(DraftPreview::Text { text: text.into(), truncated: value["truncated"].as_bool()? })
 }
 
@@ -515,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn reference_preview_is_bounded_and_has_no_path_fields() {
+    fn reference_preview_accepts_frame_text_and_has_no_path_fields() {
         let id = "reference-00000000-0000-4000-8000-000000000001";
         let valid = json!({"id": id, "text": "😀\n内容", "truncated": true});
         assert!(matches!(decode_text_preview(&valid, id), Some(DraftPreview::Text { text, truncated: true }) if text == "😀\n内容"));
@@ -523,7 +543,9 @@ mod tests {
         let mut invalid = valid.clone();
         invalid["path"] = json!("/fixture/private.txt");
         assert!(decode_text_preview(&invalid, id).is_none());
-        assert!(decode_text_preview(&json!({"id": id, "text": "😀".repeat(2049), "truncated": false}), id).is_none());
+        assert!(decode_text_preview(&json!({"id": id, "text": "😀".repeat(2049), "truncated": false}), id).is_some());
+        assert!(matches!(decode_text_preview(&json!({"id": id, "text": "before\0after", "truncated": false}), id),
+            Some(DraftPreview::Text { text, truncated: false }) if text == "before\0after"));
     }
 
     #[test]
@@ -549,6 +571,21 @@ mod tests {
         let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent else { panic!() };
         assert_eq!(batch.picks.len(), paths.len());
         assert!(batch.picks.into_iter().all(|pick| matches!(pick, Ok(Picked { kind: MediaKind::Attachment, .. }))));
+    }
+
+    #[test]
+    fn picked_and_release_batches_accept_more_than_32_items() {
+        let c = context();
+        let mut media = BackendMedia::new(7);
+        let paths = (0..40).map(|index| PathBuf::from(format!("/work/{index}.png"))).collect();
+        media.prepare(c.clone(), DraftMedia::default(), paths).unwrap();
+        let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent.as_ref() else { panic!() };
+        assert_eq!((batch.selected, batch.picks.len()), (40, 40));
+        media.retire();
+        let ids: Vec<_> = (0..40).map(|index| format!("attachment-00000000-0000-4000-8000-{index:012}")).collect();
+        media.release_groups(c, vec![(MediaKind::Attachment, ids)]).unwrap();
+        let Some(Intent { op: Operation::Release(groups), .. }) = media.intent else { panic!() };
+        assert_eq!(groups[0].1.len(), 40);
     }
 
     #[test]
@@ -606,6 +643,28 @@ mod tests {
             media.on_event(7, &response(Method::AttachmentsImportClipboard), Some(&c)) else { panic!() };
         assert!(added.is_empty());
         assert_eq!(unused.attachments[0].id, ID);
+    }
+
+    #[test]
+    fn source_switch_parks_original_rpc_and_late_reply_keeps_new_batch() {
+        let mut media = BackendMedia::new(7);
+        let old = context();
+        media.prepare(old.clone(), DraftMedia::default(), vec!["/work/a.png".into()]).unwrap();
+        let Some(Intent { op: Operation::Prepare(batch), .. }) = media.intent.as_mut() else { panic!() };
+        let picked = batch.picks.pop_front().unwrap().unwrap();
+        media.flight = Some(Flight { ticket: 2, method: Method::AttachmentsPrepare, picked: Some(picked), byte_len: None });
+        let mut new = old.clone();
+        new.selection.route = "other".into();
+        new.selection.revision += 1;
+        media.prepare(new.clone(), DraftMedia::default(), vec!["/work/b.png".into()]).unwrap();
+        assert!(media.is_pending() && media.is_busy());
+        let event = OwnerEvent::Response(Response { connection_epoch: 7, ticket: 2, id: 2, method: Method::AttachmentsPrepare,
+            result: Ok(json!({"target":old.selection.target.wire(1), "attachment":{"id":ID,
+                "name":"a.png", "mimeType":"image/png", "width":1, "height":1,"byteLength":67}})) });
+        assert!(matches!(media.on_event(7, &event, Some(&new)),
+            Some(MediaEvent::Prepared { retired: true, context, .. }) if context == old));
+        assert_eq!(media.intent.as_ref().unwrap().context, new);
+        assert!(!media.is_pending() && media.is_busy());
     }
 
     #[test]

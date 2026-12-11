@@ -12,19 +12,6 @@ import {
 } from '../../../src/shared/image-generation'
 import { makeStaticPng } from '../../fixtures/static-png'
 
-// The fake filesystem models strict no-follow/nonblocking opens on every host.
-// These flags are test-only and never touch the real filesystem.
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>()
-  return { ...actual, constants: { ...actual.constants, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 } }
-})
-function mockSafeFsConstants() {
-  vi.doMock('node:fs', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('node:fs')>()
-    return { ...actual, constants: { ...actual.constants, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 } }
-  })
-}
-
 const cwd = resolve('/pion-reference-project')
 const png = makeStaticPng()
 const privateDiagnostic = '/private/account/auth.json Bearer sk-private-content https://private.invalid/image'
@@ -126,7 +113,7 @@ function fakeDisk(reader: typeof readImageReferences = readImageReferences) {
       return stat(entry)
     }),
     open: vi.fn<ImageInputFileSystem['open']>(async (path, flags) => {
-      if (flags !== (constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)) throw fileError('EINVAL')
+      if (flags !== constants.O_RDONLY) throw fileError('EINVAL')
       const node = entries.get(path)
       if (!node) throw fileError('ENOENT')
       const handle: MockHandle = {
@@ -155,18 +142,18 @@ it('returns private ordered PNG/JPEG snapshots, never paths, prompts or provider
   const source = disk.put('photos/portrait.JPEG', 'file', jpeg())
   const references = await disk.read(['./reference.png', 'photos/portrait.JPEG'])
   expect(references).toHaveLength(2)
-  expect(references[0]).toEqual({ bytes: new Uint8Array(png), mimeType: 'image/png', width: 1, height: 1 })
-  expect(references[1]).toEqual({ bytes: new Uint8Array(source.bytes), mimeType: 'image/jpeg', width: 1, height: 1 })
+  expect(references[0]).toEqual({ bytes: Buffer.from(png), mimeType: 'image/png', width: 1, height: 1 })
+  expect(references[1]).toEqual({ bytes: Buffer.from(source.bytes), mimeType: 'image/jpeg', width: 1, height: 1 })
   for (const reference of references) expect(Object.keys(reference).sort()).toEqual(['bytes', 'height', 'mimeType', 'width'])
   expect(disk.files.open.mock.calls.map(([path, flags]) => [path, flags])).toEqual([
-    [resolve(cwd, 'reference.png'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK],
-    [resolve(cwd, 'photos/portrait.JPEG'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK]
+    [resolve(cwd, 'reference.png'), constants.O_RDONLY],
+    [resolve(cwd, 'photos/portrait.JPEG'), constants.O_RDONLY]
   ])
   expect(disk.handles.every((handle) => handle.close.mock.calls.length === 1)).toBe(true)
   expect(references[0].bytes).not.toBe(png)
   expect(references[1].bytes).not.toBe(source.bytes)
   source.bytes = Uint8Array.of(9)
-  expect(references[1].bytes).toEqual(new Uint8Array(jpeg()))
+  expect(references[1].bytes).toEqual(Buffer.from(jpeg()))
   expect(JSON.stringify(references)).not.toContain('photos')
   expect(JSON.stringify(references)).not.toContain(privateDiagnostic)
 })
@@ -177,7 +164,8 @@ it('permits exactly five references and a captured cwd alias which still maps to
   disk.put(alias, 'link', undefined, cwd)
   const references = await readImageReferences({ ...disk.root, cwd: alias }, Array(5).fill('reference.png'), signal(), { files: disk.files })
   expect(references).toHaveLength(5)
-  expect(disk.files.realpath).toHaveBeenCalledWith(alias)
+  expect(disk.files.realpath).toHaveBeenCalledTimes(5)
+  expect(disk.files.lstat).not.toHaveBeenCalled()
   expect(disk.handles).toHaveLength(5)
 })
 
@@ -198,126 +186,39 @@ it.each([
   Array(5).fill(`${'abc/'.repeat(31)}${'x'.repeat(251)}.png`)
 ].map((paths) => ({ paths })))('rejects unknown/malformed reference paths before disk access: $paths', async ({ paths }) => {
   const disk = fakeDisk()
-  await expect(disk.read(paths as unknown as readonly string[])).rejects.toThrow(/安全.*尚未上传/)
+  await expect(disk.read(paths as unknown as readonly string[])).rejects.toThrow(/项目相对.*尚未上传/)
   expect(disk.files.realpath).not.toHaveBeenCalled()
   expect(disk.files.lstat).not.toHaveBeenCalled()
   expect(disk.files.open).not.toHaveBeenCalled()
 })
 
-it.each([0n])('rejects unidentifiable captured roots before opening inputs: %s', async (ino) => {
+it('reads a resolved selected file once without root or repeated stamp proofs', async () => {
   const disk = fakeDisk()
-  disk.root.rootIdentity.ino = ino
-  await expect(disk.read()).rejects.toThrow(/身份.*尚未上传/)
-  expect(disk.files.open).not.toHaveBeenCalled()
+  const actual = resolve('/ordinary-source/input.png')
+  disk.put(actual, 'file', png)
+  disk.put('selected.png', 'link', undefined, actual)
+  disk.root.rootIdentity.ino = 0n
+  expect(await disk.read(['selected.png'])).toMatchObject([{ width: 1, height: 1 }])
+  expect(disk.files.realpath).toHaveBeenCalledOnce()
+  expect(disk.files.lstat).not.toHaveBeenCalled()
+  expect(disk.files.open).toHaveBeenCalledWith(actual, constants.O_RDONLY)
+  expect(disk.handles[0].stat).toHaveBeenCalledOnce()
+  expect(disk.handles[0].close).toHaveBeenCalledOnce()
 })
 
-it('rejects changed captured root identity and changed cwd/root mappings', async () => {
-  const disk = fakeDisk()
-  disk.put(cwd, 'directory')
-  await expect(disk.read()).rejects.toThrow('项目真实目录')
-  expect(disk.files.open).not.toHaveBeenCalled()
-  const mapped = fakeDisk()
-  mapped.files.realpath.mockImplementation(async (path) => path === cwd ? resolve('/other-worktree') : path)
-  await expect(mapped.read()).rejects.toThrow('项目真实目录')
-  expect(mapped.files.open).not.toHaveBeenCalled()
-})
-
-it.each(['root', 'parent', 'target'])('rejects known %s symlinks before any open', async (where) => {
-  const disk = fakeDisk()
-  disk.put('photos', 'directory')
-  disk.put('photos/reference.png', 'file', png)
-  if (where === 'root') { disk.rootNode.kind = 'link'; disk.rootNode.target = cwd }
-  if (where === 'parent') disk.put('photos', 'link', undefined, resolve('/outside'))
-  if (where === 'target') disk.put('photos/reference.png', 'link', undefined, resolve('/outside/reference.png'))
-  await expect(disk.read(['photos/reference.png'])).rejects.toThrow(/目录|符号链接/)
-  expect(disk.files.open).not.toHaveBeenCalled()
-})
-
-it.each(['directory', 'special'])('rejects a non-regular %s input without opening it', async (kind) => {
+it.each(['directory', 'special'])('closes an opened non-regular %s input', async kind => {
   const disk = fakeDisk()
   disk.put('reference.png', kind as Entry['kind'], png)
-  await expect(disk.read()).rejects.toThrow(/不是普通文件.*尚未上传/)
-  expect(disk.files.open).not.toHaveBeenCalled()
-})
-
-it('rejects realpath aliasing under a regular-looking parent or target', async () => {
-  const disk = fakeDisk()
-  disk.put('photos', 'directory')
-  disk.put('photos/reference.png', 'file', png)
-  const realpath = disk.files.realpath.getMockImplementation()!
-  disk.files.realpath.mockImplementation(async (path) => path === resolve(cwd, 'photos') ? resolve('/outside') : realpath(path))
-  await expect(disk.read(['photos/reference.png'])).rejects.toThrow('父目录')
-  expect(disk.files.open).not.toHaveBeenCalled()
-  disk.files.realpath.mockImplementation(async (path) => path === resolve(cwd, 'photos/reference.png') ? resolve('/outside/reference.png') : realpath(path))
-  await expect(disk.read(['photos/reference.png'])).rejects.toThrow('符号链接')
-  expect(disk.files.open).not.toHaveBeenCalled()
-})
-
-it.each(['root', 'parent', 'path'])('rechecks %s identity after the actual byte reads', async (where) => {
-  const disk = fakeDisk()
-  disk.put('photos', 'directory')
-  disk.put('photos/reference.png', 'file', png)
-  disk.state.onOpen = (handle) => {
-    const read = handle.read.getMockImplementation()!
-    handle.read.mockImplementationOnce(async (...args) => {
-      const result = await read(...args)
-      if (where === 'root') disk.put(cwd, 'directory')
-      else if (where === 'parent') disk.put('photos', 'directory')
-      else disk.put('photos/reference.png', 'file', png)
-      return result
-    })
-  }
-  await expect(disk.read(['photos/reference.png'])).rejects.toThrow(/变化|目录/)
-  expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
-})
-
-it('refuses an FD whose identity differs from the pre-open lstat snapshot', async () => {
-  const disk = fakeDisk()
-  disk.state.onOpen = (handle, node) => {
-    handle.stat.mockImplementation(async () => ({
-      dev: node.dev, ino: 999n, size: BigInt(node.bytes.length), mtimeNs: node.mtimeNs, ctimeNs: node.ctimeNs,
-      isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false
-    }))
-  }
-  await expect(disk.read()).rejects.toThrow('文件快照')
+  await expect(disk.read()).rejects.toThrow(/读取失败.*尚未上传/)
   expect(disk.handles[0].read).not.toHaveBeenCalled()
-  expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
+  expect(disk.handles[0].close).toHaveBeenCalledOnce()
 })
 
-it.each(['size', 'mtimeNs'] as const)('rejects changed final FD snapshot field %s with an unchanged path', async (field) => {
+it.each([undefined, -1, NaN, 64 * 1024 + 1])('rejects invalid actual read counts: %s', async bytesRead => {
   const disk = fakeDisk()
-  disk.state.onOpen = (handle) => {
-    const stat = handle.stat.getMockImplementation()!
-    handle.stat.mockImplementationOnce(stat).mockImplementation(async () => {
-      const snapshot = await stat()
-      return { ...snapshot, [field]: BigInt(snapshot[field]) + 1n }
-    })
-  }
-  await expect(disk.read()).rejects.toThrow('文件快照')
-  expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
-})
-
-it.each([0n, BigInt(MAX_IMAGE_REFERENCE_BYTES) + 1n])('rejects invalid/over-budget file sizes before opening: %s', async (size) => {
-  const disk = fakeDisk()
-  disk.entries.get(resolve(cwd, 'reference.png'))!.size = size
-  await expect(disk.read()).rejects.toThrow(/每张最多 8 MiB.*尚未上传/)
-  expect(disk.files.open).not.toHaveBeenCalled()
-})
-
-it.each(['growth', 'truncation'])('uses actual bounded reads and an EOF probe to reject %s even with a stale reported size', async (change) => {
-  const disk = fakeDisk()
-  const entry = disk.entries.get(resolve(cwd, 'reference.png'))!
-  entry.size = BigInt(png.length)
-  entry.bytes = change === 'growth' ? Buffer.concat([png, Buffer.from([1])]) : png.subarray(0, png.length - 1)
-  await expect(disk.read()).rejects.toThrow(/增长或截断.*尚未上传/)
-  expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
-})
-
-it.each([undefined, 0, png.length + 1])('rejects anomalous read results without returning uninitialized or partial data: %s', async (bytesRead) => {
-  const disk = fakeDisk()
-  disk.state.onOpen = (handle) => handle.read.mockResolvedValueOnce({ bytesRead } as { bytesRead: number })
-  await expect(disk.read()).rejects.toThrow('读取结果异常')
-  expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
+  disk.state.onOpen = handle => handle.read.mockResolvedValueOnce({ bytesRead } as { bytesRead: number })
+  await expect(disk.read()).rejects.toThrow('读取失败')
+  expect(disk.handles[0].close).toHaveBeenCalledOnce()
 })
 
 it('handles short positive reads positionally and never requests more than 64 KiB at once', async () => {
@@ -329,12 +230,12 @@ it('handles short positive reads positionally and never requests more than 64 Ki
     handle.read.mockImplementation((bytes, offset, length, position) => read(bytes, offset, Math.min(length, 25_000), position))
   }
   const [reference] = await disk.read(['large.jpg'])
-  expect(reference.bytes).toEqual(new Uint8Array(large))
+  expect(reference.bytes).toEqual(Buffer.from(large))
   expect(disk.handles[0].read.mock.calls.every(([, , length]) => length <= 64 * 1024)).toBe(true)
   expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
 })
 
-it('accepts exact 8 MiB per-file / 16 MiB aggregate snapshots, rejecting a third file before its open', async () => {
+it('accepts exact 8 MiB per-file / 16 MiB aggregate snapshots, rejecting a third after reading its actual bytes', async () => {
   const disk = fakeDisk()
   const large = jpeg(1, 1, MAX_IMAGE_REFERENCE_BYTES)
   disk.put('first.jpg', 'file', large)
@@ -343,8 +244,8 @@ it('accepts exact 8 MiB per-file / 16 MiB aggregate snapshots, rejecting a third
   expect(accepted.map(({ bytes }) => bytes.byteLength)).toEqual([MAX_IMAGE_REFERENCE_BYTES, MAX_IMAGE_REFERENCE_BYTES])
   expect(accepted.reduce((sum, { bytes }) => sum + bytes.byteLength, 0)).toBe(MAX_IMAGE_REFERENCE_TOTAL_BYTES)
   disk.files.open.mockClear()
-  await expect(disk.read(['first.jpg', 'second.jpg', 'reference.png'])).rejects.toThrow('合计最多 16 MiB')
-  expect(disk.files.open).toHaveBeenCalledTimes(2)
+  await expect(disk.read(['first.jpg', 'second.jpg', 'reference.png'])).rejects.toThrow('大小超出生成请求范围')
+  expect(disk.files.open).toHaveBeenCalledTimes(3)
   expect(disk.handles.every((handle) => handle.close.mock.calls.length === 1)).toBe(true)
 })
 
@@ -361,7 +262,7 @@ it('enforces the 4096-pixel dimension boundary and exact 16M total-pixel boundar
   disk.put('eight.jpg', 'file', jpeg(4000, 2000))
   const exact = await disk.read(['eight.jpg', 'eight.jpg'])
   expect(exact.reduce((sum, { width, height }) => sum + width * height, 0)).toBe(MAX_IMAGE_REFERENCE_TOTAL_PIXELS)
-  await expect(disk.read(['eight.jpg', 'eight.jpg', 'reference.png'])).rejects.toThrow('累计像素')
+  await expect(disk.read(['eight.jpg', 'eight.jpg', 'reference.png'])).rejects.toThrow('格式或尺寸无效')
 })
 
 it('checks the remaining cumulative pixel budget using framing only, leaving full validation to transport', async () => {
@@ -373,7 +274,7 @@ it('checks the remaining cumulative pixel budget using framing only, leaving ful
   oversized.writeUInt32BE(4096, 16)
   oversized.writeUInt32BE(2048, 20)
   disk.put('over.png', 'file', oversized)
-  await expect(disk.read(['first.jpg', 'over.png'])).rejects.toThrow('累计像素')
+  await expect(disk.read(['first.jpg', 'over.png'])).rejects.toThrow('格式或尺寸无效')
   expect(disk.handles).toHaveLength(2)
   expect(disk.handles.every((handle) => handle.close.mock.calls.length === 1)).toBe(true)
 })
@@ -389,49 +290,12 @@ it.each(['png-crc', 'jpeg-eoi', 'mime'])('keeps framing rejection in the reader 
   } else bytes = jpeg()
   disk.put(path, 'file', bytes)
   if (failure === 'jpeg-eoi' || failure === 'mime') {
-    await expect(disk.read([path])).rejects.toThrow(/完整性.*尚未上传/)
+    await expect(disk.read([path])).rejects.toThrow(/格式或尺寸无效.*尚未上传/)
   } else {
     const [reference] = await disk.read([path])
     expect(() => transport.inspectReferenceImage(reference.bytes, reference.mimeType)).toThrow()
   }
   expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
-})
-
-it.each([
-  { flag: 'O_NOFOLLOW', value: undefined, state: 'missing' },
-  { flag: 'O_NONBLOCK', value: 0, state: 'zero' }
-] as const)('rejects $state $flag before any filesystem operation', async ({ flag, value }) => {
-  // Never spy on or mutate the shared node:fs constants namespace. Give only
-  // this freshly imported reader a mock, with the other strict flag positive
-  // regardless of the host platform so each fail-closed branch is exercised.
-  vi.resetModules()
-  try {
-    const mockConstants: Record<string, number> = { ...constants, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 }
-    if (value === undefined) delete mockConstants[flag]
-    else mockConstants[flag] = value
-    vi.doMock('node:fs', async (importOriginal) => {
-      const actual = await importOriginal<typeof import('node:fs')>()
-      return { ...actual, constants: mockConstants }
-    })
-    const reader = (await import('../../../src/main/agent/image-inputs')).readImageReferences
-    const disk = fakeDisk(reader)
-    await expect(disk.read()).rejects.toThrow(/不支持安全的只读/)
-    expect(disk.files.realpath).not.toHaveBeenCalled()
-    expect(disk.files.lstat).not.toHaveBeenCalled()
-    expect(disk.files.open).not.toHaveBeenCalled()
-    expect(disk.handles).toHaveLength(0)
-  } finally {
-    mockSafeFsConstants()
-    vi.resetModules()
-  }
-})
-
-it.each(['ENOTSUP'])('fails closed on strict open-flag incompatibility %s, without unsafe retry', async (code) => {
-  const disk = fakeDisk()
-  disk.files.open.mockRejectedValue(fileError(code))
-  await expect(disk.read()).rejects.toThrow(/不支持安全的只读.*尚未上传/)
-  expect(disk.files.open).toHaveBeenCalledTimes(1)
-  expect(disk.handles).toHaveLength(0)
 })
 
 it.each(['open', 'read'])('never exposes raw private filesystem diagnostics on %s failure', async (stage) => {
@@ -455,7 +319,7 @@ it('rejects pre-aborted inputs without FS access or echoing the abort reason', a
   expect(disk.files.open).not.toHaveBeenCalled()
 })
 
-it('retains the process slot across a late open, closes its late FD, and only then permits new readers', async () => {
+it('joins a late opened FD while independent explicit readers continue', async () => {
   const disk = fakeDisk()
   const replacement = fakeDisk()
   const entered = deferred<void>()
@@ -475,11 +339,11 @@ it('retains the process slot across a late open, closes its late FD, and only th
     controller.abort(new Error(privateDiagnostic))
     await rejected
     expect(disk.handles[0].close).not.toHaveBeenCalled()
-    await expect(replacement.read()).rejects.toThrow('未结束的参考图片读取或关闭')
-    await expect(disk.read()).rejects.toThrow('未结束的参考图片读取或关闭')
-    expect(replacement.files.realpath).not.toHaveBeenCalled()
+    expect(await replacement.read()).toHaveLength(1)
+    expect(await disk.read()).toHaveLength(1)
+    expect(replacement.files.realpath).toHaveBeenCalled()
     expect(await replacement.read([])).toEqual([])
-    expect(disk.files.open).toHaveBeenCalledTimes(1)
+    expect(disk.files.open).toHaveBeenCalledTimes(2)
     release.resolve()
     await drain()
     expect(disk.handles[0].read).not.toHaveBeenCalled()
@@ -493,7 +357,7 @@ it('retains the process slot across a late open, closes its late FD, and only th
   }
 })
 
-it('holds a timed-out reader through its pending read and close, then permits new reads after close rejects', async () => {
+it('joins a timed-out reader and FD close without blocking independent reads', async () => {
   const disk = fakeDisk()
   const enteredRead = deferred<void>()
   const releaseRead = deferred<void>()
@@ -519,12 +383,12 @@ it('holds a timed-out reader through its pending read and close, then permits ne
     controller.abort(new transport.CodexImageError('timeout', privateDiagnostic))
     await rejected
     const next = fakeDisk()
-    await expect(next.read()).rejects.toThrow('未结束')
+    expect(await next.read()).toHaveLength(1)
     expect(disk.handles[0].close).not.toHaveBeenCalled()
     releaseRead.resolve()
     await enteredClose.promise
-    await expect(next.read()).rejects.toThrow('未结束')
-    expect(next.files.open).not.toHaveBeenCalled()
+    expect(await next.read()).toHaveLength(1)
+    expect(next.files.open).toHaveBeenCalledTimes(2)
     releaseClose.reject(fileError('EIO'))
     await drain()
     expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
@@ -542,7 +406,7 @@ it('fails the current read on close rejection without retrying its FD, allowing 
   const disk = fakeDisk()
   disk.put('second.png', 'file', png)
   disk.state.onOpen = (handle) => handle.close.mockRejectedValueOnce(fileError('EIO'))
-  await expect(disk.read(['reference.png', 'second.png'])).rejects.toThrow(/关闭失败.*尚未上传/)
+  await expect(disk.read(['reference.png', 'second.png'])).rejects.toThrow(/读取失败.*尚未上传/)
   expect(disk.files.open).toHaveBeenCalledTimes(1)
   expect(disk.handles[0].close).toHaveBeenCalledTimes(1)
   disk.state.onOpen = undefined

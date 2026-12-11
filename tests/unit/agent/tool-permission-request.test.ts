@@ -13,7 +13,7 @@ const projectCwd = resolve(join(tmpdir(), 'pion-permission-project'))
 const sessionPath = resolve(join(tmpdir(), 'pion-permission-session.jsonl'))
 
 describe('parseToolPermissionMetadata', () => {
-  it('parses a valid permission request and clamps field sizes', () => {
+  it('parses a valid permission request and keeps complete field values', () => {
     const parsed = parseToolPermissionMetadata(titleFor({
       cwd: projectCwd,
       sessionPath,
@@ -35,8 +35,8 @@ describe('parseToolPermissionMetadata', () => {
       risks: ['sensitive-path'],
       canRemember: true
     })
-    expect(parsed?.summary).toHaveLength(500)
-    expect(parsed?.detail).toHaveLength(4000)
+    expect(parsed?.summary).toBe('x'.repeat(600))
+    expect(parsed?.detail).toBe('y'.repeat(5000))
   })
 
   it('rejects malformed or incomplete metadata', () => {

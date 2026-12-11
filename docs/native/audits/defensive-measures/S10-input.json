@@ -1,0 +1,1639 @@
+{
+  "id": "S10",
+  "name": "共享Store账本与设置",
+  "files": [
+    {
+      "file": "src/main/app-settings.ts",
+      "lines": 173,
+      "sha256": "f1cc1fd243bc4b9c5dcb58be833ccedb335ab74928734adb39417835742f05b6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 173,
+      "candidates": [
+        {
+          "line": 32,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion settings file')"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (Object.hasOwn(record, key) && typeof record[key] !== 'boolean') throw new Error(`Invalid Pion setting: ${key}`)"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion setting: usageBillingStartDay')"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion session model preferences')"
+        },
+        {
+          "line": 49,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion session model preference')"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion session model preference')"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isUsageBillingStartDay(day)) throw new Error('Invalid Pion setting: usageBillingStartDay')"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 156,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/atomic-json-file.ts",
+      "lines": 54,
+      "sha256": "af40797a73b1cfaf63bc49991217a053625f27a3e17bca0cbd166d8b6da7bd2d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 4,
+      "start": 1,
+      "end": 54,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error && (error as { closeUnknown?: unknown }).closeUnknown === true) throw error"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { beforePublish?.() } catch (error) { throw new AtomicJsonPrecommitError(error) }"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw failure"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/capability-catalogue.ts",
+      "lines": 271,
+      "sha256": "45b25eecdf50bb3e202744f194f6874c645d0c80b37f224ba9e22eaf5d1e5355",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 271,
+      "candidates": [
+        {
+          "line": 17,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_ITEMS = 4096"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_SETTINGS_BYTES = 1024 * 1024"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 59,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) throw new Error(READ_NOTICE)"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const buffer = Buffer.alloc(MAX_SETTINGS_BYTES + 1)"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if (length > MAX_SETTINGS_BYTES) throw new Error(READ_NOTICE)"
+        },
+        {
+          "line": 75,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!record(parsed)) throw new Error(READ_NOTICE)"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (next !== undefined) throw new Error('Capability catalogue settings are read-only')"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} catch { throw new Error(READ_NOTICE) }"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Capability catalogue cannot execute package-manager commands')"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (raw.size >= MAX_ITEMS) {"
+        }
+      ]
+    },
+    {
+      "file": "src/main/capability-ids.ts",
+      "lines": 7,
+      "sha256": "c01ee279e1a0844fb838405269d670eb03f0818d230876b684d94945cc97c8f9",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 7,
+      "candidates": []
+    },
+    {
+      "file": "src/main/capability-settings.ts",
+      "lines": 218,
+      "sha256": "beb4e17dd93481e4439262ae78fcc7d6fd5950c919425c8c1132031e5f81d1d3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 23,
+      "start": 1,
+      "end": 218,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_FILE_BYTES = 256 * 1024"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_ENTRIES = 4096"
+        },
+        {
+          "line": 18,
+          "kinds": [
+            "reject"
+          ],
+          "text": "function invalid(message = '能力开关设置无效', cause?: unknown): never { throw new CapabilitySettingsError(message, cause) }"
+        },
+        {
+          "line": 20,
+          "kinds": [
+            "limit"
+          ],
+          "text": "function record(value: unknown, maxKeys: number, fields?: readonly string[]): Record<string, unknown> {"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (keys.length > maxKeys || (fields && (keys.length !== fields.length || fields.some((key) => !Object.hasOwn(value, key))))) invalid()"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'string') return false"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export function validateCapabilityPreferences(value: unknown): CapabilityPreferences {"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const source = record(root.overrides, MAX_ENTRIES)"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(`${JSON.stringify(preferences)}\\n`, 'utf8') > MAX_FILE_BYTES) invalid('能力开关设置超过 256 KiB')"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (stat.size > MAX_FILE_BYTES) invalid('能力开关设置文件超过 256 KiB')"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const buffer = Buffer.alloc(MAX_FILE_BYTES + 1)"
+        },
+        {
+          "line": 91,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (length > MAX_FILE_BYTES) invalid('能力开关设置文件超过 256 KiB')"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateCapabilityPreferences(JSON.parse(buffer.subarray(0, length).toString('utf8')))"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (error instanceof CapabilitySettingsError) throw error"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (!Array.isArray(items) || items.length > MAX_ENTRIES) invalid('能力目录无效或超过上限')"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (next.revision === Number.MAX_SAFE_INTEGER) invalid('能力开关设置修订号已达上限')"
+        },
+        {
+          "line": 134,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateCapabilityPreferences(next)"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.loadFailure && !retry) throw this.loadFailure.error"
+        },
+        {
+          "line": 157,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 183,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 185,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 188,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (Buffer.byteLength(`${JSON.stringify(next, null, 2)}\\n`, 'utf8') > MAX_FILE_BYTES) invalid('能力开关设置超过 256 KiB')"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertCurrent() }"
+        }
+      ]
+    },
+    {
+      "file": "src/main/projects.ts",
+      "lines": 246,
+      "sha256": "3bc557653b236e888d53a6ccd7e298cfc063f5b11984858cdf1451773098b55c",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 246,
+      "candidates": [
+        {
+          "line": 10,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion projects file')"
+        },
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion project record')"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Invalid Pion project record')"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 86,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closed || !records?.some(project => project.cwd === cwd)) throw new Error('Registered project membership required')"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 92,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !records.some(project => project.cwd === cwd)) throw new Error('Native project membership retired')"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!['ENOENT', 'ENOTDIR', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error"
+        }
+      ]
+    },
+    {
+      "file": "src/main/question-settings.ts",
+      "lines": 89,
+      "sha256": "1007c63a48318fb5119844404f0a0daebb76e6a2c87362a414dde6272eddab46",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 89,
+      "candidates": [
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 38,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (length > QUESTION_SETTINGS_MAX_BYTES) throw new Error('AI 提问设置文件过大')"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateQuestionSettings(JSON.parse(buffer.subarray(0, length).toString('utf8')))"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const settings = validateQuestionSettings(value)"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "const current = () => { if (expired) throw new Error('AI 提问设置保存已超时'); assertCurrent() }"
+        }
+      ]
+    },
+    {
+      "file": "src/main/run-store.ts",
+      "lines": 411,
+      "sha256": "8e779b0453a73912d6032e27db1933b132cb284e623361880839f14096a39fcd",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 27,
+      "start": 1,
+      "end": 411,
+      "candidates": [
+        {
+          "line": 21,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const MAX_USAGE_RECEIPTS = 2048"
+        },
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_PERSISTED_RUNS = 250"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.failed = true"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !Array.isArray((parsed as RunStoreFile).runs)) throw new Error('无效的运行记录文件')"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!run) throw new Error('无效的运行记录文件')"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "private assertWritable(): void {"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.closing) throw new Error('运行记录存储正在关闭')"
+        },
+        {
+          "line": 179,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.failed) throw this.failure"
+        },
+        {
+          "line": 180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!this.loaded) throw new Error('运行记录存储尚未加载')"
+        },
+        {
+          "line": 201,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (loadFailed) throw loadError"
+        },
+        {
+          "line": 202,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.failed) throw this.failure"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertWritable()"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!normalized) throw new Error('无效的运行记录')"
+        },
+        {
+          "line": 257,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertWritable()"
+        },
+        {
+          "line": 262,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertWritable()"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertWritable()"
+        },
+        {
+          "line": 309,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (this.usageReceipts.size <= MAX_USAGE_RECEIPTS) return"
+        },
+        {
+          "line": 311,
+          "kinds": [
+            "limit"
+          ],
+          "text": "this.usageReplayFloor = Math.max(this.usageReplayFloor, sorted[sorted.length - MAX_USAGE_RECEIPTS - 1][1])"
+        },
+        {
+          "line": 342,
+          "kinds": [
+            "limit"
+          ],
+          "text": "if (this.runs.size <= MAX_PERSISTED_RUNS) return"
+        },
+        {
+          "line": 346,
+          "kinds": [
+            "limit"
+          ],
+          "text": "while (this.runs.size > MAX_PERSISTED_RUNS && oldestTerminal.length > 0) {"
+        },
+        {
+          "line": 366,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "this.assertWritable()"
+        },
+        {
+          "line": 379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.failed) throw this.failure"
+        },
+        {
+          "line": 393,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.failed = true"
+        },
+        {
+          "line": 399,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.failed) throw this.failure"
+        },
+        {
+          "line": 405,
+          "kinds": [
+            "latch"
+          ],
+          "text": "this.failed = true"
+        }
+      ]
+    },
+    {
+      "file": "src/main/session-organization.ts",
+      "lines": 67,
+      "sha256": "1504e4b44d6ca2a7e1f2d618d1b11bdb425c1d249ad132763be7a954d713d869",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 67,
+      "candidates": [
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 36,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateSessionOrganization(JSON.parse(content))"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const change = validateSessionOrganizationChange(input)"
+        },
+        {
+          "line": 52,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 55,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 57,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('Organization changed; refresh before saving')"
+        },
+        {
+          "line": 60,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 62,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/subagent-settings.ts",
+      "lines": 64,
+      "sha256": "e8f8e7e9bc025b84eb50385dad4f819891d36f968d32df22b97dccf007d236c3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 64,
+      "candidates": [
+        {
+          "line": 20,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code === 'ENOENT') return validateSubagentSettings(DEFAULT_SUBAGENT_SETTINGS)"
+        },
+        {
+          "line": 21,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 23,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateSubagentSettings(JSON.parse(raw))"
+        },
+        {
+          "line": 32,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const settings = validateSubagentSettings(value)"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 43,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 44,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "const settings = validateSubagentSettings(merge(current))"
+        },
+        {
+          "line": 46,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 47,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "return validateSubagentSettings(settings)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/theme-settings.ts",
+      "lines": 52,
+      "sha256": "f218ec5dc37553dbfacda0699dedcb539c5dc8ab5d916d28925b5ad94802a039",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 52,
+      "candidates": [
+        {
+          "line": 15,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isThemeId(value)) throw new Error('主题配置无效')"
+        },
+        {
+          "line": 19,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 28,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isThemeId(value)) throw new Error('主题参数无效')"
+        },
+        {
+          "line": 30,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 34,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/tool-permissions.ts",
+      "lines": 917,
+      "sha256": "c2a8ddec2dd41796e8fe3650b4f338b4ecf064f142d118364182b6dddc72ea78",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 35,
+      "start": 1,
+      "end": 917,
+      "candidates": [
+        {
+          "line": 8,
+          "kinds": [
+            "limit"
+          ],
+          "text": "MAX_IMAGE_REFERENCES, MAX_IMAGE_REFERENCE_PATH_LENGTH, MAX_IMAGE_REFERENCE_PATHS_LENGTH,"
+        },
+        {
+          "line": 9,
+          "kinds": [
+            "limit"
+          ],
+          "text": "MAX_IMAGE_REQUEST_DIMENSION, MAX_IMAGE_REQUEST_PIXELS"
+        },
+        {
+          "line": 25,
+          "kinds": [
+            "limit"
+          ],
+          "text": "export const TOOL_PERMISSION_TIMEOUT_MS = 120_000"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!io.lstatSync(path).isDirectory()) throw new Error('Invalid worktree directory')"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || before.size < 1 || before.size > 4096) throw new Error('Invalid worktree metadata')"
+        },
+        {
+          "line": 117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!same(io.fstatSync(fd))) throw new Error('Changed worktree metadata')"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (length !== before.size || !same(io.fstatSync(fd)) || !same(io.lstatSync(path))) throw new Error('Changed worktree metadata')"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!line || /[\\0\\r\\n]/.test(line) || !buffer.subarray(0, length).equals(Buffer.from(text))) throw new Error('Invalid worktree metadata')"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('工具权限配置格式无效')"
+        },
+        {
+          "line": 168,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工具权限配置格式无效')"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!cwd || typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error('工具权限配置格式无效')"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (decision !== 'allow' && decision !== 'ask' && decision !== 'deny') throw new Error('工具权限配置格式无效')"
+        },
+        {
+          "line": 226,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Array.isArray(categories) || categories.some((category) => !CATEGORIES.includes(category))) throw new Error('无效的工具权限设置')"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 231,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new Error('工具权限策略已拒绝执行')"
+        },
+        {
+          "line": 313,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 323,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw this.loadError"
+        },
+        {
+          "line": 355,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.loadError) throw this.loadError"
+        },
+        {
+          "line": 373,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 375,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 376,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.loadError) throw this.loadError"
+        },
+        {
+          "line": 397,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 398,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.loadError) throw this.loadError"
+        },
+        {
+          "line": 400,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 402,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (before.revision !== expectedRevision || (copy === null && before.source !== 'local')) throw new Error('权限来源已变更或没有本地规则；请重新读取')"
+        },
+        {
+          "line": 409,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 410,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.describePolicy(cwd, source.projects).revision !== expectedRevision) throw new Error('权限归属已变更')"
+        },
+        {
+          "line": 425,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { assertCurrent() } catch (error) { return Promise.reject(error) }"
+        },
+        {
+          "line": 442,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 443,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.intentRevision !== revision) throw new Error('工具权限授权已过期')"
+        },
+        {
+          "line": 460,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 461,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.loadError) throw this.loadError"
+        },
+        {
+          "line": 464,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.loadError) throw this.loadError"
+        },
+        {
+          "line": 465,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        },
+        {
+          "line": 467,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "assertCurrent()"
+        }
+      ]
+    },
+    {
+      "file": "src/main/usage-ledger-store.ts",
+      "lines": 300,
+      "sha256": "c656229ffee05c977365e85e6aa83c06d234d81a6daccd664b6eddbd7930f9c1",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 32,
+      "start": 1,
+      "end": 300,
+      "candidates": [
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isFinite(sum) || (field !== 'costUsd' && !Number.isSafeInteger(sum))) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "function validate(v: unknown): asserts v is LedgerDocument {"
+        },
+        {
+          "line": 78,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !count(v.revision) || !date(v.collectedAt) || !Array.isArray(v.sessions)) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| session.aliases.length === 0 || !Array.isArray(session.receipts)) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 90,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| paths.has(alias.path)) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 101,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (receipt.event !== undefined && (!hash(receipt.event) || !hash(receipt.eventDigest)))) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 107,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!value.isDirectory() || value.isSymbolicLink()) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 122,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "export async function checkDirectories(snapshots: Awaited<ReturnType<typeof directoryProof>>): Promise<void> {"
+        },
+        {
+          "line": 126,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 143,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "try { return await body() } catch (error) { failure = error; throw error } finally {"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!isCloseUnknown(failure) || isCloseUnknown(error)) throw error"
+        },
+        {
+          "line": 165,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isFile() || before.size <= 0n) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 178,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(size) || BigInt(size) > before.size) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 185,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| snapshot.mtimeNs !== before.mtimeNs || snapshot.ctimeNs !== before.ctimeNs) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (BigInt(size) !== before.size) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!object(envelope)) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 192,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate(envelope.data)"
+        },
+        {
+          "line": 198,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "validate(envelope.data)"
+        },
+        {
+          "line": 210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.uncertainty) throw ledgerError(this.uncertainty.error)"
+        },
+        {
+          "line": 213,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw ledgerError(error)"
+        },
+        {
+          "line": 222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw ledgerError(error)"
+        },
+        {
+          "line": 242,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!Number.isSafeInteger(data.revision + 1)) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkDirectories(directories)"
+        },
+        {
+          "line": 268,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { await checkDirectories(directories) } catch (error) {"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw error"
+        },
+        {
+          "line": 275,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!current.isFile() || current.dev !== snapshot.dev || current.ino !== snapshot.ino) throw new UsageLedgerError('collection-failed')"
+        },
+        {
+          "line": 279,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!retry || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error"
+        },
+        {
+          "line": 289,
+          "kinds": [
+            "reject"
+          ],
+          "text": "error => { pending = undefined; throw error }"
+        },
+        {
+          "line": 296,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (failure || !result) throw ledgerError(failure)"
+        }
+      ]
+    },
+    {
+      "file": "src/main/usage-ledger.ts",
+      "lines": 661,
+      "sha256": "396a46067b8f76cd3a5cc31fef94c10ab7db23955a979e3549e016957b52edc6",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 30,
+      "start": 1,
+      "end": 661,
+      "candidates": [
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw new AliasConflict(changed)"
+        },
+        {
+          "line": 163,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (existing && (existing.createdAt !== snapshot.createdAt || existing.parent !== parent)) throw unavailable()"
+        },
+        {
+          "line": 174,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (old && !sameProof(old, receipt)) throw unavailable()"
+        },
+        {
+          "line": 177,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (event !== undefined && event !== receipt.eventDigest) throw unavailable()"
+        },
+        {
+          "line": 212,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (unknownDiscoveryClosures.has(root)) throw unknownDiscoveryClosures.get(root)!.error"
+        },
+        {
+          "line": 214,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as { closeUnknown?: unknown } | null)?.closeUnknown === true) throw error"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if ((error as NodeJS.ErrnoException).code !== 'ENOENT') result.failed = true"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!before.isDirectory() || before.isSymbolicLink()) throw unavailable()"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw unavailable()"
+        },
+        {
+          "line": 248,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if ((error as { closeUnknown?: unknown } | null)?.closeUnknown === true) { discoveryFailure = error; throw error }"
+        },
+        {
+          "line": 249,
+          "kinds": [
+            "latch"
+          ],
+          "text": "result.failed = true"
+        },
+        {
+          "line": 259,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw failure"
+        },
+        {
+          "line": 265,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkDirectories(directories)"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!current.isFile() || current.isSymbolicLink() || sessionUsageFileStamp(current) !== proof.stamp) throw unavailable()"
+        },
+        {
+          "line": 277,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkFile(proof)"
+        },
+        {
+          "line": 280,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (previous && (previous.dev !== directory.dev || previous.ino !== directory.ino)) throw unavailable()"
+        },
+        {
+          "line": 285,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await checkDirectories([...directories.values()])"
+        },
+        {
+          "line": 286,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "for (const proof of proofs) await checkFile(proof)"
+        },
+        {
+          "line": 397,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\\0')) throw unavailable()"
+        },
+        {
+          "line": 533,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (!size.isFile() || size.isSymbolicLink()) throw unavailable()"
+        },
+        {
+          "line": 569,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& (error as { closeUnknown?: unknown }).closeUnknown === true) throw error"
+        },
+        {
+          "line": 573,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if (!(error instanceof SessionUsageReadError)) collection.failed = true"
+        },
+        {
+          "line": 579,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| [...proofs.values()].some(proof => !resolution!.resolved.has(proof.id)))) throw unavailable()"
+        },
+        {
+          "line": 589,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "try { selection = validateUsageOverviewQuery(query) } catch (error) { return Promise.reject(error) }"
+        },
+        {
+          "line": 624,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& (error as { closeUnknown?: unknown }).closeUnknown === true)) throw error"
+        },
+        {
+          "line": 625,
+          "kinds": [
+            "reject"
+          ],
+          "text": "throw unavailable()"
+        },
+        {
+          "line": 637,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertCurrent()"
+        },
+        {
+          "line": 639,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertCurrent()"
+        },
+        {
+          "line": 642,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "await assertCurrent()"
+        },
+        {
+          "line": 655,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (this.failures.size) throw unavailable()"
+        }
+      ]
+    }
+  ]
+}

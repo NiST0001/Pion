@@ -101,15 +101,16 @@ struct LensCore {
     coverage: f32,
 }
 fn direct_lamp_coverage(light: UiLight, spot: vec2f, extent: f32, square: bool,
-        candidates: vec2u, coverage: f32) -> f32 {
-    if (coverage <= 0.0 || all(candidates == vec2u(0u))) { return coverage; }
+        candidates: ChatMask, coverage: f32) -> f32 {
+    if (lens_source.base.y == 6u) { return coverage; }
+    if (coverage <= 0.0 || !chat_mask_any(candidates)) { return coverage; }
     return direct_visible_coverage(direct_source(light,spot),spot,extent,square,
         direct_light_plane(light),candidates,coverage);
 }
 
 fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
     var sum = vec3f(0.0);
-    var candidates = vec2u(0u);
+    var candidates = chat_mask_empty();
     var check_panes = chat_foreground_start() < min(u.viewport.z,CHAT_CAPACITY);
     let pane_reach = max(aperture,0.5*pixel_width);
     var tab = vec3f(0.0);
@@ -137,8 +138,12 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
         for (var i = begin; i < end; i++) {
             let light = ui_lights[i];
             if (!lens_light_enabled(light)) { continue; }
-            let film = light.shape.x == UI_LIGHT_FILM_BAND;
-            let rounded = light.shape.x == UI_LIGHT_ROUNDED_TRAPEZOID;
+            if (lens_source.base.y == 6u) {
+                let plane = direct_light_plane(light);
+                if (plane < bitcast<f32>(lens_source.crop.x) || plane >= bitcast<f32>(lens_source.base.z)) { continue; }
+            }
+            let film = ui_light_kind(light) == UI_LIGHT_FILM_BAND;
+            let rounded = ui_light_kind(light) == UI_LIGHT_ROUNDED_TRAPEZOID;
             if (!lens_light_aabb(light,spot,select(aperture,0.5*pixel_width,rounded || film))) { continue; }
             if (check_panes) {
                 candidates = direct_candidates(spot-pane_reach,spot+pane_reach);
@@ -179,7 +184,7 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
             if (ui_is_graded_segment(light)) {
                 coverage = graded_direct_coverage(shape,aperture);
             } else {
-                coverage = lens_regular_coverage(light.shape.x,shape,aperture);
+                coverage = lens_regular_coverage(ui_light_kind(light),shape,aperture);
             }
             coverage = direct_lamp_coverage(light,spot,aperture,false,candidates,coverage);
             sum += lens_light_rgb(light)*(coverage*lens_profile(light,spot));
@@ -187,7 +192,9 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
     }
     let material = ui_material;
     let power = lens_cross_rgb(material);
-    if (any(power > vec3f(0.0))) {
+    let cross_interval = lens_source.base.y != 6u ||
+        (UI_EMITTER_PLANE_Z >= bitcast<f32>(lens_source.crop.x) && UI_EMITTER_PLANE_Z < bitcast<f32>(lens_source.base.z));
+    if (any(power > vec3f(0.0)) && cross_interval) {
         let shape = lens_cross_area(material);
         let d = spot-material.position.xy;
         if (all(shape.ext < vec2f(1.0e20)) && all(abs(d) < shape.ext+aperture)) {
@@ -195,7 +202,7 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
             var coverage = lens_cross_coverage(shape,d,q,aperture);
             if (coverage > 0.0) {
                 if (check_panes) { candidates = direct_candidates(spot-aperture,spot+aperture); }
-                if (any(candidates != vec2u(0u))) {
+                if (chat_mask_any(candidates) && lens_source.base.y != 6u) {
                     coverage = direct_visible_coverage(direct_cross_source(material.position.xy,shape),spot,aperture,false,
                         UI_EMITTER_PLANE_Z,candidates,coverage);
                 }

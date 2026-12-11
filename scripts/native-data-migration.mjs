@@ -13,7 +13,7 @@ export function parseMigrationCliOptions(argv) {
     flags.set(key, value)
   }
   const adapterModule = flags.get('--adapter-module')
-  if (!adapterModule || !/\.(?:mjs|js)$/.test(adapterModule)) throw new Error('Explicit built local ESM adapter required; loading it executes trusted local code')
+  if (!adapterModule) throw new Error('Explicit built local adapter required; loading it executes trusted local code')
   const captureSourceProfile = flags.get('--capture-source-profile')
   const captureSessionsRoot = flags.get('--capture-sessions-root')
   if ((captureSourceProfile === undefined) !== (captureSessionsRoot === undefined)) throw new Error('Capture flags must be supplied together')
@@ -50,19 +50,13 @@ export async function runMigrationCli(argv, input, output) {
   }
   const { adapterModule, factoryOptions } = parseMigrationCliOptions(argv)
   const chunks = []
-  let bytes = 0
   for await (const chunk of input) {
-    bytes += Buffer.byteLength(chunk)
-    if (bytes > 16 * 1024 * 1024) throw new Error('Intent exceeds 16 MiB budget')
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
   }
   const intent = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)))
   if (!intent || !['export', 'plan-import', 'import', 'inspect', 'reconcile'].includes(intent.operation)) throw new Error('Explicit operation required')
   const { operation, requestId, sourceProfile, bundlePath, targetProfile, confirmPlanSha256 } = intent
   const common = { requestId, sourceProfile, bundlePath }
-  const allowed = ['operation', ...Object.keys(common), ...(operation === 'export' ? ['files', 'rendererSnapshot'] : ['targetProfile']),
-    ...(operation === 'import' ? ['confirmPlanSha256'] : [])]
-  if (Object.keys(intent).some(key => !allowed.includes(key))) throw new Error('Unknown migration intent field')
   if (operation !== 'export' && Object.keys(factoryOptions).length) throw new Error('Capture flags are export-only in this CLI')
   if (operation === 'import' && (typeof confirmPlanSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(confirmPlanSha256))) {
     throw new Error('Run plan-import and provide its reviewed confirmPlanSha256 for import')

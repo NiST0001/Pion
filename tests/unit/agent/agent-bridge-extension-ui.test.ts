@@ -165,10 +165,10 @@ describe('AgentBridge extension UI requests', () => {
     h.handle({ type: 'extension_ui_request', id: 'question', method: 'input', title: '问题' })
     const request = h.bridge.getPendingExtensionUiRequests()[0]
     expect(request.question).toBe(mode === 'valid' ? true : undefined)
-    expect(request.timeoutAt === null).toBe(mode === 'valid')
+    expect(request.timeoutAt).toBeNull()
     await h.bridge.resolveExtensionUiRequest(request.id, { cancelled: true })
   })
-  it.each([null, 20 * 60_000])('honors an already-admitted native question deadline (%s), without extending ordinary UI policy', async (timeoutMs) => {
+  it.each([null, 20 * 60_000])('honors an already-admitted native question deadline (%s), with no ordinary host deadline', async (timeoutMs) => {
     vi.useFakeTimers()
     const h = await fixture()
     const internal = h.bridge as unknown as {
@@ -188,7 +188,7 @@ describe('AgentBridge extension UI requests', () => {
     h.handle({ type: 'extension_ui_request', id: 'ordinary', method: 'input', title: '插件' })
     const ordinary = h.bridge.getPendingExtensionUiRequests()[0]
     expect(ordinary.question).toBeUndefined()
-    expect(ordinary.timeoutAt).toBe(ordinary.createdAt + 10 * 60_000)
+    expect(ordinary.timeoutAt).toBeNull()
     await h.bridge.resolveExtensionUiRequest(ordinary.id, { cancelled: true })
   })
   it.each([{ cancelled: true as const }, { value: '   ' }])('keeps an unanswered question busy until actual settlement (%j)', async (response) => {
@@ -260,7 +260,8 @@ describe('AgentBridge extension UI requests', () => {
     })
     const request = h.bridge.getPendingToolPermissionRequests()[0]
     expect(request).toBeDefined()
-    await vi.advanceTimersByTimeAsync(request.timeoutAt - Date.now() + 250)
+    expect(request.timeoutAt).toBe(Date.now() + 1000)
+    await vi.advanceTimersByTimeAsync(1000)
     expect(h.bridge.getPendingToolPermissionRequests()).toEqual([])
     expect(h.backend).toMatchObject({ busy: true, queueAutoReady: false, activeRunId: 'permission-run', turnInterrupted: true })
     expect((h.backend.client as { getState: unknown }).getState).not.toHaveBeenCalled()

@@ -1,6 +1,6 @@
 // Modified for gpui-pre (snapshot of zed@08cbb88): adapt device queues and sRGB detection to wgpu 30.0.1.
 #[cfg(not(target_family = "wasm"))]
-use crate::transcript_glass::{GlassGpu, GlassSpan, replay_batches};
+use crate::transcript_glass::{GlassGpu, GlassSpan, InkRetire, composited_segments, replay_batches};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -18,8 +18,6 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-
-const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 
@@ -251,8 +249,8 @@ impl InstanceRanges {
         } else {
             // A culled batch can leave a hole. Keep the contiguous upload
             // spanning the survivors, preserving their scene instance indices.
-            debug_assert!(span.end <= range.start);
-            span.end = range.end;
+            span.start = span.start.min(range.start);
+            span.end = span.end.max(range.end);
         }
     }
 }
@@ -349,6 +347,8 @@ struct WgpuResources {
     pipelines: WgpuPipelines,
     #[cfg(not(target_family = "wasm"))]
     transcript_source_pipelines: Option<(wgpu::CompositeAlphaMode, WgpuPipelines)>,
+    #[cfg(not(target_family = "wasm"))]
+    transcript_ink_retire: Option<InkRetire>,
     bind_group_layouts: WgpuBindGroupLayouts,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
@@ -1482,10 +1482,13 @@ impl WgpuRenderer {
                 t.underlay = std::time::Instant::now();
             }
             let device_errors = &self.device_errors;
-            let mut replay = |span: &GlassSpan, outline, encoder: &mut wgpu::CommandEncoder,
-                              view: &wgpu::TextureView| {
+            // Source callbacks share one encoder. Keep uploads disjoint until
+            // its submission; queue writes would otherwise replace earlier draws.
+            let mut replay_instance_offset = 0;
+            let mut replay = |span: &GlassSpan, band, outline, encoder: &mut wgpu::CommandEncoder,
+                              view: &wgpu::TextureView, composited: Option<(&wgpu::TextureView, u32)>| {
                 if let Some(error) = device_errors.completion_error() { anyhow::bail!(error); }
-                core.paint_transcript_source(scene, span, size, alpha_mode, outline, encoder, view)
+                core.paint_transcript_source(scene, span, band, size, alpha_mode, outline, encoder, view, &mut replay_instance_offset, composited)
             };
             if let Err(error) = crate::frame_underlay::draw_phase(callback, crate::UnderlayFrame {
                 phase: crate::FramePhase::Underlay,
@@ -1645,9 +1648,8 @@ impl WgpuRendererCore {
             instance_data_alignment,
         ) = if uses_webgl_instance_data {
             let max_texture_dimension = device.limits().max_texture_dimension_2d;
-            let max_instance_data_size = (u64::from(max_texture_dimension).pow(2)
-                * INSTANCE_TEXTURE_TEXEL_SIZE)
-                .min(MAX_INSTANCE_BUFFER_SIZE);
+            let max_instance_data_size = u64::from(max_texture_dimension).pow(2)
+                * INSTANCE_TEXTURE_TEXEL_SIZE;
             let initial_capacity = (2 * 1024 * 1024).min(max_instance_data_size);
             let (instance_data, capacity) =
                 Self::create_instance_texture(&device, initial_capacity, max_texture_dimension);
@@ -1661,8 +1663,7 @@ impl WgpuRendererCore {
             let max_buffer_size = device
                 .limits()
                 .max_buffer_size
-                .min(device.limits().max_storage_buffer_binding_size)
-                .min(MAX_INSTANCE_BUFFER_SIZE);
+                .min(device.limits().max_storage_buffer_binding_size);
             let initial_capacity = (2 * 1024 * 1024).min(max_buffer_size);
             (
                 InstanceData::storage(&device, initial_capacity),
@@ -1688,6 +1689,8 @@ impl WgpuRendererCore {
                 pipelines,
                 #[cfg(not(target_family = "wasm"))]
                 transcript_source_pipelines: None,
+                #[cfg(not(target_family = "wasm"))]
+                transcript_ink_retire: None,
                 bind_group_layouts,
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
@@ -1891,25 +1894,41 @@ impl WgpuRendererCore {
         &mut self,
         scene: &Scene,
         span: &GlassSpan,
+        band: u32,
         size: Size<DevicePixels>,
         alpha_mode: wgpu::CompositeAlphaMode,
         outline: Option<crate::TextOutline>,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
+        replay_instance_offset: &mut u64,
+        composited: Option<(&wgpu::TextureView, u32)>,
     ) -> Result<()> {
-        let mut scissors = [None; 2];
+        let mut scissors = [None; 3];
         for (slot, crop) in scissors.iter_mut().zip(span.crops()) {
-            *slot = Some(crop.rect());
+            if band & crop.band() != 0 { *slot = Some(crop.rect()); }
         }
         let mut plan = SmallVec::<[(PrimitiveBatch, u8); 16]>::new();
+        let mut segments = Vec::new();
         let mut ranges = InstanceRanges::default();
         let mut texture_ids = SmallVec::<[AtlasTextureId; 8]>::new();
         let mut has_paths = false;
-        for (batch, mask) in replay_batches(scene, span.barriers, scissors, outline) {
-            ranges.include(&batch);
-            include_batch_texture(&mut texture_ids, &batch);
-            has_paths |= matches!(&batch, PrimitiveBatch::Paths(_));
-            plan.push((batch, mask));
+        for (slot, crop) in span.crops().enumerate().filter(|(_, crop)| band & crop.band() != 0) {
+            let mut own_scissors = [None; 3];
+            own_scissors[slot] = Some(crop.rect());
+            let scopes = if let Some((_, retired)) = composited {
+                anyhow::ensure!(band == 4 && crop.band() == 4, "composited replay requires Popup");
+                composited_segments(scene, crop.barriers, retired)?
+            } else { vec![(crop.barriers, 0)] };
+            for (barriers, retired) in scopes {
+                let start = plan.len();
+                for (batch, mask) in replay_batches(scene, barriers, own_scissors, outline) {
+                    ranges.include(&batch);
+                    include_batch_texture(&mut texture_ids, &batch);
+                    has_paths |= matches!(&batch, PrimitiveBatch::Paths(_));
+                    plan.push((batch, mask));
+                }
+                if plan.len() > start { segments.push((start..plan.len(), retired, crop.rect())); }
+            }
         }
         if plan.is_empty() {
             // Leave the caller's initialized linear wallpaper intact.
@@ -1940,10 +1959,42 @@ impl WgpuRendererCore {
         self.prepare_render_globals(size, alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied,
             !self.target_format.is_srgb());
         self.prepare_texture_bind_groups(texture_ids, false);
-        self.encode_batches(
-            scene, plan.into_iter(), encoder, view, wgpu::LoadOp::Load,
-            Some((scissors, ranges)), None,
-        )
+        if let Some((guide, _)) = composited {
+            let device = self.resources.device.clone();
+            if self.resources.transcript_ink_retire.is_none() {
+                self.resources.transcript_ink_retire = Some(InkRetire::new(&device));
+            }
+            let mut planned_batches = plan.into_iter();
+            for (segment, retired, rect) in segments {
+                if retired != 0 {
+                    let retire = self.resources.transcript_ink_retire.as_mut().unwrap();
+                    retire.prepare(&device, rect);
+                    retire.snapshot(encoder, view, rect, false);
+                }
+                // Upload each segment at a disjoint instance offset. Uniform
+                // globals/outline are unchanged throughout this callback.
+                let batches: SmallVec<[(PrimitiveBatch, u8); 16]> = planned_batches.by_ref().take(segment.len()).collect();
+                let mut own_ranges = InstanceRanges::default();
+                for (batch, _) in &batches { own_ranges.include(batch); }
+                if let Err(error) = self.encode_batches(scene, batches.into_iter(), encoder, view, wgpu::LoadOp::Load,
+                    Some((scissors, own_ranges, replay_instance_offset)), None) {
+                    self.resources.transcript_ink_retire.as_mut().unwrap().release_images();
+                    return Err(error);
+                }
+                if retired != 0 {
+                    let retire = self.resources.transcript_ink_retire.as_ref().unwrap();
+                    retire.snapshot(encoder, view, rect, true);
+                    retire.retire(&device, encoder, view, guide, rect, retired);
+                }
+            }
+            self.resources.transcript_ink_retire.as_mut().unwrap().release_images();
+            Ok(())
+        } else {
+            self.encode_batches(
+                scene, plan.into_iter(), encoder, view, wgpu::LoadOp::Load,
+                Some((scissors, ranges, replay_instance_offset)), None,
+            )
+        }
     }
 
     fn draw_pipelines(&self, replay: bool) -> &WgpuPipelines {
@@ -1995,14 +2046,14 @@ impl WgpuRendererCore {
         encoder: &mut wgpu::CommandEncoder,
         frame_view: &wgpu::TextureView,
         load_op: wgpu::LoadOp<wgpu::Color>,
-        source: Option<([Option<[u32; 4]>; 2], InstanceRanges)>,
+        source: Option<([Option<[u32; 4]>; 3], InstanceRanges, &mut u64)>,
         #[cfg(not(target_family = "wasm"))] transcript_glass: Option<(&wgpu::Texture, &GlassSpan)>,
     ) -> Result<()> {
         let replay = source.is_some();
-        let scissors = source.as_ref().map_or([None; 2], |(rects, _)| *rects);
-        let mut instance_offset = 0;
+        let scissors = source.as_ref().map_or([None; 3], |(rects, _, _)| *rects);
+        let mut instance_offset = source.as_ref().map_or(0, |(_, _, offset)| **offset);
         let instance_bindings = self
-            .write_instances(scene, &mut instance_offset, source.as_ref().map(|(_, ranges)| ranges))
+            .write_instances(scene, &mut instance_offset, source.as_ref().map(|(_, ranges, _)| ranges))
             .with_context(|| {
                 format!(
                     "scene too large: {} paths, {} shadows, {} quads, {} underlines, {} monochrome sprites, {} subpixel sprites, {} polychrome sprites",
@@ -2027,7 +2078,7 @@ impl WgpuRendererCore {
                 span,
                 span.owner.as_ref().unwrap(),
             );
-            (target, span, span.barriers.into_iter().peekable(), gpu, mask)
+            (target, span, span.events().into_iter().peekable(), gpu, mask)
         });
 
         {
@@ -2061,7 +2112,7 @@ impl WgpuRendererCore {
                             let mut start = range.start;
                             // GPUI can batch both barriers with ordinary quads. Split only
                             // this instance range; keep the original ordering of all batches.
-                            while let Some(&index) = barriers.peek().filter(|&&i| i < range.end) {
+                            while let Some(&(index, slot, end_of_transcript)) = barriers.peek().filter(|&&(i, _, _)| i < range.end) {
                                 if start < index {
                                     self.draw_instances(
                                         instance_bindings.quads.as_ref(),
@@ -2071,17 +2122,15 @@ impl WgpuRendererCore {
                                     );
                                 }
                                 barriers.next();
-                                let end_of_transcript = barriers.peek().is_none();
                                 drop(pass);
                                 // Encode into the same command buffer as GPUI. Later path
                                 // allocations may still grow or fail; no partial frame is
                                 // submitted, and already-bound GPUI ranges survive growth.
-                                for crop in span.crops() { gpu.snapshot(encoder, target, crop, end_of_transcript); }
+                                let crop = span.crops().nth(slot).unwrap();
+                                gpu.snapshot(encoder, target, crop, end_of_transcript);
                                 pass = Self::main_pass(encoder, frame_view, wgpu::LoadOp::Load);
-                                if end_of_transcript {
-                                    for (crop, mask) in span.crops().zip(masks.iter().flatten()) {
-                                        gpu.paint(&mut pass, mask, crop, target);
-                                    }
+                                if end_of_transcript && let Some(mask) = &masks[slot] {
+                                    gpu.paint(&mut pass, mask, crop, target);
                                 }
                                 start = index + 1;
                             }
@@ -2147,6 +2196,7 @@ impl WgpuRendererCore {
             }
         }
 
+        if let Some((_, _, offset)) = source { *offset = instance_offset; }
         Ok(())
     }
 
@@ -3184,6 +3234,10 @@ impl RenderingParameters {
     }
 }
 
+#[cfg(all(test, target_os = "linux", feature = "raytrace-test-support"))]
+#[path = "raytrace_replay_gpu_test.rs"]
+mod raytrace_replay_gpu_test;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3430,6 +3484,241 @@ mod tests {
         assert_pixel(&image, 8, 8, RED);
         assert_pixel(&image, 20, 8, BLUE);
         assert_pixel(&image, 28, 8, BLACK);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "explicit headless GPU regression; run this filter with --ignored"]
+    fn headless_three_sources_replay_same_encoder_with_independent_barriers() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let (mut scene, mut span) = crate::transcript_glass::tests::overlapping_sources_scene(!renderer.core.target_format.is_srgb());
+        let core = &mut renderer.core;
+        let device = core.resources.device.clone();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut offset = 0;
+        let mut readbacks = Vec::new();
+        // Preserve each full-size source before replaying the next overlapping
+        // crop. All GPUI captures share one encoder and one eventual submission.
+        for band in [1, 2, 4] {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("three-source-real-GPUI-replay"),
+                size: wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            drop(WgpuRendererCore::main_pass(&mut encoder, &view, wgpu::LoadOp::Clear(wgpu::Color::BLACK)));
+            core.paint_transcript_source(&scene, &span, band, Size { width: DevicePixels(32), height: DevicePixels(32) },
+                wgpu::CompositeAlphaMode::Opaque, None, &mut encoder, &view, &mut offset, None)?;
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("three-source-readback"), size: 32 * 256,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0, bytes_per_row: Some(256), rows_per_image: Some(32),
+                } }, texture.size(),
+            );
+            readbacks.push((band, buffer));
+        }
+        assert!(offset > 0);
+        let submission = core.resources.queue.submit([encoder.finish()]);
+        for (band, buffer) in readbacks {
+            let (tx, rx) = std::sync::mpsc::channel();
+            buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+            device.poll(wgpu::PollType::Wait { submission_index: Some(submission.clone()),
+                timeout: Some(std::time::Duration::from_secs(30)) })?;
+            rx.recv_timeout(std::time::Duration::from_secs(30))??;
+            let bytes = buffer.slice(..).get_mapped_range()?;
+            let pixel = |x: usize, y: usize| -> [u16; 3] {
+                let at = y * 256 + x * 8;
+                std::array::from_fn(|i| u16::from_le_bytes(bytes[at + i * 2..at + i * 2 + 2].try_into().unwrap()))
+            };
+            let red = [0x3c00, 0, 0];
+            let blue = [0, 0, 0x3c00];
+            let green = [0, 0x3c00, 0];
+            assert_eq!(pixel(10, 10), red, "band {band} retained lower ink");
+            assert_eq!(pixel(20, 10), if band == 1 { [0; 3] } else { blue }, "band {band} own closing barrier");
+            assert_eq!(pixel(10, 20), if band == 4 { green } else { red }, "band {band} foreground scope");
+            assert_eq!(pixel(20, 20), match band { 1 => [0; 3], 2 => blue, _ => green }, "band {band} clipped donors");
+            assert_eq!(pixel(2, 2), [0; 3], "crop scissor");
+            drop(bytes);
+            buffer.unmap();
+        }
+        // Exercise the real main-pass event splitting and snapshot copies too.
+        // The popup's white foreground was useful for exclusion above; remove
+        // only that last draw so the sharp-removal results remain observable.
+        assert_eq!(scene.quads.pop().unwrap().background.as_solid(), Some(gpui::white()));
+        let extent = wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 };
+        let make_texture = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("three-source-sharp-capture"), size: extent, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+        });
+        let hdr = make_texture(wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING);
+        let reflected = make_texture(wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::TEXTURE_BINDING);
+        let guide = make_texture(wgpu::TextureFormat::Rgba32Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let mut guide_data = vec![[0f32; 4]; 32 * 32];
+        for y in 0..32 {
+            for x in 0..32 {
+                let packed = if y < 16 { 4 } else if x < 16 { 5 * 4 } else { 25 * 2 };
+                guide_data[y * 32 + x][3] = 3102. + packed as f32 / 256.;
+            }
+        }
+        core.resources.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &guide, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            bytemuck::cast_slice(&guide_data),
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(32 * 16), rows_per_image: Some(32) }, extent,
+        );
+        span.owner = Some(crate::transcript_glass::GlassOwner {
+            hdr: hdr.create_view(&Default::default()), guide: guide.create_view(&Default::default()),
+            reflected: reflected.create_view(&Default::default()),
+        });
+        let target = make_texture(core.target_format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        core.encode_batches(&scene, scene.batches().map(|batch| (batch, 1)), &mut encoder,
+            &target.create_view(&Default::default()), wgpu::LoadOp::Clear(wgpu::Color::BLACK), None,
+            Some((&target, &span)))?;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("three-source-sharp-readback"), size: 32 * 256,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout {
+                offset: 0, bytes_per_row: Some(256), rows_per_image: Some(32),
+            } }, extent,
+        );
+        let submission = core.resources.queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+        device.poll(wgpu::PollType::Wait { submission_index: Some(submission),
+            timeout: Some(std::time::Duration::from_secs(30)) })?;
+        rx.recv_timeout(std::time::Duration::from_secs(30))??;
+        let bytes = buffer.slice(..).get_mapped_range()?;
+        let pixel = |x: usize, y: usize| -> [u8; 3] {
+            let at = y * 256 + x * 4;
+            let rgb = [bytes[at], bytes[at + 1], bytes[at + 2]];
+            if matches!(core.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
+                [rgb[2], rgb[1], rgb[0]]
+            } else { rgb }
+        };
+        assert_eq!(pixel(10, 10), [0, 0, 0], "lower digit removes its own red sharp ink");
+        assert_eq!(pixel(20, 10), [0, 0, 255], "lower coverage preserves topbar-only blue ink");
+        assert_eq!(pixel(10, 20), [0, 255, 0], "topbar coverage preserves later foreground green ink");
+        let half = pixel(20, 20);
+        assert_eq!([half[0], half[2]], [0, 0]);
+        assert!((i16::from(half[1]) - 188).abs() <= 1, "foreground count two: {half:?}");
+        drop(bytes);
+        buffer.unmap();
+        renderer.check_gpu_errors()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "explicit headless HDR composited replay; run this filter with --ignored"]
+    fn headless_composited_popup_retires_scoped_hdr_ink_same_encoder() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let (scene, mut span) = crate::transcript_glass::tests::overlapping_sources_scene(!renderer.core.target_format.is_srgb());
+        // Exercise Popup-only admission: Lower/Topbar events must come from
+        // the original Scene, even with neither source present in GlassSpan.
+        span.crop = span.foreground.take().unwrap();
+        span.topbar = None;
+        let core = &mut renderer.core;
+        let device = core.resources.device.clone();
+        let extent = wgpu::Extent3d { width: 32, height: 32, depth_or_array_layers: 1 };
+        let make = |format, usage| device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("composited-popup-regression"), size: extent, mip_level_count: 1, sample_count: 1,
+            dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[],
+        });
+        let guide = make(wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let zero_guide = make(wgpu::TextureFormat::Rgba32Float, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let mut data = vec![[0f32; 4]; 32 * 32];
+        for y in 0..32 { for x in 0..32 {
+            let packed = if y >= 16 { 4 + 5 * 4 } else if y >= 12 { 0 }
+                else if x < 12 { 4 } else if x < 16 { 5 * 2 } else if x < 22 { 4 } else { 5 * 4 };
+            data[y * 32 + x][3] = 3000. + packed as f32 / 256.;
+        } }
+        for (texture, bytes) in [(&guide, bytemuck::cast_slice(&data)),
+            (&zero_guide, bytemuck::cast_slice(&vec![[0f32; 4]; 32 * 32]))] {
+            core.resources.queue.write_texture(texture.as_image_copy(), bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(32 * 16), rows_per_image: Some(32) }, extent);
+        }
+        let guide_view = guide.create_view(&Default::default());
+        let zero_view = zero_guide.create_view(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut offset = 0;
+        let mut readbacks = Vec::new();
+        // Same encoder, different event masks; immutable parameter buffers must
+        // preserve earlier callback commands when the following one is encoded.
+        for variant in 0..5 {
+            let shifted = (variant == 4).then(|| {
+                let (scene, mut span) = crate::transcript_glass::tests::overlapping_sources_scene_offset(!core.target_format.is_srgb(), 4.);
+                span.crop = span.foreground.take().unwrap();
+                span.topbar = None;
+                (scene, span)
+            });
+            let (scene, span) = shifted.as_ref().map_or((&scene, &span), |(scene, span)| (scene, span));
+            let target = make(wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC);
+            let view = target.create_view(&Default::default());
+            drop(WgpuRendererCore::main_pass(&mut encoder, &view, wgpu::LoadOp::Clear(wgpu::Color {
+                r: 2., g: 0.5, b: 0.25, a: 0.75,
+            })));
+            let composited = match variant { 0 => None, 1 => Some((&zero_view, 3)),
+                2 => Some((&guide_view, 1)), _ => Some((&guide_view, 3)) };
+            core.paint_transcript_source(scene, span, 4, Size { width: DevicePixels(32), height: DevicePixels(32) }, wgpu::CompositeAlphaMode::Opaque,
+                None, &mut encoder, &view, &mut offset, composited)?;
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: 32 * 256, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo {
+                buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: Some(32) },
+            }, extent);
+            readbacks.push(buffer);
+        }
+        let submission = core.resources.queue.submit([encoder.finish()]);
+        renderer.check_gpu_errors()?;
+        let mut images = Vec::new();
+        for buffer in readbacks {
+            let (tx, rx) = std::sync::mpsc::channel();
+            buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+            device.poll(wgpu::PollType::Wait { submission_index: Some(submission.clone()),
+                timeout: Some(std::time::Duration::from_secs(30)) })?;
+            rx.recv_timeout(std::time::Duration::from_secs(30))??;
+            images.push(buffer.slice(..).get_mapped_range()?.to_vec());
+            buffer.unmap();
+        }
+        assert_eq!(images[0], images[1], "zero-coverage composited replay is bit-exact ordinary replay");
+        let pixel = |image: usize, x: usize, y: usize| -> [u16; 4] {
+            let bytes = &images[image];
+            let at = y * 256 + x * 8;
+            std::array::from_fn(|i| u16::from_le_bytes(bytes[at + i * 2..at + i * 2 + 2].try_into().unwrap()))
+        };
+        let base = [0x4000, 0x3800, 0x3400, 0x3a00];
+        let red = [0x3c00, 0, 0, 0x3c00];
+        let blue = [0, 0, 0x3c00, 0x3c00];
+        for image in [2, 3] {
+            assert_eq!(pixel(image, 10, 10), base, "covered body restores nonblack HDR and alpha");
+            assert_eq!(pixel(image, 10, 14), red, "exposed body stays sharp");
+            assert_eq!(pixel(image, 20, 10), blue, "Lower coverage preserves Topbar-only ink");
+            assert_eq!(pixel(image, 10, 20), [0, 0x3c00, 0, 0x3c00], "Composer foreground survives both covered scopes");
+            assert_eq!(pixel(image, 2, 2), base, "physical crop isolation");
+        }
+        assert_eq!(pixel(2, 14, 10), red, "earlier callback retains its own mask");
+        assert_eq!(pixel(3, 14, 10), [0x3e00, 0x3400, 0x3000, 0x3b00], "nested body uses Topbar half coverage once");
+        assert_eq!(pixel(4, 10, 10), base, "later callback has an independent shifted crop");
+        assert_eq!(pixel(4, 14, 10), [0x3e00, 0x3400, 0x3000, 0x3b00], "shifted local snapshot maps back to physical guide pixels");
+        assert_eq!(pixel(2, 22, 10), blue);
+        assert_eq!(pixel(3, 22, 10), base, "Topbar own segment retires only Topbar coverage");
+        renderer.check_gpu_errors()?;
         Ok(())
     }
 

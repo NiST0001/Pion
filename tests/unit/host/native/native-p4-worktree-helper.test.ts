@@ -108,31 +108,50 @@ describe('native original worktree helper scope (source regression)', () => {
     expect(takeNativeWorktreeClosedFailure(failure, request)).toBeUndefined()
     expect(runner.run).not.toHaveBeenCalled()
   })
-  it('keeps the original mutation lease when a synchronous native hook reports sticky root close unknown', async () => {
+  it('settles a synchronous native hook failure and releases only its mutation lease', async () => {
     const { request, runner } = harness()
     let held = false
     const scope = createNativeWorktreeHelperScope({ runner, assertCurrent() {}, assertMutationReady() {},
       withMutation: async (_cwd, work) => { held = true; try { return await work() } finally { held = false } } })
     const signal = new NativeWorktreeHookCloseUnknown('root close unknown')
     request.assertCurrent = () => { throw signal }
-    let settled = false
-    void scope.run(request, { createBranch: vi.fn(), deleteBranch: vi.fn() }, async () => {}).then(() => { settled = true }, () => { settled = true })
-    await vi.waitFor(() => expect(() => scope.assertReady(request.args.root)).toThrow('close unknown'))
-    expect(held).toBe(true)
-    expect(settled).toBe(false)
-    expect(scope.actualPending).toBe(true)
-    expect(takeNativeWorktreeClosedFailure(signal, request)).toBeUndefined()
+    await expect(scope.run(request, { createBranch: vi.fn(), deleteBranch: vi.fn() }, async () => {})).rejects.toThrow('root close unknown')
+    expect(held).toBe(false)
+    expect(scope.actualPending).toBe(false)
+    expect(() => scope.assertReady(request.args.root)).not.toThrow()
+    await scope.shutdown()
   })
-  it('retains the original command when its child/stdio receipt is absent', async () => {
+  it('keeps actual runner and shutdown pending until the original runner settles', async () => {
+    const { request, runner, scope } = harness()
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    runner.run.mockImplementationOnce(async () => {
+      await wait
+      throw new Error('runner failed after real settlement')
+    })
+    const operation = scope.run(request, { createBranch: vi.fn(), deleteBranch: vi.fn() }, async () => {})
+    void operation.catch(() => {})
+    await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(1))
+    let drained = false
+    const shutdown = scope.shutdown().then(() => { drained = true })
+    await Promise.resolve()
+    expect(scope.actualPending).toBe(true)
+    expect(drained).toBe(false)
+    release()
+    await expect(operation).rejects.toThrow('runner failed after real settlement')
+    await shutdown
+    expect(drained).toBe(true)
+    expect(scope.actualPending).toBe(false)
+  })
+  it('settles a returned runner failure with an absent child receipt locally', async () => {
     const { request, runner, scope } = harness()
     runner.run.mockResolvedValueOnce({ exitCode: 1, cancelled: false, timedOut: false, durationMs: 0 } as never)
-    let settled = false
-    void scope.run(request, { createBranch: vi.fn(), deleteBranch: vi.fn() }, async () => {}).then(() => { settled = true }, () => { settled = true })
-    await vi.waitFor(() => expect(() => scope.assertReady(request.args.root)).toThrow('close unknown'))
-    expect(scope.actualPending).toBe(true)
-    expect(settled).toBe(false)
+    await expect(scope.run(request, { createBranch: vi.fn(), deleteBranch: vi.fn() }, async () => {})).rejects.toThrow('receipt unavailable')
+    expect(scope.actualPending).toBe(false)
+    expect(() => scope.assertReady(request.args.root)).not.toThrow()
+    await scope.shutdown()
   })
-  it('retains the original FD and actual pending when close fails', async () => {
+  it('settles an ordinary FD close rejection without retaining a synthetic pending slot', async () => {
     const { scope, request } = harness()
     const fd = {} as FileHandle
     let reached!: () => void
@@ -147,9 +166,10 @@ describe('native original worktree helper scope (source regression)', () => {
     }, async () => {})
     void operation.then(() => { finished = true }, () => { finished = true })
     await observed
-    await Promise.resolve()
-    expect(scope.actualPending).toBe(true)
-    expect(finished).toBe(false)
-    expect(() => scope.assertReady(request.args.root)).toThrow('close unknown')
+    await expect(operation).rejects.toThrow('close failed')
+    expect(scope.actualPending).toBe(false)
+    expect(finished).toBe(true)
+    expect(() => scope.assertReady(request.args.root)).not.toThrow()
+    await scope.shutdown()
   })
 })

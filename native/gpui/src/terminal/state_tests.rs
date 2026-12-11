@@ -18,6 +18,11 @@ fn terminal_metadata_and_output_schema_preserve_source_fields() {
     assert_eq!(output.data, "text");
 }
 #[test]
+fn terminal_geometry_has_no_product_maximum() {
+    assert_eq!(Size::bounded(501, 1001), Size { columns: 501, rows: 1001 });
+    assert_eq!(Size::bounded(2, 1), Size { columns: 2, rows: 1 });
+}
+#[test]
 fn parser_keeps_ansi_wide_combining_and_alternate_screen() {
     let mut v = vt();
     assert!(v.output(output(1, "\x1b[31m中e\u{301}")));
@@ -61,11 +66,11 @@ fn private_pages_hold_after_until_final_suffix_and_refuse_replay() {
     assert!(!v.output(output(8, "duplicate"))); assert!(!v.output(output(7, "old")));
 }
 #[test]
-fn budget_identity_and_reset_are_explicit() {
+fn complete_output_identity_and_reset_are_explicit() {
     let mut v = vt();
     let mut foreign = output(1, "bad"); foreign.terminal_id = "other".into();
     assert!(!v.output(foreign));
-    assert!(!v.output(output(1, &"x".repeat(MAX_DATA + 1)))); assert_eq!(v.sequence, 0);
+    assert!(v.output(output(1, &"x".repeat(16 * 1024 + 1)))); assert_eq!(v.sequence, 1);
     assert!(v.output(output(2, "old")));
     let mut reset = output(5, "new"); reset.reset = true; reset.lost_output = true;
     assert!(v.output(reset)); assert!(v.lost); assert_eq!(v.grid().rows[0][0].c, 'n');
@@ -95,7 +100,7 @@ fn engine_events_drop_osc_and_only_allow_bounded_dsr_da() {
     assert!(v.replies().is_empty());
 }
 #[test]
-fn keys_app_cursor_ctrl_alt_and_bracketed_paste_are_bounded() {
+fn keys_app_cursor_ctrl_alt_and_bracketed_paste_preserve_full_text() {
     assert_eq!(key("up", false, false, false, false).as_deref(), Some("\x1b[A"));
     assert_eq!(key("up", false, false, false, true).as_deref(), Some("\x1bOA"));
     assert_eq!(key("c", true, false, false, false).as_deref(), Some("\x03"));
@@ -105,5 +110,6 @@ fn keys_app_cursor_ctrl_alt_and_bracketed_paste_are_bounded() {
     let mut v = vt(); assert!(v.output(output(1, "\x1b[?2004h")));
     assert_eq!(v.paste("中\ntext").as_deref(), Some("\x1b[200~中\ntext\x1b[201~"));
     assert!(!v.paste("\x1b[201~").unwrap().contains("\x1b[201~\x1b[201~"));
-    assert!(v.paste(&"x".repeat(MAX_DATA)).is_none());
+    let text = "x".repeat(32 * 1024);
+    assert_eq!(v.paste(&text), Some(format!("\x1b[200~{text}\x1b[201~")));
 }

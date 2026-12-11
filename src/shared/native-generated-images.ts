@@ -30,4 +30,3 @@ export interface NativeGeneratedImageReference {
   path: string
   mimeType: 'image/png'
 }
-export const NATIVE_GENERATED_IMAGE_LIMITS = Object.freeze({ entries: 8, retainedBytes: 32 * 1024 * 1024 })

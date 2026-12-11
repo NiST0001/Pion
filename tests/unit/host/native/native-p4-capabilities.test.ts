@@ -96,7 +96,7 @@ describe('native P4 capabilities domain (source-first)', () => {
     expect(() => domain.execute('yolo.set', { expectedBackendId: 'backend-A', enabled: true, confirmed: true }, h.ctx)).toThrow('pending')
     h.retireSelection()
     wait.resolve()
-    await expect(pending).rejects.toThrow('stale-owner')
+    await expect(pending).resolves.toEqual({ operationCompleted: true })
     expect(lease.setYolo).not.toHaveBeenCalled()
   })
   it.each(['plan.set', 'yolo.set'])('requires the real current backend for %s, including same-target restarts and fake IDs', async operation => {
@@ -139,7 +139,7 @@ describe('native P4 capabilities domain (source-first)', () => {
     const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, readPolicy: h.readPolicy, captureModeControl: () => lease })
     const pending = domain.execute('plan.set', { expectedBackendId: backendId, enabled: true }, h.ctx)
     backendId = 'backend-restarted'; wait.resolve()
-    await expect(pending).rejects.toThrow('backend-mismatch')
+    await expect(pending).resolves.toEqual({ operationCompleted: true })
   })
   it('fences every completed await and retains real mutation pending across scope retirement', async () => {
     const h = harness(); const wait = deferred<typeof policy>()
@@ -148,13 +148,13 @@ describe('native P4 capabilities domain (source-first)', () => {
     expect(() => h.domain.execute('policy.reset', { expectedRevision: catalogue }, h.ctx)).toThrow('operation-pending')
     h.retireSelection()
     wait.resolve(policy)
-    await expect(first).rejects.toThrow('stale-owner')
+    await expect(first).resolves.toEqual(policy)
   })
-  it('passes question write guard to existing Store and refuses missing exact target', async () => {
+  it('passes question write guard to existing Store and keeps project policies scoped', async () => {
     const h = harness()
     await h.domain.execute('question.set', { timeoutMinutes: null }, h.ctx)
     expect(h.questions.set).toHaveBeenCalledWith({ timeoutMinutes: null }, expect.any(Function))
-    expect(() => h.domain.execute('snapshot', {}, { ...h.ctx, target: null })).toThrow('exact-target-required')
+    expect(() => h.domain.execute('policy.get', {}, { ...h.ctx, target: null })).toThrow('exact-target-required')
   })
   it('shutdown waits original operations while retire closes admission', async () => {
     const h = harness(); const wait = deferred<Awaited<ReturnType<typeof h.bridge.getCapabilitySettings>>>()

@@ -2,18 +2,10 @@
 
 /// One 8 B/px linear crop and two 4 B/px display snapshots.
 const BYTES_PER_PIXEL: u64 = 16;
-/// Combined byte ceiling for the three local crops.
-pub const MAX_LOCAL_BYTES: u64 = 16 * 1024 * 1024;
-
-/// Checks just the local crop budget, independent of Frost and full-frame images.
-pub const fn fits_local_budget(bytes: u64) -> bool {
-    bytes != 0 && bytes <= MAX_LOCAL_BYTES
-}
-
-/// Charges a nonempty atlas extent, including any unused columns in its bands.
+/// Computes the byte extent of a nonempty atlas, including unused columns.
 pub fn local_bytes([width, height]: [u32; 2]) -> Option<u64> {
-    let bytes = (u64::from(width) * u64::from(height)).checked_mul(BYTES_PER_PIXEL)?;
-    fits_local_budget(bytes).then_some(bytes)
+    if width == 0 || height == 0 { return None; }
+    (u64::from(width) * u64::from(height)).checked_mul(BYTES_PER_PIXEL)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,24 +13,33 @@ pub struct ReplayAtlas {
     pub size: [u32; 2],
     pub lower_y: Option<u32>,
     pub topbar_y: Option<u32>,
+    pub foreground_y: Option<u32>,
     pub bytes: u64,
 }
 
 impl ReplayAtlas {
     /// Packs Lower first, then Topbar, both left-aligned. An absent band takes
     /// no rows; a present band must have positive width and height. An empty,
-    /// overflowing or over-budget atlas has no layout.
+    /// overflowing atlas has no layout.
     pub fn new(lower: Option<[u32; 2]>, topbar: Option<[u32; 2]>) -> Option<Self> {
-        if lower.is_some_and(|size| size.contains(&0)) || topbar.is_some_and(|size| size.contains(&0)) {
+        Self::new_with_foreground(lower, topbar, None)
+    }
+
+    /// Packs independent Composer, Topbar and Popup sources in that order.
+    pub fn new_with_foreground(lower: Option<[u32; 2]>, topbar: Option<[u32; 2]>, foreground: Option<[u32; 2]>) -> Option<Self> {
+        if [lower, topbar, foreground].into_iter().flatten().any(|size| size.contains(&0)) {
             return None;
         }
         let [lower_w, lower_h] = lower.unwrap_or([0, 0]);
         let [topbar_w, topbar_h] = topbar.unwrap_or([0, 0]);
-        let size = [lower_w.max(topbar_w), lower_h.checked_add(topbar_h)?];
+        let [foreground_w, foreground_h] = foreground.unwrap_or([0, 0]);
+        let foreground_y = lower_h.checked_add(topbar_h)?;
+        let size = [lower_w.max(topbar_w).max(foreground_w), foreground_y.checked_add(foreground_h)?];
         Some(Self {
             size,
             lower_y: lower.map(|_| 0),
             topbar_y: topbar.map(|_| lower_h),
+            foreground_y: foreground.map(|_| foreground_y),
             bytes: local_bytes(size)?,
         })
     }
@@ -70,12 +71,24 @@ mod tests {
     }
 
     #[test]
-    fn local_budget_includes_limit_and_combined_width_padding() {
+    fn three_sources_pack_independently_and_charge_all_rows() {
+        let atlas = ReplayAtlas::new_with_foreground(Some([20, 5]), Some([30, 8]), Some([40, 3])).unwrap();
+        assert_eq!(atlas.size, [40, 16]);
+        assert_eq!((atlas.lower_y, atlas.topbar_y, atlas.foreground_y), (Some(0), Some(5), Some(13)));
+        assert_eq!(atlas.bytes, 40 * 16 * 16);
+        let popup = ReplayAtlas::new_with_foreground(None, None, Some([10, 2])).unwrap();
+        assert_eq!(popup.foreground_y, Some(0));
+        assert_eq!(ReplayAtlas::new_with_foreground(Some([1024, 1022]), Some([1, 1]), Some([1, 2])).unwrap().bytes,
+            1024 * 1025 * 16);
+        assert!(ReplayAtlas::new_with_foreground(Some([1, u32::MAX]), None, Some([1, 1])).is_none());
+    }
+
+    #[test]
+    fn atlas_extent_has_no_policy_byte_ceiling() {
         assert_eq!(local_bytes([1024, 1024]), Some(16_777_216));
-        assert_eq!(local_bytes([1_048_577, 1]), None);
+        assert_eq!(local_bytes([1_048_577, 1]), Some(16_777_232));
         let lower = Some([1024, 1023]);
-        assert_eq!(ReplayAtlas::new(lower, Some([1, 1])).unwrap().bytes, 16_777_216);
-        assert!(ReplayAtlas::new(lower, Some([1, 2])).is_none());
+        assert_eq!(ReplayAtlas::new(lower, Some([1, 2])).unwrap().bytes, 16_793_600);
         assert!(ReplayAtlas::new(lower, None).is_some());
     }
 

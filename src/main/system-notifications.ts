@@ -73,8 +73,8 @@ function durationText(durationMs: number | undefined): string | undefined {
   return `${hours ? `${hours}小时` : ''}${minutes ? `${minutes}分` : ''}${remainder ? `${remainder}秒` : ''}`
 }
 
-function timeoutClock(timeoutAt: number): string | undefined {
-  if (!Number.isFinite(timeoutAt) || timeoutAt <= 0) return undefined
+function timeoutClock(timeoutAt: number | null): string | undefined {
+  if (timeoutAt === null || !Number.isFinite(timeoutAt) || timeoutAt <= 0) return undefined
   const date = new Date(timeoutAt)
   if (!Number.isFinite(date.getTime())) return undefined
   return [date.getHours(), date.getMinutes(), date.getSeconds()]

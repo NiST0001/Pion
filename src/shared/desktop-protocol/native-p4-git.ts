@@ -1,4 +1,4 @@
-import { GIT_COMMIT_TREE_PAGE_SIZE, type GitCommitTreeCursor, type GitCommitTreePage } from '../git-commit-tree'
+import type { GitCommitTreeCursor, GitCommitTreePage } from '../git-commit-tree'
 import type { BranchInfo, GitDiffScope, GitFileStatus, GitOperation } from '../types'
 import type { GitConflictStageModes } from '../operations'
 
@@ -9,11 +9,6 @@ export function isNativeGitConflictMutation(operation: string): operation is Nat
   return (NATIVE_GIT_CONFLICT_MUTATIONS as readonly string[]).includes(operation)
 }
 export type NativeP4GitOperation = typeof NATIVE_P4_GIT_OPERATIONS[number]
-export const NATIVE_GIT_FILE_LIMIT = 512
-export const NATIVE_GIT_DIFF_LINES = 120
-export const NATIVE_GIT_DIFF_BYTES = 64 * 1024
-export const NATIVE_GIT_CONFLICT_TEXT_BYTES = 32 * 1024
-export const NATIVE_GIT_CONFLICT_JSON_BYTES = 192 * 1024
 /** Host-captured repository identity; revision includes refs/HEAD, index, dirty file
  * stamps and worktree registration. Never accept these fields from the UI. */
 export interface NativeGitSource { root: string; stamp: string; revision: string }
@@ -70,15 +65,14 @@ export type NativeGitArgs = NativeGitSelectionArgs | NativeGitMutationArgs | Nat
   | { cursor: GitCommitTreeCursor | null } | NativeGitConflictArgs | NativeGitResolveConflictArgs | NativeGitOperationArgs
 
 function record(v: unknown): v is Record<string, unknown> { return !!v && typeof v === 'object' && !Array.isArray(v) }
-function text(v: unknown, max = 4096): v is string { return typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0') }
+function text(v: unknown): v is string { return typeof v === 'string' && v.length > 0 && !v.includes('\0') }
 function branchName(v: unknown): v is string {
-  return text(v, 512) && v === v.trim() && !v.startsWith('-') && !/[\x00-\x20\x7f~^:?*\[\\]/.test(v)
+  return text(v) && v === v.trim() && !v.startsWith('-') && !/[\x00-\x20\x7f~^:?*\[\\]/.test(v)
     && !v.includes('..') && !v.includes('@{') && !v.endsWith('.')
     && v.split('/').every(p => p && !p.startsWith('.') && !p.endsWith('.lock'))
 }
 export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGitArgs {
   if (!record(args)) throw new Error('Invalid Git arguments')
-  const keys = Object.keys(args)
   if (operation === 'readConflict' || isNativeGitConflictMutation(operation)) {
     const allowed = ['root', 'stamp', 'revision', 'snapshotId']
     const write = operation !== 'readConflict'
@@ -89,38 +83,36 @@ export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGi
       allowed.push('strategy', 'content')
       if (args.strategy === 'content') allowed.push('reviewReceipt')
     }
-    const encoder = new TextEncoder()
-    if (keys.length !== allowed.length || !allowed.every(k => Object.hasOwn(args, k)) || !text(args.root)
-      || !text(args.stamp, 512) || !text(args.revision, 512) || !text(args.snapshotId, 256)
+    if (!allowed.every(k => Object.hasOwn(args, k)) || !text(args.root)
+      || !text(args.stamp) || !text(args.revision) || !text(args.snapshotId)
       || (write && (args.confirmed !== true || args.sideEffectsConfirmed !== true))
-      || (file && (!text(args.path) || encoder.encode(args.path).byteLength > 4096 || args.path[1] === ':'
+      || (file && (!text(args.path) || args.path[1] === ':'
         || args.path.includes('\\') || args.path.split('/').some(p => !p || p === '.' || p === '..')))) throw new Error('Invalid Git conflict intent')
     if (operation === 'resolveConflict' && (args.strategy === 'content'
-      ? (!text(args.reviewReceipt, 128) || typeof args.content !== 'string' || args.content.length > NATIVE_GIT_CONFLICT_TEXT_BYTES
-        || /\0|[\uD800-\uDFFF]/u.test(args.content) || encoder.encode(args.content).byteLength > NATIVE_GIT_CONFLICT_TEXT_BYTES)
+      ? (typeof args.reviewReceipt !== 'string' || typeof args.content !== 'string')
       : ((args.strategy !== 'ours' && args.strategy !== 'theirs') || args.content !== null))) throw new Error('Invalid Git conflict strategy or content')
     return args as unknown as NativeGitConflictArgs | NativeGitResolveConflictArgs | NativeGitOperationArgs
   }
   if (operation === 'applySelection') {
     const allowed = ['root', 'stamp', 'revision', 'snapshotId', 'confirmed', 'sideEffectsConfirmed', 'path', 'action', 'reviewReceipt', 'patchDigest', 'patchBytes', 'hunkId', 'lineIds']
-    if (keys.length !== allowed.length || !keys.every(k => allowed.includes(k)) || !text(args.root)
-      || !text(args.stamp, 512) || !text(args.revision, 512) || !text(args.snapshotId, 256)
+    if (!allowed.every(k => Object.hasOwn(args, k)) || !text(args.root)
+      || !text(args.stamp) || !text(args.revision) || !text(args.snapshotId)
       || args.confirmed !== true || args.sideEffectsConfirmed !== true || !text(args.path)
       || args.path.startsWith('/') || args.path.includes('\\') || /^[a-z]:/i.test(args.path)
       || args.path.split('/').some(p => !p || p === '.' || p === '..')
       || !['stage', 'unstage', 'discard'].includes(args.action as string)
-      || !text(args.reviewReceipt, 128) || !/^[a-f0-9]{64}$/.test(args.patchDigest as string)
-      || !Number.isSafeInteger(args.patchBytes) || (args.patchBytes as number) <= 0 || (args.patchBytes as number) > NATIVE_GIT_DIFF_BYTES
-      || !Array.isArray(args.lineIds) || args.lineIds.length > NATIVE_GIT_DIFF_LINES
-      || args.lineIds.some(id => !text(id, 512)) || new Set(args.lineIds).size !== args.lineIds.length
-      || (args.hunkId === null ? args.lineIds.length === 0 : !text(args.hunkId, 512) || args.lineIds.length !== 0)) throw new Error('Invalid Git selection intent')
+      || typeof args.reviewReceipt !== 'string' || !/^[a-f0-9]{64}$/.test(args.patchDigest as string)
+      || !Number.isSafeInteger(args.patchBytes) || (args.patchBytes as number) <= 0
+      || !Array.isArray(args.lineIds)
+      || args.lineIds.some(id => !text(id)) || new Set(args.lineIds).size !== args.lineIds.length
+      || (args.hunkId === null ? args.lineIds.length === 0 : !text(args.hunkId) || args.lineIds.length !== 0)) throw new Error('Invalid Git selection intent')
     return args as unknown as NativeGitSelectionArgs
   }
   if (operation === 'createWorktree' || operation === 'deleteWorktree' || operation === 'renameBranch') {
     const rename = operation === 'renameBranch'
     const allowed = ['snapshotId', 'stamp', 'revision', 'root', 'confirmed', 'sideEffectsConfirmed', 'branch', 'cwd', ...(rename ? ['newBranch'] : [])]
-    if (keys.length !== allowed.length || !keys.every(k => allowed.includes(k)) || !text(args.root)
-      || !text(args.snapshotId, 256) || !text(args.stamp, 512) || !text(args.revision, 512)
+    if (!allowed.every(k => Object.hasOwn(args, k)) || !text(args.root)
+      || !text(args.snapshotId) || !text(args.stamp) || !text(args.revision)
       || args.confirmed !== true || args.sideEffectsConfirmed !== true || !branchName(args.branch)
       || (operation === 'createWorktree' ? args.cwd !== null : !text(args.cwd))
       || (rename && (args.cwd !== args.root || !branchName(args.newBranch) || args.newBranch === args.branch))) throw new Error('Invalid worktree intent')
@@ -130,29 +122,29 @@ export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGi
   }
   if (['stage', 'unstage', 'commit', 'discard'].includes(operation)) {
     const allowed = ['snapshotId', 'stamp', 'revision', 'root', 'confirmed', 'sideEffectsConfirmed', 'paths', 'message']
-    if (keys.length !== allowed.length || !keys.every(k => allowed.includes(k)) || !text(args.root)
-      || !text(args.snapshotId, 256) || !text(args.stamp, 512) || !text(args.revision, 512)
+    if (!allowed.every(k => Object.hasOwn(args, k)) || !text(args.root)
+      || !text(args.snapshotId) || !text(args.stamp) || !text(args.revision)
       || args.confirmed !== true || args.sideEffectsConfirmed !== true || !Array.isArray(args.paths)
-      || args.paths.length > 200 || (operation === 'discard' && args.paths.length !== 1) || new Set(args.paths).size !== args.paths.length
+      || (operation === 'discard' && args.paths.length !== 1) || new Set(args.paths).size !== args.paths.length
       || args.paths.some(p => !text(p) || p.startsWith('/') || p.includes('\\') || /^[a-z]:/i.test(p)
         || p.split('/').some(c => !c || c === '.' || c === '..'))
-      || (operation === 'commit' ? (args.paths.length !== 0 || !text(args.message, 10000) || !args.message.trim())
+      || (operation === 'commit' ? (args.paths.length !== 0 || !text(args.message) || !args.message.trim())
         : (args.paths.length === 0 || args.message !== null))) throw new Error('Invalid confirmed Git mutation')
     return { root: args.root, snapshotId: args.snapshotId, stamp: args.stamp, revision: args.revision,
       confirmed: true, sideEffectsConfirmed: true, paths: args.paths as string[], message: args.message as string | null }
   }
-  if ((operation === 'status' || operation === 'worktrees') && keys.length === 0) return {}
-  if (operation === 'history' && keys.length === 1 && keys[0] === 'cursor') {
+  if (operation === 'status' || operation === 'worktrees') return {}
+  if (operation === 'history' && Object.hasOwn(args, 'cursor')) {
     const c = args.cursor
     if (c === null) return { cursor: null }
-    if (record(c) && Object.keys(c).length === 2 && typeof c.revision === 'string'
+    if (record(c) && typeof c.revision === 'string'
       && /^[0-9a-f]{64}$/.test(c.revision) && typeof c.offset === 'number' && Number.isSafeInteger(c.offset)
-      && c.offset >= 0 && c.offset <= 0x7fff_ffff - GIT_COMMIT_TREE_PAGE_SIZE) {
+      && c.offset >= 0) {
       return { cursor: { revision: c.revision, offset: c.offset } }
     }
   }
-  if (operation === 'diff' && keys.length === 5 && keys.every(k => ['snapshotId', 'stamp', 'revision', 'path', 'scope'].includes(k))
-    && text(args.stamp, 512) && text(args.revision, 512) && text(args.snapshotId, 256) && text(args.path) && !args.path.startsWith('/') && !args.path.includes('\\')
+  if (operation === 'diff'
+    && text(args.stamp) && text(args.revision) && text(args.snapshotId) && text(args.path) && !args.path.startsWith('/') && !args.path.includes('\\')
     && !args.path.split('/').some(p => !p || p === '.' || p === '..') && !/^[a-z]:/i.test(args.path)
     && (args.scope === 'staged' || args.scope === 'unstaged')) {
     return { snapshotId: args.snapshotId, stamp: args.stamp, revision: args.revision, path: args.path, scope: args.scope }

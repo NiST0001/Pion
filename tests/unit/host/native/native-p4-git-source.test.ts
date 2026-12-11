@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CommandChunk, CommandResult, CommandSpec } from '../../../../src/main/command-runner'
 import { runGitBuffer } from '../../../../src/main/git/process'
 import { runGit } from '../../../../src/main/git'
+import { parseUnifiedDiff } from '../../../../src/main/git/parsers'
 import type { GitService } from '../../../../src/main/git-service'
 import { getGitCommitTree, GitMetadataCloseUnknown } from '../../../../src/main/git/commit-tree'
 import type { FileHandle } from 'node:fs/promises'
@@ -16,12 +17,9 @@ import { createNativeP4WorktreeSource } from '../../../../src/host/native/busine
 import type { NativeWorktreeLifecyclePort } from '../../../../src/host/native/business/worktrees'
 import { GIT_COMMIT_TREE_PAGE_SIZE } from '../../../../src/shared/git-commit-tree'
 
-async function expectQuarantinedAndHeld(source: ReturnType<typeof createNativeP4GitSource>, call: Promise<unknown>): Promise<void> {
-  let settled = false
-  void call.then(() => { settled = true }, () => { settled = true })
-  // Test observation only: no production timeout releases an unknown resource.
-  await vi.waitFor(() => expect(() => source.assertOfflineReads!()).toThrow('close unknown'))
-  expect(settled).toBe(false)
+async function expectLocallySettled(source: ReturnType<typeof createNativeP4GitSource>, call: Promise<unknown>): Promise<void> {
+  await call.catch(() => undefined)
+  expect(() => source.assertOfflineReads!()).not.toThrow()
 }
 
 const dirs: string[] = []
@@ -259,6 +257,20 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     expect(f.runner.run.mock.calls.filter(([, spec]) => spec.args.includes('apply'))).toHaveLength(4)
     await f.source.shutdown()
   })
+  it('maps reviewed line identity across an unrelated workspace change only when the target patch matches', async () => {
+    const f = await fixture(true)
+    const patch = 'diff --git a/tracked b/tracked\n--- a/tracked\n+++ b/tracked\n@@ -1 +1 @@\n-before\n+after\n'
+    const reviewed = parseUnifiedDiff(patch, 'reviewed', 'tracked', 'unstaged')
+    const current = parseUnifiedDiff(patch, 'other-file-changed', 'tracked', 'unstaged')
+    f.git.getDiff.mockResolvedValue(current)
+    const args = { ...await f.source.captureSource(f.cwd), snapshotId: 'reviewed', path: 'tracked', action: 'stage' as const,
+      reviewReceipt: 'review', patchDigest: createHash('sha256').update(patch).digest('hex'), patchBytes: Buffer.byteLength(patch),
+      hunkId: null, lineIds: [reviewed.hunks[0].lines[1].id], confirmed: true as const, sideEffectsConfirmed: true as const }
+    await expect(f.source.applySelection!(args, () => {})).resolves.toMatchObject({ outcome: 'completed' })
+    expect(f.applySelection).toHaveBeenCalledWith(expect.objectContaining({ snapshotId: current.snapshotId,
+      lineIds: [current.hunks[0].lines[1].id] }), expect.any(Function))
+    await f.source.shutdown()
+  })
   it('rechecks the real selection guard after --check and before the actual selected patch', async () => {
     const f = await fixture(true)
     const patch = 'COMPLETE PRIVATE PATCH'
@@ -280,7 +292,7 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     expect(applies[0][1].args).not.toContain('--cached')
     await f.source.shutdown()
   })
-  it('parks the original selection call and shutdown when its actual check child close is unknown', async () => {
+  it('settles a returned selection-check failure without holding the source or shutdown', async () => {
     const f = await fixture(true)
     const patch = 'COMPLETE PRIVATE PATCH'
     f.git.getDiff.mockResolvedValue({ snapshotId: 's', path: 'tracked', scope: 'unstaged', binary: false, selectable: true,
@@ -297,11 +309,8 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
       return result
     })
     const call = f.source.applySelection!(args, () => {})
-    await expectQuarantinedAndHeld(f.source, call)
-    let drained = false
-    void f.source.shutdown().then(() => { drained = true })
-    await Promise.resolve()
-    expect(drained).toBe(false)
+    await expectLocallySettled(f.source, call)
+    await f.source.shutdown()
     expect(f.runner.run.mock.calls.filter(([, spec]) => spec.args.includes('apply'))).toHaveLength(1)
   })
   it('writes only via strict operation-scoped runner and bounded stdin, leaving read runner closed', async () => {
@@ -383,7 +392,7 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     expect(f.runner.run.mock.calls.some(([, spec]) => spec.args.includes('add'))).toBe(false)
     await source.shutdown(); await scope.shutdown(); await f.source.shutdown()
   })
-  it('holds the original helper and mutation lease when the admission hook loses root command close', async () => {
+  it('settles the helper and mutation lease after an admission command returned without a close receipt', async () => {
     const f = await fixture(true)
     let leaseHeld = false
     let admission = false
@@ -404,9 +413,10 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
         }), deleteBranch: vi.fn()
       }, async () => {}) } })
     const args = { ...await source.captureSource(f.cwd), snapshotId: 's', confirmed: true as const, sideEffectsConfirmed: true as const, branch: 'topic', cwd: null }
-    await expectQuarantinedAndHeld(source, source.mutateWorktree!('createWorktree', args, 1, () => {}))
-    expect(leaseHeld).toBe(true)
-    expect(scope.actualPending).toBe(true)
+    await expectLocallySettled(source, source.mutateWorktree!('createWorktree', args, 1, () => {}))
+    expect(leaseHeld).toBe(false)
+    expect(scope.actualPending).toBe(false)
+    await source.shutdown(); await scope.shutdown()
     expect(f.runner.run.mock.calls.some(([, spec]) => spec.args.includes('add'))).toBe(false)
     await f.source.shutdown()
   })
@@ -443,7 +453,7 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     expect(scope.actualPending).toBe(false)
     await source.shutdown(); await scope.shutdown(); await f.source.shutdown()
   })
-  it('quarantines writes whose child/stdio close receipt is unknown and keeps shutdown held', async () => {
+  it('settles returned writes without a close receipt as a local failure', async () => {
     const f = await fixture(true)
     const args = { ...await f.source.captureSource(f.cwd), snapshotId: 's', confirmed: true as const,
       sideEffectsConfirmed: true as const, paths: ['tracked'], message: null }
@@ -453,12 +463,9 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
       if (spec.args.includes('add')) return { ...result, closeReceipt: undefined }
       return result
     })
-    await expectQuarantinedAndHeld(f.source, f.source.mutate!('stage', args, () => {}))
-    expect(f.source.mutationsAvailable!(f.cwd)).toBe(false)
-    let drained = false
-    void f.source.shutdown().then(() => { drained = true })
-    await Promise.resolve(); await Promise.resolve()
-    expect(drained).toBe(false)
+    await expectLocallySettled(f.source, f.source.mutate!('stage', args, () => {}))
+    expect(f.source.mutationsAvailable!(f.cwd)).toBe(true)
+    await f.source.shutdown()
   })
   it('rechecks original captured owner and readiness after asynchronous source checks', async () => {
     const f = await fixture(true)
@@ -481,7 +488,7 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     await expect(f.source.mutate!('stage', args, () => {})).resolves.toMatchObject({ outcome: 'completed-review-unavailable', refreshRequired: true })
     await f.source.shutdown()
   })
-  it('is lazy, keeps canonical dev/inode identity stable and observes ignored bytes', async () => {
+  it('is lazy and leaves unrelated ignored file bytes and directory contents out of the source', async () => {
     const f = await fixture()
     expect(f.runner.run).not.toHaveBeenCalled()
     const first = await f.source.captureSource(f.cwd)
@@ -489,12 +496,12 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     await writeFile(join(f.cwd, 'ignored'), 'changed ignored contents')
     const changed = await f.source.captureSource(f.cwd)
     expect(changed.stamp).toBe(first.stamp)
-    expect(changed.revision).not.toBe(first.revision)
+    expect(changed.revision).toBe(first.revision)
     await mkdir(join(f.cwd, 'cache'))
     f.ignoredDirectory()
     const directory = await f.source.captureSource(f.cwd)
     await mkdir(join(f.cwd, 'cache/empty'))
-    expect((await f.source.captureSource(f.cwd)).revision).not.toBe(directory.revision)
+    expect((await f.source.captureSource(f.cwd)).revision).toBe(directory.revision)
     await f.source.shutdown()
   })
   it('routes injected GitService reads through scoped no-fetch/no-lock runner without global env writes', async () => {
@@ -550,17 +557,14 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     expect(f.runner.run).not.toHaveBeenCalled()
     await f.source.shutdown()
   })
-  it('retains unknown metadata file close through the original helper recheck wrapper', async () => {
+  it('propagates metadata close failure without quarantining the source', async () => {
     const f = await fixture()
     const close = vi.fn()
     const handle = { close } as unknown as FileHandle
     f.git.getCommitTree.mockRejectedValueOnce(new Error('source recheck', { cause: new GitMetadataCloseUnknown(handle, new Error('close unknown')) }))
-    await expectQuarantinedAndHeld(f.source, f.source.git.getCommitTree(f.cwd))
-    expect(() => f.source.assertOfflineReads!()).toThrow('close unknown')
-    let drained = false
-    void f.source.shutdown().then(() => { drained = true })
-    await Promise.resolve(); await Promise.resolve()
-    expect(drained).toBe(false)
+    await expectLocallySettled(f.source, f.source.git.getCommitTree(f.cwd))
+    expect(() => f.source.assertOfflineReads!()).not.toThrow()
+    await f.source.shutdown()
     expect(close).not.toHaveBeenCalled()
   })
   it('requires strict successful registration with no guessed fallback', async () => {
@@ -570,15 +574,12 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
     await expect(f.source.listWorktrees(f.cwd)).rejects.toThrow('Malformed')
     await f.source.shutdown()
   })
-  it('quarantines missing close receipts and retains shutdown slot', async () => {
+  it('settles missing close receipts without a synthetic shutdown slot', async () => {
     const f = await fixture()
     f.loseReceipt()
-    await expectQuarantinedAndHeld(f.source, f.source.listWorktrees(f.cwd))
-    expect(() => f.source.assertOfflineReads!()).toThrow('close unknown')
-    let drained = false
-    void f.source.shutdown().then(() => { drained = true })
-    await Promise.resolve(); await Promise.resolve()
-    expect(drained).toBe(false)
+    await expectLocallySettled(f.source, f.source.listWorktrees(f.cwd))
+    expect(() => f.source.assertOfflineReads!()).not.toThrow()
+    await f.source.shutdown()
   })
   it('rejects publication after owner retirement while waiting for actual runner completion', async () => {
     const f = await fixture()

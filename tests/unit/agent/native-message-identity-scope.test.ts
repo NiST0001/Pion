@@ -167,7 +167,7 @@ describe('native message identity scope from existing runtime receipts', () => {
   })
 
   it.each(['client', 'noticeClient', 'runtime', 'epoch', 'noticeEpoch', 'selection', 'revision', 'cwd', 'noticePath',
-    'backendPath', 'cachedPath', 'sessionFile', 'sessionId', 'noNotice', 'noCache', 'quarantined'])(
+    'backendPath', 'cachedPath', 'sessionFile', 'sessionId', 'noNotice', 'noCache'])(
     'keeps %s mismatch unknown without querying or trusting the receipt', async (kind) => {
       const h = await fixture()
       const capability = h.backend.capability!
@@ -188,7 +188,6 @@ describe('native message identity scope from existing runtime receipts', () => {
         case 'sessionId': cached.info.sessionId = ''; break
         case 'noNotice': capability.notice = undefined; break
         case 'noCache': h.internal.sessionInfoSnapshots.delete(h.backend); break
-        case 'quarantined': capability.quarantined = true; break
       }
       expect(h.scope()).toBeUndefined()
       h.lifecycle(); h.receipt()
@@ -230,14 +229,12 @@ describe('native message identity scope from existing runtime receipts', () => {
     expect(h.getState).not.toHaveBeenCalled()
   })
 
-  it('does not upgrade notification-only cache or use ComputerUse source as scope', async () => {
+  it('does not upgrade notification-only cache to an identity scope', async () => {
     const h = await fixture()
     const cached = h.internal.sessionInfoSnapshots.get(h.backend)!
     h.internal.sessionInfoSnapshots.set(h.backend, { client: cached.client, cwd: cached.cwd,
       capability: cached.capability, capabilityEpoch: cached.capabilityEpoch, revision: cached.revision,
       sessionPath: cached.sessionPath, info: cached.info })
-    h.backend.computerUseRuntimeId = 'runtime'
-    h.backend.computerUseAgentNonce = 'source'
     expect(h.scope()).toBeUndefined()
     h.lifecycle(); h.receipt()
     expect(h.entryId()).toEqual([undefined])

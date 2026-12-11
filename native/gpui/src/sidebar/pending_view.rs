@@ -55,7 +55,7 @@ impl SidebarView {
     }
 
     fn pending_enabled(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.mounted && self.tree.is_backend() && self.motion.mode() == SidebarMode::Sessions && !self.motion.is_animating()
+        self.mounted && self.tree.is_backend() && (self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions)
             && !self.session_marks_blocked && !self.panel_open && window.is_visible() && window.is_window_active()
             && !cx.has_active_drag() && gpui_base::active_focus_trap(window, cx).is_none()
     }
@@ -100,7 +100,7 @@ impl SidebarView {
     pub(super) fn render_pending(&mut self, layout: FooterLayout, height: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.tree.is_backend() || self.motion.mode() != SidebarMode::Sessions || layout.footer_height < 22. { return None; }
         let count = self.pending.rows.len();
-        let disabled = count == 0 || self.panel_open || self.session_marks_blocked || self.motion.is_animating();
+        let disabled = count == 0 || self.panel_open || self.session_marks_blocked;
         let open = self.pending.open && !disabled;
         let now = self.now;
         let forced = self.forced_colors;

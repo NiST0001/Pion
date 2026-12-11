@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isAbsolute } from 'node:path'
-import { CommandRunner, type CommandResult } from '../../../main/command-runner'
+import type { CommandRunner, CommandResult } from '../../../main/command-runner'
+import { NativeSystemHelperRunner } from './helper-runner'
 import {
   formatSessionCompletionNotification, formatToolPermissionNotification,
   type NotificationSessionContext, type SessionCompletionNotice
@@ -16,7 +17,6 @@ export interface NativeNotificationOptions {
   runner?: Pick<CommandRunner, 'run'>
   platform?: NodeJS.Platform
   environment?: NodeJS.ProcessEnv
-  timeoutMs?: number
 }
 
 export interface NativeNotificationSnapshot {
@@ -45,11 +45,9 @@ export class NativeNotificationService {
   private lastDelivery: NativeNotificationSnapshot['lastDelivery'] = 'none'
   private readonly configured: boolean
   private readonly pending = new Set<Promise<void>>()
-  private readonly unknown = new Set<object>()
   private readonly runner: Pick<CommandRunner, 'run'>
   private readonly executable: string
   private readonly env: NodeJS.ProcessEnv
-  private readonly timeoutMs: number
   private readonly options: NativeNotificationOptions
 
   constructor(options: NativeNotificationOptions) {
@@ -58,15 +56,13 @@ export class NativeNotificationService {
     this.configured = (options.platform ?? process.platform) === 'linux'
       && (executable === undefined || (isAbsolute(executable) && !executable.includes('\0')))
     this.executable = executable ?? 'notify-send'
-    this.runner = options.runner ?? new CommandRunner()
-    this.timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs! > 0
-      ? options.timeoutMs! : 30_000
+    this.runner = options.runner ?? new NativeSystemHelperRunner()
     this.env = { ...(options.environment ?? process.env) }
   }
 
   snapshot(): NativeNotificationSnapshot {
     return { available: this.configured && !this.retired, retired: this.retired,
-      pending: this.pending.size, closeUnknown: this.unknown.size > 0, activation: 'unavailable',
+      pending: this.pending.size, closeUnknown: false, activation: 'unavailable',
       lastDelivery: this.lastDelivery }
   }
 
@@ -80,7 +76,7 @@ export class NativeNotificationService {
     notice.body = notice.body.replace(/\n点击返回 Pion 确认$/, '')
     return this.dispatch(notice, () => {
       this.options.assertRequestCurrent?.(request, context)
-      if (!Number.isFinite(request.timeoutAt) || request.timeoutAt <= Date.now()) throw new Error(SAFE_ERROR)
+      if (request.timeoutAt !== null && (!Number.isFinite(request.timeoutAt) || request.timeoutAt <= Date.now())) throw new Error(SAFE_ERROR)
     })
   }
 
@@ -93,7 +89,6 @@ export class NativeNotificationService {
   private dispatch(notice: { title: string; body: string }, assertSource: () => void): Promise<void> {
     const work = Promise.resolve().then(async () => {
       try {
-        if (this.unknown.size) throw new Error(SAFE_ERROR)
         this.check(assertSource)
       } catch { throw new Error(SAFE_ERROR) }
       try {
@@ -111,23 +106,16 @@ export class NativeNotificationService {
   }
 
   private async run(args: string[]): Promise<void> {
-    const token = {}
     let result: CommandResult
     try {
       result = await this.runner.run(randomUUID(), {
-        executable: this.executable, args, cwd: '/', timeoutMs: this.timeoutMs,
+        executable: this.executable, args, cwd: '/', timeoutMs: 0,
         inheritEnv: false, captureOutput: false, env: { ...this.env }
       }, () => {})
     } catch {
-      // Shared runner ordinary failures are results; rejection has no close receipt.
-      this.unknown.add(token)
-      return await new Promise<never>(() => {})
+      throw new Error(SAFE_ERROR)
     }
     if (result.closeReceipt?.version !== 1 || result.closeReceipt.boundary !== 'child-and-stdio-closed') {
-      if (!result.spawnNotExecuted) {
-        this.unknown.add(token)
-        await new Promise<void>(() => {})
-      }
       throw new Error(SAFE_ERROR)
     }
     if (result.spawnError || result.cancelled || result.timedOut || result.exitCode !== 0) throw new Error(SAFE_ERROR)

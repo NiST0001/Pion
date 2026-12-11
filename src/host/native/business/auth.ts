@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { NativeBusinessWriteCompleted } from './types'
 import type { ModelProviderAuthType } from '../../../shared/types'
 import type { ProviderAuthService } from '../../../main/provider-auth'
 import type { ProviderAuthUi } from '../../../main/agent/provider-auth-ui'
@@ -56,11 +57,10 @@ export interface NativeP4AuthPorts {
 // Type witness for the required canonical service, without loading its module.
 export type NativeP4CanonicalAuthService = Pick<ProviderAuthService, 'login' | 'logout'>
 
-function text(value: string, max: number): string { return value.slice(0, max) }
 function safeUrl(value: string): string | null {
   try {
     const url = new URL(value)
-    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password && value.length <= 8192 ? url.href : null
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
   } catch { return null }
 }
 function activeDeviceCode(snapshot: NativeP4AuthSourceSnapshot, id: string, provider: string) {
@@ -91,7 +91,6 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       phase: 'idle', actualPending: actual !== null || opening !== null, message: '', challenge: null,
       links: [], openUrlAvailability: ports.openExternal ? 'available' : 'unsupported' }
     const catalogue = ports.readProviders(); assertOwner()
-    if (catalogue && (catalogue.length > 4096 || catalogue.some(provider => !/^[a-z0-9][a-z0-9._-]{0,127}$/.test(provider.id)))) throw new Error('Auth catalogue invalid')
     base.providersAvailability = catalogue === null ? 'unavailable' : 'available'
     base.providers = (catalogue ?? []).map(provider => ({ id: provider.id,
       oauthInteractive: provider.authMethods.some(method => method.type === 'oauth' && method.interactive),
@@ -114,24 +113,26 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
     if (publishedDevice) base.deviceCodeId = publishedDevice.id
     const challenge = snapshot.challenge
     if (challenge && !consumedChallenges.has(challenge.receipt)) {
-      if (challenge.options && (challenge.options.length > 200 || challenge.options.some(option => option.length > 4000) || challenge.options.reduce((sum, option) => sum + option.length, 0) > 16000)) throw new Error('Auth challenge exceeds budget')
       publishedChallenge = { receipt: challenge.receipt, requestId: challenge.requestId }
-      base.challenge = { requestId: challenge.requestId, method: challenge.method, title: text(challenge.title, 4000),
-        secret: challenge.secret, ...(challenge.placeholder ? { placeholder: text(challenge.placeholder, 500) } : {}),
+      base.challenge = { requestId: challenge.requestId, method: challenge.method, title: challenge.title,
+        secret: challenge.secret, ...(challenge.placeholder ? { placeholder: challenge.placeholder } : {}),
         ...(challenge.options ? { options: [...challenge.options] } : {}) }
     }
     // Only URLs accepted by the real ProviderAuthUi whitelist are receipted here;
     // the UI receives opaque link ids, never arbitrary navigable auth URLs.
     const links = current.authType === 'oauth' ? snapshot.state.links ?? [] : []
     const previousLinks = publishedLinks
-    publishedLinks = links.slice(0, 8).flatMap(link => {
+    publishedLinks = links.flatMap(link => {
       const url = safeUrl(link.url)
       if (!url) return []
       const previous = previousLinks.find(item => item.url === url && item.sourceState === snapshot.receipt)
       return [{ id: previous?.id ?? randomUUID(), url, sourceState: snapshot.receipt }]
     })
-    base.links = publishedLinks.map(link => ({ id: link.id, label: '打开认证页面' }))
+    base.links = publishedLinks.map(link => ({ id: link.id, label: ports.openExternal ? '打开认证页面' : link.url }))
     return base
+  }
+  function publishedWrite(): NativeP4AuthState | NativeBusinessWriteCompleted {
+    try { return read() } catch { return { operationCompleted: true } }
   }
   function match(operationId: unknown) {
     assertOwner()
@@ -150,20 +151,19 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       }
       return { operationId: entry.id, deviceCodeId: published.id, userCode: device.userCode }
     },
-    async prepare(): Promise<NativeP4AuthState> {
+    async prepare(): Promise<NativeP4AuthState | NativeBusinessWriteCompleted> {
       assertOwner()
       if (!ports.prepare) throw new Error('Auth directory initialization unsupported')
       if (actual || opening) throw new Error('Auth operation pending')
       const work = Promise.resolve().then(() => { assertOwner(); return ports.prepare!() })
       actual = work
-      try { await work; assertOwner() }
+      try { await work }
       finally { if (actual === work) actual = null; changed() }
-      return read()
+      return publishedWrite()
     },
-    begin(operation: 'login' | 'logout', provider: string, authType: ModelProviderAuthType): NativeP4AuthState {
+    begin(operation: 'login' | 'logout', provider: string, authType: ModelProviderAuthType): NativeP4AuthState | NativeBusinessWriteCompleted {
       assertOwner()
       if (actual || opening) throw new Error('Auth operation pending')
-      if (operation === 'login' && authType === 'oauth' && !ports.openExternal) throw new Error('Native OAuth requires an owned asynchronous system URL port')
       if ((authType !== 'oauth' && authType !== 'api_key') || !['login', 'logout'].includes(operation)) throw new Error('Invalid provider auth operation')
       const metadata = ports.readProviders(); assertOwner()
       const found = metadata?.find(item => item.id === provider)
@@ -186,9 +186,9 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
         // Retirement may have happened synchronously inside the adapter.
         if (retired && operation === 'login') { entry.cancelling = true; try { source.cancel() } catch { /* retain actual service Promise */ } }
       } catch (error) { if (actual === reservation) actual = null; release(); throw error }
-      return read()
+      return publishedWrite()
     },
-    cancel(operationId: string): NativeP4AuthState {
+    cancel(operationId: string): NativeP4AuthState | NativeBusinessWriteCompleted {
       assertOwner()
       const entry = current
       if (!entry || entry.id !== operationId || (entry.settled && !opening && !entry.cancelling)) throw new Error('Auth operation expired')
@@ -199,21 +199,21 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
       // Request each cancellation once, retaining both original actual Promises.
       try { if (!entry.settled) entry.source.cancel() }
       finally { if (opening) ports.cancelExternal?.() }
-      return read()
+      return publishedWrite()
     },
-    reply(operationId: string, requestId: string, value: string): NativeP4AuthState {
+    reply(operationId: string, requestId: string, value: string): NativeP4AuthState | NativeBusinessWriteCompleted {
       const entry = match(operationId)
       const receipt = publishedChallenge
       const latest = entry.source.read(); assertOwner()
       if (!receipt || receipt.requestId !== requestId || latest.challenge?.receipt !== receipt.receipt || latest.challenge.requestId !== requestId || latest.state?.operationId !== entry.id || latest.state.providerId !== entry.provider || latest.state.authType !== entry.authType) throw new Error('Auth challenge expired')
-      if (value.length > 16000 || (latest.challenge.method === 'select' && !latest.challenge.options?.includes(value))) throw new Error('Invalid auth reply')
+      if (latest.challenge.method === 'select' && !latest.challenge.options?.includes(value)) throw new Error('Invalid auth reply')
       publishedChallenge = null
       consumedChallenges.add(receipt.receipt)
       // Value is passed directly to the original resolver, never retained/logged.
       entry.source.reply(receipt.receipt, { value })
-      return read()
+      return publishedWrite()
     },
-    async openUrl(operationId: string, linkId: string): Promise<NativeP4AuthState> {
+    async openUrl(operationId: string, linkId: string): Promise<NativeP4AuthState | NativeBusinessWriteCompleted> {
       const entry = match(operationId)
       if (!ports.openExternal) throw new Error('Native auth external URL unsupported')
       if (opening) throw new Error('Auth URL operation pending')
@@ -235,8 +235,8 @@ export function createNativeP4AuthController(ports: NativeP4AuthPorts) {
         })
       })
       opening = work
-      try { await work; assertOwner() } finally { if (opening === work) opening = null }
-      return read()
+      try { await work } finally { if (opening === work) opening = null }
+      return publishedWrite()
     },
     retire(): void {
       retired = true; clearRequests()

@@ -5,7 +5,6 @@ import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/nati
 import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../../src/shared/desktop-protocol/native-tool-summary'
 import { NATIVE_TOOL_IMAGES } from '../../../../src/shared/desktop-protocol/native-tool-images'
 import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
-import { COMPUTER_USE_OBSERVE_TOOL } from '../../../../src/shared/computer-use-agent'
 import { resolveHistoryTools } from '../../../../src/host/native/conversation/history-file-changes'
 import { NativeHistoryReader, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import { encodedHistoryPages } from '../../../../src/host/native/conversation/history-transfer'
@@ -23,7 +22,7 @@ const result = (toolCallId: string, toolName: string, content: unknown[], detail
 const slot = ({ type, id, parentId, timestamp }: SessionEntry) => ({ type, id, parentId, timestamp })
 const check = () => {}
 
-it.each([false, true])('keeps redactions across context and full wire projections (off-branch ComputerUse: %s)', async blocked => {
+it.each([false, true])('keeps redactions across context and full wire projections (off-branch tool: %s)', async offBranchTool => {
   const raster = { width: 1, height: 1, rgba: Uint8Array.of(11, 23, 33, 255) }
   const data = Buffer.from(await encodeNativePreviewPng(raster, 0)).toString('base64')
   const png = await encodeNativePreviewPng(raster)
@@ -55,9 +54,9 @@ it.each([false, true])('keeps redactions across context and full wire projection
   ]
   const branch = raw as SessionEntry[]
   const offBranch = row('other-branch', 'older', { role: 'assistant', redacted: true,
-    content: [{ ...call('observe', COMPUTER_USE_OBSERVE_TOOL, {}), redacted: true }] }) as SessionEntry
+    content: [{ ...call('read', 'read', {}), redacted: true }] }) as SessionEntry
   const header = { type: 'session' as const, id: target.sessionId, cwd: target.cwd, version: 3, timestamp }
-  const snapshot: NativeHistorySourceSnapshot = { sessionId: target.sessionId, entries: [header, ...branch, ...(blocked ? [offBranch] : [])],
+  const snapshot: NativeHistorySourceSnapshot = { sessionId: target.sessionId, entries: [header, ...branch, ...(offBranchTool ? [offBranch] : [])],
     branch, contextEntries: branch.slice(1), leafId: branch.at(-1)!.id, sourceRevision: 'redaction-fixture' }
   const bytesBefore = JSON.stringify(snapshot)
   const reader = new NativeHistoryReader('/unused-injected-sdk-root', async () => snapshot)
@@ -98,18 +97,13 @@ it.each([false, true])('keeps redactions across context and full wire projection
       expect(JSON.stringify(projected)).not.toMatch(/MASKED|Ymx1ZQ==/)
       if (page === full) {
         expect(find('r7').message).toHaveProperty(NATIVE_FILE_CHANGE, expect.objectContaining({ diff: '+1 shown write' }))
-        if (!blocked) {
-          const thumbnail = { mimeType: 'image/png', width: 1, height: 1, data: Buffer.from(png).toString('base64') }
-          expect(find('public-user').message).toHaveProperty(NATIVE_USER_IMAGES, { version: 1, omitted: 0, items: [{ partIndex: 1, thumbnail }] })
-          expect(find('r9').message).toHaveProperty(NATIVE_TOOL_IMAGES, { version: 1, kind: 'inline', assistantEntryId: 'assistant', omitted: 0,
-            items: [{ partIndex: 0, thumbnail }] })
-        } else {
-          expect(find('public-user').message).not.toHaveProperty(NATIVE_USER_IMAGES)
-          expect(find('r9').message).not.toHaveProperty(NATIVE_TOOL_IMAGES)
-        }
+        const thumbnail = { mimeType: 'image/png', width: 1, height: 1, data: Buffer.from(png).toString('base64') }
+        expect(find('public-user').message).toHaveProperty(NATIVE_USER_IMAGES, { version: 1, omitted: 0, items: [{ partIndex: 1, thumbnail }] })
+        expect(find('r9').message).toHaveProperty(NATIVE_TOOL_IMAGES, { version: 1, kind: 'inline', assistantEntryId: 'assistant', omitted: 0,
+          items: [{ partIndex: 0, thumbnail }] })
       }
     }
-    expect(jpeg).toHaveBeenCalledTimes(blocked ? 0 : 2)
+    expect(jpeg).toHaveBeenCalledTimes(2)
     expect(JSON.stringify(snapshot)).toBe(bytesBefore)
   } finally { await reader.shutdown() }
 })

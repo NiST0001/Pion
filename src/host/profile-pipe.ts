@@ -1,11 +1,10 @@
 import type { Readable, Writable } from 'node:stream'
 import { TextDecoder } from 'node:util'
-import { FrameDecoder, encodeFrame } from './frame-codec'
+import { FrameDecoder, encodeFrame, MAX_FRAME_BYTES } from './frame-codec'
 import { openProfileService, type ProfileService } from './profile-service'
-import { negotiateDesktopHello } from '../shared/desktop-protocol/handshake'
 import { PROFILE_HELLO, isDesktopShutdown, isProfileAccept, parseProfileRequest } from '../shared/desktop-protocol/profile'
 
-export const PROFILE_FRAME_BYTES = 16_384
+export const PROFILE_FRAME_BYTES = MAX_FRAME_BYTES
 const decoderText = new TextDecoder('utf-8', { fatal: true })
 
 /** Private inherited pipes only. No listener/socket, renderer path, dynamic IPC or SDK access. */
@@ -20,7 +19,6 @@ export async function serveProfilePipe(input: Readable, output: Writable, userDa
   const retire = () => { alive = false; service?.retire(); input.destroy() }
   const disconnected = () => { if (state !== 'stopping' && state !== 'stopped') retire() }
   const assertTransport = () => { if (!alive) throw new Error('Desktop transport retired') }
-  const timeout = setTimeout(() => { retire(); input.destroy(new Error('Desktop handshake expired')) }, 5000)
   input.on('end', disconnected)
   input.on('close', disconnected)
   input.on('error', retire)
@@ -38,28 +36,33 @@ export async function serveProfilePipe(input: Readable, output: Writable, userDa
   try {
     for await (const chunk of input) {
       assertTransport()
-      if (!(chunk instanceof Uint8Array) || chunk.byteLength > 2 * (PROFILE_FRAME_BYTES + 4)) throw new Error('Desktop input budget exceeded')
+      if (!(chunk instanceof Uint8Array)) throw new Error('Desktop input bytes required')
       let offset = 0
       while (offset < chunk.byteLength) {
         const result = decoder.read(chunk.subarray(offset))
         offset += result.bytesRead
         if (!result.frame) continue
-        const text = decoderText.decode(result.frame)
+        const message = JSON.parse(decoderText.decode(result.frame))
+        const fields = (names: string[]) => JSON.stringify(Object.fromEntries(names.map(name => [name, message?.[name]])))
         if (state === 'hello') {
-          const selected = negotiateDesktopHello(PROFILE_HELLO, text)
-          if (!selected.ok) throw new Error('Desktop negotiation failed')
+          const families = ['control', 'profile-settings']
+          const offer = message?.kind === 'desktop-hello' && message.bootstrap === 1 && Array.isArray(message.versions)
+            ? message.versions.find((value: { major?: unknown; minor?: unknown; supported?: unknown; required?: unknown }) =>
+              value?.major === 1 && value.minor === 0 && Array.isArray(value.supported) && Array.isArray(value.required)
+              && families.every(family => (value.supported as unknown[]).includes(family))
+              && value.required.every((family: unknown) => typeof family === 'string' && families.includes(family))) : undefined
+          if (!offer) throw new Error('Desktop negotiation failed')
           await write(JSON.parse(PROFILE_HELLO))
-          await write({ kind: 'desktop-selected', ...selected.version, families: selected.families })
+          await write({ kind: 'desktop-selected', major: 1, minor: 0, families })
           state = 'accept'
         } else if (state === 'accept') {
-          if (!isProfileAccept(text)) throw new Error('Desktop version acknowledgement failed')
+          if (!isProfileAccept(fields(['kind', 'major', 'minor', 'families']))) throw new Error('Desktop version acknowledgement failed')
           service = await openService(userData)
           assertTransport()
           await write({ kind: 'ready', agentEnabled: false })
-          clearTimeout(timeout)
           state = 'ready'
         } else if (state === 'ready') {
-          if (isDesktopShutdown(text)) {
+          if (isDesktopShutdown(fields(['kind']))) {
             if (offset !== chunk.byteLength) throw new Error('Desktop trailing shutdown input')
             state = 'stopping'
             service!.retire()
@@ -75,9 +78,19 @@ export async function serveProfilePipe(input: Readable, output: Writable, userDa
             state = 'stopped'
             return
           }
-          const request = parseProfileRequest(text)
-          if (request.id <= lastId) throw new Error('Desktop request identity reused')
-          lastId = request.id
+          if (message?.method === 'questions.set' && message.params && typeof message.params === 'object') {
+            message.params = { timeoutMinutes: message.params.timeoutMinutes }
+          }
+          if (message?.kind !== 'request' || !Number.isSafeInteger(message.id) || message.id <= lastId) {
+            throw new Error('Desktop request identity reused or invalid')
+          }
+          lastId = message.id
+          let request: ReturnType<typeof parseProfileRequest>
+          try { request = parseProfileRequest(fields(['kind', 'id', 'method', 'params'])) }
+          catch {
+            await write({ kind: 'response', id: message.id, ok: false, error: 'operation-failed' })
+            continue
+          }
           let response: { kind: 'response'; id: number; ok: true; value: unknown }
             | { kind: 'response'; id: number; ok: false; error: 'operation-failed' }
           try { response = { kind: 'response', id: request.id, ok: true, value: await service!.request(request) } }
@@ -93,7 +106,6 @@ export async function serveProfilePipe(input: Readable, output: Writable, userDa
     decoder.finish()
     throw new Error('Desktop connection ended without shutdown')
   } finally {
-    clearTimeout(timeout)
     retire()
     input.destroy()
     // An unknown store/FD close rejects here; the pipe never acknowledges an unverified drain.

@@ -1,0 +1,1647 @@
+{
+  "id": "S28",
+  "name": "Rust聊天运行与队列",
+  "files": [
+    {
+      "file": "native/gpui/src/backend_chat.rs",
+      "lines": 2951,
+      "sha256": "70c6d518bb5e199906e846da315d11ca91904a7d50ff0bb9c8b024c17b2b13dd",
+      "excluded": null,
+      "inlineTestSpans": 4,
+      "candidateSites": 98,
+      "start": 1,
+      "end": 2951,
+      "candidates": [
+        {
+          "line": 127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| value[\"target\"] != receipt.target.wire(receipt.selection) { return None; }"
+        },
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.explicit_history { return None; }"
+        },
+        {
+          "line": 307,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() || !Path::new(&cwd).is_absolute() { return Err(\"invalid workspace cwd\"); }"
+        },
+        {
+          "line": 312,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if epoch == 0 || (interactive && epoch > SAFE_INTEGER) { return Err(\"invalid workspace epoch\"); }"
+        },
+        {
+          "line": 374,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if cwd != self.cwd || !self.row_history_available() { return None; }"
+        },
+        {
+          "line": 411,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"pending target scope mismatch\");"
+        },
+        {
+          "line": 413,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let id = value[\"sessionId\"].as_str().ok_or(\"missing pending session identity\")?;"
+        },
+        {
+          "line": 418,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.available() { return Err(\"workspace inactive\"); }"
+        },
+        {
+          "line": 420,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() || !Path::new(path).is_absolute() { return Err(\"invalid pending target identity\"); }"
+        },
+        {
+          "line": 448,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.available() { return None; }"
+        },
+        {
+          "line": 454,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.panel_active() { return None; }"
+        },
+        {
+          "line": 487,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() { return None; }"
+        },
+        {
+          "line": 491,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() { return None; }"
+        },
+        {
+          "line": 496,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() || self.session_path().is_none() || self.verified_runtime_mode().is_none() { return None; }"
+        },
+        {
+          "line": 506,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.drafts.get(&scope.route) != Some(&scope.target) { return None; }"
+        },
+        {
+          "line": 572,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pion_native_dev::agent_wire::validate_request(owner.borrow().mode(), method, &params)"
+        },
+        {
+          "line": 599,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.workbench_source(source, source.revision) && self.revision.checked_add(1) == Some(revision)"
+        },
+        {
+          "line": 617,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() || target.cwd != self.cwd { return None; }"
+        },
+        {
+          "line": 620,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.rows.iter().any(|row| row.target.session_path.as_ref() == Some(path) && row.target != *target) { return None; }"
+        },
+        {
+          "line": 636,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"destination selection retired\");"
+        },
+        {
+          "line": 639,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let visibility = if switching { self.visibility.checked_add(1).ok_or(\"visibility space exhausted\")? } else { self.visibility };"
+        },
+        {
+          "line": 665,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let ticket = self.tickets.get().checked_add(1).ok_or(\"ticket space exhausted\")?;"
+        },
+        {
+          "line": 677,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let scope = self.selected.clone().ok_or(\"no selected session\")?;"
+        },
+        {
+          "line": 680,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"selection request pending\");"
+        },
+        {
+          "line": 695,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.active || !self.ready() { return Err(\"workspace inactive\"); }"
+        },
+        {
+          "line": 697,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.has(Method::Status) { return Err(\"startup project pending\"); }"
+        },
+        {
+          "line": 702,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.has_current_list_request() { return Err(\"session list pending\"); }"
+        },
+        {
+          "line": 744,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.explicit_open != Some(self.revision) { return false; }"
+        },
+        {
+          "line": 749,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_resume() { return false; }"
+        },
+        {
+          "line": 762,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let target = self.sidebar_route_target(route).cloned().ok_or(\"unknown session route\")?;"
+        },
+        {
+          "line": 763,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.local_selection_available() { return Err(\"workspace inactive\"); }"
+        },
+        {
+          "line": 777,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.local_selection_available() { return Err(\"workspace inactive\"); }"
+        },
+        {
+          "line": 800,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.is_unallocated_route(route) || self.drafts.get(route).is_some_and(|t| t.cwd != cwd) { return false; }"
+        },
+        {
+          "line": 805,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.route() == Some(route) { return false; }"
+        },
+        {
+          "line": 817,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"new conversation unavailable\");"
+        },
+        {
+          "line": 837,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"draft mode choice unavailable\");"
+        },
+        {
+          "line": 844,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.revision = self.revision.checked_add(1).filter(|v| *v <= SAFE_INTEGER).ok_or(\"selection space exhausted\")?;"
+        },
+        {
+          "line": 887,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.tool_images.retire();"
+        },
+        {
+          "line": 962,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"allocated draft no longer selected\");"
+        },
+        {
+          "line": 967,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.available() { return Err(\"allocated draft no longer selected\"); }"
+        },
+        {
+          "line": 993,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let selection = self.selection().ok_or(\"no selected session\")?;"
+        },
+        {
+          "line": 1017,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "self.visibility = self.visibility.checked_add(1).ok_or(\"visibility space exhausted\")?;"
+        },
+        {
+          "line": 1036,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.owner.borrow_mut().request_shutdown();"
+        },
+        {
+          "line": 1116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let scope = pending.scope.as_ref().ok_or(\"no history selection\")?;"
+        },
+        {
+          "line": 1117,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let browser = self.history.get_mut(&scope.route).ok_or(\"no history target\")?;"
+        },
+        {
+          "line": 1121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 1179,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.available() { return Err(\"workspace inactive\"); }"
+        },
+        {
+          "line": 1180,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if matches!(&action, HistoryAction::Continue) { return Err(\"history continuation owned by current read\"); }"
+        },
+        {
+          "line": 1183,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"history anchor unavailable\");"
+        },
+        {
+          "line": 1185,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let scope = self.selected.clone().filter(|scope| scope.revision == self.revision).ok_or(\"no selected session\")?;"
+        },
+        {
+          "line": 1187,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let target = scope.target.history_target().ok_or(\"no history target\")?;"
+        },
+        {
+          "line": 1188,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let browser = self.history.get_mut(&scope.route).filter(|b| b.target() == &target).ok_or(\"no history target\")?;"
+        },
+        {
+          "line": 1195,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 1222,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() { return Err(\"interactive selection unavailable\"); }"
+        },
+        {
+          "line": 1256,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_approve_trust() { return Err(\"trust approval unavailable\"); }"
+        },
+        {
+          "line": 1263,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_resume() { return Err(\"resume unavailable\"); }"
+        },
+        {
+          "line": 1264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let scope = self.selection().ok_or(\"no selected session\")?;"
+        },
+        {
+          "line": 1275,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() || self.session_path().is_none() { return Err(\"runtime selection unavailable\"); }"
+        },
+        {
+          "line": 1303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !matches!(params[\"operation\"].as_str(), Some(\"plan.set\" | \"yolo.set\")) { return false; }"
+        },
+        {
+          "line": 1305,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& params[\"target\"] == s.target.wire(s.revision)) else { return false; };"
+        },
+        {
+          "line": 1306,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(backend) = params[\"args\"][\"expectedBackendId\"].as_str().filter(|id| !id.is_empty()) else { return false; };"
+        },
+        {
+          "line": 1315,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight)) { return None; }"
+        },
+        {
+          "line": 1320,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.admission.selected || !self.owns_plan_mutation(&flight) { return None; }"
+        },
+        {
+          "line": 1329,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let scope = self.selected.clone().ok_or(\"no selected session\")?;"
+        },
+        {
+          "line": 1330,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let backend = self.live.as_ref().ok_or(\"runtime identity unavailable\")?.backend.clone();"
+        },
+        {
+          "line": 1346,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"send unavailable\");"
+        },
+        {
+          "line": 1348,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if desktop_command(&draft.text) { return Err(\"desktop command requires its native action\"); }"
+        },
+        {
+          "line": 1350,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"empty draft\");"
+        },
+        {
+          "line": 1369,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_stop() { return Err(\"stop unavailable\"); }"
+        },
+        {
+          "line": 1438,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if response.connection_epoch != self.epoch { return None; }"
+        },
+        {
+          "line": 1456,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if connection_epoch != self.epoch { return None; }"
+        },
+        {
+          "line": 1475,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| scope.target.session_path.is_none() || self.waiting_send() { return None; }"
+        },
+        {
+          "line": 1484,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.hydrate(&value, true) { return None; }"
+        },
+        {
+          "line": 1506,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.ready() { return None; }"
+        },
+        {
+          "line": 1512,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.running_paths.as_ref() == Some(&paths) { return None; }"
+        },
+        {
+          "line": 1525,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.ready() { return None; }"
+        },
+        {
+          "line": 1538,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1540,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.as_array().is_some_and(Vec::is_empty) { return None; }"
+        },
+        {
+          "line": 1605,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(mpsc::TryRecvError::Empty) => return false,"
+        },
+        {
+          "line": 1670,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Err(stale) => { self.drop_history(stale); return None; }"
+        },
+        {
+          "line": 1851,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 1926,
+          "kinds": [
+            "latch"
+          ],
+          "text": "if Some(&flight.scope) == selected && flight.backend != source.backend { flight.retired = true; }"
+        },
+        {
+          "line": 1941,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| value[\"parentToolCallId\"].as_str().is_some_and(|id| !id.is_empty()) { return false; }"
+        },
+        {
+          "line": 1953,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() || value[\"parentToolCallId\"].as_str().is_some_and(|id| !id.is_empty()) { return false; }"
+        },
+        {
+          "line": 1961,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(path) = metadata[\"sessionPath\"].as_str().filter(|p| !p.contains('\\0') && Path::new(p).is_absolute()) else { return false; };"
+        },
+        {
+          "line": 1962,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(mut source) = live_source(metadata) else { return false; };"
+        },
+        {
+          "line": 1968,
+          "kinds": [
+            "reject"
+          ],
+          "text": "} { return false; }"
+        },
+        {
+          "line": 1983,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1988,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if source.revision <= old.revision { return false; }"
+        },
+        {
+          "line": 2005,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.live.as_ref().is_some_and(|old| source.revision < old.revision) { return false; }"
+        },
+        {
+          "line": 2012,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.live.as_ref().is_some_and(|old| source.revision <= old.revision) { return false; }"
+        },
+        {
+          "line": 2113,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let mut rows = session_rows(value, &self.cwd).ok_or(\"invalid session list\")?;"
+        },
+        {
+          "line": 2210,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value[\"cwd\"].as_str()? != cwd { return None; }"
+        },
+        {
+          "line": 2223,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() || !Path::new(path).is_absolute() || !belongs || !seen.insert(path) { return None; }"
+        },
+        {
+          "line": 2264,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| value[\"target\"] != scope.target.wire(scope.revision) || value[\"intentRevision\"].as_u64() != Some(ticket) { return None; }"
+        },
+        {
+          "line": 2277,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| info[\"sessionId\"].as_str() != scope.target.session_id.as_deref() { return None; }"
+        },
+        {
+          "line": 2284,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if scope.target.session_path.is_some() { return false; }"
+        },
+        {
+          "line": 2285,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (Some(path), Some(id)) = (value[\"sessionPath\"].as_str(), value[\"sessionId\"].as_str()) else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/catalog_navigation.rs",
+      "lines": 544,
+      "sha256": "de48155f93a1041b345640c615792191368fcc01cc668c01cfa373a712ae7a59",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 544,
+      "candidates": [
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if target.cwd != self.cwd || target.session_path.is_none() { return None; }"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !target.valid() || !Path::new(&target.cwd).is_absolute() { return None; }"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "&& row.target.session_path.as_ref() == Some(path) && row.target != *target) { return None; }"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"catalog source unavailable\");"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let route = self.catalog_route(&target).ok_or(\"invalid catalog route\")?;"
+        },
+        {
+          "line": 102,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let revision = self.revision.checked_add(1).filter(|n| *n < SAFE_INTEGER).ok_or(\"selection space exhausted\")?;"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "latch"
+          ],
+          "text": "flight.retired = true;"
+        },
+        {
+          "line": 152,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        },
+        {
+          "line": 191,
+          "kinds": [
+            "reject",
+            "lifetime"
+          ],
+          "text": "let visibility = self.visibility.checked_add(1).ok_or(\"visibility space exhausted\")?;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/display_recovery.rs",
+      "lines": 43,
+      "sha256": "d76e142579c6accada61292a7cf650be7e9e620148306d23eb89524e45701f07",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 43,
+      "candidates": [
+        {
+          "line": 34,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !self.history().is_some_and(|history| history.loaded() && !history.pending()) { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/draft_start.rs",
+      "lines": 291,
+      "sha256": "41fdc3cdb4bce1885efdadbb0bc9435152144a139402d307af7c227931cc51c6",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 5,
+      "start": 1,
+      "end": 291,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 29,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 50,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"new draft intent unavailable\");"
+        },
+        {
+          "line": 114,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(mode) = self.current_mode() else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/history_live.rs",
+      "lines": 1658,
+      "sha256": "3308cc8e10992d83a1d4597338564ca114301a96a0ec7b96321c5a3875970669",
+      "excluded": null,
+      "inlineTestSpans": 5,
+      "candidateSites": 36,
+      "start": 1,
+      "end": 1658,
+      "candidates": [
+        {
+          "line": 169,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "projection.retire();"
+        },
+        {
+          "line": 194,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some((projection, _)) = &mut self.live { projection.retire(); }"
+        },
+        {
+          "line": 303,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !self.disk.adopt_context_preview(ticket, &work.disk) { return false; }"
+        },
+        {
+          "line": 321,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.verified(self.scope.connection, self.scope.selection).is_err() { return Err(index); }"
+        },
+        {
+          "line": 325,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.live_dirty || !self.active || self.closed { return None; }"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(work) = work else { return false; };"
+        },
+        {
+          "line": 337,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 544,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.active || self.closed || call.status != ToolStatus::Succeeded || call.name == \"pion_generate_image\" { return None; }"
+        },
+        {
+          "line": 549,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| receipt.tool_name.as_deref().is_some_and(|name| name != call.name.as_str()) { return None; }"
+        },
+        {
+          "line": 558,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.active || self.closed || !matches!(id, EntryId::Sdk(_)) { return None; }"
+        },
+        {
+          "line": 560,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.disk.image_page_ticket() != Some(images.page_ticket) { return None; }"
+        },
+        {
+          "line": 572,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.disk.history_turn_file_changes().is_empty() { return None; }"
+        },
+        {
+          "line": 613,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.published[index].id != turn.tail { return None; }"
+        },
+        {
+          "line": 616,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !turn.closed_by_user && (self.disk.can_newer() || !(latest_settled || followed_by_sdk_user)) { return None; }"
+        },
+        {
+          "line": 631,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::Stale);"
+        },
+        {
+          "line": 645,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(LiveError::InvalidSource);"
+        },
+        {
+          "line": 647,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let backend = id(&info[\"liveState\"][\"backendId\"]).ok_or(LiveError::InvalidSource)?;"
+        },
+        {
+          "line": 706,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (projection, chat) = self.live.as_mut().ok_or(LiveError::InvalidSource)?;"
+        },
+        {
+          "line": 741,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if event[\"type\"] != \"message_update\" || event[\"assistantMessageEvent\"][\"type\"] != \"text_delta\" { return false; }"
+        },
+        {
+          "line": 742,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if freeze_rows { return false; }"
+        },
+        {
+          "line": 757,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some((_, chat)) = &self.live else { return false; };"
+        },
+        {
+          "line": 758,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(key) = chat.render_key(id) else { return false; };"
+        },
+        {
+          "line": 759,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(&slot) = self.published_live.get(&key) else { return false; };"
+        },
+        {
+          "line": 760,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(live) = chat.entries().iter().find(|row| &row.id == id) else { return false; };"
+        },
+        {
+          "line": 761,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(published) = self.published.get_mut(slot) else { return false; };"
+        },
+        {
+          "line": 762,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if live.role != Role::Assistant || published.role != live.role { return false; }"
+        },
+        {
+          "line": 821,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 841,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if pages.iter().all(|p| !p.has_physical_entries() && p.matches.is_empty()) { return false; }"
+        },
+        {
+          "line": 844,
+          "kinds": [
+            "reject"
+          ],
+          "text": "else { return false; };"
+        },
+        {
+          "line": 944,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if entry.role != Role::User { return None; }"
+        },
+        {
+          "line": 957,
+          "kinds": [
+            "reject"
+          ],
+          "text": "(None, None) => return None,"
+        },
+        {
+          "line": 1097,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if conflicts.contains(&call.call_id) { return None; }"
+        },
+        {
+          "line": 1134,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| disk.is_error.zip(live.is_error).is_some_and(|(a, b)| a != b) { return None; }"
+        },
+        {
+          "line": 1235,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if dup_entries.contains(sdk.as_str()) || pos.is_some_and(|p| p >= total) { return None; }"
+        },
+        {
+          "line": 1239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if id(&entries?.get(offset)?[\"id\"]) != Some(sdk.as_str()) { return None; }"
+        },
+        {
+          "line": 1244,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if input.is_none() && !probes.sdk.contains(sdk.as_str()) { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/history_transport.rs",
+      "lines": 95,
+      "sha256": "5793c3aeadcee8a6ea95f8bffcd1a7462936f91ade1f7d619ed062bf76d631ba",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 2,
+      "start": 1,
+      "end": 95,
+      "candidates": [
+        {
+          "line": 63,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "let next = browser.transport_ticket().checked_add(1).filter(|ticket| *ticket <= SAFE_INTEGER);"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let request = next.ok_or(\"history ticket space exhausted\").and_then(|ticket| browser.load_continuation(ticket));"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/queue_edit.rs",
+      "lines": 245,
+      "sha256": "d9e30eafe69d0ee667fcdc148bcff5bc7a800b39992287e2da0a3e66e7891db3",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 245,
+      "candidates": [
+        {
+          "line": 6,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_EDITS: usize = 8;"
+        },
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if value.as_object()?.len() != 2 { return None; }"
+        },
+        {
+          "line": 77,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& self.queue_edit.retained.len() < MAX_EDITS"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"当前无法取回排队消息\");"
+        },
+        {
+          "line": 85,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let path = self.session_path().ok_or(\"排队消息所属会话未确认\")?;"
+        },
+        {
+          "line": 88,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"排队消息来源已变更\");"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() || self.mutation_pending() { return None; }"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let target = self.retry_edit_target(original).ok_or(\"原排队取回归属尚未确认\")?;"
+        },
+        {
+          "line": 116,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.mutation_pending() { return None; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/queue_projection.rs",
+      "lines": 278,
+      "sha256": "7d4f22d9180d1dba5770347a61d65df60fd0f67e146d7d89cc29db5444735900",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 278,
+      "candidates": [
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(sample) = Sample::parse(event, &target.cwd) else { return false; };"
+        },
+        {
+          "line": 99,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 103,
+          "kinds": [
+            "reject"
+          ],
+          "text": "Some(path) if sample.path != path => return false,"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "None if !awaiting_allocation => return false,"
+        },
+        {
+          "line": 121,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if queue[\"nativeFollowUpCount\"].as_u64()? > follow_up.len() as u64 { return None; }"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/queue_remove.rs",
+      "lines": 332,
+      "sha256": "67b88eb64bf1bc3823c7fcd5f7a2c98ffe0714043a164f95dcac88b5a6d5e85f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 332,
+      "candidates": [
+        {
+          "line": 108,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() || self.queue_remove_pending() || self.queue_edit.blocked() { return None; }"
+        },
+        {
+          "line": 112,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.queue_run_fenced(&scope.target, run_id) { return None; }"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.queue_remove_pending() { return Err(\"正在处理排队消息\"); }"
+        },
+        {
+          "line": 139,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.queue_edit.blocked() { return Err(\"请先核对原排队取回结果\"); }"
+        },
+        {
+          "line": 141,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"排队消息所属会话已变更\");"
+        },
+        {
+          "line": 144,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"当前无法发送排队消息\");"
+        },
+        {
+          "line": 146,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let path = self.session_path().ok_or(\"排队消息所属会话未确认\")?;"
+        },
+        {
+          "line": 149,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"排队消息来源已变更或仍待核对\");"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/runtime_state.rs",
+      "lines": 359,
+      "sha256": "dabd0423aade2bc9488a98b601d27544a8a9f06805f6fcae572d501443dec305",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 359,
+      "candidates": [
+        {
+          "line": 79,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(source) = live_source(&info[\"liveState\"]) else { return false; };"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.hydrate_runtime_info(info, true, from_resume) { return false; }"
+        },
+        {
+          "line": 129,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() { return false; }"
+        },
+        {
+          "line": 131,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !scope.target.matches_snapshot(value) || value[\"sessionId\"].as_str() != scope.target.session_id.as_deref() { return false; }"
+        },
+        {
+          "line": 132,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(mut source) = live_source(&value[\"liveState\"]) else { return false; };"
+        },
+        {
+          "line": 133,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(running) = value[\"isStreaming\"].as_bool() else { return false; };"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| (old.backend != source.backend && !observe_streaming)) { return false; }"
+        },
+        {
+          "line": 136,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(browser) = self.history.get_mut(&scope.route) else { return false; };"
+        },
+        {
+          "line": 138,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !projected && (require_projection || !observe_streaming || !value[\"liveState\"][\"events\"].is_array()) { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/status.rs",
+      "lines": 129,
+      "sha256": "be385ac67fd9ee4c94e4b6f70b76f9d975fc7ccc3c86915a75edd0a9cc2530d8",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 11,
+      "start": 1,
+      "end": 129,
+      "candidates": [
+        {
+          "line": 45,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() || (self.live.is_none() && self.prepared_draft().is_none()) { return None; }"
+        },
+        {
+          "line": 51,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.slash_mode_backend().is_none() { return None; }"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Ok(value) = &response.result else { return false; };"
+        },
+        {
+          "line": 65,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(operation @ (\"plan.set\" | \"yolo.set\")) = params[\"operation\"].as_str() else { return false; };"
+        },
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| value[\"target\"] != params[\"target\"] || value[\"intentRevision\"] != params[\"intentRevision\"] { return false; }"
+        },
+        {
+          "line": 68,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(snapshot) = ModeSnapshot::parse(&value[\"payload\"]) else { return false; };"
+        },
+        {
+          "line": 69,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !confirms_mode(operation, &params[\"args\"], &snapshot) || !self.cache_mode_snapshot(&snapshot) { return false; }"
+        },
+        {
+          "line": 76,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !snapshot.active || !self.slash_mode_backend().is_some_and(|(id, _)| id == snapshot.backend_id) { return false; }"
+        },
+        {
+          "line": 81,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(mode) = snapshot.conversation_mode() else { return false; };"
+        },
+        {
+          "line": 94,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.selected_on_host() || self.mutation_pending() || self.busy() { return false; }"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let Some(scope) = self.selection() else { return false; };"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui/src/backend_chat/tool_images.rs",
+      "lines": 268,
+      "sha256": "30373a51b3248bc6b402eb91e509b6882c65128af8d003d90ef3de885ab406a3",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 17,
+      "start": 1,
+      "end": 268,
+      "candidates": [
+        {
+          "line": 55,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(super) fn retire(&mut self) {"
+        },
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.retire();"
+        },
+        {
+          "line": 72,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.tool_images.visible || !self.interactive || !self.panel_active() { return None; }"
+        },
+        {
+          "line": 80,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.tool_images.visible == visible { return false; }"
+        },
+        {
+          "line": 82,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if visible { self.sync_tool_images(); } else { self.tool_images.retire(); }"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if call.status != ToolStatus::Succeeded || call.name != \"pion_generate_image\" { return None; }"
+        },
+        {
+          "line": 97,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let (key, EntryId::Sdk(assistant)) = self.history()?.tool_image_anchor(&call.call_id, result)? else { return None; };"
+        },
+        {
+          "line": 98,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if key != assistant_key { return None; }"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.tool_image_scope().as_ref() != Some(&source.scope) { return None; }"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let binding = self.current_image(source).ok_or(\"tool image source retired\")?;"
+        },
+        {
+          "line": 120,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"tool image result no longer present\");"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(\"tool image preview pending\");"
+        },
+        {
+          "line": 170,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if lane.bindings.get(&anchor).map(|b| &b.source.image) == image.as_ref() { return false; }"
+        },
+        {
+          "line": 173,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "if let Some((image, key)) = image.zip(lane.key.checked_add(1)) {"
+        },
+        {
+          "line": 186,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.tool_images.retire();"
+        },
+        {
+          "line": 228,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if channel != \"pion:native-generated-image\" { return None; }"
+        },
+        {
+          "line": 239,
+          "kinds": [
+            "reject"
+          ],
+          "text": "_ => return None,"
+        }
+      ]
+    }
+  ]
+}

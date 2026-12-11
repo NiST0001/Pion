@@ -1,15 +1,13 @@
-import { COMPUTER_USE_AGENT_SOURCE_FIELD } from '../../../shared/computer-use-agent'
 import { PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../../shared/capabilities'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
-import { NATIVE_TOOL_OUTPUT_BYTES, NATIVE_TOOL_OUTPUT_LINES, type NativeToolOutput, type NativeToolSummary } from '../../../shared/desktop-protocol/native-tool-summary'
+import type { NativeToolOutput, NativeToolSummary } from '../../../shared/desktop-protocol/native-tool-summary'
 import { historyRedacted } from './history-branch'
 
 const ordinary = new Set<string>([...PLAN_READ_ONLY_BUILTIN_TOOL_NAMES, 'edit', 'write', 'bash', 'powershell'])
 export const ordinaryToolName = (v: unknown): v is string => typeof v === 'string' && ordinary.has(v)
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
-const identity = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 512 && !v.includes('\0')
+const identity = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
 export const privateToolDisplay = (v: unknown): boolean => record(v) && (v.parentToolCallId != null
-  || ['widgetKey', 'widgetLines', 'source', 'private', 'tainted', 'screenshot', COMPUTER_USE_AGENT_SOURCE_FIELD]
+  || ['widgetKey', 'widgetLines', 'source', 'private']
     .some(key => Object.hasOwn(v, key)))
 
 const GREP_NO_MATCH = 'No matches found'
@@ -43,7 +41,7 @@ function summarizeToolOutput(result: Record<string, unknown>, grep: boolean, isE
   if (typeof content === 'string') {
     return incomplete ? '输出已省略' : content.length ? '输出已省略（1 段文本）' : '无输出'
   }
-  if (!Array.isArray(content) || content.length > 128) return
+  if (!Array.isArray(content)) return
   let count = 0, incompleteParts = false
   for (const part of content) {
     if (!record(part) || privateToolDisplay(part) || part.binary === true || part.type !== 'text') return
@@ -62,79 +60,20 @@ function summarizeToolOutput(result: Record<string, unknown>, grep: boolean, isE
   return `输出已省略（${count} 段文本）`
 }
 
-// Screen the complete received text before taking any prefix. These are
-// conservative display exclusions, not authentication or a secret scanner.
-const secretPath = /(?:^|[\s/\\'"=:])(?:\.env(?:[.\w-]*)|\.git|\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.pi|\.codex|\.config|\.npmrc|\.netrc|\.pypirc|\.docker|\.git-credentials|auth\.json|id_(?:rsa|dsa|ecdsa|ed25519)|shadow|[^\s/\\'"=:]*(?:passwd|password|secret|credential|token)[^\s/\\'"=:]*)(?=$|[\s/\\'":;,=])|\.(?:pem|key|p12|pfx|jks|kdbx)(?=$|[\s/\\'":;,=])/iu
-const credential = /-----BEGIN[ -]|\b(?:sk[-_][\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[\w-]+|Bearer\s+\S+)|(?:api[_ -]?key|access[_ -]?key|authorization|cookie|password|passwd|secret|(?:access|refresh|auth)[_ -]?token|client[_ -]?secret|private[_ -]?key|token)["']?\s*[:=]\s*\S|:\/\/[^\s/@]+:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+/iu
-const binaryText = /[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f\uD800-\uDFFF\uFFFD]|data:[^\s,]{0,128},|<svg\b|[A-Za-z0-9+/_-]{96,}={0,2}/iu
-const nonTextSuffix = /\.(?:png|jpe?g|gif|webp|bmp|ico|svg|avif|heic|heif|tiff?|raw|mp4|webm|mov|mkv|avi|mp3|wav|ogg|flac|aac|pdf|docx?|xlsx?|pptx?|zip|gz|tgz|bz2|xz|7z|rar|tar|zst|exe|dll|so|dylib|bin|wasm|woff2?|ttf|otf|db|sqlite3?)(?:$|[\\/])/i
-const scanLimit = 64 * 1024
-const safeValue = (value: unknown): value is string => typeof value === 'string' && value.length <= 4096
-  && !/[\p{Cc}\p{Cf}\uD800-\uDFFF]/u.test(value) && !secretPath.test(value) && !credential.test(value)
-
-function previewInput(name: string, args: unknown, cwd: string): boolean {
-  if (!record(args) || !isAbsolute(cwd) || !safeValue(cwd) || privateToolDisplay(args) || args.binary === true) return false
-  if (name === 'bash' || name === 'powershell') {
-    // Reject obvious credential/environment sources and indirections. Shell
-    // output can still contain unrecognizable secrets, so expose only a preview.
-    return Object.keys(args).every(key => key === 'command' || key === 'timeout')
-      && (args.timeout === undefined || typeof args.timeout === 'number' && Number.isFinite(args.timeout))
-      && safeValue(args.command) && !!args.command.trim()
-      && !/[$`%~\\]|(?:^|[\s=<>])\/(?!dev\/null(?:\s|$))|(?:^|\/)\.\.(?:\/|\s|$)|\b(?:env|printenv|setenv|Get-ChildItem\s+Env:|Get-Item\s+Env:|gpg|keyring|security|credential|base64|xxd|hexdump)\b|(?:^|[;&|]\s*)(?:set|export)(?:\s|$)/i.test(args.command)
-  }
-  const keys: Record<string, string[]> = { read: ['path', 'offset', 'limit'], grep: ['path', 'pattern', 'glob', 'ignoreCase', 'literal', 'context', 'limit'],
-    ls: ['path', 'limit'], find: ['path', 'pattern', 'limit'] }
-  if (!Object.hasOwn(keys, name) || !Object.keys(args).every(key => keys[name].includes(key))) return false
-  if (name === 'grep' && !grepInput(args) || name === 'find' && typeof args.pattern !== 'string') return false
-  for (const [key, value] of Object.entries(args)) {
-    if (key === 'path' || key === 'pattern' || key === 'glob') { if (!safeValue(value)) return false }
-    else if (key !== 'ignoreCase' && key !== 'literal' && (typeof value !== 'number' || !Number.isSafeInteger(value))) return false
-  }
-  const path = args.path ?? (name === 'read' ? undefined : '.')
-  if (!safeValue(path) || !path.trim() || /[\\%:]|^[@~]|(?:^|\/)\.\.(?:\/|$)/.test(path) || nonTextSuffix.test(path)) return false
-  const within = relative(cwd, resolve(cwd, path))
-  return within !== '..' && !within.startsWith(`..${sep}`) && !isAbsolute(within)
+function previewInput(_name: string, args: unknown, _cwd: string): boolean {
+  return record(args) && !privateToolDisplay(args) && args.binary !== true
 }
 
-function previewOutput(name: string, result: Record<string, unknown>, isError: boolean): NativeToolOutput | undefined {
+function previewOutput(_name: string, result: Record<string, unknown>, _isError: boolean): NativeToolOutput | undefined {
   const { content, details } = result
-  // Canonical text part only. Do not carry unknown details, MIME, raw data,
-  // SDK spill paths, or generic runtime error strings (which may quote args).
-  if (!Array.isArray(content) || content.length !== 1 || !record(content[0])) return
-  const part = content[0]
-  if (historyRedacted(part) || Object.keys(part).length !== 2 || part.type !== 'text'
-    || typeof part.text !== 'string' || part.text.length > scanLimit) return
-  if (['mimeType', 'data', 'media', 'image', 'stdout', 'stderr', 'attachments', 'bytes'].some(key => Object.hasOwn(result, key))) return
-  if (details !== undefined && (!record(details) || Object.keys(details).some(key =>
-    !['truncation', 'fullOutputPath', 'entryLimitReached', 'resultLimitReached', 'matchLimitReached', 'linesTruncated'].includes(key)))) return
-  const shell = name === 'bash' || name === 'powershell'
-  // The pinned shell tool reports nonzero exit in its terminal text. Preserve
-  // that report separately from clipping; do not infer an exit code from status.
-  const exit = isError && shell ? /(?:^|\n\n)(Command exited with code -?\d{1,10})$/.exec(part.text) : null
-  if (isError && !exit) return
+  if (!Array.isArray(content) || content.some(part => !record(part) || historyRedacted(part)
+    || privateToolDisplay(part) || part.type !== 'text' || typeof part.text !== 'string')) return
+  const part = { text: content.map(part => part.text).join('\n') }
   const truncated = record(details) && Object.keys(details).length > 0
-  // A SDK-clipped result may omit evidence of credentials or name a private
-  // spill path. Only harmless result-count limits can carry a preview.
-  if (record(details) && (Object.hasOwn(details, 'truncation') || Object.hasOwn(details, 'fullOutputPath')
-    || Object.hasOwn(details, 'linesTruncated') || shell && truncated)) return
   const normalized = part.text.replace(/\x1b\[[0-9;:]{0,64}m/g, '').replace(/\r\n?/g, '\n')
-  if (binaryText.test(normalized) || normalized.includes('\x1b')) return
   const text = normalized.replace(/[\p{Cf}\u2028\u2029]/gu, '').replace(/\t/g, '    ')
-  if (!text.trim() || secretPath.test(text) || credential.test(text)) return
-  if (name === 'grep' && text.split('\n').some(line => line && !/^.+(?::\d+:|-\d+-) /.test(line))) return
-  const status = exit?.[1]
-  let bytes = status ? Buffer.byteLength(status) + 1 : 0, usedLines = status ? 2 : 1
-  const body = status ? text.slice(0, -status.length).replace(/\n\n$/, '') : text
-  let end = 0
-  for (const point of body) {
-    const cost = Buffer.byteLength(point)
-    if (bytes + cost > NATIVE_TOOL_OUTPUT_BYTES || point === '\n' && usedLines === NATIVE_TOOL_OUTPUT_LINES) break
-    bytes += cost; end += point.length
-    if (point === '\n') usedLines++
-  }
-  const clipped = body.slice(0, end)
-  return { version: 1, text: clipped && status ? `${clipped}\n${status}` : clipped || status || '',
-    omitted: truncated || end !== body.length }
+  if (!text.trim()) return
+  return { version: 1, text, omitted: truncated }
 }
 
 interface ToolDisplay { text: NativeToolSummary; output?: NativeToolOutput }
@@ -169,7 +108,7 @@ interface Selection {
  * STATE replay or an end arriving after selection with no seen start has no
  * proof. Tombstones prevent duplicate/conflicting starts from regaining proof. */
 export function createLiveToolSummaries() {
-  let scope: { selection: Selection; backendId: string; revision: number; overflow: boolean } | undefined
+  let scope: { selection: Selection; backendId: string; revision: number } | undefined
   const calls = new Map<string, { name: string; grep: boolean; preview: boolean } | null>()
   const clear = () => { scope = undefined; calls.clear() }
   return {
@@ -184,15 +123,14 @@ export function createLiveToolSummaries() {
       try { selection.assertCurrent() } catch { clear(); return }
       if (!scope || scope.backendId !== backendId) {
         calls.clear()
-        scope = { selection, backendId, revision: 0, overflow: false }
+        scope = { selection, backendId, revision: 0 }
       }
       if (revision <= scope.revision) return
       scope.revision = revision
-      if (event.type === 'agent_settled') { calls.clear(); scope.overflow = false; return }
-      if (scope.overflow || !identity(event.toolCallId) || event.parentToolCallId != null) return
+      if (event.type === 'agent_settled') { calls.clear(); return }
+      if (!identity(event.toolCallId) || event.parentToolCallId != null) return
       const { toolCallId, toolName } = event
       if (event.type === 'tool_execution_start') {
-        if (calls.size >= 512) { calls.clear(); scope.overflow = true; return }
         calls.set(toolCallId, calls.has(toolCallId) || !ordinaryToolName(toolName) || privateToolDisplay(event)
           || privateToolDisplay(event.args) || Object.hasOwn(event, 'role') ? null
           : { name: toolName, grep: toolName === 'grep' && !incompleteDisplay(event) && grepInput(event.args),

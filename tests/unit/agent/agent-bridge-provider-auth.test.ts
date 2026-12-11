@@ -46,10 +46,10 @@ afterEach(async () => {
 
 describe('AgentBridge provider authentication', () => {
   it.each(['prompt', 'steering', 'control', 'completion', 'checkpoint-create', 'checkpoint-refresh', 'queue', 'interaction', 'run'])
-  ('holds provider mutation behind the actual %s receipt even when busy is false', async (kind) => {
+  ('keeps unrelated actual %s receipts while changing provider credentials', async (kind) => {
     const root = await mkdtemp(join(tmpdir(), 'pion-provider-idle-'))
     roots.push(root)
-    const service = { logout: vi.fn(), invalidate: vi.fn() } as unknown as ProviderAuthService
+    const service = { logout: vi.fn(), invalidate: vi.fn(), listProviders: vi.fn().mockResolvedValue([]) } as unknown as ProviderAuthService
     const bridge = new AgentBridge(new RunStore(join(root, 'runs.json')), undefined,
       new ProviderConfigStore(join(root, 'agent')), service)
     const backend = { key: 'retained', cwd: root, client: {}, phase: 'running', busy: false, compacting: false,
@@ -66,8 +66,9 @@ describe('AgentBridge provider authentication', () => {
     const internals = bridge as unknown as { backendPool: BackendPool; capabilityHasPendingInteraction(backend: BackendRecord): boolean }
     internals.backendPool.add(backend)
     if (kind === 'interaction') vi.spyOn(internals, 'capabilityHasPendingInteraction').mockReturnValue(true)
-    await expect(bridge.logoutModelProvider('openai')).rejects.toThrow('会话正在运行')
-    expect(service.logout).not.toHaveBeenCalled()
+    await expect(bridge.logoutModelProvider('openai')).resolves.toEqual([])
+    expect(service.logout).toHaveBeenCalledOnce()
+    expect(internals.backendPool.get('retained')).toBe(backend)
     expect((bridge as unknown as { providerMutationInFlight: boolean }).providerMutationInFlight).toBe(false)
   })
 

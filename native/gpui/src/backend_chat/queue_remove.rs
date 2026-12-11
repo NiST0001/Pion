@@ -22,6 +22,7 @@ impl QueueRemoveTarget {
 #[derive(Default)]
 pub(super) struct QueueMutation {
     pending: Option<PendingMutation>,
+    parked: std::collections::BTreeMap<u64, PendingMutation>,
     pub(super) notice: Option<(&'static str, QueueRemoveTarget)>,
     fences: Vec<MutationFence>,
 }
@@ -61,10 +62,8 @@ impl MutationFence {
 enum Outcome { Applied, Rejected, Unknown, NotSubmitted }
 
 impl Outcome {
-    fn requires_absence(self, method: Method) -> bool {
-        // A retained row can clear a rejected attempt or an unknown removal.
-        // For an unknown send, retention alone says nothing about dispatch.
-        self == Self::Applied || (method == Method::QueueSend && self == Self::Unknown)
+    fn requires_absence(self, _method: Method) -> bool {
+        self == Self::Applied
     }
 
     fn notice(self, method: Method) -> &'static str {
@@ -105,13 +104,14 @@ impl BackendChat {
 
     /// `index` is absolute in `queue_lines()`, including native and steering rows.
     pub fn queue_remove_target(&self, index: usize) -> Option<QueueRemoveTarget> {
-        if !self.selected_on_host() || self.queue_remove_pending() || self.queue_edit.blocked() { return None; }
+        if !self.selected_on_host() || self.queue_remove_pending() { return None; }
         let scope = self.selection()?;
         let backend = self.queue_backend().filter(|id| !id.trim().is_empty())?;
         let (revision, run_id) = self.queue.row_identity(self.session_path()?, backend, index)?;
         if self.queue_run_fenced(&scope.target, run_id) { return None; }
-        Some(QueueRemoveTarget { epoch: self.epoch, scope: scope.clone(), backend: backend.to_owned(),
-            revision, run_id: run_id.to_owned() })
+        let target = QueueRemoveTarget { epoch: self.epoch, scope: scope.clone(), backend: backend.to_owned(),
+            revision, run_id: run_id.to_owned() };
+        (!self.queue_edit.blocks_target(&target)).then_some(target)
     }
 
     /// Send eligibility is separate from the row capability. Bridge chooses
@@ -123,7 +123,7 @@ impl BackendChat {
     fn queue_send_gates_ready(&self) -> bool {
         self.admission.ready() && self.session_path().is_some()
             && self.queue_backend().is_some_and(|id| !id.trim().is_empty())
-            && !self.mutation_pending()
+            && !self.runtime_rpc_in_flight() && !self.trust_pending_for_project()
     }
 
     pub fn send_queued(&mut self, target: &QueueRemoveTarget) -> Result<u64, &'static str> {
@@ -136,7 +136,7 @@ impl BackendChat {
 
     fn mutate_queued(&mut self, method: Method, target: &QueueRemoveTarget) -> Result<u64, &'static str> {
         if self.queue_remove_pending() { return Err("正在处理排队消息"); }
-        if self.queue_edit.blocked() { return Err("请先核对原排队取回结果"); }
+        if self.queue_edit.blocks_target(target) { return Err("请先核对原排队取回结果"); }
         if !self.selected_on_host() || !self.current_queue_scope(target) {
             return Err("排队消息所属会话已变更");
         }
@@ -149,13 +149,18 @@ impl BackendChat {
             return Err("排队消息来源已变更或仍待核对");
         }
         let ticket = self.request(method, target.params(), Some(target.scope.clone()))?;
+        if let Some(old) = self.queue_remove.pending.take() { self.queue_remove.parked.insert(old.ticket, old); }
         self.queue_remove.pending = Some(PendingMutation { ticket, method, target: target.clone() });
         self.queue_remove.notice = None;
         Ok(ticket)
     }
 
     /// Owner-wide actual mutation slot, independent of panel visibility.
-    pub fn queue_remove_pending(&self) -> bool { self.queue_remove.pending.is_some() || self.queue_edit.in_flight() }
+    pub fn queue_remove_pending(&self) -> bool {
+        self.queue_remove.pending.iter().chain(self.queue_remove.parked.values())
+            .any(|flight| self.selection().is_some_and(|s| s.target == flight.target.scope.target))
+            || self.current_queue_edit_pending()
+    }
 
     pub fn queue_remove_notice(&self) -> Option<&'static str> {
         let (notice, target) = self.queue_remove.notice.as_ref()?;
@@ -176,8 +181,12 @@ impl BackendChat {
     pub(super) fn finish_queue_mutation(&mut self, ticket: u64, method: Method, value: Option<&Value>,
         current: bool, not_submitted: bool)
     {
-        if !self.queue_remove.pending.as_ref().is_some_and(|p| p.ticket == ticket && p.method == method) { return; }
-        let PendingMutation { target, .. } = self.queue_remove.pending.take().unwrap();
+        let pending = if self.queue_remove.pending.as_ref().is_some_and(|p| p.ticket == ticket && p.method == method) {
+            self.queue_remove.pending.take()
+        } else if self.queue_remove.parked.get(&ticket).is_some_and(|p| p.method == method) {
+            self.queue_remove.parked.remove(&ticket)
+        } else { None };
+        let Some(PendingMutation { target, .. }) = pending else { return; };
         let (outcome, publishable) = if not_submitted { (Outcome::NotSubmitted, true) }
             else { mutation_receipt(method, &target, value) };
         let refresh = self.same_runtime(&target.scope.target)
@@ -188,8 +197,10 @@ impl BackendChat {
         if outcome != Outcome::NotSubmitted {
             // Only a post-settlement scoped metadata read may clear this fence.
             // The mutation receipt itself never updates the queue or retries.
-            self.queue_remove.fences.push(MutationFence { target, after_ticket: self.tickets.get(),
-                method, require_absence: outcome.requires_absence(method) });
+            if outcome == Outcome::Applied {
+                self.queue_remove.fences.push(MutationFence { target, after_ticket: self.tickets.get(),
+                    method, require_absence: outcome.requires_absence(method) });
+            }
             if refresh { self.refresh_state_now(); }
         }
     }
@@ -245,13 +256,13 @@ mod tests {
     }
 
     #[test]
-    fn unknown_send_fence_requires_post_settlement_scoped_absence() {
+    fn only_applied_mutations_require_post_settlement_scoped_absence() {
         let target = target();
         let scope = target.scope.target.clone();
         for (method, outcome, retained_reconciles) in [
             (Method::QueueRemove, Outcome::Unknown, true), (Method::QueueRemove, Outcome::Applied, false),
             (Method::QueueSend, Outcome::Rejected, true), (Method::QueueSend, Outcome::Applied, false),
-            (Method::QueueSend, Outcome::Unknown, false),
+            (Method::QueueSend, Outcome::Unknown, true),
         ] {
             let fence = MutationFence { target: target.clone(), after_ticket: 12,
                 method, require_absence: outcome.requires_absence(method) };
@@ -310,13 +321,13 @@ mod tests {
         chat.handle_event(response(1, Method::QueueSend, Err("operation-failed".into())));
         assert!(!chat.mutation_pending());
         assert!(chat.queue_remove.notice.is_none());
-        assert!(chat.queue_run_fenced(&target.scope.target, &target.run_id));
+        assert!(!chat.queue_run_fenced(&target.scope.target, &target.run_id));
         assert_eq!(chat.tickets.get(), 1); // Dormant owner; no follow-up submission.
 
         arm(&mut chat, 2, Method::QueueSend, &target);
         chat.handle_event(response(2, Method::QueueSend, Err("operation-busy".into())));
         assert!(!chat.mutation_pending());
-        assert_eq!(chat.queue_remove.fences.len(), 1); // Only the ambiguous send fenced.
+        assert!(chat.queue_remove.fences.is_empty()); // Settled unknown outcomes leave the next explicit action available.
 
         arm(&mut chat, 3, Method::QueueRemove, &target);
         assert_eq!(chat.send_queued(&target), Err("正在处理排队消息"));

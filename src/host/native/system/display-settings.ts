@@ -1,40 +1,51 @@
 import * as fs from 'node:fs/promises'
-import { constants, lstatSync, type BigIntStats } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { settleJsonQueue, writeAtomicJson } from '../../../main/atomic-json-file'
 import { SessionDiscovery } from '../../../main/agent/session-discovery'
 import { isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ThemeId } from '../../../shared/theme'
 import { isDeepStrictEqual } from 'node:util'
-import { parseNativeDockEdit, NATIVE_DISPLAY_LIMITS, parseNativeDisplayDocument, projectRendererDisplay, nativeDisplayResponse, type NativeDisplayResponse } from '../../../shared/native-display-settings'
+import { parseNativeDockEdit, parseNativeDisplayDocument, projectRendererDisplay, nativeDisplayResponse, type NativeDisplayResponse } from '../../../shared/native-display-settings'
 import { isNativeDisplayPath, parseNativeDisplayReadParams, parseNativeDisplayCollectionsParams, parseNativeDisplayFavoriteSetParams,
   type NativeDisplayFavoriteTarget } from '../../../shared/desktop-protocol/native-display-settings'
-import type { NativeDisplayDocument } from '../../../shared/native-display-settings'
+import type { NativeDisplayDocument, NativeDisplayPreferences } from '../../../shared/native-display-settings'
 
-// Transport fragments retain array order; the GUI merges only after all pages arrive.
-function sortTransport(entries: NativeDisplayDocument['sort']): NativeDisplayDocument['sort'] {
-  const output: NativeDisplayDocument['sort'] = []
-  for (const entry of entries) {
-    const fragment = (values: string[], cwd?: string) => {
-      const make = (paths: string[]) => ({ key: entry.key, order: cwd === undefined ? paths : { [cwd]: paths } })
-      let paths: string[] = []
-      for (const value of values) {
-        if (Buffer.byteLength(JSON.stringify(make([...paths, value])), 'utf8') > 16 * 1024) {
-          if (paths.length) { output.push(make(paths)); paths = [] }
-          if (Buffer.byteLength(JSON.stringify(make([value])), 'utf8') > 16 * 1024) throw new Error('Display sort field exceeds transport budget')
-        }
-        paths.push(value)
-      }
-      if (paths.length || values.length === 0) output.push(make(paths))
-    }
-    if (Array.isArray(entry.order)) fragment(entry.order)
-    else if (!Object.keys(entry.order).length) output.push({ key: entry.key, order: {} })
-    else for (const [cwd, values] of Object.entries(entry.order)) fragment(values, cwd)
+export function parseNativeDisplayPreferencesPatch(raw: unknown): NativeDisplayPreferences {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid display preferences')
+  const patch = raw as Record<string, unknown>
+  if (!Object.keys(patch).length) throw new Error('Empty display preferences patch')
+  for (const [key, value] of Object.entries(patch)) {
+    const valid = key === 'showDuration' || key === 'showCost' ? typeof value === 'boolean'
+      : key === 'historyNavGap' ? typeof value === 'number' && Number.isFinite(value) && value >= 2 && value <= 16
+      : key === 'historyNavMaxVisible' ? typeof value === 'number' && Number.isInteger(value) && value >= 8 && value <= 120
+      : key === 'sessionPreviewDensity' && ['compact', 'comfortable', 'detailed'].includes(value as string)
+    if (!valid) throw new Error('Invalid display preference field')
   }
-  return output
+  return { ...patch } as NativeDisplayPreferences
 }
-const stamp = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.size === b.size
-  && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
+const preferenceKeys = ['showDuration', 'showCost', 'historyNavGap', 'historyNavMaxVisible', 'sessionPreviewDensity'] as const
+function storedPreferences(document: NativeDisplayDocument): Record<string, unknown> {
+  if (!Object.hasOwn(document, 'nativePreferencesV1')) return {}
+  const raw = document.nativePreferencesV1
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid native preferences')
+  return raw as Record<string, unknown>
+}
+function preferenceResponse(response: NativeDisplayResponse, document?: NativeDisplayDocument): NativeDisplayResponse {
+  if (!document) return response
+  const stored = storedPreferences(document)
+  const known = Object.fromEntries(preferenceKeys.filter(key => Object.hasOwn(stored, key)).map(key => [key, stored[key]]))
+  return { ...response, preferences: { ...response.preferences,
+    ...(Object.keys(known).length ? parseNativeDisplayPreferencesPatch(known) : {}) } }
+}
+
+function assertDisplaySource(file: string, expected: string | undefined): void {
+  let actual: string | undefined
+  try { actual = readFileSync(file, 'utf8') } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  if (actual !== expected) throw new Error('Display file changed; reload before saving')
+}
 /** Fresh discovery for a mutation: cached sidebar rows and route IDs are display evidence only. */
 export async function verifyNativeDisplayFavoriteTarget(agentDir: string, { cwd, sessionPath }: NativeDisplayFavoriteTarget): Promise<void> {
   const sessions = await new SessionDiscovery(() => agentDir).list(cwd)
@@ -67,26 +78,22 @@ function favoriteOverrides(document?: NativeDisplayDocument): Map<string, Favori
 export class NativeDisplaySettingsStore {
   private retired = false
   private snapshot: { id: string; display: NativeDisplayResponse; favorites: string[]; sort: NativeDisplayDocument['sort'];
-    document?: NativeDisplayDocument; stamp?: BigIntStats; overrides: Map<string, FavoriteOverride>;
+    document?: NativeDisplayDocument; source?: string; overrides: Map<string, FavoriteOverride>;
     scoped?: { id: string; cwd: string; paths: string[] } } | undefined
   private writable = false
   private tail: Promise<void> = Promise.resolve()
   private closing: Promise<void> | undefined
-  private unknown: { error: unknown; handle: fs.FileHandle; close: Promise<void> } | undefined
   constructor(private readonly file: string, private readonly io: typeof fs = fs,
     private readonly readTheme?: () => Promise<ThemeId | null>) {}
   retire(): void { this.retired = true; this.snapshot = undefined }
   shutdown(): Promise<void> {
     this.retire()
-    return this.closing ??= this.tail.then(() => { if (this.unknown) throw this.unknown.error })
+    return this.closing ??= this.tail
   }
   read(raw: unknown, assertOwned: () => void | Promise<void>): Promise<NativeDisplayResponse> {
     if (this.retired) return Promise.reject(new Error('Native display store retired'))
     try { parseNativeDisplayReadParams(raw) } catch (error) { return Promise.reject(error) }
-    const current = async () => {
-      if (this.unknown) throw this.unknown.error
-      await assertOwned()
-    }
+    const current = async () => { await assertOwned() }
     const decorate = async (response: NativeDisplayResponse): Promise<NativeDisplayResponse> => {
       if (!this.readTheme) return response
       await current()
@@ -99,61 +106,29 @@ export class NativeDisplaySettingsStore {
       await current()
       this.writable = false
       let document: NativeDisplayDocument | undefined
-      const publish = async (response: NativeDisplayResponse, identity?: BigIntStats) => {
-        const display = await decorate(response)
+      const publish = async (response: NativeDisplayResponse, source?: string) => {
+        const display = await decorate(preferenceResponse(response, document))
         await current()
         // An admitted read may settle during shutdown. Return its read-only result
         // to its original caller without reviving a retired snapshot or write lease.
         if (this.retired) return display
-        this.snapshot = { id: randomUUID(), display: structuredClone(display), favorites: document?.favorites ?? [], sort: sortTransport(document?.sort ?? []),
-          document, stamp: identity, overrides: favoriteOverrides(document) }
+        this.snapshot = { id: randomUUID(), display: structuredClone(display), favorites: document?.favorites ?? [], sort: structuredClone(document?.sort ?? []),
+          document, source, overrides: favoriteOverrides(document) }
         this.writable = true
         return display
       }
       if (!isAbsolute(this.file) || this.file.includes('\0')) throw new Error('Explicit native display file required')
-      let before: BigIntStats
-      try { before = await this.io.lstat(this.file, { bigint: true }) }
-      catch (error) {
+      let source: string
+      try { source = await this.io.readFile(this.file, 'utf8') } catch (error) {
         await current()
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return publish(nativeDisplayResponse())
         throw error
       }
-      if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || before.size > BigInt(NATIVE_DISPLAY_LIMITS.fileBytes)) throw new Error('Invalid native display file/budget')
       await current()
-      const handle = await this.io.open(this.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-      let response: NativeDisplayResponse
-      try {
-        await current()
-        const first = await handle.stat({ bigint: true })
-        if (!stamp(before, first) || !first.isFile() || first.nlink !== 1n) throw new Error('Native display read identity changed')
-        // Bounded chunk reads also stop a concurrently growing file at the budget.
-        const chunks: Buffer[] = []
-        let length = 0
-        for (;;) {
-          await current()
-          const buffer = Buffer.alloc(Math.min(64 * 1024, NATIVE_DISPLAY_LIMITS.fileBytes + 1 - length))
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, length)
-          if (!bytesRead) break
-          length += bytesRead
-          if (length > NATIVE_DISPLAY_LIMITS.fileBytes) throw new Error('Native display file exceeds budget')
-          chunks.push(buffer.subarray(0, bytesRead))
-        }
-        const last = await handle.stat({ bigint: true }), after = await this.io.lstat(this.file, { bigint: true })
-        if (!stamp(first, last) || !stamp(last, after) || after.nlink !== 1n || !after.isFile() || BigInt(length) !== last.size) throw new Error('Native display read snapshot changed')
-        await current()
-        document = parseNativeDisplayDocument(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, length)))
-        response = nativeDisplayResponse(document)
-      } finally {
-        const close = Promise.resolve().then(() => handle.close())
-        try { await close } catch (error) {
-          if ((error as { closeUnknown?: unknown })?.closeUnknown === true) this.unknown = { error, handle, close }
-          throw error
-        }
-      }
-      await current()
-      return publish(response, before)
+      document = parseNativeDisplayDocument(source)
+      return publish(nativeDisplayResponse(document), source)
     })
-    this.tail = pending.then(() => undefined, () => undefined)
+    this.tail = settleJsonQueue(pending)
     return pending
   }
   collections(raw: unknown, assertOwned: () => void | Promise<void>): Promise<unknown> {
@@ -161,7 +136,6 @@ export class NativeDisplaySettingsStore {
     let params: ReturnType<typeof parseNativeDisplayCollectionsParams>
     try { params = parseNativeDisplayCollectionsParams(raw) } catch (error) { return Promise.reject(error) }
     const pending = this.tail.then(async () => {
-      if (this.unknown) throw this.unknown.error
       await assertOwned()
       const snapshot = this.snapshot
       if (this.retired || !snapshot) throw new Error('Display read required')
@@ -187,19 +161,49 @@ export class NativeDisplaySettingsStore {
       const result = () => ({ version: 1, kind: params.kind, snapshotId: snapshot.id, offset: params.offset,
         ...(params.kind === 'favorite-paths' ? { cwd: params.cwd } : {}),
         total: source.length, items, nextOffset: params.offset + items.length < source.length ? params.offset + items.length : null })
-      for (const item of source.slice(params.offset, params.offset + params.limit)) {
-        items.push(item)
-        if (Buffer.byteLength(JSON.stringify(result()), 'utf8') > 32 * 1024) {
-          items.pop()
-          if (!items.length) throw new Error('Display collection item exceeds budget')
-          break
-        }
-      }
+      for (const item of source.slice(params.offset, params.offset + params.limit)) items.push(item)
       await assertOwned()
       if (this.retired || this.snapshot !== snapshot) throw new Error('Display snapshot retired')
       return structuredClone(result())
     })
-    this.tail = pending.then(() => undefined, () => undefined)
+    this.tail = settleJsonQueue(pending)
+    return pending
+  }
+
+  patchPreferences(raw: unknown, assertOwned: () => void): Promise<NativeDisplayResponse> {
+    let patch: NativeDisplayPreferences
+    try { patch = parseNativeDisplayPreferencesPatch(raw) } catch (error) { return Promise.reject(error) }
+    // Refresh through the original read lane; a failed read revokes write authority.
+    // Queue the write immediately so layout/favorite edits retain their original order.
+    const refreshed = this.read(JSON.stringify({}), assertOwned)
+    const pending = this.tail.then(async () => {
+      await refreshed
+      const snapshot = this.snapshot
+      const guard = () => {
+        assertOwned()
+        if (this.retired || !this.writable || !snapshot || this.snapshot !== snapshot) throw new Error('Display read required')
+      }
+      guard(); await assertOwned(); guard()
+      const base = snapshot!.document ?? projectRendererDisplay({ version: 1, origin: 'native:profile', entries: [] }).display
+      const previous = storedPreferences(base)
+      const document = { ...base, nativePreferencesV1: { ...previous, ...patch } }
+      await writeAtomicJson(this.file, document, () => {
+        guard()
+        assertDisplaySource(this.file, snapshot!.source)
+      }, snapshot!.source === undefined)
+      // Keep the confirmed theme from the admitted read. A separate theme read
+      // after publication could turn a committed display edit into a read error.
+      const display = preferenceResponse(nativeDisplayResponse(document), document)
+      const themeId = snapshot!.display.themeId
+      snapshot!.document = document
+      snapshot!.display = { ...display, ...(themeId === null ? {} : { state: 'ready' as const, themeId }) }
+      // Match layout writes: a confirmed edit retires the old source.
+      // A fresh read admits the next write and observes any external changes.
+      this.writable = false
+      return structuredClone(snapshot!.display)
+    })
+    this.tail = settleJsonQueue(pending)
+    void pending.catch(() => { this.writable = false })
     return pending
   }
 
@@ -211,7 +215,6 @@ export class NativeDisplaySettingsStore {
       const snapshot = this.snapshot
       const guard = () => {
         assertCurrent()
-        if (this.unknown) throw this.unknown.error
         if (this.retired || !this.writable || !snapshot || this.snapshot !== snapshot) throw new Error('Layout read required')
       }
       guard()
@@ -221,7 +224,6 @@ export class NativeDisplaySettingsStore {
       guard()
       const base = snapshot!.document ?? projectRendererDisplay({ version: 1, origin: 'native:profile', entries: [] }).display
       const document = { ...base, nativeDockV1: next }
-      if (Buffer.byteLength(JSON.stringify(document, null, 2) + '\n') > NATIVE_DISPLAY_LIMITS.fileBytes) throw new Error('Native display file exceeds budget')
       if (isDeepStrictEqual(base.nativeDockV1, next)) return { version: 1, ...next }
       this.writable = false
       // An acknowledged change retires the cached write snapshot. The next edit
@@ -229,16 +231,8 @@ export class NativeDisplaySettingsStore {
       await writeAtomicJson(this.file, document, () => {
         assertCurrent()
         if (this.retired || this.snapshot !== snapshot) throw new Error('Display snapshot retired')
-        let physical: BigIntStats | undefined
-        try { physical = lstatSync(this.file, { bigint: true }) } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
-        const expected = snapshot!.stamp
-        if (expected ? !physical || !physical.isFile() || physical.nlink !== 1n || !stamp(expected, physical) : physical) {
-          throw new Error('Display file changed; reload before saving')
-        }
-      }, !snapshot!.stamp)
-      assertCurrent()
+        assertDisplaySource(this.file, snapshot!.source)
+      }, snapshot!.source === undefined)
       return { version: 1, ...next }
     })
     this.tail = settleJsonQueue(pending)
@@ -254,7 +248,6 @@ export class NativeDisplaySettingsStore {
       const snapshot = this.snapshot
       const guard = () => {
         assertCurrent()
-        if (this.unknown) throw this.unknown.error
         if (this.retired || !this.writable || !snapshot || this.snapshot !== snapshot
           || snapshot.scoped?.id !== params.snapshotId || snapshot.scoped.cwd !== params.cwd) throw new Error('Favorite snapshot retired')
       }
@@ -271,26 +264,16 @@ export class NativeDisplaySettingsStore {
         else overrides.set(key, { cwd, sessionPath, favorite })
         const doc = snapshot!.document ?? projectRendererDisplay({ version: 1, origin: 'native:profile', entries: [] }).display
         const next = { ...doc, nativeFavoritesV1: [...overrides.values()] }
-        // Count the same pretty-printed bytes that the shared writer publishes.
-        if (Buffer.byteLength(JSON.stringify(next, null, 2) + '\n') > NATIVE_DISPLAY_LIMITS.fileBytes) throw new Error('Native display file exceeds budget')
         await assertOwned()
         guard()
         await writeAtomicJson(this.file, next, () => {
           guard()
-          let physical: BigIntStats | undefined
-          try { physical = lstatSync(this.file, { bigint: true }) } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-          }
-          const expected = snapshot!.stamp
-          if (expected ? !physical || !physical.isFile() || physical.nlink !== 1n || !stamp(expected, physical) : physical) {
-            throw new Error('Display file changed; reload before saving')
-          }
-        })
+          assertDisplaySource(this.file, snapshot!.source)
+        }, snapshot!.source === undefined)
       }
       // Require a fresh verified read after any acknowledged mutation.
       this.writable = false
       this.snapshot = undefined
-      assertCurrent()
       return { version: 1, ...params }
     })
     this.tail = settleJsonQueue(pending)

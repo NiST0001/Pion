@@ -1,0 +1,1146 @@
+{
+  "id": "S46",
+  "name": "GPUI WGPU上游及Pion补丁",
+  "files": [
+    {
+      "file": "native/gpui-wgpu/src/cosmic_text_system.rs",
+      "lines": 1908,
+      "sha256": "e5e8e8c3368a6747b4fe6611da5f3cbe0d2a83d84bb3f2e00da9950f51b8a53b",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 9,
+      "start": 1,
+      "end": 1908,
+      "candidates": [
+        {
+          "line": 295,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 299,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 440,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "is_known_emoji_font: check_is_known_emoji_font(&postscript_name),"
+        },
+        {
+          "line": 485,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"glyph bounds are empty\");"
+        },
+        {
+          "line": 589,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "is_known_emoji_font: check_is_known_emoji_font(&face.post_script_name),"
+        },
+        {
+          "line": 999,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"requested font family contains no font matching the other parameters\");"
+        },
+        {
+          "line": 1127,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1202,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn check_is_known_emoji_font(postscript_name: &str) -> bool {"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/device_poll.rs",
+      "lines": 115,
+      "sha256": "a5243bfc46071cf2d87aa13a76da1ccdd4ca14a94bc20b7fdfd00b2980c8fb47",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 115,
+      "candidates": [
+        {
+          "line": 39,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(PollFailure::Lost { before_poll: true, reason: reason.clone() });"
+        },
+        {
+          "line": 48,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(PollFailure::Lost { before_poll: false, reason: reason.clone() });"
+        },
+        {
+          "line": 53,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(PollFailure::Lost { before_poll: false, reason: reason.clone() });"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/frame_profile.rs",
+      "lines": 451,
+      "sha256": "8e912e9dccaf72ed7b5db344f9e5ffc07f77d57fe4a8d681fe9ba6294de57d27",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 451,
+      "candidates": [
+        {
+          "line": 124,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 158,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 200,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 206,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 240,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 274,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut stderr = io::stderr().lock();"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/frame_underlay.rs",
+      "lines": 423,
+      "sha256": "cb6a3b296975ba1ccd84076e56e7717e066f128f7f99d0f30e54e3ecdf5ceecd",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 21,
+      "start": 1,
+      "end": 423,
+      "candidates": [
+        {
+          "line": 61,
+          "kinds": [
+            "limit"
+          ],
+          "text": "pub const MAX_GLASS_LAYERS: usize = 256;"
+        },
+        {
+          "line": 93,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if !(3100..3100 + Self::MAX_GLASS_LAYERS as u32).contains(&owner) { return None; }"
+        },
+        {
+          "line": 100,
+          "kinds": [
+            "reject",
+            "limit"
+          ],
+          "text": "if !(3100..3100 + Self::MAX_GLASS_LAYERS as u32).contains(&owner) { return None; }"
+        },
+        {
+          "line": 115,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_select_glass() { return None; }"
+        },
+        {
+          "line": 119,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !crop.has_ink(self.scene, crop.barriers, glow) { return None; }"
+        },
+        {
+          "line": 123,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if old.is_some_and(|span| span.bands() & band != 0 || span.crop.scale != scale) { return None; }"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !admit(rect, atlas.bytes) { return None; }"
+        },
+        {
+          "line": 150,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !self.can_select_glass() { return None; }"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if !(glass.chamfer > px(0.) && glass.chamfer <= limit) { return None; }"
+        },
+        {
+          "line": 161,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| !admit(atlas.bytes) { return None; }"
+        },
+        {
+          "line": 171,
+          "kinds": [
+            "reject"
+          ],
+          "text": "|| self.transcript_glass.as_ref().is_some_and(|span| span.attempted != 0) { return false; }"
+        },
+        {
+          "line": 216,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(retired_source_mask & !3 == 0 && (retired_source_mask == 0 || band == 4),"
+        },
+        {
+          "line": 219,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(is_full_view(guide, self.size, wgpu::TextureFormat::Rgba32Float,"
+        },
+        {
+          "line": 221,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(is_full_view(target, self.size, wgpu::TextureFormat::Rgba16Float,"
+        },
+        {
+          "line": 232,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "u64::from(rect[2]).checked_mul(u64::from(rect[3]))?.checked_mul(16)"
+        },
+        {
+          "line": 243,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(band != 0 && band & !7 == 0, \"invalid transcript source mask\");"
+        },
+        {
+          "line": 245,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(selected != 0 && span.attempted & selected == 0, \"transcript replay already attempted or absent\");"
+        },
+        {
+          "line": 247,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(is_full_view(view, self.size, wgpu::TextureFormat::Rgba16Float,"
+        },
+        {
+          "line": 251,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(span.replay_outline.is_none_or(|old| old == outline_bytes), \"transcript outline changed between sources\");"
+        },
+        {
+          "line": 347,
+          "kinds": [
+            "reject"
+          ],
+          "text": "bail!(\"frame underlay already registered for window\");"
+        },
+        {
+          "line": 387,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = callback.error.borrow().as_ref() { bail!(\"{error}\"); }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/gpui_wgpu.rs",
+      "lines": 26,
+      "sha256": "fa2e7529d686bc5e34533ce757bdbd4acf8729afe01022b7e2b09d741c7e5930",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 26,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-wgpu/src/shaders.wgsl",
+      "lines": 1413,
+      "sha256": "3c5e21571e6d0e71575fec53883b1e463b77d55e8e5ab06b78c1f4dba694b442",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 1413,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-wgpu/src/shaders_storage.wgsl",
+      "lines": 43,
+      "sha256": "5e7935445569ec610b2f7ab520c6d2b3ad8613248fc4465072e8dfae941017ca",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 43,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-wgpu/src/shaders_subpixel.wgsl",
+      "lines": 107,
+      "sha256": "306b4fd873ab2d33b9510790fac4bdf90f23001e254c3e2c679e1f71c8b7b3ab",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 107,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-wgpu/src/shaders_webgl.wgsl",
+      "lines": 263,
+      "sha256": "d0e1f65206d720604371f2936fb1c64d9e58def4f7ec39a70b9edc3640f27b3d",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 263,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-wgpu/src/text_outline.rs",
+      "lines": 69,
+      "sha256": "b034b62cb42bf9a544ffa0b3c3760c42c8e7f8407989d46572a971fd8bd5db61",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 69,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-wgpu/src/text_outline.wgsl",
+      "lines": 150,
+      "sha256": "53f719dfff01cc330bc630fae81bf001277a0579267f4c677681afae01bd4178",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 150,
+      "candidates": [
+        {
+          "line": 67,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if (any(abs(delta) >= clip_half + abs(x) + abs(y))) { return false; }"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/transcript_glass.rs",
+      "lines": 832,
+      "sha256": "ffaec7ea82058a499803dfe6f700f225b5d245033e529adb5a5c39abbfc16e70",
+      "excluded": null,
+      "inlineTestSpans": 2,
+      "candidateSites": 3,
+      "start": 1,
+      "end": 832,
+      "candidates": [
+        {
+          "line": 184,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 204,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 285,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/transcript_glass.wgsl",
+      "lines": 53,
+      "sha256": "f71e53782030406a29b7c927fac948c96c5869863958b096a1bdb95ae31d8503",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 0,
+      "start": 1,
+      "end": 53,
+      "candidates": []
+    },
+    {
+      "file": "native/gpui-wgpu/src/transcript_ink_retire.rs",
+      "lines": 92,
+      "sha256": "86640aef3f52e0f6ca8ea28995b9d6c7ba58031ac290ac52362dc2416aff4aff",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 92,
+      "candidates": [
+        {
+          "line": 64,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub(crate) fn retire(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder,"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/transcript_ink_retire.wgsl",
+      "lines": 30,
+      "sha256": "8ddb9edec486c10b86d892b64a96cbf3cb8da25e118314a37ea7624627045482",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 1,
+      "start": 1,
+      "end": 30,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn retire(@builtin(global_invocation_id) id: vec3u) {"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/transcript_replay.rs",
+      "lines": 278,
+      "sha256": "91f3409c5fd261ed17fdeef15d45d2b311cc914d1a29d3f22941130951da24cb",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 8,
+      "start": 1,
+      "end": 278,
+      "candidates": [
+        {
+          "line": 16,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 31,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 83,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(quad.border_widths == Default::default() && pair[slot].replace(i).is_none(),"
+        },
+        {
+          "line": 87,
+          "kinds": [
+            "reject"
+          ],
+          "text": "let [Some(begin), Some(end)] = pair else { anyhow::bail!(\"incomplete composited replay markers\"); };"
+        },
+        {
+          "line": 89,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(begin < end && a.order < b.order && a.bounds == b.bounds"
+        },
+        {
+          "line": 147,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const COORD_LIMIT: f32 = 65_536.0;"
+        },
+        {
+          "line": 154,
+          "kinds": [
+            "limit"
+          ],
+          "text": "&& rect.iter().all(|v| v.abs() <= COORD_LIMIT))"
+        },
+        {
+          "line": 167,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/wgpu_atlas.rs",
+      "lines": 580,
+      "sha256": "c65a99dbc9b29afcca832d414281636744ecd3cbb3c0fd3d237279f4014323e2",
+      "excluded": null,
+      "inlineTestSpans": 0,
+      "candidateSites": 6,
+      "start": 1,
+      "end": 580,
+      "candidates": [
+        {
+          "line": 75,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut lock = self.0.lock();"
+        },
+        {
+          "line": 84,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let lock = self.0.lock();"
+        },
+        {
+          "line": 95,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.0.lock().clear(|textures| {"
+        },
+        {
+          "line": 104,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.0.lock().clear(|textures| {"
+        },
+        {
+          "line": 124,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.0.lock().get_or_insert_with(key, build).map(|tile| {"
+        },
+        {
+          "line": 135,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.0.lock().remove(key);"
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/wgpu_context.rs",
+      "lines": 929,
+      "sha256": "b4c83010b531243572ce777f166a9d7acd166fdeefa0926e317e0a359653ad10",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 18,
+      "start": 1,
+      "end": 929,
+      "candidates": [
+        {
+          "line": 100,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error.clone());"
+        },
+        {
+          "line": 108,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let waiter = self.fault_waiter.lock().take();"
+        },
+        {
+          "line": 118,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut waiter = errors.fault_waiter.lock();"
+        },
+        {
+          "line": 130,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut last_error = self.last_error.lock();"
+        },
+        {
+          "line": 140,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let last_error = self.last_error.lock();"
+        },
+        {
+          "line": 142,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 151,
+          "kinds": [
+            "latch"
+          ],
+          "text": "self.last_error.lock().0"
+        },
+        {
+          "line": 271,
+          "kinds": [
+            "latch"
+          ],
+          "text": "let mut headless = HEADLESS.lock();"
+        },
+        {
+          "line": 332,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"No usable headless GPU adapter found\")"
+        },
+        {
+          "line": 481,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!("
+        },
+        {
+          "line": 578,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "pub fn check_compatible_with_surface(&self, surface: &wgpu::Surface<'_>) -> anyhow::Result<()> {"
+        },
+        {
+          "line": 582,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!("
+        },
+        {
+          "line": 616,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"No GPU adapters found\");"
+        },
+        {
+          "line": 680,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"No GPU adapter found that can configure the display surface\")"
+        },
+        {
+          "line": 746,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"no compatible surface formats\");"
+        },
+        {
+          "line": 749,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"no compatible alpha modes\");"
+        },
+        {
+          "line": 772,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"surface configuration failed: {e}\");"
+        },
+        {
+          "line": 858,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        }
+      ]
+    },
+    {
+      "file": "native/gpui-wgpu/src/wgpu_renderer.rs",
+      "lines": 3964,
+      "sha256": "3c452cc234960f9c49d50cacfe3b6027b351c618f2a7104e280126abe1afcb3f",
+      "excluded": null,
+      "inlineTestSpans": 1,
+      "candidateSites": 54,
+      "start": 1,
+      "end": 3964,
+      "candidates": [
+        {
+          "line": 22,
+          "kinds": [
+            "limit"
+          ],
+          "text": "const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;"
+        },
+        {
+          "line": 525,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "context.check_compatible_with_surface(&surface)?;"
+        },
+        {
+          "line": 595,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| {"
+        },
+        {
+          "line": 609,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| {"
+        },
+        {
+          "line": 1182,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return None;"
+        },
+        {
+          "line": 1357,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if crate::frame_underlay::startup_gpu_paused(self.underlay_window) { return false; }"
+        },
+        {
+          "line": 1369,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1372,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.device_errors.completion_is_unknown() { return false; }"
+        },
+        {
+          "line": 1379,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1405,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1421,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1427,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1430,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1434,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1463,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1469,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1492,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = device_errors.completion_error() { anyhow::bail!(error); }"
+        },
+        {
+          "line": 1514,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1523,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.device_errors.completion_is_unknown() { return false; }"
+        },
+        {
+          "line": 1548,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1551,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.device_errors.completion_is_unknown() { return false; }"
+        },
+        {
+          "line": 1569,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return false;"
+        },
+        {
+          "line": 1573,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if self.device_errors.completion_is_unknown() { return false; }"
+        },
+        {
+          "line": 1655,
+          "kinds": [
+            "limit"
+          ],
+          "text": ".min(MAX_INSTANCE_BUFFER_SIZE);"
+        },
+        {
+          "line": 1670,
+          "kinds": [
+            "limit"
+          ],
+          "text": ".min(MAX_INSTANCE_BUFFER_SIZE);"
+        },
+        {
+          "line": 1826,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 1830,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 1923,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(band == 4 && crop.band() == 4, \"composited replay requires Popup\");"
+        },
+        {
+          "line": 1986,
+          "kinds": [
+            "reject"
+          ],
+          "text": "return Err(error);"
+        },
+        {
+          "line": 1991,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "retire.retire(&device, encoder, view, guide, rect, retired);"
+        },
+        {
+          "line": 2039,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = device_errors.completion_error() { anyhow::bail!(error); }"
+        },
+        {
+          "line": 2660,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 2665,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 2730,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if let Some(error) = self.device_errors.completion_error() { anyhow::bail!(error); }"
+        },
+        {
+          "line": 2763,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"Cannot replace the surface: GPU resources have been released\")"
+        },
+        {
+          "line": 2808,
+          "kinds": [
+            "reject"
+          ],
+          "text": "if crate::frame_underlay::startup_gpu_paused(self.underlay_window) { return false; }"
+        },
+        {
+          "line": 2830,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!(!self.has_registered_underlay(), \"shared GPU underlay retains its original device; recovery deferred\");"
+        },
+        {
+          "line": 2961,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 2965,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 3002,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "fn check_gpu_errors(&mut self) -> anyhow::Result<()> {"
+        },
+        {
+          "line": 3003,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 3013,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::bail!(\"GPU error during headless rendering: {error}\");"
+        },
+        {
+          "line": 3019,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_gpu_errors()?;"
+        },
+        {
+          "line": 3024,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| anyhow::anyhow!(\"Headless render target was not created\"))?"
+        },
+        {
+          "line": 3047,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| anyhow::anyhow!(\"Headless render target was not created\"))?;"
+        },
+        {
+          "line": 3051,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_mul(4)"
+        },
+        {
+          "line": 3052,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| anyhow::anyhow!(\"Headless render target row size overflowed\"))?;"
+        },
+        {
+          "line": 3054,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)"
+        },
+        {
+          "line": 3055,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| anyhow::anyhow!(\"Headless padded row size overflowed\"))?;"
+        },
+        {
+          "line": 3057,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": ".checked_mul(u64::from(height))"
+        },
+        {
+          "line": 3058,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| anyhow::anyhow!(\"Headless readback buffer size overflowed\"))?;"
+        },
+        {
+          "line": 3059,
+          "kinds": [
+            "reject"
+          ],
+          "text": "anyhow::ensure!("
+        },
+        {
+          "line": 3127,
+          "kinds": [
+            "lifetime"
+          ],
+          "text": "self.check_gpu_errors()?;"
+        },
+        {
+          "line": 3149,
+          "kinds": [
+            "reject"
+          ],
+          "text": ".ok_or_else(|| anyhow::anyhow!(\"Failed to create image from headless pixel data\"))"
+        }
+      ]
+    }
+  ]
+}

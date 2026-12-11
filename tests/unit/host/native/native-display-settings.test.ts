@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type * as fs from 'node:fs/promises'
 import { NativeDisplaySettingsStore } from '../../../../src/host/native/system/display-settings'
-import { projectRendererDisplay, nativeDisplayResponse, parseNativeDisplayDocument, NATIVE_DISPLAY_LIMITS } from '../../../../src/shared/native-display-settings'
+import { projectRendererDisplay, nativeDisplayResponse, parseNativeDisplayDocument } from '../../../../src/shared/native-display-settings'
 import { parseNativeDisplayReadParams } from '../../../../src/shared/desktop-protocol/native-display-settings'
 import { parseNativeReadingDocument, parseNativeReadingParams } from '../../../../src/shared/desktop-protocol/native-reading'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
@@ -22,7 +22,12 @@ function fixture() {
   const stat = () => ({ dev: 1n, ino: inode, size: BigInt(Buffer.byteLength(raw)), nlink: 1n, mtimeNs: 1n, ctimeNs: 1n,
     isFile: () => true, isSymbolicLink: () => false })
   const close = vi.fn(async () => { if (closeError) throw closeError })
-  const io = { lstat: vi.fn(async () => { if (!exists) throw Object.assign(new Error('absent'), { code: 'ENOENT' }); return stat() }),
+  const io = { readFile: vi.fn(async () => {
+    if (gate) await gate
+    if (readError) throw readError
+    if (!exists) throw Object.assign(new Error('absent'), { code: 'ENOENT' })
+    return raw
+  }), lstat: vi.fn(async () => { if (!exists) throw Object.assign(new Error('absent'), { code: 'ENOENT' }); return stat() }),
     open: vi.fn(async () => ({ stat: async () => stat(), close,
       read: async (buffer: Buffer, offset: number, length: number, position: number) => {
         if (gate) await gate
@@ -53,7 +58,7 @@ describe('native display metadata (source-only regressions)', () => {
     let offset: number | null = 0
     while (offset !== null) {
       const page = await store.collections(JSON.stringify({ kind: 'favorites', snapshotId: frozen.snapshotId, offset, limit: 64 }), () => {}) as any
-      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(32768)
+      expect(page.items.length).toBeLessThanOrEqual(64)
       collected.push(...page.items); offset = page.nextOffset
     }
     expect(collected).toEqual(favorites)
@@ -74,30 +79,30 @@ describe('native display metadata (source-only regressions)', () => {
     expect(await store.collections('{"kind":"snapshot"}', () => {})).toEqual(before)
     await store.shutdown()
   })
-  it('fragments large same-cwd sort arrays without losing source order', async () => {
+  it('keeps complete same-cwd sort arrays beyond the old fragment and collection budgets', async () => {
     const f = fixture(), paths = Array.from({ length: 300 }, (_, i) => `/session/${i}-${'中'.repeat(100)}`)
     f.raw(JSON.stringify(projectRendererDisplay(snapshot([entry('pion:session-order-v2', 'sort', { '/cwd': paths })])).display))
     const store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
     await store.read('{}', () => {})
     const snap = await store.collections('{"kind":"snapshot"}', () => {}) as any
-    expect(snap.display.preserved.sort).toBe(1); expect(snap.totalSort).toBeGreaterThan(1)
+    expect(snap.display.preserved.sort).toBe(1); expect(snap.totalSort).toBe(1)
     const restored: string[] = []; let offset: number | null = 0
     while (offset !== null) {
       const page = await store.collections(JSON.stringify({ kind: 'sort', snapshotId: snap.snapshotId, offset, limit: 64 }), () => {}) as any
-      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(32768)
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeGreaterThan(32768)
       for (const item of page.items) restored.push(...item.order['/cwd'])
       offset = page.nextOffset
     }
     expect(restored).toEqual(paths); await store.shutdown()
   })
-  it('rejects strict malformed collection requests and oversized individual entries', async () => {
+  it('keeps large individual entries and rejects malformed collection requests', async () => {
     const f = fixture()
     f.raw(JSON.stringify(projectRendererDisplay(snapshot([entry('pion:session-favorites-v1', 'favorites', ['x'.repeat(33000)])])).display))
     const store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
     await store.read('{}', () => {})
     const snap = await store.collections('{"kind":"snapshot"}', () => {}) as any
-    await expect(store.collections(JSON.stringify({ kind: 'favorites', snapshotId: snap.snapshotId, offset: 0, limit: 1 }), () => {})).rejects.toThrow('exceeds budget')
-    for (const raw of ['{"kind":"snapshot","fileRoot":"/"}', '{"kind":"snapshot","kind":"snapshot"}', JSON.stringify({ kind: 'favorites', snapshotId: snap.snapshotId, offset: 0, limit: 65 })]) {
+    await expect(store.collections(JSON.stringify({ kind: 'favorites', snapshotId: snap.snapshotId, offset: 0, limit: 1 }), () => {})).resolves.toMatchObject({ items: ['x'.repeat(33000)] })
+    for (const raw of ['{"kind":"snapshot","fileRoot":"/"}', '{"kind":"snapshot","kind":"snapshot"}', JSON.stringify({ kind: 'favorites', snapshotId: snap.snapshotId, offset: 0, limit: 0 })]) {
       await expect(store.collections(raw, () => {})).rejects.toThrow()
     }
     await store.shutdown()
@@ -151,7 +156,7 @@ describe('native display metadata (source-only regressions)', () => {
     expect(projected.display.unsupported).not.toContain('legacy-reading-reference')
     expect(parseNativeDisplayDocument(JSON.stringify({ ...projected.display, unsupported: ['legacy-reading-reference'] })).reading).toBe(2)
     expect(() => projectRendererDisplay(snapshot([reading('/cwd', '/two', { version: 1, end: false, offset: -25.5 })]))).toThrow()
-    expect(() => projectRendererDisplay(snapshot([reading('/cwd', '/two', { version: 1, end: false, entryId: 'id', offset: 10_000_001 })]))).toThrow()
+    expect(projectRendererDisplay(snapshot([reading('/cwd', '/two', { version: 1, end: false, entryId: 'id', offset: 10_000_001 })])).reading.records[0].position.offset).toBe(10_000_001)
     expect(() => projectRendererDisplay(snapshot([source.entries[0], source.entries[0]]))).toThrow()
     expect(() => projectRendererDisplay(snapshot([{ ...source.entries[0], key: 'pion:conversation-reading-v1:["/cwd", "/one"]' }]))).toThrow()
     expect(() => projectRendererDisplay(snapshot([{ ...source.entries[0], value: '{"version":1,"end":true,"end":false,"offset":0}' }]))).toThrow()
@@ -162,17 +167,16 @@ describe('native display metadata (source-only regressions)', () => {
     const valid = { entryId: 'id', offset: -2.5, follow: false, reference: 'legacy-user-anchor-v1' }
     expect(parseNativeReadingParams('reading.set', JSON.stringify({ target, position: valid })).position).toEqual(valid)
     expect(parseNativeReadingParams('reading.set', JSON.stringify({ target, position: { entryId: 'id', offset: 0, follow: false } })).position.entryId).toBe('id')
-    for (const position of [{ ...valid, follow: true }, { ...valid, entryId: null }, { ...valid, reference: 'other' }, { ...valid, extra: true }]) {
+    for (const position of [{ ...valid, follow: true }, { ...valid, entryId: null }, { ...valid, reference: 'other' }]) {
       expect(() => parseNativeReadingParams('reading.set', JSON.stringify({ target, position }))).toThrow()
       expect(() => parseNativeReadingDocument(JSON.stringify({ version: 1, records: [{ cwd: '/cwd', sessionPath: '/one', position }] }))).toThrow()
     }
   })
 
-  it('uses the shared 64 KiB response budget without truncating', () => {
-    expect(NATIVE_DISPLAY_LIMITS.responseBytes).toBe(64 * 1024)
+  it('preserves complete response metadata beyond the former response budget', () => {
     const display = projectRendererDisplay(snapshot()).display
     display.unsupported = Array.from({ length: 4000 }, () => 'legacy-preference')
-    expect(() => nativeDisplayResponse(display)).toThrow()
+    expect(nativeDisplayResponse(display).preserved.unsupported).toEqual(display.unsupported)
   })
 
   it('rejects hidden chat in source and persisted documents', () => {
@@ -210,22 +214,22 @@ describe('native display metadata (source-only regressions)', () => {
     f.raw('{"version":9}')
     await expect(store.read('{}', () => {})).rejects.toThrow()
     f.raw(JSON.stringify(projectRendererDisplay(snapshot()).display))
-    f.closeError(new Error('ordinary closed failure'))
+    f.readError(new Error('ordinary closed failure'))
     await expect(store.read('{}', () => {})).rejects.toThrow('ordinary closed failure')
-    f.closeError(undefined)
+    f.readError(undefined)
     expect(await store.read('{}', () => {})).toMatchObject({ state: 'ready' })
-    expect(f.close).toHaveBeenCalledTimes(4)
+    expect(f.io.readFile).toHaveBeenCalledTimes(4)
     await store.shutdown()
   })
 
-  it('closeUnknown retains original handle and promise, rejects new work and shutdown without retrying close', async () => {
+  it('releases a settled legacy-tagged read error and permits explicit retry', async () => {
     const f = fixture(), store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
-    f.closeError(Object.assign(new Error('unknown'), { closeUnknown: true }))
+    f.readError(Object.assign(new Error('unknown'), { closeUnknown: true }))
     await expect(store.read('{}', () => {})).rejects.toThrow('unknown')
-    await expect(store.read('{}', () => {})).rejects.toThrow('unknown')
-    await expect(store.shutdown()).rejects.toThrow('unknown')
-    expect(f.close).toHaveBeenCalledTimes(1)
-    expect(f.io.open).toHaveBeenCalledTimes(1)
+    f.readError(undefined)
+    await expect(store.read('{}', () => {})).resolves.toMatchObject({ state: 'ready' })
+    await expect(store.shutdown()).resolves.toBeUndefined()
+    expect(f.io.readFile).toHaveBeenCalledTimes(2)
   })
 
   it('shutdown waits real pending reads; retired admission never releases their lane early', async () => {
@@ -239,6 +243,6 @@ describe('native display metadata (source-only regressions)', () => {
     expect(closed).toBe(false)
     await expect(store.read('{}', () => {})).rejects.toThrow('retired')
     release(); await work; await close
-    expect(f.close).toHaveBeenCalledTimes(1)
+    expect(f.io.readFile).toHaveBeenCalledTimes(1)
   })
 })

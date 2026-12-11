@@ -155,7 +155,7 @@ describe.each([
     const actual = observe(barrier)
     await vi.advanceTimersByTimeAsync(5000)
     await result.settled
-    expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({ closeUnknown: true }))
+    expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/Timed out/) }))
     expectPending(actual)
     expect(child.listenerCount('close')).toBe(1)
     expect(child.listenerCount('error')).toBe(1)
@@ -235,7 +235,8 @@ describe.each([
     await vi.advanceTimersByTimeAsync(0)
     if (state === 'rejected') {
       stopping.reject(new Error('SDK stop failed'))
-      await original.settled
+      await vi.advanceTimersByTimeAsync(0)
+      expectPending(original)
     }
     expect(() => prepareProcessStart(client)).toThrow(/unconfirmed before start/)
     const nextChild = new MockChild()
@@ -244,15 +245,13 @@ describe.each([
       message: 'Agent process changed while shutdown is unconfirmed', closeUnknown: true
     })
     expect(stop).toHaveBeenCalledOnce()
-    if (state === 'pending') {
-      child.exit()
-      child.close()
-      stopping.resolve()
-      await original.settled
-      expect(original.rejected).toHaveBeenCalledWith(expect.objectContaining({
-        message: 'Agent process changed during SDK stop', closeUnknown: true
-      }))
-    }
+    child.exit()
+    child.close()
+    if (state === 'pending') stopping.resolve()
+    await original.settled
+    expect(original.rejected).toHaveBeenCalledWith(expect.objectContaining({
+      message: state === 'pending' ? 'Agent process changed during SDK stop' : 'SDK stop failed'
+    }))
     expectClean(child)
     expectClean(nextChild)
   })
@@ -263,7 +262,13 @@ describe.each([
     const barrier = stopWithProcessExitBarrier(client, true)
     const nextChild = new MockChild()
     adapter.process = nextChild
-    await expect(barrier).rejects.toMatchObject({ message: 'Agent process changed before SDK stop', closeUnknown: true })
+    const result = observe(barrier)
+    await vi.advanceTimersByTimeAsync(0)
+    expectPending(result)
+    child.exit()
+    child.close()
+    await result.settled
+    expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({ message: 'Agent process changed before SDK stop', closeUnknown: true }))
     expect(stop).not.toHaveBeenCalled()
     expectClean(child)
     expectClean(nextChild)
@@ -277,7 +282,7 @@ describe.each([
       const result = observe(stopForHistory(client))
       await vi.advanceTimersByTimeAsync(5000)
       await result.settled
-      expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({ closeUnknown: true }))
+      expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/Timed out/) }))
       expect(child.listenerCount('exit')).toBe(1)
       expect(child.listenerCount('close')).toBe(1)
       expect(child.listenerCount('error')).toBe(1)
@@ -389,13 +394,33 @@ describe.each([
     expectClean(child)
   })
 
-  it.each(['throw', 'reject'] as const)('fails closed on SDK stop %s and cleans up without an exit', async (kind) => {
+  it.each(['throw', 'reject'] as const)('retains child listeners after SDK stop %s until real closure', async (kind) => {
     const child = new MockChild()
     const { client, stop } = setup(child)
     const error = Object.freeze(new Error('SDK stop failed'))
     if (kind === 'throw') stop.mockImplementation(() => { throw error })
     else stop.mockRejectedValue(error)
-    await expect(stopForHistory(client)).rejects.toMatchObject({ message: error.message, cause: error, closeUnknown: true })
+    const barrier = stopWithProcessExitBarrier(client, true)
+    const result = observe(barrier)
+    await vi.advanceTimersByTimeAsync(0)
+    expectPending(result)
+    expect(child.listenerCount('exit')).toBe(1)
+    const caller = observe(stopWithProcessExit(client, true))
+    await vi.advanceTimersByTimeAsync(5_001)
+    await caller.settled
+    expect(caller.rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/Timed out/) }))
+    expectPending(result)
+    expect(child.listenerCount('close')).toBe(1)
+    expect(() => prepareProcessStart(client)).toThrow()
+    child.exit()
+    await vi.advanceTimersByTimeAsync(0)
+    expectPending(result)
+    child.close()
+    await result.settled
+    expect(result.rejected).toHaveBeenCalledWith(error)
+    expect(error).not.toHaveProperty('closeUnknown')
+    expect(() => prepareProcessStart(client)).not.toThrow()
+    expect(stop).toHaveBeenCalledOnce()
     expectClean(child)
   })
 
@@ -403,8 +428,9 @@ describe.each([
     const child = new MockChild()
     const { client, stop } = setup(child)
     const error = new Error('SDK stop failed after exit')
-    stop.mockImplementation(async () => { child.exit(); throw error })
-    await expect(stopForHistory(client)).rejects.toMatchObject({ message: error.message, cause: error, closeUnknown: true })
+    stop.mockImplementation(async () => { child.exit(); child.close(); throw error })
+    await expect(stopForHistory(client)).rejects.toBe(error)
+    expect(() => prepareProcessStart(client)).not.toThrow()
     expectClean(child)
   })
 
@@ -419,27 +445,24 @@ describe.each([
       const result = observe(stopForHistory(client))
       await vi.advanceTimersByTimeAsync(0)
       const error = new Error('child could not stop')
-      if (failure === 'error') child.emit('error', error)
-      else await vi.advanceTimersByTimeAsync(5000)
-      await result.settled
-      expect(result.fulfilled).not.toHaveBeenCalled()
-      if (failure === 'error') expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({
-        message: error.message, cause: error, closeUnknown: true
-      }))
-      else expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/Timed out/) }))
-      if (failure === 'error') expectClean(child)
-      else {
-        expect(child.listenerCount('close')).toBe(1)
-        expect(child.listenerCount('error')).toBe(1)
-        expect(vi.getTimerCount()).toBe(0)
+      if (failure === 'error') {
+        child.emit('error', error)
+        await vi.advanceTimersByTimeAsync(0)
+        expectPending(result)
+      } else {
+        await vi.advanceTimersByTimeAsync(5000)
+        await result.settled
+        expect(result.rejected).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/Timed out/) }))
       }
+      expect(child.listenerCount('close')).toBe(1)
 
       stopping.reject(new Error('late SDK failure'))
       await vi.advanceTimersByTimeAsync(0)
       expect(unhandled).not.toHaveBeenCalled()
       child.exit()
       child.close()
-      await vi.advanceTimersByTimeAsync(0)
+      await result.settled
+      if (failure === 'error') expect(result.rejected).toHaveBeenCalledWith(error)
       expect(result.fulfilled).not.toHaveBeenCalled()
       expect(result.rejected).toHaveBeenCalledOnce()
       expect(stop).toHaveBeenCalledOnce()
@@ -453,11 +476,22 @@ describe.each([
     const child = new MockChild()
     const { client, stop } = setup(child)
     const error = new Error('synchronous process error')
+    const stopping = deferred()
     stop.mockImplementation(() => {
       child.emit('error', error)
-      return new Promise<void>(() => {})
+      return stopping.promise
     })
-    await expect(stopForHistory(client)).rejects.toMatchObject({ message: error.message, cause: error, closeUnknown: true })
+    const result = observe(stopForHistory(client))
+    await vi.advanceTimersByTimeAsync(0)
+    expectPending(result)
+    child.exit()
+    child.close()
+    await vi.advanceTimersByTimeAsync(0)
+    expectPending(result)
+    stopping.resolve()
+    await result.settled
+    expect(result.rejected).toHaveBeenCalledWith(error)
+    expect(() => prepareProcessStart(client)).not.toThrow()
     expectClean(child)
   })
 
@@ -588,6 +622,7 @@ describe('shared exit barrier with independently proven never-started client', (
     const { client, stop } = setup(null)
     const error = new Error('never-started stop failed')
     stop.mockRejectedValue(error)
-    await expect(stopWithProcessExit(client, false)).rejects.toMatchObject({ message: error.message, cause: error, closeUnknown: true })
+    await expect(stopWithProcessExit(client, false)).rejects.toBe(error)
+    expect(() => prepareProcessStart(client)).not.toThrow()
   })
 })

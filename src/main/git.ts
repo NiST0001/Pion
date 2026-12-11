@@ -157,18 +157,6 @@ export async function renameGitBranch(cwd: string, oldBranchName: string, newBra
   if (!newName) throw new Error('新分支名称不能为空')
   if (oldName === newName) throw new Error('新旧分支名称不能相同')
 
-  await runGit(requestedCwd, ['check-ref-format', '--branch', newName])
-  const currentBranch = await runGit(requestedCwd, ['branch', '--show-current'])
-  if (currentBranch !== oldName) {
-    throw new Error(`只能重命名当前工作树对应的分支：${currentBranch || 'detached HEAD'}`)
-  }
-
-  try {
-    await runGit(requestedCwd, ['show-ref', '--verify', '--quiet', `refs/heads/${oldName}`])
-  } catch {
-    throw new Error(`Git 分支不存在：${oldName}`)
-  }
-
   await runGit(requestedCwd, ['branch', '-m', oldName, newName])
   const branches = await listBranchInfos(requestedCwd)
   return branches.find((branch) => branch.cwd === requestedCwd && branch.gitBranch === newName)
@@ -287,14 +275,7 @@ export async function createWorktreeBranch(cwd: string, branchName: string, hook
   if (!name) throw new Error('分支名称不能为空')
   const { requestedRoot, records, root } = await projectWorktreeContext(cwd)
   await runGit(root, ['check-ref-format', '--branch', name])
-  const capturedRootIdentity = await worktreeDirectoryIdentity(root)
-  const guardedHooks = hooks && { ...hooks, beforeEachWrite: async () => {
-    if (await worktreeDirectoryIdentity(root) !== capturedRootIdentity) throw new Error('Main worktree identity changed')
-    const current = await projectWorktreeContext(cwd)
-    if (current.root !== root || current.requestedRoot !== requestedRoot) throw new Error('Registered main worktree changed')
-    await hooks.beforeEachWrite()
-  } }
-  const worktreeRoot = await prepareProjectWorktreeDirectory(root, guardedHooks)
+  const worktreeRoot = await prepareProjectWorktreeDirectory(root, hooks)
   const rootIdentity = await worktreeDirectoryIdentity(worktreeRoot)
   const cleanedName = name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch'
   const safeName = /^(?:\.{1,2}|\.git)$/i.test(cleanedName) ? 'branch' : cleanedName
@@ -317,7 +298,7 @@ export async function createWorktreeBranch(cwd: string, branchName: string, hook
 
   if (await worktreeDirectoryIdentity(worktreeRoot) !== rootIdentity) throw new Error('工作树根目录已改变')
   // Keep the requested worktree's HEAD as the starting point; only its destination changes.
-  await beforeWorktreeWrite(guardedHooks)
+  await beforeWorktreeWrite(hooks)
   await runGit(requestedRoot, ['worktree', 'add', '-b', name, worktreeCwd, ...(hooks ? [hooks.expectedHead] : [])])
   const branch = (await listBranchInfos(root)).find((item) => item.cwd === resolve(worktreeCwd))
   return branch ?? { name, cwd: resolve(worktreeCwd), gitBranch: name, isMain: false }

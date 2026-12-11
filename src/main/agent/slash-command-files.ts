@@ -1,5 +1,4 @@
-import { constants, type BigIntStats } from 'node:fs'
-import { lstat, link, mkdtemp, open, readFile, realpath, rmdir, unlink } from 'node:fs/promises'
+import { link, mkdtemp, open, readFile, rmdir, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -8,73 +7,32 @@ import { SessionManager, VERSION, type SessionEntry } from '@earendil-works/pi-c
 import { piPackageDir } from '../pi-runtime'
 import type { PiChangelog } from '../../shared/slash-command-protocol'
 
-export const SESSION_COMMAND_TEXT_MAX_BYTES = 1024 * 1024
-export const PI_CHANGELOG_MAX_BYTES = 2 * 1024 * 1024
-export const SESSION_COMMAND_EXPORT_MAX_BYTES = 32 * 1024 * 1024
-const EXPORT_MAX_ENTRIES = 100_000
-const EXPORT_MAX_LINE_BYTES = 1024 * 1024
+/** Compatibility for command callers; text has no artificial byte ceiling. */
+export const SESSION_COMMAND_TEXT_MAX_BYTES = Infinity
 
-/** A rejected close is not evidence that the underlying handle closed. */
+/** Legacy caller compatibility; ordinary file failures use their original error. */
 export class SessionCommandFileStateUnknownError extends Error {}
 
 type AssertOwned = () => void
 
-function sameSnapshot(a: BigIntStats, b: BigIntStats): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size
-    && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs
-}
-
-/** Validate only our completed private scratch; publication needs no body read. */
-async function prepareExportFile(path: string, assertOwned: AssertOwned): Promise<BigIntStats> {
+/** Flush the completed SDK scratch through its actual descriptor. */
+async function prepareExportFile(path: string, assertOwned: AssertOwned): Promise<void> {
   assertOwned()
-  const windows = process.platform === 'win32'
-  if (!windows && (!Number.isSafeInteger(constants.O_NOFOLLOW) || constants.O_NOFOLLOW <= 0 || constants.O_NOFOLLOW > 0x7fffffff
-    || !Number.isSafeInteger(constants.O_NONBLOCK) || constants.O_NONBLOCK <= 0 || constants.O_NONBLOCK > 0x7fffffff)) {
-    throw new Error('当前系统不支持安全读取导出文件')
-  }
-  const named = await lstat(path, { bigint: true })
-  assertOwned()
-  if (!named.isFile() || named.size <= 0n || named.size > BigInt(SESSION_COMMAND_EXPORT_MAX_BYTES)) {
-    throw new Error('导出暂存文件为空、非普通文件或超过读取上限')
-  }
-  // Windows FlushFileBuffers needs write access. No body is read or written here.
-  const handle = await open(path, windows ? constants.O_RDWR : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const handle = await open(path, 'r+')
   try {
     assertOwned()
-    const before = await handle.stat({ bigint: true })
-    assertOwned()
-    if (!before.isFile() || !sameSnapshot(before, named)) throw new Error('读取文件身份已变化')
-    // Unix permissions apply through the captured descriptor; Windows retains
-    // the independent scratch directory's inherited access controls.
-    if (!windows) {
-      await handle.chmod(0o600)
-      assertOwned()
-    }
     await handle.sync()
     assertOwned()
-    const after = await handle.stat({ bigint: true })
-    assertOwned()
-    // Unix chmod legitimately changes ctime, not the checked bytes/size/mtime.
-    if (!after.isFile() || after.dev !== before.dev || after.ino !== before.ino
-      || after.size !== before.size || after.mtimeNs !== before.mtimeNs
-      || (windows && after.ctimeNs !== before.ctimeNs)) throw new Error('导出暂存文件内容已变化')
-    const current = await lstat(path, { bigint: true })
-    assertOwned()
-    if (!current.isFile() || !sameSnapshot(after, current)) throw new Error('读取文件身份已变化')
-    return after
   } finally {
-    try { await handle.close() } catch {
-      throw new SessionCommandFileStateUnknownError('无法确认导出读取句柄已关闭，请重启 Pion 后再试')
-    }
+    await handle.close()
   }
 }
 
 export async function readPiChangelog(assertOwned: AssertOwned): Promise<PiChangelog> {
-  // Fixed trusted installation file; only the displayed text needs a byte limit.
+  // Fixed trusted installation file.
   assertOwned()
   const data = await readFile(join(piPackageDir(), 'CHANGELOG.md'))
   assertOwned()
-  if (!data.length || data.length > PI_CHANGELOG_MAX_BYTES) throw new Error('Pi 更新日志为空或超过读取上限')
   const markdown = new TextDecoder('utf-8', { fatal: true }).decode(data)
   return { version: VERSION, markdown }
 }
@@ -85,7 +43,7 @@ export function sessionCommandExportPath(cwd: string, outputPath?: string): stri
   if (outputPath === undefined) {
     return join(cwd, `session-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID()}.html`)
   }
-  if (typeof outputPath !== 'string' || !outputPath.trim() || outputPath.length > 4096
+  if (typeof outputPath !== 'string' || !outputPath.trim()
     || /[\x00-\x1f\x7f]/.test(outputPath)) throw new Error('导出路径无效')
   const expanded = outputPath.startsWith('~/') || outputPath.startsWith('~\\')
     ? join(homedir(), outputPath.slice(2)) : outputPath
@@ -100,22 +58,16 @@ export function sessionCommandExportPath(cwd: string, outputPath?: string): stri
 export function sessionCommandJsonl(
   cwd: string, sessionId: string, history: { entries: SessionEntry[]; leafId: string | null }
 ): string {
-  if (!history || !Array.isArray(history.entries) || history.entries.length > EXPORT_MAX_ENTRIES
+  if (!history || !Array.isArray(history.entries)
     || (history.leafId !== null && (typeof history.leafId !== 'string' || !history.leafId))) {
-    throw new Error('会话分支数据无效或超过导出上限')
+    throw new Error('会话分支数据无效')
   }
   const entries = new Map<string, SessionEntry>()
-  let inputBytes = 0
   for (const entry of history.entries) {
     if (!entry || typeof entry !== 'object' || typeof entry.type !== 'string' || (entry as { type: string }).type === 'session'
-      || typeof entry.id !== 'string' || !entry.id || entry.id.length > 256 || entries.has(entry.id)
+      || typeof entry.id !== 'string' || !entry.id || entries.has(entry.id)
       || (entry.parentId !== null && (typeof entry.parentId !== 'string' || !entry.parentId))
       || typeof entry.timestamp !== 'string') throw new Error('会话分支条目无效')
-    const size = Buffer.byteLength(JSON.stringify(entry), 'utf8') + 1
-    inputBytes += size
-    if (size > EXPORT_MAX_LINE_BYTES || inputBytes > SESSION_COMMAND_EXPORT_MAX_BYTES) {
-      throw new Error('会话超过 JSONL 导出上限')
-    }
     entries.set(entry.id, entry)
   }
   // Validate before SDK traversal: broken chains/cycles must not truncate an
@@ -139,9 +91,7 @@ export function sessionCommandJsonl(
     lines.push(JSON.stringify({ ...entry, parentId }))
     parentId = entry.id
   }
-  const result = `${lines.join('\n')}\n`
-  if (Buffer.byteLength(result, 'utf8') > SESSION_COMMAND_EXPORT_MAX_BYTES) throw new Error('会话超过 JSONL 导出上限')
-  return result
+  return `${lines.join('\n')}\n`
 }
 
 export async function writeSessionCommandJsonl(path: string, content: string, assertOwned: AssertOwned): Promise<void> {
@@ -154,101 +104,47 @@ export async function writeSessionCommandJsonl(path: string, content: string, as
     await handle.sync()
     assertOwned()
   } finally {
-    try { await handle.close() } catch {
-      throw new SessionCommandFileStateUnknownError('无法确认导出写入句柄已关闭，请重启 Pion 后再试')
-    }
+    await handle.close()
   }
   assertOwned()
 }
 
-/** Private same-directory scratch + atomic hard-link no-replace publication.
- * Filesystem checks are cooperative race defenses, not an OS sandbox. The
- * destination directory must already exist; never invent a fallback path.
- * Every actual FS/RPC promise remains awaited, including cleanup. On failure,
- * preserve the private scratch for recovery (and for a possibly late SDK writer).
+/** Same-directory scratch + atomic hard-link no-replace publication.
+ * Await the producer, scratch descriptor and cleanup through their real promises.
+ * Failures retain scratch for recovery; post-publication cleanup reports a warning.
  */
 export async function publishSessionCommandExport(
-  destination: string, produce: (scratchPath: string) => Promise<void>, assertOwned: AssertOwned
+  destination: string, produce: (scratchPath: string) => Promise<void>, assertOwned: AssertOwned,
+  warning: (message: string) => void = console.warn
 ): Promise<string> {
   let scratchDir: string | undefined
   let published = false
   try {
     assertOwned()
-    const windows = process.platform === 'win32'
     const parent = dirname(destination)
-    const canonicalParent = await realpath(parent)
-    assertOwned()
-    if (canonicalParent !== parent) throw new Error('导出目录包含符号链接或路径别名')
-    const directory = await lstat(parent, { bigint: true })
-    assertOwned()
-    if (!directory.isDirectory()) throw new Error('导出目录无效')
-    const checkDirectory = async () => {
-      const canonical = await realpath(parent)
-      assertOwned()
-      const current = await lstat(parent, { bigint: true })
-      assertOwned()
-      if (canonical !== parent || !current.isDirectory() || current.dev !== directory.dev || current.ino !== directory.ino) {
-        throw new Error('导出目录身份已变化')
-      }
-    }
-    let exists = false
-    try { await lstat(destination); exists = true } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    }
-    assertOwned()
-    if (exists) throw new Error('目标文件已存在，未覆盖')
     scratchDir = await mkdtemp(join(parent, '.pion-session-export-'))
     assertOwned()
-    await checkDirectory()
-    const scratch = await lstat(scratchDir, { bigint: true })
-    assertOwned()
-    if (!scratch.isDirectory() || (!windows && (scratch.mode & 0o077n) !== 0n) || scratch.dev !== directory.dev) {
-      throw new Error('导出暂存目录不是同设备私有目录')
-    }
-    const privateDirectory = scratchDir
-    const checkScratch = async () => {
-      await checkDirectory()
-      const canonical = await realpath(privateDirectory)
-      assertOwned()
-      const current = await lstat(privateDirectory, { bigint: true })
-      assertOwned()
-      if (canonical !== privateDirectory || !current.isDirectory() || current.dev !== scratch.dev
-        || current.ino !== scratch.ino || (!windows && (current.mode & 0o077n) !== 0n)) throw new Error('导出暂存目录身份已变化')
-    }
-    await checkScratch()
     const scratchPath = join(scratchDir, basename(destination).toLowerCase().endsWith('.jsonl') ? 'session.jsonl' : 'session.html')
     await produce(scratchPath)
     assertOwned()
-    await checkScratch()
-    const snapshot = await prepareExportFile(scratchPath, assertOwned)
+    await prepareExportFile(scratchPath, assertOwned)
     assertOwned()
-    await checkScratch()
-    const named = await lstat(scratchPath, { bigint: true })
-    assertOwned()
-    if (!named.isFile() || !sameSnapshot(named, snapshot)) throw new Error('导出暂存文件身份已变化')
     // No overwrite-capable rename/copy, even if the destination appeared after preflight.
     await link(scratchPath, destination)
     published = true
-    assertOwned()
-    await checkScratch()
-    const final = await lstat(destination, { bigint: true })
-    assertOwned()
-    // link() itself changes ctime/link count; retain content/inode identity.
-    if (!final.isFile() || final.dev !== snapshot.dev || final.ino !== snapshot.ino
-      || final.size !== snapshot.size || final.mtimeNs !== snapshot.mtimeNs) throw new Error('已发布文件身份无法复核')
     await unlink(scratchPath)
-    assertOwned()
-    await checkScratch()
     await rmdir(scratchDir)
     scratchDir = undefined
-    assertOwned()
     return destination
   } catch (error) {
     const reason = (error as NodeJS.ErrnoException).code === 'EEXIST'
       ? '目标文件已存在，未覆盖' : error instanceof Error ? error.message : '导出失败'
     const message = `${published ? `已导出到 ${destination}，但后续收尾未完成` : '未发布导出文件'}：${reason}`
       + (scratchDir ? `；私有恢复目录：${scratchDir}` : '')
-    if (error instanceof SessionCommandFileStateUnknownError) throw new SessionCommandFileStateUnknownError(message)
+    if (published) {
+      warning(message)
+      return destination
+    }
     throw new Error(message)
   }
 }

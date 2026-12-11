@@ -78,6 +78,7 @@ pub struct GpuUniforms {
     /// Chat IOR half-spread, Lower popup owner, its Frost sigma, replay Frost band bits (1/2).
     pub glass_optics: [f32; 4],
     /// Reserved, preserving the byte offset of packed chat records.
+    /// x: global blur quality (1/2/3 → 4/8/16 positive-weight taps).
     pub reserved2: [f32; 4],
 }
 

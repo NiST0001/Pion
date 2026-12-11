@@ -30,7 +30,7 @@ pub struct ToolActivityCall {
     pub path: Option<String>,
     pub result_entry_id: Option<String>,
     pub status: ToolStatus,
-    /// Inert text, at most `history_projection::TOOL_DETAIL_BYTES` UTF-8 bytes.
+    /// Inert text from the matching tool receipt.
     /// The host's explicit empty-output label is preserved; `None` means unavailable.
     pub summary: Option<String>,
     pub summary_truncated: bool,

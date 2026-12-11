@@ -111,7 +111,7 @@ describe('RunStore shutdown', () => {
     expect(() => store.create(run())).toThrow()
     const shutdown = store.shutdown()
     expect(store.shutdown()).toBe(shutdown)
-    await expect(shutdown).rejects.toThrow()
+    await expect(shutdown).resolves.toBeUndefined()
     expect(fs.writeFile).not.toHaveBeenCalled()
     expect(fs.rename).not.toHaveBeenCalled()
   })
@@ -137,7 +137,7 @@ describe('RunStore shutdown', () => {
     expect(fs.rename).toHaveBeenCalledTimes(1)
   })
 
-  it('isolates a failed write without retrying or publishing the newer snapshot', async () => {
+  it('reports a failed final snapshot after draining an earlier failed write', async () => {
     const writing = deferred<void>()
     const started = deferred<void>()
     fs.writeFile.mockImplementation(() => { started.resolve(); return writing.promise })
@@ -148,27 +148,34 @@ describe('RunStore shutdown', () => {
     await started.promise
     store.update('run-1', (item) => { item.state = 'completed' })
     const shutdown = store.shutdown()
-    const error = new Error('write/close outcome unknown')
+    const error = new Error('write failed')
     writing.reject(error)
     await expect(flush).rejects.toBe(error)
     await expect(shutdown).rejects.toBe(error)
     await expect(store.shutdown()).rejects.toBe(error)
-    expect(fs.writeFile).toHaveBeenCalledTimes(1)
+    expect(fs.writeFile).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(fs.writeFile.mock.calls[1][1]).runs[0].state).toBe('completed')
     expect(fs.rename).not.toHaveBeenCalled()
     expect(store.get('run-1')?.state).toBe('completed')
   })
 
-  it('reports an unknown publish outcome and preserves the temporary file', async () => {
-    const error = new Error('rename outcome unknown')
-    fs.rename.mockRejectedValue(error)
+  it.each(['write', 'rename'] as const)('allows an explicit retry after an ordinary %s failure', async (failure) => {
+    const error = new Error(`${failure} failed`)
+    if (failure === 'write') fs.writeFile.mockRejectedValueOnce(error)
+    else fs.rename.mockRejectedValueOnce(error)
     const store = new RunStore('/profile/runs.json')
     await store.load()
     store.create(run())
     await expect(store.flush()).rejects.toBe(error)
-    expect(() => store.update('run-1', () => {})).toThrow('rename outcome unknown')
-    await expect(store.shutdown()).rejects.toBe(error)
     expect(fs.writeFile).toHaveBeenCalledTimes(1)
-    expect(fs.rename).toHaveBeenCalledTimes(1)
+    expect(fs.rename).toHaveBeenCalledTimes(failure === 'write' ? 0 : 1)
+    store.update('run-1', item => { item.state = 'completed' })
+    await store.flush()
+    expect(fs.writeFile).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(fs.writeFile.mock.calls[1][1]).runs[0].state).toBe('completed')
+    expect(fs.rename).toHaveBeenLastCalledWith(fs.writeFile.mock.calls[1][0], store.filePath)
+    await store.shutdown()
+    expect(fs.writeFile).toHaveBeenCalledTimes(2)
   })
 
   it('discards a reentrant update when its producer closes the store', async () => {

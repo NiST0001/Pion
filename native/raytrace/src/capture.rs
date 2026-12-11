@@ -1,9 +1,6 @@
 //! Explicit, one-shot surface readback. No compositor or clipboard access.
 use std::{fs::{self, OpenOptions}, io::{BufWriter, Write}, path::{Path, PathBuf}};
 
-const MAX_DIMENSION: u32 = 16384;
-const MAX_BYTES: u64 = 1024 * 1024 * 1024;
-
 #[derive(Clone, Debug)]
 pub(crate) struct CaptureOptions {
     pub path: PathBuf,
@@ -13,9 +10,14 @@ impl CaptureOptions {
     pub(crate) fn from_env() -> Result<Option<Self>, String> {
         let path = std::env::var_os("PION_NATIVE_CAPTURE_PPM");
         let size = std::env::var_os("PION_NATIVE_CAPTURE_SIZE");
-        let result = Self::parse(path, size)?;
-        if let Some(options) = &result { options.validate_path()?; }
-        Ok(result)
+        let result = Self::parse(path, size).and_then(|result| {
+            if let Some(options) = &result { options.validate_path()?; }
+            Ok(result)
+        });
+        match result {
+            Ok(options) => Ok(options),
+            Err(error) => { eprintln!("[pion-capture] {error}"); Ok(None) }
+        }
     }
     fn parse(path: Option<std::ffi::OsString>, size: Option<std::ffi::OsString>) -> Result<Option<Self>, String> {
         let Some(path) = path else {
@@ -31,7 +33,7 @@ impl CaptureOptions {
             fn dimension(value: &str) -> Result<u32, String> {
                 if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) { return Err("invalid capture dimension".into()); }
                 let value: u32 = value.parse().map_err(|_| "invalid capture dimension")?;
-                if value == 0 || value > MAX_DIMENSION { return Err("capture dimension outside limits".into()); }
+                if value == 0 { return Err("capture dimension must be positive".into()); }
                 Ok(value)
             }
             let (w, h) = (dimension(w)?, dimension(h)?);
@@ -56,11 +58,11 @@ impl CaptureOptions {
 }
 
 pub(crate) fn layout(width: u32, height: u32) -> Result<(u32, u64), String> {
-    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION { return Err("capture dimensions outside limits".into()); }
+    if width == 0 || height == 0 { return Err("capture dimensions must be positive".into()); }
     let row = width.checked_mul(4).and_then(|v| v.checked_add(255)).map(|v| v & !255).ok_or("capture row overflow")?;
     let gpu = u64::from(row).checked_mul(u64::from(height)).ok_or("capture size overflow")?;
     let rgb = u64::from(width).checked_mul(u64::from(height)).and_then(|v| v.checked_mul(3)).ok_or("capture size overflow")?;
-    if gpu.checked_add(rgb).ok_or("capture size overflow")? > MAX_BYTES { return Err("capture memory budget exceeded".into()); }
+    gpu.checked_add(rgb).ok_or("capture size overflow")?;
     Ok((row, gpu))
 }
 
@@ -94,14 +96,16 @@ mod tests {
         let mut input = vec![0; 512]; input[..4].copy_from_slice(&[1, 2, 3, 4]); input[256..260].copy_from_slice(&[5, 6, 7, 8]);
         assert_eq!(rgb(&input, 1, 2, true).unwrap(), [3, 2, 1, 7, 6, 5]);
         assert_eq!(rgb(&input, 1, 2, false).unwrap(), [1, 2, 3, 5, 6, 7]);
-        assert!(layout(16384, 16384).is_err());
+        assert_eq!(layout(16384, 16384).unwrap(), (65536, 1_073_741_824));
+        assert!(layout(u32::MAX, 1).is_err());
     }
     #[test] fn strict_config() {
         let p = Some("/tmp/capture.ppm".into());
         assert!(CaptureOptions::parse(None, None).unwrap().is_none());
         assert!(CaptureOptions::parse(None, Some("1x1".into())).is_err());
-        for size in ["0x1", "1X2", "1x2x3", "+1x2", "1x 2", "16385x1"] { assert!(CaptureOptions::parse(p.clone(), Some(size.into())).is_err()); }
+        for size in ["0x1", "1X2", "1x2x3", "+1x2", "1x 2"] { assert!(CaptureOptions::parse(p.clone(), Some(size.into())).is_err()); }
         assert!(CaptureOptions::parse(Some("relative.ppm".into()), None).is_err());
+        assert_eq!(CaptureOptions::parse(p.clone(), Some("16385x1".into())).unwrap().unwrap().expected_size, Some((16385,1)));
         assert_eq!(CaptureOptions::parse(p, Some("1600x1000".into())).unwrap().unwrap().expected_size, Some((1600,1000)));
     }
     #[test] fn render_sequence_header_and_no_overwrite() {

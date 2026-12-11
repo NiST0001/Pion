@@ -1,9 +1,8 @@
 import type { RpcClient } from '@earendil-works/pi-coding-agent'
 import type { AgentHostServices } from '../../../host/agent-host'
 import type { SessionCommandInfo } from '../../../shared/slash-command-protocol'
-import { knownCapabilityRpcRejection, observeCapabilityRpcRejections } from '../capability-state'
 import {
-  publishSessionCommandExport, SESSION_COMMAND_TEXT_MAX_BYTES, SessionCommandFileStateUnknownError,
+  publishSessionCommandExport,
   sessionCommandJsonl, writeSessionCommandJsonl
 } from '../slash-command-files'
 import { pathExists } from '../utils'
@@ -37,8 +36,7 @@ export async function readSessionCommandInfo(scope: SessionCommandSource & {
   const current = await scope.client.getState()
   check(); scope.assertState(current)
   if (current.sessionFile !== state.sessionFile) throw new Error('SDK 会话身份已变化')
-  if (current.sessionName !== undefined && (typeof current.sessionName !== 'string'
-    || current.sessionName.length > 4096)) throw new Error('SDK 会话名称无效或过长')
+  if (current.sessionName !== undefined && typeof current.sessionName !== 'string') throw new Error('SDK 会话名称无效')
   return { cwd: scope.cwd, sessionId: scope.sessionId,
     ...(current.sessionFile !== undefined ? { sessionPath: current.sessionFile } : {}),
     ...(current.sessionName !== undefined ? { sessionName: current.sessionName } : {}),
@@ -57,12 +55,10 @@ export async function copySessionAssistantText(scope: Pick<SessionCommandSource,
   const text = await scope.client.getLastAssistantText()
   check()
   // SDK 1.0.4 can omit text despite the RPC declaration's null contract.
-  if (text != null && (typeof text !== 'string' || text.length > SESSION_COMMAND_TEXT_MAX_BYTES
-    || Buffer.byteLength(text, 'utf8') > SESSION_COMMAND_TEXT_MAX_BYTES)) throw new Error('助手正文无效或超过复制上限')
+  if (text != null && typeof text !== 'string') throw new Error('助手正文无效')
   const host = requireHost()
   let lastReplySource: object | undefined
   if (text && host.nativeScopedEvents) {
-    if (Buffer.byteLength(text, 'utf8') > 64 * 1024) throw new Error('助手正文超过原生复制上限')
     const messages = await scope.client.getMessages()
     check()
     const last = messages.slice().reverse().find(message => message.role === 'assistant'
@@ -86,13 +82,10 @@ export async function copySessionAssistantText(scope: Pick<SessionCommandSource,
 // The Bridge takes the existing backend/queue reservation before calling this.
 // Observe the actual export and release that exact reservation in its finally.
 export async function exportOwnedSession(scope: SessionCommandSource & { client: RpcClient }, destination: string,
-  assertIdle: () => void, onUnknown: () => void, release: () => void): Promise<string> {
+  assertIdle: () => void, release: () => void): Promise<string> {
   const assertState = (state: SessionState) => {
     scope.assertState(state)
     assertIdle()
-    if (state.isStreaming !== false || state.isCompacting !== false || state.pendingMessageCount !== 0) {
-      throw new Error('SDK 会话仍在执行或状态未知，未导出')
-    }
   }
   try {
     const state = await scope.client.getState()
@@ -118,8 +111,8 @@ export async function exportOwnedSession(scope: SessionCommandSource & { client:
         // Check only this ambiguous case; never load/start a different backend.
         const history = await scope.client.getEntries()
         assertIdle()
-        if (!history || !Array.isArray(history.entries) || history.entries.length > 100_000) {
-          throw new Error('会话树数据无效或超过 HTML 导出上限')
+        if (!history || !Array.isArray(history.entries)) {
+          throw new Error('会话树数据无效')
         }
         const current = await scope.client.getState()
         assertState(current)
@@ -135,16 +128,7 @@ export async function exportOwnedSession(scope: SessionCommandSource & { client:
       if (content !== undefined) {
         await writeSessionCommandJsonl(scratchPath, content, assertIdle)
       } else {
-        let result: Awaited<ReturnType<RpcClient['exportHtml']>>
-        const requestId = observeCapabilityRpcRejections(scope.client)
-        try {
-          result = await scope.client.exportHtml(scratchPath)
-        } catch (error) {
-          if (knownCapabilityRpcRejection(scope.client, error, { command: 'export_html', requestId })) throw error
-          // Lost ACKs, timeouts and broken pipes leave the private writer
-          // unknown; keep its scratch and isolate subsequent exports.
-          throw new SessionCommandFileStateUnknownError('SDK 未确认 HTML 导出完成；保留私有恢复目录，重启后再导出')
-        }
+        const result = await scope.client.exportHtml(scratchPath)
         assertIdle()
         if (!result || result.path !== scratchPath) throw new Error('SDK 未确认指定的私有导出路径')
         const current = await scope.client.getState()
@@ -153,9 +137,6 @@ export async function exportOwnedSession(scope: SessionCommandSource & { client:
       }
       assertIdle()
     }, assertIdle)
-  } catch (error) {
-    if (error instanceof SessionCommandFileStateUnknownError) onUnknown()
-    throw error
   } finally {
     release()
   }

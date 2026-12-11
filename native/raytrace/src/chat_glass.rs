@@ -2,7 +2,7 @@
 use crate::{glass_surface::{ChatGlassSurface, session_card_cut}, gpu_types::GpuUniforms, scene};
 use bytemuck::{Pod, Zeroable};
 
-pub(super) const MAX_SURFACES: usize = 64;
+pub(super) const MAX_SURFACES: usize = 256;
 const OFFSET: u64 = std::mem::size_of::<GpuUniforms>() as u64;
 const MOUNTED_MAX_HALF_Z: f32 = 0.020;
 const MOUNTED_HALF_Z_PER_RADIUS: f32 = 0.25;
@@ -32,6 +32,27 @@ pub(super) struct ChatGlass {
 impl ChatGlass {
     pub(super) const UNIFORM_SIZE: u64 = OFFSET +
         (MAX_SURFACES * std::mem::size_of::<Patch>()) as u64;
+
+    /// Semantic seats keep transcript glass behind the Composer, even when
+    /// their authored front depths coincide with Composer-local cards.
+    pub(super) fn optical_layers(&self) -> Vec<(u32, f32, [f32; 4])> {
+        self.patches.iter().map(|p| {
+            let rank = match p.half[3] {
+                TRANSCRIPT_RAISED | BODY_TRANSCRIPT_RAISED => 2,
+                BODY_RAISED => 2,
+                MOUNTED => 4,
+                FOREGROUND if p.center[2] + p.half[2] > 0.495 => 5,
+                FOREGROUND => 4,
+                _ => 1,
+            };
+            (rank, p.center[2] + p.half[2], [
+                (p.center[0] - p.half[0]).max(p.clip[0]),
+                (p.center[1] - p.half[1]).max(p.clip[1]),
+                (p.center[0] + p.half[0]).min(p.clip[2]),
+                (p.center[1] + p.half[1]).min(p.clip[3]),
+            ])
+        }).collect()
+    }
 
     pub(super) fn new(surfaces: &[ChatGlassSurface], sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
         Self::with_depth(surfaces, &[], sidebar_lens)
@@ -156,16 +177,6 @@ impl ChatGlass {
 
     pub(super) fn count(&self) -> u32 { self.patches.len() as u32 }
 
-    /// Clipped world XY bounds in shader order. `None` is the per-descriptor
-    /// unconditional tile hit in lens_damage_needs_chat, even for an offscreen patch.
-    pub(super) fn patch_rects(&self) -> impl Iterator<Item = Option<[f32; 4]>> + '_ {
-        self.patches.iter().map(|p| {
-            if !p.center.iter().chain(&p.half).chain(&p.clip).all(|v| v.abs() <= 8.0) { return None; }
-            Some([(p.center[0] - p.half[0]).max(p.clip[0]), (p.center[1] - p.half[1]).max(p.clip[1]),
-                (p.center[0] + p.half[0]).min(p.clip[2]), (p.center[1] + p.half[1]).min(p.clip[3])])
-        })
-    }
-
     // The surviving raised slabs and mounted lens form a paint-ordered suffix.
     pub(super) fn foreground_start(&self) -> u32 {
         self.patches.partition_point(|p| p.half[3] == ROUNDED || p.half[3] == SESSION_CARD) as u32
@@ -244,7 +255,31 @@ mod tests {
         assert_eq!(layout.patches[0].half, layout.patches[1].half);
         assert_ne!(layout.patches[0].clip, layout.patches[1].clip);
         assert_eq!(ChatGlass::with_cards(&[wide], &foreground, &[wide; 62], None).unwrap().count(), 64);
-        assert!(ChatGlass::with_cards(&[wide], &foreground, &[wide; 63], None).is_err());
+        assert_eq!(ChatGlass::with_cards(&[wide], &foreground, &[wide; 63], None).unwrap().count(), 65);
+        assert_eq!(ChatGlass::with_cards(&[wide], &foreground, &[wide; MAX_SURFACES - 2], None).unwrap().count(), MAX_SURFACES as u32);
+        assert_eq!(ChatGlass::with_cards(&[wide], &foreground, &[wide; MAX_SURFACES - 1], None).err().unwrap(),
+            "chat glass accepts at most 256 measured surfaces");
+    }
+
+    #[test]
+    fn dense_rail_cards_and_content_keep_the_full_foreground_suffix() {
+        let surface = ChatGlassSurface {
+            surface: GlassSurface { x: 12.0, y: 8.0, width: 80.0, height: 32.0,
+                viewport_width: 128.0, viewport_height: 64.0, corner_radius: 8.0 },
+            clip: [0.0, 0.0, 128.0, 64.0],
+        };
+        let content = [(surface, 0.36); MAX_SURFACES - 60];
+        let list = ChatGlass::with_cards(&[surface; 40], &content, &[surface; 20], None).unwrap();
+        assert_eq!(list.count(), 256);
+        assert_eq!(list.foreground_start(), 60);
+        for index in [63, 64, 127, 128, 191, 192, 255] {
+            assert_eq!(list.patches[index].half[3], FOREGROUND);
+        }
+        assert_eq!(std::mem::size_of::<Patch>(), 48);
+        assert!(ChatGlass::UNIFORM_SIZE <= 16 * 1024);
+        let shader = include_str!("shaders/chat_geometry.wgsl");
+        assert!(shader.contains("const CHAT_CAPACITY: u32 = 256u;"));
+        assert!(shader.contains("alias ChatMask = array<u32, 8>;"));
     }
 
     #[test]
@@ -288,7 +323,7 @@ mod tests {
             assert_eq!(patch.clip, legacy.patches[0].clip);
             assert_eq!(patch.center[3], legacy.patches[0].center[3]);
         }
-        assert_eq!(ChatGlass::with_depth(&[], &[(surface, 0.36); MAX_SURFACES], None).unwrap().count(), 64);
+        assert_eq!(ChatGlass::with_depth(&[], &[(surface, 0.36); MAX_SURFACES], None).unwrap().count(), MAX_SURFACES as u32);
         assert!(ChatGlass::with_depth(&[surface], &[(surface, 0.36); MAX_SURFACES], None).is_err());
         for depth in [f32::NAN, f32::INFINITY, scene::GLASS_FRONT_Z, 2.5] {
             assert!(ChatGlass::with_depth(&[], &[(surface, depth)], None).is_err());
@@ -323,7 +358,8 @@ mod tests {
         assert!(scoped.has_popup_replay_tail());
         assert!(!ChatGlass::with_scopes(&[], &[(hidden, 0.62)], &[], &[raised], None).unwrap().has_popup_replay_tail());
         assert!(ChatGlass::with_scopes(&[slab], &[popup], &[slab; 61], &[raised], None).is_ok());
-        assert!(ChatGlass::with_scopes(&[slab], &[popup], &[slab; 62], &[raised], None).is_err());
+        assert!(ChatGlass::with_scopes(&[slab], &[popup], &[slab; MAX_SURFACES - 3], &[raised], None).is_ok());
+        assert!(ChatGlass::with_scopes(&[slab], &[popup], &[slab; MAX_SURFACES - 2], &[raised], None).is_err());
         assert!(ChatGlass::with_scopes(&[], &[], &[], &[(slab, f32::NAN)], None).is_err());
     }
 
@@ -346,7 +382,7 @@ mod tests {
         };
         let list = ChatGlass::new(&[disc; MAX_SURFACES - 1], Some(disc)).unwrap();
         assert_eq!(list.mounted_tail(), MAX_SURFACES as u32);
-        assert_eq!(list.foreground_start(), 63);
+        assert_eq!(list.foreground_start(), (MAX_SURFACES - 1) as u32);
         assert!(list.patches[..MAX_SURFACES - 1].iter().all(|p| p.half[3] == 0.0));
         let mount = list.patches.last().unwrap();
         assert_eq!(mount.half[3], 1.0);

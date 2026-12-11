@@ -6,8 +6,7 @@
  * contiguous updates preserve VT state, journal gaps explicitly reset with loss.
  */
 export const NATIVE_P6_TERMINAL_OPERATIONS = ['snapshot', 'open', 'read', 'write', 'resize', 'close'] as const
-export const NATIVE_TERMINAL_PAGE_BYTES = 16 * 1024
-export const NATIVE_TERMINAL_INPUT_BYTES = 16 * 1024
+export const NATIVE_TERMINAL_PAGE_BYTES = Math.floor((1024 * 1024 - 2048) / 6)
 export interface NativeTerminalSummary {
   terminalId: string; cwd: string; shell: string; sequence: number; exitCode: number | null
 }
@@ -30,14 +29,13 @@ export type NativeTerminalResponse =
   | NativeTerminalOutput
   | { kind: 'written' | 'resized' | 'closed'; terminalId: string }
 
-const encoder = new TextEncoder()
-const size = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 2 && Number(v) <= 500
-const id = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9-]{1,128}$/.test(v)
-function validText(v: unknown, max: number): v is string {
-  return typeof v === 'string' && v.length <= max && encoder.encode(v).length <= max
+const size = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) >= 1
+const id = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9-]+$/.test(v)
+function validText(v: unknown): v is string {
+  return typeof v === 'string'
     && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(v)
 }
-/** Reject inherited/accessor/symbol/extra keys even at direct adapter entry. */
+/** Validate the fields consumed by the terminal operation. */
 export function parseNativeTerminalInput<K extends NativeTerminalOperation>(operation: K, input: unknown): NativeTerminalOperations[K] {
   const fail = (): never => { throw new Error('terminal.invalid-input') }
   if (!input || typeof input !== 'object' || Array.isArray(input)) return fail()
@@ -49,19 +47,16 @@ export function parseNativeTerminalInput<K extends NativeTerminalOperation>(oper
   }
   if (!Object.hasOwn(keys, operation)) return fail()
   const allowed = keys[operation]
-  const names = Reflect.ownKeys(input)
-  if (names.some(k => typeof k !== 'string' || !allowed.includes(k)
-    || !Object.hasOwn(Object.getOwnPropertyDescriptor(input, k)!, 'value'))) return fail()
   if (allowed.some(k => k !== 'cursor' && !Object.hasOwn(input, k))) return fail()
   const v = input as Record<string, unknown>
   const valid = operation === 'snapshot'
-    || operation === 'open' && validText(v.cwd, 4096) && v.cwd.length > 0 && !/[\u0000-\u001f\u007f]/.test(v.cwd) && size(v.cols) && size(v.rows)
+    || operation === 'open' && validText(v.cwd) && v.cwd.length > 0 && !v.cwd.includes('\0') && size(v.cols) && size(v.rows)
     || operation === 'read' && id(v.terminalId) && Number.isSafeInteger(v.after) && Number(v.after) >= 0
       && (!Object.hasOwn(v, 'cursor') || id(v.cursor))
-    || operation === 'write' && id(v.terminalId) && validText(v.data, NATIVE_TERMINAL_INPUT_BYTES) && v.data.length > 0
+    || operation === 'write' && id(v.terminalId) && validText(v.data) && v.data.length > 0
     || operation === 'resize' && id(v.terminalId) && size(v.cols) && size(v.rows)
     || operation === 'close' && id(v.terminalId)
   if (!valid) return fail()
-  // Copy data descriptors; later caller mutation cannot change a validated request.
+  // Snapshot the request values for the actual operation.
   return { ...v } as unknown as NativeTerminalOperations[K]
 }

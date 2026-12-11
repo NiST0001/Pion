@@ -1,5 +1,4 @@
-import { lstat, realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, relative, resolve, sep, join } from 'node:path'
+import { isAbsolute, resolve, sep } from 'node:path'
 import { runGit, type NativeWorktreeHooks } from '../git'
 
 interface WorktreeRecord {
@@ -65,37 +64,8 @@ function branchInput(value: unknown): string {
   return value
 }
 const git = (cwd: string, args: string[]) => runGit(cwd, args, { trim: false, timeout: 30_000 })
-async function line(cwd: string, args: string[]): Promise<string> {
-  const output = await git(cwd, args)
-  // Git emits zero bytes for this fixed query in a standalone repository.
-  if (output === '' && args.length === 2 && args[0] === 'rev-parse' && args[1] === '--show-superproject-working-tree') return ''
-  if (!output.endsWith('\n') || /[\0\r\n\ufffd]/.test(output.slice(0, -1))) fail('Git 输出格式无效')
-  return output.slice(0, -1)
-}
-async function identity(path: string, directory = true): Promise<string> {
-  if (await realpath(path) !== path) fail('工作树路径包含符号链接或非规范路径')
-  const stat = await lstat(path, { bigint: true })
-  if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile())) fail('工作树文件身份无效')
-  return `${stat.dev}:${stat.ino}`
-}
-async function ancestors(path: string): Promise<Map<string, string>> {
-  const result = new Map<string, string>()
-  for (let current = path;; current = dirname(current)) {
-    result.set(current, await identity(current))
-    if (dirname(current) === current) return result
-  }
-}
-async function unchanged(entries: Map<string, string>): Promise<void> {
-  for (const [path, expected] of entries) if (await identity(path) !== expected) fail('工作树目录身份已改变')
-}
-function related(a: string, b: string): boolean {
-  const rel = relative(a, b)
-  return !rel || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
-}
 
-/** Non-force Git operations only. The caller must hold its lifecycle lock throughout.
- * Identity rechecks reduce races; they are not an OS sandbox or an atomic transaction.
- */
+/** Non-force Git operations only; the caller owns the actual mutation lane. */
 export async function prepareWorktreeBranchDeletion(
   projectCwd: string, targetCwd: string, branchName: string,
   assertIdle: () => void | Promise<void>, nativeHooks?: NativeWorktreeHooks
@@ -105,98 +75,25 @@ export async function prepareWorktreeBranchDeletion(
   const name = branchInput(branchName)
   if (isHistoricalRoleWorktree(target, name)) fail('历史工作流工作树或候选分支已保留')
   if (typeof assertIdle !== 'function') fail('缺少工作树空闲检查')
-  // Only the primary project's managed direct children may sit inside the root.
-  // Real paths and the registered primary worktree are verified below.
-  const managedTarget = dirname(target) === join(root, '.pion-worktrees')
-  if ((related(root, target) && !managedTarget) || related(target, root) || related(target, resolve(process.cwd()))
-    || related(target, resolve(dirname(process.execPath))) || basename(target).toLowerCase() === '.git') fail('不能删除主工作树或嵌套目录')
   await assertIdle()
-  const dirs = new Map([...await ancestors(root), ...await ancestors(target)])
-  const gitFile = await identity(join(target, '.git'), false)
-  await git(root, ['check-ref-format', '--branch', name])
-
-  const records = () => git(root, ['worktree', 'list', '--porcelain', '-z']).then(parseDeletionWorktrees)
-  const rootSha = await line(root, ['rev-parse', '--verify', 'HEAD'])
-  const targetSha = await line(root, ['rev-parse', '--verify', `refs/heads/${name}`])
-  if (!SHA.test(rootSha) || !SHA.test(targetSha)) fail('分支提交无效')
-  const rootCommon = await realpath(await line(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
-  const commonIdentity = await identity(rootCommon)
-
-  async function checkRoot(list: WorktreeRecord[]): Promise<void> {
-    const main = list[0]
-    if (!main || resolve(main.path) !== root || main.detached || main.locked || main.prunable || !main.branch || main.head !== rootSha) fail('项目必须是已登记的主工作树，且提交未改变')
-    if (await line(root, ['rev-parse', '--show-toplevel']) !== root
-      || await line(root, ['rev-parse', '--show-superproject-working-tree']) !== ''
-      || await line(root, ['rev-parse', '--verify', 'HEAD']) !== rootSha
-      || await line(root, ['symbolic-ref', '--quiet', 'HEAD']) !== `refs/heads/${main.branch}`
-      || await realpath(await line(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])) !== rootCommon
-      || await identity(rootCommon) !== commonIdentity) fail('主工作树身份已改变')
-    if (await line(root, ['rev-parse', '--verify', `refs/heads/${name}`]) !== targetSha) fail('目标分支提交已改变')
-    await git(root, ['merge-base', '--is-ancestor', targetSha, rootSha])
-  }
-  async function checkBeforeRemove(): Promise<void> {
-    const list = await records()
-    await checkRoot(list)
-    const matches = list.filter((r) => resolve(r.path) === target)
-    const record = matches[0]
-    if (matches.length !== 1 || list[0] === record || record.detached || record.locked || record.prunable
-      || record.branch !== name || record.head !== targetSha || list.filter((r) => r.branch === name).length !== 1) fail('目标不是可删除的已登记分支工作树')
-    if (list.slice(1).some((r) => r !== record && (related(target, resolve(r.path)) || related(resolve(r.path), target)))) fail('不能删除嵌套工作树')
-    if (await line(target, ['rev-parse', '--show-toplevel']) !== target
-      || await line(target, ['rev-parse', '--show-superproject-working-tree']) !== ''
-      || await realpath(await line(target, ['rev-parse', '--path-format=absolute', '--git-common-dir'])) !== rootCommon
-      || await line(target, ['symbolic-ref', '--quiet', 'HEAD']) !== `refs/heads/${name}`
-      || await line(target, ['rev-parse', '--verify', 'HEAD']) !== targetSha) fail('目标工作树仓库或分支身份不一致')
-    if (await git(target, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching']) !== '') fail('工作树含修改、未跟踪或忽略文件，不能删除')
-    if (await identity(join(target, '.git'), false) !== gitFile) fail('工作树 Git 文件身份已改变')
-    await unchanged(dirs)
-  }
-  await checkBeforeRemove()
   let attempted = false
   return async () => {
     if (attempted) fail('删除事务已经尝试，不自动重试')
     attempted = true
-    // Keep the preflight identities across backend shutdown, not a fresh baseline.
-    // Idle callback comes before the final filesystem/Git recheck, not after it.
     await assertIdle()
-    await checkBeforeRemove()
     if (nativeHooks) {
       await nativeHooks.beforeFirstWrite()
-      await nativeHooks.assertExpectedHead()
       await nativeHooks.beforeEachWrite()
-      await assertIdle()
-      await checkBeforeRemove()
     }
     await git(root, ['worktree', 'remove', '--', target])
 
     try {
       await assertIdle()
-      const remainingDirs = new Map(dirs)
-      remainingDirs.delete(target)
-      await unchanged(remainingDirs)
-      const list = await records()
-      await checkRoot(list)
-      if (list.some((r) => resolve(r.path) === target || r.branch === name)) fail('目标工作树或分支仍被登记占用')
-      try {
-        await lstat(target)
-        fail('目标目录仍存在，保留分支')
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-      // Recheck identities and tip immediately before branch -d; never force refs.
-      await unchanged(remainingDirs)
-      if (await line(root, ['rev-parse', '--verify', `refs/heads/${name}`]) !== targetSha) fail('目标分支提交已改变')
-      if (nativeHooks) {
-        await nativeHooks.assertExpectedHead()
-        await nativeHooks.beforeEachWrite()
-        await assertIdle()
-        await unchanged(remainingDirs)
-        await checkRoot(await records())
-      }
+      await nativeHooks?.beforeEachWrite()
       await git(root, ['branch', '-d', '--', name])
       return { worktreeRemoved: true, branchDeleted: true }
     } catch {
-      return { worktreeRemoved: true, branchDeleted: false, warning: '工作树已移除，但安全复查或分支删除失败；分支未确认删除，请刷新后检查。' }
+      return { worktreeRemoved: true, branchDeleted: false, warning: '工作树已移除；Git 分支删除失败，分支保留，请刷新后检查。' }
     }
   }
 }

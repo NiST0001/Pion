@@ -12,7 +12,7 @@ import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 import * as gitProcess from '../../../../src/main/git/process'
 import { AGENT_HELLO, parseAgentRequest, type AgentRequest } from '../../../../src/shared/desktop-protocol/agent'
-import { NATIVE_PROJECT_CATALOG_WIRE_BYTES, type NativeProjectCatalogItem, type NativeProjectCatalogPage } from '../../../../src/shared/desktop-protocol/native-workspace'
+import { type NativeProjectCatalogItem, type NativeProjectCatalogPage } from '../../../../src/shared/desktop-protocol/native-workspace'
 import { ProfilePipePeer } from '../../support/profile-pipe-peer'
 
 vi.mock('node:fs/promises', async original => {
@@ -88,7 +88,7 @@ it('pages exact identities in grouped order, isolating cursors and settled sourc
       const page = await catalog.request(raw(1, offset), open)
       const wire = { kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: page }
       expect(nativeDisplayPayload(wire)).toEqual(wire)
-      expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThanOrEqual(NATIVE_PROJECT_CATALOG_WIRE_BYTES)
+      expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
       expect(page.items.length).toBeGreaterThan(0)
       expect(page).toMatchObject({ generation: 1, offset })
       if (page.nextOffset !== null) expect(page.nextOffset).toBe(offset + page.items.length)
@@ -101,7 +101,7 @@ it('pages exact identities in grouped order, isolating cursors and settled sourc
       { kind: 'worktree', projectCwd: main, cwd: linked, name: 'topic' }
     ])
     expect(items.filter(item => item.kind === 'session' && item.cwd === linked)).toEqual(sessions.map(({ path, id, mtime }) => ({
-      kind: 'session', path, id, mtime, cwd: linked, label: '标题🙂'.repeat(40), totalTokens: 23
+      kind: 'session', path, id, mtime, cwd: linked, label: '标题🙂'.repeat(500), totalTokens: 23
     })))
     expect(items.slice(-4)).toEqual([
       { kind: 'topologyUnavailable', cwd: fallback }, { kind: 'worktree', projectCwd: fallback, cwd: fallback, name: '项目' },

@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 use crate::{backend_chat::Selection, backend_commands::CommandNavigation};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const PAGE_SIZE: usize = 32;
 const STALE: &str = "模型选择控件已失效。";
 const BUSY: &str = "正在等待上一次模型操作收口。";
 const NOT_SENT: &str = "模型请求未发出。";
@@ -130,8 +129,7 @@ impl Provider {
 
 fn display_name(value: &Value) -> Option<&str> {
     let name = value.as_str()?;
-    (!name.is_empty() && name.encode_utf16().take(257).count() <= 256
-        && !name.chars().any(char::is_control)).then_some(name)
+    (!name.is_empty()).then_some(name)
 }
 
 // Session pages can carry verified display names from the first provider page.
@@ -304,7 +302,7 @@ fn model_count(value: &Value) -> Option<usize> {
 
 fn page_stride(value: &Value) -> Option<usize> {
     let stride = usize::try_from(value["pagination"]["pageSize"].as_u64()?).ok()?;
-    (1..=PAGE_SIZE).contains(&stride).then_some(stride)
+    (stride > 0).then_some(stride)
 }
 
 fn rows(value: &Value, total: usize, offset: usize, stride: usize) -> Option<Vec<Model>> {
@@ -315,14 +313,11 @@ fn rows(value: &Value, total: usize, offset: usize, stride: usize) -> Option<Vec
 
 fn thinking_levels(value: &Value) -> Option<Vec<String>> {
     let levels = value.as_array()?;
-    if levels.len() > 32 { return None; }
     levels.iter().map(|v| identity(v, 64).map(str::to_owned)).collect()
 }
 
-fn identity(value: &Value, limit: usize) -> Option<&str> {
-    let text = value.as_str()?;
-    (!text.is_empty() && text.encode_utf16().take(limit + 1).count() <= limit
-        && !text.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\u{feff}')).then_some(text)
+fn identity(value: &Value, _limit: usize) -> Option<&str> {
+    value.as_str().filter(|text| !text.is_empty())
 }
 
 enum ExactParameter {
@@ -1065,6 +1060,17 @@ impl BackendModels {
                 let Some(reply) = self.wire.receive(response) else { return; };
                 let Some((_, flight)) = self.flight.take() else { return; };
                 if !reply.current { return; }
+                if matches!(flight, Flight::Apply(_)) && reply.operation_completed() {
+                    if let Some(display) = &mut self.display {
+                        display.notice = "";
+                        display.reply_error = None;
+                        // No SDK values arrived; preserve rows, selection and slash draft.
+                        if matches!(display.exact_parameter, Some(ExactParameter::Applying { .. })) {
+                            display.exact_parameter = None;
+                        }
+                    }
+                    return;
+                }
                 let handoff_backend = self.flight_handoff.clone();
                 let folded = self.display.as_ref().is_some_and(|d| d.folded);
                 let mut parked = if folded { self.display.take() } else { None };
@@ -1581,6 +1587,22 @@ mod tests {
         assert!(picker.take_queued_flight().is_none());
         assert!(picker.completed_search().is_none());
         assert!(picker.controls().unwrap().1.iter().any(|(_, action, _)| *action == ModelAction::Current(0)));
+    }
+
+    #[test]
+    fn completed_writer_without_snapshot_keeps_actual_values_and_never_replays() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let read = admit(&mut picker, Flight::Snapshot, runtime_page());
+        picker.owner_event(&OwnerEvent::Response(read), Some(&selection));
+        let before = picker.display.as_ref().unwrap().shown.clone().unwrap();
+        let apply = picker.stage_action(ModelAction::Choose(0)).unwrap();
+        let reply = admit(&mut picker, apply, json!({"operationCompleted":true}));
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        assert!(!picker.pending());
+        assert!(Rc::ptr_eq(picker.display.as_ref().unwrap().shown.as_ref().unwrap(), &before));
+        assert_eq!(picker.display.as_ref().unwrap().notice, "");
+        assert!(picker.take_queued_flight().is_none());
+        assert!(picker.completed_search().is_none());
     }
 
     #[test]

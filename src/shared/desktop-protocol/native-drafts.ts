@@ -23,11 +23,11 @@ export interface NativeDraftListPage { drafts: NativeDraftWriteReceipt[]; nextCu
 export type NativeDraftListParams = null | { cursor: string }
 /** Connection-private lookup token, with source snapshot/position held only by host. */
 export function parseNativeDraftListParams(raw: unknown): NativeDraftListParams {
-  const parsed = parseDesktopJson(raw, 192 * 1024)
+  const parsed = parseDesktopJson(raw)
   if (!parsed.ok) fail()
   if (parsed.value === null) return null
   const p = parsed.value as Record<string, unknown>
-  if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 1
+  if (!p || typeof p !== 'object' || Array.isArray(p)
     || typeof p.cursor !== 'string' || !/^draft-list-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(p.cursor)) fail()
   return { cursor: p.cursor }
 }
@@ -36,7 +36,7 @@ function fail(): never { throw new Error('Invalid native draft parameters') }
 export function validateNativeDraftKey(value: unknown): NativeDraftKey {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail()
   const p = value as Record<string, unknown>
-  if (Object.keys(p).length !== 4 || !['cwd', 'sessionPath', 'sessionId', 'localDraftId'].every(k => Object.hasOwn(p, k))) fail()
+  if (!['cwd', 'sessionPath', 'sessionId', 'localDraftId'].every(k => Object.hasOwn(p, k))) fail()
   const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: {
     cwd: p.cwd, sessionPath: p.sessionPath, sessionId: p.sessionId, selectionRevision: 1
   } })).target
@@ -47,16 +47,17 @@ export function validateNativeDraftKey(value: unknown): NativeDraftKey {
 /** Metadata-only methods retain their parser budget. Save parses the privately assembled text;
  * actual G1 frames remain bounded independently in the transport. */
 export function parseNativeDraftParams<M extends NativeDraftMethod>(method: M, raw: unknown): NativeDraftParameters[M] {
-  const parsed = parseDesktopJson(raw, method === 'drafts.save' && typeof raw === 'string' ? Math.max(192 * 1024, raw.length) : 192 * 1024)
+  const parsed = parseDesktopJson(raw, method === 'drafts.save' && typeof raw === 'string'
+    ? new TextEncoder().encode(raw).byteLength : 1024 * 1024)
   const p = parsed.ok ? parsed.value as Record<string, unknown> : undefined
   const fields = method === 'drafts.load' || method === 'drafts.bind' ? ['key'] : (method === 'drafts.clear' || method === 'drafts.discardLocal') ? ['key', 'expectedRevision']
     : method === 'drafts.save' ? ['key', 'expectedRevision', 'text', 'attachmentIds', 'referenceIds'] : fail()
-  if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== fields.length || !fields.every(k => Object.hasOwn(p, k))) fail()
+  if (!p || typeof p !== 'object' || Array.isArray(p) || !fields.every(k => Object.hasOwn(p, k))) fail()
   const key = validateNativeDraftKey(p.key)
   if (method === 'drafts.discardLocal' && key.localDraftId === null) fail()
   if (method !== 'drafts.load' && method !== 'drafts.bind' && (!Number.isSafeInteger(p.expectedRevision) || (p.expectedRevision as number) < 0)) fail()
   if (method === 'drafts.save') {
-    if (typeof p.text !== 'string' || p.text.includes('\0')) fail()
+    if (typeof p.text !== 'string') fail()
     validateNativeAttachmentIds(p.attachmentIds)
     validateNativeTextReferenceIds(p.referenceIds)
   }

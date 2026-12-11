@@ -144,6 +144,16 @@ impl ViewScope {
         };
     }
 
+    fn retry_failed_read(&mut self, rpc: &mut BackendReading, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>) -> bool {
+        if !matches!(self.stage, Stage::Failed) || rpc.is_pending() { return false; }
+        match rpc.request_get(owner, tickets, self.receipt) {
+            Ok(Some(_)) => { self.touched = true; self.stage = Stage::Getting; true },
+            // A placement failure may follow an already successful metadata read.
+            Ok(None) => { self.finish(false); true },
+            Err(_) => false,
+        }
+    }
+
     fn save_failed(&mut self, error: &'static str) {
         self.save_error = Some(error);
         // Keep newer user samples already queued during this write. Otherwise
@@ -265,6 +275,13 @@ impl ReadingSession {
             view.finish(true);
             self.visited.insert(view.id.clone());
         }
+    }
+
+    /// Called only by an explicit workspace refresh. Keep the current viewport;
+    /// the successful read reopens measured saving without replaying restoration.
+    pub fn retry_failed_read(&mut self, chat: &BackendChat) -> bool {
+        let Some(view) = self.view.as_mut().filter(|view| matches!(view.stage, Stage::Failed) && view.owns(chat)) else { return false; };
+        view.retry_failed_read(&mut self.rpc, &mut self.owner.borrow_mut(), &self.tickets)
     }
 
     pub fn restore_pending(&self) -> bool {
@@ -549,6 +566,25 @@ mod tests {
             cwd: "/work".into(), session_path: "/sdk/session".into(), selection_revision: 1,
         })).unwrap().unwrap();
         (rpc, receipt)
+    }
+
+    #[test]
+    fn explicit_failed_read_retry_preserves_source_after_rejected_admission() {
+        let (mut rpc, receipt) = scoped_rpc();
+        let position = ReadingPosition { entry_id: None, offset: 0., follow: true, reference: None };
+        let mut view = view_scope(receipt, position.clone());
+        view.finish(true);
+        let mut owner = ReadOnlyOwner::new_interactive(7);
+        let tickets = Cell::new(20);
+        assert!(!view.retry_failed_read(&mut rpc, &mut owner, &tickets));
+        assert_eq!(tickets.get(), 21);
+        assert!(matches!(view.stage, Stage::Failed));
+        assert!(!rpc.capture(receipt, position));
+        assert!(!view.retry_failed_read(&mut rpc, &mut owner, &tickets));
+        assert_eq!(tickets.get(), 22);
+        view.stage = Stage::Idle;
+        assert!(!view.retry_failed_read(&mut rpc, &mut owner, &tickets));
+        assert_eq!(tickets.get(), 22);
     }
 
     #[test]

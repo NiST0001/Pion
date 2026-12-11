@@ -15,12 +15,23 @@ const UI_LIGHT_ROUNDED_TRAPEZOID: f32 = 4.0;
 const UI_LIGHT_FILM_BAND: f32 = 5.0;
 struct UiLight { position: vec4f, shape: vec4f, color: vec4f, params: vec4f }
 
+// A quarter-kind tags a bottom-edge source without consuming geometry/profile lanes.
+fn ui_light_kind(light: UiLight) -> f32 { return floor(light.shape.x); }
+fn ui_light_emits_toward(light: UiLight, receiver_xy: vec2f) -> bool {
+    if (fract(light.shape.x) == 0.0) { return true; }
+    var bottom = light.position.y-light.shape.z;
+    if (ui_light_kind(light) == 2.0) {
+        bottom = min(light.position.y,light.position.w)-0.5*light.shape.z;
+    }
+    // Logical Y decreases upward; world Y increases. The boundary has zero emission.
+    return receiver_xy.y > bottom;
+}
 fn ui_is_trapezoid(light: UiLight) -> bool {
-    return light.shape.x == UI_LIGHT_TRAPEZOID || light.shape.x == UI_LIGHT_ROUNDED_TRAPEZOID;
+    return ui_light_kind(light) == UI_LIGHT_TRAPEZOID || ui_light_kind(light) == UI_LIGHT_ROUNDED_TRAPEZOID;
 }
 
 fn ui_is_graded_segment(light: UiLight) -> bool {
-    return light.shape.x == 2.0 && light.shape.y > 0.0 && light.shape.y != 1.0;
+    return ui_light_kind(light) == 2.0 && light.shape.y > 0.0 && light.shape.y != 1.0;
 }
 
 fn ui_segment_offset(q: vec2f, edge: vec2f) -> vec2f {
@@ -48,7 +59,7 @@ fn ui_trapezoid(light: UiLight) -> UiTrapezoid {
     let b = light.position.z;
     let t = light.shape.y;
     let h = light.shape.z;
-    if (light.shape.x != UI_LIGHT_ROUNDED_TRAPEZOID) {
+    if (ui_light_kind(light) != UI_LIGHT_ROUNDED_TRAPEZOID) {
         return UiTrapezoid(vec2f(b,-h),vec2f(t,h),vec2f(0.0),0.0);
     }
     let r = abs(light.position.w);
@@ -154,14 +165,14 @@ fn ui_film_contact(p: array<vec2f,4>, q: vec2f) -> UiFilmContact {
 }
 
 fn ui_light_distance(light: UiLight, xyworld: vec2f) -> f32 {
-    if (light.shape.x == UI_LIGHT_FILM_BAND) {
+    if (ui_light_kind(light) == UI_LIGHT_FILM_BAND) {
         return ui_film_contact(ui_film_vertices(light),xyworld).distance;
     }
     let q = xyworld-light.position.xy;
-    if (light.shape.x == 1.0) {
+    if (ui_light_kind(light) == 1.0) {
         return abs(length(q)-light.shape.y)-light.shape.z*0.5;
     }
-    if (light.shape.x == 2.0) {
+    if (ui_light_kind(light) == 2.0) {
         return length(ui_segment_offset(q,light.position.zw-light.position.xy))-light.shape.z*0.5;
     }
     if (ui_is_trapezoid(light)) {
@@ -211,8 +222,8 @@ fn ui_support_window(distance: f32, inv_height: f32) -> f32 {
 // For rail sources params is the intersection of the primitive AABB and
 // GPUI's actual content mask. The stored shape/endpoints remain untrimmed.
 fn ui_light_clip_planes(light: UiLight) -> vec4<bool> {
-    if (ui_is_trapezoid(light) || light.shape.x == UI_LIGHT_FILM_BAND) { return vec4<bool>(false); }
-    let segment = light.shape.x == 2.0;
+    if (ui_is_trapezoid(light) || ui_light_kind(light) == UI_LIGHT_FILM_BAND) { return vec4<bool>(false); }
+    let segment = ui_light_kind(light) == 2.0;
     let end = select(light.position.xy,light.position.zw,segment);
     let radius = select(light.shape.y,0.0,segment)+0.5*light.shape.z;
     let lo = min(light.position.xy,end)-radius;
@@ -221,7 +232,7 @@ fn ui_light_clip_planes(light: UiLight) -> vec4<bool> {
 }
 fn ui_regular_support(light: UiLight, receiver_xy: vec2f) -> f32 {
     if (!(light.color.w > 0.0)) { return 0.0; }
-    if (light.shape.x == UI_LIGHT_ROUNDED_TRAPEZOID && length(receiver_xy-light.position.xy) <= 224.0*light.shape.w) {
+    if (ui_light_kind(light) == UI_LIGHT_ROUNDED_TRAPEZOID && length(receiver_xy-light.position.xy) <= 224.0*light.shape.w) {
         // The source center is inside; no exact contact needed on the plateau.
         return 1.0;
     }
