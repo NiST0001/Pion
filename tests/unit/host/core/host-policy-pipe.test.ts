@@ -9,6 +9,7 @@ import { encodeFrame, FrameDecoder } from '../../../../src/host/frame-codec'
 import { ToolPermissionStore } from '../../../../src/main/tool-permissions'
 import { QuestionSettingsStore } from '../../../../src/main/question-settings'
 import type { PolicyExecutionRequest } from '../../../../src/shared/desktop-protocol/policy-runtime'
+import { QUESTION_TIMEOUT_MAX_MS } from '../../../../src/shared/question-settings'
 
 const roots: string[] = []
 const streams: Duplex[] = []
@@ -55,6 +56,25 @@ async function fixture() {
   return { root, store, questions, input, ownerStream, clientStream, owner, client, authorize, retireOwner: () => { current = false } }
 }
 
+it('keeps a single mode fact on the captured pipe, updates tree observations and clears replacement/retirement', async () => {
+  const h = await fixture()
+  const fact = { runtimeId: 'runtime', revision: 1, cwd: h.root, sessionPath: join(h.root, 'session.jsonl'), sessionId: 'id', mode: 'plan' as const }
+  expect(h.owner.readNativeMode()).toBeUndefined()
+  await h.client.channel.publishNativeMode!(fact)
+  expect(h.owner.readNativeMode()).toEqual(fact)
+  await expect(h.client.channel.publishNativeMode!(fact)).rejects.toThrow()
+  await expect(h.client.channel.publishNativeMode!({ ...fact, cwd: '/other', revision: 2 })).rejects.toThrow()
+  await h.client.channel.publishNativeMode!({ ...fact, revision: 2, mode: 'build' })
+  expect(h.owner.readNativeMode()?.mode).toBe('build')
+  await h.client.channel.publishNativeMode!(null)
+  expect(h.owner.readNativeMode()).toBeUndefined()
+  await h.client.channel.publishNativeMode!({ ...fact, runtimeId: 'replacement' })
+  h.owner.retire()
+  expect(h.owner.readNativeMode()).toBeUndefined()
+  await h.owner.confirmProcessExit()
+  await Promise.all([h.store.shutdown(), h.questions.shutdown()])
+})
+
 it('keeps full native task receipts on the actual connection and invalidates on retirement', async () => {
   const h = await fixture()
   expect(h.owner.readNativeTasks()).toBeUndefined()
@@ -76,8 +96,8 @@ it('keeps full native task receipts on the actual connection and invalidates on 
 
 it('uses the owner question store, publishes deny independently, and drains the real execution lease', async () => {
   const h = await fixture()
-  await h.questions.set({ timeoutMinutes: 23 })
-  expect(await h.client.channel.getQuestionSettings()).toEqual({ timeoutMinutes: 23 })
+  await h.questions.set({ timeoutMinutes: 301 })
+  expect(await h.client.channel.getQuestionSettings()).toEqual({ timeoutMinutes: 301 })
   const lease = await h.client.channel.beginExecution(h.input)
   let saved = false
   const deny = h.store.setPolicy(h.root, { write: 'deny' }).then(() => { saved = true })
@@ -217,10 +237,17 @@ it.each([
 it.each(['oversize', 'utf8'] as const)('rejects %s before admitting a request', async kind => {
   const root = await mkdtemp(join(tmpdir(), 'pion-policy-frame-')); roots.push(root)
   const [server, client] = pair()
+  const authorize = vi.fn(async () => () => {})
   const owner = attachPolicyOwnerPipe(server, { cwd: root, store: new ToolPermissionStore(() => root),
-    assertCurrent: () => {}, questions: async () => ({ timeoutMinutes: 10 }) })
-  client.write(kind === 'oversize' ? Buffer.from([0, 0, 0x40, 1]) : Buffer.from([0, 0, 0, 2, 0xc3, 0x28]))
+    assertCurrent: () => {}, questions: async () => ({ timeoutMinutes: 10 }), authorize })
+  const closed = once(server, 'close')
+  const header = Buffer.alloc(4)
+  header.writeUInt32BE(1024 * 1024 + 1)
+  client.write(kind === 'oversize' ? header : Buffer.from([0, 0, 0, 2, 0xc3, 0x28]))
   await expect(owner.ready).rejects.toThrow()
+  await closed
+  expect(authorize).not.toHaveBeenCalled()
+  await owner.confirmProcessExit()
 })
 
 it('rejects invalid scope/schema before authorization and repeated identities close the pipe', async () => {
@@ -260,7 +287,7 @@ it.each([
 })
 
 it.each([
-  { method: 'questions', value: { timeoutMinutes: 301 } },
+  { method: 'questions', value: { timeoutMinutes: Math.floor(QUESTION_TIMEOUT_MAX_MS / 60_000) + 1 } },
   { method: 'begin', value: { leaseId: 'lease', forged: true } },
   { method: 'end', value: { forged: true } }
 ] as const)('client retires on invalid $method response value', async ({ method, value }) => {

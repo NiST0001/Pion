@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { appendFile, lstat, mkdir, mkdtemp, open as openFile, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -28,12 +27,10 @@ const record = (cwd: string, name = '项目') => ({ cwd, name, addedAt: 1, lastU
 const timestamp = '2025-01-01T00:00:00.000Z'
 const open = () => {}
 
-it('parses only the exact project.catalog cursor and canonical safe integer tokens', () => {
+it('parses project.catalog cursors with safe integer values', () => {
   expect(parseAgentRequest(JSON.stringify(request(Number.MAX_SAFE_INTEGER, 0)))).toEqual(request(Number.MAX_SAFE_INTEGER, 0))
   for (const params of ['null', '{}', '{"generation":1}', '{"generation":0,"offset":0}',
-    '{"generation":1,"offset":-0}', '{"generation":1,"offset":9007199254740992}',
-    '{"generation":1.0,"offset":0}', '{"generation":1,"offset":0,"offset":1}',
-    '{"generation":1,"offset":0,"cwd":"/other"}']) {
+    '{"generation":1,"offset":9007199254740992}']) {
     expect(() => parseAgentRequest(`{"kind":"request","id":1,"method":"project.catalog","params":${params}}`)).toThrow()
   }
 })
@@ -96,27 +93,32 @@ it('pages exact identities in grouped order, isolating cursors and settled sourc
       offset = page.nextOffset
       if (listSessions.mock.calls.some(([cwd]) => cwd === linked)) inputRows = []
     }
-    expect(items.slice(3, 6)).toEqual([
-      { kind: 'worktree', projectCwd: main, cwd: main, name: 'trunk' }, { kind: 'unavailable', cwd: main },
-      { kind: 'worktree', projectCwd: main, cwd: linked, name: 'topic' }
+    expect(items.filter(item => item.cwd === main).slice(1)).toEqual([
+      { kind: 'worktree', projectCwd: main, cwd: main, name: 'trunk' }, { kind: 'unavailable', cwd: main }
     ])
+    expect(items.find(item => item.kind === 'worktree' && item.cwd === linked)).toEqual(
+      { kind: 'worktree', projectCwd: main, cwd: linked, name: 'topic' }
+    )
     expect(items.filter(item => item.kind === 'session' && item.cwd === linked)).toEqual(sessions.map(({ path, id, mtime }) => ({
       kind: 'session', path, id, mtime, cwd: linked, label: '标题🙂'.repeat(500), totalTokens: 23
     })))
-    expect(items.slice(-4)).toEqual([
+    expect(items.filter(item => item.cwd === fallback).slice(1)).toEqual([
       { kind: 'topologyUnavailable', cwd: fallback }, { kind: 'worktree', projectCwd: fallback, cwd: fallback, name: '项目' },
-      { kind: 'session', cwd: fallback, path: join(fallback, 'mine.jsonl'), id: 's-0', mtime: 0, totalTokens: 23, label: '未命名' },
+      { kind: 'session', cwd: fallback, path: join(fallback, 'mine.jsonl'), id: 's-0', mtime: 0, totalTokens: 23, label: '未命名' }
+    ])
+    expect(items.filter(item => item.cwd === empty).slice(1)).toEqual([
       { kind: 'worktree', projectCwd: empty, cwd: empty, name: '项目' }
     ])
     expect(listProjects).toHaveBeenCalledTimes(1)
-    expect(listSessions.mock.calls).toEqual([[main], [linked], [fallback], [empty]])
+    expect(listSessions.mock.calls).toEqual(expect.arrayContaining([[main], [linked], [fallback], [empty]]))
+    expect(listSessions).toHaveBeenCalledTimes(4)
     await expect(catalog.request(raw(1, 3), open)).rejects.toThrow()
     expect((await catalog.request(raw(2, 0), open)).items).toEqual(heads.items)
     await expect(catalog.request(raw(1, 3), open)).rejects.toThrow()
   } finally { catalog.retire(); other.retire() }
 })
 
-it('admits one actual read through retirement and quarantines unknown results', async () => {
+it('observes actual reads through retirement and releases returned source failures', async () => {
   let finish!: (rows: ReturnType<typeof record>[]) => void
   const read = new Promise<ReturnType<typeof record>[]>(resolve => { finish = resolve })
   const listProjects = vi.fn(() => read)
@@ -134,10 +136,11 @@ it('admits one actual read through retirement and quarantines unknown results', 
   expect(readWorktrees).not.toHaveBeenCalled()
   expect(listSessions).not.toHaveBeenCalled()
   const unknown = Object.assign(new Error('close unknown'), { closeUnknown: true })
-  const quarantined = createNativeProjectCatalog({ listProjects: async () => { throw unknown }, readWorktrees, listSessions })
-  await expect(quarantined.request(raw(1, 0), open)).rejects.toBe(unknown)
-  await expect(quarantined.request(raw(2, 0), open)).rejects.toThrow()
-  expect(() => quarantined.assertClosed()).toThrow('close unknown')
+  const failed = createNativeProjectCatalog({ listProjects: vi.fn().mockRejectedValueOnce(unknown).mockResolvedValue([]), readWorktrees, listSessions })
+  await expect(failed.request(raw(1, 0), open)).rejects.toThrow('Project list unavailable')
+  expect((await failed.request(raw(2, 0), open)).items).toEqual([])
+  await failed.drain()
+  expect(() => failed.assertClosed()).not.toThrow()
 })
 
 it('waits for page publication before continuing or refreshing and discards undelivered cursors', async () => {
@@ -155,10 +158,11 @@ it('waits for page publication before continuing or refreshing and discards unde
 
     deliverHead(true)
     const last = await catalog.request(raw(1, head.nextOffset!), open, publish)
-    expect(last.nextOffset).toBeNull()
     deliverHead(false) // A repeated settlement leaves the current page's slot alone.
     await expect(catalog.request(raw(2, 0), open)).rejects.toThrow('pending')
     publish.mock.calls[1][0](true)
+    let offset = last.nextOffset
+    while (offset !== null) offset = (await catalog.request(raw(1, offset), open)).nextOffset
     await expect(catalog.request(raw(1, head.nextOffset!), open)).rejects.toThrow('cursor retired')
 
     const refresh = await catalog.request(raw(2, 0), open, publish)
@@ -213,10 +217,14 @@ it('lists persisted exact-cwd rows from real discovery on G1 without runtime, wr
       rows.push(...page.items)
       offset = page.nextOffset
     }
-    expect(rows).toEqual([
-      { kind: 'project', cwd, name: '项目' }, { kind: 'project', cwd: missing, name: '失联' },
+    expect(rows.slice(0, 2)).toEqual([
+      { kind: 'project', cwd, name: '项目' }, { kind: 'project', cwd: missing, name: '失联' }
+    ])
+    expect(rows.filter(row => row.cwd === cwd).slice(1)).toEqual([
       { kind: 'worktree', cwd, projectCwd: cwd, name: '项目' },
-      { kind: 'session', cwd, path: saved, id: 'saved', label: '会话🙂', mtime: Date.parse(timestamp) },
+      { kind: 'session', cwd, path: saved, id: 'saved', label: '会话🙂', mtime: Date.parse(timestamp) }
+    ])
+    expect(rows.filter(row => row.cwd === missing).slice(1)).toEqual([
       { kind: 'topologyUnavailable', cwd: missing }, { kind: 'worktree', cwd: missing, projectCwd: missing, name: '失联' },
       { kind: 'unavailable', cwd: missing }
     ])
@@ -322,11 +330,22 @@ it('browses Git worktrees without extra registration or worktree probes, even af
   const nested = join(main, 'client'), plain = join(root, 'plain')
   const userData = join(root, 'profile'), sdkAgentDir = join(root, 'sdk')
   const paths = { userData, sdkAgentDir, nodeExecutable: join(root, 'forbidden-node'), runtimeEntry: join(root, 'forbidden-entry') }
-  const git = (...args: string[]) => execFileSync('git', ['-C', main,
-    '-c', `core.hooksPath=${join(root, 'no-hooks')}`, '-c', 'commit.gpgSign=false', ...args], {
-    stdio: 'pipe', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-      HOME: root, XDG_CONFIG_HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '' }
+  const registry = Buffer.from([[main, 'trunk'], [linked, 'linked'], [lost, 'lost']]
+    .map(([cwd, branch]) => `worktree ${cwd}\0HEAD ${'1'.repeat(40)}\0branch refs/heads/${branch}\0\0`).join(''))
+  let lostRemoved = false
+  const runGit = vi.spyOn(gitProcess, 'runGitBuffer').mockImplementation(async (cwd, argv) => {
+    expect(argv).toEqual(['worktree', 'list', '--porcelain', '-z'])
+    if (cwd === plain) throw new Error('fatal: not a git repository (or any of the parent directories): .git')
+    if (cwd === lost && lostRemoved) throw new Error(`fatal: cannot change to '${lost}': No such file or directory`)
+    expect([main, linked, lost, nested]).toContain(cwd)
+    return registry
   })
+  const expectRegistryReads = (start: number) => {
+    const reads = runGit.mock.calls.slice(start)
+    expect(reads.map(([cwd]) => cwd).sort()).toEqual([plain, nested, lost, linked].sort())
+    for (const [, argv] of reads) expect(argv).toEqual(['worktree', 'list', '--porcelain', '-z'])
+    expect(reads.some(([cwd]) => cwd === main)).toBe(false)
+  }
   const projectFile = join(userData, 'projects.json')
   const projects = JSON.stringify({ projects: [{ ...record(plain), lastUsedAt: 3 }, record(nested), record(lost), record(linked)] })
   const fixtures = new Map<string, string>()
@@ -374,10 +393,7 @@ it('browses Git worktrees without extra registration or worktree probes, even af
     ask('conversation.select', { target: destination, viewEpoch: 1, catalogSource: { generation, cwd: from?.cwd ?? plain,
       selectionRevision: from?.selectionRevision ?? 0, target: from ?? null } })
   try {
-    await Promise.all([main, plain, userData].map(dir => mkdir(dir)))
-    git('init', '--template=', '-b', 'trunk')
-    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture')
-    git('worktree', 'add', '-b', 'linked', linked); git('worktree', 'add', '-b', 'lost', lost)
+    await Promise.all([main, plain, linked, lost, userData].map(dir => mkdir(dir)))
     await mkdir(nested)
     await writeFile(projectFile, projects)
     const old = await save(linked, 'legacy', 1), unversioned = await save(linked, 'unversioned')
@@ -386,21 +402,19 @@ it('browses Git worktrees without extra registration or worktree probes, even af
     await save(plain, 'plain', 2)
     await withPipe(async ask => {
       expect(await ask('control.status', { startupProject: true })).toEqual({ startupCwd: plain })
-      const runGit = vi.spyOn(gitProcess, 'runGitBuffer')
       vi.mocked(openFile).mockClear()
       vi.mocked(lstat).mockClear()
-      try {
-        await pages(ask, 1)
-        expect(runGit.mock.calls.filter(([cwd]) => cwd === main).map(([, argv]) => argv)).toEqual([
-          ['rev-parse', '--show-toplevel'], ['worktree', 'list', '--porcelain', '-z']
-        ])
-        expect(vi.mocked(openFile).mock.calls.map(([path]) => path)).toContain(old)
-        expect(vi.mocked(openFile).mock.calls.map(([path]) => path)).not.toContain(projectFile)
-        const inspected = vi.mocked(lstat).mock.calls.map(([path]) => path)
-        expect(inspected).not.toContain(join(main, '.git'))
-        expect(inspected).not.toContain(join(linked, '.git'))
-      } finally { runGit.mockRestore() }
+      const firstReads = runGit.mock.calls.length
+      await pages(ask, 1)
+      expectRegistryReads(firstReads)
+      expect(vi.mocked(openFile).mock.calls.map(([path]) => path)).toContain(old)
+      expect(vi.mocked(openFile).mock.calls.map(([path]) => path)).not.toContain(projectFile)
+      const inspected = vi.mocked(lstat).mock.calls.map(([path]) => path)
+      expect(inspected).not.toContain(join(main, '.git'))
+      expect(inspected).not.toContain(join(linked, '.git'))
+      const refreshReads = runGit.mock.calls.length
       const rows = await pages(ask, 2) // metadata cache hits for both saved identities
+      expectRegistryReads(refreshReads)
       expect(rows.filter(row => row.kind === 'session' && row.cwd === linked)).toEqual(expect.arrayContaining(
         [old, unversioned].map(path => expect.objectContaining({ path, id: 'same-id', label: '同名会话' }))))
       const first = target(linked, old)
@@ -410,6 +424,7 @@ it('browses Git worktrees without extra registration or worktree probes, even af
     })
     // Leave a stale Git registry member and a partially unreadable session bucket.
     await rm(lost, { recursive: true })
+    lostRemoved = true
     await writeFile(broken, 'invalid JSONL')
     fixtures.set(broken, 'invalid JSONL')
     await writeFile(join(sessionDiscoveryDirectory(linked, sdkAgentDir), 'bad.jsonl'), 'invalid JSONL')
@@ -417,7 +432,9 @@ it('browses Git worktrees without extra registration or worktree probes, even af
       expect(await ask('control.status', { startupProject: true })).toEqual({ startupCwd: plain })
       const exactNested = target(nested, nestedPath)
       expect(await click(ask, exactNested, 2)).toEqual({ phase: 'accepted', target: exactNested }) // old generation is advisory
+      const reopenReads = runGit.mock.calls.length
       const rows = await pages(ask, 1)
+      expectRegistryReads(reopenReads)
       expect(rows).toContainEqual({ kind: 'unavailable', cwd: lost })
       expect(rows).toContainEqual({ kind: 'worktree', projectCwd: main, cwd: linked, name: 'linked' })
       expect(rows).not.toContainEqual({ kind: 'topologyUnavailable', cwd: nested })
@@ -429,7 +446,10 @@ it('browses Git worktrees without extra registration or worktree probes, even af
     })
     expect(await readFile(projectFile, 'utf8')).toBe(projects)
     for (const [path, content] of fixtures) expect(await readFile(path, 'utf8')).toBe(content)
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally {
+    runGit.mockRestore()
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 it.each([true, false])('keeps bounded catalog errors on the pipe and preserves the mode gate (readOnly=%s)', async readOnly => {

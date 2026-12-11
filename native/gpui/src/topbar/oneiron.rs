@@ -278,7 +278,13 @@ fn indicator_crosses_real_nav_regions_without_losing_its_source() {
             let tabs = root.downcast::<TopbarView>().ok().unwrap();
             let lights_enabled = std::cell::Cell::new(true);
             let scroll = std::cell::Cell::new(None);
+            let resize = std::cell::Cell::new(None);
             let mut draw = |time: f64, home: bool, settings: bool| {
+                let resized = resize.take();
+                if let Some(size) = resized {
+                    window.resize(size);
+                    window.bounds_changed(cx);
+                }
                 tabs.update(cx, |tabs, cx| {
                     tabs.set_ui_lights_enabled(lights_enabled.get(), cx);
                     if let Some(x) = scroll.take() { tabs.tab_scroll.set_offset(point(px(x), px(0.))); }
@@ -289,7 +295,20 @@ fn indicator_crosses_real_nav_regions_without_losing_its_source() {
                 });
                 window.refresh();
                 window.draw(cx).clear(cx);
-                shared.borrow().lights.clone()
+                let lamps = shared.borrow().lights.clone();
+                if resized.is_some() {
+                    let layout = tabs.read(cx).measured.borrow().unwrap();
+                    let target = layout.slots[0]; // Current Chat, inside the scroller.
+                    assert_eq!(lamps.len(), 1);
+                    let lamp = lamps[0];
+                    let pion_raytrace_lab::ui_material::UiLightShape::UpwardSegment { end, .. } = lamp.shape else { panic!("single underline"); };
+                    assert!((lamp.center[0] - target.left().as_f32() - 17.).abs() < 0.1);
+                    assert!((end[0] - target.right().as_f32() + 17.).abs() < 0.1);
+                    assert_eq!(lamp.viewport, [window.viewport_size().width.as_f32(), window.viewport_size().height.as_f32()]);
+                    let mut motion = tabs.read(cx).oneiron.indicator_motion.borrow_mut();
+                    assert!(!motion.x.active(time) && !motion.width.active(time));
+                }
+                lamps
             };
             draw(0., true, false);
             let home = draw(0.5, true, false);
@@ -309,6 +328,14 @@ fn indicator_crosses_real_nav_regions_without_losing_its_source() {
             assert_eq!(draw(2.3, false, true).len(), 1);
             draw(3., false, false);
             assert_eq!(draw(3.3, false, false).len(), 1);
+            draw(3.31, true, false);
+            draw(3.32, false, false); // Resize during a real page slide.
+            for (i, (width, height)) in [(1180., 720.), (980., 680.), (680., 480.), (1100., 800.)].into_iter().enumerate() {
+                resize.set(Some(gpui::size(px(width), px(height))));
+                draw(3.33 + i as f64 * 0.01, false, false);
+            }
+            resize.set(Some(gpui::size(px(680.), px(480.))));
+            draw(3.38, false, false);
             scroll.set(Some(-1000.));
             assert!(draw(3.4, false, false).is_empty(), "a fully scrolled-out destination must retire the light");
             lights_enabled.set(false);

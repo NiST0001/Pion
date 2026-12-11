@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { BigIntStats } from 'node:fs'
+import { statSync, type BigIntStats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { SessionManager, type SessionEntry } from '@earendil-works/pi-coding-agent'
@@ -12,10 +12,23 @@ interface OpenSource {
 }
 
 export interface PendingSessionSourceStat {
-  read: Promise<BigIntStats>
+  read: Promise<BigIntStats | undefined>
   waiters: number
   removed?: true
   opened?: OpenSource
+}
+
+function sourceSignature(file: BigIntStats): string {
+  return `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`
+}
+
+// Both entry points register the successful SDK open, including migration writes.
+function rememberOpenedSource(target: string, manager: SessionManager, managers: Map<string, SessionManager>,
+  signatures: Map<string, string>): OpenSource {
+  const signature = sourceSignature(statSync(target, { bigint: true }))
+  managers.set(target, manager)
+  signatures.set(target, signature)
+  return { manager, signature }
 }
 
 // Bridge owns the maps and retires sources during session mutations.
@@ -24,9 +37,7 @@ export function openCachedSessionManager(sessionPath: string, managers: Map<stri
   const cached = managers.get(target)
   if (cached) return cached
   const manager = SessionManager.open(target)
-  managers.set(target, manager)
-  signatures.delete(target)
-  return manager
+  return rememberOpenedSource(target, manager, managers, signatures).manager
 }
 
 export async function openCurrentSessionSource(sessionPath: string, managers: Map<string, SessionManager>, signatures: Map<string, string>,
@@ -34,11 +45,11 @@ export async function openCurrentSessionSource(sessionPath: string, managers: Ma
   assertSourceCurrent?: () => void): Promise<OpenSource> {
   assertSourceCurrent?.()
   const target = resolve(sessionPath)
-  // Share the actual stat and keep its observation reachable until each
-  // admitted waiter has consumed it, so deletion can retire the observation.
+  // Warm readers share the freshness stat. Cold readers share the successful
+  // open below; deletion can retire either observation while waiters consume it.
   let pending = stats.get(target)
   if (!pending) {
-    pending = { read: stat(target, { bigint: true }), waiters: 0 }
+    pending = { read: managers.has(target) ? stat(target, { bigint: true }) : Promise.resolve(undefined), waiters: 0 }
     stats.set(target, pending)
   }
   pending.waiters++
@@ -50,18 +61,14 @@ export async function openCurrentSessionSource(sessionPath: string, managers: Ma
     const cached = managers.get(target)
     const cachedSignature = signatures.get(target)
     const opened = pending.opened
-    // Reuse a live waiter's migration only for this exact pre-open observation.
+    // Reuse the successful open already consumed by a live waiter.
     if (opened && cached === opened.manager && cachedSignature === opened.signature) return opened
-    const signature = `${file.dev}:${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`
-    if (cached && cachedSignature === signature) return { manager: cached, signature }
+    const signature = file && sourceSignature(file)
+    if (cached && signature && cachedSignature === signature) return { manager: cached, signature }
     const manager = SessionManager.open(target)
     assertSourceCurrent?.()
     if (pending.removed) throw new Error('会话不存在')
-    // Keep the pre-open stamp. SDK migration or an external writer may change
-    // the file during parsing; the next independent read observes that change.
-    managers.set(target, manager)
-    signatures.set(target, signature)
-    pending.opened = { manager, signature }
+    pending.opened = rememberOpenedSource(target, manager, managers, signatures)
     return pending.opened
   } finally {
     if (--pending.waiters === 0 && stats.get(target) === pending) stats.delete(target)
@@ -145,9 +152,16 @@ export function captureHistorySnapshot(manager: SessionManager, signature: strin
   if (!header) throw new Error('会话不存在')
   // Capture all three memberships synchronously at this exact manager/leaf.
   // SDK owns compaction ordering; the arrays borrow the original SDK entries.
-  const entries = Object.freeze([header, ...manager.getEntries()])
+  const members = manager.getEntries()
+  // This read-only receiver borrows the actual SDK manager's leaf/index. Its
+  // context method reuses this membership without mutating the original manager.
+  const scope: SessionManager = Object.create(manager)
+  scope.getEntries = () => members
   const branch = captureBranch()
-  const contextEntries = Object.freeze(manager.buildContextEntries())
+  const contextEntries = Object.freeze(scope.buildContextEntries())
+  const entries = members as (SessionEntry | typeof header)[]
+  entries.unshift(header)
+  Object.freeze(entries)
   return Object.freeze({ sessionId: header.id, entries, branch, contextEntries, leafId, immutableEntries: true as const,
     sourceRevision: `nh1:${createHash('sha256').update(signature).update('\0').update(JSON.stringify(leafId)).digest('hex')}` })
 }

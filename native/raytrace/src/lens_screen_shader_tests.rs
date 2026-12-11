@@ -17,6 +17,88 @@ fn source() -> String {
 }
 
 #[test]
+fn light_attenuation_uses_trailing_metadata_and_real_distance_once_after_transfer() {
+    let shared = include_str!("shaders/ui_material.wgsl");
+    assert!(shared.contains("ui_material.indices.w + id / 16u"));
+    for lane in ["block.position[lane]", "block.shape[lane - 4u]",
+        "block.color[lane - 8u]", "block.params[lane - 12u]"] {
+        assert!(shared.contains(lane));
+    }
+    assert!(shared.contains("if (attenuation == 0.0) { return 1.0; }"));
+    assert!(shared.contains("vec3f(offset, gap) / (100.0 * logical_pixel)"));
+    assert!(shared.contains("let curve = 1.0 + abs(attenuation) * dot(distance, distance)"));
+    assert!(shared.contains("select(curve, 1.0 / curve, attenuation > 0.0)"));
+    let shader = include_str!("shaders/lens_screen.wgsl");
+    let reflection = shader.split_once("fn screen_reflect(").unwrap().1
+        .split_once("fn screen_hdr(").unwrap().0;
+    assert_eq!(reflection.matches("* transfer * attenuation_gain").count(), 2);
+    assert!(reflection.contains("screen_light_nearest(light, xy)"));
+    assert!(reflection.contains("screen_cross_nearest(ui_material, xy)"));
+    assert!(reflection.contains("ui_light_distance_gain(u.look.y"));
+    assert!(reflection.contains("if (attenuation != 0.0 || reflection_controls.y != 0.0)"));
+    assert!(reflection.contains("if (u.look.y != 0.0 || reflection_controls.y != 0.0)"));
+    assert!(reflection.contains("id < count;"));
+    let direct = include_str!("shaders/lens_core.wgsl");
+    assert!(!direct.contains("ui_light_distance_gain("));
+    assert!(!direct.contains("ui_light_attenuation("));
+    let gain = |a: f64, d: f64| {
+        if a == 0.0 { return 1.0; }
+        let curve = 1.0 + a.abs() * d * d;
+        if a > 0.0 { 1.0 / curve } else { curve }
+    };
+    assert_eq!(gain(0.0, 1234.0), 1.0);
+    assert_eq!(gain(1.0, 1.0), 0.5);
+    assert_eq!(gain(-1.0, 1.0), 2.0);
+    assert_eq!(gain(50.0, 1.0), 1.0 / 51.0);
+    assert_eq!(gain(-50.0, 1.0), 51.0);
+    assert_eq!(gain(1.0, 2.0), 0.2);
+    for a in [1.0, 50.0] {
+        for d in [0.0, 1.0, 2.0] {
+            assert_eq!(gain(a, d), 1.0 / gain(-a, d));
+        }
+    }
+}
+
+#[test]
+fn reflection_receiver_controls_reuse_lanes_logical_scale_and_hdr_output_domain() {
+    let shader = include_str!("shaders/lens_screen.wgsl");
+    let controls = shader.split_once("fn screen_reflection_controls(").unwrap().1
+        .split_once("fn screen_environment(").unwrap().0;
+    assert!(controls.contains("if (slot >= 4u) { return u.look.zw; }"));
+    assert!(controls.contains("vec2f(u.background[slot], u.quality.x)"));
+    assert!(controls.contains("vec2f(u.background[slot], u.reserved2[slot + 1u])"));
+    assert!(controls.contains("ui_style.appearances[hit.slot].extra.y / size.y"));
+    assert!(controls.contains("return 1.0 / u.quality.y"));
+    let environment = shader.split_once("fn screen_environment(").unwrap().1
+        .split_once("fn screen_reflect(").unwrap().0;
+    assert!(environment.contains("(site - pixel) / size.y"));
+    assert!(environment.contains("hit.z, screen_reflection_logical_pixel(hit, size)"));
+    assert_eq!(environment.matches("* attenuation_gain;").count(), 4);
+    let reflection = shader.split_once("fn screen_reflect(").unwrap().1
+        .split_once("fn screen_hdr(").unwrap().0;
+    assert_eq!(reflection.matches("let nearest = clamp(screen_light_nearest(light, xy)").count(), 1);
+    assert_eq!(reflection.matches("let nearest = screen_cross_nearest(ui_material, xy)").count(), 1);
+    assert_eq!(reflection.matches("attenuation_gain *= ui_light_distance_gain(reflection_controls.y").count(), 2);
+    assert!(reflection.contains("if (reflection_controls.x != 0.0)"));
+    assert!(reflection.contains("return screen_hdr(reflected * exp2(reflection_controls.x))"));
+    assert!(reflection.contains("return reflected;"));
+    let transmit = shader.split_once("fn screen_transmit(").unwrap().1
+        .split_once("fn screen_light_measure(").unwrap().0;
+    assert!(!transmit.contains("reflection_controls"));
+    let renderer = include_str!("renderer.rs");
+    assert!(renderer.contains("background: reflections.map(|v| v.reflection_exposure)"));
+    assert!(renderer.contains("global_reflection.reflection_exposure, global_reflection.reflection_attenuation"));
+    assert!(renderer.contains("quality: [reflections[3].reflection_attenuation"));
+    assert!(renderer.contains("reserved2: [self.blur_quality as f32, reflections[0].reflection_attenuation"));
+    // Two +50 EV gains exceed the tone curve's squared f32 range before the
+    // existing HDR16 output normalization, while the normalized value is finite.
+    let high = 4.0_f32 * 50.0_f32.exp2() * 50.0_f32.exp2();
+    assert!((high * high).is_infinite());
+    let hdr = high.clamp(0.0, 65504.0);
+    assert!((hdr * (2.51 * hdr + 0.03)).is_finite());
+}
+
+#[test]
 fn screen_glass_validates_with_shared_bindings_and_previous_layer_guide() {
     let source = source();
     let module = naga::front::wgsl::parse_str(&source)
@@ -156,10 +238,100 @@ fn screen_finite_lights_share_the_depth_and_area_normalized_lobe() {
         .validate(&module).unwrap();
     let (lobe, _) = module.functions.iter().find(|(_, function)|
         function.name.as_deref() == Some("screen_emitter_lobe")).unwrap();
+    let (transfer, shared) = module.functions.iter().find(|(_, function)|
+        function.name.as_deref() == Some("screen_emitter_transfer")).unwrap();
     let (_, reflection) = module.functions.iter().find(|(_, function)|
         function.name.as_deref() == Some("screen_reflect")).unwrap();
-    let lobes = reflection.expressions.iter().filter(|(_, e)| matches!(e, Expression::CallResult(f) if *f == lobe)).count();
-    assert_eq!(lobes, 2, "regular and attachment sources share the same finite footprint");
+    assert_eq!(shared.expressions.iter().filter(|(_, e)| matches!(e,
+        Expression::CallResult(f) if *f == lobe)).count(), 1, "one vector profile and energy calculation");
+    assert_eq!(reflection.expressions.iter().filter(|(_, e)| matches!(e,
+        Expression::CallResult(f) if *f == transfer)).count(), 2,
+        "regular and attachment sources share the same convex transport budget");
+}
+
+#[test]
+fn screen_emitter_has_one_energy_budget_and_exact_mirror_plane_intersection() {
+    let source = source();
+    let module = naga::front::wgsl::parse_str(&source).unwrap();
+    for name in ["screen_emitter_lobe", "screen_emitter_site", "screen_emitter_response",
+        "screen_emitter_rough_weight", "screen_emitter_transfer", "screen_light_nearest",
+        "screen_regular_transfer", "screen_cross_edge_offset", "screen_cross_nearest", "screen_cross_transfer"] {
+        let (_, function) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).unwrap();
+        assert!(function.expressions.iter().all(|(_, e)| !matches!(e,
+            Expression::ImageSample { .. } | Expression::ImageLoad { .. })),
+            "finite light helper added texture work: {name}");
+        assert!(!function.body.iter().any(|s| matches!(s, Statement::Loop { .. })),
+            "finite light helper added an integration loop: {name}");
+    }
+    let shader = include_str!("shaders/lens_screen.wgsl");
+    let lobe = shader.split_once("fn screen_emitter_lobe(").unwrap().1
+        .split_once("fn screen_emitter_site(").unwrap().0;
+    assert_eq!(shader.matches("let energy =").count(), 1);
+    assert!(lobe.contains("distance: vec2f"));
+    assert!(lobe.contains("let source_width = 4.0 * measure.x / measure.y"));
+    assert!(lobe.contains("slope * length(vec2f(gap, source_width))"));
+    assert!(lobe.contains("return vec2f(energy) / (tail * tail)"));
+    assert!(!lobe.contains("shoulder_weight") && !lobe.contains("let core ="));
+    let site = shader.split_once("fn screen_emitter_site(").unwrap().1
+        .split_once("fn screen_emitter_response(").unwrap().0;
+    assert!(site.contains("if (ray.z <= 0.0)"));
+    assert!(site.contains("gap / ray.z"));
+    assert!(!site.contains("max(ray.z") && !site.contains("smoothstep("));
+    let response = shader.split_once("fn screen_emitter_response(").unwrap().1
+        .split_once("fn screen_environment(").unwrap().0;
+    assert!(response.contains("normalize(LENS_VIEW + incident)"));
+    assert!(response.contains("fresnel * facing"));
+    assert!(shader.contains("if (all(normal.xy == vec2f(0.0))) { return 0.0; }"));
+    assert!(shader.contains("return clamp(roughness, 0.0, 0.35);"));
+    assert!(shader.contains("vec2f(1.0 - rough_weight, rough_weight)"));
+    let reflection = shader.split_once("fn screen_reflect(").unwrap().1.split_once("fn screen_hdr(").unwrap().0;
+    assert!(!reflection.contains("if (!(site.z > 0.0)) { continue; }"));
+    assert_eq!(reflection.matches("if (rough_weight > 0.0) { local =").count(), 2);
+    let regular = reflection.split_once("let gap = plane - hit.z;").unwrap().1
+        .split_once("// Attachment cross").unwrap().0;
+    assert!(regular.find("if (site.z > 0.0)").unwrap() < regular.find("if (rough_weight > 0.0)").unwrap());
+    assert!(regular.find("if (rough_weight > 0.0)").unwrap() < regular.find("if (!(mirror.y > 0.0 || local.y > 0.0)) { continue; }").unwrap());
+    assert!(reflection.contains("!ui_light_emits_toward(light, xy)"));
+    assert!(reflection.contains("if (!(plane > hit.z)) { continue; }"));
+    assert!(reflection.contains("hit.owner != 3001u && hit.z < UI_EMITTER_PLANE_Z"));
+    let regular_transfer = shader.split_once("fn screen_regular_transfer(").unwrap().1
+        .split_once("fn screen_cross_edge_offset(").unwrap().0;
+    assert!(regular_transfer.contains("256.0 * light.shape.w"));
+    assert!(regular_transfer.contains("max(max(ui_light_distance(light, receiver), 0.0), length(receiver - clipped))"));
+    assert!(regular_transfer.contains("ui_support_window(distance, light.shape.w)"));
+    assert!(regular_transfer.contains("dot(normal, incident) <= 0.0"));
+    let cross_transfer = shader.split_once("fn screen_cross_transfer(").unwrap().1
+        .split_once("fn screen_environment(").unwrap().0;
+    assert!(cross_transfer.contains("ui_cross_support(ui_material, pixel, receiver)"));
+    assert!(cross_transfer.contains("ui_cross_distance(ui_material, receiver)"));
+    assert!(cross_transfer.contains("dot(normal, incident) <= 0.0"));
+}
+
+#[test]
+fn rough_bevel_keeps_local_transfer_when_ideal_mirror_misses_without_extra_energy() {
+    fn profiles(distances: [f64; 2], roughness: f64) -> [f64; 2] {
+        let (area, perimeter, gap, pixel) = (0.00008_f64, 0.084_f64, 0.003_f64, 0.001_f64);
+        let spread = 0.65 * roughness.clamp(0.0, 0.35) * gap.hypot(4.0 * area / perimeter);
+        let variance = 0.25 * pixel * pixel + spread * spread;
+        let energy = area / (area + std::f64::consts::FRAC_PI_4 * perimeter * variance.sqrt()
+            + std::f64::consts::PI * variance);
+        distances.map(|d| energy / (1.0 + d.max(0.0).powi(2) / variance).powi(2))
+    }
+    let nz = 0.6_f64;
+    assert!(2.0 * nz * nz - 1.0 < 0.0, "ideal reflected ray misses the upper emitter plane");
+    let facing = -0.8 * -0.006 + nz * 0.003;
+    assert!(facing > 0.0, "actual bevel faces the nearby finite source");
+    for roughness in [0.0_f64, 0.1, 0.35, 1.0] {
+        let weight = roughness.clamp(0.0, 0.35);
+        let [mirror, local] = profiles([0.004, 0.0001], roughness);
+        let mixed = (1.0 - weight) * mirror + weight * local;
+        assert!(mixed >= mirror.min(local) && mixed <= mirror.max(local));
+        let missing_mirror = weight * local * facing;
+        assert_eq!(missing_mirror > 0.0, roughness > 0.0);
+        let flat_weight = 0.0;
+        assert_eq!((1.0-flat_weight)*mirror + flat_weight*local, mirror, "coincident flat transfers retain one profile");
+        if roughness == 0.0 { assert_eq!(mixed, mirror, "sharp mirror unchanged"); }
+    }
 }
 
 #[test]

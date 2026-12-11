@@ -124,6 +124,10 @@ fn glass_layout(origin: [f32; 2], size: [f32; 2], viewport: [f32; 2]) -> Option<
     })
 }
 
+fn indicator_layout_changed(previous: Option<GlassSurface>, current: Option<GlassSurface>) -> bool {
+    previous != current
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Slot { x: f32, top: f32, width: f32 }
 
@@ -882,6 +886,7 @@ impl Render for TopbarView {
         let media_lamp = self.ui_lights && !forced && !oneiron;
         let media_text_selection = !self.ui_lights && !forced && !oneiron;
         let measured = self.measured.clone();
+        let indicator_owner = cx.entity();
         let on_move = cx.listener(|this, event: &MouseMoveEvent, window, cx| {
             if this.gesture.is_none() {
                 // A slop tail can outlive the press while Wayland still delivers grab motion.
@@ -912,14 +917,20 @@ impl Render for TopbarView {
         });
         let on_exit = cx.listener(|this, _: &MouseExitEvent, window, cx| this.rollback(window, cx));
         let on_scroll = cx.listener(|this, _: &ScrollEvent, window, cx| this.rollback(window, cx));
-        let geometry = canvas(move |bounds, window, _| {
+        let geometry = canvas(move |bounds, window, cx| {
             *measured.borrow_mut() = None;
             let x = f32::from(bounds.origin.x); let y = f32::from(bounds.origin.y);
             let w = f32::from(bounds.size.width); let h = f32::from(bounds.size.height);
             let mut state = state.borrow_mut();
             state.lights.clear();
             state.held_title = None;
-            state.glass = if visible { glass_layout([x, y], [w, h], viewport) } else { None };
+            let glass = if visible { glass_layout([x, y], [w, h], viewport) } else { None };
+            // Layout reprojection is immediate. Keep the 240 ms slide for tab
+            // changes, while a configure adopts the new measured destination.
+            if indicator_layout_changed(state.glass, glass) {
+                indicator_owner.update(cx, |this, _| this.oneiron.retire_indicator());
+            }
+            state.glass = glass;
             state.glass_clip = state.glass.and_then(|_| {
                 let clip = bounds.intersect(&window.content_mask().bounds);
                 (!clip.is_empty()).then_some(clip)
@@ -1131,6 +1142,20 @@ impl Render for TopbarView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indicator_reflow_retires_old_absolute_projection_only_when_geometry_changes() {
+        let surface = glass_layout([120., 0.], [900., 91.], [1280., 720.]);
+        assert!(!indicator_layout_changed(surface, surface));
+        for next in [
+            glass_layout([120., 0.], [1000., 91.], [1380., 720.]),
+            glass_layout([120., 0.], [900., 91.], [1280., 900.]),
+            glass_layout([200., 0.], [820., 91.], [1280., 720.]),
+            None,
+        ] {
+            assert!(indicator_layout_changed(surface, next));
+        }
+    }
 
     #[test]
     fn profile_keyboard_reaches_all_six_peer_tabs() {

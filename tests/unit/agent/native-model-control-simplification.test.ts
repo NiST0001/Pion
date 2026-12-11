@@ -47,7 +47,7 @@ function fixture(verified = true, key = 'A', root = '/fixture') {
     sessionInfoSnapshots: new WeakMap(verified ? [[backend, receipt]] : []),
     getProjectTrust: vi.fn(() => ({ decision: 'trusted' })),
     ensureActiveBackend: vi.fn(), capabilityHasPendingInteraction: vi.fn(() => true),
-    revokeComputerUseAgent: vi.fn(), desiredModes: new Map(),
+    desiredModes: new Map(),
     sessionModelPreferences: { setSessionModel: vi.fn(async () => {}) }
   })
   const api = bridge as unknown as AgentBridge
@@ -86,7 +86,6 @@ it('uses provider/id for one SDK setter each, preserves the dirty hint and repor
   expect(h.client.getAvailableModels).not.toHaveBeenCalled()
   expect(h.client.setModel).toHaveBeenCalledExactlyOnceWith(h.selection.provider, h.selection.id)
   expect(h.client.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('max')
-  expect(h.bridge.revokeComputerUseAgent).toHaveBeenCalledTimes(2)
   expect(h.bridge.capabilityHasPendingInteraction).not.toHaveBeenCalled()
   expect(h.bridge.sessionModelPreferences.setSessionModel).toHaveBeenCalledExactlyOnceWith(
     h.target.sessionPath, { provider: h.selection.provider, modelId: h.selection.id }, expect.any(Function))
@@ -157,14 +156,18 @@ it.each<{ reason: string; retire(h: ReturnType<typeof fixture>): void }>([
   expect(h.client.setThinkingLevel).not.toHaveBeenCalled()
 })
 
-it('uses only an identity sample before dispatch when the owned session receipt is missing', async () => {
+it('dispatches one setter without identity preflight and verifies actual state on read when the owned receipt is missing', async () => {
   const h = fixture(false), lease = h.lease()
-  h.client.getState.mockResolvedValueOnce({ ...h.state, sessionId: 'retired' })
-  await expect(lease.setModel(h.selection)).rejects.toThrow('identity unverified')
-  expect(h.client.setModel).not.toHaveBeenCalled()
   await lease.setModel(h.selection)
-  expect(h.client.getState).toHaveBeenCalledTimes(2) // one identity sample per explicit attempt
+  expect(h.client.getState).not.toHaveBeenCalled()
   expect(h.client.getAvailableModels).not.toHaveBeenCalled()
+  expect(h.client.setModel).toHaveBeenCalledExactlyOnceWith(h.selection.provider, h.selection.id)
+  h.client.getState.mockResolvedValueOnce({ ...h.state, sessionId: 'retired' })
+  await expect(lease.read()).rejects.toThrow('identity unverified')
+  expect(h.client.getAvailableModels).not.toHaveBeenCalled()
+  await expect(lease.read()).resolves.toMatchObject({ selected: h.selection })
+  expect(h.client.getState).toHaveBeenCalledTimes(2)
+  expect(h.client.getAvailableModels).toHaveBeenCalledTimes(1)
   expect(h.client.setModel).toHaveBeenCalledTimes(1)
 })
 

@@ -1,4 +1,11 @@
-import { resolve } from 'node:path'
+import { resolve, join } from 'node:path'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { duplexPair } from 'node:stream'
+import * as policyPipe from '../../../src/host/policy-pipe'
+import * as permissionRuntime from '../../../src/main/agent/permission-runtime'
+import { ToolPermissionStore } from '../../../src/main/tool-permissions'
+import { AgentBridge } from '../../../src/main/agent/agent-bridge'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { createPionRuntime, parseRuntimeArgs } from '../../../src/main/agent/runtime-host'
@@ -27,6 +34,8 @@ beforeEach(() => {
   // These cases cover the no-preferences Pi activation path. Do not inherit
   // the running Pion instance's capability file or scan its real resources.
   vi.stubEnv('PION_CAPABILITY_SETTINGS_FILE', undefined)
+  vi.stubEnv('PION_OWNED_PLAN_MODE_EXTENSION', undefined)
+  vi.stubEnv('PION_POLICY_OWNER_REQUIRED', undefined)
   const manager = { getCwd: () => cwd, buildSessionContext: () => ({ messages: [] }),
     getEntries: () => [], getBranch: () => [], getEntry: () => undefined,
     getSessionId: () => 'mock-session', getSessionFile: () => undefined, appendMessage: vi.fn(),
@@ -47,6 +56,151 @@ beforeEach(() => {
   mocks.runtime.mockImplementation(async (factory, target) => ({ ...await factory(target), dispose: vi.fn() }))
 })
 afterEach(() => { vi.unstubAllEnvs() })
+
+it('carries compiled Plan restore/tree/replacement facts over the existing pipe into Bridge without tree RPCs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-narrow-mode-'))
+  // The owned entry need not be read back or carry a special basename.
+  const extension = join(root, 'owned-plan.ts')
+  const userExtension = join(root, 'user-plan.ts')
+  vi.stubEnv('PION_OWNED_PLAN_MODE_EXTENSION', extension)
+  const [server, clientStream] = duplexPair()
+  const store = new ToolPermissionStore(() => root)
+  const owner = policyPipe.attachPolicyOwnerPipe(server, { cwd, store, assertCurrent() {}, questions: async () => ({ timeoutMinutes: null }) })
+  const connected = policyPipe.connectPermissionRuntimeChannel(clientStream)
+  await Promise.all([owner.ready, connected.ready])
+  const open = vi.spyOn(policyPipe, 'openPermissionRuntimeChannel').mockResolvedValue(connected.channel)
+  const boundary = vi.spyOn(permissionRuntime, 'installPermissionExecutionBoundary').mockImplementation(() => ({ wrapTool: tool => tool }))
+  vi.stubEnv('PION_POLICY_OWNER_REQUIRED', '1')
+  const manager = mocks.create()
+  manager.getSessionFile = () => join(root, 'session.jsonl')
+  let enabled = true
+  manager.getBranch = () => enabled ? [{ type: 'custom', customType: 'plan-mode-state', data: { enabled: true } }] : []
+  const install = (index: number, setActiveTools = vi.fn()) => {
+    const factories = mocks.services.mock.calls[index][0].resourceLoaderOptions.extensionFactories
+    const registered = new Map<string, Function>()
+    const plan = factories.filter((item: any) => item.name === 'pion-owned-plan-mode')
+    expect(plan).toHaveLength(1)
+    expect(mocks.services.mock.calls[index][0].resourceLoaderOptions.additionalExtensionPaths).toEqual([userExtension])
+    plan[0].factory({ on: (name: string, fn: Function) => registered.set(name, fn), registerCommand: vi.fn(),
+      getAllTools: () => [{ name: 'read', sourceInfo: { source: 'builtin' } }],
+      getActiveTools: () => ['read', 'write'], setActiveTools, appendEntry: vi.fn() })
+    return registered
+  }
+  try {
+    const initial = await createPionRuntime(['--mode', 'rpc', '--extension', extension, '--extension', userExtension], cwd)
+    const hooks = install(0)
+    expect(owner.readNativeMode()).toBeUndefined()
+    await hooks.get('session_start')!({}, { sessionManager: manager })
+    const fact = owner.readNativeMode()!
+    expect(fact).toMatchObject({ mode: 'plan', sessionId: 'mock-session', revision: 1 })
+    const client = { getEntries: vi.fn(() => { throw new Error('unexpected tree RPC') }),
+      getCommands: vi.fn().mockRejectedValue(new Error('ordinary capability read failed')) }
+    const backend = { key: 'key', cwd, client, sessionPath: manager.getSessionFile(),
+      liveState: { backendId: 'backend' } }
+    const bridge = Object.assign(Object.create(AgentBridge.prototype), { desiredModes: new Map(), policyPipes: new WeakMap([[client, owner]]) })
+    const state = { sessionId: 'mock-session', sessionFile: manager.getSessionFile() }
+    expect(bridge.readNativeModeFact(backend, state)).toBe('plan')
+    Object.assign(backend, { capability: { epoch: {} } })
+    bridge.getProjectTrust = () => ({ decision: 'trusted' })
+    await expect(bridge.readCapabilityCommands(backend)).rejects.toThrow('ordinary capability read failed')
+    expect(bridge.readNativeModeFact(backend, state)).toBe('plan')
+    const target = { cwd, sessionPath: state.sessionFile, sessionId: state.sessionId, selectionRevision: 1 }
+    Object.assign(bridge, { cachedNativeTaskScope: () => ({ backendId: 'backend' }), existingNativeBackend: () => backend,
+      nativeBackendAvailable: () => true, sessionInfoScopeOwned: () => true, historyRevision: 1,
+      sessionSelectionGeneration: 1, activeCwd: cwd, activeSessionPath: state.sessionFile, getActiveBackend: () => backend,
+      getProjectTrust: () => ({ decision: 'trusted' }), yoloSessions: new Set(),
+      win: { isDestroyed: () => false, webContents: { isDestroyed: () => false, mainFrame: { detached: false } } },
+      sessionInfoSnapshots: new WeakMap([[backend, { revision: 1, info: state }]]) })
+    const modeLease = bridge.captureNativeModeControl(target, () => {})!
+    expect(modeLease.read().mode).toBe('plan')
+    // Ordinary appends leave this single fact valid; no leaf equality gate.
+    expect(bridge.readNativeModeFact(backend, state)).toBe('plan')
+    enabled = false
+    await hooks.get('session_tree')!({}, { sessionManager: manager })
+    expect(bridge.readNativeModeFact(backend, state)).toBe('build')
+    expect(modeLease.read().mode).toBe('build')
+    expect(bridge.readNativeModeFact(backend, { ...state, sessionId: 'other' })).toBeUndefined()
+    await hooks.get('session_shutdown')!({}, { sessionManager: manager })
+    expect(owner.readNativeMode()).toBeUndefined()
+    expect(bridge.readNativeModeFact(backend, state)).toBeUndefined()
+    expect(modeLease.read().mode).toBeNull()
+    enabled = true
+    const failedReload = install(0, vi.fn(() => { throw new Error('reload tools failed') }))
+    await expect(failedReload.get('session_start')!({}, { sessionManager: manager })).rejects.toThrow('reload tools failed')
+    expect(owner.readNativeMode()).toBeUndefined()
+    expect(bridge.readNativeModeFact(backend, state)).toBeUndefined()
+    await failedReload.get('session_shutdown')!({}, { sessionManager: manager })
+    await install(0).get('session_start')!({}, { sessionManager: manager })
+    const reloaded = owner.readNativeMode()!
+    expect(reloaded.runtimeId).toBe(fact.runtimeId)
+    expect(modeLease.read().mode).toBe('plan')
+    enabled = false
+    await hooks.get('session_tree')!({}, { sessionManager: manager })
+    expect(owner.readNativeMode()).toEqual(reloaded)
+    initial.session.dispose()
+    const [factory, runtimeTarget] = mocks.runtime.mock.calls[0]
+    await factory(runtimeTarget)
+    expect(owner.readNativeMode()).toBeUndefined()
+    expect(modeLease.read().mode).toBeNull()
+    enabled = true
+    await hooks.get('session_start')!({}, { sessionManager: manager })
+    expect(owner.readNativeMode()).toBeUndefined()
+    await install(1).get('session_start')!({}, { sessionManager: manager })
+    const next = owner.readNativeMode()!
+    expect(next.runtimeId).not.toBe(fact.runtimeId)
+    // Runtime replacement publishes directly; capability metadata stays absent.
+    expect(bridge.readNativeModeFact(backend, state)).toBe('plan')
+    expect(modeLease.read().mode).toBe('plan')
+    const nextClient = { ...client }
+    backend.client = nextClient
+    expect(bridge.readNativeModeFact(backend, state)).toBeUndefined()
+    bridge.policyPipes.set(nextClient, owner)
+    expect(bridge.readNativeModeFact(backend, state)).toBe('plan')
+    backend.cwd = `${cwd}-other`
+    expect(bridge.readNativeModeFact(backend, state)).toBeUndefined()
+    backend.cwd = cwd
+    backend.sessionPath = join(root, 'other.jsonl')
+    expect(bridge.readNativeModeFact(backend, state)).toBeUndefined()
+    expect(client.getEntries).not.toHaveBeenCalled()
+    expect(mocks.runtime).toHaveBeenCalledOnce()
+    expect(mocks.auth).not.toHaveBeenCalled()
+  } finally {
+    open.mockRestore(); boundary.mockRestore()
+    await connected.channel.shutdown()
+    await owner.confirmProcessExit()
+    server.destroy(); clientStream.destroy()
+    await store.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('leaves the CLI plan entry untouched without the private policy pipe', async () => {
+  const extension = resolve(cwd, 'ordinary-plan.ts')
+  vi.stubEnv('PION_OWNED_PLAN_MODE_EXTENSION', extension)
+  await createPionRuntime(['--mode', 'rpc', '--extension', extension], cwd)
+  const options = mocks.services.mock.calls[0][0].resourceLoaderOptions
+  expect(options.additionalExtensionPaths).toEqual([extension])
+  expect(options.extensionFactories.some((item: any) => item.name === 'pion-owned-plan-mode')).toBe(false)
+})
+
+it.each([
+  { args: [], paths: [] },
+  { args: ['--extension', './worker.ts'], paths: [resolve(cwd, 'worker.ts')] },
+  { args: ['--no-extensions', '--no-skills', '--tools', 'read,grep'], paths: [] }
+])('leaves inherited owned Plan metadata inert when this invocation has no Plan entry: $args', async ({ args, paths }) => {
+  vi.stubEnv('PION_OWNED_PLAN_MODE_EXTENSION', resolve(cwd, 'parent-owned-plan.ts'))
+  vi.stubEnv('PION_POLICY_OWNER_REQUIRED', '1')
+  const open = vi.spyOn(policyPipe, 'openPermissionRuntimeChannel').mockResolvedValue({
+    publishNativeMode: vi.fn(), shutdown: vi.fn(), retire: vi.fn()
+  } as any)
+  const boundary = vi.spyOn(permissionRuntime, 'installPermissionExecutionBoundary').mockImplementation(() => ({ wrapTool: tool => tool }))
+  try {
+    await createPionRuntime(['--mode', 'rpc', ...args], cwd)
+    const options = mocks.services.mock.calls[0][0].resourceLoaderOptions
+    expect(options.additionalExtensionPaths).toEqual(paths)
+    expect(options.extensionFactories.some((item: any) => item.name === 'pion-owned-plan-mode')).toBe(false)
+  } finally { open.mockRestore(); boundary.mockRestore() }
+})
 
 it('parses only the private RPC arguments and fails closed on unknown flags', () => {
   expect(parseRuntimeArgs(['--mode', 'rpc', '--no-approve', '--extension', './permissions.ts'], cwd)).toMatchObject({ approved: false, extensions: [resolve(cwd, 'permissions.ts')] })

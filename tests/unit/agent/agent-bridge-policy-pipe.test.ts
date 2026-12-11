@@ -102,7 +102,7 @@ it('remembers complete category combinations without combining separate approval
   expect(() => lease()).not.toThrow()
 })
 
-it('YOLO skips ordinary prompts, retains deny and epoch checks, and rejects ComputerUse', async () => {
+it('YOLO skips ordinary prompts and retains deny and epoch checks', async () => {
   const h = await fixture()
   h.internal.yoloSessions.add(h.backend.key)
   h.input.permission!.risks = ['sensitive-path']
@@ -112,9 +112,10 @@ it('YOLO skips ordinary prompts, retains deny and epoch checks, and rejects Comp
   expect(() => lease()).toThrow()
   await expect(h.authorize()).rejects.toThrow()
   await h.bridge.setToolPermissionPolicy(h.root, { network: 'ask' })
-  h.input.toolName = 'pion_computer_observe'
-  h.input.permission!.toolName = h.input.toolName
-  await expect(h.authorize()).rejects.toThrow()
+  expect(() => lease()).toThrow()
+  const renewed = await h.authorize()
+  expect(() => renewed()).not.toThrow()
+  expect(h.bridge.getPendingToolPermissionRequests()).toHaveLength(0)
 })
 
 it.each(['queued', 'staged'] as const)('rejects project approval when pipe retires while %s', async stage => {
@@ -158,7 +159,7 @@ it('retires a factory preflight before waiting for its original start', async ()
   Object.assign(h.bridge, {
     backendPool: pool,
     runtimeFactory: { didNotSpawn: (candidate: unknown) => candidate === client },
-    revokeComputerUseAgent: vi.fn(), cancelModelProviderAuth: vi.fn(), markSubagentBackendGone: vi.fn(),
+    cancelModelProviderAuth: vi.fn(), markSubagentBackendGone: vi.fn(),
     interruptBackendRuns: vi.fn(async () => {}), pushRunningSessionPaths: vi.fn(), setStatus: vi.fn(),
     pushRunCheckpoint: vi.fn(), runStore: { flush: vi.fn(async () => {}) }
   })

@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readSessionTokenTotal, readSessionUsageSnapshot } from '../../../src/main/agent/session-token-total'
-import { SessionTokenCache } from '../../../src/main/agent/session-token-cache'
 
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>()
@@ -86,12 +85,9 @@ describe('persisted whole-file session token projection', () => {
     expect(copied.receipts.map(receipt => receipt.digest)).toEqual(snapshot.receipts.map(receipt => receipt.digest))
   })
 
-  it('keeps ledger and uncached total reads independent of sidebar snapshot receipts', async () => {
+  it('explicit total reads and ledger snapshots remain independent of metadata discovery caching', async () => {
     const path = await file([header, assistant('first')])
-    const cache = new SessionTokenCache()
     const owner = { id: header.id, cwd: header.cwd }
-    expect(await cache.read(path, owner)).toBe(10)
-    expect(await cache.read(path, owner)).toBe(10)
     expect(await readSessionTokenTotal(path, owner)).toBe(10)
     expect(await readSessionTokenTotal(path, owner)).toBe(10)
     const yieldRead = vi.fn(async () => {})
@@ -100,10 +96,10 @@ describe('persisted whole-file session token projection', () => {
     expect(first.receipts).toHaveLength(1)
     expect(second).toEqual(first)
     expect(yieldRead).toHaveBeenCalledTimes(2)
-    expect(fs.open).toHaveBeenCalledTimes(5)
+    expect(fs.open).toHaveBeenCalledTimes(4)
   })
 
-  it('reads ledger lines past the sidebar limit and yields once per 64 KiB block without changing identity deduplication', async () => {
+  it('reads long lines in ledger and sidebar and yields per 64 KiB block without changing deduplication', async () => {
     const original = assistant('first', 10, null, 'response-1')
     const first = { ...original, message: { ...original.message, content: [{ type: 'text', text: 'x'.repeat(1024 * 1024) }] } }
     const path = await file([header, first, first, { ...first, id: 'second', parentId: 'first' }])
@@ -112,14 +108,14 @@ describe('persisted whole-file session token projection', () => {
     expect(snapshot.total).toBe(10)
     expect(snapshot.receipts.map(receipt => receipt.entryId)).toEqual(['first', 'second'])
     expect(yieldRead).toHaveBeenCalledTimes(Math.ceil(snapshot.bytes / (64 * 1024)))
-    expect(await readSessionTokenTotal(path)).toBeUndefined()
+    expect(await readSessionTokenTotal(path)).toBe(10)
   })
 
-  it('streams ledger files past 32 MiB while the sidebar still refuses them', async () => {
+  it('streams ledger and sidebar files past the former 32 MiB limit', async () => {
     const path = await file([header])
     const handle = await fs.open(path, 'a')
     try {
-      // Each line remains within the sidebar line limit; only total file size exceeds it.
+      // Exercise total file size independently of the long-line regression.
       const content = 'x'.repeat(512 * 1024)
       for (let index = 0; index < 65; index++) {
         await handle.writeFile(JSON.stringify({ ...base('session_info', `name-${index}`), name: content }) + '\n')
@@ -127,10 +123,10 @@ describe('persisted whole-file session token projection', () => {
       await handle.writeFile(JSON.stringify(assistant('last')) + '\n')
     } finally { await handle.close() }
     expect((await readSessionUsageSnapshot(path)).total).toBe(10)
-    expect(await readSessionTokenTotal(path)).toBeUndefined()
+    expect(await readSessionTokenTotal(path)).toBe(10)
   })
 
-  it('reads all ledger entries beyond the sidebar entry count', async () => {
+  it('reads all ledger and sidebar entries beyond the former entry count', async () => {
     const path = await file([header])
     const handle = await fs.open(path, 'a')
     try {
@@ -141,7 +137,7 @@ describe('persisted whole-file session token projection', () => {
       await handle.writeFile(JSON.stringify(assistant('last')) + '\n')
     } finally { await handle.close() }
     expect((await readSessionUsageSnapshot(path)).total).toBe(10)
-    expect(await readSessionTokenTotal(path)).toBeUndefined()
+    expect(await readSessionTokenTotal(path)).toBe(10)
   })
 
   it('closes the actual reader when the cooperative yield callback fails', async () => {
@@ -191,7 +187,7 @@ describe('persisted whole-file session token projection', () => {
   })
 
   it.each([
-    { id: '../other', cwd: header.cwd }, { id: header.id, cwd: '' }
+    { id: '', cwd: header.cwd }, { id: header.id, cwd: '' }
   ])('rejects malformed ordinary ownership before opening a descriptor: %j', async owner => {
     expect(await readSessionTokenTotal('/fixture/session.jsonl', owner)).toBeUndefined()
     await expect(readSessionUsageSnapshot('/fixture/session.jsonl', owner)).rejects.toThrow('Session usage unavailable')
@@ -230,12 +226,13 @@ describe('persisted whole-file session token projection', () => {
     expect(await readSessionTokenTotal(path)).toBe(10)
     // The shared ledger reader keeps its existing strict coverage contract.
     await expect(readSessionUsageSnapshot(path)).rejects.toThrow('Session usage unavailable')
-    expect(await readSessionTokenTotal(await file([header, metadata, { ...metadata, name: 'conflict' }]))).toBeUndefined()
-    for (const unknown of [base('future_metadata', 'unknown'), { ...metadata, usage: usage(10) }]) {
-      const unknownPath = await file([header, assistant('answer'), unknown])
-      expect(await readSessionTokenTotal(unknownPath)).toBeUndefined()
-      await expect(readSessionUsageSnapshot(unknownPath)).rejects.toThrow('Session usage unavailable')
-    }
+    expect(await readSessionTokenTotal(await file([header, metadata, { ...metadata, name: 'conflict' }]))).toBe(0)
+    const future = await file([header, assistant('answer'), base('future_metadata', 'unknown')])
+    expect(await readSessionTokenTotal(future)).toBe(10)
+    await expect(readSessionUsageSnapshot(future)).rejects.toThrow('Session usage unavailable')
+    const unknownUsage = await file([header, assistant('answer'), { ...metadata, usage: usage(10) }])
+    expect(await readSessionTokenTotal(unknownUsage)).toBeUndefined()
+    await expect(readSessionUsageSnapshot(unknownUsage)).rejects.toThrow('Session usage unavailable')
   })
 
   it('returns unknown for conflicting IDs or native original response usage', async () => {
@@ -250,19 +247,31 @@ describe('persisted whole-file session token projection', () => {
     ['future header', [{ ...header, version: 4 }]],
     ['missing header', [assistant('a')]],
     ['duplicate header', [header, header]],
-    ['invalid session ID', [{ ...header, id: '../other' }]],
-    ['newline entry ID', [header, assistant('answer\n')]],
+
     ['invalid header timestamp', [{ ...header, timestamp: 'bad' }]],
     ['missing cwd', [{ ...header, cwd: undefined }]],
-    ['unknown entry', [header, base('future_usage', 'a')]],
-    ['missing parent', [header, assistant('a', 10, 'missing')]],
+
     ['missing entry ID', [header, { ...assistant('a'), id: undefined }]],
     ['missing usage', [header, { ...assistant('a'), message: { ...assistant('a').message, usage: undefined } }]],
     ['negative usage', [header, independent('a', -1)]],
-    ['missing usage attribution', [header, { ...independent('a'), provider: undefined }]],
+
     ['unknown top-level usage source', [header, { ...base('custom', 'a'), customType: 'extension', usage: usage(10) }]]
   ])('keeps %s unknown instead of presenting partial or zero totals', async (_label, entries) => {
-    expect(await readSessionTokenTotal(await file(entries))).toBeUndefined()
+    const path = await file(entries)
+    expect(await readSessionTokenTotal(path)).toBeUndefined()
+    await expect(readSessionUsageSnapshot(path)).rejects.toThrow('Session usage unavailable')
+  })
+
+  it.each([
+    ['display-only header ID shape', [{ ...header, id: '../other' }], 0],
+    ['opaque entry ID', [header, assistant('answer\n')], 10],
+    ['unknown non-usage metadata', [header, base('future_metadata', 'a')], 0],
+    ['parent tree proof', [header, assistant('a', 10, 'missing')], 10],
+    ['ledger attribution', [header, { ...independent('a'), provider: undefined }], 10]
+  ])('keeps %s checks in the ledger while sidebar projects actual scalars', async (_label, entries, total) => {
+    const path = await file(entries as unknown[])
+    expect(await readSessionTokenTotal(path)).toBe(total)
+    await expect(readSessionUsageSnapshot(path)).rejects.toThrow('Session usage unavailable')
   })
 
   it('rejects total overflow', async () => {
@@ -280,17 +289,17 @@ describe('persisted whole-file session token projection', () => {
     expect(await readSessionTokenTotal(await file([header, assistant('a')], ''))).toBeUndefined()
   })
 
-  it('bounds line bytes, file bytes and record counts without reading attachments', async () => {
+  it('reads large metadata without reading attachments and keeps incomplete bytes unknown', async () => {
     const long = { ...base('custom', 'a'), customType: 'fixture', data: 'x'.repeat(1024 * 1024) }
-    expect(await readSessionTokenTotal(await file([header, long]))).toBeUndefined()
+    expect(await readSessionTokenTotal(await file([header, long]))).toBe(0)
     const path = await file([header])
     await truncate(path, 32 * 1024 * 1024 + 1)
     expect(await readSessionTokenTotal(path)).toBeUndefined()
     const lines = Array.from({ length: 100_001 }, (_, i) => ({ ...base('session_info', `id-${i}`), name: 'fixture' }))
-    expect(await readSessionTokenTotal(await file([header, ...lines]))).toBeUndefined()
+    expect(await readSessionTokenTotal(await file([header, ...lines]))).toBe(0)
   })
 
-  it.each(['read-failure', 'close-failure', 'growth', 'truncation', 'modified', 'replaced'])('keeps %s during a read unknown and closes the descriptor', async failure => {
+  it.each(['read-failure', 'close-failure', 'growth', 'truncation', 'modified', 'replaced'])('handles %s with actual close and independent ledger source checks', async failure => {
     const data = Buffer.from(`${JSON.stringify(header)}\n${JSON.stringify(assistant('a'))}\n`)
     const snapshot = { isFile: () => true, size: BigInt(data.length), dev: 1n, ino: 2n, mtimeNs: 3n, ctimeNs: 4n }
     let reads = 0
@@ -309,17 +318,31 @@ describe('persisted whole-file session token projection', () => {
     }
     vi.mocked(fs.open).mockResolvedValue(handle as unknown as Awaited<ReturnType<typeof fs.open>>)
     vi.mocked(fs.lstat).mockResolvedValue({ ...snapshot, ino: failure === 'replaced' ? 9n : 2n } as never)
-    expect(await readSessionTokenTotal('/fixture/session.jsonl')).toBeUndefined()
-    expect(close).toHaveBeenCalledTimes(1)
+    if (failure === 'modified' || failure === 'replaced') {
+      // Sidebar totals use the actual opened file; the ledger retains its
+      // transactional source proofs and detects this synthetic mutation.
+      expect(await readSessionTokenTotal('/fixture/session.jsonl')).toBe(10)
+      reads = 0
+      handle.stat.mockReset().mockResolvedValueOnce(snapshot)
+        .mockResolvedValue({ ...snapshot, mtimeNs: failure === 'modified' ? 5n : 3n })
+      await expect(readSessionUsageSnapshot('/fixture/session.jsonl')).rejects.toThrow('Session usage unavailable')
+      expect(close).toHaveBeenCalledTimes(2)
+    } else {
+      expect(await readSessionTokenTotal('/fixture/session.jsonl')).toBeUndefined()
+      expect(close).toHaveBeenCalledTimes(1)
+    }
   })
 
-  it('returns unknown for read failures, directories and symbolic links', async () => {
+  it('returns unknown for read failures and directories while reading ordinary symbolic links', async () => {
     const path = await file([header])
     expect(await readSessionTokenTotal(`${path}.missing`)).toBeUndefined()
     expect(await readSessionTokenTotal(dirs[dirs.length - 1])).toBeUndefined()
     if (process.platform !== 'win32') {
       await symlink(path, `${path}.link`)
-      expect(await readSessionTokenTotal(`${path}.link`)).toBeUndefined()
+      const owner = { id: header.id, cwd: header.cwd }
+      expect(await readSessionTokenTotal(`${path}.link`, owner)).toBe(0)
+      await writeFile(path, [header, assistant('a')].map(value => JSON.stringify(value)).join('\n') + '\n')
+      expect(await readSessionTokenTotal(`${path}.link`, owner)).toBe(10)
     }
     await writeFile(path, '')
     expect(await readSessionTokenTotal(path)).toBeUndefined()

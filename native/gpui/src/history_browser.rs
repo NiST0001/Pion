@@ -633,17 +633,26 @@ impl HistoryBrowser {
     pub fn index_ticket(&self) -> Option<u64> {
         self.index_ticket.or_else(|| self.early_index_current().map(EarlyHistoryIndex::root))
     }
-    /// Rail appearance only: the complete branch index that belongs to the
-    /// retained display, even when source refresh has retired its controls.
+    /// The complete branch index belonging to the retained display. Source
+    /// refresh retires read/save authority; local SDK navigation can retain it.
     pub fn retained_index_ticket(&self) -> Option<u64> {
         if !self.complete || !self.active || self.closed { return None; }
         self.retained_context_index().map(EarlyHistoryIndex::root)
             .or_else(|| self.complete_cache.as_ref().and(self.complete_index_ticket))
     }
-    /// Appearance only; control and save callers still require index_ticket().
+    /// Retained display index; read/save callers still require index_ticket().
     pub fn retained_index(&self) -> Option<&HistoryIndex> {
         self.retained_index_ticket()?;
         self.retained_context_index().map(EarlyHistoryIndex::index).or(self.index.as_ref())
+    }
+    /// Local reading authority only. These are original accepted root tickets,
+    /// including a retained display while a newer source read drains or fails.
+    /// Network reads and persisted reading receipts keep index_ticket().
+    pub fn navigation_index_ticket(&self) -> Option<u64> {
+        self.index_ticket().or_else(|| self.retained_index_ticket())
+    }
+    pub fn navigation_index(&self) -> Option<&HistoryIndex> {
+        self.index().or_else(|| self.retained_index())
     }
     pub fn loaded(&self) -> bool { self.chat.history_loaded() }
     pub fn pending(&self) -> bool { self.pending.is_some() || self.transfer.is_some() }

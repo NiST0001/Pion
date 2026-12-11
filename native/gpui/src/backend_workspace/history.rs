@@ -13,6 +13,8 @@ pub(super) struct HistoryNavigation {
     cache: RefCell<Option<RailIndex>>,
     jump: Rc<RefCell<Option<history_rail::Jump>>>,
     index_read: Option<(u64, u64, HistoryReadingGesture)>,
+    // Already validated explicit SDK intent; never starts a read on its own.
+    deferred_jump: Option<history_rail::Jump>,
 }
 
 struct RailIndex {
@@ -49,13 +51,13 @@ impl PageGuard {
     pub(super) fn complete_jump_current(&self, browser: Option<&HistoryBrowser>, placement: &HistoryPlacement) -> bool {
         let Self::CompleteJump { ticket, .. } = self else { return false; };
         let HistoryPlacement::Jump { entry_id } = placement else { return false; };
-        let Some(browser) = browser.filter(|browser| browser.is_complete_mode() && browser.index_ticket() == Some(*ticket))
+        let Some(browser) = browser.filter(|browser| browser.is_complete_mode() && browser.navigation_index_ticket() == Some(*ticket))
             else { return false; };
         // Context and Full share the root. A completed-read ticket is absent
         // during Context, so requiring one would retire its first valid click.
         // The complete index contains unique SDK users. Its physical position lookup
         // avoids scanning the full body; placement verifies the published user row.
-        browser.index().and_then(|index| index.landmarks.iter().find(|mark| mark.entry_id == *entry_id))
+        browser.navigation_index().and_then(|index| index.landmarks.iter().find(|mark| mark.entry_id == *entry_id))
             .is_some_and(|mark| if browser.loaded() {
                 browser.physical_position(entry_id) == Some(mark.entry_index)
             } else { browser.context_user_anchor(entry_id) })
@@ -78,24 +80,60 @@ impl HistoryNavigation {
             self.selection = Some(selection);
             self.index_attempt = None;
             self.cache.get_mut().take();
+            self.deferred_jump = None;
         }
         if changed || !active {
             changed |= self.active.take().is_some();
             changed |= self.jump.borrow_mut().take().is_some();
         }
-        // Input pauses retire movement, while the same document keeps its rail.
+        // Input pauses retire sampled movement; explicit SDK intent keeps waiting.
         // The original owner still retains any real request until settlement.
         changed
     }
 
+    fn take_rail_jump(&mut self, browser: Option<&HistoryBrowser>, selection: u64,
+        gesture: Option<HistoryReadingGesture>, deliverable: bool, placement: &mut Option<PageFlight>)
+        -> (bool, Option<history_rail::Jump>) {
+        let mut changed = false;
+        if !deliverable && placement.as_ref().is_some_and(|flight| flight.guard.is_complete_jump()) {
+            let flight = placement.take().unwrap();
+            if let (PageGuard::CompleteJump { gesture, ticket }, HistoryPlacement::Jump { entry_id }) = (flight.guard, flight.placement) {
+                self.deferred_jump = Some(history_rail::Jump { selection: flight.selection, ticket, entry_id, gesture });
+            }
+            changed = true;
+        }
+        if self.deferred_jump.as_ref().is_some_and(|intent| intent.selection != selection
+            || gesture.is_some_and(|current| current != intent.gesture)) {
+            self.deferred_jump = None;
+            changed = true;
+        }
+        // Ordinary queued clicks keep their original admission rule. A validated
+        // SDK intent is consumed only once the host can actually deliver it.
+        let jump = self.jump.borrow_mut().take();
+        if !deliverable { return (changed, None); }
+        (changed, jump.or_else(|| gesture.and_then(|gesture|
+            self.resume_deferred_jump(browser, selection, Some(gesture)))))
+    }
+
+    fn resume_deferred_jump(&mut self, browser: Option<&HistoryBrowser>, selection: u64,
+        gesture: Option<HistoryReadingGesture>) -> Option<history_rail::Jump> {
+        let intent = self.deferred_jump.take()?;
+        if intent.selection != selection || gesture != Some(intent.gesture) { return None; }
+        let Some(browser) = browser else { return None; };
+        if !browser.loaded() && !browser.context_user_anchor(&intent.entry_id) {
+            self.deferred_jump = Some(intent);
+            return None;
+        }
+        // A newer Full can replace the branch while this SDK intent waits.
+        // Only its actually adopted root and exact user can supply placement.
+        let ticket = browser.navigation_index_ticket()?;
+        browser.navigation_index()?.landmarks.iter().find(|mark| mark.entry_id == intent.entry_id)?;
+        Some(history_rail::Jump { ticket, ..intent })
+    }
+
     pub(super) fn rail(&self, browser: &HistoryBrowser, selection: u64) -> Option<history_rail::Projection> {
         if self.selection != Some(selection) || !(browser.loaded() || browser.is_context_preview()) { return None; }
-        let current = browser.index_ticket().zip(browser.index());
-        let (ticket, index, source_pending) = match current {
-            Some((ticket, index)) => (ticket, index, false),
-            None => { let (ticket, index) = browser.retained_index_ticket().zip(browser.retained_index())?;
-                (ticket, index, true) }
-        };
+        let (ticket, index) = browser.navigation_index_ticket().zip(browser.navigation_index())?;
         let mut cache = self.cache.borrow_mut();
         if index.landmarks.len() < 2 { cache.take(); return None; }
         if cache.as_ref().is_none_or(|old| old.ticket != ticket || !Arc::ptr_eq(&old.index.landmarks, &index.landmarks)) {
@@ -103,11 +141,9 @@ impl HistoryNavigation {
                 && Arc::ptr_eq(&old.index.landmarks, &index.landmarks))).map_or(ticket, |old| old.display_ticket);
             *cache = Some(RailIndex { ticket, display_ticket, index: Arc::new(index.clone()) });
         }
-        let active = if source_pending { history_rail::ActiveEntry::SourcePending } else {
-            self.active.as_ref().filter(|(t, _)| *t == ticket)
-                .map_or(history_rail::ActiveEntry::Pending, |(_, active)| active.clone())
-        };
-        let busy = source_pending || (browser.pending() && !browser.is_complete_mode());
+        let active = self.active.as_ref().filter(|(t, _)| *t == ticket)
+            .map_or(history_rail::ActiveEntry::Pending, |(_, active)| active.clone());
+        let busy = browser.pending() && !browser.is_complete_mode();
         let RailIndex { ticket, display_ticket, index } = cache.as_ref()?;
         Some(history_rail::Projection { selection, ticket: *ticket, display_ticket: *display_ticket,
             index: index.clone(), active, busy, jump: self.jump.clone() })
@@ -221,26 +257,26 @@ impl Workspace {
     fn jump_from_rail(&mut self, intent: history_rail::Jump, view: &MainView) -> Result<bool, &'static str> {
         let selection = self.chat.selection_revision();
         let route = self.chat.route().ok_or("no history route")?.to_owned();
-        let browser = self.chat.history().filter(|b| b.loaded() || b.has_early_index()).ok_or("no history page")?;
+        let browser = self.chat.history().filter(|b| b.loaded() || b.is_context_preview()).ok_or("no history page")?;
         if self.history_navigation.selection != Some(selection)
-            || intent.selection != selection || browser.index_ticket() != Some(intent.ticket)
+            || intent.selection != selection || browser.navigation_index_ticket() != Some(intent.ticket)
             || (browser.pending() && !browser.is_complete_mode())
             || self.placement.as_ref().is_some_and(|flight| !flight.guard.accepts_jump(browser.is_complete_mode()))
             || view.history_reading_gesture(&route) != Some(intent.gesture)
-            || !browser.index().is_some_and(|i| i.landmarks.iter().any(|mark| mark.entry_id == intent.entry_id)) {
+            || !browser.navigation_index().is_some_and(|i| i.landmarks.iter().any(|mark| mark.entry_id == intent.entry_id)) {
             return Err("retired index controls");
         }
         let complete = browser.is_complete_mode();
         let viewport = view.history_viewport(&route);
         if !complete && viewport.is_none() { return Err("history viewport missing"); }
         let wait_for_body = complete && !browser.loaded() && !browser.context_user_anchor(&intent.entry_id);
-        if wait_for_body && !browser.pending() { return Err("history target unavailable"); }
         self.reading.cancel_restore(&mut self.chat);
+        self.history_navigation.deferred_jump = None;
         if wait_for_body {
             // The complete index is ready before the body. Keep only the last
             // explicit click, under its original ticket and reading gesture.
             self.placement = None;
-            *self.history_navigation.jump.borrow_mut() = Some(intent);
+            self.history_navigation.deferred_jump = Some(intent);
             return Ok(false);
         }
         let entry_id = intent.entry_id;
@@ -264,15 +300,13 @@ impl Workspace {
         let selection = self.chat.selection_revision();
         let deliverable = self.active && allowed && window.is_visible() && window.is_window_active();
         let mut changed = self.history_navigation.synchronize(selection, self.active && allowed);
-        if !deliverable && self.placement.as_ref().is_some_and(|flight| flight.guard.is_complete_jump()) {
-            self.placement = None;
-            changed = true;
-        }
+        let (jump_changed, jump) = self.history_navigation.take_rail_jump(self.chat.history().map(|browser| &**browser), selection,
+            self.chat.route().and_then(|route| view.history_reading_gesture(route)), deliverable, &mut self.placement);
+        changed |= jump_changed;
         if changed && let Some((ticket, captured, _)) = self.history_navigation.index_read
             && (!allowed || !self.active || captured != selection) {
             self.chat.retire_history(ticket);
         }
-        let jump = self.history_navigation.jump.borrow_mut().take();
         if let Some(jump) = jump && deliverable
             && let Ok(placed) = self.jump_from_rail(jump, view) {
             return changed || placed;
@@ -281,7 +315,7 @@ impl Workspace {
         let browser = self.chat.history();
         let active = if allowed {
             route.zip(browser).and_then(|(route, browser)| {
-                let ticket = browser.index_ticket()?;
+                let ticket = browser.navigation_index_ticket()?;
                 (self.history_navigation.cache.borrow().as_ref()?.ticket == ticket)
                     .then(|| (ticket, view.history_active_entry(route, !browser.can_newer())))
             })

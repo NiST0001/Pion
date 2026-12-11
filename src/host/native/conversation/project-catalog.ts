@@ -1,4 +1,4 @@
-import { basename, isAbsolute, resolve } from 'node:path'
+import { basename } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import type { ProjectMeta, SessionMeta } from '../../../shared/types'
 import {
@@ -12,14 +12,11 @@ interface Sources {
   listProjects(): Promise<ProjectMeta[]>
   readWorktrees(cwd: string, guard: Guard): Promise<Worktrees | null>
   listSessions(cwd: string): Promise<SessionMeta[]>
+  streamSessions?(cwd: string): AsyncIterable<SessionMeta>
 }
 export type CatalogPublication = (settle: (published: boolean) => void) => void
 
-const IDLE_MS = 60_000
-const boundary = Symbol('publish before reading another source')
-export const isExactPath = (value: string) => typeof value === 'string' && value.length <= 4096
-  && isAbsolute(value) && resolve(value) === value && !/\0|[\uD800-\uDFFF]/u.test(value)
-
+const boundary = Symbol('publish ready sources before waiting')
 function label(value: string | undefined): string {
   let result = ''
   for (const point of value?.trim() ?? '') {
@@ -28,15 +25,12 @@ function label(value: string | undefined): string {
   return result.trimEnd()
 }
 
-function catalogSession(cwd: string, session: SessionMeta): NativeProjectCatalogItem | undefined {
-  if (session.projectCwd !== cwd || !isExactPath(session.path)
-    || typeof session.id !== 'string' || session.id.length > 512
-    || !/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(session.id)) return
+function catalogSession(cwd: string, session: SessionMeta): NativeProjectCatalogItem {
   const { path, id, name, preview, mtime, totalTokens } = session
   return {
     kind: 'session', cwd, path, id, label: label(name) || (preview !== '(no messages)' && label(preview)) || '未命名',
-    ...(Number.isFinite(mtime) ? { mtime } : {}),
-    ...(typeof totalTokens === 'number' && Number.isSafeInteger(totalTokens) && totalTokens >= 0 ? { totalTokens } : {})
+    mtime,
+    ...(totalTokens === undefined ? {} : { totalTokens })
   }
 }
 
@@ -49,89 +43,129 @@ interface Cursor {
   carry?: NativeProjectCatalogItem
 }
 
-/** One actual page operation and one progressive snapshot per connection. The
- * project order is captured once; each registry / exact-cwd bucket freezes on
- * first read. No global display array, rescan or replay on continuation. */
+/** One published cursor per connection. Independent projects and branches
+ * prepare concurrently; each branch identity precedes its streamed metadata. */
 export function createNativeProjectCatalog(sources: Sources) {
   let cursor: Cursor | undefined
-  let idle: ReturnType<typeof setTimeout> | undefined
   let highWater = 0, pending = false, retired = false
   let awaitingPublication = false
-  let closeUnknown: unknown
+  const reads = new Set<Promise<unknown>>()
 
-  const clearIdle = () => { clearTimeout(idle); idle = undefined }
-  const discard = () => { clearIdle(); cursor = undefined }
+  function observe<T>(operation: Promise<T>): Promise<T> {
+    reads.add(operation)
+    void operation.then(() => reads.delete(operation), () => reads.delete(operation))
+    return operation
+  }
+  const discard = () => {
+    const old = cursor
+    cursor = undefined
+    if (old) observe(old.stream.return())
+  }
   const check = (guard: Guard) => {
     guard()
-    if (retired || closeUnknown) throw new Error('Project catalog unavailable')
+    if (retired) throw new Error('Project catalog unavailable')
   }
   async function read<T>(guard: Guard, operation: () => Promise<T>) {
     check(guard)
-    let value: T
     try {
-      value = await operation()
-    } catch (error) {
-      if ((error as { closeUnknown?: boolean } | null)?.closeUnknown === true) {
-        closeUnknown = error
-        throw error
-      }
+      const value = await observe(operation())
+      check(guard)
+      return { ok: true, value } as const
+    } catch {
       check(guard)
       return { ok: false } as const
     }
-    check(guard)
-    return { ok: true, value } as const
+  }
+
+  // Keep one observed next() per source, draining ready rows before waiting.
+  // Readiness order keeps a large hot bucket from starving other sources.
+  async function* merge(streams: AsyncGenerator<Item, void>[], guard: Guard): AsyncGenerator<Item, void> {
+    type Ready = { index: number, result: IteratorResult<Item, void> } | { index: number, error: unknown }
+    const waiting = new Map<number, Promise<Ready>>()
+    const ready = new Map<number, Ready>()
+    const publish = (value: Ready) => { ready.set(value.index, value); return value }
+    const advance = (index: number) => {
+      const next = streams[index].next().then(
+        result => publish({ index, result }), error => publish({ index, error })
+      )
+      waiting.set(index, next)
+    }
+    streams.forEach((_, index) => advance(index))
+    try {
+      while (waiting.size) {
+        // A ready async iterator can cross several promise reactions before
+        // advance publishes it. Give that chain one event-loop turn before
+        // deciding this source needs a new page; slow sources stay independent.
+        if (!ready.size) await setImmediate()
+        if (!ready.size) {
+          yield boundary
+          await Promise.race(waiting.values())
+        }
+        check(guard)
+        const index = ready.keys().next().value!
+        const next = ready.get(index)!
+        ready.delete(index)
+        waiting.delete(index)
+        if ('error' in next) throw next.error
+        if (!next.result.done) {
+          advance(index)
+          yield next.result.value
+        }
+      }
+    } finally {
+      await Promise.allSettled(streams.map(stream => observe(stream.return())))
+    }
   }
 
   async function* rows(guard: Guard): AsyncGenerator<Item, void> {
     const grouped = await read(guard, () => sources.listProjects())
     if (!grouped.ok) throw new Error('Project list unavailable')
     const projects = grouped.value
-    const registered = new Set<string>()
-    for (const { cwd } of projects) {
-      if (!isExactPath(cwd) || registered.has(cwd)) throw new Error('Invalid grouped project identity')
-      registered.add(cwd)
-    }
+    const registered = new Set(projects.map(project => project.cwd))
     for (const { cwd, name } of projects) {
       yield { kind: 'project', cwd, name: label(name) || label(basename(cwd)) || '未命名' }
     }
     if (projects.length) yield boundary // First paint needs no session discovery.
-    const ownedBranches = new Set<string>()
-    for (const [index, { cwd, name }] of projects.entries()) {
-      await setImmediate()
-      const topology = await read(guard, () => sources.readWorktrees(cwd, () => check(guard)))
-      const registry = topology.ok ? topology.value : undefined
-      // Keep independently grouped records in their own project. Git can
-      // still list a missing linked worktree that ProjectStore kept separate.
-      const separate = (directory: string) => directory !== cwd && registered.has(directory)
-      let worktrees = registry?.worktrees?.filter(tree => !separate(tree.cwd))
-      if (registry === undefined || (registry && (registry.projectCwd !== cwd || !worktrees || !worktrees.some(tree => tree.cwd === cwd)
-        || registry.worktrees.some(tree => !isExactPath(tree.cwd) || tree.projectCwd !== cwd)
-        || worktrees.some(tree => ownedBranches.has(tree.cwd))))) {
-        worktrees = undefined
-        yield { kind: 'topologyUnavailable', cwd }
-      }
-      const branches = worktrees ?? [{ cwd, isMain: true, gitBranch: label(name) || label(basename(cwd)) }]
-      for (const [branchIndex, tree] of branches.entries()) {
-        const directory = tree.cwd
-        ownedBranches.add(directory)
-        yield { kind: 'worktree', projectCwd: cwd, cwd: directory,
-          name: label(tree.gitBranch) || (tree.isMain ? 'main' : label(basename(directory))) || '未命名' }
-        await setImmediate()
-        const sessions = await read(guard, () => sources.listSessions(directory))
-        let unavailable = !sessions.ok
-        if (sessions.ok) {
-          for (const session of sessions.value) {
-            const item = catalogSession(directory, session)
-            if (item) yield item
-            else unavailable = true
+    async function* branch(projectCwd: string, tree: { cwd: string, isMain: boolean, gitBranch?: string }): AsyncGenerator<Item, void> {
+      const directory = tree.cwd
+      yield { kind: 'worktree', projectCwd, cwd: directory,
+        name: label(tree.gitBranch) || (tree.isMain ? 'main' : label(basename(directory))) || '未命名' }
+      if (sources.streamSessions) {
+        try {
+          const iterator = sources.streamSessions(directory)[Symbol.asyncIterator]()
+          try {
+            for (;;) {
+              const next = await read(guard, () => iterator.next())
+              if (!next.ok) { yield { kind: 'unavailable', cwd: directory }; break }
+              if (next.value.done) break
+              yield catalogSession(directory, next.value.value)
+            }
+          } finally {
+            if (iterator.return) {
+              await observe(iterator.return())
+            }
           }
+        } catch {
+          check(guard)
+          yield { kind: 'unavailable', cwd: directory }
         }
-        if (unavailable) yield { kind: 'unavailable', cwd: directory }
-        // The next segment has at least a branch identity. No empty terminal
-        // page is needed after the last (possibly empty) source.
-        if (branchIndex + 1 < branches.length || index + 1 < projects.length) yield boundary
+      } else {
+        const sessions = await read(guard, () => sources.listSessions(directory))
+        if (sessions.ok) {
+          for (const session of sessions.value) yield catalogSession(directory, session)
+        } else yield { kind: 'unavailable', cwd: directory }
       }
     }
+    async function* project({ cwd, name }: ProjectMeta): AsyncGenerator<Item, void> {
+      const topology = await read(guard, () => sources.readWorktrees(cwd, () => check(guard)))
+      const registry = topology.ok ? topology.value : undefined
+      if (registry === undefined) yield { kind: 'topologyUnavailable', cwd }
+      // Registered linked worktrees retain their independently grouped project.
+      const branches = registry?.worktrees.filter(tree => tree.cwd === cwd || !registered.has(tree.cwd))
+        ?? [{ cwd, isMain: true, gitBranch: label(name) || label(basename(cwd)) }]
+      yield* merge(branches.map(tree => branch(cwd, tree)), guard)
+    }
+    yield* merge(projects.map(project), guard)
   }
 
   async function page(current: Cursor, offset: number, guard: Guard): Promise<NativeProjectCatalogPage> {
@@ -144,7 +178,7 @@ export function createNativeProjectCatalog(sources: Sources) {
         item = current.carry
         current.carry = undefined
       } else {
-        const next = await current.stream.next()
+        const next = await observe(current.stream.next())
         check(guard)
         if (next.done) { done = true; break }
         item = next.value
@@ -176,11 +210,14 @@ export function createNativeProjectCatalog(sources: Sources) {
       if (offset === 0 && generation > highWater) {
         highWater = generation
         discard()
-        cursor = { generation, nextOffset: 0, stream: rows(guard) }
+        const sourceGuard = () => {
+          check(guard)
+          if (cursor?.generation !== generation) throw new Error('Project catalog cursor retired')
+        }
+        cursor = { generation, nextOffset: 0, stream: rows(sourceGuard) }
       }
       const current = cursor
       if (!current || current.generation !== generation || current.nextOffset !== offset) throw new Error('Project catalog cursor retired')
-      clearIdle()
       pending = true
       try {
         const result = await page(current, offset, guard)
@@ -193,8 +230,6 @@ export function createNativeProjectCatalog(sources: Sources) {
           awaitingPublication = false
           if (!delivered || nextOffset === null) { discard(); return }
           current.nextOffset = nextOffset
-          idle = setTimeout(discard, IDLE_MS)
-          idle.unref()
         }
         awaitingPublication = true
         if (onPublication) onPublication(settle)
@@ -207,9 +242,13 @@ export function createNativeProjectCatalog(sources: Sources) {
       } finally { pending = false }
     },
     retire() { retired = true; awaitingPublication = false; discard() },
+    async drain() {
+      // Retirement removes display ownership immediately. Keep the original
+      // next/return chain until the source's own finalizer has actually settled.
+      while (reads.size) await Promise.allSettled([...reads])
+    },
     assertClosed() {
-      if (closeUnknown) throw closeUnknown
-      if (pending || awaitingPublication) throw new Error('Project catalog read still pending')
+      if (pending || awaitingPublication || reads.size) throw new Error('Project catalog read still pending')
     }
   }
 }

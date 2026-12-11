@@ -271,7 +271,7 @@ fn scalar_valid(c: Control, x: f32) -> bool {
     match c {
         Paused | AntiAlias | Glass | UiLights | GlassReflections => x == 0.0 || x == 1.0,
         BlurQuality => (1.0..=3.0).contains(&x) && x.fract() == 0.0,
-        Exposure => true,
+        Exposure | LightExposure | LightAttenuation | ReflectionExposure | ReflectionAttenuation => true,
         EdgeWidth | AaThreshold | AaRadius => x > 0.0,
         _ => persistent_controls().contains(&c) && x >= 0.0,
     }
@@ -385,6 +385,110 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn light_parameters_roundtrip_signed_values_zero_and_source_scope() {
+        let mut doc = json!({"version":1,"globals":{"light_exposure":-12.0,"light_attenuation":8.0,"future":7},
+            "instances":{"100":{"light_exposure":0.0,"light_attenuation":0.0},
+                "3001":{"light_exposure":-1.5,"light_attenuation":6.0},
+                "3000":{"light_exposure":-3.0,"light_attenuation":2.0}}});
+        let snapshot = parse_document(&doc).unwrap();
+        assert_eq!(snapshot.globals.len(), 2);
+        assert!(snapshot.globals.contains(&PanelEdit::scalar(Control::LightExposure, -12.0)));
+        assert!(snapshot.globals.contains(&PanelEdit::scalar(Control::LightAttenuation, 8.0)));
+        assert_eq!(snapshot.instances.len(), 2);
+        assert!(snapshot.instances.iter().any(|(id, edits)| *id == 100
+            && edits.contains(&PanelEdit::scalar(Control::LightExposure, 0.0))
+            && edits.contains(&PanelEdit::scalar(Control::LightAttenuation, 0.0))));
+        update_document(&mut doc, &snapshot).unwrap();
+        assert_eq!(parse_document(&doc).unwrap(), snapshot);
+        assert_eq!(doc["globals"]["future"], json!(7));
+        update_document(&mut doc, &SettingsSnapshot::default()).unwrap();
+        assert!(doc["globals"].get("light_exposure").is_none());
+        assert!(doc["globals"].get("light_attenuation").is_none());
+        assert!(doc["instances"].get("100").is_none());
+        assert!(doc["instances"].get("3001").is_none());
+        assert_eq!(doc["instances"]["3000"]["light_exposure"], json!(-3.0));
+        for control in [Control::LightExposure, Control::LightAttenuation] {
+            for value in [-75.0, -50.0, -0.1, 0.0, 50.0, 75.0] {
+                assert!(scalar_valid(control, value));
+            }
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(!scalar_valid(control, invalid));
+            }
+        }
+        for value in [-50.0, -0.1, 0.0, 50.0] {
+            let mut doc = json!({"version":1,
+                "globals":{"light_exposure":value,"light_attenuation":value},
+                "instances":{"100":{"light_exposure":value,"light_attenuation":value},
+                    "3001":{"light_exposure":value,"light_attenuation":value}}});
+            let snapshot = parse_document(&doc).unwrap();
+            let expected = vec![PanelEdit::scalar(Control::LightExposure, value),
+                PanelEdit::scalar(Control::LightAttenuation, value)];
+            assert_eq!(snapshot.globals.len(), expected.len());
+            assert!(expected.iter().all(|edit| snapshot.globals.contains(edit)));
+            assert_eq!(snapshot.instances.len(), 2);
+            for id in [100, 3001] {
+                let (_, edits) = snapshot.instances.iter().find(|(target, _)| *target == id).unwrap();
+                assert_eq!(edits.len(), expected.len());
+                assert!(expected.iter().all(|edit| edits.contains(edit)));
+            }
+            update_document(&mut doc, &snapshot).unwrap();
+            assert_eq!(parse_document(&doc).unwrap(), snapshot);
+        }
+    }
+
+    #[test]
+    fn reflection_parameters_roundtrip_signed_values_and_preserve_other_fields() {
+        let mut doc = json!({"version":1,"future":{"keep":true},
+            "globals":{"light_exposure":-12.0,"light_attenuation":8.0,"future":[7]},
+            "instances":{"100":{"light_exposure":0.0,"reflection_exposure":-3.0},
+                "3001":{"light_attenuation":-4.0,"future":{"keep":1}}}});
+        let original = parse_document(&doc).unwrap();
+        for value in [-75.0, -50.0, -0.1, 0.0, 50.0, 75.0] {
+            let edits = vec![PanelEdit::scalar(Control::ReflectionExposure, value),
+                PanelEdit::scalar(Control::ReflectionAttenuation, value)];
+            let mut snapshot = original.clone();
+            snapshot.globals.extend(edits.iter().copied());
+            for id in 3000..=3003 {
+                if let Some((_, fields)) = snapshot.instances.iter_mut().find(|(target, _)| *target == id) {
+                    fields.extend(edits.iter().copied());
+                } else { snapshot.instances.push((id, edits.clone())); }
+            }
+            update_document(&mut doc, &snapshot).unwrap();
+            let reopened = parse_document(&doc).unwrap();
+            assert_eq!(reopened.globals.len(), snapshot.globals.len());
+            assert!(snapshot.globals.iter().all(|edit| reopened.globals.contains(edit)));
+            assert_eq!(reopened.instances.len(), snapshot.instances.len());
+            for (id, fields) in &snapshot.instances {
+                let (_, actual) = reopened.instances.iter().find(|(target, _)| target == id).unwrap();
+                assert_eq!(actual.len(), fields.len());
+                assert!(fields.iter().all(|edit| actual.contains(edit)));
+            }
+            assert_eq!(doc["future"], json!({"keep":true}));
+            assert_eq!(doc["globals"]["future"], json!([7]));
+            assert_eq!(doc["instances"]["100"]["reflection_exposure"], json!(-3.0));
+            assert_eq!(doc["instances"]["3001"]["future"], json!({"keep":1}));
+            // Global Defaults keeps all local overrides and the older source parameters.
+            let mut defaults = reopened.clone();
+            defaults.globals = original.globals.clone();
+            update_document(&mut doc, &defaults).unwrap();
+            assert_eq!(parse_document(&doc).unwrap(), defaults);
+            assert!(doc["globals"].get("reflection_exposure").is_none());
+            assert!(doc["globals"].get("reflection_attenuation").is_none());
+            assert_eq!(doc["instances"]["3000"]["reflection_exposure"], json!(value));
+        }
+        update_document(&mut doc, &original).unwrap();
+        assert_eq!(parse_document(&doc).unwrap(), original);
+        assert_eq!(doc["globals"]["light_exposure"], json!(-12.0));
+        assert_eq!(doc["globals"]["light_attenuation"], json!(8.0));
+        assert_eq!(doc["instances"]["3001"]["light_attenuation"], json!(-4.0));
+        for control in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
+            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(!scalar_valid(control, invalid));
+            }
+        }
+    }
 
     #[test]
     fn mixed_fields_keep_valid_zero_and_finite_values_while_preserving_opaque_json() {

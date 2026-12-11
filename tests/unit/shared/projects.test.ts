@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 
 const mocks = {
   userData: '',
-  git: vi.fn<(cwd: string, args: string[]) => Promise<string>>(),
+  git: vi.fn<(cwd: string, args: string[]) => Promise<Buffer>>(),
   publish: vi.fn<(file: string, value: unknown) => Promise<void>>()
 }
 let ProjectStore: typeof import('../../../src/main/projects').ProjectStore
@@ -31,28 +31,21 @@ beforeAll(async () => {
   vi.doMock('../../../src/main/atomic-json-file', async (importOriginal) => ({
     ...await importOriginal<typeof import('../../../src/main/atomic-json-file')>(), writeAtomicJson: mocks.publish
   }))
-  vi.doMock('node:child_process', async () => {
-    const { promisify } = await import('node:util')
-    // execFile's real promisify contract returns an object, not just stdout.
-    const execFile = Object.assign(vi.fn(), {
-      [promisify.custom]: async (_file: string, args: string[]) => ({
-        stdout: await mocks.git(args[1], args.slice(2)), stderr: ''
-      })
-    })
-    return { execFile }
-  })
+  vi.doMock('../../../src/main/git/process', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../../../src/main/git/process')>(), runGitBuffer: mocks.git
+  }))
   try {
     ;({ ProjectStore } = await import('../../../src/main/projects'))
     ;({ canonicalProjectCwd } = await import('../../../src/main/git'))
   } finally {
-    vi.doUnmock('node:child_process')
+    vi.doUnmock('../../../src/main/git/process')
     vi.doUnmock('../../../src/main/atomic-json-file')
     vi.resetModules()
   }
 })
 afterAll(() => {
   vi.doUnmock('../../../src/main/atomic-json-file')
-  vi.doUnmock('node:child_process')
+  vi.doUnmock('../../../src/main/git/process')
   vi.resetModules()
 })
 
@@ -69,8 +62,7 @@ beforeEach(() => {
   mocks.git.mockReset()
   mocks.git.mockImplementation(async (cwd, args) => {
     if (!registered.has(cwd)) throw new Error('not a repository')
-    if (args[0] === 'rev-parse') return cwd
-    if (args[0] === 'worktree') return `worktree ${root}\0HEAD aabbcc\0branch refs/heads/main\0\0worktree ${branch}\0HEAD ddeeff\0branch refs/heads/feature\0\0`
+    if (args[0] === 'worktree') return Buffer.from(`worktree ${root}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0worktree ${branch}\0HEAD ${'b'.repeat(40)}\0branch refs/heads/feature\0\0`)
     throw new Error('unexpected Git command')
   })
 })
@@ -121,7 +113,7 @@ describe('canonical project registration', () => {
     expect(await store.list()).toHaveLength(1)
     expect((await store.list())[0]).toMatchObject({ cwd: root, name: basename(root) })
     expect(await canonicalProjectCwd(branch)).toBe(root)
-    expect(mocks.git).toHaveBeenCalledWith(branch, ['rev-parse', '--show-toplevel'])
+    expect(mocks.git).not.toHaveBeenCalledWith(branch, ['rev-parse', '--show-toplevel'])
     expect(mocks.git).toHaveBeenCalledWith(branch, ['worktree', 'list', '--porcelain', '-z'])
     expect(await store.listGrouped()).toEqual(await store.list())
   })
@@ -202,7 +194,7 @@ describe('canonical project registration', () => {
     const nested = join(branch, 'src')
     mkdirSync(nested)
     registered.add(nested)
-    mocks.git.mockImplementation(async (_cwd, args) => args[0] === 'rev-parse' ? branch : `worktree ${root}\0branch refs/heads/main\0\0worktree ${branch}\0branch refs/heads/feature\0\0`)
+    mocks.git.mockImplementation(async () => Buffer.from(`worktree ${root}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0worktree ${branch}\0HEAD ${'b'.repeat(40)}\0branch refs/heads/feature\0\0`))
     expect(await canonicalProjectCwd(nested)).toBe(nested)
   })
 
@@ -222,11 +214,11 @@ describe('canonical project registration', () => {
     const projection = store.listGrouped()
     release()
     await Promise.all([add, remove, later])
-    expect(await projection).toEqual([expect.objectContaining({ cwd: ordinary })])
+    expect(await projection).toEqual([])
     expect(await store.list()).toEqual([expect.objectContaining({ cwd: ordinary })])
   })
 
-  it('retries a projection if a mutation arrives while its Git lookups are delayed', async () => {
+  it('keeps one committed snapshot when a mutation arrives during Git lookup', async () => {
     seed([meta(root)])
     const normal = mocks.git.getMockImplementation()!
     let release!: () => void
@@ -241,9 +233,56 @@ describe('canonical project registration', () => {
     const store = new ProjectStore(mocks.userData)
     const projection = store.listGrouped()
     await started
-    await store.touchCanonical(ordinary)
+    await store.touch(ordinary)
     release()
-    expect(await projection).toEqual([meta(root), expect.objectContaining({ cwd: ordinary })])
+    expect(await projection).toEqual([meta(root)])
+    expect(mocks.git.mock.calls.filter(([cwd]) => cwd === root)).toHaveLength(1)
+    expect(await store.list()).toEqual([meta(root), expect.objectContaining({ cwd: ordinary })])
+  })
+})
+
+describe('committed project display reads', () => {
+  it('returns committed records during a held atomic publication and still drains the write', async () => {
+    seed([meta(root)])
+    const store = new ProjectStore(mocks.userData)
+    await store.list()
+    let release!: () => void
+    let entered!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    const started = new Promise<void>(resolve => { entered = resolve })
+    mocks.publish.mockImplementation(async (file, value) => { entered(); await held; await publishJson(file, value) })
+    const write = store.touch(ordinary)
+    await started
+    try {
+      expect(await store.list()).toEqual([meta(root)])
+      expect(await store.listGrouped()).toEqual([meta(root)])
+      let closed = false
+      const shutdown = store.shutdown().then(() => { closed = true })
+      await Promise.resolve()
+      expect(closed).toBe(false)
+      release()
+      await Promise.all([write, shutdown])
+      expect(JSON.parse(disk()).projects).toHaveLength(2)
+    } finally { release(); await write }
+  })
+
+  it('starts independent owners together and shares same-cwd lookups only while pending', async () => {
+    const paths = Array.from({ length: 6 }, (_, index) => join(temporary, `project-${index}`))
+    seed(paths.map(cwd => meta(cwd)))
+    const store = new ProjectStore(mocks.userData)
+    let release!: () => void
+    const held = new Promise<void>(resolve => { release = resolve })
+    mocks.git.mockImplementation(async cwd => { await held; return Buffer.from(`worktree ${cwd}\0HEAD ${'a'.repeat(40)}\0branch refs/heads/main\0\0`) })
+    const first = store.listGrouped()
+    const second = store.listGrouped()
+    try {
+      await vi.waitFor(() => expect(mocks.git).toHaveBeenCalledTimes(paths.length))
+      release()
+      expect(await first).toEqual(paths.map(cwd => meta(cwd)))
+      expect(await second).toEqual(await first)
+      await store.listGrouped()
+      expect(mocks.git).toHaveBeenCalledTimes(paths.length * 2)
+    } finally { release(); await Promise.all([first, second]) }
   })
 })
 
@@ -315,7 +354,7 @@ describe('project persistence failures', () => {
     expect(drained).toBe(false)
     release()
     await Promise.all([first, second, third, shutdown])
-    expect(await projection).toEqual([expect.objectContaining({ cwd: ordinary })])
+    expect(await projection).toEqual([meta(root), meta(ordinary)])
     expect(JSON.parse(disk()).projects).toEqual([expect.objectContaining({ cwd: ordinary })])
     expect(drained).toBe(true)
   })
@@ -332,6 +371,10 @@ describe('project dependency cleanup', () => {
     expect(later.execFile).toBe(actual.execFile)
     expect(later.default.execFile).toBe(actual.execFile)
     expect(later.spawn).toBe(actual.spawn)
+    const actualGitProcess = await vi.importActual<typeof import('../../../src/main/git/process')>('../../../src/main/git/process')
+    const laterGitProcess = await import('../../../src/main/git/process')
+    expect(laterGitProcess.runGitBuffer).toBe(actualGitProcess.runGitBuffer)
+    expect(laterGitProcess.runGitBuffer).not.toBe(mocks.git)
     const git = await import('../../../src/main/git')
     expect(git.canonicalProjectCwd).not.toBe(canonicalProjectCwd)
   })

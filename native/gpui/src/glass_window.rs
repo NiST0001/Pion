@@ -1782,9 +1782,8 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     cx.spawn_in(window, async move |this, cx| {
                         let interval = Duration::from_millis(25);
                         let mut timer = cx.background_executor().timer(interval);
-                        let mut early_budget = OWNER_PUMP_EARLY_BUDGET;
                         loop {
-                            let timer_due = wait_for_owner_pump(Pin::new(&mut timer), &mut history_wake, &mut early_budget).await;
+                            let timer_due = wait_for_owner_pump(Pin::new(&mut timer), &mut history_wake).await;
                             let keep = this.update_in(cx, |this: &mut RootView, window, cx| {
                                 {
                                     let mut graphics = this.graphics.borrow_mut();
@@ -1901,14 +1900,11 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
     if !state.finished { return Err("GPUI event loop ended outside the resource shutdown gate".into()); }
     state.error.clone().map_or(Ok(()), Err)
 }
-// Allow a wire receipt and a worker completion for each of two history chunks.
-const OWNER_PUMP_EARLY_BUDGET: u8 = 4;
-
 /// `true` means the original timer fired and should be rearmed after the pump.
-/// Early turns keep that timer alive; the budget bounds work even on ready bursts.
+/// Receipt wakes keep that timer alive; an already-due timer retains priority.
 async fn wait_for_owner_pump(mut timer: Pin<&mut impl Future<Output = ()>>,
-    history_wake: &mut Option<HistoryWakeReceiver>, early_budget: &mut u8) -> bool {
-    if let Some(wake) = history_wake.as_ref().filter(|_| *early_budget > 0) {
+    history_wake: &mut Option<HistoryWakeReceiver>) -> bool {
+    if let Some(wake) = history_wake.as_ref() {
         let signal = {
             let mut recv = pin!(wake.recv());
             poll_fn(|cx| {
@@ -1917,7 +1913,7 @@ async fn wait_for_owner_pump(mut timer: Pin<&mut impl Future<Output = ()>>,
             }).await
         };
         match signal {
-            Some(true) => { *early_budget -= 1; return false; }
+            Some(true) => return false,
             Some(false) => { *history_wake = None; timer.await; }
             None => {}
         }
@@ -1926,7 +1922,6 @@ async fn wait_for_owner_pump(mut timer: Pin<&mut impl Future<Output = ()>>,
     }
     // The upcoming normal pass also covers any hint already buffered.
     if let Some(wake) = history_wake { let _ = wake.try_recv(); }
-    *early_budget = OWNER_PUMP_EARLY_BUDGET;
     true
 }
 
@@ -1939,36 +1934,31 @@ mod tests {
     use gpui::Render;
 
     #[test]
-    fn history_wake_keeps_timer_priority_and_falls_back_on_budget_or_disconnect() {
-        fn once(timer: impl Future<Output = ()>, wake: &mut Option<HistoryWakeReceiver>, budget: &mut u8) -> Poll<bool> {
+    fn history_wake_keeps_timer_priority_and_falls_back_on_disconnect() {
+        fn once(timer: impl Future<Output = ()>, wake: &mut Option<HistoryWakeReceiver>) -> Poll<bool> {
             let timer = pin!(timer);
-            let wait = wait_for_owner_pump(timer, wake, budget);
+            let wait = wait_for_owner_pump(timer, wake);
             pin!(wait).poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
         }
         let mut owner = pion_native_dev::read_only_owner::ReadOnlyOwner::new_interactive(1);
         let mut wake = Some(owner.attach_history_wake().unwrap());
         let worker = owner.history_wake_notifier().unwrap();
-        let mut budget = OWNER_PUMP_EARLY_BUDGET;
-        for remaining in (0..4).rev() {
+        for _ in 0..1000 {
             worker.notify();
-            assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Ready(false));
-            assert_eq!(budget, remaining);
+            assert_eq!(once(std::future::pending(), &mut wake), Poll::Ready(false));
         }
+        assert_eq!(once(std::future::ready(()), &mut wake), Poll::Ready(true));
+        assert_eq!(once(std::future::pending(), &mut wake), Poll::Pending);
         worker.notify();
-        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
-        assert_eq!(once(std::future::ready(()), &mut wake, &mut budget), Poll::Ready(true));
-        assert_eq!(budget, OWNER_PUMP_EARLY_BUDGET);
-        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
+        assert_eq!(once(std::future::ready(()), &mut wake), Poll::Ready(true));
+        assert_eq!(once(std::future::pending(), &mut wake), Poll::Pending);
         worker.notify();
-        assert_eq!(once(std::future::ready(()), &mut wake, &mut budget), Poll::Ready(true));
-        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
-        worker.notify();
-        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Ready(false));
+        assert_eq!(once(std::future::pending(), &mut wake), Poll::Ready(false));
         drop(owner);
         worker.notify();
-        assert_eq!(once(std::future::pending(), &mut wake, &mut budget), Poll::Pending);
+        assert_eq!(once(std::future::pending(), &mut wake), Poll::Pending);
         assert!(wake.is_none());
-        assert_eq!(once(std::future::ready(()), &mut wake, &mut budget), Poll::Ready(true));
+        assert_eq!(once(std::future::ready(()), &mut wake), Poll::Ready(true));
     }
 
     #[test]

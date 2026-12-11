@@ -30,16 +30,18 @@ keys! {
     Exposure => "exposure", Sharpen => "sharpen", GlassDispersion => "glass_dispersion",
     UiBrightness => "ui_brightness", UiRed => "ui_red", UiGreen => "ui_green", UiBlue => "ui_blue", GlassBrightness => "glass_brightness",
     UiLights => "ui_lights", GlassReflections => "glass_reflections", BlurQuality => "blur_quality",
+    LightExposure => "light_exposure", LightAttenuation => "light_attenuation",
+    ReflectionExposure => "reflection_exposure", ReflectionAttenuation => "reflection_attenuation",
 }
 
 pub fn supported(id: u64, control: Control) -> bool {
     if id == 0 { return persistent_controls().contains(&control); }
     if !UI_TARGETS.iter().any(|(target,_)| *target == id) { return false; }
     if (3000..=3003).contains(&id) {
-        return matches!(control, Glass | EdgeWidth | GlassRed | GlassGreen | GlassBlue | Opacity | ReflectionStrength | ReflectionRoughness | BackgroundBlur | GlassBrightness | GlassDispersion)
-            || (id == 3001 && matches!(control, UiBrightness | UiRed | UiGreen | UiBlue));
+        return matches!(control, Glass | EdgeWidth | GlassRed | GlassGreen | GlassBlue | Opacity | ReflectionStrength | ReflectionRoughness | ReflectionExposure | ReflectionAttenuation | BackgroundBlur | GlassBrightness | GlassDispersion)
+            || (id == 3001 && matches!(control, UiBrightness | UiRed | UiGreen | UiBlue | LightExposure | LightAttenuation));
     }
-    matches!(control, UiBrightness | UiRed | UiGreen | UiBlue)
+    matches!(control, UiBrightness | UiRed | UiGreen | UiBlue | LightExposure | LightAttenuation)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -56,6 +58,8 @@ impl PanelValues {
             GlassDispersion => self.glass_dispersion = x,
             BlurQuality => self.blur_quality = x as u32,
             UiBrightness => self.ui_brightness = x, GlassBrightness => self.glass_brightness = x,
+            LightExposure => self.light_exposure = x, LightAttenuation => self.light_attenuation = x,
+            ReflectionExposure => self.reflection_exposure = x, ReflectionAttenuation => self.reflection_attenuation = x,
             UiRed => self.ui_color[0] = x, UiGreen => self.ui_color[1] = x, UiBlue => self.ui_color[2] = x,
             UiLights => self.ui_lights = x != 0.0, GlassReflections => self.glass_reflections = x != 0.0,
             _ => unreachable!("validated appearance control"),
@@ -122,6 +126,64 @@ mod tests {
             }
         }
         assert!(overrides.entries().is_empty());
+    }
+    #[test]
+    fn light_parameters_are_sparse_source_overrides() {
+        let mut overrides = UiOverrides::default();
+        let global = PanelValues { light_exposure: -2.0, light_attenuation: 6.0, ..PanelValues::default() };
+        for (control, ordinal, key) in [(LightExposure, 40, "light_exposure"), (LightAttenuation, 41, "light_attenuation")] {
+            assert_eq!(control as u32, ordinal);
+            assert_eq!(control.key(), key);
+            assert_eq!(Control::from_key(key), Some(control));
+            for &(id, _) in UI_TARGETS {
+                let source = id == 0 || !(3000..=3003).contains(&id) || id == 3001;
+                assert_eq!(supported(id, control), source);
+                if id == 0 { continue; }
+                assert_eq!(overrides.set(id, control, 0.0).is_ok(), source);
+                if source {
+                    let resolved = overrides.resolve(id, &global);
+                    assert_eq!(resolved.get(control), 0.0);
+                    assert!(resolved.has_override(control));
+                    assert!(overrides.clear(id, control));
+                    assert_eq!(overrides.resolve(id, &global).get(control), global.get(control));
+                }
+            }
+        }
+        overrides.set(100, LightExposure, -12.0).unwrap();
+        overrides.set(3001, LightAttenuation, 8.0).unwrap();
+        assert_eq!(overrides.resolve(100, &global).light_exposure, -12.0);
+        assert_eq!(overrides.resolve(3001, &global).light_attenuation, 8.0);
+        assert!(overrides.clear_target(100));
+        assert_eq!(overrides.resolve(100, &global).light_exposure, -2.0);
+    }
+    #[test]
+    fn reflection_parameters_are_sparse_glass_overrides() {
+        let mut overrides = UiOverrides::default();
+        let global = PanelValues { reflection_exposure: -2.0, reflection_attenuation: -6.0, ..PanelValues::default() };
+        for (control, ordinal, key) in [(ReflectionExposure, 42, "reflection_exposure"), (ReflectionAttenuation, 43, "reflection_attenuation")] {
+            assert_eq!(control as u32, ordinal);
+            assert_eq!(control.key(), key);
+            assert_eq!(Control::from_key(key), Some(control));
+            assert_eq!(persistent_controls().iter().filter(|&&c| c == control).count(), 1);
+            assert!(control.has_sparse_default());
+            assert!(!control.has_theme_default());
+            for &(id, _) in UI_TARGETS {
+                let glass = id == 0 || (3000..=3003).contains(&id);
+                assert_eq!(supported(id, control), glass);
+                if id == 0 { continue; }
+                assert_eq!(overrides.set(id, control, 0.0).is_ok(), glass);
+                if glass {
+                    let resolved = overrides.resolve(id, &global);
+                    assert_eq!(resolved.get(control), 0.0);
+                    assert!(resolved.has_override(control));
+                    assert!(overrides.clear(id, control));
+                    assert_eq!(overrides.resolve(id, &global).get(control), global.get(control));
+                    overrides.set(id, control, -75.0).unwrap();
+                    assert_eq!(overrides.resolve(id, &global).get(control), -75.0);
+                    assert!(overrides.clear_target(id));
+                }
+            }
+        }
     }
     #[test]
     fn source_color_is_independent_and_sparse() {

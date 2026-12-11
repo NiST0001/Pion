@@ -180,6 +180,9 @@ impl Workspace {
     pub(crate) fn drain_sidebar_session(&mut self, exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         if self.pending_sidebar_open.is_none() { return; }
         self.catalog_navigation_tick(exposed, content, window, cx);
+        // The accepted click survives temporary display/IME/modal pauses.
+        // Resume this same intent once the existing editor admission is clear.
+        if self.sidebar_editor(exposed, content, window, cx).is_err() { return; }
         if let Some(intent) = self.take_ready_sidebar_open() {
             self.open_sidebar_session(intent, exposed, content, window, cx);
         }
@@ -230,8 +233,7 @@ impl Workspace {
 
     fn sidebar_editor(&self, exposed: bool, content: &Entity<MainView>, window: &mut Window,
         cx: &mut App) -> Result<(), &'static str> {
-        if !exposed || !self.active || !window.is_visible() || !window.is_window_active()
-            || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
+        if !exposed || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
         {
             return Err(BLOCKED);
         }
@@ -246,16 +248,15 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn catalog_navigation_tick(&mut self, exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+    pub(super) fn catalog_navigation_tick(&mut self, _exposed: bool, _content: &Entity<MainView>, _window: &mut Window, _cx: &mut App) {
         if self.pending_sidebar_open.is_none() && !self.catalog_navigation_pending() { return; }
-        let editor_allowed = self.sidebar_editor(exposed, content, window, cx).is_ok();
-        self.recheck_catalog_navigation(editor_allowed);
+        self.recheck_catalog_navigation();
     }
 
-    fn recheck_catalog_navigation(&mut self, editor_allowed: bool) {
+    fn recheck_catalog_navigation(&mut self) {
         if self.pending_sidebar_open.as_ref().is_some_and(|pending|
             pending.revision != self.chat.selection_revision() || self.owner.borrow().state() != OwnerState::Ready
-            || !editor_allowed || match &pending.intent {
+            || match &pending.intent {
                 SidebarOpen::Catalog { target, generation, .. } => self.project_catalog.disproves(target, *generation)
                     || self.chat.catalog_route(target).is_none(),
                 SidebarOpen::Route { route, target, .. } => self.local_draft_discarded(&target.cwd, route)
@@ -271,7 +272,7 @@ impl Workspace {
         let source_missing = flight.source_was_catalog && flight.source().is_some_and(|s|
             self.project_catalog.disproves(&s.target, flight.generation()));
         if source_missing || self.project_catalog.disproves(flight.target(), flight.generation())
-            || !editor_allowed || self.sidebar_source_discarding(flight.source())
+            || self.sidebar_source_discarding(flight.source())
             || self.owner.borrow().state() != OwnerState::Ready
         {
             self.chat.retire_catalog_open(source_missing);
@@ -429,9 +430,7 @@ for (;;) {
             for event in events {
                 assert!(!matches!(event, OwnerEvent::Fault { .. } | OwnerEvent::Rejected { .. }), "{event:?}");
                 workspace.project_catalog.observe(&event);
-                // Headless GPUI windows report hidden. Enter immediately after
-                // the same UI admission checks as the real workspace pump.
-                workspace.recheck_catalog_navigation(true);
+                workspace.recheck_catalog_navigation();
                 workspace.catalog_navigation_event(&event, true, cx);
                 workspace.drafts.handle_event(workspace.chat.epoch(), &event);
                 workspace.chat.handle_event_with_sidebar_open(event, workspace.pending_sidebar_open.is_some());
@@ -516,7 +515,17 @@ for (;;) {
             assert!(w.chat.mutation_pending() && !w.catalog_source_pending());
             w.chat.set_draft_transaction_hold(true);
             assert!(!w.sidebar_open_needs_handoff());
-            assert!(w.stage_sidebar_open(Some(a.clone()), None, false).unwrap());
+            w.active = false;
+            cx.update_window(window.into(), |_, window, cx| {
+                assert!(!window.is_visible(), "headless window stays hidden");
+                assert!(w.sidebar_editor(true, &content, window, cx).is_ok(),
+                    "a captured row click survives workspace/window focus changes");
+                w.request_sidebar_session(Some(a.clone()), None, true, &content, window, cx);
+                assert!(w.pending_sidebar_open.is_some(), "accepted click reaches the existing handoff slot");
+                w.catalog_navigation_tick(false, &content, window, cx);
+                w.drain_sidebar_session(false, &content, window, cx);
+                assert!(w.pending_sidebar_open.is_some(), "display pause retains the exact accepted intent");
+            }).unwrap();
             assert!(w.take_ready_sidebar_open().is_none(), "catalog waits for the real host hold");
             cx.update_window(window.into(), |_, window, cx| {
                 w.request_sidebar_session(Some((target, "Local".into())), Some(&route), true, &content, window, cx);
@@ -547,11 +556,20 @@ for (;;) {
             assert!(w.stage_sidebar_open(Some(a.clone()), None, false).unwrap());
             release(&w); // exact editor operation receipt
             pump_until(&mut w, cx, |w| !w.sidebar_source_discarding(w.chat.selection()));
-            drain(&mut w, cx);
+            cx.update_window(window.into(), |_, window, cx| {
+                w.drain_sidebar_session(false, &content, window, cx);
+                assert!(w.pending_sidebar_open.is_some());
+                assert!(!w.catalog_navigation_pending(), "paused intent has not dispatched");
+                w.drain_sidebar_session(true, &content, window, cx);
+                w.drain_sidebar_session(true, &content, window, cx);
+                assert!(w.pending_sidebar_open.is_none(), "resumed intent dispatches only once");
+                w.catalog_navigation_tick(false, &content, window, cx);
+            }).unwrap();
             assert_eq!(w.chat.catalog_open().unwrap().target(), &a.0);
 
             publish(&mut w, cx);
-            assert!(!w.project_catalog.contains(&c.0));
+            assert!(!w.project_catalog.disproves(&c.0, w.project_catalog.generation()),
+                "partial publication keeps the previously captured row eligible");
             assert!(w.stage_sidebar_open(Some(b.clone()), None, false).unwrap());
             assert!(w.stage_sidebar_open(Some(c.clone()), None, false).unwrap());
             publish(&mut w, cx); // an even newer partial is still not a removal
@@ -576,6 +594,21 @@ for (;;) {
             assert!(w.chat.mutation_pending(), "catalog Select adopted while the original Send is still in flight");
             release(&w); // original Send receipt, not another Select
             pump_until(&mut w, cx, |w| !w.chat.mutation_pending());
+            assert_eq!(w.chat.selection(), Some(&selected));
+            assert!(w.stage_sidebar_open(Some(a.clone()), None, false).unwrap());
+            w.pending_sidebar_open.as_mut().unwrap().revision -= 1;
+            w.recheck_catalog_navigation();
+            assert!(w.pending_sidebar_open.is_none(), "changed selection retires its old intent");
+            w.stage_sidebar_open_intent(SidebarOpen::Route {
+                route: "session:removed".into(), target: a.0.clone(), new_draft: false,
+            }).unwrap();
+            w.recheck_catalog_navigation();
+            assert!(w.pending_sidebar_open.is_none(), "removed route retires its accepted intent");
+            assert!(w.stage_sidebar_open(Some(a.clone()), None, false).unwrap());
+            owner.borrow_mut().request_shutdown();
+            w.recheck_catalog_navigation();
+            assert!(w.pending_sidebar_open.is_none(), "closing owner retires pending intent");
+            assert_eq!(w.stage_sidebar_open(Some(a.clone()), None, false), Err(SOURCE));
             assert_eq!(w.chat.selection(), Some(&selected));
             owner.borrow_mut().finish_blocking().unwrap();
             fs::remove_dir_all(root).unwrap();

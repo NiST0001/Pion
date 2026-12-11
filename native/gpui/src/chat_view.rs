@@ -1543,6 +1543,15 @@ impl ChatView {
         (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then(|| (bounds, scroll.offset()))
     }
 
+    pub(super) fn transcript_offset(&self) -> gpui::Point<Pixels> {
+        let key = (self.bot_mode, self.route.clone());
+        if self.backend.is_some() {
+            self.backend_scroll.get(&key).map_or(gpui::Point::default(), |scroll| scroll.handle.offset())
+        } else {
+            self.views.get(&key).map_or(gpui::Point::default(), |view| view.transcript.offset())
+        }
+    }
+
     /// Call when the host omits the transcript or invalidates its geometry
     /// without rendering it. Reading offsets stay owned by the route handles.
     pub(crate) fn retire_history_placement(&mut self) {
@@ -1908,6 +1917,11 @@ impl ChatView {
             && self.markdown_links.as_ref().is_some_and(|scope| Rc::ptr_eq(scope, &intent.scope))
             && self.backend.as_ref().is_some_and(|backend| backend.history == BackendHistory::Ready
                 && Rc::ptr_eq(&backend.rows, &intent.rows))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_scroll_for_test(&self) -> Option<ScrollHandle> {
+        self.backend_scroll.get(&(self.bot_mode, self.route.clone())).map(|scroll| scroll.handle.clone())
     }
 
     #[cfg(test)]

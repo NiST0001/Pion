@@ -3,7 +3,7 @@ import { readSessionTokenSnapshot, SessionUsageReadError, type SessionTokenFileS
 import { UsageLedger } from '../../../src/main/usage-ledger'
 import { UsageLedgerError } from '../../../src/main/usage-ledger-store'
 
-const io = vi.hoisted(() => ({ open: vi.fn(), lstat: vi.fn(), mkdir: vi.fn(), unlink: vi.fn(), rename: vi.fn() }))
+const io = vi.hoisted(() => ({ open: vi.fn(), lstat: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), unlink: vi.fn(), rename: vi.fn() }))
 vi.mock('node:fs/promises', () => io)
 
 const owner = { id: 'session-id', cwd: '/project' }
@@ -83,11 +83,13 @@ describe('session source explicit close uncertainty', () => {
     const ledger = new UsageLedger({ ledgerPath: '/profile/ledger', sessionRoot: '/sessions' })
     const error = await ledger.captureSession('/sessions/source.jsonl').catch(error => error)
     expect(error).toBeInstanceOf(UsageLedgerError)
-    expect(error.closeUnknown).toBe(true)
+    // The Store keeps ordinary failures retryable; the actual file reader
+    // retains explicit resource uncertainty on its original source cause.
+    expect(error.closeUnknown).toBeUndefined()
     expect(error.cause).toBeInstanceOf(SessionUsageReadError)
-    expect(error.cause.cause).toBe(failure)
-    await expect(ledger.captureSession('/sessions/source.jsonl')).rejects.toMatchObject({ closeUnknown: true, cause: error.cause })
+    expect(error.cause).toMatchObject({ closeUnknown: true, cause: failure })
+    await expect(ledger.captureSession('/sessions/source.jsonl')).rejects.toMatchObject({ cause: error.cause })
     expect(handle.close).toHaveBeenCalledTimes(1)
-    expect(io.unlink).not.toHaveBeenCalled()
+    expect(io.unlink.mock.calls).toEqual([['/profile/ledger.lock'], ['/profile/ledger.lock']])
   })
 })

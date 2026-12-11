@@ -67,8 +67,8 @@ fn navigation(selection: u64) -> HistoryNavigation {
 
 fn assert_retained(rail: &history_rail::Projection, ticket: u64) {
     assert_eq!(rail.ticket, ticket);
-    assert_eq!(rail.active, ActiveEntry::SourcePending);
-    assert!(rail.busy, "a retained rail has appearance only");
+    assert_ne!(rail.active, ActiveEntry::SourcePending);
+    assert!(!rail.busy, "the accepted display remains locally readable");
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn cold_context_projects_the_whole_early_index_then_adopts_full_data_under_the_s
 }
 
 #[test]
-fn same_selection_input_pause_preserves_rail_but_source_invalidation_keeps_it_inert() {
+fn same_selection_input_pause_preserves_rail_and_source_invalidation_preserves_local_reading() {
     let (mut front, _) = early(&[(FIRST, 0), (TAIL, 3)]);
     let mut nav = navigation(SELECTION);
     let current = nav.rail(&front, SELECTION).unwrap();
@@ -122,6 +122,9 @@ fn same_selection_input_pause_preserves_rail_but_source_invalidation_keeps_it_in
     assert_retained(&resumed, ROOT);
     assert_eq!(resumed.display_ticket, current.display_ticket);
     assert!(Arc::ptr_eq(&resumed.index, &current.index));
+    let guard = PageGuard::CompleteJump { gesture: HistoryReadingGesture { scope: 1, generation: 2 }, ticket: ROOT };
+    assert!(guard.complete_jump_current(Some(&front), &HistoryPlacement::Jump { entry_id: TAIL.into() }));
+    assert!(!guard.complete_jump_current(Some(&front), &HistoryPlacement::Jump { entry_id: FIRST.into() }));
 }
 
 #[test]
@@ -140,7 +143,7 @@ fn a_cold_ui_recovers_retained_early_and_full_rails_from_the_browser() {
 }
 
 #[test]
-fn full_rail_stays_display_only_on_browser_reactivation_without_ui_cache() {
+fn full_rail_keeps_local_reading_on_browser_reactivation_without_ui_cache() {
     let (_, work) = early(&[(FIRST, 0), (TAIL, 3)]);
     let mut full = finish(work, false);
     full.set_active(false);
@@ -182,7 +185,7 @@ fn complete_jump_keeps_context_target_through_full_but_retires_changed_root_or_s
     let changed_root = PageGuard::CompleteJump { gesture, ticket: ROOT + 1 };
     assert!(!changed_root.complete_jump_current(Some(&full), &target(TAIL)));
     full.invalidate_source();
-    assert!(!guard.complete_jump_current(Some(&full), &target(TAIL)));
+    assert!(guard.complete_jump_current(Some(&full), &target(TAIL)), "source invalidation preserves a local SDK target");
     assert!(!guard.complete_jump_current(None, &target(TAIL)));
 
     let (_, work) = early(&[(FIRST, 0), (MIDDLE, 1), (TAIL, 3)]);
@@ -203,6 +206,137 @@ fn complete_jump_rechecks_real_reading_gesture_and_only_supersedes_local_jump() 
     for guard in [PageGuard::Jump(gesture), PageGuard::Bottom(gesture), PageGuard::Explicit] {
         assert!(!guard.accepts_jump(true), "paged Jump, Preserve and Bottom keep their existing admission");
     }
+}
+
+#[test]
+fn retained_full_source_refresh_pending_and_failure_preserve_local_navigation_without_new_read() {
+    let (_, work) = early(&[(FIRST, 0), (TAIL, 3)]);
+    let mut full = finish(work, false);
+    let nav = navigation(SELECTION);
+    full.invalidate_source();
+    let refresh = full.begin(HistoryAction::Refresh { entry_id: TAIL.into() }, ROOT + 2).unwrap();
+    assert!(full.pending());
+    assert_retained(&nav.rail(&full, SELECTION).unwrap(), ROOT);
+    let guard = PageGuard::CompleteJump { gesture: HistoryReadingGesture { scope: 7, generation: 2 }, ticket: ROOT };
+    let placement = HistoryPlacement::Jump { entry_id: FIRST.into() };
+    assert!(guard.complete_jump_current(Some(&full), &placement));
+    assert!(full.pending(), "local reading keeps the real source request owner");
+    let response = Response { connection_epoch: 1, id: refresh.ticket, ticket: refresh.ticket,
+        method: refresh.method, result: Err("ordinary full read failure".into()) };
+    assert!(!full.receive(response));
+    assert!(!full.pending() && full.error().is_some() && !full.needs_source_refresh());
+    assert!(full.index_ticket().is_none(), "read/save authority remains retired");
+    assert_retained(&nav.rail(&full, SELECTION).unwrap(), ROOT);
+    assert!(guard.complete_jump_current(Some(&full), &placement));
+    assert!(!full.pending(), "no retry or replacement ticket is manufactured");
+    full.set_active(false);
+    assert!(full.navigation_index_ticket().is_none());
+    assert!(!guard.complete_jump_current(Some(&full), &placement));
+}
+
+#[test]
+fn deferred_sdk_intent_survives_same_selection_input_pause_until_full_is_deliverable() {
+    let (front, work) = early(&[(FIRST, 0), (TAIL, 3)]);
+    let gesture = HistoryReadingGesture { scope: 7, generation: 2 };
+    let mut nav = navigation(SELECTION);
+    nav.deferred_jump = Some(history_rail::Jump { selection: SELECTION, ticket: ROOT, entry_id: FIRST.into(), gesture });
+    assert!(nav.resume_deferred_jump(Some(&front), SELECTION, Some(gesture)).is_none());
+    nav.synchronize(SELECTION, false);
+    assert!(nav.deferred_jump.is_some(), "temporary inactive/allowed=false keeps the explicit SDK target");
+    let full = finish(work, false);
+    nav.synchronize(SELECTION, false);
+    let mut placement = None;
+    for current in [Some(gesture), None] {
+        assert!(nav.take_rail_jump(Some(&full), SELECTION, current, false, &mut placement).1.is_none());
+        assert!(nav.deferred_jump.is_some(), "ready Full and hidden/IME-paused input keep the intent");
+    }
+    nav.synchronize(SELECTION, true);
+    let resumed = nav.take_rail_jump(Some(&full), SELECTION, Some(gesture), true, &mut placement).1.unwrap();
+    assert_eq!((resumed.ticket, resumed.entry_id.as_str(), resumed.gesture), (ROOT, FIRST, gesture));
+    assert_eq!(full.physical_position(FIRST), Some(0));
+    assert!(!full.pending());
+}
+
+#[test]
+fn paused_complete_placement_resumes_at_the_adopted_root_and_retires_real_gesture_changes() {
+    let (_, work) = early(&[(FIRST, 0), (TAIL, 3)]);
+    let mut full = finish(work, false);
+    let gesture = HistoryReadingGesture { scope: 7, generation: 2 };
+    let mut nav = navigation(SELECTION);
+    let mut placement = Some(PageFlight { route: "session".into(), selection: SELECTION, viewport: None,
+        placement: HistoryPlacement::Jump { entry_id: FIRST.into() },
+        guard: PageGuard::CompleteJump { gesture, ticket: ROOT } });
+    assert!(nav.take_rail_jump(Some(&full), SELECTION, None, false, &mut placement).0);
+    assert!(placement.is_none() && nav.deferred_jump.is_some());
+    let refresh = full.begin(HistoryAction::Latest, ROOT + 2).unwrap();
+    assert!(full.receive(page(&refresh, false, vec![sdk_user(FIRST),
+        json!({"type":"message","id":MIDDLE,"message":{"role":"assistant","content":"Reply","stopReason":"stop"}}),
+        json!({"type":"compaction","id":"boundary","parentId":MIDDLE,"summary":"SDK summary"}), sdk_user(TAIL)])));
+    let resumed = nav.take_rail_jump(Some(&full), SELECTION, Some(gesture), true, &mut placement).1.unwrap();
+    assert_eq!((resumed.ticket, resumed.entry_id.as_str()), (ROOT + 2, FIRST));
+    let guard = PageGuard::CompleteJump { gesture, ticket: resumed.ticket };
+    assert!(guard.complete_jump_current(Some(&full), &HistoryPlacement::Jump { entry_id: resumed.entry_id.clone() }));
+    for current in [HistoryReadingGesture { generation: gesture.generation + 1, ..gesture },
+        HistoryReadingGesture { scope: gesture.scope + 1, ..gesture }] {
+        nav.deferred_jump = Some(history_rail::Jump { selection: SELECTION, ticket: resumed.ticket,
+            entry_id: resumed.entry_id.clone(), gesture });
+        assert!(nav.take_rail_jump(Some(&full), SELECTION, Some(current), false, &mut placement).0);
+        assert!(nav.deferred_jump.is_none(), "real gesture/scope changes retire even while paused");
+    }
+    nav.deferred_jump = Some(resumed);
+    nav.synchronize(SELECTION + 1, false);
+    assert!(nav.deferred_jump.is_none(), "a new selection retires the old intent");
+    assert!(!full.pending());
+}
+
+#[test]
+fn new_direct_rail_click_precedes_the_deferred_target() {
+    let (_, work) = early(&[(FIRST, 0), (TAIL, 3)]);
+    let full = finish(work, false);
+    let gesture = HistoryReadingGesture { scope: 7, generation: 2 };
+    let mut nav = navigation(SELECTION);
+    nav.deferred_jump = Some(history_rail::Jump { selection: SELECTION, ticket: ROOT, entry_id: FIRST.into(), gesture });
+    *nav.jump.borrow_mut() = Some(history_rail::Jump { selection: SELECTION, ticket: ROOT, entry_id: TAIL.into(), gesture });
+    let mut placement = None;
+    let direct = nav.take_rail_jump(Some(&full), SELECTION, Some(gesture), true, &mut placement).1.unwrap();
+    assert_eq!(direct.entry_id, TAIL);
+    assert!(nav.jump.borrow().is_none());
+    // jump_from_rail replaces the deferred slot only after validating this click.
+    assert_eq!(nav.deferred_jump.as_ref().unwrap().entry_id, FIRST);
+}
+
+#[test]
+fn deferred_sdk_intent_survives_failed_preview_and_uses_only_a_real_adopted_full_root() {
+    let (mut front, work) = early(&[(FIRST, 0), (TAIL, 3)]);
+    let gesture = HistoryReadingGesture { scope: 7, generation: 2 };
+    let intent = || history_rail::Jump { selection: SELECTION, ticket: ROOT, entry_id: FIRST.into(), gesture };
+    let mut nav = navigation(SELECTION);
+    nav.deferred_jump = Some(intent());
+    front.invalidate_source();
+    front.fail_work(ROOT);
+    assert!(!front.pending());
+    assert!(nav.resume_deferred_jump(Some(&front), SELECTION, Some(gesture)).is_none());
+    assert!(nav.deferred_jump.is_some(), "a failed Full keeps the last explicit SDK intent without retry");
+    let mut full = finish(work, false);
+    let refresh = full.begin(HistoryAction::Latest, ROOT + 2).unwrap();
+    assert!(full.receive(page(&refresh, false, vec![sdk_user(FIRST),
+        json!({"type":"message","id":MIDDLE,"message":{"role":"assistant","content":"Reply","stopReason":"stop"}}),
+        json!({"type":"compaction","id":"boundary","parentId":MIDDLE,"summary":"SDK summary"}), sdk_user(TAIL)])));
+    let resumed = nav.resume_deferred_jump(Some(&full), SELECTION, Some(gesture)).unwrap();
+    assert_eq!(resumed.ticket, ROOT + 2);
+    assert_eq!(full.index_ticket(), Some(resumed.ticket));
+    assert_eq!(resumed.entry_id, FIRST);
+    assert!(nav.deferred_jump.is_none() && !full.pending());
+    for (selection, current) in [(SELECTION + 1, gesture),
+        (SELECTION, HistoryReadingGesture { generation: gesture.generation + 1, ..gesture }),
+        (SELECTION, HistoryReadingGesture { scope: gesture.scope + 1, ..gesture })] {
+        nav.deferred_jump = Some(intent());
+        assert!(nav.resume_deferred_jump(Some(&full), selection, Some(current)).is_none());
+        assert!(nav.deferred_jump.is_none());
+    }
+    nav.deferred_jump = Some(history_rail::Jump { entry_id: MIDDLE.into(), ..intent() });
+    assert!(nav.resume_deferred_jump(Some(&full), SELECTION, Some(gesture)).is_none(), "assistant target retires");
+    assert!(nav.deferred_jump.is_none());
 }
 
 #[test]

@@ -289,49 +289,155 @@ fn screen_cross_measure(material: UiMaterial) -> vec2f {
         4.0 * long_arm * (axes.x + axes.y));
 }
 
-// Same bounded SDF Gaussian for regular lights and the transformed attachment.
-// Roughness is an angular spread: only the real lamp/receiver Z separation
-// turns it into a screen-space footprint. The physical-pixel floor avoids
-// subpixel flicker; no viewport-independent orange disk is added to thin lamps.
-fn screen_emitter_lobe(distance: f32, measure: vec2f, gap: f32, roughness: f32, pixel: f32) -> f32 {
-    if (!(measure.x > 0.0 && measure.y > 0.0 && gap > 0.0)) { return 0.0; }
+// One finite-source profile for regular lamps and the transformed attachment.
+// Its core and tail share one angular width and one area budget, so a change
+// of receiving normal cannot separate a narrow rim from a broad orange fill.
+// In the near field the finite emitter's transverse size still supplies a
+// material footprint; a contact mount must not erase the roughness response.
+fn screen_emitter_lobe(distance: vec2f, measure: vec2f, gap: f32, roughness: f32, pixel: f32) -> vec2f {
+    if (!(measure.x > 0.0 && measure.y > 0.0 && gap > 0.0)) { return vec2f(0.0); }
     let slope = clamp(roughness, 0.0, 0.35);
-    let spread = 2.0 * slope * slope * gap;
+    // 4A/P is a transverse source diameter (about twice the stroke for a
+    // long capsule), independent of line length and viewport resolution.
+    // Combine its near-field footprint with the actual depth separation;
+    // the mirror site, receiving angle and direct lamp keep the real plane.
+    let source_width = 4.0 * measure.x / measure.y;
+    let spread = 0.65 * slope * length(vec2f(gap, source_width));
     let variance = 0.25 * pixel * pixel + spread * spread;
     let sigma = sqrt(variance);
-    let outside = max(distance, 0.0);
-    // Integral of exp2(-d²/variance) outside a convex finite source:
-    // perimeter * sqrt(pi/ln(2))/2 * sigma + pi/ln(2) * variance.
-    // Rings and the cross use the same conservative boundary-area budget.
-    let energy = measure.x / (measure.x + 1.06446702 * measure.y * sigma + 4.53236014 * variance);
-    let core = energy * exp2(-outside * outside / variance);
-    // A rough finite emitter has a bright core and a longer, softer shoulder.
-    // Keep the core intact; a separately normalized shoulder uses at most half
-    // a source budget, giving soft inward falloff without a uniform glass fill.
-    let shoulder = max(0.5 * pixel, 2.8 * slope * gap);
-    let shoulder_area = shoulder * shoulder;
-    let shoulder_energy = measure.x / (measure.x + 0.78539816 * measure.y * shoulder + 3.14159265 * shoulder_area);
-    let tail = 1.0 + outside * outside / shoulder_area;
-    let shoulder_weight = min(0.5, 0.75 * slope / (slope + 0.08));
-    return core + shoulder_weight * shoulder_energy / (tail * tail);
+    let outside = max(distance, vec2f(0.0));
+    // Integral of (1+d²/variance)^-2 outside a convex filled source:
+    // perimeter * pi/4 * sigma + pi * variance. The entire lobe shares
+    // this normalization; broadening redistributes the same source budget.
+    let energy = measure.x / (measure.x + 0.78539816 * measure.y * sigma + 3.14159265 * variance);
+    let tail = vec2f(1.0) + outside * outside / variance;
+    return vec2f(energy) / (tail * tail);
 }
 
-// Intersect the reflected view direction with the actual emitting plane.
-// Fade continuously as it grazes that plane; the bounded denominator prevents
-// an unbounded screen search. No march or angular/area integration is needed.
+// Intersect the reflected view with the actual emitting plane. A clamped
+// ray denominator would move a grazing highlight away from that intersection.
+// A ray directed below the source plane has no mirror image there; the finite
+// lobe tends to zero as the positive intersection recedes, without a new trace.
 fn screen_emitter_site(xy: vec2f, normal: vec3f, gap: f32) -> vec3f {
     let ray = reflect(-LENS_VIEW, normal);
-    let travel = gap / max(ray.z, 0.12);
-    return vec3f(xy + ray.xy * travel, smoothstep(0.0, 0.12, ray.z));
+    if (ray.z <= 0.0) { return vec3f(xy, 0.0); }
+    return vec3f(xy + ray.xy * (gap / ray.z), 1.0);
 }
 
 // Finite lamps have a concentrated radiance scale separate from the low-frequency
 // environment. Real receiving angle shapes the highlight; sliders retain their
 // original linear range. This never changes directly visible lamp emission.
 fn screen_emitter_response(normal: vec3f, direction: vec3f) -> f32 {
-    let facing = clamp(dot(normal, direction) * inverseSqrt(max(dot(direction, direction), 1.0e-12)), 0.0, 1.0);
-    let grazing = 1.0 - facing;
-    return 0.24 + 0.76 * grazing * grazing;
+    let incident = direction * inverseSqrt(max(dot(direction, direction), 1.0e-12));
+    let facing = max(dot(normal, incident), 0.0);
+    // Fresnel belongs to the view/light half-vector, while the receiving
+    // cosine attenuates grazing illumination. The old inverse-cosine boost
+    // brightened the bevel independently of the finite source's highlight.
+    let halfway = normalize(LENS_VIEW + incident);
+    let grazing = 1.0 - clamp(dot(LENS_VIEW, halfway), 0.0, 1.0);
+    let fresnel = 0.04 + 0.96 * grazing * grazing * grazing * grazing * grazing;
+    return 6.0 * fresnel * facing;
+}
+
+// The mirror and local rough transfers split one source budget. Their sites
+// coincide on a flat face, so coalesce that work; sharp glass stays mirror-only.
+fn screen_emitter_rough_weight(normal: vec3f, roughness: f32) -> f32 {
+    if (all(normal.xy == vec2f(0.0))) { return 0.0; }
+    return clamp(roughness, 0.0, 0.35);
+}
+fn screen_emitter_transfer(mirror: vec2f, local: vec2f, measure: vec2f,
+        gap: f32, roughness: f32, pixel: f32, rough_weight: f32) -> f32 {
+    let profiles = screen_emitter_lobe(vec2f(mirror.x, local.x), measure, gap, roughness, pixel);
+    return dot(profiles * vec2f(mirror.y, local.y), vec2f(1.0 - rough_weight, rough_weight));
+}
+
+// Contact with the unclipped filled source for the local receiving direction.
+// The caller retains the existing clip-box nearest-point approximation. Mirror
+// evaluation keeps its original clipped-plane direction and sharp semantics.
+fn screen_light_nearest(light: UiLight, receiver: vec2f) -> vec2f {
+    let q = receiver - light.position.xy;
+    if (ui_is_trapezoid(light)) {
+        return receiver - ui_trapezoid_contact(ui_trapezoid(light), q).offset;
+    }
+    if (ui_light_kind(light) == UI_LIGHT_FILM_BAND) {
+        return receiver - ui_film_contact(ui_film_vertices(light), receiver).offset;
+    }
+    var offset = q;
+    var radius = light.shape.y;
+    if (ui_light_kind(light) == 2.0) {
+        offset = ui_segment_offset(q, light.position.zw - light.position.xy);
+        radius = 0.5 * light.shape.z;
+    }
+    let span = length(offset);
+    if (span == 0.0) {
+        if (ui_light_kind(light) == 1.0) {
+            return receiver + vec2f(max(0.0, radius - 0.5 * light.shape.z), 0.0);
+        }
+        return receiver;
+    }
+    if (ui_light_kind(light) == 1.0) {
+        let radial = clamp(span, max(0.0, radius - 0.5 * light.shape.z), radius + 0.5 * light.shape.z);
+        return receiver - offset * (1.0 - radial / span);
+    }
+    return receiver - offset * (max(span - radius, 0.0) / span);
+}
+fn screen_regular_transfer(light: UiLight, xy: vec2f, receiver: vec2f,
+        normal: vec3f, gap: f32) -> vec2f {
+    let clipped = clamp(receiver, light.params.xy, light.params.zw);
+    if (any(abs(receiver - clipped) >= vec2f(256.0 * light.shape.w))) { return vec2f(0.0); }
+    let distance = max(max(ui_light_distance(light, receiver), 0.0), length(receiver - clipped));
+    let support = ui_support_window(distance, light.shape.w);
+    if (!(support > 0.0)) { return vec2f(0.0); }
+    let nearest = clamp(screen_light_nearest(light, receiver), light.params.xy, light.params.zw);
+    let incident = vec3f(nearest - xy, gap);
+    if (dot(normal, incident) <= 0.0) { return vec2f(0.0); }
+    return vec2f(distance, support * screen_emitter_response(normal, incident));
+}
+
+fn screen_cross_edge_offset(d: vec2f, a: vec2f, b: vec2f) -> vec2f {
+    let a0 = ui_segment_offset(d + a + b, 2.0 * a);
+    let a1 = ui_segment_offset(d + a - b, 2.0 * a);
+    let b0 = ui_segment_offset(d + a + b, 2.0 * b);
+    let b1 = ui_segment_offset(d - a + b, 2.0 * b);
+    let ha = select(a0, a1, dot(a1, a1) < dot(a0, a0));
+    let hb = select(b0, b1, dot(b1, b1) < dot(b0, b0));
+    return select(ha, hb, dot(hb, hb) < dot(ha, ha));
+}
+fn screen_cross_nearest(material: UiMaterial, receiver: vec2f) -> vec2f {
+    let rot = normalize(material.shape.xy);
+    let scale = bitcast<vec2f>(material.indices.yz);
+    let d = receiver - material.position.xy;
+    let q = abs(ui_cross_local(d, rot, scale));
+    let short_arm = material.position.w;
+    let long_arm = material.shape.z;
+    if (all(q <= vec2f(short_arm, long_arm)) || all(q <= vec2f(long_arm, short_arm))) { return receiver; }
+    let a = rot * scale;
+    let b = vec2f(-rot.y, rot.x) * scale;
+    let vertical = screen_cross_edge_offset(d, a * short_arm, b * long_arm);
+    let horizontal = screen_cross_edge_offset(d, a * long_arm, b * short_arm);
+    return receiver - select(vertical, horizontal, dot(horizontal, horizontal) < dot(vertical, vertical));
+}
+fn screen_cross_transfer(xy: vec2f, receiver: vec2f, normal: vec3f,
+        gap: f32, pixel: f32) -> vec2f {
+    let support = ui_cross_support(ui_material, pixel, receiver);
+    if (!(support > 0.0)) { return vec2f(0.0); }
+    let nearest = screen_cross_nearest(ui_material, receiver);
+    let incident = vec3f(nearest - xy, gap);
+    if (dot(normal, incident) <= 0.0) { return vec2f(0.0); }
+    return vec2f(ui_cross_distance(ui_material, receiver), support * screen_emitter_response(normal, incident));
+}
+
+// Raw receiver controls occupy existing uniform lanes; temporary glass inherits
+// the effective global values, independently of source-light exposure/attenuation.
+fn screen_reflection_controls(slot: u32) -> vec2f {
+    if (slot >= 4u) { return u.look.zw; }
+    if (slot == 3u) { return vec2f(u.background[slot], u.quality.x); }
+    return vec2f(u.background[slot], u.reserved2[slot + 1u]);
+}
+fn screen_reflection_logical_pixel(hit: ScreenHit, size: vec2f) -> f32 {
+    if (hit.slot < 4u) { return ui_style.appearances[hit.slot].extra.y / size.y; }
+    // Captured from the same layout snapshot that authored the chat patches.
+    return 1.0 / u.quality.y;
 }
 
 fn screen_environment(hit: ScreenHit, pixel: vec2f, size: vec2f, roughness: f32) -> vec3f {
@@ -341,19 +447,27 @@ fn screen_environment(hit: ScreenHit, pixel: vec2f, size: vec2f, roughness: f32)
     // A broad mip is an environment footprint, independent of transmission Frost.
     let offset = normal.xy * vec2f(-1.0, 1.0) * min(0.12 * size.y, 96.0);
     let site = clamp(pixel + offset, vec2f(0.0), size - 1.0);
-    if (!(roughness > 0.0)) { return lens_transmission_background(site, size, band); }
+    var attenuation_gain = 1.0;
+    let attenuation = screen_reflection_controls(hit.slot).y;
+    if (attenuation != 0.0) {
+        // Existing Screen sample site on the finite background plane Z=0.
+        // Convert world distance through the actual logical layout scale.
+        attenuation_gain = ui_light_distance_gain(attenuation, (site - pixel) / size.y,
+            hit.z, screen_reflection_logical_pixel(hit, size));
+    }
+    if (!(roughness > 0.0)) { return lens_transmission_background(site, size, band) * attenuation_gain; }
     let spread = max(1.0, roughness * min(0.12 * size.y, 96.0));
     let uv = (site + 0.5) / size;
     let mask = u32(u.glass_optics.w);
     if (band != SOURCE_WALL && (mask & band) != 0u) {
         let layer = lens_band_layer(mask, band);
         let lod = clamp(log2(spread), 0.0, f32(textureNumLevels(composer_frost) - 1u));
-        return screen_frost_tap(composer_frost, layer, uv, lod);
+        return screen_frost_tap(composer_frost, layer, uv, lod) * attenuation_gain;
     }
     // No replay mip means clear same-band color, rather than another band's ink.
-    if (band != SOURCE_WALL) { return lens_transmission_background(site, size, band); }
+    if (band != SOURCE_WALL) { return lens_transmission_background(site, size, band) * attenuation_gain; }
     let lod = clamp(log2(spread), 0.0, f32(textureNumLevels(frost_scene) - 1u));
-    return screen_frost_tap(frost_scene, 0, uv, lod);
+    return screen_frost_tap(frost_scene, 0, uv, lod) * attenuation_gain;
 }
 
 fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f) -> vec3f {
@@ -365,6 +479,7 @@ fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f) -> vec3f
         roughness = ui_style.appearances[hit.slot].optical.y;
     }
     if (!(strength > 0.0)) { return vec3f(0.0); }
+    let reflection_controls = screen_reflection_controls(hit.slot);
     let normal = hit.face.normal;
     let bevel = clamp(1.0 - normal.z, 0.0, 1.0);
     let fresnel = 0.04 + 0.36 * bevel * bevel;
@@ -376,46 +491,68 @@ fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f) -> vec3f
         let contour = 0.25 + 0.75 * smoothstep(0.0, 0.25, bevel);
         reflected += screen_environment(hit, pixel, size, roughness) * (fresnel * contour);
     }
+    let rough_weight = screen_emitter_rough_weight(normal, roughness);
     let count = min(ui_material.indices.w, arrayLength(&ui_lights));
     for (var id = 0u; id < count; id++) {
-        let light = ui_lights[id];
+        let light = lens_mounted_light(ui_lights[id]);
         if (!(light.color.w > 0.0) || !ui_light_emits_toward(light, xy)) { continue; }
         let plane = direct_light_plane(light);
         if (!(plane > hit.z)) { continue; }
-        let site = screen_emitter_site(xy, normal, plane - hit.z);
-        if (!(site.z > 0.0)) { continue; }
-        let receiver = site.xy;
-        let nearest = clamp(receiver, light.params.xy, light.params.zw);
-        // Outside the existing support window even the closest point of the
-        // clipped box contributes zero. Skip mount, SDF and area math there.
-        if (any(abs(receiver - nearest) >= vec2f(256.0 * light.shape.w))) { continue; }
-        let incident = vec3f(nearest - xy, plane - hit.z);
-        if (dot(normal, incident) <= 0.0) { continue; }
-        let support = ui_regular_support(light, receiver);
-        if (!(support > 0.0)) { continue; }
-        // A clipped-away part cannot remain the closest bright source.
-        // This is a bounded screen lobe, with the actual source plane above.
-        let distance = max(max(ui_light_distance(light, receiver), 0.0), length(receiver - nearest));
-        let lobe = screen_emitter_lobe(distance, screen_light_measure(light), plane - hit.z, roughness, 1.0 / size.y);
-        let response = screen_emitter_response(normal, incident);
-        reflected += max(light.color.rgb, vec3f(0.0)) * (light.color.w * support * lobe * response * site.z);
+        let gap = plane - hit.z;
+        let site = screen_emitter_site(xy, normal, gap);
+        var mirror = vec2f(0.0);
+        if (site.z > 0.0) { mirror = screen_regular_transfer(light, xy, site.xy, normal, gap); }
+        var local = vec2f(0.0);
+        if (rough_weight > 0.0) { local = screen_regular_transfer(light, xy, xy, normal, gap); }
+        // An absent ideal mirror image retires only its own transfer. The
+        // real receiving point can still see the finite source through roughness.
+        if (!(mirror.y > 0.0 || local.y > 0.0)) { continue; }
+        let transfer = screen_emitter_transfer(mirror, local, screen_light_measure(light),
+            gap, roughness, 1.0 / size.y, rough_weight);
+        var attenuation_gain = 1.0;
+        let attenuation = ui_light_attenuation(id);
+        if (attenuation != 0.0 || reflection_controls.y != 0.0) {
+            let nearest = clamp(screen_light_nearest(light, xy), light.params.xy, light.params.zw);
+            attenuation_gain = ui_light_distance_gain(attenuation, nearest - xy, gap, light.shape.w);
+            if (reflection_controls.y != 0.0) {
+                attenuation_gain *= ui_light_distance_gain(reflection_controls.y, nearest - xy, gap,
+                    screen_reflection_logical_pixel(hit, size));
+            }
+        }
+        reflected += max(light.color.rgb, vec3f(0.0)) * (light.color.w * transfer * attenuation_gain);
     }
     // Attachment cross shares its actual transformed finite shape. Resolve
     // continues to draw its directly visible body after the glass pass.
     if (hit.owner != 3001u && hit.z < UI_EMITTER_PLANE_Z && ui_cross_geometry_valid(ui_material)) {
-        let site = screen_emitter_site(xy, normal, UI_EMITTER_PLANE_Z - hit.z);
-        let receiver = site.xy;
-        let support = site.z * ui_cross_support(ui_material, 1.0 / size.y, receiver);
-        if (support > 0.0) {
-            let distance = ui_cross_distance(ui_material, receiver);
-            let lobe = screen_emitter_lobe(distance, screen_cross_measure(ui_material),
-                UI_EMITTER_PLANE_Z - hit.z, roughness, 1.0 / size.y);
-            let response = screen_emitter_response(normal, vec3f(receiver - xy, UI_EMITTER_PLANE_Z - hit.z));
+        let gap = UI_EMITTER_PLANE_Z - hit.z;
+        let site = screen_emitter_site(xy, normal, gap);
+        var mirror = vec2f(0.0);
+        if (site.z > 0.0) { mirror = screen_cross_transfer(xy, site.xy, normal, gap, 1.0 / size.y); }
+        var local = vec2f(0.0);
+        if (rough_weight > 0.0) { local = screen_cross_transfer(xy, xy, normal, gap, 1.0 / size.y); }
+        if (mirror.y > 0.0 || local.y > 0.0) {
+            let transfer = screen_emitter_transfer(mirror, local, screen_cross_measure(ui_material),
+                gap, roughness, 1.0 / size.y, rough_weight);
+            var attenuation_gain = 1.0;
+            if (u.look.y != 0.0 || reflection_controls.y != 0.0) {
+                let nearest = screen_cross_nearest(ui_material, xy);
+                attenuation_gain = ui_light_distance_gain(u.look.y, nearest - xy, gap, ui_style.emission_color.w);
+                if (reflection_controls.y != 0.0) {
+                    attenuation_gain *= ui_light_distance_gain(reflection_controls.y, nearest - xy, gap,
+                        screen_reflection_logical_pixel(hit, size));
+                }
+            }
             reflected += max(ui_style.emission_color.rgb, vec3f(0.0)) *
-                (max(ui_material.shape.w, 0.0) * support * lobe * response);
+                (max(ui_material.shape.w, 0.0) * transfer * attenuation_gain);
         }
     }
-    return reflected * clamp(strength, 0.0, 4.0);
+    reflected *= clamp(strength, 0.0, 4.0);
+    if (reflection_controls.x != 0.0) {
+        // Normalize to the existing HDR16 output domain before layer-coat tone
+        // mapping squares the value. Zero EV keeps the original arithmetic.
+        return screen_hdr(reflected * exp2(reflection_controls.x));
+    }
+    return reflected;
 }
 
 fn screen_hdr(color: vec3f) -> vec3f { return clamp(color, vec3f(0.0), vec3f(65504.0)); }

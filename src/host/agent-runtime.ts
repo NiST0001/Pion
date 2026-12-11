@@ -1,9 +1,33 @@
 import { createHash } from 'node:crypto'
 import { accessSync, constants, createReadStream, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
-import type { Duplex } from 'node:stream'
+import type { Duplex, Readable } from 'node:stream'
 import { RpcClient, type RpcClientOptions } from '@earendil-works/pi-coding-agent'
 import { SdkHostPatchError } from './sdk-host-patch-error'
+import { attachJsonlLineReader } from './jsonl-reader'
+
+/** SDK 1.4/1.5 hostPatchVersion 1 instance port, from modes/rpc/rpc-client.js. */
+type SdkStdoutReaderPort = {
+  process: { stdout: Readable } | null
+  stopReadingStdout: (() => void) | null
+  handleLine(line: string): void
+}
+
+function useHostJsonlReader(client: RpcClient): void {
+  const port = client as unknown as SdkStdoutReaderPort
+  let detach: (() => void) | null = null
+  Object.defineProperty(port, 'stopReadingStdout', {
+    configurable: true,
+    enumerable: true,
+    get: () => detach,
+    set(sdkDetach: (() => void) | null) {
+      // SDK start assigns synchronously, before its first await and stdout delivery.
+      // Retire that just-installed listener before any partial record is consumed.
+      sdkDetach?.()
+      detach = sdkDetach === null ? null : attachJsonlLineReader(port.process!.stdout, line => port.handleLine(line))
+    }
+  })
+}
 
 export type HostRpcClientOptions = RpcClientOptions & { onHostPipe?: (stream: Duplex) => void }
 export interface AgentRuntimeFactory {
@@ -32,6 +56,7 @@ export function createNodeAgentRuntime(pathsOrGetter: NodeAgentRuntimePaths | ((
       // Resolve and freeze the owner-selected paths for this client, without probing the OS.
       const { nodeExecutable, cliPath, nodeSha256 } = getPaths()
       const client = new RpcClient({ ...options, cliPath, nodeExecutable } as RpcClientOptions)
+      useHostJsonlReader(client)
       const start = client.start.bind(client), stop = client.stop.bind(client)
       const getState = client.getState.bind(client)
       client.getState = async () => {

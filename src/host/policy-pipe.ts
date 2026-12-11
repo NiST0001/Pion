@@ -11,7 +11,7 @@ import { validateQuestionSettings, type QuestionSettings } from '../shared/quest
 import { parseDesktopJson } from '../shared/desktop-protocol/handshake'
 import {
   GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK,
-  parseNativeGeneratedImageAppendProof, parseNativeTaskRuntimeSnapshot,
+  parseNativeGeneratedImageAppendProof, parseNativeTaskRuntimeSnapshot, parseNativeModeRuntimeFact, type NativeModeRuntimeFact,
   type NativeGeneratedImageAppendProof, type NativeGeneratedImageTransfer, type NativeTaskRuntimeSnapshot,
   type PermissionRuntimeChannel, type PolicyExecutionRequest
 } from '../shared/desktop-protocol/policy-runtime'
@@ -88,6 +88,7 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   const acknowledgedImages = new Map<number, {
     runtimeId: string; toolCallId: string; acknowledgedAfterRequestId: number
   }>()
+  let nativeMode: NativeModeRuntimeFact | undefined
   let nativeTasks: NativeTaskRuntimeSnapshot | undefined
   let nativeTaskRuntime: string | undefined
   let nativeTaskRevision = 0
@@ -95,6 +96,7 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
     if (retired) return
     retired = true
     nativeTasks = undefined
+    nativeMode = undefined
     acknowledgedImages.clear()
     options.onRetire?.()
   }
@@ -202,6 +204,14 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
         generatedImageBind(proof)
         return null
       }
+      if (message.method === 'nativeMode.publish') {
+        if (message.params === null) { nativeMode = undefined; return null }
+        const fact = parseNativeModeRuntimeFact(message.params)
+        if (resolve(fact.cwd) !== resolve(options.cwd)
+          || (nativeMode && (nativeMode.runtimeId !== fact.runtimeId || fact.revision <= nativeMode.revision))) throw new Error('Native mode source retired')
+        nativeMode = fact
+        return null
+      }
       if (message.method === 'nativeTasks.publish') {
         // This captured connection is the software owner boundary. Runtime IDs
         // correlate replacement; peer strings alone never select another pipe.
@@ -274,6 +284,10 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   return {
     ready,
     retire,
+    readNativeMode(): NativeModeRuntimeFact | undefined {
+      try { assertCurrent() } catch { return undefined }
+      return nativeMode ? { ...nativeMode } : undefined
+    },
     readNativeTasks(): NativeTaskRuntimeSnapshot | undefined {
       try { assertCurrent() } catch { return undefined }
       return nativeTasks ? structuredClone(nativeTasks) : undefined
@@ -375,6 +389,10 @@ export function connectPermissionRuntimeChannel(stream: Duplex): { channel: Perm
     async getQuestionSettings() {
       const reply = await request('questions.get', null)
       try { return validateQuestionSettings(reply) } catch (error) { io.fail(); throw error }
+    },
+    async publishNativeMode(fact) {
+      const reply = await request('nativeMode.publish', fact)
+      if (reply !== null) throw new Error('Invalid native mode acknowledgement')
     },
     async publishNativeTasks(snapshot) {
       const reply = await request('nativeTasks.publish', snapshot)

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { nativePlanModeExtensionSource } from '../../../src/main/agent/plan-mode'
+import { createNativePlanModeFactory, nativePlanModeExtensionSource } from '../../../src/main/agent/plan-mode'
 import { IMAGE_GENERATION_TOOL_NAME } from '../../../src/shared/image-generation'
 
 type PlanState = { version?: number; enabled: boolean; toolsBeforePlanMode?: string[] }
@@ -42,7 +42,125 @@ function runtime(saved?: PlanState, options: { activeTools?: string[]; imageAvai
     command: (args: string) => command.handler(args, ctx) }
 }
 
+function ownedRuntime(activeTools: string[] = ['read', 'write']) {
+  const handlers = new Map<string, Function>()
+  let active = activeTools.slice()
+  let branch: unknown[] = []
+  const manager = { getBranch: () => branch }
+  const publish = vi.fn(async (_mode: 'build' | 'plan' | null, _manager: unknown) => {})
+  const pi = { on: (name: string, handler: Function) => handlers.set(name, handler),
+    registerCommand: vi.fn(), getAllTools: () => ['read', 'write'].map(name => ({ name, sourceInfo: { source: 'builtin' } })),
+    getActiveTools: () => active.slice(), setActiveTools: vi.fn((names: string[]) => { active = names.slice() }),
+    appendEntry: vi.fn() }
+  createNativePlanModeFactory(publish)(pi as never)
+  const ctx = { sessionManager: manager, ui: { notify: vi.fn() } }
+  const command = pi.registerCommand.mock.calls[0]![1] as { handler(args: string, ctx: unknown): Promise<void> }
+  return { pi, publish, manager, active: () => active, branch: (entries: unknown[]) => { branch = entries },
+    command: (args: string) => command.handler(args, ctx),
+    event: (name: string) => handlers.get(name)!({}, ctx) }
+}
+
 describe('Pion native plan mode', () => {
+  it.each([{ subset: [] }, { subset: ['read', 'write'] }])('reapplies failed entry/exit on explicit retry, preserving subset $subset', async ({ subset }) => {
+    const h = ownedRuntime(subset)
+    await h.event('session_start')
+    h.pi.setActiveTools.mockImplementationOnce(() => { throw new Error('enter failed') })
+    await expect(h.command('start')).rejects.toThrow('enter failed')
+    expect(h.publish).toHaveBeenLastCalledWith(null, h.manager)
+    await h.command('start')
+    expect(h.active()).toEqual(['read'])
+    expect(h.publish).toHaveBeenLastCalledWith('plan', h.manager)
+    h.pi.setActiveTools.mockImplementationOnce(() => { throw new Error('exit failed') })
+    h.publish.mockRejectedValueOnce(new Error('clear failed'))
+    await expect(h.command('exit')).rejects.toThrow('exit failed')
+    await h.command('exit')
+    expect(h.active()).toEqual(subset)
+    expect(h.publish).toHaveBeenLastCalledWith('build', h.manager)
+    expect(h.pi.appendEntry).toHaveBeenLastCalledWith('plan-mode-state', { version: 1, enabled: false, toolsBeforePlanMode: undefined })
+  })
+
+  it.each([{ subset: [] }, { subset: ['read'] }])('leaves untouched SDK build subset $subset on same-mode clicks', async ({ subset }) => {
+    const h = ownedRuntime(subset)
+    await h.event('session_start')
+    await h.command('exit')
+    expect(h.active()).toEqual(subset)
+    expect(h.pi.setActiveTools).not.toHaveBeenCalled()
+  })
+
+  it.each(['start', 'exit'])('retries failed persist only on the next explicit %s click', async action => {
+    const h = ownedRuntime()
+    await h.event('session_start')
+    if (action === 'exit') await h.command('start')
+    h.pi.appendEntry.mockImplementationOnce(() => { throw new Error('append failed') })
+    await expect(h.command(action)).rejects.toThrow('append failed')
+    const count = h.pi.appendEntry.mock.calls.length
+    expect(h.publish).toHaveBeenLastCalledWith(null, h.manager)
+    await h.command(action)
+    expect(h.pi.appendEntry).toHaveBeenCalledTimes(count + 1)
+    expect(h.publish).toHaveBeenLastCalledWith(action === 'start' ? 'plan' : 'build', h.manager)
+  })
+
+  it.each([true, false])('retires restore failures and retries the same restored mode (enabled=%s)', async enabled => {
+    const h = ownedRuntime()
+    await h.event('session_start')
+    h.branch([{ type: 'custom', customType: 'plan-mode-state', data: { enabled, toolsBeforePlanMode: [] } }])
+    h.pi.setActiveTools.mockImplementationOnce(() => { throw new Error('restore failed') })
+    h.publish.mockRejectedValueOnce(new Error('clear failed'))
+    await expect(h.event('session_tree')).rejects.toThrow('restore failed')
+    expect(h.publish).toHaveBeenLastCalledWith(null, h.manager)
+    await h.command(enabled ? 'start' : 'exit')
+    await h.command('exit')
+    expect(h.active()).toEqual([])
+  })
+
+  it('keeps actual restores running when the ordinary publisher fails', async () => {
+    const h = ownedRuntime()
+    await h.event('session_start')
+    h.publish.mockRejectedValueOnce(new Error('publish failed'))
+    await expect(h.command('start')).rejects.toThrow('publish failed')
+    expect(h.active()).toEqual(['read'])
+    h.branch([])
+    h.publish.mockRejectedValueOnce(new Error('publish failed'))
+    await expect(h.event('session_tree')).rejects.toThrow('publish failed')
+    expect(h.active()).toEqual(['read', 'write'])
+    await h.event('session_shutdown')
+    expect(h.publish).toHaveBeenLastCalledWith(null, h.manager)
+    const count = h.publish.mock.calls.length
+    await h.event('session_tree')
+    expect(h.publish).toHaveBeenCalledTimes(count)
+  })
+  it('publishes restored mode only after tools apply through a private compiled callback', async () => {
+    const handlers = new Map<string, Function>()
+    const publish = vi.fn()
+    const pi = { on: (name: string, handler: Function) => handlers.set(name, handler),
+      registerCommand: vi.fn(), getAllTools: () => [{ name: 'read', sourceInfo: { source: 'builtin' } }],
+      getActiveTools: () => ['read', 'write'], setActiveTools: vi.fn(), appendEntry: vi.fn() }
+    createNativePlanModeFactory(publish)(pi as never)
+    const manager = { getBranch: () => [{ type: 'custom', customType: 'plan-mode-state', data: { enabled: true } }] }
+    await handlers.get('session_start')!({}, { sessionManager: manager })
+    expect(publish).toHaveBeenLastCalledWith('plan', manager)
+    manager.getBranch = () => []
+    await handlers.get('session_tree')!({}, { sessionManager: manager })
+    expect(publish).toHaveBeenLastCalledWith('build', manager)
+    const command = pi.registerCommand.mock.calls[0]![1] as { handler(args: string, ctx: unknown): Promise<void> }
+    const ctx = { sessionManager: manager, ui: { notify: vi.fn() } }
+    await command.handler('start', ctx)
+    expect(publish).toHaveBeenLastCalledWith('plan', manager)
+    await command.handler('exit', ctx)
+    expect(publish).toHaveBeenLastCalledWith('build', manager)
+    pi.setActiveTools.mockImplementation(() => { throw new Error('tool apply failed') })
+    manager.getBranch = () => [{ type: 'custom', customType: 'plan-mode-state', data: { enabled: true } }]
+    await expect(handlers.get('session_start')!({}, { sessionManager: manager })).rejects.toThrow('tool apply failed')
+    expect(publish).toHaveBeenLastCalledWith(null, manager)
+    expect(publish).toHaveBeenCalledTimes(5)
+    pi.setActiveTools.mockImplementation(() => {})
+    await handlers.get('session_shutdown')!({}, { sessionManager: manager })
+    manager.getBranch = () => []
+    await handlers.get('session_start')!({}, { sessionManager: manager })
+    expect(publish).toHaveBeenCalledTimes(6)
+    expect(publish).toHaveBeenLastCalledWith(null, manager)
+    expect(pi).not.toHaveProperty('publish')
+  })
   it('allows all four read-only builtins and only the SDK question source', async () => {
     const h = runtime(undefined, { activeTools: ['read'] })
     for (const name of ['grep', 'find', 'ls']) h.registered.push({ name,

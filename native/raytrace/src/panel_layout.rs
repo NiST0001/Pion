@@ -29,10 +29,10 @@ const SCENE: &[Section] = &[
 ];
 const GLASS: &[Section] = &[
     Section { id: 2, label: "材质", controls: &[Glass, EdgeWidth, GlassRed, GlassGreen, GlassBlue, Opacity, GlassBrightness, GlassDispersion] },
-    Section { id: 3, label: "反射与模糊", controls: &[ReflectionStrength, ReflectionRoughness, BackgroundBlur] },
+    Section { id: 3, label: "反射与模糊", controls: &[ReflectionStrength, ReflectionRoughness, ReflectionExposure, ReflectionAttenuation, BackgroundBlur] },
 ];
 const RENDER: &[Section] = &[
-    Section { id: 4, label: "曝光", controls: &[Exposure, UiBrightness, UiRed, UiGreen, UiBlue] },
+    Section { id: 4, label: "曝光", controls: &[Exposure, UiBrightness, LightExposure, LightAttenuation, UiRed, UiGreen, UiBlue] },
     Section { id: 5, label: "清晰度", controls: &[Sharpen] },
     Section { id: 6, label: "抗锯齿", controls: &[AntiAlias, AaStrength, AaThreshold, AaRadius] },
     Section { id: 7, label: "效果", controls: &[UiLights, GlassReflections] },

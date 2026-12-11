@@ -1,4 +1,3 @@
-import { parseDesktopJson } from './handshake'
 import type { ProjectMeta } from '../types'
 
 /** Read-only directory queries. Revisions and generations correlate views, not authority. */
@@ -9,9 +8,7 @@ export interface NativeWorkspaceParameters {
   'project.worktrees': { cwd: string; selectionRevision: number }
   'project.catalog': { generation: number; offset: number }
 }
-export const NATIVE_PROJECT_CATALOG_PAGE_ITEMS = 512
 export const NATIVE_PROJECT_CATALOG_LABEL_POINTS = 120
-export const NATIVE_PROJECT_CATALOG_WIRE_BYTES = 128 * 1024
 
 export type NativeProjectCatalogItem =
   | { kind: 'project'; cwd: string; name: string }
@@ -54,12 +51,12 @@ const cwd = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && !value.includes('\0')
   && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\'))
 
-/** Accept raw JSON only, retaining duplicate-key and numeric-token validation. */
+/** Read-only workspace parameters use ordinary JSON values and typed domains. */
 export function parseNativeWorkspaceParams<M extends NativeWorkspaceMethod>(
   method: M, input: unknown
 ): NativeWorkspaceParameters[M] {
-  const parsed = parseDesktopJson(input)
-  const p = parsed.ok ? parsed.value : undefined
+  if (typeof input !== 'string') throw new Error('Invalid native workspace parameters')
+  const p: unknown = JSON.parse(input)
   if (method === 'project.catalog') {
     if (!fields(p, ['generation', 'offset']) || typeof p.generation !== 'number'
       || !Number.isSafeInteger(p.generation) || p.generation < 1 || typeof p.offset !== 'number'

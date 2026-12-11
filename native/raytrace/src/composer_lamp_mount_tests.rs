@@ -33,6 +33,112 @@ fn composer_corner_packs_only_standoff_through_clip_and_fade() {
 }
 
 #[test]
+fn shared_corner_plane_matches_legacy_composer_mount_across_viewports() {
+    for (height, rise_px) in [(720., 72.), (1080., 108.), (1440., 120.)] {
+        let light = UiLight { id: 12_640, center: [100., 100.], viewport: [1920., height],
+            color: [1., 0.23, 0.025], power: 1.65,
+            shape: UiLightShape::ComposerCorner { end: [120., 80.], stroke: 1.8, clip: None } };
+        let plane = corner_light_plane(GLASS_FRONT_Z, height);
+        assert_eq!(plane, mounted_plane(GLASS_FRONT_Z, light.gpu().unwrap()));
+        assert!(((plane - GLASS_FRONT_Z) * height - rise_px).abs() < 0.001);
+        let mounted = UiLight { shape: UiLightShape::MountedSegment {
+            end: [120., 80.], stroke: 1.8, plane_z: plane, clip: None,
+        }, ..light };
+        let clipped = mounted.clipped_to([100., 80., 118., 100.]).unwrap();
+        assert_eq!(mounted.gpu().unwrap().shape[1], -plane);
+        assert_eq!(clipped.gpu().unwrap().shape, mounted.gpu().unwrap().shape);
+        assert_eq!(clipped.gpu().unwrap().color, light.gpu().unwrap().color);
+    }
+}
+
+#[test]
+fn mounted_segment_preserves_segment_geometry_clip_and_power() {
+    let end = [120., 80.];
+    let stroke = 1.8;
+    let clip = [100., 80., 118., 100.];
+    for viewport in [[1280., 720.], [1920., 1080.], [2560., 1440.]] {
+        for plane_z in [0.32, 0.51, 0.65] {
+            for power in [0., 0.2, 1.65] {
+                let lamp = UiLight { id: 42, center: [100., 100.], viewport,
+                    color: [1., 0.23, 0.025], power,
+                    shape: UiLightShape::MountedSegment { end, stroke, plane_z, clip: None } };
+                let regular = UiLight { shape: UiLightShape::Segment { end, stroke }, ..lamp };
+                let packed = lamp.gpu().unwrap();
+                let clipped = lamp.clipped_to(clip).unwrap();
+                assert_eq!(clipped.shape, UiLightShape::MountedSegment { end, stroke, plane_z, clip: Some(clip) });
+                for (g, ordinary) in [(packed, regular.gpu().unwrap()),
+                    (clipped.gpu().unwrap(), regular.clipped_to(clip).unwrap().gpu().unwrap())] {
+                    assert_eq!(std::mem::size_of::<GpuUiLight>(), 64);
+                    assert_eq!(g.shape, [2.5, -plane_z, stroke / viewport[1], viewport[1].recip()]);
+                    assert_eq!(ordinary.shape, [2., 0., stroke / viewport[1], viewport[1].recip()]);
+                    assert_eq!((g.position, g.params, g.color), (ordinary.position, ordinary.params, ordinary.color));
+                    assert_eq!(g.color, [1., 0.23, 0.025, power]);
+                }
+                assert_eq!(clipped.gpu().unwrap().position, packed.position);
+                assert_ne!(clipped.gpu().unwrap().params, packed.params);
+                assert!(lamp.clipped_to([101., 81., 102., 82.]).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn mounted_segment_requires_positive_finite_plane() {
+    for plane_z in [0., -0.1, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        let light = UiLight { id: 42, center: [100., 100.], viewport: [1280., 720.],
+            color: [1.; 3], power: 1., shape: UiLightShape::MountedSegment {
+                end: [120., 80.], stroke: 1.8, plane_z, clip: None } };
+        assert!(light.gpu().is_err());
+    }
+}
+
+#[test]
+fn mounted_segment_shader_shares_actual_plane_and_uniform_profile() {
+    let compact = |source: &str| -> String {
+        source.lines().flat_map(|line| line.split("//").next().unwrap().split_ascii_whitespace()).collect()
+    };
+    let mount = compact(include_str!("shaders/lens_mount.wgsl"));
+    assert!(mount.contains("fndirect_light_plane(light:UiLight)->f32{if(light.shape.x==2.5){return-light.shape.y;}"));
+    assert!(mount.contains("returnUI_EMITTER_PLANE_Z;"));
+    let support = compact(include_str!("shaders/light_support.wgsl"));
+    assert!(support.contains("returnfloor(light.shape.x);"));
+    assert!(support.contains("if(fract(light.shape.x)!=0.25){returntrue;}"));
+    assert!(compact(include_str!("shaders/lens_area.wgsl")).contains("light.shape.y<=0.0){return1.0;}"));
+    let core = compact(include_str!("shaders/lens_core.wgsl"));
+    assert!(core.contains("direct_light_plane(light),candidates,coverage);"));
+    assert!(core.contains("letplane=direct_light_plane(light);"));
+    assert!(compact(include_str!("shaders/lens_screen.wgsl")).contains("letplane=direct_light_plane(light);"));
+}
+
+#[test]
+fn upward_topbar_segment_shares_measured_bevel_mount_with_direct_source() {
+    let compact = |source: &str| -> String {
+        source.lines().flat_map(|line| line.split("//").next().unwrap().split_ascii_whitespace()).collect()
+    };
+    let mount = compact(include_str!("shaders/lens_mount.wgsl"));
+    assert!(mount.contains("if(light.shape.x==2.25){"));
+    assert!(mount.contains("letbar=lens_panel(index,3u);"));
+    assert!(mount.contains("letshape=lens_shape(bar);"));
+    assert!(mount.contains("returnbar.a.z+shape.half_size.z+0.25*light.shape.w;"));
+    assert!(mount.contains("mounted.position+=vec4f(0.0,rise,0.0,rise);"));
+    assert!(mount.contains("mounted.params+=vec4f(0.0,rise,0.0,rise);"));
+    assert!(compact(include_str!("shaders/lens_screen.wgsl")).contains("letlight=lens_mounted_light(ui_lights[id]);"));
+    let core = compact(include_str!("shaders/lens_core.wgsl"));
+    assert!(core.contains("letlight=lens_mounted_light(ui_lights[i]);"));
+    assert!(core.contains("vec2f(margin)+mount_reach"));
+    // No extra ABI lane or second source: the existing quarter-kind preserves
+    // upward direction, profile, power and clipping through the shared mount.
+    let light = UiLight::graded_segment(9044, [140., 90.], [188., 90.], [1280., 720.],
+        [1., 0.23, 0.025], 2., [1.65; 2]).unwrap();
+    let ordinary = light.gpu().unwrap();
+    let mounted = light.upward().gpu().unwrap();
+    assert_eq!(mounted.shape[0], 2.25);
+    assert_eq!(mounted.shape[1..], ordinary.shape[1..]);
+    assert_eq!((mounted.position, mounted.params, mounted.color),
+        (ordinary.position, ordinary.params, ordinary.color));
+}
+
+#[test]
 fn composer_mount_shader_uses_owner_front_and_uniform_profile() {
     let compact = |source: &str| -> String {
         source.lines().flat_map(|line| line.split("//").next().unwrap().split_ascii_whitespace()).collect()
@@ -42,7 +148,8 @@ fn composer_mount_shader_uses_owner_front_and_uniform_profile() {
     assert!(mount.contains("letrise=min(-light.shape.y,0.5*max(UI_EMITTER_PLANE_Z-front,0.0));"));
     let screen = compact(include_str!("shaders/lens_screen.wgsl"));
     assert!(screen.contains("letplane=direct_light_plane(light);if(!(plane>hit.z)){continue;}"));
-    assert!(screen.contains("dot(normal,vec3f(nearest-xy,plane-hit.z))<=0.0"));
+    assert!(screen.contains("letincident=vec3f(nearest-xy,plane-hit.z);"));
+    assert!(screen.contains("dot(normal,incident)<=0.0"));
     assert!(compact(include_str!("shaders/lens_area.wgsl")).contains("light.shape.y<=0.0){return1.0;}"));
     assert!(compact(include_str!("shaders/ui_material.wgsl")).contains(&format!("constUI_EMITTER_PLANE_Z:f32={UI_EMITTER_PLANE_Z};")));
 }

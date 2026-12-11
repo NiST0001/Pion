@@ -110,7 +110,7 @@ fn association_entry(raw: &Value) -> Value {
             let output = &source["_pionToolOutput"];
             if output.as_object().is_some_and(|object| object.len() == 3)
                 && output["version"] == 1 && output["omitted"].is_boolean()
-                && output["text"].as_str().is_some_and(|text| text.len() <= 2048) {
+                && output["text"].is_string() {
                 message["_pionToolOutput"] = output.clone();
             }
             let change = &source["_pionFileChange"];
@@ -488,6 +488,31 @@ mod tests {
         json!({"type":"message","id":id,"message":{"role":"user","content":"text"}})
     }
     fn slots() -> ProjectedUserImages { ProjectedUserImages { items: vec![], omitted: 1 } }
+
+    #[test]
+    fn complete_preserves_large_tool_output_through_prefix_refresh() {
+        let mut browser = browser();
+        let output = "actual tool output\\\"\n".repeat(4096);
+        let call = json!({"type":"message","id":"assistant","message":{"role":"assistant",
+            "stopReason":"toolUse","content":[{"type":"toolCall","id":"call","name":"read"}]}});
+        let result = json!({"type":"message","id":"result","message":{"role":"toolResult",
+            "toolCallId":"call","toolName":"read","isError":false,"content":[],
+            "_pionToolOutput":{"version":1,"text":output,"omitted":false}}});
+        let first = browser.begin(HistoryAction::Latest, 10).unwrap();
+        assert!(browser.receive(chunk(&first, "r1", 0, 0, 3, vec![user("u0"), call, result])));
+        let receipt = &browser.history_tool_calls()[0];
+        assert_eq!(receipt.result.as_deref().map(str::len), Some(output.len()));
+        assert_eq!(receipt.result.as_deref(), Some(output.as_str()));
+        assert!(!receipt.result_truncated);
+        let refresh = browser.begin(HistoryAction::Latest, 20).unwrap();
+        assert!(browser.receive(chunk(&refresh, "r2", 3, 3, 4, vec![user("u1")])));
+        let receipt = &browser.history_tool_calls()[0];
+        assert_eq!(receipt.call_id, "call");
+        assert_eq!(receipt.result_entry_id.as_deref(), Some("result"));
+        assert_eq!(receipt.result.as_deref(), Some(output.as_str()));
+        assert!(!receipt.result_truncated);
+        assert_eq!(browser.completed_read_ticket(), Some(20));
+    }
 
     #[test]
     fn logical_completion_keeps_first_wire_ticket_and_failed_suffix_keeps_old_ticket() {

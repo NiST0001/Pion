@@ -1,6 +1,17 @@
 import { RpcClient } from '@earendil-works/pi-coding-agent'
 import { describe, expect, it, vi } from 'vitest'
-import { knownCapabilityRpcRejection, observeCapabilityRpcRejections } from '../../../src/main/agent/capability-state'
+import { capabilityCommandFrom, knownCapabilityRpcRejection, observeCapabilityRpcRejections } from '../../../src/main/agent/capability-state'
+
+it('accepts the unique owned compiled Plan source and preserves the ordinary CLI source', () => {
+  const path = '/profile/runtime/pion-plan-mode-extension.ts'
+  const command = { name: 'plan', source: 'extension' as const,
+    sourceInfo: { path: '<inline:pion-owned-plan-mode>', source: 'inline' as const, scope: 'temporary' as const, origin: 'top-level' as const } }
+  expect(capabilityCommandFrom([command], 'plan', path)).toBe(true)
+  expect(capabilityCommandFrom([command, command], 'plan', path)).toBe(false)
+  expect(capabilityCommandFrom([{ ...command, sourceInfo: { ...command.sourceInfo, source: 'cli' } }], 'plan', path)).toBe(false)
+  expect(capabilityCommandFrom([{ ...command, sourceInfo: { ...command.sourceInfo, path: '<inline:user-plan>' } }], 'plan', path)).toBe(false)
+  expect(capabilityCommandFrom([{ ...command, sourceInfo: { ...command.sourceInfo, path, source: 'cli' } }], 'plan', path)).toBe(true)
+})
 
 /** Real SDK request correlation/decoder, with only the process pipe in memory. */
 function transport(message = 'EACCES: export denied') {

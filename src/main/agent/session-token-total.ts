@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
-import { open, lstat } from 'node:fs/promises'
+import { open, lstat, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import type { TokenUsage } from '../../shared/operations'
+import { MetadataLine, MetadataTokens, metadataFileStamp, scanMetadataLines } from './session-metadata-projection'
 
-const MAX_FILE_BYTES = 32 * 1024 * 1024
-const MAX_LINE_BYTES = 1024 * 1024
-const MAX_ENTRIES = 100_000
 const ENTRY_TYPES = new Set([
   'message', 'thinking_level_change', 'model_change', 'usage', 'compaction',
   'branch_summary', 'custom', 'label', 'session_info', 'custom_message', 'context_edit'
@@ -62,11 +60,12 @@ export interface SessionTokenFileSystem {
   lstat(path: string, options: { bigint: true }): Promise<SessionTokenStat>
 }
 const localFilesystem: SessionTokenFileSystem = { open, lstat }
+const localTokenFilesystem: SessionTokenFileSystem = { open, lstat: (path, options) => stat(path, options) }
 
 /** Opaque, immutable sidebar receipt; only successful reads can seed a fast path. */
 export interface SessionTokenSnapshot { readonly total: number }
 const tokenSnapshots = new WeakMap<SessionTokenSnapshot, {
-  path: string; id: string; cwd: string; filesystem: SessionTokenFileSystem; snapshot: SessionUsageSnapshot
+  path: string; id: string; cwd: string; filesystem: SessionTokenFileSystem; snapshot: { stamp: string; total: number }
 }>()
 interface SidebarReadOptions {
   filesystem?: SessionTokenFileSystem
@@ -94,7 +93,7 @@ export type SessionTokenOwner = Readonly<{ id: string; cwd: string }>
 
 /** Capture the ordinary caller-owned fields once, before asynchronous admission. */
 export function snapshotSessionTokenOwner({ id, cwd }: SessionTokenOwner): SessionTokenOwner {
-  if (!identity(id) || !text(cwd) || cwd.includes('\0')) throw new SessionUsageReadError()
+  if (!text(id) || !text(cwd) || cwd.includes('\0')) throw new SessionUsageReadError()
   return Object.freeze({ id, cwd })
 }
 
@@ -125,20 +124,16 @@ function usageTokens(value: unknown): number | undefined {
  * tool-result usage (agent-loop persists it), NOT separate child usage entries.
  * Never recurse into child files, custom data, details, content or attachments.
  *
- * Only known v2/v3 tree identity is accepted. v1 needs fabricated migration IDs
- * and is deliberately unknown. Duplicate entry IDs must have identical records;
- * repeated provider responses/tool results require their explicit native IDs.
- * Independent usage has no original response ID in this SDK: distinct entry IDs
- * remain distinct, even with equal usage/timestamps; no heuristic deduplication.
- * Schema/identity checks are not authentication of a user-editable session file.
- * Caller must retain its SessionManager header cwd/selection checks and cache
- * scans (never invoke on every token). Any invalid/unstable/over-budget read is
- * unknown, not a partial total or a fabricated zero.
+ * Sidebar reads share Discovery's selective scalar projection. Native entry,
+ * provider-response and tool-result IDs deduplicate reported totals; independent
+ * usage entries remain distinct. Missing/invalid totals stay unknown. Transcript
+ * strings, display schema and tree proofs belong to their separate consumers.
+ * Ledger receipts below retain complete source validation and content hashes.
  */
 export async function readSessionTokenTotal(path: string, expected?: { id: string; cwd: string }): Promise<number | undefined> {
   try {
     const owner = expected === undefined ? undefined : snapshotSessionTokenOwner(expected)
-    return (await readSessionUsage(path, owner, false)).total
+    return (await readSidebarTokens(path, owner)).total
   } catch { return undefined }
 }
 
@@ -147,38 +142,30 @@ export async function readSessionTokenSnapshot(
   path: string, expected: SessionTokenOwner, options?: SidebarReadOptions
 ): Promise<SessionTokenSnapshot> {
   const owner = snapshotSessionTokenOwner(expected)
-  const filesystem = options?.filesystem ?? localFilesystem
-  const snapshot = await readSessionUsage(path, owner, false, undefined, { filesystem, previous: options?.previous })
+  const filesystem = options?.filesystem ?? localTokenFilesystem
+  const snapshot = await readSidebarTokens(path, owner, { filesystem, previous: options?.previous })
   const receipt = Object.freeze({ total: snapshot.total })
   tokenSnapshots.set(receipt, { path, ...owner, filesystem, snapshot })
   return receipt
 }
 
-/** Ledger reads every entry without sidebar budgets; never retains transcript content. */
+/** Ledger reads every entry and never retains transcript content. */
 export async function readSessionUsageSnapshot(
   path: string, expected?: { id: string; cwd: string }, options?: { yield?: () => Promise<void> }
 ): Promise<SessionUsageSnapshot> {
   const owner = expected === undefined ? undefined : snapshotSessionTokenOwner(expected)
+  if (owner && !identity(owner.id)) throw new SessionUsageReadError()
   return readSessionUsage(path, owner, true, options)
 }
 
 async function readSessionUsage(
   path: string, owner: SessionTokenOwner | undefined, collectReceipts: boolean,
-  options?: { yield?: () => Promise<void> }, sidebar?: SidebarReadOptions
+  options?: { yield?: () => Promise<void> }
 ): Promise<SessionUsageSnapshot> {
   if (!text(path) || path.includes('\0')) throw new SessionUsageReadError()
-  const filesystem = sidebar?.filesystem ?? localFilesystem
+  const filesystem = localFilesystem
   const unknown = unknownReads.get(filesystem)?.get(resolve(path))
   if (unknown) throw unknown[0].error
-  const previous = sidebar?.previous && tokenSnapshots.get(sidebar.previous)
-  if (!collectReceipts && owner && previous && previous.path === path && previous.id === owner.id
-    && previous.cwd === owner.cwd && previous.filesystem === sidebar?.filesystem) {
-    try {
-      const named = await previous.filesystem.lstat(path, { bigint: true })
-      if (!named.isFile()) throw new SessionUsageReadError()
-      if (previous.snapshot.stamp === sessionUsageFileStamp(named)) return previous.snapshot
-    } catch (error) { throw new SessionUsageReadError(error) }
-  }
   return readStableFile(path, collectReceipts, async (handle, before) => {
     const fileHash = createHash('sha256')
     const receipts: SessionUsageReceipt[] = []
@@ -188,9 +175,7 @@ async function readSessionUsage(
     const decoder = new TextDecoder('utf-8', { fatal: true })
     let hasHeader = false
     let total = 0
-    let lines = 0
     const consume = (line: Buffer): void => {
-      if (!collectReceipts && line.length > MAX_LINE_BYTES) throw new Error('line budget')
       const value: unknown = JSON.parse(decoder.decode(line))
       if (!record(value)) throw new Error('record')
       if (!hasHeader) {
@@ -198,7 +183,7 @@ async function readSessionUsage(
         hasHeader = true
         return
       }
-      if ((!collectReceipts && ++lines > MAX_ENTRIES) || !text(value.type) || !ENTRY_TYPES.has(value.type)
+      if (!text(value.type) || !ENTRY_TYPES.has(value.type)
         || !identity(value.id) || !timestamp(value.timestamp)
         || (value.parentId !== null && (!identity(value.parentId) || !entries.has(value.parentId)))) throw new Error('entry identity')
       const hash = digest(value)
@@ -333,7 +318,7 @@ async function readSessionUsage(
       if (bytesRead === 0) break
       bytes += bytesRead
       fileHash.update(chunk.subarray(0, bytesRead))
-      if (!Number.isSafeInteger(bytes) || (!collectReceipts && bytes > MAX_FILE_BYTES) || BigInt(bytes) > before.size) throw new Error('file growth')
+      if (!Number.isSafeInteger(bytes) || BigInt(bytes) > before.size) throw new Error('file growth')
       const data = chunk.subarray(0, bytesRead)
       let start = 0
       for (let end = data.indexOf(10); end !== -1; end = data.indexOf(10, start)) {
@@ -350,7 +335,6 @@ async function readSessionUsage(
       if (start < data.length) {
         pending.push(Buffer.from(data.subarray(start)))
         pendingBytes += data.length - start
-        if (!collectReceipts && pendingBytes > MAX_LINE_BYTES) throw new Error('line budget')
       }
       await options?.yield?.()
     }
@@ -359,7 +343,39 @@ async function readSessionUsage(
     if (!header) throw new Error('header')
     return { ...header, receipt: fileHash.digest('hex'),
       stamp: sessionUsageFileStamp(before), bytes, total, receipts }
-  }, sidebar?.filesystem)
+  }, filesystem)
+}
+
+async function readSidebarTokens(
+  path: string, owner?: SessionTokenOwner, options?: SidebarReadOptions
+): Promise<{ stamp: string; total: number }> {
+  if (!text(path) || path.includes('\0')) throw new SessionUsageReadError()
+  const filesystem = options?.filesystem ?? localTokenFilesystem
+  const unknown = unknownReads.get(filesystem)?.get(resolve(path))
+  if (unknown) throw unknown[0].error
+  const previous = options?.previous && tokenSnapshots.get(options.previous)
+  if (owner && previous && previous.path === path && previous.id === owner.id
+    && previous.cwd === owner.cwd && previous.filesystem === filesystem) {
+    const named = await filesystem.lstat(path, { bigint: true })
+    if (!named.isFile()) throw new SessionUsageReadError()
+    if (previous.snapshot.stamp === metadataFileStamp(named)) return previous.snapshot
+  }
+  return readStableFile(path, false, async (handle, before) => {
+    const tokens = new MetadataTokens()
+    let header = false
+    const scan = await scanMetadataLines(handle, line => {
+      const entry = new MetadataLine(line).project(false)
+      if (!header) {
+        if (entry.type !== 'session' || !text(entry.id) || !text(entry.cwd)
+          || (owner && (entry.id !== owner.id || resolve(entry.cwd) !== resolve(owner.cwd)))) throw new SessionUsageReadError()
+        header = true
+      }
+      tokens.consume(entry)
+    })
+    const total = tokens.value()
+    if (!header || !scan.complete || total === undefined || BigInt(scan.bytes) !== before.size) throw new SessionUsageReadError()
+    return { stamp: metadataFileStamp(before), total }
+  }, filesystem)
 }
 
 type SessionUsageHeader = Pick<SessionUsageSnapshot, 'id' | 'cwd' | 'createdAt' | 'parentSession'>
@@ -373,13 +389,13 @@ function parseSessionHeader(value: RecordValue, owner?: SessionTokenOwner): Sess
     ...(value.parentSession !== undefined ? { parentSession: value.parentSession as string } : {}) }
 }
 
-async function readStableFile(
+async function readStableFile<T>(
   path: string, collectReceipts: boolean,
-  read: (handle: SessionTokenFileHandle, before: SessionTokenStat) => Promise<SessionUsageSnapshot>,
+  read: (handle: SessionTokenFileHandle, before: SessionTokenStat) => Promise<T>,
   filesystem: SessionTokenFileSystem = localFilesystem
-): Promise<SessionUsageSnapshot> {
+): Promise<T> {
   let handle: SessionTokenFileHandle | undefined
-  let result: SessionUsageSnapshot | undefined
+  let result: T | undefined
   let failure: unknown
   let failed = false
   let close: Promise<void> | undefined
@@ -388,16 +404,19 @@ async function readStableFile(
       || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) throw new Error('changed file')
   }
   try {
-    handle = await filesystem.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    handle = await filesystem.open(path, collectReceipts
+      ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+      : constants.O_RDONLY)
     const before = await handle.stat({ bigint: true })
-    if (!before.isFile() || before.size === 0n || (!collectReceipts && before.size > BigInt(MAX_FILE_BYTES))) throw new Error('file budget')
-    // Sidebar ownership comes from this actual no-follow FD/header. Its final
-    // path check detects replacement; a duplicate pre-read path lookup adds no
-    // further ownership evidence. Ledger snapshot checks remain unchanged.
+    if (!before.isFile() || before.size === 0n) throw new Error('empty or non-file')
     if (collectReceipts) check(before, await filesystem.lstat(path, { bigint: true }))
     result = await read(handle, before)
-    check(before, await handle.stat({ bigint: true }))
-    check(before, await filesystem.lstat(path, { bigint: true }))
+    // Sidebar reads the actual header once and uses the next path stamp as a
+    // cache hint. Ledger transactions retain their own complete source checks.
+    if (collectReceipts) {
+      check(before, await handle.stat({ bigint: true }))
+      check(before, await filesystem.lstat(path, { bigint: true }))
+    }
   } catch (error) {
     failed = true
     failure = error

@@ -33,7 +33,7 @@ function harness(fresh = false) {
     backendPool: pool, activeKey: backend.key, activeCwd: cwd,
     activeSessionPath: fresh ? undefined : sessionPath,
     sessionSelectionGeneration: 1, historyRevision: 1,
-    backendKeysBySessionPath: new Map(), yoloSessions: new Set(),
+    backendKeysBySessionPath: new Map(), yoloSessions: new Set(), policyPipes: new WeakMap(), desiredModes: new Map(),
     assertHistoryAvailable: vi.fn(), assertSessionNotQuarantined: vi.fn(),
     getProjectTrust: vi.fn(() => ({ decision: 'trusted' })),
     setActiveBackendStatus: vi.fn(), updateRunSession: vi.fn(), pushRunningSessionPaths: vi.fn(),
@@ -495,23 +495,16 @@ describe('explicit native Send Bridge preparation', () => {
     expect(h.client.prompt).not.toHaveBeenCalled()
   })
 
-  it.each(['plan', 'build', 'unknown'])('observes cold mode from the owned runtime branch (%s)', async expected => {
+  it.each(['plan', 'build', 'unknown'])('observes cold mode from the owned pipe fact without a tree RPC (%s)', async expected => {
     const h = harness()
     h.bridge.host = { nativeScopedEvents: true }
     h.bridge.sessionInfoSnapshots = new WeakMap()
     Object.assign(h.backend.liveState, { backendId: 'real-backend' })
-    const planPath = '/fixture/profile/runtime/pion-plan-mode-extension.ts'
-    const epoch = {}
-    Object.assign(h.backend, { capabilityNoticeEpoch: epoch, capability: { epoch, noticeClient: h.client,
-      planCommandPath: planPath, commands: [{ name: 'plan', source: 'extension',
-        sourceInfo: { path: planPath, source: 'cli', scope: 'temporary', origin: 'top-level' } }] } })
-    const getEntries = vi.fn(async () => {
-      if (expected === 'unknown') throw new Error('observation unavailable')
-      return { leafId: 'chosen', entries: [
-        { id: 'chosen', parentId: null, type: 'custom', customType: 'plan-mode-state', data: { enabled: expected === 'plan' } },
-        { id: 'abandoned', parentId: null, type: 'custom', customType: 'plan-mode-state', data: { enabled: expected !== 'plan' } }
-      ] }
-    })
+    const getEntries = vi.fn(() => { throw new Error('unexpected full tree RPC') })
+    const fact = { runtimeId: 'runtime', revision: 1, cwd: h.target.cwd, sessionPath: h.sessionPath,
+      sessionId: 'sdk-session', mode: expected === 'plan' ? 'plan' : 'build' }
+    const readNativeMode = vi.fn(() => expected === 'unknown' ? undefined : fact)
+    h.bridge.policyPipes.set(h.client, { readNativeMode })
     Object.assign(h.client, { getEntries })
     savedSession(h)
     const pending = h.bridge.prepareNativeConversation(h.target, () => {}, { resume: true })
@@ -523,22 +516,19 @@ describe('explicit native Send Bridge preparation', () => {
     expect(h.bridge.openCurrentSessionManager).toHaveBeenCalledOnce()
     expect(h.bridge.openSessionManager).not.toHaveBeenCalled()
     expect(h.client.getState).toHaveBeenCalledOnce()
-    expect(getEntries).toHaveBeenCalledOnce()
+    expect(getEntries).not.toHaveBeenCalled()
     expect(h.bridge.listSessions).not.toHaveBeenCalled()
     // The next actual session lifecycle can still discover/publish rows.
     await h.bridge.syncBackendSession(h.backend)
     expect(h.bridge.listSessions).toHaveBeenCalledExactlyOnceWith(h.target.cwd)
     expect((h.backend as unknown as BackendRecord).modePrimed).toBe(expected === 'unknown' ? undefined : expected)
     if (expected === 'unknown') {
-      // A cached State/mode read has no branch observation to repair this null.
       expect((await h.bridge.getNativeConversationState()).nativeControls.mode).toBeNull()
-      expect(getEntries).toHaveBeenCalledOnce()
-      getEntries.mockResolvedValue({ leafId: 'retry', entries: [
-        { id: 'retry', parentId: null, type: 'custom', customType: 'plan-mode-state', data: { enabled: false } }
-      ] })
+      expect(getEntries).not.toHaveBeenCalled()
+      readNativeMode.mockReturnValue(fact)
       const recovered = await h.bridge.prepareNativeConversation(h.target, () => {}, { resume: true })
       expect(recovered.nativeControls.mode).toBe('build')
-      expect(getEntries).toHaveBeenCalledTimes(2)
+      expect(getEntries).not.toHaveBeenCalled()
       expect(h.bridge.backendPool.get(h.backend.key)).toBe(h.backend)
       expect(h.backend.client).toBe(h.client)
     }

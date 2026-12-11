@@ -63,22 +63,26 @@ pub struct GpuLight {
 pub struct GpuUniforms {
     /// Frame width and height; ZW reserved.
     pub viewport: [u32; 4],
-    /// Exposure multiplier; YZW reserved.
+    /// X scene exposure multiplier; Y attachment source attenuation;
+    /// ZW effective global reflection exposure EV / signed attenuation.
     pub look: [f32; 4],
-    /// Linear environment RGB; W reserved.
+    /// Raw reflection exposure EV for glass 3000..3003; zero is identity.
+    /// Historical field name retained for the fixed 176-byte uniform ABI.
     pub background: [f32; 4],
     /// Primitive count; YZ reserved. W: bit 0 manual sRGB encode, bit 1 SDR media.
     pub counts: [u32; 4],
     pub reserved0: [[u32; 4]; 2],
-    /// XY reserved; display sharpening and AA strength in ZW.
+    /// X glass 3003 reflection attenuation; Y transient glass logical viewport height;
+    /// display sharpening and AA strength in ZW.
     pub quality: [f32; 4],
     pub reserved1: [u32; 4],
     /// X reserved; AA contrast threshold, AA radius and AA enabled in YZW.
     pub post: [f32; 4],
     /// Chat IOR half-spread, Lower popup owner, its Frost sigma, replay Frost band bits (1/2).
     pub glass_optics: [f32; 4],
-    /// Reserved, preserving the byte offset of packed chat records.
-    /// x: global blur quality (1/2/3 → 4/8/16 positive-weight taps).
+    /// Preserves the byte offset of packed chat records.
+    /// X global blur quality (1/2/3 → 4/8/16 positive-weight taps);
+    /// YZW glass 3000..3002 raw signed reflection attenuation.
     pub reserved2: [f32; 4],
 }
 

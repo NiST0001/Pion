@@ -1,7 +1,7 @@
 //! Finite orange emitters along the chamfers of Oneiron glass controls.
 
 use gpui::{Bounds, Pixels, Point, Size, point};
-use pion_raytrace_lab::ui_material::{UiLight, UiLightShape};
+use pion_raytrace_lab::{scene::GLASS_FRONT_Z, ui_material::{UiLight, UiLightShape, corner_light_plane}};
 
 const CORNER_COLOR: [f32; 3] = [1., 0.23, 0.025]; // Linear RGB.
 const CORNER_POWER: f32 = 1.65;
@@ -30,8 +30,7 @@ pub(crate) fn orange_corner_lights(
     first_id: u64,
     gain: f32,
 ) -> impl Iterator<Item = UiLight> + Clone {
-    corner_emitters(bounds, cut, clip, viewport, first_id, [gain, 1.], |end, stroke|
-        UiLightShape::ComposerCorner { end, stroke, clip: None })
+    corner_emitters(bounds, cut, clip, viewport, first_id, [gain, 1.])
 }
 
 // Keep the fade and selection scale separate to preserve the card's f32 rounding order.
@@ -43,14 +42,15 @@ pub(crate) fn orange_corner_lights_scaled(
     first_id: u64,
     gains: [f32; 2],
 ) -> impl Iterator<Item = UiLight> + Clone {
-    corner_emitters(bounds, cut, clip, viewport, first_id, gains, |end, stroke|
-        UiLightShape::Segment { end, stroke })
+    corner_emitters(bounds, cut, clip, viewport, first_id, gains)
 }
 
 fn corner_emitters(
     bounds: Bounds<Pixels>, cut: Pixels, clip: Bounds<Pixels>, viewport: Size<Pixels>,
-    first_id: u64, [gain, scale]: [f32; 2], shape: impl Fn([f32; 2], f32) -> UiLightShape + Clone,
+    first_id: u64, [gain, scale]: [f32; 2],
 ) -> impl Iterator<Item = UiLight> + Clone {
+    // Composer and session cards share the structural glass front.
+    let plane_z = corner_light_plane(GLASS_FRONT_Z, viewport.height.as_f32());
     let power = CORNER_POWER * gain.clamp(0., 1.) * scale;
     let stroke = CORNER_STROKE.min(cut.as_f32() * 0.5);
     let p = chamfered_rect_points(bounds, cut);
@@ -69,7 +69,9 @@ fn corner_emitters(
                 viewport: [viewport.width.into(), viewport.height.into()],
                 color: CORNER_COLOR,
                 power,
-                shape: shape([b.x.into(), b.y.into()], stroke),
+                shape: UiLightShape::MountedSegment {
+                    end: [b.x.into(), b.y.into()], stroke, plane_z, clip: None,
+                },
             }
             .clipped_to(clip)
         })

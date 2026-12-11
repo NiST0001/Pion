@@ -64,7 +64,7 @@ describe('real SDK synthetic session snapshot read stages', () => {
       expect(open).toHaveBeenCalledTimes(1)
       expect(branch).toHaveBeenCalledTimes(1)
       expect(context).toHaveBeenCalledTimes(1)
-      expect(entries).toHaveBeenCalledTimes(2)
+      expect(entries).toHaveBeenCalledTimes(1)
       expect(cold.value.entries).toHaveLength(count + 1)
       expect(cold.value.branch).toHaveLength(count)
       expect(cold.value.contextEntries).toHaveLength(513)
@@ -98,9 +98,9 @@ describe('real SDK synthetic session snapshot read stages', () => {
       const cachedThenCurrent = await timed(async () => {
         const cached = cachedOnly.openSessionManager(path)
         const snapshot = await cachedOnly.getSessionHistorySnapshot(path)
-        expect(snapshot.entries[1]).not.toBe(cached.getEntries()[0])
+        expect(snapshot.entries[1]).toBe(cached.getEntries()[0])
       })
-      expect(open).toHaveBeenCalledTimes(2) // unsigned cached-only source is reopened once
+      expect(open).toHaveBeenCalledTimes(1) // cached/current share the successful SDK open hint
       const after = await stat(path)
       expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs])
       process.stdout.write(`${JSON.stringify({ scope: 'synthetic-v3-real-SDK-and-Bridge-prototype-only', count, bytes: before.size,

@@ -22,6 +22,8 @@ pub(crate) fn slider_range(control: Control) -> Option<ValueRange> {
         BlurQuality => (1.0, 3.0, 1.0),
         GlassDispersion => return Some(GLASS_DISPERSION),
         Exposure => (-6.0, 6.0, 0.1),
+        LightExposure | ReflectionExposure => (-50.0, 50.0, 0.1),
+        LightAttenuation | ReflectionAttenuation => (-50.0, 50.0, 0.05),
         _ => return None,
     };
     Some(ValueRange { min, max, step })
@@ -31,7 +33,8 @@ pub(crate) fn slider_range(control: Control) -> Option<ValueRange> {
 pub(crate) fn accepts_continuous(control: Control, value: f32) -> bool {
     value.is_finite() && slider_range(control).is_some() && match control {
         Control::BlurQuality => (1.0..=3.0).contains(&value) && value.fract() == 0.0,
-        Control::Exposure => true,
+        Control::Exposure | Control::LightExposure | Control::LightAttenuation
+            | Control::ReflectionExposure | Control::ReflectionAttenuation => true,
         Control::EdgeWidth | Control::AaThreshold | Control::AaRadius => value > 0.0,
         _ => value >= 0.0,
     }
@@ -47,5 +50,16 @@ mod tests {
         assert!(accepts_continuous(Control::AaThreshold, 0.5));
         assert!(accepts_continuous(Control::ReflectionStrength, 6.0));
         assert!(!accepts_continuous(Control::AaThreshold, f32::NAN));
+        assert!(accepts_continuous(Control::LightExposure, -12.0));
+        assert!(accepts_continuous(Control::LightAttenuation, 8.0));
+        for control in [Control::LightExposure, Control::LightAttenuation,
+            Control::ReflectionExposure, Control::ReflectionAttenuation] {
+            for value in [-75.0, -50.0, -0.1, 0.0, 50.0, 75.0] {
+                assert!(accepts_continuous(control, value));
+            }
+            for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert!(!accepts_continuous(control, value));
+            }
+        }
     }
 }

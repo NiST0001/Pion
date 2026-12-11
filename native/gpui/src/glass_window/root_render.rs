@@ -21,6 +21,17 @@ fn media_sidebar(sidebar: impl IntoElement, glass: Rc<Cell<Option<GlassSurface>>
     div().relative().flex().h_full().flex_shrink_0().child(measurement).child(sidebar)
 }
 
+impl RootView {
+    /// The sidebar already admitted the hit. Recheck structural ownership at
+    /// consumption, while transient window focus/visibility stays presentation-only.
+    pub(crate) fn take_sidebar_chat_request(sidebar: &crate::sidebar::SidebarState, structural_blocked: bool,
+        window: &Window, cx: &gpui::App) -> (Option<crate::sidebar::SidebarChatRequest>, bool) {
+        let exposed = !structural_blocked && !cx.has_active_drag()
+            && gpui_base::active_focus_trap(window, cx).is_none();
+        (sidebar.borrow_mut().request_chat.take(), exposed)
+    }
+}
+
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         {
@@ -118,20 +129,24 @@ impl Render for RootView {
         if dialog.is_some() || picker_overlay.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         let blocked = open || media_open || project_picker_open || self.tab_input_blocked(window, cx, false);
         self.dock.enabled(!blocked && !self.settings_open);
-        let chat_request = sidebar.borrow_mut().request_chat.take();
+        let sidebar_structural_blocked = dialog_blocked || self.workbench_child_open(cx) || self.dock.resizing()
+            || self.sidebar.read(cx).project_dialog_open()
+            || self.sidebar.update(cx, |view, cx| view.project_composing(window, cx, false))
+            || self.content.update(cx, |view, cx| view.navigation_blocked(window, cx, false));
+        let (chat_request, sidebar_exposed) = Self::take_sidebar_chat_request(&sidebar, sidebar_structural_blocked, window, cx);
         let chat_requested = chat_request.is_some();
         let pending_jump = sidebar.borrow_mut().pending_jump.take().filter(|jump|
             !blocked && !marks_blocked && self.backend.as_ref().is_some_and(|backend|
                 !backend.catalog_navigation_pending() && backend.admits_pending_jump(jump, cx)));
         let footer_selecting = pending_jump.is_some();
-        if (chat_requested && !blocked && !self.settings_open) || footer_selecting { self.oneiron_home = false; }
+        if (chat_requested && sidebar_exposed) || footer_selecting { self.oneiron_home = false; }
         let window_chrome = (self.backend.is_some() && self.context_page.is_none())
             .then(|| self.window_control_allowed(window, cx));
         self.topbar.update(cx, |view, cx| {
             view.set_window_chrome(window_chrome, cx);
             view.set_ui_lights_enabled(ui_lights, cx);
             view.set_input_guard(blocked, window, cx);
-            if (chat_requested && !blocked && !self.settings_open) || footer_selecting { view.select(TabId::Chat,window,cx); }
+            if (chat_requested && sidebar_exposed) || footer_selecting { view.select(TabId::Chat,window,cx); }
             view.advance(window, reduced, open, self.settings_open, cx);
         });
         let tab_keys = !self.sidebar.read(cx).row_menu_open()
@@ -147,15 +162,12 @@ impl Render for RootView {
         self.content.update(cx, |view, cx| view.set_oneiron(oneiron, home, window, cx));
         let backend_visible = self.backend_visible(window, cx);
         let owner_visible = self.backend_owner_visible(window, cx);
-        let sidebar_exposed = backend_visible && !blocked && !marks_blocked && self.selection_overlay_clear(window, cx);
         if let Some(backend) = &mut self.backend {
             backend.set_active(owner_visible, cx);
             if let Some(jump) = pending_jump.filter(|jump| backend_visible && backend.admits_pending_jump(jump, cx)) {
                 backend.request_pending_jump(jump, cx);
             } else if let Some(request) = chat_request {
-                let exposed = if backend.sidebar_open_needs_handoff() { sidebar_exposed }
-                    else { !blocked && backend_visible && (request.catalog.is_none() || !marks_blocked) };
-                backend.request_sidebar_session(request.catalog, request.route.as_deref(), exposed, &self.content, window, cx);
+                backend.request_sidebar_session(request.catalog, request.route.as_deref(), sidebar_exposed, &self.content, window, cx);
             }
             backend.drain_sidebar_session(sidebar_exposed, &self.content, window, cx);
             backend.project_sidebar(&self.sidebar, !marks_blocked && window.is_visible() && window.is_window_active() && !cx.has_active_drag(), cx);
@@ -228,12 +240,15 @@ impl Render for RootView {
         self.sync_terminal_surface(terminal_input, window, cx);
         let settings_body = self.settings_destination().and_then(|_| self.backend.as_ref()?.workbench()).cloned();
         let reserve = px(crate::topbar::TOPBAR_HEIGHT);
-        let single_chat = matches!(self.dock.projection().panels().as_slice(), [(TabId::Chat, _)]);
+        let panels = self.dock.projection().panels();
+        let chat_inset = dock_view::chat_topbar_inset(&panels, reserve);
         let topbar_inset = if oneiron && !forced && !home && self.context_page.is_none()
-            && window.viewport_size().height > reserve && (self.settings_open || single_chat && !bot_target)
+            && window.viewport_size().height > reserve && (self.settings_open || chat_inset > px(0.) && !bot_target)
         { reserve } else { px(0.) };
-        // The content owner can use topbar_inset as scrollable leading space.
-        // The actual viewport extends through that space to the window top.
+        let content_inset = if self.settings_open { topbar_inset }
+            else { dock_view::chat_topbar_inset(&panels, topbar_inset) };
+        // The scrollable leading space includes a split pane's retained header.
+        // Only its top-row Chat viewport extends to the window top.
         // Editor preedit can block workspace navigation while the editor still owns the light.
         let corner_blocked = marks_blocked || row_menu.is_some() || self.workbench_child_open(cx)
             || !self.dock_page_exposed(TabId::Chat, window);
@@ -259,7 +274,7 @@ impl Render for RootView {
             self.graphics.borrow().started.elapsed().as_secs_f64(), motion_admitted, geometry);
         let (hidden, page_moving, status_moving) = self.content.update(cx, |view, cx| {
             view.set_hosted_page_motion();
-            view.set_topbar_inset(topbar_inset, cx);
+            view.set_topbar_inset(content_inset, cx);
             view.set_composer_corner_blocked(corner_blocked, cx);
             // High contrast already substitutes its own non-optical status cues.
             view.set_ui_lights_enabled(ui_lights || forced);
@@ -330,7 +345,7 @@ impl Render for RootView {
         self.sidebar.update(cx, |view, cx| view.set_mounted(sidebar_mounted, window, cx));
         if !sidebar_mounted { self.graphics.borrow().session_card_glass.borrow_mut().clear(); }
         // Put the entire eligible viewport behind 3003, preserving its bottom
-        // anchor. Sidebar and titled panes keep the original top reservation.
+        // anchor. Sidebar, initial pane headers and Dock targets keep their seats.
         let bar = graphics.borrow().topbar.clone();
         let main = super::page_motion::viewport(main.into_any_element(), page_offset);
         let main = ReplayBody { child: main.into_any_element(), bar: bar.clone(), enabled: topbar_inset > px(0.) };

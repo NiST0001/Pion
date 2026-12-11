@@ -1,12 +1,10 @@
 import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MAX_GIT_OUTPUT } from '../../../src/main/git/constants'
-import { runGitBuffer } from '../../../src/main/git/process'
+import { runGitBuffer, withReadonlyGitRunner } from '../../../src/main/git/process'
 import { stopWithProcessExit } from '../../../src/main/process-exit'
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }))
-vi.mock('../../../src/main/git/constants', () => ({ GIT_TIMEOUT_MS: 100, MAX_GIT_OUTPUT: 8 }))
 
 function mockChild() {
   const child = Object.assign(new EventEmitter(), {
@@ -100,6 +98,27 @@ describe('RPC process exit and stdio barrier', () => {
 })
 
 describe('Git process actual close', () => {
+  it('passes scoped runner options and environment unchanged without spawning', async () => {
+    const options = { env: { GIT_OPTIONAL_LOCKS: '0' }, input: Buffer.from('hash\n') }
+    const runner = vi.fn(async () => Buffer.from('registry\0'))
+    const output = await withReadonlyGitRunner(runner, async () => {
+      await Promise.resolve()
+      return runGitBuffer('/repo', ['worktree', 'list', '--porcelain', '-z'], options)
+    })
+    expect(output).toEqual(Buffer.from('registry\0'))
+    expect(runner).toHaveBeenCalledExactlyOnceWith('/repo', ['worktree', 'list', '--porcelain', '-z'], options)
+    expect(spawn).not.toHaveBeenCalled()
+
+    const child = mockChild()
+    const ordinary = runGitBuffer('/ordinary', ['status'], { env: { PION_GIT_TEST: 'scoped' } })
+    expect(spawn).toHaveBeenCalledExactlyOnceWith('git', ['status'], {
+      cwd: '/ordinary', shell: false, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, PION_GIT_TEST: 'scoped' }
+    })
+    child.emit('close', 0)
+    await ordinary
+  })
+
   it('collects successful stdout and ends stdin while waiting for close', async () => {
     const child = mockChild()
     const promise = runGitBuffer('/repo', ['apply', '-'], { input: 'patch' })
@@ -123,12 +142,27 @@ describe('Git process actual close', () => {
     await vi.advanceTimersByTimeAsync(10)
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
     expect(settled).not.toHaveBeenCalled()
-    child.stdout.emit('data', Buffer.alloc(MAX_GIT_OUTPUT + 1))
+    child.stdout.emit('data', Buffer.from('late output'))
     child.emit('exit', 0)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(settled).not.toHaveBeenCalled()
     expect(child.kill).toHaveBeenCalledTimes(1)
     child.emit('close', 0)
+    await expect(promise).rejects.toThrow('Git 命令超时')
+  })
+
+  it('waits for close when an explicit deadline signal throws', async () => {
+    const child = mockChild()
+    child.kill.mockImplementation(() => { throw new Error('signal failed') })
+    const promise = runGitBuffer('/repo', ['status'], { timeoutMs: 10 })
+    const settled = observe(promise)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+    expect(settled).not.toHaveBeenCalled()
+    child.emit('exit', null, 'SIGKILL')
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+    child.emit('close', null, 'SIGKILL')
     await expect(promise).rejects.toThrow('Git 命令超时')
   })
 
@@ -140,42 +174,57 @@ describe('Git process actual close', () => {
     const emitter = source === 'child' ? child : child[source]
     emitter.emit('error', failure)
     child.emit('error', new Error('later failure'))
-    child.stderr.emit('data', Buffer.alloc(MAX_GIT_OUTPUT + 1))
+    child.stderr.emit('data', Buffer.from('late detail'))
     await vi.advanceTimersByTimeAsync(1_000)
     expect(settled).not.toHaveBeenCalled()
-    expect(child.kill).toHaveBeenCalledTimes(1)
+    expect(child.kill).not.toHaveBeenCalled()
     child.emit('close', 1)
     await expect(promise).rejects.toBe(failure)
   })
 
-  it.each(['stdout', 'stderr'] as const)('shares the output budget with %s and waits for close on overflow', async (stream) => {
+  it('collects 33 MiB of legal stdout without an output cap', async () => {
+    const child = mockChild()
+    const promise = runGitBuffer('/repo', ['worktree', 'list', '--porcelain', '-z'])
+    const output = Buffer.alloc(33 * 1024 * 1024, 'x')
+    child.stdout.emit('data', output)
+    child.emit('close', 0)
+    const result = await promise
+    expect(result.byteLength).toBe(output.byteLength)
+    expect(result.equals(output)).toBe(true)
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it('has no default deadline and keeps independent later requests available', async () => {
     const child = mockChild()
     const promise = runGitBuffer('/repo', ['status'])
     const settled = observe(promise)
-    child[stream].emit('data', Buffer.alloc(MAX_GIT_OUTPUT))
-    child[stream === 'stdout' ? 'stderr' : 'stdout'].emit('data', Buffer.from('x'))
-    child[stream].emit('data', Buffer.alloc(MAX_GIT_OUTPUT))
-    await Promise.resolve()
-    expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGKILL')
+    await vi.advanceTimersByTimeAsync(90_000)
     expect(settled).not.toHaveBeenCalled()
-    child.emit('close', null, 'SIGKILL')
-    await expect(promise).rejects.toThrow('Git 输出超过 32 MiB 限制')
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+
+    const nextChild = mockChild()
+    const next = runGitBuffer('/other', ['status'])
+    nextChild.emit('close', 0)
+    await expect(next).resolves.toEqual(Buffer.alloc(0))
+    child.emit('close', 0)
+    await expect(promise).resolves.toEqual(Buffer.alloc(0))
   })
 
-  it('holds synchronous stdin and kill errors until close', async () => {
+  it('holds synchronous stdin errors until close without requesting a kill', async () => {
     const child = mockChild()
     const failure = new Error('stdin write failed')
     child.stdin.end.mockImplementation(() => { throw failure })
-    child.kill.mockImplementation(() => { throw new Error('kill failed') })
     const promise = runGitBuffer('/repo', ['apply', '-'], { input: Buffer.from('patch') })
     const settled = observe(promise)
     await vi.advanceTimersByTimeAsync(1_000)
     expect(settled).not.toHaveBeenCalled()
+    expect(child.kill).not.toHaveBeenCalled()
     child.emit('close', 1)
     await expect(promise).rejects.toBe(failure)
   })
 
-  it('reports bounded stderr for a nonzero close and preserves allowed exit codes', async () => {
+  it('reports complete stderr for a nonzero close and preserves allowed exit codes', async () => {
     const child = mockChild()
     const promise = runGitBuffer('/repo', ['status'])
     observe(promise)

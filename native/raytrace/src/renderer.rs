@@ -162,10 +162,16 @@ pub struct Renderer {
     overrides: crate::appearance::UiOverrides,
     target_index: u32,
     ui_brightness: f32,
+    light_exposure: f32,
+    light_attenuation: f32,
+    reflection_exposure: f32,
+    reflection_attenuation: f32,
+    chat_viewport_height: Option<f32>,
     ui_color: [f32;3],
     glass_brightness: f32,
     ui_lights: Vec<crate::ui_material::UiLight>,
     ui_lights_upload: Option<Vec<GpuUiLight>>,
+    ui_light_attenuations: Vec<f32>,
     ui_light_spans: UiLightSpans,
     ui_dirty: bool,
     // Requests a resolve on the next normal frame without retiring HDR/R/guide.
@@ -350,8 +356,11 @@ impl Renderer {
             accepted_chat_coating: [0; 4], ui_material_snapshot: Default::default(),
             ui_material_input: Default::default(), ui_material_color: [1.0;3], ui_lights_input: Vec::new(), ui_light_gains: None,
             overrides: Default::default(), target_index: 0, ui_brightness: defaults.ui_brightness,
+            light_exposure: defaults.light_exposure, light_attenuation: defaults.light_attenuation,
+            reflection_exposure: defaults.reflection_exposure, reflection_attenuation: defaults.reflection_attenuation,
+            chat_viewport_height: None,
             ui_color: defaults.ui_color, glass_brightness: defaults.glass_brightness,
-            ui_lights: Vec::new(), ui_lights_upload: None,
+            ui_lights: Vec::new(), ui_lights_upload: None, ui_light_attenuations: Vec::new(),
             ui_light_spans: UiLightSpans::from_gpu(&[]),
             ui_dirty: false, display_dirty: false,
             scene, errors, device_loss, options, startup_options: options, glass: defaults.glass,
@@ -396,6 +405,7 @@ impl Renderer {
             self.config.width = width;
             self.config.height = height;
             self.chat_glass = Default::default();
+            self.chat_viewport_height = None;
             self.chat_dirty = false;
             return Ok(());
         };
@@ -417,6 +427,7 @@ impl Renderer {
         self.optics.as_mut().expect("optical resize").frame = frame;
         // The next host prepaint supplies the new logical viewport measurements.
         self.chat_glass = Default::default();
+        self.chat_viewport_height = None;
         self.chat_dirty = false;
         Ok(())
     }
@@ -448,6 +459,8 @@ impl Renderer {
             reflection_roughness: self.glass_roughness, background_blur: self.background_blur, glass_dispersion: self.glass_dispersion,
             blur_quality: self.blur_quality,
             exposure: self.exposure_ev,
+            light_exposure: self.light_exposure, light_attenuation: self.light_attenuation,
+            reflection_exposure: self.reflection_exposure, reflection_attenuation: self.reflection_attenuation,
             ui_brightness: self.ui_brightness, ui_color:self.ui_color, glass_brightness: self.glass_brightness, target_index: 0, override_mask: self.global_appearance_mask,
             curve_brightness: self.scene.parameters.curve_brightness, curve_width: self.scene.parameters.curve_width,
             curve_saturation: self.scene.parameters.curve_saturation, particle_brightness: self.scene.parameters.particle_brightness,
@@ -476,7 +489,9 @@ impl Renderer {
         if !value.is_finite() { return Err("panel value must be finite".into()); }
         let boolean = || match value { 0.0 => Ok(false), 1.0 => Ok(true), _ => Err("panel boolean must be 0 or 1".to_string()) };
         match edit.control {
-            Control::Target | Control::UiBrightness | Control::UiRed | Control::UiGreen | Control::UiBlue | Control::GlassBrightness => unreachable!("appearance edit dispatched above"),
+            Control::Target | Control::UiBrightness | Control::UiRed | Control::UiGreen | Control::UiBlue
+            | Control::GlassBrightness | Control::LightExposure | Control::LightAttenuation
+            | Control::ReflectionExposure | Control::ReflectionAttenuation => unreachable!("appearance edit dispatched above"),
             Control::CurveBrightnessRamp | Control::CurveWidthRamp | Control::CurveSaturationRamp | Control::ParticleBrightnessRamp | Control::ParticleSizeRamp | Control::ParticleSaturationRamp => return Err("Ramp payload requires its typed target".into()),
             Control::Paused => {
                 boolean()?;
@@ -559,7 +574,7 @@ impl Renderer {
         let spans = if !next.ui_lights {
             UiLightSpans::from_gpu(&[])
         } else if let Some(gpu) = &self.ui_lights_upload {
-            UiLightSpans::from_gpu(gpu)
+            UiLightSpans::from_gpu(&gpu[..self.ui_lights.len()])
         } else {
             let gpu = self.ui_lights.iter().map(|light| light.gpu()).collect::<Result<Vec<_>, _>>()?;
             UiLightSpans::from_gpu(&gpu)
@@ -612,6 +627,7 @@ impl Renderer {
             self.ui_material_snapshot.emission = None;
             self.ui_lights_input.clear();
             self.ui_lights.clear();
+            self.ui_light_attenuations.clear();
             self.ui_lights_upload = Some(Vec::new());
         }
         self.ui_light_spans = spans;
@@ -840,7 +856,8 @@ impl Renderer {
     /// Submit `None` to retire it. Invalid snapshots leave the old list in place.
     pub fn set_layout_glass(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
         sidebar_lens: Option<crate::glass_surface::ChatGlassSurface>) -> Result<bool, String> {
-        Ok(self.replace_chat_glass(chat_glass::ChatGlass::new(surfaces, sidebar_lens)?))
+        Ok(self.replace_chat_glass(chat_glass::ChatGlass::new(surfaces, sidebar_lens)?,
+            surfaces.first().or(sidebar_lens.as_ref()).map(|s| s.surface.viewport_height)))
     }
 
     /// Replaces measured glass with ordinary patches and finite foreground slabs.
@@ -849,7 +866,8 @@ impl Renderer {
     /// Invalid depth or geometry leaves the previous snapshot intact.
     pub fn set_depth_layout_glass(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
         foreground: &[(crate::glass_surface::ChatGlassSurface, f32)]) -> Result<bool, String> {
-        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_depth(surfaces, foreground, None)?))
+        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_depth(surfaces, foreground, None)?,
+            surfaces.first().or_else(|| foreground.first().map(|s| &s.0)).map(|s| s.surface.viewport_height)))
     }
 
     /// Replaces the bounded transient snapshot with octagonal session cards,
@@ -872,7 +890,9 @@ impl Renderer {
         session_cards: &[crate::glass_surface::ChatGlassSurface],
         transcript: &[(crate::glass_surface::ChatGlassSurface, f32)]) -> Result<bool, String> {
         Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_scopes(
-            surfaces, foreground, session_cards, transcript, None)?))
+            surfaces, foreground, session_cards, transcript, None)?,
+            surfaces.first().or(session_cards.first()).or_else(|| foreground.first().map(|s| &s.0))
+                .or_else(|| transcript.first().map(|s| &s.0)).map(|s| s.surface.viewport_height)))
     }
 
     /// Root's in-flow Raised entries carry `true`; deferred/overlay entries
@@ -881,29 +901,36 @@ impl Renderer {
         foreground: &[(crate::glass_surface::ChatGlassSurface, f32, bool)],
         session_cards: &[crate::glass_surface::ChatGlassSurface],
         transcript: &[(crate::glass_surface::ChatGlassSurface, f32, bool)]) -> Result<bool, String> {
-        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_body_scopes(surfaces, foreground, session_cards, transcript)?))
+        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_body_scopes(surfaces, foreground, session_cards, transcript)?,
+            surfaces.first().or(session_cards.first()).or_else(|| foreground.first().map(|s| &s.0))
+                .or_else(|| transcript.first().map(|s| &s.0)).map(|s| s.surface.viewport_height)))
     }
 
-    fn replace_chat_glass(&mut self, chat: chat_glass::ChatGlass) -> bool {
-        if self.chat_glass == chat { return false; }
+    fn replace_chat_glass(&mut self, chat: chat_glass::ChatGlass, viewport_height: Option<f32>) -> bool {
+        if self.chat_glass == chat && self.chat_viewport_height == viewport_height { return false; }
         self.chat_glass = chat;
+        self.chat_viewport_height = viewport_height;
         self.chat_dirty = true;
         true
     }
 
-    fn set_ui_lights_inner(&mut self, lights: &[crate::ui_material::UiLight]) -> Result<bool, String> {
+    fn set_ui_lights_inner(&mut self, lights: &[crate::ui_material::UiLight], attenuations: &[f32]) -> Result<bool, String> {
         self.check_error()?;
-        if lights == self.ui_lights { return Ok(false); }
+        if settings::light_snapshot_matches(lights, attenuations, &self.ui_lights, &self.ui_light_attenuations) { return Ok(false); }
         let stride = std::mem::size_of::<GpuUiLight>() as u64;
         let limits = self.device.limits();
         let max = (u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size) / stride)
             .min(u64::from(u32::MAX));
-        if lights.len() as u64 > max { return Err("UI lights exceed device limits".into()); }
+        let blocks = crate::ui_material::light_storage_blocks(lights.len())
+            .ok_or("UI light storage size overflow")?;
+        if blocks as u64 > max { return Err("UI lights exceed device limits".into()); }
         let mut ids = HashSet::with_capacity(lights.len());
-        let gpu: Vec<_> = lights.iter().map(|light| {
+        let mut gpu: Vec<_> = lights.iter().map(|light| {
             if !ids.insert(light.id) { return Err("duplicate UI light id".into()); }
             light.gpu()
         }).collect::<Result<_, String>>()?;
+        let spans = UiLightSpans::from_gpu(&gpu);
+        crate::ui_material::append_light_attenuations(&mut gpu, attenuations);
         if let Some(optics) = &self.optics && gpu.len() > optics.ui_lights_capacity {
             let capacity = gpu.len().checked_next_power_of_two().filter(|&n| n as u64 <= max).unwrap_or(gpu.len());
             let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -922,8 +949,10 @@ impl Renderer {
         }
         self.ui_lights.clear();
         self.ui_lights.extend_from_slice(lights);
+        self.ui_light_attenuations.clear();
+        self.ui_light_attenuations.extend_from_slice(attenuations);
         // Schedule resolve (and reflected optics, if enabled) without reapplying scene appearance.
-        self.ui_light_spans = UiLightSpans::from_gpu(&gpu);
+        self.ui_light_spans = spans;
         self.ui_lights_upload = Some(gpu);
         Ok(true)
     }
@@ -1385,6 +1414,8 @@ impl Renderer {
         let color = self.ui_material_color.map(pion_ui::color::srgb_to_linear);
         style.emission_color = [color[0], color[1], color[2], self.ui_material_snapshot.emission.map_or(0.0, |e| e.viewport[1].recip())];
         let surfaces = [self.glass_surface, self.ui_material_snapshot.glass, self.sidebar_glass, self.topbar_glass];
+        let reflections: [crate::panel::PanelValues; 4] = std::array::from_fn(|slot| self.element_values(3000 + slot as u64));
+        let global_reflection = self.element_values(0);
         for (slot, appearance) in style.appearances.iter_mut().enumerate() {
             let v = self.element_values(3000 + slot as u64);
             let color = v.glass_color.map(pion_ui::color::srgb_to_linear);
@@ -1420,14 +1451,18 @@ impl Renderer {
             // style uniforms and chat always reads the global values.
             viewport: [optics.frame.size.0, optics.frame.size.1, chat_count,
                 if chat_count != 0 { (self.scene.materials.len() - 4) as u32 } else { 0 }],
-            look: [self.exposure_ev.exp2(), 0.0, 0.0, 0.0],
+            look: [self.exposure_ev.exp2(), self.element_values(3001).light_attenuation,
+                global_reflection.reflection_exposure, global_reflection.reflection_attenuation],
+            background: reflections.map(|v| v.reflection_exposure),
             // Bits 0/1/2: manual sRGB, display-referred SDR, native hard pixel art.
             counts: [self.scene.primitives.len() as u32, 0, 0,
                 u32::from(!self.config.format.is_srgb()) | (image_mode << 1) | (u32::from(hard_pixels) << 2)],
             reserved0: [self.chat_coating(), chat_optical],
-            quality: [0.0, 0.0, self.sharpen, aa[0]],
+            quality: [reflections[3].reflection_attenuation,
+                self.chat_viewport_height.unwrap_or(optics.frame.size.1 as f32 / self.options.render_scale), self.sharpen, aa[0]],
             reserved1: chat_extra,
-            reserved2: [self.blur_quality as f32, 0.0, 0.0, 0.0],
+            reserved2: [self.blur_quality as f32, reflections[0].reflection_attenuation,
+                reflections[1].reflection_attenuation, reflections[2].reflection_attenuation],
             post: [0.0, aa[1], aa[2], aa[3]],
             glass_optics: [crate::ui_style::dispersion_ior_delta(self.glass_dispersion), foreground_id as f32,
                 if foreground_id != 0 { self.foreground_transcript_sigma() } else { 0.0 }, transcript_frost as u32 as f32],

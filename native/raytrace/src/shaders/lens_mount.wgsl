@@ -41,13 +41,55 @@ fn lens_topbar_plane(light: UiLight) -> f32 {
     return min(raised, max(seat + light.shape.w, overlap_z));
 }
 
+// Place a flush underline on the inner lip of the measured lower bevel.
+// Both optical and direct paths consume this same finite source geometry.
+fn lens_topbar_source_raise() -> f32 {
+    let index = ui_style.indices.y;
+    if (index >= min(u.counts.x,arrayLength(&primitives))) { return 0.0; }
+    let bar = primitives[index];
+    if (!lens_registered(bar,3u)) { return 0.0; }
+    return lens_shape(bar).edge;
+}
+
+fn lens_mounted_light(light: UiLight) -> UiLight {
+    if (light.shape.x != 2.25) { return light; }
+    let index = ui_style.indices.y;
+    if (index >= min(u.counts.x,arrayLength(&primitives))) { return light; }
+    let bar = primitives[index];
+    if (!lens_registered(bar,3u)) { return light; }
+    let bottom = bar.a.y - bar.b.y;
+    let tie = 4.7683716e-7 * max(1.0,abs(bar.a.y) + bar.b.y);
+    if (abs(light.params.y - bottom) > tie) { return light; }
+    let rise = lens_shape(bar).edge;
+    var mounted = light;
+    mounted.position += vec4f(0.0,rise,0.0,rise);
+    mounted.params += vec4f(0.0,rise,0.0,rise);
+    return mounted;
+}
+
 // Shared by direct visibility and the lightweight reflected source lobe.
 fn direct_light_plane(light: UiLight) -> f32 {
+    if (light.shape.x == 2.5) { return -light.shape.y; }
     if (ui_light_kind(light) == 2.0 && light.shape.y < 0.0 && ui_style.appearances[0].extra.z == 1.0) {
         let index = lens_source.base.x;
         if (index < min(u.counts.x,arrayLength(&primitives))) {
             let p = primitives[index];
             if (lens_registered(p,0u)) { return lens_corner_mount_plane(light,p.a.z+p.b.z); }
+        }
+    }
+    if (light.shape.x == 2.25) {
+        let index = ui_style.indices.y;
+        if (index < min(u.counts.x,arrayLength(&primitives))) {
+            let indices = vec4u(lens_source.base.x,ui_material.indices.x,ui_style.indices.xy);
+            joined = lens_join(indices,min(u.counts.x,arrayLength(&primitives)));
+            let bar = lens_panel(index,3u);
+            if (lens_registered(bar,3u)) {
+                // Clear the real front as well as the lower roll. Seating on
+                // the depressed lip puts the source below the inner face and
+                // removes its mirror when the bevel grows.
+                let shape = lens_shape(bar);
+                return bar.a.z + shape.half_size.z + 0.25 * light.shape.w;
+            }
         }
     }
     if (ui_is_trapezoid(light) && light.position.w > 0.0) {

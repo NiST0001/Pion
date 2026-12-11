@@ -335,9 +335,13 @@ describe('capability Bridge control rejection receipts', () => {
     await h.save()
     await h.waitApply()
     expect(h.backend.capability?.appliedRevision).toBe(1)
-    expect(h.client.newSession).not.toHaveBeenCalled()
-    expect(h.client.switchSession).toHaveBeenCalledTimes(1)
-    expect(h.client.prompt).not.toHaveBeenCalled()
+    expect(h.client.newSession).toHaveBeenCalledTimes(1)
+    expect(h.client.switchSession).not.toHaveBeenCalled()
+    expect(h.backend.client).toBe(client)
+    expect(h.backend.capability?.state).toBe('applied')
+    expect(h.state.model).toEqual({ provider: 'exact-provider', id: 'exact-model' })
+    expect(h.state.thinkingLevel).toBe('high')
+    expect(h.client.prompt).toHaveBeenCalledExactlyOnceWith('/plan exit')
   })
 
   it('does not lock the project after the SDK rejects an empty idle compaction', async () => {

@@ -2,7 +2,8 @@
 // Finite light geometry used by the deterministic lens.
 struct UiMaterial { position: vec4f, shape: vec4f, indices: vec4u }
 // shape.y is radius for discs/rings. Capsules: 0 uniform; negative = uniform
-// 3000 bracket with a maximum Z rise; 1 legacy fade, (0,1) graded ratio, 2 graded to zero.
+// 3000 bracket with a maximum Z rise; kind 2.5 instead stores negated actual plane Z.
+// 1 legacy fade, (0,1) graded ratio, 2 graded to zero.
 // Kinds 3 and 4 (sharp/rounded trapezoid): position.z is the bottom
 // half-width, shape.y the top half-width, shape.z the half-height. +Y is top.
 // position.w is the sharp lamp's stand-off or the rounded lamp's signed
@@ -18,7 +19,7 @@ struct UiLight { position: vec4f, shape: vec4f, color: vec4f, params: vec4f }
 // A quarter-kind tags a bottom-edge source without consuming geometry/profile lanes.
 fn ui_light_kind(light: UiLight) -> f32 { return floor(light.shape.x); }
 fn ui_light_emits_toward(light: UiLight, receiver_xy: vec2f) -> bool {
-    if (fract(light.shape.x) == 0.0) { return true; }
+    if (fract(light.shape.x) != 0.25) { return true; }
     var bottom = light.position.y-light.shape.z;
     if (ui_light_kind(light) == 2.0) {
         bottom = min(light.position.y,light.position.w)-0.5*light.shape.z;

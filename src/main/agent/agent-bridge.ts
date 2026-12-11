@@ -105,7 +105,6 @@ import { ensureNativeTaskExtension } from './task-planning'
 import { ensureNativePlanModeExtension } from './plan-mode'
 import { BackendPool } from './backend-pool'
 import { SessionListCache } from './session-list-cache'
-import { SessionTokenCache } from './session-token-cache'
 import { SessionDiscovery } from './session-discovery'
 import { readNativeMessageRevert, revertSessionMessage, type NativeMessageRevertProof } from './message-revert'
 import { publishSessionChild, type SessionPublicationFact } from './session-publication'
@@ -371,10 +370,8 @@ export class AgentBridge {
   private readonly yoloSessions = new Set<string>()
   private readonly sessionManagers = new Map<string, SessionManager>()
   private sessionListCache?: SessionListCache
-  private sessionTokenCache?: SessionTokenCache
   private sessionDiscovery?: SessionDiscovery
   private sessionListRevision = 0
-  private sessionListWindowEpoch = {}
   private readonly sessionManagerSignatures = new Map<string, string>()
   private readonly sessionCompletedListeners = new Set<SessionCompletedListener>()
   private readonly toolPermissionRequestedListeners = new Set<ToolPermissionRequestedListener>()
@@ -1306,7 +1303,6 @@ export class AgentBridge {
   }
 
   bind(win: AgentHostWindow): void {
-    this.sessionListWindowEpoch = {}
     this.win = win
     // bring a late-bound window up to date
     this.win.webContents.send(STATUS_CHANNEL, this.status)
@@ -1324,7 +1320,6 @@ export class AgentBridge {
   unbind(win: AgentHostWindow): void {
     if (this.win === win) {
 
-      this.sessionListWindowEpoch = {}
       this.win = null
     }
   }
@@ -1566,6 +1561,7 @@ export class AgentBridge {
     return this.hostServicesShutdown ??= Promise.resolve().then(async () => {
       const outcomes = await Promise.allSettled([
         this.toolPermissionStore.shutdown(), this.providerAuthService?.shutdown(),
+        this.sessionDiscovery?.drain(), this.sessionListCache?.drain(),
         ...(this.sessionCommandReads ?? [])
       ])
       const errors = outcomes.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
@@ -3802,6 +3798,7 @@ export class AgentBridge {
       cwd,
       args,
       env: { PI_CODING_AGENT_DIR: this.sdkPaths().agentDir,
+        PION_OWNED_PLAN_MODE_EXTENSION: args[args.indexOf('--extension') + 1],
         PION_TOOL_PERMISSION_CONFIG: this.toolPermissionStore.filePath,
         PION_SUBAGENT_SETTINGS_FILE: subagentSettingsFilePath(this.hostUserData()),
         PION_SUBAGENT_VIEW_NONCE: subagentViewNonce,
@@ -6296,7 +6293,7 @@ export class AgentBridge {
     check()
     return { assertCurrent: check, assertMutable: () => assertIdle(), read: () => {
       check()
-      return { backendId, mode: backend.modePrimed ?? null,
+      return { backendId, mode: this.readNativeModeFact(backend, this.sessionInfoSnapshots?.get(backend)?.info) ?? null,
         yolo: this.yoloSessions.has(backend.key), active: active() && this.sessionSelectionGeneration === selection }
     }, setPlan: enabled => mutate('plan', enabled), setYolo: enabled => mutate('yolo', enabled) }
   }
@@ -7251,6 +7248,10 @@ export class AgentBridge {
     return (this.sessionDiscovery ??= new SessionDiscovery(() => this.sdkPaths().agentDir)).list(cwd)
   }
 
+  streamSidebarMetadata(cwd: string): AsyncIterable<SessionMeta> {
+    return (this.sessionDiscovery ??= new SessionDiscovery(() => this.sdkPaths().agentDir)).stream(cwd)
+  }
+
   private async loadSessionList(directory: string): Promise<SessionMeta[]> {
     const sessions = await this.listSidebarMetadata(directory)
     const sidebarRevision = this.sessionListRevision = (this.sessionListRevision ?? 0) + 1
@@ -7260,24 +7261,8 @@ export class AgentBridge {
   async listSessions(cwd?: string): Promise<SessionMeta[]> {
     const dir = cwd ?? this.status.cwd
     if (!dir) return []
-    this.sessionListCache ??= new SessionListCache(directory => this.loadSessionList(directory), undefined, undefined, undefined, {
-      // Optional statistics must not delay the first usable session rows.
-      read: (session, directory) => (this.sessionTokenCache ??= new SessionTokenCache())
-        .read(session.path, { id: session.id, cwd: directory }),
-      capturePublish: (directory) => {
-        const win = this.win
-        const epoch = this.sessionListWindowEpoch
-        if (!win) return undefined
-        return (sessions) => {
-          if (this.win !== win || this.sessionListWindowEpoch !== epoch
-            || win.isDestroyed?.() || win.webContents.isDestroyed?.()) return
-          // The existing push protocol scopes nonempty lists by header cwd.
-          // Never send an ambiguous empty list or relabel another worktree.
-          if (!sessions.length || sessions.some((session) => session.projectCwd !== directory)) return
-          win.webContents.send(SESSIONS_CHANNEL, sessions)
-        }
-      }
-    })
+    // Discovery already collects optional totals in the same metadata scan.
+    this.sessionListCache ??= new SessionListCache(directory => this.loadSessionList(directory))
     return this.sessionListCache.list(dir)
   }
 
@@ -7492,35 +7477,8 @@ export class AgentBridge {
       // Binding can restore genuine unsent runs. Include that local queue view.
       info.queuedMessages = this.projectedQueueSnapshot(backend)
     }
-    if (resume && backend.modePrimed === undefined) {
-      // The first-party extension restores the active branch on session_start.
-      // Observe that branch on the actual client; never issue a /plan prompt.
-      // Missing source/history proof leaves mode.get null without changing the
-      // independently verified activation receipt.
-      try {
-        const capability = backend.capability
-        const epoch = capability?.epoch
-        const source = capability?.planCommandPath
-        if (capability && capability.noticeClient === client && backend.capabilityNoticeEpoch === epoch
-          && source && capability.commands && capabilityCommandFrom(capability.commands, 'plan', source)) {
-          const { entries, leafId } = await client.getEntries()
-          assertBackend()
-          if (backend.capability === capability && capability.epoch === epoch && backend.modePrimed === undefined) {
-            const marker = sessionBranch(entries, leafId).findLast(entry => entry.type === 'custom' && entry.customType === 'plan-mode-state')
-            const data = marker?.type === 'custom' ? marker.data as { enabled?: unknown } | null : null
-            if (!marker || typeof data?.enabled === 'boolean') {
-              const mode = data?.enabled === true ? 'plan' : 'build'
-              backend.modePrimed = mode
-              this.desiredModes.set(backend.key, mode)
-              // STATE was projected before this branch observation. Return the
-              // confirmed mode on that same activation receipt and cached info.
-              if (info.nativeControls) info.nativeControls.mode = mode
-            }
-          }
-        }
-      } catch { /* Optional mode observation; missing mode does not fail activation. */ }
-      assertBackend()
-    }
+    const mode = this.readNativeModeFact(backend, info)
+    if (info.nativeControls) info.nativeControls.mode = mode ?? null
     return info
   }
 
@@ -7802,10 +7760,19 @@ export class AgentBridge {
       ? this.overlayBackendSessionInfo(backend, persisted) : null
   }
 
+  private readNativeModeFact(backend: BackendRecord, state: Pick<SessionInfo, 'sessionId' | 'sessionFile'> | undefined) {
+    const fact = this.policyPipes.get(backend.client)?.readNativeMode()
+    if (!fact || !state || fact.cwd !== backend.cwd || fact.sessionPath !== backend.sessionPath
+      || fact.sessionPath !== state.sessionFile || fact.sessionId !== state.sessionId) return undefined
+    backend.modePrimed = fact.mode
+    this.desiredModes.set(backend.key, fact.mode)
+    return fact.mode
+  }
+
   private nativeSessionControls(backend: BackendRecord, state: Awaited<ReturnType<RpcClient['getState']>>) {
     if (this.host?.nativeScopedEvents !== true || !this.nativeBackendAvailable(backend)
       || state.sessionFile !== backend.sessionPath || !state.sessionId) return undefined
-    const mode = backend.modePrimed
+    const mode = this.readNativeModeFact(backend, state)
     const active = this.getActiveBackend() === backend && this.activeCwd === backend.cwd
       && this.activeSessionPath === backend.sessionPath
     return projectNativeSessionControls(mode, active, state)

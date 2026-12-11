@@ -1,7 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { spawn } from 'node:child_process'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { GIT_TIMEOUT_MS, MAX_GIT_OUTPUT } from './constants'
 
 export interface GitProcessOptions {
   input?: string | Buffer
@@ -30,29 +29,19 @@ function collectChild(
   return new Promise((resolvePromise, reject) => {
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
-    let bytes = 0
     let closed = false
     let failure: Error | undefined
     const recordError = (error: Error): void => {
       if (closed || failure) return
       failure = error
-      clearTimeout(timeout)
-      stdout.length = 0
-      stderr.length = 0
-      // A signal request leaves the operation pending until the actual close.
-      try { child.kill('SIGKILL') } catch { /* keep waiting for close */ }
     }
-    const timeout = setTimeout(() => {
+    const timeout = options.timeoutMs === undefined ? undefined : setTimeout(() => {
       recordError(new Error(`Git 命令超时：git ${args.join(' ')}`))
-    }, options.timeoutMs ?? GIT_TIMEOUT_MS)
+      // An explicit deadline requests a signal; actual close still owns settlement.
+      try { child.kill('SIGKILL') } catch { /* keep waiting for close */ }
+    }, options.timeoutMs)
     const collect = (chunks: Buffer[], chunk: Buffer): void => {
-      if (closed || failure) return
-      if (chunk.length > MAX_GIT_OUTPUT - bytes) {
-        recordError(new Error('Git 输出超过 32 MiB 限制，请缩小审查范围'))
-        return
-      }
-      bytes += chunk.length
-      chunks.push(chunk)
+      if (!closed) chunks.push(chunk)
     }
 
     child.stdout?.on('data', (chunk: Buffer) => collect(stdout, chunk))

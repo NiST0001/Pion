@@ -1,6 +1,7 @@
 import { basename, relative, resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { nativeTaskExtensionSource } from './task-planning'
+import { createNativePlanModeFactory } from './plan-mode'
 import { createNativeTaskReceipts } from './native-task-receipts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
@@ -67,6 +68,11 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       if (basename(path) === 'pion-native-task-extension.ts' && await readFile(path, 'utf8') === nativeTaskExtensionSource()) taskPaths.add(path)
     }
   }
+  // Composition metadata selects a generated CLI instance in this invocation.
+  // Workers may inherit the metadata while explicitly loading no Plan entry.
+  const ownedPlanPath = policy?.publishNativeMode && process.env.PION_OWNED_PLAN_MODE_EXTENSION
+    ? resolve(root, process.env.PION_OWNED_PLAN_MODE_EXTENSION) : undefined
+  const planPath = options.extensions.find(path => path === ownedPlanPath)
   let previousTasks: ReturnType<typeof createNativeTaskReceipts> | undefined
   const agentDir = getAgentDir()
   const sessionManager = options.sessionPath ? SessionManager.open(options.sessionPath) : SessionManager.create(root)
@@ -85,6 +91,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     const assertPolicyEpoch = () => { if (policyEpoch !== epoch) throw new Error('Permission runtime retired') }
     previousTasks?.retire()
     await policy?.publishNativeTasks?.(null)
+    await policy?.publishNativeMode?.(null)
     const scopedPolicy: PermissionRuntimeChannel | undefined = policy ? {
       async beginExecution(request) {
         assertPolicyEpoch()
@@ -109,6 +116,16 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     let models: ModelRuntime
     let capabilityPolicy: ReturnType<typeof createCapabilityPolicy> | undefined
     const runtimeId = randomUUID()
+    let modeRevision = 0
+    const planFactory = planPath ? createNativePlanModeFactory(async (mode, actualManager) => {
+      if (policyEpoch !== epoch || !parent || actualManager !== parent.sessionManager) return
+      if (mode === null) { await policy!.publishNativeMode!(null); return }
+      const manager = parent.sessionManager
+      const sessionPath = manager.getSessionFile()
+      if (!sessionPath) return
+      await policy!.publishNativeMode!({ runtimeId, revision: ++modeRevision, cwd: manager.getCwd(),
+        sessionPath, sessionId: manager.getSessionId(), mode })
+    }) : undefined
     const nativeTasks = taskPaths.size && policy ? createNativeTaskReceipts({ runtimeId, channel: policy,
       isCurrent: () => policyEpoch === epoch }) : undefined
     previousTasks = nativeTasks
@@ -160,13 +177,14 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
           skillsOverride: capabilityPolicy!.skillsOverride } : {}),
         // Filter resource entry points before their factories run. Mandatory host
         // safety/history extensions remain loaded even when their tool is off.
-        additionalExtensionPaths: [...options.extensions.filter(path => !taskPaths.has(path)), ...(resources?.extensionPaths ?? [])],
+        additionalExtensionPaths: [...options.extensions.filter(path => !taskPaths.has(path) && path !== planPath), ...(resources?.extensionPaths ?? [])],
         extensionFactories: [...(options.noExtensions ? [] : createPionNativeExtensions(mcpStatus, mcp ? {
           loadConfig: () => mcp.config,
           registrations: (entries) => applyCapabilityMcpRegistrations(entries, preferences, cwd), closeBarrier: nativeClose
         } : undefined)), ...(!capabilityPolicy ? [loadout.capture] : []),
           ...(options.noExtensions ? [] : [{ name: 'pion-subagents', factory: subagents.extension }]),
           ...(!capabilityPolicy ? [loadout.declarations] : []), mcpStatus.extension,
+          ...(planFactory ? [{ name: 'pion-owned-plan-mode', factory: planFactory }] : []),
           ...(capabilityPolicy ? [capabilityPolicy.extension] : []), { name: 'pion-message-identities', factory: identities.extension },
           { name: 'pion-conversation-timing', factory: timing.extension },
           ...(nativeTasks ? [{ name: 'pion-owned-task-planning', factory: nativeTasks.extension }] : [])]

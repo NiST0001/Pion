@@ -1,4 +1,5 @@
 import { PassThrough } from 'node:stream'
+import * as historyTransfer from '../../../../src/host/native/conversation/history-transfer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AGENT_FRAME_BYTES, serveAgentPipe } from '../../../../src/host/agent-pipe'
 import { AGENT_HELLO, type AgentRequest } from '../../../../src/shared/desktop-protocol/agent'
@@ -94,6 +95,72 @@ function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryP
 }
 
 describe('fixed native history transfer over session.history.page', () => {
+  it('streams a complete large tool without raw hashes, then lazily compares a changed snapshot', async () => {
+    const body = 'large tool output '.repeat(100_000)
+    const f = fixture([row('u1', null), row('a1', 'u1', 'assistant', [toolCall('call')]),
+      toolResult('r1', 'a1', 'call', [{ type: 'text', text: body }])])
+    const hashes = vi.spyOn(historyTransfer, 'scanHistoryFingerprints')
+    let first = await f.first(null, null)
+    expect(hashes).not.toHaveBeenCalled()
+    while (!first.transfer!.done) {
+      first = await f.next(first, { limit: null })
+    }
+    const output = display(first).value.page.entries.at(-1)!.message[NATIVE_TOOL_OUTPUT] as { text: string }
+    expect(output.text === body).toBe(true)
+    delivered(first)
+    expect(hashes).not.toHaveBeenCalled()
+    f.snapshot.sourceRevision = 'changed-tool'
+    const result = f.snapshot.branch[2]!
+    if (result.type !== 'message' || result.message.role !== 'toolResult') throw new Error('Expected result')
+    result.message.content = [{ type: 'text', text: `${body}changed` }]
+    let changed = await f.first(first.sourceRevision, null)
+    expect(hashes).toHaveBeenCalled()
+    expect(changed.transfer).toMatchObject({ baseRevision: first.sourceRevision, prefix: 0 })
+    while (!changed.transfer!.done) changed = await f.next(changed, { limit: null })
+    const nextOutput = display(changed).value.page.entries.at(-1)!.message[NATIVE_TOOL_OUTPUT] as { text: string }
+    expect(nextOutput.text === `${body}changed`).toBe(true)
+  })
+
+  it('reuses the actual immutable snapshot without building comparison hashes', async () => {
+    const f = fixture([row('u1', null), row('a1', 'u1', 'assistant', 'answer')])
+    f.source.mockResolvedValue({ ...f.snapshot, immutableEntries: true })
+    const hashes = vi.spyOn(historyTransfer, 'scanHistoryFingerprints')
+    const first = await f.first()
+    delivered(first)
+    const unchanged = await f.first(first.sourceRevision)
+    expect(unchanged.transfer).toMatchObject({ baseRevision: first.sourceRevision, prefix: 2, done: true })
+    expect(hashes).not.toHaveBeenCalled()
+  })
+
+  it('retires the same immutable snapshot base when its selected-image authority changes', async () => {
+    let selected = true
+    const assertSelected = () => { if (!selected) throw new Error('retired selection') }
+    const f = fixture([row('u1', null)], { assertSelected })
+    f.source.mockResolvedValue({ ...f.snapshot, immutableEntries: true })
+    const first = await f.first()
+    delivered(first)
+    selected = false
+    const fresh = await f.reader.page({ target, before: null, sourceRevision: null, limit: null,
+      transfer: { snapshotId: null, offset: 0, baseRevision: first.sourceRevision }
+    }, () => {}, { assertSelected: () => {} }) as NativeHistoryPageResponse
+    expect(fresh.transfer).toMatchObject({ baseRevision: null, prefix: 0, next: 1, done: true })
+  })
+
+  it('compares a replacement privacy context even when immutable physical entries are shared', async () => {
+    const user = row('u1', null, 'user', 'original')
+    const f = fixture([user])
+    const source = { ...f.snapshot, immutableEntries: true as const,
+      contextEntries: [user] as NativeHistorySourceSnapshot['branch'] }
+    f.source.mockResolvedValue(source)
+    const first = await f.first()
+    delivered(first)
+    const hidden = { ...user, message: { ...user.message, redacted: true } }
+    f.source.mockResolvedValue({ ...source, contextEntries: [hidden] as NativeHistorySourceSnapshot['branch'] })
+    const changed = await f.first(first.sourceRevision)
+    expect(changed.transfer).toMatchObject({ baseRevision: first.sourceRevision, prefix: 0, done: true })
+    expect(display(changed).value.page.entries[0]).not.toHaveProperty('message')
+  })
+
   it('returns 41 SDK context slots before indexing, then pages landmarks and selected body from the same frozen branch', async () => {
     const old = row('old', null)
     const readOldBody = vi.fn(() => 'old text')
@@ -709,6 +776,8 @@ describe('fixed native history transfer over session.history.page', () => {
   it('pins text-only roots and cuts the comparison base on a fresh mode change in either direction', async () => {
     const image = { type: 'image', mimeType: 'image/jpeg', data: 'YWJj' }
     const f = fixture([row('u1', null), row('u2', 'u1', 'user', [image])])
+    // Exercise mode changes against the exact same cached Snapshot object.
+    f.source.mockResolvedValue({ ...f.snapshot, immutableEntries: true })
     const text = await f.first(null, 1)
     const media = { assertSelected: vi.fn() }
     const last = await f.next(text, {}, media)

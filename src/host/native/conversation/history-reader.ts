@@ -212,7 +212,7 @@ const textImageSource: HistoryImageSource = { blocked: false, edited: new Set() 
 type MediaMode = 'text' | 'selected' | 'selected-helper'
 interface HistoryTransfer {
   mode: MediaMode; publication: HistoryPublication
-  key: string; id: string; snapshot: Snapshot; fingerprints?: string[]
+  key: string; id: string; snapshot: Snapshot
   readonly assistantImagePrivacy: HistoryAssistantImagePrivacy
   pendingRow?: { index: number; row: EncodedHistoryRow }
   baseRevision: string | null; prefix: number; next: number
@@ -220,7 +220,7 @@ interface HistoryTransfer {
 }
 
 interface CompletedTransfer {
-  key: string; sourceRevision: string; fingerprints: string[]; mode: MediaMode; publication: HistoryPublication
+  key: string; sourceRevision: string; snapshot: Snapshot; mode: MediaMode; publication: HistoryPublication
 }
 interface HistoryCompletion { key?: string; base?: CompletedTransfer; pending?: object }
 function rememberLast(completion: HistoryCompletion, candidate: CompletedTransfer): void {
@@ -374,12 +374,21 @@ export class NativeHistoryReader {
           this.transfer = state
           return response
         }
-        const { fingerprints, branch } = await this.fingerprints(snapshot, mode, current, checkpoint)
-        state.fingerprints = fingerprints
         const previous = this.completion.base
         let base = previous?.key === key && previous.mode === mode && request.baseRevision === previous.sourceRevision
           && previous.publication.reusable() ? previous : undefined
-        let prefix = base ? await batchHistory(scanHistoryPrefix(base.fingerprints, fingerprints, branch), checkpoint) : 0
+        let prefix = 0
+        if (base) {
+          // Matching mode and the base's current publication guards above also
+          // apply to identity reuse. Context changes get a distinct Snapshot.
+          // Only a delivered base needs raw comparison evidence on refresh.
+          if (base.snapshot === snapshot) prefix = snapshot.branch.length
+          else {
+            const previous = await this.fingerprints(base.snapshot, mode, current, checkpoint)
+            const next = await this.fingerprints(snapshot, mode, current, checkpoint)
+            prefix = await batchHistory(scanHistoryPrefix(previous.fingerprints, next.fingerprints, next.branch), checkpoint)
+          }
+        }
         current()
         // A final write may retire the base while the prefix scan yields.
         if (base && (this.completion.base !== base || !base.publication.reusable())) { base = undefined; prefix = 0 }
@@ -415,10 +424,6 @@ export class NativeHistoryReader {
       chunkGuard()
     }
     current()
-    // The context packet only pins the SDK graph. Derive the complete branch
-    // now, after the peer has received its first display.
-    const fingerprints = state.fingerprints ?? (await this.fingerprints(state.snapshot, state.mode, current, historyCheckpoint(current))).fingerprints
-    current()
     const { response, pendingRow } = await this.projectRange(state.snapshot, p, offset,
       Math.min(state.snapshot.branch.length, offset + (p.limit ?? state.snapshot.branch.length)), current, images,
       state, undefined, chunkGuard)
@@ -426,11 +431,10 @@ export class NativeHistoryReader {
     if (request.snapshotId !== null) state.publication.accept(check, images?.assertSelected)
     historyPublications.set(response, state.publication)
     state.next = response.page.end
-    state.fingerprints = fingerprints
     state.pendingRow = pendingRow
     if (response.transfer!.done) {
       // A queued or dropped final reply leaves the last delivered base intact.
-      rememberLast(this.completion, { key, sourceRevision: state.snapshot.sourceRevision, fingerprints,
+      rememberLast(this.completion, { key, sourceRevision: state.snapshot.sourceRevision, snapshot: state.snapshot,
         mode: state.mode, publication: state.publication })
       this.transfer = undefined
     }

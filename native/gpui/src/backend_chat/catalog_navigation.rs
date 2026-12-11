@@ -212,7 +212,7 @@ impl BackendChat {
         // retains exact selection, trust/policy and real runtime ownership.
         self.explicit_open = flight.resume.then_some(next.revision);
         if let Err(error) = self.read_missing_gates() { self.error = Some(error); }
-        let _ = self.refresh_state();
+        if !flight.resume { let _ = self.refresh_state(); }
         self.start_initial_history();
         // This target came from the read-only catalog. A scoped GET is still
         // needed to grant ordinary row authority; known routes bypass this lane.
@@ -336,6 +336,19 @@ mod tests {
         assert_eq!(chat.route_catalog_revision(), revision + 1);
         assert!(chat.ordinary_catalog_route(&target("/start", "a")).is_none());
         assert_eq!(chat.route(), Some(b.as_str()));
+    }
+
+    #[test]
+    fn explicit_catalog_selection_leaves_runtime_sample_to_resume() {
+        let mut chat = blank();
+        let wire = super::super::history_load_tests::TestWire::default();
+        chat.history_test_wire = Some(wire.clone());
+        let flight = reserve(&mut chat, target("/other", "second"), 1);
+        chat.commit_catalog_open(&flight).unwrap();
+        assert_eq!(chat.explicit_open, Some(flight.next.revision));
+        assert!(chat.state_ticket.is_none());
+        assert!(wire.borrow().iter().all(|(method, _, _)|
+            !matches!(method, Method::State | Method::ConversationResume | Method::ConversationSend)));
     }
 
     #[test]

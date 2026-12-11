@@ -10,6 +10,14 @@ pub const UI_GOLD_SRGB: u32 = 0xff9e40;
 
 const UI_LIGHT_GPU_LIMIT: f32 = 1.0e20;
 const UI_EMITTER_PLANE_Z: f32 = 0.495;
+const COMPOSER_CORNER_MAX_STANDOFF_PX: f32 = 120.0;
+
+/// Shared corner bracket plane, halfway toward the UI plane with a logical-pixel rise cap.
+pub fn corner_light_plane(front: f32, viewport_height: f32) -> f32 {
+    let rise = (COMPOSER_CORNER_MAX_STANDOFF_PX / viewport_height)
+        .min(0.5 * (UI_EMITTER_PLANE_Z - front).max(0.));
+    UI_EMITTER_PLANE_Z.min(front + rise)
+}
 
 /// A layout-owned coloured emitter, in logical pixels and linear RGB.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +28,8 @@ pub enum UiLightShape {
     UpwardRoundedTrapezoid { top_width: f32, bottom_width: f32, height: f32, radius: f32 },
     Ring { radius: f32, stroke: f32 },
     Segment { end: [f32; 2], stroke: f32 },
+    /// Uniform capsule on an explicit positive world-Z emitting plane.
+    MountedSegment { end: [f32; 2], stroke: f32, plane_z: f32, clip: Option<[f32; 4]> },
     /// Uniform capsule on a bracket above the 3000 chamfer. Clip only its emitting area.
     ComposerCorner { end: [f32; 2], stroke: f32, clip: Option<[f32; 4]> },
     /// Same capsule geometry, with radiance fading to zero at the end cap.
@@ -59,14 +69,33 @@ pub(crate) struct GpuUiLight {
     /// two lanes are bottom half-width and either stand-off (sharp) or fillet
     /// radius (rounded; positive for the topbar mount, negative otherwise).
     position: [f32; 4],
-    /// Integer kind plus an optional 0.25 upward emission tag; radius/segment profile/trapezoid top half-width,
-    /// stroke/trapezoid half-height, and reciprocal logical viewport height.
-    /// Negative capsule profile = uniform composer corner; magnitude caps its stand-off in world Z.
+    /// Integer kind plus 0.25 upward emission or 0.5 explicit segment-plane tag;
+    /// radius/segment profile/trapezoid top half-width, stroke/trapezoid half-height,
+    /// and reciprocal logical viewport height. Negative capsule profile is uniform:
+    /// kind 2 caps composer stand-off; kind 2.5 stores the negated actual world Z.
     shape: [f32; 4],
     /// Linear RGB and power.
     color: [f32; 4],
     /// World XY minimum and maximum of the visible source, used for culling and clipping.
     params: [f32; 4],
+}
+
+/// Append sixteen attenuation scalars per 64-byte block after the real lights.
+pub(crate) fn light_storage_blocks(count: usize) -> Option<usize> {
+    count.checked_add(count / 16 + usize::from(count % 16 != 0))
+}
+
+pub(crate) fn append_light_attenuations(lights: &mut Vec<GpuUiLight>, attenuations: &[f32]) {
+    for chunk in attenuations.chunks(16) {
+        let mut lanes = [0.0; 16];
+        lanes[..chunk.len()].copy_from_slice(chunk);
+        lights.push(GpuUiLight {
+            position: lanes[0..4].try_into().unwrap(),
+            shape: lanes[4..8].try_into().unwrap(),
+            color: lanes[8..12].try_into().unwrap(),
+            params: lanes[12..16].try_into().unwrap(),
+        });
+    }
 }
 
 /// Bounds for the exact effective GPU light table. Resolve spans and small
@@ -110,9 +139,6 @@ impl UiLightSpans {
 }
 
 impl UiLight {
-    // The shader seats the lamp on the registered front. Its rise is at most
-    // half the remaining height to the shared plane, capped in logical pixels.
-    const COMPOSER_CORNER_MAX_STANDOFF_PX: f32 = 120.0;
     const TOPBAR_TAB_ID: u64 = 9000;
     const TOPBAR_TAB_HEIGHT: f32 = 5.5;
     const TOPBAR_TAB_CORNER_RADIUS: f32 = 0.8;
@@ -249,14 +275,17 @@ impl UiLight {
             }
             UiLightShape::Segment { end, stroke } | UiLightShape::FadedSegment { end, stroke }
             | UiLightShape::GradedSegment { end, stroke, .. }
-            | UiLightShape::ComposerCorner { end, stroke, clip: None } => {
+            | UiLightShape::ComposerCorner { end, stroke, clip: None }
+            | UiLightShape::MountedSegment { end, stroke, clip: None, .. } => {
                 let r = stroke * 0.5;
                 let [ex, ey] = end;
                 let [l, t, h, b] = [x.min(ex) - r, y.min(ey) - r, x.max(ex) + r, y.max(ey) + r];
                 if h <= left || l >= right || b <= top || t >= bottom { return None; }
                 if l >= left && h <= right && t >= top && b <= bottom { return self.gpu().ok().map(|_| self); }
                 if !Self::capsule_intersects_clip(self.center, end, r, clip) { return None; }
-                if matches!(self.shape, UiLightShape::ComposerCorner { .. }) {
+                if let UiLightShape::MountedSegment { plane_z, .. } = self.shape {
+                    UiLightShape::MountedSegment { end, stroke, plane_z, clip: Some(clip) }
+                } else if matches!(self.shape, UiLightShape::ComposerCorner { .. }) {
                     UiLightShape::ComposerCorner { end, stroke, clip: Some(clip) }
                 } else if let UiLightShape::GradedSegment { end_ratio, .. } = self.shape {
                     UiLightShape::ClippedGradedSegment { end, stroke, end_ratio, clip }
@@ -321,6 +350,17 @@ impl UiLight {
     }
 
     pub(crate) fn gpu(self) -> Result<GpuUiLight, String> {
+        if let UiLightShape::MountedSegment { end, stroke, plane_z, clip } = self.shape {
+            if !plane_z.is_finite() || plane_z <= 0.0 { return Err("invalid UI light plane".into()); }
+            let shape = match clip {
+                Some(clip) => UiLightShape::ClippedSegment { end, stroke, faded: false, clip },
+                None => UiLightShape::Segment { end, stroke },
+            };
+            let mut gpu = Self { shape, ..self }.gpu()?;
+            gpu.shape[0] = 2.5;
+            gpu.shape[1] = -plane_z;
+            return Ok(gpu);
+        }
         if let Some(light) = self.unrestricted_upward() {
             let mut gpu = light.gpu()?;
             // Fractional kind bit preserves the 64-byte ABI and every geometric lane.
@@ -363,7 +403,7 @@ impl UiLight {
             UiLightShape::Segment { end, stroke } | UiLightShape::FadedSegment { end, stroke }
                 if end.into_iter().all(f32::is_finite) && stroke.is_finite() && stroke > 0.0 && end != self.center => {
                     let profile = if matches!(self.shape, UiLightShape::ComposerCorner { .. }) {
-                        -Self::COMPOSER_CORNER_MAX_STANDOFF_PX / h
+                        -COMPOSER_CORNER_MAX_STANDOFF_PX / h
                     } else if matches!(shape, UiLightShape::FadedSegment { .. }) { 1.0 } else { 0.0 };
                     (2.0, world(end), profile, stroke / h)
                 }
@@ -514,6 +554,23 @@ mod tests {
         assert_eq!(UiLight { id: 9044, ..segment }.gpu().unwrap().shape[0], 2.);
     }
     use super::*;
+
+    #[test]
+    fn attenuation_metadata_spans_sixteen_lanes_after_real_lights() {
+        for count in [0usize, 1, 15, 16, 17, 33] {
+            let lamp = UiLight::topbar_tab(80.0, [10.0, 20.0], [160.0, 120.0], 40.0).unwrap().gpu().unwrap();
+            let mut packed = vec![lamp; count];
+            let values: Vec<_> = (0..count).map(|i| i as f32 + 0.25).collect();
+            append_light_attenuations(&mut packed, &values);
+            assert_eq!(packed.len(), light_storage_blocks(count).unwrap());
+            for (id, expected) in values.iter().enumerate() {
+                let lanes: &[f32] = bytemuck::cast_slice(&packed[count + id / 16..count + id / 16 + 1]);
+                assert_eq!(lanes[id % 16], *expected);
+            }
+            assert_eq!(std::mem::size_of::<GpuUiLight>(), 64);
+        }
+        assert_eq!(light_storage_blocks(usize::MAX), None);
+    }
 
     #[test]
     fn resolve_spans_keep_disabled_slots_and_use_effective_clip_bounds() {

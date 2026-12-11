@@ -516,7 +516,7 @@ impl BackendChat {
         // Bridge verifies the exact saved session and its active branch. A
         // settled State or history read failure does not pin an explicit open.
         self.selected_on_host() && self.admission.ready() && self.session_path().is_some()
-            && (!self.saved_runtime_active() || self.runtime_mode.is_none()) && self.state_ticket.is_none()
+            && (!self.saved_runtime_active() || self.runtime_mode.is_none())
             && !self.runtime_rpc_in_flight() && !self.trust_pending_for_project()
     }
     pub fn resume_pending(&self) -> bool {
@@ -723,9 +723,9 @@ impl BackendChat {
 
     fn arm_row_open(&mut self) {
         if self.resume_pending() { return; }
-        // mode.get only reads the Bridge cache. Once its original read settles,
-        // an explicit reselect can reobserve SDK mode through the same Resume.
-        if self.saved_runtime_active() && (self.runtime_mode.is_some() || self.mode_ticket.is_some()) { return; }
+        // A missing mode can be reobserved by an explicit Resume. The earlier
+        // cache read keeps its wire request without delaying this click.
+        if self.saved_runtime_active() && self.runtime_mode.is_some() { return; }
         self.explicit_open = Some(self.revision);
         self.error = None;
         if self.selected_on_host() {
@@ -1261,6 +1261,9 @@ impl BackendChat {
         let scope = self.selection().ok_or("no selected session")?;
         let params = json!({"target": scope.target.wire(scope.revision)});
         let ticket = self.query(Method::ConversationResume, params)?;
+        // Resume supplies its own authoritative runtime sample. Earlier display
+        // reads keep their wire ownership, without adopting pre-activation facts.
+        self.state_ticket = None;
         self.explicit_open = None;
         self.runtime_absent = false;
         self.expected_resume_backend = None;

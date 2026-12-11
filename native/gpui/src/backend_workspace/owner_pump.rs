@@ -72,6 +72,9 @@ impl Workspace {
             self.recheck_markdown_link(history_input_allowed, content, window, cx);
             self.markdown_link_event(&event);
             changed |= self.project_catalog.observe(&event);
+            // A settled page frees the existing single slot immediately. The
+            // guardian's shared wake schedules this turn without a 25ms/page wait.
+            changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.interactive());
             self.catalog_navigation_tick(catalog_input_allowed, content, window, cx);
             self.catalog_navigation_event(&event, catalog_input_allowed, cx);
             if self.terminal.update(cx, |pane, cx| pane.owner_event(&event, cx)) { continue; }
@@ -318,7 +321,7 @@ impl Workspace {
         let output = self.media.drive(&mut self.owner.borrow_mut(), &self.chat.tickets(), current.as_ref());
         if let Some(output) = output { self.adopt_media_event(output, paste_allowed, content, window, cx); changed = true; }
         changed |= media_was_busy && !self.media.is_busy();
-        changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.active && self.chat.interactive());
+        changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.interactive());
         if self.active && self.chat.interactive() && self.chat.has_workspace() {
             let tickets = self.chat.tickets();
             if self.draft_catalog.tick(&mut self.owner.borrow_mut(), &tickets).is_err() {
@@ -326,7 +329,9 @@ impl Workspace {
                 changed = true;
             }
         }
-        if history_input_allowed && window.is_window_active() { changed |= self.chat.advance_row_open(); }
+        // The row click already passed input/IME admission. Its accepted
+        // activation follows the selected owner even during temporary input pause.
+        changed |= self.chat.advance_row_open();
         changed |= self.reading.tick(&mut self.chat, content, history_visible, cx);
         changed |= self.prefetch_history_index(history_input_allowed && window.is_window_active(), content, cx);
         self.advance_slash_mode(history_input_allowed, content, window, cx);

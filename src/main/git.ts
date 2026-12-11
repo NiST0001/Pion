@@ -10,7 +10,7 @@ import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { BranchInfo } from '../shared/types'
-import { getReadonlyGitRunner, withReadonlyGitRunner, type ReadonlyGitRunner } from './git/process'
+import { getReadonlyGitRunner, runGitBuffer, withReadonlyGitRunner, type ReadonlyGitRunner } from './git/process'
 
 /** Original helpers remain legacy by default. Native composition owns all receipts. */
 export interface NativeWorktreeHooks {
@@ -129,23 +129,29 @@ export async function listBranchInfos(cwd: string): Promise<BranchInfo[]> {
   }
 }
 
+/** Facts from this lookup only; null means the exact cwd is outside the registry. */
+export type ProjectWorktreeRegistry = { output: string } | { error: unknown } | null
+export type ProjectWorktreeObserver = (projectCwd: string, registry: ProjectWorktreeRegistry) => void
+
 /** Project identity only; never use this to replace a backend's working directory. */
-export async function canonicalProjectCwd(cwd: string): Promise<string> {
+export async function canonicalProjectCwd(cwd: string, observe?: ProjectWorktreeObserver): Promise<string> {
+  let projectCwd = cwd
+  let registry: ProjectWorktreeRegistry
   try {
-    // Only fold an actual, live registered worktree, not a path-name convention
-    // or an arbitrary subdirectory. The branch-list fallback preserves cwd.
-    if (!existsSync(cwd)) return cwd
-    const branches = await listBranchInfos(cwd)
-    const main = branches.find((branch) => branch.isMain)
-    // Includes listBranchInfos' non-Git/error fallback: retain the exact record
-    // instead of normalizing a failed lookup into a different identity.
-    if (main && resolve(main.cwd) === resolve(cwd)) return cwd
-    const registered = branches.some((branch) => resolve(branch.cwd) === resolve(cwd))
-    if (registered && main && existsSync(main.cwd)) return main.cwd
-  } catch {
+    // The registry already identifies both the primary and linked worktrees.
+    // An ordinary subdirectory has no matching registry entry and stays exact.
+    const output = (await runGitBuffer(cwd, ['worktree', 'list', '--porcelain', '-z'])).toString('utf8')
+    const records = parseGitWorktrees(output)
+    const main = records[0]
+    const registered = records.some((record) => resolve(record.path) === resolve(cwd))
+    registry = output.endsWith('\0') && main && !registered ? null : { output }
+    if (registered && main && resolve(main.path) !== resolve(cwd) && existsSync(main.path)) projectCwd = main.path
+  } catch (error) {
     // Missing directories and unavailable Git must not erase project records.
+    registry = { error }
   }
-  return cwd
+  observe?.(projectCwd, registry)
+  return projectCwd
 }
 
 /** Rename the branch checked out by the requested worktree. */

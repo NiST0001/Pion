@@ -1867,6 +1867,8 @@ impl MainView {
         })
     }
 
+    pub(crate) fn history_header_offset(&self) -> Pixels { self.chat.transcript_offset().y }
+
     pub(crate) fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
         if self.topbar_inset == inset { return; }
         self.topbar_inset = inset;

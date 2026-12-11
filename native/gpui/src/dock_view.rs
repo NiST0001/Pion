@@ -25,6 +25,7 @@ pub(crate) const TERMINAL_PANE_KEYS: &str = "PionDockTerminal";
 const FULL: Rect = Rect { x: 0., y: 0., w: 1., h: 1. };
 const DIVIDER_RADIUS: f32 = 1.5;
 const CLOSE_ARROW_STROKE: f32 = 1.4;
+const CLOSE_ARROW_STANDOFF: f32 = 1.;
 // A small allowance for tessellation keeps the whole optical core in the opening.
 const CLOSE_ARROW_OPENING: f32 = CLOSE_ARROW_STROKE * 0.5 + 0.1;
 const CLOSE_ARROW_OUTLINE: f32 = 1.;
@@ -125,8 +126,8 @@ pub(crate) struct WorkspaceStyle {
     pub visible: bool,
     pub enabled: bool,
     pub reduced: bool,
-    /// Extra viewport at the top for single Chat or Settings. Dock targets
-    /// and split-fit calculations still use only the area below the bar.
+    /// Extra viewport above the dock for top-row Chat or Settings. Dock targets,
+    /// initial headers and split-fit calculations keep the area below the bar.
     pub topbar_inset: Pixels,
     /// Seconds since `GraphicsState.started`.
     pub now: f64,
@@ -176,6 +177,9 @@ pub(crate) fn workspace(
     let dividers = projection.dividers();
     divider_focus.retain(|path, _| dividers.iter().any(|d| d.path == *path));
     let split = !dividers.is_empty();
+    // Normalized pane and divider positions stay in the original dock area.
+    // Only the top Chat viewport grows upward through the chrome reservation.
+    let mut targets = div().absolute().inset_0().top(topbar_inset);
     let fg = rgb(if forced { 0xffffff } else { 0xe8f4f5 });
     let epoch = dock.close_epoch();
     // Keep siblings in tab-identity order, even when a drop changes model order.
@@ -184,15 +188,17 @@ pub(crate) fn workspace(
         let mut panel = pane(rect, tab).when(dock.profile(), |pane| {
             pane.role(Role::TabPanel).aria_label(tab.title())
         }).when(tab == TabId::Terminal, |pane| pane.key_context(TERMINAL_PANE_KEYS));
-        if split {
+        let extension = chat_extension(tab, rect, topbar_inset);
+        panel = panel.top(px(rect.seam_insets()[1][0]) - extension);
+        let mut header = split.then(|| {
             let title_ink = if forced || tab == focused { fg } else { rgb(0xb1c3c8) };
-            panel = panel.child(div()
-                .h(px(PANE_HEADER_HEIGHT)).flex_none().w_full().flex().items_center()
+            div().h(px(PANE_HEADER_HEIGHT)).flex_none().w_full().flex().items_center()
                 .px(px(10.)).overflow_hidden()
                 .when(forced, |d| d.bg(rgb(0x000000)))
                 .child(div().min_w(px(0.)).truncate().text_size(px(15.))
-                    .text_color(title_ink).child(tab.title())));
-        }
+                    .text_color(title_ink).child(tab.title()))
+        });
+        if extension == px(0.) { panel = panel.children(header.take()); }
         let element = match tab {
             TabId::Chat => Some(content.clone().into_any_element()),
             TabId::Memory | TabId::Status => Some(empty_page(tab, split, fg, forced, style.oneiron).into_any_element()),
@@ -202,7 +208,12 @@ pub(crate) fn workspace(
         panel = panel.child(body().child(element.unwrap_or_else(|| {
             div().p_4().text_color(fg).child("当前窗格不可用。").into_any_element()
         })));
-        area = area.child(place(rect).child(panel));
+        // The title shares the transcript's real scroll offset, so its leading
+        // reservation scrolls away without overlaying later message text.
+        if extension > px(0.) && let Some(header) = header {
+            panel = panel.child(scrolling_header(header, content.clone(), extension));
+        }
+        targets = targets.child(place(rect).child(panel));
     }
     // Leaf strips stop at the ancestor strip. Paint the ancestor last for
     // deterministic subpixel ownership where their outer edges meet.
@@ -213,8 +224,9 @@ pub(crate) fn workspace(
         for target in dock.close_targets(&projection, divider.path).into_iter().flatten() {
             strip = strip.child(close_button(divider.axis, target, epoch, style, dock, close_lights, cx));
         }
-        area = area.child(place(divider.rect).overflow_hidden().child(strip));
+        targets = targets.child(place(divider.rect).overflow_hidden().child(strip));
     }
+    area = area.child(targets);
     if let Some((rect, edge)) = dock.hint() {
         // The hint is normalized to the reserved dock area, not the
         // extended conversation viewport.
@@ -222,6 +234,26 @@ pub(crate) fn workspace(
             .child(preview(rect, edge, forced)));
     }
     area
+}
+
+fn scrolling_header(header: Div, content: Entity<MainView>, extension: Pixels) -> impl IntoElement {
+    canvas(move |bounds, window, cx| {
+        let mut title = header.into_any_element();
+        title.prepaint_as_root(bounds.origin + point(px(0.), content.read(cx).history_header_offset()),
+            bounds.size.map(gpui::AvailableSpace::Definite), window, cx);
+        title
+    }, |_, mut title, window, cx| title.paint(window, cx))
+        .absolute().left(px(0.)).top(extension).w_full().h(px(PANE_HEADER_HEIGHT))
+}
+
+fn chat_extension(tab: TabId, rect: Rect, topbar_inset: Pixels) -> Pixels {
+    if tab == TabId::Chat && rect.y == 0. { topbar_inset } else { px(0.) }
+}
+
+pub(crate) fn chat_topbar_inset(panels: &[(TabId, Rect)], topbar_inset: Pixels) -> Pixels {
+    let extension = panels.iter().find(|(tab, _)| *tab == TabId::Chat)
+        .map_or(px(0.), |&(tab, rect)| chat_extension(tab, rect, topbar_inset));
+    if extension > px(0.) && panels.len() > 1 { extension + px(PANE_HEADER_HEIGHT) } else { extension }
 }
 
 fn measure_workspace(dock: &DockHandle, glass: &DividerGlass, close_lights: &DockCloseLights,
@@ -352,7 +384,10 @@ fn close_arrow_lights(index: usize, axis: Axis, [a, tip, b]: [Point<Pixels>; 3],
             viewport: [viewport.width.into(), viewport.height.into()],
             color: [1., 0.035, 0.025],
             power: 1.1,
-            shape: UiLightShape::Segment { end: [end.x.into(), end.y.into()], stroke: CLOSE_ARROW_STROKE },
+            // Seat the source just above the divider's real front. The shared
+            // high UI plane displaces its mirror far across a narrow bevel.
+            shape: UiLightShape::MountedSegment { end: [end.x.into(), end.y.into()], stroke: CLOSE_ARROW_STROKE,
+                plane_z: pion_raytrace_lab::scene::GLASS_FRONT_Z + CLOSE_ARROW_STANDOFF / f32::from(viewport.height), clip: None },
         }.clipped_to(clips[side])
     })
 }
@@ -513,13 +548,29 @@ mod fade_tests {
                 assert_eq!(along(points[0]), along(points[2]));
                 let [a, b] = close_arrow_lights(1, axis, points, measure.viewport, measure.clip).map(Option::unwrap);
                 let clip = |light: UiLight| match light.shape {
-                    UiLightShape::ClippedSegment { clip, .. } => clip,
+                    UiLightShape::MountedSegment { clip: Some(clip), .. } => clip,
                     _ => panic!("expected clipped capsule arm"),
                 };
                 let (across, cut) = if axis == Axis::X { (1, f32::from(center.y)) } else { (0, f32::from(center.x)) };
                 assert_eq!([clip(a)[across + 2], clip(b)[across]], [cut; 2]);
                 assert_eq!(a.center, b.center);
                 assert_ne!(a.id, b.id);
+            }
+        }
+    }
+
+    #[test]
+    fn arrow_mount_stays_one_logical_pixel_above_the_divider_at_each_scale() {
+        for height in [400., 800., 1600.] {
+            let viewport = size(px(height * 1.5), px(height));
+            let clip = bounds(point(px(0.), px(0.)), viewport);
+            for axis in [Axis::X, Axis::Y] {
+                let points = close_arrow_points(point(px(100.), px(100.)), axis, false);
+                for light in close_arrow_lights(0, axis, points, viewport, clip).into_iter().flatten() {
+                    let UiLightShape::MountedSegment { plane_z, .. } = light.shape else { panic!("mounted arrow"); };
+                    let rise = (plane_z - pion_raytrace_lab::scene::GLASS_FRONT_Z) * height;
+                    assert!((rise - CLOSE_ARROW_STANDOFF).abs() < 0.0001);
+                }
             }
         }
     }
@@ -628,6 +679,20 @@ mod tests {
 
     const AREA: [f32; 2] = [1200., 640.];
 
+    #[test]
+    fn top_chat_keeps_scrollable_chrome_and_header_space_when_split() {
+        let single = DockLayout::default();
+        let side = single.preview(TabId::Memory, TabId::Chat, Edge::Right, AREA).unwrap();
+        let bottom = single.preview(TabId::Memory, TabId::Chat, Edge::Top, AREA).unwrap();
+        assert_eq!(chat_topbar_inset(&single.panels(), px(91.)), px(91.));
+        assert_eq!(chat_topbar_inset(&side.panels(), px(91.)), px(91. + PANE_HEADER_HEIGHT));
+        assert_eq!(chat_topbar_inset(&bottom.panels(), px(91.)), px(0.));
+        assert_eq!(chat_topbar_inset(&side.panels(), px(0.)), px(0.));
+        for (tab, rect) in side.panels() {
+            assert_eq!(chat_extension(tab, rect, px(91.)), px(if tab == TabId::Chat { 91. } else { 0. }));
+        }
+    }
+
     struct SplitFixture {
         dock: DockHandle,
         glass: DividerGlass,
@@ -635,6 +700,7 @@ mod tests {
         close_slots: Rc<Cell<[[Option<Bounds<Pixels>>; 2]; 2]>>,
         close_lights: DockCloseLights,
         collect: bool,
+        topbar_inset: Rc<Cell<Pixels>>,
     }
 
     impl Render for SplitFixture {
@@ -644,12 +710,15 @@ mod tests {
             self.close_slots.set([[None; 2]; 2]);
             // The headless platform is Hidden. Declare visible layout only for
             // measuring these prepaint bounds, with no input or GPU owner.
-            let mut area = div().absolute().left(px(100.)).top(px(91.))
-                .w(px(AREA[0])).h(px(AREA[1])).overflow_hidden()
-                .child(measure_workspace(&self.dock, &self.glass, &self.close_lights, cx.entity_id(), px(0.)));
+            let inset = self.topbar_inset.get();
+            let area = div().absolute().left(px(100.)).top(px(91.) - inset)
+                .w(px(AREA[0])).h(px(AREA[1]) + inset).overflow_hidden()
+                .child(measure_workspace(&self.dock, &self.glass, &self.close_lights, cx.entity_id(), inset));
+            let mut targets = div().absolute().inset_0().top(inset);
             for (i, (tab, rect)) in layout.panels().into_iter().enumerate() {
                 let panes = self.panes.clone();
-                area = area.child(place(rect).child(pane(rect, tab).child(canvas(move |b, _, _| {
+                targets = targets.child(place(rect).child(pane(rect, tab)
+                    .top(px(rect.seam_insets()[1][0]) - chat_extension(tab, rect, inset)).child(canvas(move |b, _, _| {
                     let mut slots = panes.get();
                     slots[i] = Some(b);
                     panes.set(slots);
@@ -666,9 +735,9 @@ mod tests {
                         slots.set(frame);
                     }, |_, _, _, _| {}).absolute().inset_0().size_full()));
                 }
-                area = area.child(place(divider.rect).overflow_hidden().child(strip));
+                targets = targets.child(place(divider.rect).overflow_hidden().child(strip));
             }
-            div().size_full().child(area)
+            div().size_full().child(area.child(targets))
         }
     }
 
@@ -685,12 +754,14 @@ mod tests {
             let panes = Rc::<Cell<_>>::default();
             let close_slots = Rc::<Cell<_>>::default();
             let close_lights = DockCloseLights::default();
+            let topbar_inset = Rc::new(Cell::new(px(0.)));
             let win = cx.open_window(WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1440.), px(800.))))),
                 ..Default::default()
             }, |_, cx| cx.new(|_| SplitFixture {
                 dock: dock.clone(), glass: glass.clone(), panes: panes.clone(),
                 close_slots: close_slots.clone(), close_lights: close_lights.clone(), collect: true,
+                topbar_inset: topbar_inset.clone(),
             })).unwrap();
             AnyWindowHandle::from(win).update(cx, |_, window, cx| {
                 let draw = |window: &mut Window, cx: &mut gpui::App| { window.refresh(); window.draw(cx).clear(cx); };
@@ -733,6 +804,22 @@ mod tests {
                 near(right_slot.center().y.into(), vertical.y + vertical.height * 0.5);
                 near(right_slot.size.width.into(), 12.);
                 near(top_slot.size.width.into(), 24.);
+                // Expanding the top Chat viewport leaves the retained dock,
+                // divider glass, close targets and lower/sibling panes in place.
+                let original_panes = panes.get();
+                let original_glass = glass.get();
+                let original_slots = close_slots.get();
+                topbar_inset.set(px(91.));
+                draw(window, cx);
+                let [extended, lower, sibling] = panes.get().map(Option::unwrap);
+                near(extended.top().into(), 0.);
+                near(extended.bottom().into(), first.bottom().into());
+                assert_eq!(Some(lower), original_panes[1]);
+                assert_eq!(Some(sibling), original_panes[2]);
+                assert_eq!(glass.get(), original_glass);
+                assert_eq!(close_slots.get(), original_slots);
+                topbar_inset.set(px(0.));
+                draw(window, cx);
                 // Insets and optical bounds move together when the ancestor resizes.
                 dock.restore(three.resized(1, 0.55, AREA).unwrap());
                 draw(window, cx);

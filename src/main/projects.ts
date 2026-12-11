@@ -1,6 +1,6 @@
 import { readFile, stat } from 'node:fs/promises'
-import { basename, isAbsolute, join, resolve } from 'node:path'
-import { canonicalProjectCwd } from './git'
+import { basename, join } from 'node:path'
+import { canonicalProjectCwd, type ProjectWorktreeObserver, type ProjectWorktreeRegistry } from './git'
 import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 import type { ProjectMeta } from '../shared/types'
 
@@ -26,20 +26,6 @@ export function parseProjects(value: unknown): ProjectMeta[] {
 
 const copyProjects = (records: ProjectMeta[]): ProjectMeta[] => records.map((project) => ({ ...project }))
 
-/** Bound subprocess fan-out while preserving record order in the projection. */
-async function projectOwners(records: ProjectMeta[]): Promise<string[]> {
-  const owners = new Array<string>(records.length)
-  let next = 0
-  const lookup = async (): Promise<void> => {
-    while (next < records.length) {
-      const index = next++
-      owners[index] = await canonicalProjectCwd(records[index].cwd)
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(4, records.length) }, lookup))
-  return owners
-}
-
 /**
  * Persistent project list (workspaces the user has opened).
  * Stored in the supplied userData directory as projects.json.
@@ -50,6 +36,7 @@ export class ProjectStore {
   private loading: Promise<ProjectMeta[]> | undefined
   private mutations: Promise<void> = Promise.resolve()
   private reads = new Set<Promise<unknown>>()
+  private ownerReads = new Map<string, Promise<{ cwd: string; registry: ProjectWorktreeRegistry }>>()
   private closed = false
 
   constructor(userData: string) {
@@ -96,14 +83,7 @@ export class ProjectStore {
   }
 
   list(): Promise<ProjectMeta[]> {
-    return this.read(async () => {
-      for (;;) {
-        const pending = this.mutations
-        await pending
-        const records = await this.readRecords()
-        if (pending === this.mutations) return copyProjects(records)
-      }
-    })
+    return this.read(async () => copyProjects(await this.readRecords()))
   }
 
   /** Native startup keeps the exact registered cwd (including legacy worktree
@@ -112,7 +92,6 @@ export class ProjectStore {
     const records = await this.list()
     records.sort((a, b) => b.lastUsedAt - a.lastUsedAt)
     for (const { cwd } of records) {
-      if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.length > 4096 || cwd.includes('\0')) continue
       try {
         if ((await stat(cwd)).isDirectory()) return cwd
       } catch (error) {
@@ -148,39 +127,51 @@ export class ProjectStore {
   }
 
   /** Read-only projection: old worktree records stay untouched on disk. */
-  listGrouped(): Promise<ProjectMeta[]> {
+  listGrouped(observe?: ProjectWorktreeObserver): Promise<ProjectMeta[]> {
     return this.read(async () => {
-      for (;;) {
-        const pending = this.mutations
-        await pending
-        const records = copyProjects(await this.readRecords())
-        const owners = await projectOwners(records)
-        // A mutation arriving during Git lookup invalidates this snapshot.
-        if (pending !== this.mutations) continue
-        const groups = new Map<string, { project: ProjectMeta; position: number; hasMain: boolean }>()
-        records.forEach((record, index) => {
-          const cwd = owners[index]
-          const isMain = record.cwd === cwd
-          const group = groups.get(cwd)
-          if (!group) {
-            groups.set(cwd, {
-              project: { ...record, cwd, name: isMain ? record.name : (basename(cwd) || cwd) },
-              position: index,
-              hasMain: isMain
-            })
-          } else {
-            if (isMain && !group.hasMain) {
-              group.project.name = record.name
-              group.position = index
-              group.hasMain = true
-            }
-            group.project.addedAt = Math.min(group.project.addedAt, record.addedAt)
-            group.project.lastUsedAt = Math.max(group.project.lastUsedAt, record.lastUsedAt)
+      const records = copyProjects(await this.readRecords())
+      const owners = await this.projectOwners(records, observe)
+      const groups = new Map<string, { project: ProjectMeta; position: number; hasMain: boolean }>()
+      records.forEach((record, index) => {
+        const cwd = owners[index]
+        const isMain = record.cwd === cwd
+        const group = groups.get(cwd)
+        if (!group) {
+          groups.set(cwd, {
+            project: { ...record, cwd, name: isMain ? record.name : (basename(cwd) || cwd) },
+            position: index,
+            hasMain: isMain
+          })
+        } else {
+          if (isMain && !group.hasMain) {
+            group.project.name = record.name
+            group.position = index
+            group.hasMain = true
           }
-        })
-        return [...groups.values()].sort((a, b) => a.position - b.position).map((group) => group.project)
-      }
+          group.project.addedAt = Math.min(group.project.addedAt, record.addedAt)
+          group.project.lastUsedAt = Math.max(group.project.lastUsedAt, record.lastUsedAt)
+        }
+      })
+      return [...groups.values()].sort((a, b) => a.position - b.position).map((group) => group.project)
     })
+  }
+
+  private async projectOwner(cwd: string, observe?: ProjectWorktreeObserver): Promise<string> {
+    let result = this.ownerReads.get(cwd)
+    if (!result) {
+      let facts!: { cwd: string; registry: ProjectWorktreeRegistry }
+      result = canonicalProjectCwd(cwd, (owner, registry) => { facts = { cwd: owner, registry } })
+        .then(() => facts)
+      this.ownerReads.set(cwd, result)
+      void result.then(() => this.ownerReads.delete(cwd), () => this.ownerReads.delete(cwd))
+    }
+    const facts = await result
+    observe?.(facts.cwd, facts.registry)
+    return facts.cwd
+  }
+
+  private projectOwners(records: ProjectMeta[], observe?: ProjectWorktreeObserver): Promise<string[]> {
+    return Promise.all(records.map(({ cwd }) => this.projectOwner(cwd, observe)))
   }
 
   /** Serialize lookup + persistence so slow Git cannot replay older mutations. */
@@ -201,10 +192,10 @@ export class ProjectStore {
 
   async touchCanonical(cwd: string): Promise<void> {
     await this.mutate(async () => {
-      const owner = await canonicalProjectCwd(cwd)
+      const owner = await this.projectOwner(cwd)
       const records = await this.readRecords()
       if (!records.some((project) => project.cwd === owner)) {
-        const owners = await projectOwners(records)
+        const owners = await this.projectOwners(records)
         const aliasIndex = owners.indexOf(owner)
         if (aliasIndex >= 0) {
           // Retain a worktree-only historical project's visible position when
@@ -222,9 +213,9 @@ export class ProjectStore {
 
   async removeCanonical(cwd: string): Promise<void> {
     await this.mutate(async () => {
-      const owner = await canonicalProjectCwd(cwd)
+      const owner = await this.projectOwner(cwd)
       const records = await this.readRecords()
-      const owners = await projectOwners(records)
+      const owners = await this.projectOwners(records)
       // Explicit removal deletes list metadata only, including hidden aliases;
       // unresolvable old paths remain independent records, never guessed away.
       await this.save(records.filter((project, index) => project.cwd !== cwd && owners[index] !== owner))

@@ -52,6 +52,7 @@ import { createNativeP4SessionsDomain } from './native/business/sessions'
 import { createNativeSessionRewind } from './native/business/session-rewind'
 import { createNativeP4UsageDomain } from './native/business/usage'
 import { ProjectStore } from '../main/projects'
+import type { ProjectWorktreeRegistry } from '../main/git'
 import { QuestionSettingsStore, questionSettingsFilePath } from '../main/question-settings'
 import { RunStore } from '../main/run-store'
 import { UsageLedger } from '../main/usage-ledger'
@@ -355,9 +356,16 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
   const nativeDisplay = new NativeDisplaySettingsStore(join(userData, 'pion-native-display.json'), undefined, () => nativeTheme.get())
   const draftStore = new NativeDraftStore(userData)
   const workspace = createNativeWorkspaceService({ projects })
+  let catalogWorktrees = new Map<string, ProjectWorktreeRegistry>()
   const projectCatalog = readOnly ? undefined : createNativeProjectCatalog({
-    listProjects: () => projects.listGrouped(), readWorktrees: readCatalogWorktrees,
-    listSessions: cwd => bridge.listSidebarMetadata(cwd)
+    listProjects: () => {
+      const snapshot = new Map<string, ProjectWorktreeRegistry>()
+      catalogWorktrees = snapshot
+      return projects.listGrouped((cwd, registry) => { snapshot.set(cwd, registry) })
+    },
+    readWorktrees: (cwd, guard) => readCatalogWorktrees(cwd, guard, catalogWorktrees.get(cwd)),
+    listSessions: cwd => bridge.listSidebarMetadata(cwd),
+    streamSessions: cwd => bridge.streamSidebarMetadata(cwd)
   })
   const assertProjectCatalog = () => {
     owner.assertCurrent()
@@ -870,7 +878,7 @@ export async function openAgentService(paths: AgentServicePaths, publish: AgentE
     const stopResults = await stopped
     await owner.drain()
     await conversation.shutdownExternalMutations()
-    const stores = await Promise.allSettled([...Array.from(remoteOperations, resource => resource.shutdown()), generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(), attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(), nativeReading.shutdown(), nativeDisplay.shutdown(), settleShared(() => nativeTheme.shutdown()), settleShared(() => bridge.shutdownServices()), settleShared(() => runStore.shutdown()), settleShared(() => settings.shutdown()),
+    const stores = await Promise.allSettled([projectCatalog?.drain(), ...Array.from(remoteOperations, resource => resource.shutdown()), generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(), attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(), nativeReading.shutdown(), nativeDisplay.shutdown(), settleShared(() => nativeTheme.shutdown()), settleShared(() => bridge.shutdownServices()), settleShared(() => runStore.shutdown()), settleShared(() => settings.shutdown()),
       catalog.shutdown(), settleShared(() => visibility.shutdown()), settleShared(() => capability.shutdown()), settleShared(() => questionSettings.shutdown()), settleShared(() => subagents.shutdown()), settleShared(() => organization.shutdown()), settleShared(() => projects.shutdown()), settleShared(() => ledger.flush())])
     const failures = [...stopResults, ...stores].flatMap(result => result.status === 'rejected' ? [result.reason] : [])
     try { projectCatalog?.assertClosed() } catch (error) { failures.push(error) }

@@ -2,6 +2,14 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { IMAGE_GENERATION_TOOL_NAME } from '../../shared/image-generation'
 import { PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../shared/capabilities'
+import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent'
+
+type PlanState = { version?: number; enabled?: boolean; toolsBeforePlanMode?: string[] }
+
+/** Compiled first-party factory; the callback stays in the composition closure. */
+export function createNativePlanModeFactory(publish: (mode: 'build' | 'plan' | null, manager: unknown) => Promise<void>): ExtensionFactory {
+  return pi => ownedPlanModeFactory(pi, PLAN_READ_ONLY_BUILTIN_TOOL_NAMES, IMAGE_GENERATION_TOOL_NAME, publish)
+}
 
 /** Materialize Pion's first-party read-only plan-mode extension. */
 export async function ensureNativePlanModeExtension(userData: string): Promise<string> {
@@ -20,9 +28,13 @@ export async function ensureNativePlanModeExtension(userData: string): Promise<s
 
 /** Exported for source-level regression tests without loading Electron. */
 export function nativePlanModeExtensionSource(): string {
-  return String.raw`const STATE_ENTRY_TYPE = "plan-mode-state";
-const READ_ONLY_TOOL_NAMES = ${JSON.stringify(PLAN_READ_ONLY_BUILTIN_TOOL_NAMES)};
-const DEFAULT_NORMAL_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell", "pion_task", "pion_ask_user", ${JSON.stringify(IMAGE_GENERATION_TOOL_NAME)}];
+  return `export default function (pi) { return (${ownedPlanModeFactory.toString()})(pi, ${JSON.stringify(PLAN_READ_ONLY_BUILTIN_TOOL_NAMES)}, ${JSON.stringify(IMAGE_GENERATION_TOOL_NAME)}); }\n`
+}
+
+function ownedPlanModeFactory(pi: ExtensionAPI, READ_ONLY_TOOL_NAMES: readonly string[], imageToolName: string,
+  publish?: (mode: 'build' | 'plan' | null, manager: unknown) => Promise<void>) {
+const STATE_ENTRY_TYPE = "plan-mode-state";
+const DEFAULT_NORMAL_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell", "pion_task", "pion_ask_user", imageToolName];
 const PLAN_COMMANDS = [
   { value: "start", label: "start", description: "进入只读计划模式" },
   { value: "exit", label: "exit", description: "退出计划模式并恢复构建工具" },
@@ -40,9 +52,8 @@ const PLAN_PROMPT = [
   "- 只有用户明确切换回构建模式并发送执行请求后，才可以开始实际修改。",
 ].join("\n");
 
-export default function (pi) {
   let enabled = false;
-  let toolsBeforePlanMode;
+  let toolsBeforePlanMode: string[] | undefined;
   let persistedState = JSON.stringify(stateSnapshot());
 
   function stateSnapshot() {
@@ -53,7 +64,7 @@ export default function (pi) {
     return new Set(pi.getAllTools().map((tool) => tool.name));
   }
 
-  function isReadOnlyBuiltInTool(name) {
+  function isReadOnlyBuiltInTool(name: string) {
     const tool = pi.getAllTools().find((candidate) => candidate.name === name);
     if (name === "pion_ask_user") return tool?.sourceInfo?.source === "sdk";
     return READ_ONLY_TOOL_NAMES.includes(name) && tool?.sourceInfo?.source === "builtin";
@@ -75,11 +86,11 @@ export default function (pi) {
 
   function restoreTools() {
     const previous = toolsBeforePlanMode;
-    toolsBeforePlanMode = undefined;
     // An explicit subset (including an empty one) must not reactivate hidden tools.
     const restored = previous ?? normalTools();
     const nativeAsk = isReadOnlyBuiltInTool("pion_ask_user") ? ["pion_ask_user"] : [];
     pi.setActiveTools([...new Set([...restored, ...nativeAsk])]);
+    toolsBeforePlanMode = undefined;
   }
 
   function persist() {
@@ -92,13 +103,13 @@ export default function (pi) {
     persistedState = serialized;
   }
 
-  function restore(ctx) {
+  function restore(ctx: ExtensionContext) {
     const wasEnabled = enabled;
     const capturedTools = toolsBeforePlanMode;
-    let restored;
+    let restored: PlanState | undefined;
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== "custom" || entry.customType !== STATE_ENTRY_TYPE) continue;
-      restored = entry.data;
+      restored = entry.data as PlanState;
     }
     enabled = restored?.enabled === true;
     toolsBeforePlanMode = Array.isArray(restored?.toolsBeforePlanMode)
@@ -116,20 +127,23 @@ export default function (pi) {
     }
   }
 
-  function setMode(nextEnabled, ctx) {
-    if (enabled === nextEnabled) {
-      ctx.ui.notify(nextEnabled ? "计划模式已经开启。" : "当前已经是构建模式。", "info");
-      return;
+  async function setMode(nextEnabled: boolean, ctx: ExtensionContext) {
+    const unchanged = enabled === nextEnabled;
+    try {
+      if (nextEnabled) enableTools();
+      else if (!unchanged || toolsBeforePlanMode !== undefined) restoreTools();
+      enabled = nextEnabled;
+      persist();
+    } catch (error) {
+      // Retire the old display fact without replacing the actual apply/save error.
+      try { await publish?.(null, ctx.sessionManager); } catch {}
+      throw error;
     }
-    enabled = nextEnabled;
-    if (enabled) {
-      enableTools();
-      ctx.ui.notify("计划模式已开启：仅允许只读资料收集，不会调用任务工具或修改文件。", "info");
-    } else {
-      restoreTools();
-      ctx.ui.notify("计划模式已关闭：构建工具已恢复。请确认方案后发送执行请求。", "info");
-    }
-    persist();
+    ctx.ui.notify(unchanged
+      ? (enabled ? "计划模式已经开启。" : "当前已经是构建模式。")
+      : (enabled ? "计划模式已开启：仅允许只读资料收集，不会调用任务工具或修改文件。"
+        : "计划模式已关闭：构建工具已恢复。请确认方案后发送执行请求。"), "info");
+    await publish?.(enabled ? 'plan' : 'build', ctx.sessionManager);
   }
 
   pi.registerCommand("plan", {
@@ -144,18 +158,18 @@ export default function (pi) {
     handler: async (args, ctx) => {
       const command = (args ?? "").trim().toLowerCase();
       if (command === "start") {
-        setMode(true, ctx);
+        await setMode(true, ctx);
         return;
       }
       if (command === "exit" || command === "off") {
-        setMode(false, ctx);
+        await setMode(false, ctx);
         return;
       }
       if (command !== "") {
         ctx.ui.notify("用法：/plan start 或 /plan exit。计划完成后请退出计划模式，再发送执行请求。", "warning");
         return;
       }
-      setMode(!enabled, ctx);
+      await setMode(!enabled, ctx);
     },
   });
 
@@ -181,20 +195,23 @@ export default function (pi) {
     return { systemPrompt: event.systemPrompt + "\n\n" + PLAN_PROMPT };
   });
 
-  pi.on("session_start", async (_event, ctx) => {
-    restore(ctx);
-    if (enabled) pi.setActiveTools(readOnlyTools());
-  });
+  async function restoreMode(ctx: ExtensionContext) {
+    try { restore(ctx); } catch (error) {
+      try { await publish?.(null, ctx.sessionManager); } catch {}
+      throw error;
+    }
+    await publish?.(enabled ? 'plan' : 'build', ctx.sessionManager);
+  }
 
-  pi.on("session_tree", async (_event, ctx) => {
-    restore(ctx);
-    if (enabled) pi.setActiveTools(readOnlyTools());
-  });
+  pi.on("session_start", async (_event, ctx) => { await restoreMode(ctx); });
+  pi.on("session_tree", async (_event, ctx) => { await restoreMode(ctx); });
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (_event, ctx) => {
     // An unchanged state must not advance the leaf merely because this
     // runtime is stopping (in particular before conversation-only undo).
-    persist();
+    // A reloaded factory receives its own callback; the retired one releases it.
+    try { persist(); } finally {
+      try { await publish?.(null, ctx.sessionManager); } finally { publish = undefined; }
+    }
   });
 }
-`}

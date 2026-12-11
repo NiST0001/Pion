@@ -40,6 +40,111 @@ fn early_rail_intent_survives_empty_body_remeasurement_and_focus_return() {
 }
 
 #[test]
+fn split_header_reads_the_actual_transcript_scroll_offset() {
+    const ROUTE: &str = "session:split-header";
+    with_backend_composer(|main, window, cx| {
+        main.update(cx, |view, cx| {
+            view.set_oneiron(true, false, window, cx);
+            view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+            view.set_topbar_inset(px(91. + crate::dock_view::PANE_HEADER_HEIGHT), cx);
+            view.set_backend_chat(ROUTE, (0..80).map(|i| BackendRow {
+                render_key: Some(i + 1), sdk_id: Some(format!("header-{i}")), latest_page: true,
+                user: i % 2 == 0, text: "A real scrolling transcript row.".into(),
+                message_time: None, turn_time: None, turn_files: None, user_images: None,
+                tool_group: None, reasoning_summary: None,
+            }).collect(), BackendHistory::Ready, String::new(), false, None);
+            view.chat.present_history_layout_for_test();
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scroll = main.read(cx).chat.history_scroll_for_test().expect("mounted transcript handle");
+        // The header's prepaint reads the physical handle, including a wheel
+        // update which has not caused a parent render yet.
+        for y in [0., -48., -160.] {
+            scroll.set_offset(point(px(0.), px(y)));
+            assert_eq!(main.read(cx).history_header_offset(), px(y));
+        }
+    });
+}
+
+/// Actual MainView -> gpui-base Root -> transcript/Composer/rail layout, with
+/// synthetic rows only. Headless stays Hidden/inactive: this verifies mounting
+/// and tracked range, and explicitly records the physical-input coverage gap.
+#[test]
+fn full_history_real_root_preserves_tracked_range_and_mounts_early_rail() {
+    const ROUTE: &str = "session:root-synthetic";
+    const USERS: usize = 663;
+    const ROWS: usize = USERS * 26;
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let frame = ChatFrameState::default();
+        let mut main = None;
+        let win = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds(
+            point(px(0.), px(0.)), size(px(900.), px(680.))))), ..Default::default() }, |window, cx| {
+            let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(),
+                Picker::default(), false, frame.clone()));
+            view.update(cx, |view, cx| {
+                // Only the pre-existing MainView/headless presentation seam;
+                // no viewport input_enabled/measuring/following flags are set.
+                view.headless_picker_input = Some(true);
+                view.enable_backend_composer(window, cx);
+                view.set_oneiron(true, false, window, cx);
+                view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+                view.set_topbar_inset(px(91.), cx);
+                view.set_history_input(Some(1), false, cx);
+                let rows = (0..ROWS).map(|i| BackendRow { render_key: Some(i as u64 + 1),
+                    latest_page: true, sdk_id: Some(format!("sdk-{i}")), user: i % 26 == 0,
+                    text: if i + 1 == ROWS { "Long synthetic answer line.\n\n".repeat(2048) }
+                        else { "Synthetic transcript row".into() },
+                    message_time: None, turn_time: None, turn_files: None, user_images: None,
+                    tool_group: None, reasoning_summary: None }).collect();
+                view.set_backend_chat(ROUTE, rows, BackendHistory::Ready, String::new(), false, None);
+                view.set_history_rail(Some(history_rail::Projection { selection: 1, ticket: 3, display_ticket: 3,
+                    index: Arc::new(HistoryIndex { landmarks: (0..USERS).map(|i| Landmark {
+                        entry_id: format!("sdk-{}", i * 26), entry_index: (i * 26) as u64,
+                        ordinal: i as u64 + 1, snippet: String::new(), message_timestamp: None,
+                    }).collect(), total: ROWS as u64, leaf_id: None, source_revision: "fixture".into() }),
+                    active: history_rail::ActiveEntry::Pending, busy: false, jump: Default::default() }));
+                view.chat.present_history_layout_for_test();
+            });
+            main = Some(view.clone());
+            cx.new(|cx| gpui_base::Root::new(view, window, cx))
+        }).unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let main = main.unwrap();
+            let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(cx); };
+            let start = std::time::Instant::now();
+            for _ in 0..4 { draw(window, cx); }
+            let handle = main.read(cx).chat.history_scroll_for_test().expect("Root mounted transcript");
+            assert!(handle.bounds().size.height > px(300.));
+            assert!(handle.max_offset().y > px(1_000_000.), "real tracked full-branch range");
+            let rail = main.update(cx, |view, cx| view.chat.history_navigation(
+                &crate::chat_view::ChatGlassFrame::new(false), false, false, cx.entity().downgrade())).unwrap();
+            assert_eq!((rail.gesture)(window, cx), main.read(cx).history_reading_gesture(ROUTE));
+            // Use the actual ScrollHandle to expose the long last row. Production
+            // visibility remains Hidden, so headless supplies no follow receipt.
+            handle.set_offset(point(px(0.), -handle.max_offset().y));
+            for _ in 0..4 { draw(window, cx); }
+            let before = handle.offset();
+            handle.set_offset(point(px(0.), before.y + px(192.)));
+            for _ in 0..4 { draw(window, cx); }
+            assert!(handle.offset().y > before.y + px(100.));
+            assert!(!frame.borrow().history_marks.is_empty(), "real Root prepaint mounted rail faces");
+            let gesture = main.read(cx).history_reading_gesture(ROUTE);
+            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                position: handle.bounds().center(), delta: ScrollDelta::Pixels(point(px(0.), px(192.))),
+                ..Default::default()
+            }), cx);
+            assert_eq!(main.read(cx).history_reading_gesture(ROUTE), gesture,
+                "hidden headless rejects physical input; this test supplies no physical-input receipt");
+            eprintln!("real-root-headless rows={ROWS} users={USERS} range={:?} faces={} elapsed_ms={}",
+                handle.max_offset().y, frame.borrow().history_marks.len(), start.elapsed().as_millis());
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
 #[ignore = "requires a private, active Wayland output named pion-history-test"]
 fn full_history_wheel_and_click_place_the_visible_sdk_user() {
     assert_eq!(std::env::var("WAYLAND_DISPLAY").as_deref(), Ok("pion-history-test"));

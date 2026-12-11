@@ -80,6 +80,8 @@ describe('ordinary SDK history source', () => {
       await expect(bridge.getSessionHistorySnapshot(path, rejected)).rejects.toThrow('selection retired')
       expect(io.stat).not.toHaveBeenCalled()
 
+      // A warm source waits for its ordinary freshness stat.
+      ;(bridge as unknown as { sessionManagers: Map<string, SessionManager> }).sessionManagers.set(path, manager as unknown as SessionManager)
       let selected = true
       const a = bridge.getSessionHistorySnapshot(path, () => { if (!selected) rejected() })
       const b = bridge.getSessionHistorySnapshot(path, () => {})
@@ -98,7 +100,7 @@ describe('ordinary SDK history source', () => {
       io.stat.mockResolvedValue(stamp)
       expect(await bridge.getSessionHistorySnapshot(path)).toBe(snapshot)
       expect(io.stat).toHaveBeenCalledTimes(2)
-      expect(io.statSync).not.toHaveBeenCalled()
+      expect(io.statSync).toHaveBeenCalledOnce()
       expect(manager.getEntries).toHaveBeenCalledOnce()
       expect(manager.getBranch).toHaveBeenCalledOnce()
       expect(manager.buildContextEntries).toHaveBeenCalledOnce()
@@ -112,7 +114,7 @@ describe('ordinary SDK history source', () => {
     } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset() }
   })
 
-  it.each([1, 2])('shares one pre-open v%s snapshot, then observes migration once before staying warm', async version => {
+  it.each([1, 2])('shares the successful v%s migration snapshot and stays warm', async version => {
     const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
     const sync = await vi.importActual<typeof import('node:fs')>('node:fs')
     const cwd = await mkdtemp(join(tmpdir(), 'pion-v1-history-'))
@@ -131,7 +133,8 @@ describe('ordinary SDK history source', () => {
       const second = bridge.getSessionHistorySnapshot(file)
       const snapshot = await first
       expect(await second).toBe(snapshot)
-      expect(io.stat).toHaveBeenCalledOnce()
+      expect(io.stat).not.toHaveBeenCalled()
+      expect(io.statSync).toHaveBeenCalledOnce()
       const saved = (await readFile(file, 'utf8')).trimEnd().split('\n').map(line => JSON.parse(line))
       expect(saved[0].version).toBe(CURRENT_SESSION_VERSION)
       expect(saved[1].id).toBe(snapshot.leafId)
@@ -139,11 +142,11 @@ describe('ordinary SDK history source', () => {
       expect(saved[1].message.role).toBe(version === 1 ? 'user' : 'custom')
       const migrated = await bridge.getSessionHistorySnapshot(file)
       expect(migrated.leafId).toBe(snapshot.leafId)
-      expect(migrated.sourceRevision).not.toBe(snapshot.sourceRevision)
+      expect(migrated).toBe(snapshot)
       expect(await bridge.getSessionHistorySnapshot(file)).toBe(migrated)
-      expect(io.stat).toHaveBeenCalledTimes(3)
-      expect(io.statSync).not.toHaveBeenCalled()
-      expect(open).toHaveBeenCalledTimes(2)
+      expect(io.stat).toHaveBeenCalledTimes(2)
+      expect(io.statSync).toHaveBeenCalledOnce()
+      expect(open).toHaveBeenCalledOnce()
     } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset(); await rm(cwd, { recursive: true, force: true }) }
   })
 
@@ -153,6 +156,8 @@ describe('ordinary SDK history source', () => {
     const file = join(cwd, 'session.jsonl')
     const bridge = makeBridge()
     const bridgeCache = bridge as unknown as { sessionManagers: Map<string, SessionManager> }
+    const sync = await vi.importActual<typeof import('node:fs')>('node:fs')
+    io.statSync.mockReset().mockImplementation(sync.statSync)
     const build = vi.spyOn(SessionManager.prototype, 'buildContextEntries')
     const branch = vi.spyOn(SessionManager.prototype, 'getBranch')
     io.stat.mockReset().mockImplementation(fs.stat)
@@ -172,7 +177,7 @@ describe('ordinary SDK history source', () => {
       const manager = bridgeCache.sessionManagers.get(file)!
       expect(branch).toHaveBeenCalledOnce()
       expect(build).toHaveBeenCalledOnce()
-      expect(build.mock.contexts[0]).toBe(manager)
+      expect(Object.getPrototypeOf(build.mock.contexts[0])).toBe(manager)
       expect(snapshot.branch.map(row => row.id)).toEqual(['old', 'kept', 'system', 'compact', 'edit', 'tail'])
       expect(snapshot.contextEntries.map(row => row.id)).toEqual(['compact', 'kept', 'edit', 'tail'])
       expect(snapshot.contextEntries[1]).toBe(snapshot.branch[1])
@@ -201,6 +206,8 @@ describe('ordinary SDK history source', () => {
     const open = vi.spyOn(SessionManager, 'open').mockReturnValue({ getSessionFile: () => path } as SessionManager)
     let finishStat!: (value: typeof stamp) => void
     io.stat.mockReset().mockImplementationOnce(() => new Promise(resolve => { finishStat = resolve }))
+    io.statSync.mockReset().mockReturnValue(stamp)
+    internals.sessionManagers.set(path, {} as SessionManager)
     try {
       const pending = bridge.getSessionHistorySnapshot(path)
       if (timing === 'before-stat-return') internals.forgetRemovedSessionSource(path)
@@ -213,7 +220,7 @@ describe('ordinary SDK history source', () => {
     } finally { open.mockRestore(); io.stat.mockReset() }
   })
 
-  it('never labels a parsed manager with a write that happened during SDK open', async () => {
+  it('refreshes a successful cached open after a later external append', async () => {
     const bridge = makeBridge()
     const makeManager = (rows: SessionEntry[]) => ({ getSessionFile: () => path, getHeader: () => ({ id: 'session' }),
       getEntries: () => [...rows], getBranch: () => [...rows], buildContextEntries: () => [...rows],
@@ -222,20 +229,18 @@ describe('ordinary SDK history source', () => {
     const after = makeManager([user(), user('appended', 'user')])
     io.stat.mockReset().mockResolvedValue(stamp)
     const grown = { ...stamp, size: stamp.size + 100n, mtimeNs: stamp.mtimeNs + 1n }
-    io.statSync.mockReset().mockReturnValue(grown)
-    const open = vi.spyOn(SessionManager, 'open').mockReturnValue(after).mockImplementationOnce(() => {
-      // A separate runtime can append after readFileSync and before parsing ends.
-      io.stat.mockResolvedValue(grown)
-      return before
-    })
+    io.statSync.mockReset().mockReturnValue(stamp)
+    const open = vi.spyOn(SessionManager, 'open').mockReturnValue(after).mockReturnValueOnce(before)
     try {
       const first = await bridge.getSessionHistorySnapshot(path)
+      io.stat.mockResolvedValue(grown)
+      io.statSync.mockReturnValue(grown)
       const second = await bridge.getSessionHistorySnapshot(path)
       expect([first.leafId, second.leafId]).toEqual(['user', 'appended'])
       expect(second.sourceRevision).not.toBe(first.sourceRevision)
       expect(await bridge.getSessionHistorySnapshot(path)).toBe(second)
       expect(open).toHaveBeenCalledTimes(2)
-      expect(io.statSync).not.toHaveBeenCalled()
+      expect(io.statSync).toHaveBeenCalledTimes(2)
     } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset() }
   })
 
@@ -254,7 +259,8 @@ describe('ordinary SDK history source', () => {
     }
     const open = vi.spyOn(SessionManager, 'open')
     io.stat.mockReset().mockImplementation(fs.stat)
-    io.statSync.mockReset()
+    const sync = await vi.importActual<typeof import('node:fs')>('node:fs')
+    io.statSync.mockReset().mockImplementation(sync.statSync)
     const save = (path: string, id: string) => writeFile(path, [
       { type: 'session', version: CURRENT_SESSION_VERSION, cwd, id, timestamp: user().timestamp }, user(id)
     ].map(value => JSON.stringify(value)).join('\n') + '\n')
@@ -278,7 +284,7 @@ describe('ordinary SDK history source', () => {
       expect(caches.sessionManagers.get(b)).toBe(bManager)
       expect(await bridge.getSessionHistorySnapshot(b)).toBe(bSnapshot)
       expect(open).toHaveBeenCalledTimes(3)
-      expect(io.statSync).not.toHaveBeenCalled()
+      expect(io.statSync).toHaveBeenCalledTimes(3)
     } finally { open.mockRestore(); io.stat.mockReset(); io.statSync.mockReset(); await rm(cwd, { recursive: true, force: true }) }
   })
 

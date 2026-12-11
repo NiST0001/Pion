@@ -383,7 +383,7 @@ fn publish_reply(tx:&SyncSender<ClientEvent>,method:AgentMethod,event:ClientEven
     history_wake:Option<&HistoryWakeSender>,closing:&AtomicBool)->bool {
     if !publish(tx,event) {return false;}
     // Hints never carry a receipt or affect backpressure, pending or close.
-    if method==AgentMethod::HistoryPage && !closing.load(Ordering::SeqCst)
+    if matches!(method,AgentMethod::HistoryPage | AgentMethod::ProjectCatalog) && !closing.load(Ordering::SeqCst)
         && let Some(wake)=history_wake {wake.signal();}
     true
 }
@@ -737,6 +737,26 @@ mod tests {
         assert!(matches!(events.try_recv(),Ok(ClientEvent::Rejected {ticket:7})));
         wake.notifier().notify();
         assert!(!wake.queued.load(Ordering::Acquire));
+    }
+    #[test]
+    fn thousand_catalog_receipts_reuse_the_owner_wake_without_timer_ticks() {
+        let (tx, events) = mpsc::sync_channel(1);
+        let (wake, hints) = HistoryWakeSender::channel();
+        let closing = AtomicBool::new(false);
+        for ticket in 1..=1000 {
+            let method = AgentMethod::ProjectCatalog;
+            let reply = Response { connection_epoch: 3, ticket, id: ticket, method, result: Ok(Value::Null) };
+            assert!(publish_reply(&tx, method, ClientEvent::Response(reply), Some(&wake), &closing));
+            assert!(hints.try_recv(), "page {ticket} must wake the existing pump");
+            assert!(matches!(events.try_recv(), Ok(ClientEvent::Response(r)) if r.ticket == ticket));
+            assert!(!hints.try_recv());
+        }
+        assert!(publish_reply(&tx, AgentMethod::ProjectCatalog, ClientEvent::Rejected { ticket: 1001 }, Some(&wake), &closing));
+        assert!(hints.try_recv());
+        assert!(matches!(events.try_recv(), Ok(ClientEvent::Rejected { ticket: 1001 })));
+        closing.store(true, Ordering::SeqCst);
+        assert!(publish_reply(&tx, AgentMethod::ProjectCatalog, ClientEvent::Rejected { ticket: 1002 }, Some(&wake), &closing));
+        assert!(!hints.try_recv());
     }
     #[test]
     fn history_wake_coalesces_concurrent_wire_and_workers() {

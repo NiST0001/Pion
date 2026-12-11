@@ -125,6 +125,31 @@ mod tests {
     }
 
     #[test]
+    fn card_and_composer_corners_share_mount_geometry_gain_and_clipping() {
+        let face = rect(40., 10., 200., 60.);
+        let card = CardFace::new(face);
+        for (height, rise_px) in [(720., 72.), (1080., 108.), (1440., 120.)] {
+            let viewport = size(px(1920.), px(height));
+            for gain in [0., 0.5, 1.] {
+                for clip in [face, rect(40., 14., 25., 10.), rect(40., 20., 200., 40.)] {
+                    let card_lights: Vec<_> = card.corner_lights(0, clip, viewport, gain, 1.).collect();
+                    let composer_lights: Vec<_> = crate::controls::orange_corner_lights(
+                        face, card.cut, clip, viewport, CORNER_LIGHT_BASE, gain,
+                    ).collect();
+                    assert_eq!(card_lights, composer_lights);
+                    for light in card_lights {
+                        let UiLightShape::MountedSegment { plane_z, .. } = light.shape else {
+                            panic!("corner light must use the shared explicit mount");
+                        };
+                        assert!(((plane_z - pion_raytrace_lab::scene::GLASS_FRONT_Z)
+                            * height - rise_px).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn four_finite_corners_share_the_face_and_keep_geometry_through_fade_and_clip() {
         let face = rect(40., 10., 200., 60.);
         let card = CardFace::new(face);
@@ -137,8 +162,11 @@ mod tests {
             assert_eq!(light.id, CORNER_LIGHT_BASE + i as u64);
             assert_eq!(light.center, a);
             assert_eq!(light.power, CORNER_POWER);
-            assert!(matches!(light.shape, UiLightShape::ClippedSegment { end, clip, faded: false, .. }
-                if end == b && clip == clip_rect(face)));
+            assert!(matches!(light.shape, UiLightShape::MountedSegment {
+                end, stroke, plane_z, clip: Some(clip),
+            } if end == b && stroke == 1.8 && clip == clip_rect(face)
+                && plane_z == pion_raytrace_lab::ui_material::corner_light_plane(
+                    pion_raytrace_lab::scene::GLASS_FRONT_Z, 800.)));
         }
 
         // Mid-fade: scroller/disclosure crop one chamfer, leaving all other
@@ -151,8 +179,22 @@ mod tests {
         assert_eq!(light.center, ends[0].0);
         assert_eq!(light.color, selected[0].color);
         assert_eq!(light.power, CORNER_POWER * 0.5 * 0.38);
-        assert!(matches!(light.shape, UiLightShape::ClippedSegment { end, clip, faded: false, .. }
-            if end == ends[0].1 && clip == [40., 14., 65., 24.]));
+        assert!(matches!(light.shape, UiLightShape::MountedSegment {
+            end, stroke, plane_z, clip: Some(clip),
+        } if end == ends[0].1 && stroke == 1.8 && clip == [40., 14., 65., 24.]
+            && plane_z == pion_raytrace_lab::ui_material::corner_light_plane(
+                pion_raytrace_lab::scene::GLASS_FRONT_Z, 800.)));
+        let resized: Vec<_> = card.corner_lights(0, clip, size(px(600.), px(400.)), 0.5, 0.).collect();
+        assert_eq!(resized.len(), 1);
+        assert_eq!(resized[0].id, light.id);
+        assert_eq!(resized[0].center, light.center);
+        assert_eq!(resized[0].power, light.power);
+        assert_eq!(resized[0].viewport, [600., 400.]);
+        assert!(matches!(resized[0].shape, UiLightShape::MountedSegment {
+            end, stroke, plane_z, clip: Some(clip),
+        } if end == ends[0].1 && stroke == 1.8 && clip == [40., 14., 65., 24.]
+            && plane_z == pion_raytrace_lab::ui_material::corner_light_plane(
+                pion_raytrace_lab::scene::GLASS_FRONT_Z, 400.)));
         assert_eq!(card.corner_lights(0, clip, viewport, 0., 1.).count(), 0);
         let middle = card.visible_clip(rect(40., 20., 200., 40.)).unwrap();
         assert_eq!(card.corner_lights(0, middle, viewport, 1., 1.).count(), 0);

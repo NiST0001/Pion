@@ -35,6 +35,7 @@ struct Probe {
 }
 struct Flight {
     probe: Arc<Mutex<Probe>>,
+    completed_at: Arc<Mutex<Option<Instant>>>,
     finished: mpsc::Receiver<()>,
 }
 impl Flight {
@@ -70,7 +71,7 @@ fn fixture(case: &str, run: impl FnOnce(&mut BackendChat, &mpsc::Receiver<Flight
     let root = root.canonicalize().unwrap();
     fs::write(root.join("case"), case).unwrap();
     let entry = root.join("peer.cjs");
-    fs::write(&entry, PEER).unwrap();
+    fs::write(&entry, if case.starts_with("pipeline") { include_str!("history_pipeline_peer.cjs") } else { PEER }).unwrap();
     let paths = ReadOnlyPaths {
         node, entry: entry.clone(), runtime_entry: entry, user_data: root.join("home"),
         sdk_agent_dir: root.join("sdk"), catalog_coding_root: None, catalog_ai_root: None,
@@ -94,7 +95,8 @@ fn fixture(case: &str, run: impl FnOnce(&mut BackendChat, &mpsc::Receiver<Flight
     chat.set_history_async_executor(move |mut task| {
         let (done, finished) = mpsc::channel();
         let probe = Arc::new(Mutex::new(Probe::default()));
-        assert!(started.send(Flight { probe: probe.clone(), finished }).is_ok());
+        let completed_at = Arc::new(Mutex::new(None));
+        assert!(started.send(Flight { probe: probe.clone(), completed_at: completed_at.clone(), finished }).is_ok());
         executor.spawn(async move {
             poll_fn(|cx| {
                 let check = {
@@ -106,6 +108,7 @@ fn fixture(case: &str, run: impl FnOnce(&mut BackendChat, &mpsc::Receiver<Flight
                 if let Some(check) = check { let _ = check.send(result.is_pending()); }
                 result
             }).await;
+            *completed_at.lock().unwrap() = Some(Instant::now());
             probe.lock().unwrap().waker = None;
             let _ = done.send(());
         }).detach();
@@ -311,6 +314,9 @@ fn malformed_terminal_index_page_leaves_context_and_full_body_read_intact() {
         assert_index(full);
     });
 }
+
+#[path = "history_pipeline_tests.rs"]
+mod pipeline;
 
 const PEER: &str = r#"
 const assert = require('node:assert/strict');

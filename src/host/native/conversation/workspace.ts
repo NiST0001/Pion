@@ -1,6 +1,5 @@
-import { isAbsolute, relative, resolve, sep } from 'node:path'
 import type { ProjectStore } from '../../../main/projects'
-import { parseGitWorktrees, runGit } from '../../../main/git'
+import { parseGitWorktrees, type ProjectWorktreeRegistry } from '../../../main/git'
 import { runGitBuffer } from '../../../main/git/process'
 import {
   parseNativeWorkspaceParams,
@@ -15,96 +14,51 @@ export interface NativeWorkspaceDependencies {
   projects: Pick<ProjectStore, 'listGrouped'>
 }
 
-function exactCwd(cwd: string): void {
-  if (!isAbsolute(cwd) || resolve(cwd) !== cwd || cwd.includes('\0')) {
-    throw new Error('Explicit canonical worktree cwd required')
-  }
-}
-
 /** Check the owner after both successful and failed actual completion. No race/timeout. */
 async function owned<T>(assertCurrent: NativeWorkspaceAssertCurrent, read: () => Promise<T>): Promise<T> {
   assertCurrent()
   try { return await read() } finally { assertCurrent() }
 }
 
-/**
- * GitService currently has no directory API. Reuse main/git's actual NUL registry
- * parser/runner, avoiding listBranchInfos' error-to-main fallback and any file scan.
- * Detached HEAD remains detached. No fetch, status, checkout or config writes.
- */
 type WorkspaceLookupMethod = Exclude<NativeWorkspaceMethod, 'project.catalog'>
-const workspaceGit = (cwd: string, argv: string[]) => runGit(cwd, argv, { trim: false })
-
-async function readWorktreeRoot(cwd: string, assertCurrent: NativeWorkspaceAssertCurrent, git: typeof workspaceGit) {
-  exactCwd(cwd)
-  const output = await owned(assertCurrent, () => git(cwd, ['rev-parse', '--show-toplevel']))
-  const root = output.replace(process.platform === 'win32' ? /\r?\n$/ : /\n$/, '')
-  exactCwd(root)
-  return root
-}
-
-async function readWorktreeRegistry(
-  params: NativeWorkspaceParameters['project.worktrees'], assertCurrent: NativeWorkspaceAssertCurrent, git: typeof workspaceGit
-): Promise<NativeWorkspaceResponses['project.worktrees']> {
-  const root = params.cwd
-  const output = await owned(assertCurrent, () => git(root, ['worktree', 'list', '--porcelain', '-z']))
-  // Successful empty/malformed output is an error too; preserve the caller's old UI.
-  if (!output.endsWith('\0')) throw new Error('Invalid Git worktree registry')
-  const records = parseGitWorktrees(output)
-  const seen = new Set<string>()
-  for (const record of records) {
-    exactCwd(record.path)
-    if (seen.has(record.path)) throw new Error('Ambiguous Git worktree registry')
-    seen.add(record.path)
-  }
-  if (!records[0] || !seen.has(root)) throw new Error('Requested worktree is not registered')
-  const projectCwd = records[0].path
-  assertCurrent()
-  return {
-    selectionRevision: params.selectionRevision, cwd: params.cwd, projectCwd,
-    worktrees: records.map(record => ({
-      cwd: record.path, projectCwd, isMain: record.path === projectCwd,
-      isCurrent: record.path === params.cwd,
-      ...(record.branch ? { gitBranch: record.branch } : {})
-    }))
-  }
-}
 
 /** Catalog uses the same registry semantics, with actual child/stdio close and
  * an explicit standalone outcome for registered directories outside a
  * worktree root, including ordinary projects inside a parent repository. */
-export async function readCatalogWorktrees(cwd: string, assertCurrent: NativeWorkspaceAssertCurrent) {
-  const noRepository = new Error('No Git repository for catalog cwd')
+export async function readCatalogWorktrees(
+  cwd: string, assertCurrent: NativeWorkspaceAssertCurrent, registry?: ProjectWorktreeRegistry
+) {
+  assertCurrent()
   try {
-    if (['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT',
-      'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM'].some(key => process.env[key] !== undefined)) {
-      throw new Error('Catalog Git discovery has environment overrides')
+    if (registry === null) return null
+    if (registry && 'error' in registry) throw registry.error
+    const output = registry ? registry.output : await owned(assertCurrent, async () => {
+      const bytes = await runGitBuffer(cwd, ['worktree', 'list', '--porcelain', '-z'], { env: {
+        LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0'
+      } })
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    })
+    if (!output.endsWith('\0')) throw new Error('Invalid Git worktree registry')
+    const records = parseGitWorktrees(output)
+    if (!records[0]) throw new Error('Invalid Git worktree registry')
+    // A registered subdirectory retains its own project/session bucket.
+    if (!records.some(record => record.path === cwd)) return null
+    const projectCwd = records[0].path
+    return {
+      selectionRevision: 1, cwd, projectCwd,
+      worktrees: records.map(record => ({
+        cwd: record.path, projectCwd, isMain: record.path === projectCwd,
+        isCurrent: record.path === cwd,
+        ...(record.branch ? { gitBranch: record.branch } : {})
+      }))
     }
-    const git = async (dir: string, argv: string[]) => {
-      try {
-        const output = await runGitBuffer(dir, argv, { env: {
-          LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0'
-        } })
-        return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(output)
-      } catch (error) {
-        if (argv[0] === 'rev-parse' && error instanceof Error
-          && (/^fatal: not a git repository \(or any (?:of the )?parent(?: directories)?\): \.git$/.test(error.message)
-            || (error.message.startsWith('fatal: not a git repository (or any parent up to mount point ')
-              && error.message.endsWith(')\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).')))) throw noRepository
-        throw error
-      }
-    }
-    const root = await readWorktreeRoot(cwd, assertCurrent, git)
-    if (root !== cwd) {
-      // Match ProjectStore: a registered subdirectory owns its own bucket.
-      // A Git root at an unrelated path is still a failed topology lookup.
-      const child = relative(root, cwd)
-      if (child && !isAbsolute(child) && child !== '..' && !child.startsWith(`..${sep}`)) return null
-      throw new Error('Requested cwd is not an exact Git worktree root')
-    }
-    return await readWorktreeRegistry({ cwd, selectionRevision: 1 }, assertCurrent, git)
   } catch (error) {
-    if (error === noRepository) return null
+    // canonicalProjectCwd's execFile error carries Git stderr separately.
+    const detail = error instanceof Error
+      ? ('stderr' in error && typeof error.stderr === 'string' ? error.stderr.trim() : error.message) : ''
+    if (/^fatal: not a git repository \(or any (?:of the )?parent(?: directories)?\): \.git$/.test(detail)
+      || (detail.startsWith('fatal: not a git repository (or any parent up to mount point ')
+        && detail.endsWith(')\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).'))) return null
     throw error
   }
 }
@@ -132,9 +86,9 @@ export function createNativeWorkspaceService({ projects }: NativeWorkspaceDepend
         }
       } else {
         const worktree = params as NativeWorkspaceParameters['project.worktrees']
-        const root = await readWorktreeRoot(worktree.cwd, assertCurrent, workspaceGit)
-        if (root !== worktree.cwd) throw new Error('Requested cwd is not an exact Git worktree root')
-        response = await readWorktreeRegistry(worktree, assertCurrent, workspaceGit)
+        const registry = await readCatalogWorktrees(worktree.cwd, assertCurrent)
+        if (!registry) throw new Error('Requested worktree is not registered')
+        response = { ...registry, selectionRevision: worktree.selectionRevision }
       }
       assertCurrent()
       return response as NativeWorkspaceResponses[M]

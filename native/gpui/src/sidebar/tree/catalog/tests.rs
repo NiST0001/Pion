@@ -50,6 +50,101 @@ fn row_key(tree: &Tree, query: &str, cwd: &str) -> SessionKey {
 }
 
 #[test]
+fn thousand_single_source_pages_do_linear_adoption_work() {
+    ADOPTION_WORK.with(|work| work.set((0, 0, 0)));
+    let mut catalog = ProjectCatalog::default();
+    let mut tree = Tree::demo();
+    for p in 0..1000 {
+        let cwd = format!("/fixture/source-{p}");
+        catalog.projects.push(CatalogProject { cwd: cwd.clone(), name: cwd.clone(),
+            branches: vec![branch(&cwd, "main", 1)], topology_unavailable: false });
+        let diff = CatalogDiff { projects: [p].into(), branches: [((p, 0), [0].into())].into(),
+            added_cwds: [cwd].into(), ..Default::default() };
+        assert!(tree.apply_project_catalog(&catalog, &Default::default(), Some(&diff)));
+    }
+    // Counters cover actual branch/row comparison visits and new route Rc allocations.
+    assert_eq!(ADOPTION_WORK.with(|work| work.get()), (1000, 1000, 1000));
+    let rows = &mut catalog.projects[0].branches[0].sessions;
+    rows[0].label = "updated existing row".into();
+    rows.push(CatalogSession { target: ConversationTarget { cwd: rows[0].target.cwd.clone(),
+        session_path: Some("/fixture/second.jsonl".into()), session_id: Some("second".into()) },
+        label: "new".into(), mtime: Some(2.), tokens: None });
+    let diff = CatalogDiff { branches: [((0, 0), [0, 1].into())].into(), ..Default::default() };
+    tree.apply_project_catalog(&catalog, &Default::default(), Some(&diff));
+    assert_eq!(tree.catalog.as_ref().unwrap().worktrees["/fixture/source-0"].sessions[0].name.as_ref(), "updated existing row");
+    assert_eq!(ADOPTION_WORK.with(|work| work.get()), (1001, 1002, 1001));
+    catalog.projects[0].branches[0].sessions.reverse();
+    catalog.projects[1].branches[0].sessions.clear();
+    tree.apply_project_catalog(&catalog, &Default::default(), Some(&CatalogDiff { reconcile: true, ..Default::default() }));
+    let worktree = &tree.catalog.as_ref().unwrap().worktrees["/fixture/source-0"];
+    assert_eq!(worktree.sessions[0].name.as_ref(), "new");
+    for (index, row) in worktree.sessions.iter().enumerate() {
+        let SessionKey::Backend { route, .. } = &row.key else { unreachable!() };
+        assert_eq!(worktree.entries[route].index, index);
+        assert!(tree.catalog_target(&row.key).is_some());
+    }
+    assert!(tree.catalog.as_ref().unwrap().worktrees["/fixture/source-1"].entries.is_empty());
+    assert_eq!(ADOPTION_WORK.with(|work| work.get()), (2001, 2002, 1001));
+}
+
+#[test]
+fn incremental_pages_retain_existing_keys_roots_and_branch_storage() {
+    ADOPTION_WORK.with(|work| work.set((0, 0, 0)));
+    let mut catalog = ProjectCatalog { projects: vec![CatalogProject { cwd: MAIN.into(), name: "Project".into(),
+        branches: vec![branch(MAIN, "main", 1), branch(LINKED, "feature", 2)], topology_unavailable: false }] };
+    let mut tree = Tree::demo();
+    tree.set_project_catalog(&catalog, &Default::default());
+    let catalog_tree = tree.catalog.as_ref().unwrap();
+    let root = catalog_tree.roots[0].cwd.clone();
+    let first = catalog_tree.worktrees[MAIN].sessions[0].clone();
+    let linked_storage = catalog_tree.worktrees[LINKED].sessions.as_ptr();
+    let linked_key = catalog_tree.worktrees[LINKED].sessions[0].key.clone();
+    tree.select(first.key.clone());
+    for count in 2..=1000 {
+        let index = count - 1;
+        catalog.projects[0].branches[0].sessions.push(CatalogSession {
+            target: ConversationTarget { cwd: MAIN.into(), session_path: Some(format!("{MAIN}/saved/{index}.jsonl")), session_id: Some(format!("sdk-{index}")) },
+            label: format!("Saved {index}"), mtime: Some(index as f64), tokens: Some(index as u64),
+        });
+        let diff = CatalogDiff { branches: [((0, 0), [index].into())].into(), ..Default::default() };
+        assert!(tree.apply_project_catalog(&catalog, &Default::default(), Some(&diff)));
+        let current = tree.catalog.as_ref().unwrap();
+        assert!(Rc::ptr_eq(&root, &current.roots[0].cwd));
+        assert_eq!(linked_storage, current.worktrees[LINKED].sessions.as_ptr());
+        let SessionKey::Backend { route: old, .. } = &first.key else { unreachable!() };
+        let SessionKey::Backend { route: new, .. } = &current.worktrees[MAIN].sessions[0].key else { unreachable!() };
+        assert!(Rc::ptr_eq(old, new));
+        assert_eq!(current.worktrees[LINKED].sessions[0].key, linked_key);
+        assert_eq!(tree.selected(), Some(&first.key));
+    }
+    assert_eq!(ADOPTION_WORK.with(|work| work.get()), (1001, 1002, 1002));
+    assert!(!tree.set_project_catalog(&catalog, &Default::default()));
+    // Terminal sorting and deletion update positions without replacing route storage.
+    catalog.projects[0].branches[0].sessions.reverse();
+    tree.set_project_catalog(&catalog, &Default::default());
+    let current = tree.catalog.as_ref().unwrap();
+    assert_eq!(current.worktrees[MAIN].sessions[999].key, first.key);
+    assert_eq!(tree.catalog_target(&first.key).unwrap().session_id.as_deref(), Some("sdk-0"));
+    catalog.projects[0].branches[0].sessions.pop();
+    tree.set_project_catalog(&catalog, &Default::default());
+    assert!(tree.catalog_target(&first.key).is_none());
+}
+
+#[test]
+fn same_path_new_sdk_identity_retires_only_the_old_catalog_key() {
+    let (mut catalog, organizations) = fixture();
+    let mut tree = Tree::demo();
+    tree.set_project_catalog(&catalog, &organizations);
+    let key = row_key(&tree, "saved 5", LINKED);
+    tree.select(key.clone());
+    catalog.projects[1].branches[1].sessions[5].target.session_id = Some("replacement".into());
+    assert!(tree.set_project_catalog(&catalog, &organizations));
+    assert!(tree.catalog_target(&key).is_none());
+    assert!(tree.selected().is_none());
+    assert_eq!(tree.catalog.as_ref().unwrap().worktrees[LINKED].sessions.len(), 7);
+}
+
+#[test]
 fn all_registered_projects_and_exact_worktrees_render_from_a_non_target_start() {
     let (catalog, mut organizations) = fixture();
     let mut tree = Tree::demo();
@@ -185,3 +280,185 @@ fn only_positive_active_list_replaces_directory_and_drafts_stay_local() {
     tree.select_backend_route(Some("legacy"));
     assert_eq!(tree.selected_catalog_target(""), None);
 }
+
+// Real CatalogReader admission/refresh/observe, through an isolated G1 peer.
+// The peer serves metadata only: no SDK, profile, Git or GUI operations.
+#[test]
+#[ignore = "explicit isolated Node stdio fixture and offline authorization"]
+fn reader_refresh_hands_branch_ownership_to_tree_without_rekeying_sessions() {
+    use crate::project_catalog::CatalogReader;
+    use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::{OwnerState, ReadOnlyOwner}};
+    use serde_json::json;
+    use std::{cell::Cell, fs, path::PathBuf, thread, time::{Duration, Instant}};
+
+    let project = |cwd: &str| json!({"kind":"project","cwd":cwd,"name":cwd});
+    let worktree = |owner: &str, cwd: &str| json!({"kind":"worktree","projectCwd":owner,"cwd":cwd,"name":"main"});
+    let session = |id: &str| json!({"kind":"session","cwd":LINKED,"path":format!("{LINKED}/saved/0.jsonl"),"id":id,"label":"Shared title"});
+    let topology = |owner: &str| vec![project(MAIN), worktree(MAIN, MAIN), project(LINKED), worktree(owner, LINKED)];
+    let mut pages = Vec::new();
+    // A linked branch, an independent project, then linked to the original root.
+    // Keep both project rows present, so their existing fold state is observable.
+    for owner in [MAIN, LINKED, MAIN, MAIN] {
+        pages.push(json!({"items":topology(owner),"terminal":false}));
+        pages.push(json!({"items":[session("sdk-0")],"terminal":true}));
+    }
+    pages.push(json!({"items":topology(MAIN),"terminal":false}));
+    pages.push(json!({"items":[session("replacement")],"terminal":false}));
+    pages.push(json!({"items":[],"terminal":true}));
+    pages.push(json!({"items":topology(MAIN),"terminal":true}));
+
+    let node = PathBuf::from(std::env::var_os("PION_WIRE_TEST_NODE").expect("explicit Node"));
+    let root = PathBuf::from(std::env::var_os("PION_CATALOG_TREE_TEST_ROOT").expect("fresh isolated fixture directory"));
+    assert!(node.is_absolute() && root.is_absolute());
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("pages.json"), serde_json::to_vec(&pages).unwrap()).unwrap();
+    let entry = root.join("peer.cjs");
+    fs::write(&entry, CATALOG_TREE_PEER).unwrap();
+    let paths = ReadOnlyPaths { node, entry: entry.clone(), runtime_entry: entry,
+        user_data: root.join("profile"), sdk_agent_dir: root.join("sdk"),
+        catalog_coding_root: None, catalog_ai_root: None, preview_executable: None,
+        external_opener: None, node_pty_root: None, notification_executable: None };
+    let mut owner = ReadOnlyOwner::new_interactive(17);
+    owner.connect(paths).unwrap();
+    let mut reader = CatalogReader::default();
+    let tickets = Cell::new(100);
+    let mut tree = Tree::demo();
+    let mut adopt = |reader: &mut CatalogReader, tree: &mut Tree| {
+        let revision = reader.revision();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while reader.revision() == revision {
+            for event in owner.poll() { reader.observe(&event); }
+            assert_ne!(owner.state(), OwnerState::Failed);
+            assert_eq!(reader.notice(), None);
+            if reader.revision() != revision { break; }
+            reader.tick(&mut owner, &tickets, true);
+            assert!(Instant::now() < deadline, "catalog peer page did not arrive");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let diff = reader.take_diff();
+        let reconcile = diff.reconcile;
+        let changed = tree.apply_project_catalog(reader.snapshot().unwrap(), &Default::default(), Some(&diff));
+        (reconcile, changed)
+    };
+    adopt(&mut reader, &mut tree);
+    adopt(&mut reader, &mut tree);
+    let original = tree.catalog.as_ref().unwrap().worktrees[LINKED].sessions[0].key.clone();
+    let target = tree.catalog_target(&original).unwrap().clone();
+    let pressed = tree.rows().into_iter().find(|row| matches!(row, Row::Session { key, .. } if key == &original)).unwrap();
+    tree.select(original.clone());
+    let main_group = NodeKey::BackendProject(Rc::from(MAIN));
+    let linked_group = NodeKey::BackendProject(Rc::from(LINKED));
+    tree.toggle(linked_group.clone()); // destination already folded before migration
+
+    for destination in [LINKED, MAIN] {
+        reader.refresh();
+        let (reconcile, changed) = adopt(&mut reader, &mut tree);
+        assert!(reconcile && changed, "ownership migration must reconcile on its first page");
+        let catalog = tree.catalog.as_ref().unwrap();
+        assert_eq!(catalog.worktrees[LINKED].root.as_ref(), destination);
+        for root in &catalog.roots {
+            assert_eq!(root.branches.iter().any(|cwd| cwd.as_ref() == LINKED), root.cwd.as_ref() == destination);
+        }
+        let SessionKey::Backend { project: before_cwd, route: before_route } = &original else { unreachable!() };
+        let current = &catalog.worktrees[LINKED].sessions[0].key;
+        let SessionKey::Backend { project: after_cwd, route: after_route } = current else { unreachable!() };
+        assert_eq!(current, &original);
+        assert!(Rc::ptr_eq(before_cwd, after_cwd) && Rc::ptr_eq(before_route, after_route));
+        assert_eq!(tree.selected(), Some(&original));
+        assert_eq!(tree.catalog_target(&original), Some(&target));
+        assert!(reader.contains(&target));
+        assert!(tree.session_activation_enabled(&original));
+        assert_eq!(tree.target_contains(&pressed, ""), destination == MAIN);
+        assert_eq!(count(&tree, "", |row| matches!(row, Row::Group { key: NodeKey::BackendProject(_), .. })), 2);
+        // Only the actual owning project controls this branch's visible rows.
+        let owning = if destination == MAIN { main_group.clone() } else { linked_group.clone() };
+        tree.toggle(owning.clone());
+        assert_eq!(session_count(&tree), usize::from(destination == LINKED));
+        tree.toggle(owning);
+        let other = if destination == MAIN { linked_group.clone() } else { main_group.clone() };
+        let visible = session_count(&tree);
+        tree.toggle(other.clone());
+        assert_eq!(session_count(&tree), visible, "the former/other project no longer owns the branch");
+        tree.toggle(other);
+        adopt(&mut reader, &mut tree); // real terminal Reader reconciliation
+        assert_eq!(tree.target_contains(&pressed, ""), destination == MAIN);
+    }
+
+    // Same metadata on a new generation preserves the cached row projection
+    // and the two production pure predicates used for press eligibility.
+    let plan = tree.row_plan("", 1.);
+    reader.refresh();
+    for _ in 0..2 {
+        assert!(!adopt(&mut reader, &mut tree).1);
+        assert!(Rc::ptr_eq(&plan, &tree.row_plan("", 1.)));
+        assert!(tree.session_activation_enabled(&original) && tree.target_contains(&pressed, ""));
+    }
+    reader.refresh();
+    adopt(&mut reader, &mut tree);
+    adopt(&mut reader, &mut tree); // new real SDK identity at the same path, before EOF
+    assert!(tree.catalog_target(&original).is_none());
+    assert!(!tree.session_activation_enabled(&original) && !tree.target_contains(&pressed, ""));
+    assert!(tree.selected().is_none());
+    assert!(reader.disproves(&target, reader.generation()));
+    let replacement = tree.catalog.as_ref().unwrap().worktrees[LINKED].sessions[0].key.clone();
+    assert_ne!(replacement, original);
+    assert_eq!(tree.catalog_target(&replacement).unwrap().session_id.as_deref(), Some("replacement"));
+    tree.select(replacement.clone());
+    adopt(&mut reader, &mut tree);
+    reader.refresh();
+    adopt(&mut reader, &mut tree); // complete healthy scan removes the row
+    assert!(tree.catalog_target(&replacement).is_none());
+    assert!(!tree.session_activation_enabled(&replacement));
+    assert!(tree.selected().is_none());
+    assert_eq!(session_count(&tree), 0);
+
+    drop(adopt);
+    reader.retire();
+    owner.request_shutdown();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !owner.close_observed() {
+        owner.poll();
+        assert_ne!(owner.state(), OwnerState::Failed);
+        assert!(Instant::now() < deadline, "isolated catalog owner did not close");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!owner.is_pending());
+    fs::remove_dir_all(root).unwrap();
+}
+
+const CATALOG_TREE_PEER: &str = r#"
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const pages = JSON.parse(fs.readFileSync(path.join(__dirname, 'pages.json')));
+let buffer = Buffer.alloc(0), page = 0, stopped = false;
+function send(value) {
+  const body = Buffer.from(JSON.stringify(value)), header = Buffer.alloc(4);
+  header.writeUInt32BE(body.length);
+  fs.writeSync(1, Buffer.concat([header, body]));
+}
+function receive(request) {
+  if (request.kind === 'desktop-hello') {
+    send(request); send({kind:'desktop-selected',major:1,minor:0,families:['agent','control']});
+  } else if (request.kind === 'desktop-accept') {
+    send({kind:'ready',agentEnabled:true});
+  } else if (request.kind === 'shutdown') {
+    assert.equal(page, pages.length); stopped = true; send({kind:'stopped'});
+  } else {
+    assert.equal(request.kind, 'request');
+    assert.equal(request.method, 'project.catalog');
+    const next = pages[page++];
+    assert(next);
+    send({kind:'response',id:request.id,ok:true,value:{generation:request.params.generation,
+      offset:request.params.offset,nextOffset:next.terminal ? null : request.params.offset + next.items.length,items:next.items}});
+  }
+}
+process.stdin.on('data', chunk => {
+  buffer = Buffer.concat([buffer, chunk]);
+  while (buffer.length >= 4 && buffer.length >= 4 + buffer.readUInt32BE(0)) {
+    const end = 4 + buffer.readUInt32BE(0);
+    const frame = JSON.parse(buffer.subarray(4, end)); buffer = buffer.subarray(end); receive(frame);
+  }
+});
+process.stdin.on('end', () => assert(stopped));
+"#;

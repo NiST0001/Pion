@@ -246,9 +246,15 @@ impl SidebarView {
     pub(crate) fn set_project_catalog(&mut self, catalog: &crate::project_catalog::ProjectCatalog,
         organizations: &std::collections::BTreeMap<String, organizer::SidebarOrganizerProjection>,
     ) -> bool {
-        if !self.tree.set_project_catalog(catalog, organizations) { return false; }
+        self.apply_project_catalog(catalog, organizations, None)
+    }
+
+    pub(crate) fn apply_project_catalog(&mut self, catalog: &crate::project_catalog::ProjectCatalog,
+        organizations: &std::collections::BTreeMap<String, organizer::SidebarOrganizerProjection>,
+        diff: Option<&crate::project_catalog::CatalogDiff>,
+    ) -> bool {
+        if !self.tree.apply_project_catalog(catalog, organizations, diff) { return false; }
         self.retire_missing_chat_request(false, Some(catalog));
-        self.project.retire_press();
         self.retire_invalid_row_press();
         true
     }
@@ -524,6 +530,9 @@ impl SidebarView {
 }
 
 #[cfg(test)]
+mod root_sidebar_focus_admission_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -558,8 +567,12 @@ mod tests {
                 assert!(view.active_session().is_none()); // Foreign click has no legacy route.
                 let target = catalog.projects[0].branches[0].sessions[1].target.clone();
                 view.select_backend_route(Some(A));
+                let pressed_row = view.tree.rows().into_iter().find(|row|
+                    matches!(row, tree::Row::Session { key, .. } if key == &old_c)).unwrap();
+                view.row_press = Some((pressed_row, gpui::point(gpui::px(10.), gpui::px(10.))));
                 catalog.projects[0].branches[0].sessions[1].label = "Renamed".into();
                 view.set_project_catalog(&catalog, &Default::default());
+                assert!(view.row_press.is_some());
                 let captured = view.shared.borrow().request_chat.clone().unwrap();
                 assert!(captured.route.is_none());
                 assert_eq!(captured.catalog, Some((target, "Shared title".into())));
@@ -575,6 +588,7 @@ mod tests {
                 catalog.projects[0].branches[0].sessions.push(c);
                 view.set_project_catalog(&catalog, &Default::default());
                 assert!(view.shared.borrow().request_chat.is_none());
+                assert!(view.row_press.is_none());
                 assert!(!view.request_session_chat(&old_c));
 
                 let replacement_key = key(C_PATH, "replacement");

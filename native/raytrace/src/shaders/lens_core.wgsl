@@ -117,6 +117,7 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
     var tab_coverage = 0.0;
     var partial_tabs = 0u;
     let count = lens_light_count();
+    let mount_reach = vec2f(0.0,lens_topbar_source_raise());
     let span = ui_style.indices.z;
     let stride = select(span,count,span == 0u);
     var end = 0u;
@@ -131,12 +132,12 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
             // and denorm flushing. Bounds are < 1e20; huge footprints bypass culling.
             if (margin < 1.0e30) {
                 let scale = max(max(abs(bounds.xy),abs(bounds.zw)),vec2f(margin));
-                let reach = vec2f(margin) + (scale*9.536743e-7 + vec2f(1.0e-37));
+                let reach = vec2f(margin) + mount_reach + (scale*9.536743e-7 + vec2f(1.0e-37));
                 if (any(spot < bounds.xy-reach) || any(spot > bounds.zw+reach)) { continue; }
             }
         }
         for (var i = begin; i < end; i++) {
-            let light = ui_lights[i];
+            let light = lens_mounted_light(ui_lights[i]);
             if (!lens_light_enabled(light)) { continue; }
             if (lens_source.base.y == 6u) {
                 let plane = direct_light_plane(light);

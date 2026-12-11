@@ -7,13 +7,23 @@ fn admitted_ui_lights(enabled: bool, lights: &[UiLight]) -> &[UiLight] {
     if enabled { lights } else { &[] }
 }
 
+pub(super) fn light_snapshot_matches(lights: &[UiLight], attenuations: &[f32],
+    previous_lights: &[UiLight], previous_attenuations: &[f32]) -> bool {
+    lights == previous_lights && attenuations == previous_attenuations
+}
+
 #[derive(Clone, Copy, PartialEq)]
-struct LightGain { power: f32, color: [f32; 3] }
+struct LightGain { power: f32, color: [f32; 3], attenuation: f32 }
 impl LightGain {
-    const IDENTITY: Self = Self { power: 1.0, color: [1.0; 3] };
+    const IDENTITY: Self = Self { power: 1.0, color: [1.0; 3], attenuation: 0.0 };
 
     fn from_values(values: &PanelValues) -> Self {
-        Self { power: values.ui_brightness, color: values.ui_color.map(pion_ui::color::srgb_to_linear) }
+        Self { power: values.ui_brightness * values.light_exposure.exp2(),
+            color: values.ui_color.map(pion_ui::color::srgb_to_linear), attenuation: values.light_attenuation }
+    }
+
+    fn affects_radiance(self) -> bool {
+        self.power != Self::IDENTITY.power || self.color != Self::IDENTITY.color
     }
 }
 
@@ -32,16 +42,24 @@ impl LightGains {
         Self { global: gain, instances }
     }
 
+    fn get_gain(&self, id: u64) -> LightGain {
+        self.instances.iter().find(|&&(target, _)| target == id)
+            .map_or(self.global, |&(_, gain)| gain)
+    }
+
+    fn attenuations(&self, lights: &[UiLight]) -> Vec<f32> {
+        lights.iter().map(|light| self.get_gain(light.id).attenuation).collect()
+    }
+
     fn effective<'a>(&self, lights: &'a [UiLight]) -> Result<Cow<'a, [UiLight]>, String> {
-        if self.global == LightGain::IDENTITY && self.instances.is_empty() {
+        if !self.global.affects_radiance() && self.instances.iter().all(|&(_, gain)| !gain.affects_radiance()) {
             // The inner setter validates and packs these unchanged producer values.
             return Ok(Cow::Borrowed(lights));
         }
         lights.iter().map(|&raw| {
-            let gain = self.instances.iter().find(|&&(id, _)| id == raw.id)
-                .map_or(self.global, |&(_, gain)| gain);
+            let gain = self.get_gain(raw.id);
             let mut light = raw;
-            if gain != LightGain::IDENTITY {
+            if gain.affects_radiance() {
                 // Validate the producer independently: a gain may mask an invalid value.
                 raw.gpu()?;
                 light.power *= gain.power;
@@ -110,7 +128,7 @@ fn global_settings_edits(values: &PanelValues) -> Vec<PanelEdit> {
     // An explicit key is authoritative, even at its default or zero. Leave
     // untouched options sparse, since an absent key follows this host's defaults.
     appearance::persistent_controls().iter().copied()
-        .filter(|&c| !(c.has_theme_default() || is_render_option(c) || c == Control::BlurQuality) || values.has_override(c))
+        .filter(|&c| !(c.has_sparse_default() || is_render_option(c) || c == Control::BlurQuality) || values.has_override(c))
         .map(|c| c.ramp_target().map_or_else(|| PanelEdit::scalar(c, values.get(c)), |r| PanelEdit::ramp(c, *values.ramps.get(r))))
         .collect()
 }
@@ -118,12 +136,12 @@ fn global_settings_edits(values: &PanelValues) -> Vec<PanelEdit> {
 fn apply_global_appearance_edit(global: &mut PanelValues, edit: PanelEdit) -> Result<(), String> {
     let c = edit.control;
     let value = if edit.inherit {
-        if !c.has_theme_default() || edit != PanelEdit::inherit(c) { return Err("invalid global rollback".into()); }
+        if !c.has_sparse_default() || edit != PanelEdit::inherit(c) { return Err("invalid global rollback".into()); }
         global.override_mask &= !c.bit();
         PanelValues::default().get(c)
     } else {
         validate_global(edit)?;
-        if c.has_theme_default() { global.override_mask |= c.bit(); }
+        if c.has_sparse_default() { global.override_mask |= c.bit(); }
         edit.value
     };
     global.set_appearance(c, value);
@@ -274,14 +292,19 @@ impl Renderer {
         self.glass_brightness = v.glass_brightness;
         self.ui_color = v.ui_color;
         self.ui_brightness = v.ui_brightness;
+        self.light_exposure = v.light_exposure;
+        self.light_attenuation = v.light_attenuation;
+        self.reflection_exposure = v.reflection_exposure;
+        self.reflection_attenuation = v.reflection_attenuation;
     }
     fn invalidate_appearance(&mut self, id: u64, changed: impl Iterator<Item = Control>) -> Result<(), String> {
         let mut sync = false;
         for c in changed {
             if is_coating_control(c) {
                 self.display_dirty = true;
-            } else if matches!(c, Control::BackgroundBlur | Control::GlassBrightness | Control::GlassDispersion) {
-                // Recompute the current optical output for changed transmission inputs.
+            } else if matches!(c, Control::BackgroundBlur | Control::GlassBrightness | Control::GlassDispersion
+                | Control::ReflectionExposure | Control::ReflectionAttenuation) {
+                // Recompute optical output without changing lamps or their gain cache.
                 if let Some(optics) = &mut self.optics { optics.frame.lens_valid = false; }
             } else if is_lamp_control(c) {
                 self.ui_light_gains = None;
@@ -317,7 +340,9 @@ impl Renderer {
         if !self.options.ui_lights { snapshot.emission = None; }
         snapshot.validate()?;
         let mut effective = snapshot;
-        if let Some(emission) = &mut effective.emission { emission.power *= self.element_values(3001).ui_brightness; }
+        if let Some(emission) = &mut effective.emission {
+            emission.power *= LightGain::from_values(&self.element_values(3001)).power;
+        }
         let color = self.element_values(3001).ui_color;
         if color != self.ui_material_color {
             self.ui_material_color = color;
@@ -345,7 +370,8 @@ impl Renderer {
         let new_gains = self.ui_light_gains.is_none().then(|| LightGains::new(&self.global_panel_values(false), &self.overrides));
         let gains = self.ui_light_gains.as_ref().or(new_gains.as_ref()).unwrap();
         let effective = gains.effective(lights)?;
-        let changed = self.set_ui_lights_inner(&effective)?;
+        let attenuations = gains.attenuations(lights);
+        let changed = self.set_ui_lights_inner(&effective, &attenuations)?;
         if let Some(gains) = new_gains { self.ui_light_gains = Some(gains); }
         Ok(changed)
     }
@@ -359,7 +385,8 @@ impl Renderer {
     }
 }
 fn is_lamp_control(control: Control) -> bool {
-    matches!(control, Control::UiBrightness | Control::UiRed | Control::UiGreen | Control::UiBlue)
+    matches!(control, Control::UiBrightness | Control::UiRed | Control::UiGreen | Control::UiBlue
+        | Control::LightExposure | Control::LightAttenuation)
 }
 fn is_coating_control(control: Control) -> bool {
     matches!(control, Control::GlassRed | Control::GlassGreen | Control::GlassBlue | Control::Opacity)
@@ -384,6 +411,31 @@ pub(super) fn validate_global(edit: PanelEdit) -> Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflection_controls_inherit_zero_and_leave_source_gains_unchanged() {
+        let mut global = PanelValues::default();
+        let mut overrides = UiOverrides::default();
+        let gain = LightGain::from_values(&global);
+        for c in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
+            assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
+            apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, -50.0)).unwrap();
+            apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(c, 0.0)).unwrap();
+            for id in 3000..=3003 {
+                assert_eq!(resolve_element_values(true, id, &global, &overrides).get(c),
+                    if id == 3000 { 0.0 } else { -50.0 });
+            }
+            assert_eq!(resolve_element_values(true, 0, &global, &overrides).get(c), -50.0);
+            apply_override_edit(&mut overrides, 3000, PanelEdit::inherit(c)).unwrap();
+            assert_eq!(resolve_element_values(true, 3000, &global, &overrides).get(c), -50.0);
+            apply_global_appearance_edit(&mut global, PanelEdit::scalar(c, 0.0)).unwrap();
+            assert!(global_settings_edits(&global).contains(&PanelEdit::scalar(c, 0.0)));
+            apply_global_appearance_edit(&mut global, PanelEdit::inherit(c)).unwrap();
+            assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
+            assert_eq!(LightGain::from_values(&global) == gain, true);
+        }
+        assert!(global == PanelValues::default());
+    }
 
     #[test]
     fn blur_quality_preserves_sparse_explicit_default_and_rejects_fractions() {
@@ -650,6 +702,51 @@ mod tests {
         let defaults = RenderOptions::default();
         assert!(std::ptr::eq(admitted_ui_lights(defaults.ui_lights, &ordered), &ordered[..]));
         assert!(admitted_ui_lights(false, &ordered).is_empty());
+    }
+
+    #[test]
+    fn lamp_global_fields_keep_missing_and_zero_distinct_and_allow_rollback() {
+        for c in [Control::LightExposure, Control::LightAttenuation] {
+            let mut global = PanelValues::default();
+            assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
+            for value in [0.0, 1.0] {
+                let edit = PanelEdit::scalar(c, value);
+                apply_global_appearance_edit(&mut global, edit).unwrap();
+                assert!(global.has_override(c));
+                assert!(global_settings_edits(&global).contains(&edit));
+                apply_global_appearance_edit(&mut global, PanelEdit::inherit(c)).unwrap();
+                assert_eq!(global, PanelValues::default());
+                assert!(!global_settings_edits(&global).iter().any(|e| e.control == c));
+            }
+        }
+    }
+
+    #[test]
+    fn lamp_ev_and_attenuation_share_sparse_gain_resolution_and_upload_identity() {
+        let mut global = PanelValues::default();
+        global.ui_brightness = 0.5;
+        global.light_exposure = 2.0;
+        assert_eq!(LightGain::from_values(&global).power, 2.0);
+        global.light_exposure = -2.0;
+        assert_eq!(LightGain::from_values(&global).power, 0.125);
+        let lamp = UiLight::topbar_tab(80.0, [10.0, 20.0], [160.0, 120.0], 40.0).unwrap();
+        let lights = [UiLight { id: 9_123, ..lamp }, lamp];
+        let mut overrides = UiOverrides::default();
+        global.light_attenuation = 3.0;
+        overrides.set(lamp.id, Control::LightAttenuation, 0.0).unwrap();
+        let old = LightGains::new(&global, &overrides);
+        let old_lights = old.effective(&lights).unwrap();
+        let attenuation_only = LightGains::new(&PanelValues { light_attenuation: 3.0, ..Default::default() }, &overrides);
+        assert!(matches!(attenuation_only.effective(&lights).unwrap(), Cow::Borrowed(_)));
+        let old_attenuation = old.attenuations(&lights);
+        assert_eq!(old_attenuation, [3.0, 0.0]);
+        global.light_attenuation = 4.0;
+        let next = LightGains::new(&global, &overrides);
+        let next_lights = next.effective(&lights).unwrap();
+        let next_attenuation = next.attenuations(&lights);
+        assert_eq!(&*old_lights, &*next_lights);
+        assert!(!light_snapshot_matches(&next_lights, &next_attenuation, &old_lights, &old_attenuation));
+        assert!(light_snapshot_matches(&next_lights, &next_attenuation, &next_lights, &next_attenuation));
     }
 
     #[test]

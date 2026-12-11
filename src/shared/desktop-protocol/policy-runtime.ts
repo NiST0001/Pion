@@ -73,6 +73,26 @@ export function parseNativeTaskRuntimeSnapshot(input: unknown): NativeTaskRuntim
   return structuredClone(row)
 }
 
+/** First-party Plan factory observation, after restore and tool application. */
+export interface NativeModeRuntimeFact {
+  runtimeId: string
+  revision: number
+  cwd: string
+  sessionPath: string
+  sessionId: string
+  mode: 'build' | 'plan'
+}
+
+export function parseNativeModeRuntimeFact(input: unknown): NativeModeRuntimeFact {
+  const row = input as NativeModeRuntimeFact
+  if (!row || typeof row !== 'object' || Array.isArray(row)
+    || ['runtimeId', 'cwd', 'sessionPath', 'sessionId'].some(key => typeof row[key as keyof NativeModeRuntimeFact] !== 'string' || !row[key as keyof NativeModeRuntimeFact])
+    || !Number.isSafeInteger(row.revision) || row.revision < 1
+    || (row.mode !== 'build' && row.mode !== 'plan')) throw new Error('Invalid native mode fact')
+  return { runtimeId: row.runtimeId, revision: row.revision, cwd: row.cwd,
+    sessionPath: row.sessionPath, sessionId: row.sessionId, mode: row.mode }
+}
+
 /** Private inherited runtime pipe, never renderer-authored authority. */
 export interface PolicyExecutionRequest {
   toolCallId: string
@@ -88,6 +108,7 @@ export interface PermissionRuntimeChannel {
   getQuestionSettings(): Promise<QuestionSettings>
   /** Internal runtime composition; never placed on the extension facade. */
   publishNativeTasks?(snapshot: NativeTaskRuntimeSnapshot | null): Promise<void>
+  publishNativeMode?(fact: NativeModeRuntimeFact | null): Promise<void>
   /** Available only when the captured native owner explicitly enables it. */
   generatedImagesEnabled?: boolean
   /** Resolves to the admitted transfer ID after the commit ACK. */

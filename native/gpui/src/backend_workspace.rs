@@ -1081,11 +1081,23 @@ impl Workspace {
             self.refresh_project_catalog();
         }
         let revision = self.project_catalog.revision();
+        let diff = (revision != self.published_catalog_revision).then(|| self.project_catalog.take_diff());
         sidebar.update(cx, |view, cx| {
             let mut changed = view.sync_project_catalog_notice(self.project_catalog.notice(), refresh_enabled);
             if revision != self.published_catalog_revision && let Some(catalog) = self.project_catalog.snapshot() {
-                let layouts = self.sidebar_organizer.catalog_layouts(self.chat.epoch(), catalog);
-                changed |= view.set_project_catalog(catalog, &layouts);
+                // Initial organizer snapshots only enter with newly discovered
+                // branches. Existing display organizers retain their Rc and Store authority.
+                let mut organizer_catalog = crate::project_catalog::ProjectCatalog::default();
+                if let Some(diff) = &diff && !diff.added_cwds.is_empty() {
+                    organizer_catalog.projects.push(crate::project_catalog::CatalogProject {
+                        cwd: String::new(), name: String::new(), topology_unavailable: false,
+                        branches: diff.added_cwds.iter().map(|cwd| crate::project_catalog::CatalogBranch {
+                            cwd: cwd.clone(), name: String::new(), sessions: Vec::new(), unavailable: false,
+                        }).collect(),
+                    });
+                }
+                let layouts = self.sidebar_organizer.catalog_layouts(self.chat.epoch(), &organizer_catalog);
+                changed |= view.apply_project_catalog(catalog, &layouts, diff.as_ref());
                 self.published_catalog_revision = revision;
             }
             if changed { cx.notify(); }
