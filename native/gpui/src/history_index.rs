@@ -11,7 +11,6 @@ use crate::chat_state::ChatScope;
 use crate::history_projection::HistoryCursor;
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const RESPONSE_BYTES: usize = 1024 * 1024 - 16 * 1024;
 // The reader supplies a display snippet of at most 160 UTF-16 units. Oversized
 // snippets reject the entire projection; identities and text are never clipped.
 const SNIPPET_UNITS: usize = 160;
@@ -127,9 +126,9 @@ fn project_index_part(
     {
         return Err(IndexError::InvalidExpectation);
     }
-    // encode also applies the shared frame budget to callers supplying a Value.
-    let frame = crate::agent_wire::encode(value).map_err(|_| IndexError::Budget)?;
-    if frame.len().saturating_sub(4) > RESPONSE_BYTES { return Err(IndexError::Budget); }
+    // The wire reader already accounts for each physical G1 frame. This Value
+    // may be an assembled logical response; the retired metadata reserve must
+    // neither reject it nor re-encode the whole index on every page.
     let envelope = value.as_object().ok_or(IndexError::InvalidEnvelope)?;
     let target = envelope.get("target").and_then(Value::as_object).ok_or(IndexError::InvalidEnvelope)?;
     if target.len() != 4 || target.get("cwd").and_then(Value::as_str) != Some(expected.cwd.as_str())
@@ -258,6 +257,39 @@ mod tests {
         project_index(&scope(), "real-session", 7, "opaque:source", &cursor(), value)
     }
     #[test]
+    fn frozen_index_accepts_a_real_frame_above_the_retired_metadata_reserve() {
+        let mut value = response();
+        let mut rows: Vec<_> = (0..4096).map(|i| json!({
+            "entryId": format!("user-{i}"), "entryIndex": i, "ordinal": i + 1,
+            "snippet": "字".repeat(160),
+        })).collect();
+        value["index"]["totalEntries"] = json!(4096);
+        value["index"]["leafId"] = json!("leaf");
+        let (mut low, mut high) = (0, rows.len());
+        while low < high {
+            let mid = (low + high + 1) / 2;
+            value["index"]["landmarks"] = json!(&rows[..mid]);
+            if serde_json::to_vec(&value).unwrap().len() <= 1024 * 1024 - 1024 { low = mid; }
+            else { high = mid - 1; }
+        }
+        rows.truncate(low);
+        value["index"]["landmarks"] = json!(rows);
+        let bytes = serde_json::to_vec(&value).unwrap().len();
+        assert!(bytes > 1024 * 1024 - 16 * 1024);
+        assert!(bytes < 1024 * 1024);
+        value["indexPage"] = json!({"start":0,"end":rows.len(),"total":rows.len()});
+        let cursor = HistoryCursor { start: 0, end: 4096, total: 4096, leaf_id: Some("leaf".into()) };
+        let mut pager = IndexPager::default();
+        let start = std::time::Instant::now();
+        let index = pager.append_frozen(&scope(), "real-session", "opaque:source", &cursor, &{
+            value["target"]["selectionRevision"] = json!(scope().selection);
+            value
+        }).unwrap().unwrap();
+        eprintln!("frozen index: {bytes} bytes, {} rows, {:?}", index.landmarks.len(), start.elapsed());
+        assert_eq!(index.landmarks.len(), rows.len());
+    }
+
+    #[test]
     fn private_pager_commits_only_complete_contiguous_real_landmarks() {
         let full = response();
         let mut first = full.clone();
@@ -331,7 +363,7 @@ mod tests {
         assert_eq!(project(&value).unwrap_err(), IndexError::InvalidLandmark);
     }
     #[test]
-    fn utf16_nul_and_response_budgets_are_enforced() {
+    fn utf16_nul_and_source_identity_are_checked_without_a_logical_response_byte_gate() {
         let mut value = response();
         value["index"]["landmarks"][0]["snippet"] = json!("😀".repeat(80));
         assert!(project(&value).is_ok());
@@ -344,7 +376,7 @@ mod tests {
         value["sourceRevision"] = json!("😀".repeat(257));
         assert_eq!(project(&value).unwrap_err(), IndexError::MissingSourceRevision);
         value = response();
-        value["ignored"] = json!("x".repeat(RESPONSE_BYTES));
-        assert_eq!(project(&value).unwrap_err(), IndexError::Budget);
+        value["ignored"] = json!("x".repeat(1024 * 1024));
+        assert!(project(&value).is_ok(), "unknown logical response fields are discarded without re-encoding");
     }
 }

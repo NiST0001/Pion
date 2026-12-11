@@ -4,7 +4,7 @@ import { NATIVE_USER_IMAGES } from '../../../shared/desktop-protocol/native-user
 import { NATIVE_FILE_CHANGE } from '../../../shared/desktop-protocol/native-file-change'
 import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
 import type { WireEntry } from '../../../shared/types'
-import { nativeDisplayPayload, projectHistoryRow } from './display-payload'
+import { projectHistoryRow } from './display-payload'
 import { FILE_CHANGE_WIRE_BYTES, fileChangeForToolResult } from './history-file-changes'
 import { encodedHistoryIndexes, encodedHistoryPages } from './history-transfer'
 import { historyImages } from './history-user-images'
@@ -27,6 +27,8 @@ export interface EncodedHistoryRow {
   nodes: number
   omitted: boolean
   output?: ReturnType<typeof historyToolSummary>
+  /** Serialized full-page preview, shared by byte admission and publication. */
+  outputField?: string
   /** A result name resolved after selecting the context tail. */
   contextToolName?: string
   file?: boolean
@@ -38,8 +40,10 @@ export function encodeHistoryRow(row: WireEntry, output?: ReturnType<typeof hist
   const { message, ...rest } = projected as WireEntry
   const slot = JSON.stringify(rest).slice(0, -1)
   const messagePrefix = message === undefined ? undefined : member('message', message).slice(0, -1)
-  return { row, slot, message: messagePrefix, bytes: bytes(slot) + (messagePrefix ? bytes(messagePrefix) + 1 : 0) + 1,
-    metadata, nodes, output, omitted: row.type === '_pion_omitted' }
+  const outputField = messagePrefix && output?.output ? member(NATIVE_TOOL_OUTPUT, output.output) : undefined
+  return { row, slot, message: messagePrefix,
+    bytes: bytes(slot) + (messagePrefix ? bytes(messagePrefix) + 1 : 0) + 1 + (outputField ? bytes(outputField) : 0),
+    metadata, nodes, output, outputField, omitted: row.type === '_pion_omitted' }
 }
 
 function splitPage({ page: { entries: _, ...page }, ...rest }: NativeHistoryPageResponse) {
@@ -90,9 +94,9 @@ export function registerEncodedHistoryPage(response: NativeHistoryPageResponse, 
   // Prefer newest eligible tool text previews, as in the ordinary projector.
   let toolBudget = Infinity
   for (let position = rows.length - 1; position >= 0 && toolBudget > 0; position--) {
-    const { message, output, contextToolName } = rows[position]!
+    const { message, output, outputField, contextToolName } = rows[position]!
     if (message && output?.output && (contextToolName === undefined || contextPreviews.has(position))) {
-      toolBudget -= append(position, member(NATIVE_TOOL_OUTPUT, output.output), toolBudget, 4)
+      toolBudget -= append(position, outputField ?? member(NATIVE_TOOL_OUTPUT, output.output), toolBudget, 4)
     }
   }
   const json = head + plain.join(',') + tail
@@ -117,14 +121,27 @@ export function registerEncodedHistoryPage(response: NativeHistoryPageResponse, 
   return !capture || withImages !== undefined
 }
 
-/** Keep the display projection and measure the actual encoded G1 envelope. */
-export function registerEncodedHistoryIndex(response: NativeHistoryIndexResponse): void {
-  const projected = nativeDisplayPayload({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: response }) as { value: unknown }
-  const plain = JSON.stringify(projected.value)
-  if (bytes(plain) + envelopeBytes > frameBytes && response.index.landmarks.length > 1) {
-    throw new Error('Native history index page full')
+/** Reader-minted index fields are already whitelisted, including userSnippet's
+ * privacy projection. Pack their exact JSON once; retries over the whole index
+ * would repeatedly walk and encode landmarks that belong to later frames. */
+export function registerEncodedHistoryIndex(response: NativeHistoryIndexResponse): number {
+  const { index: { landmarks, ...index }, ...rest } = response
+  const shell = (end: number) => JSON.stringify({ ...rest, indexPage: { ...rest.indexPage, end } }).slice(0, -1)
+    + ',"index":' + JSON.stringify(index).slice(0, -1) + ',"landmarks":['
+  const tail = ']}}'
+  let used = envelopeBytes + bytes(shell(rest.indexPage.end)) + bytes(tail)
+  const rows: string[] = []
+  for (const landmark of landmarks) {
+    const json = JSON.stringify(landmark)
+    const cost = bytes(json) + Number(rows.length !== 0)
+    // As with body rows, an individual large landmark uses response chunks.
+    if (rows.length && used + cost > frameBytes) break
+    rows.push(json)
+    used += cost
   }
+  const plain = shell(rest.indexPage.start + rows.length) + rows.join(',') + tail
   encodedHistoryIndexes.set(response, { plain })
+  return rows.length
 }
 
 /** A private record of a Reader projection; the pipe supplies the dispatch ID

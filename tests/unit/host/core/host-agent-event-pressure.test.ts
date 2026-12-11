@@ -42,7 +42,7 @@ it('recovers oversize agent output without assigning a missing sequence or retir
   } finally { await f.close() }
 })
 
-it('merges pressure into bounded cached-source hints, preserving typed domains and strict FIFO sequences', async () => {
+it('keeps complete queued facts and strict FIFO without the retired cumulative byte quota', async () => {
   const f = await fixture()
   try {
     f.output.cork()
@@ -54,7 +54,7 @@ it('merges pressure into bounded cached-source hints, preserving typed domains a
       f.publish(IPC_EVENTS.ModelProviderAuthState, { operations: [], text })
     }
     const peak = Math.max(...f.bytes)
-    expect(peak).toBeLessThanOrEqual(4 * AGENT_FRAME_BYTES)
+    expect(peak).toBeGreaterThan(4 * AGENT_FRAME_BYTES)
     expect(f.bytes.at(-1)).toBe(peak)
     expect(f.service.request).not.toHaveBeenCalled()
     expect(f.service.retire).not.toHaveBeenCalled()
@@ -63,10 +63,12 @@ it('merges pressure into bounded cached-source hints, preserving typed domains a
     f.publish(IPC_EVENTS.AgentEvent, { type: 'message_end', text: 'final' })
     await f.peer.send({ kind: 'request', id: 1, method: 'control.status', params: null })
     let sequence = 0, recovered = 0, hints = 0, final = false
+    const counts = new Map<string, number>()
     while (true) {
       const frame = await f.peer.next()
       if (frame.kind === 'response') break
       expect(frame.sequence).toBe(++sequence)
+      counts.set(frame.channel as string, (counts.get(frame.channel as string) ?? 0) + 1)
       if (frame.channel === NATIVE_DISPLAY_INVALIDATED) {
         const domains = (frame.value as { domains: number }).domains
         expect(domains).toBeGreaterThan(0); expect(domains).toBeLessThanOrEqual(15)
@@ -74,8 +76,12 @@ it('merges pressure into bounded cached-source hints, preserving typed domains a
       }
       if (frame.channel === IPC_EVENTS.AgentEvent && typeof frame.value === 'object') final = true
     }
-    expect(recovered).toBe(15)
-    expect(hints).toBeLessThanOrEqual(3)
+    expect(recovered).toBe(0)
+    expect(hints).toBe(0)
+    expect(counts.get(IPC_EVENTS.AgentEvent)).toBe(9)
+    for (const channel of [IPC_EVENTS.ToolPermissionRequests, IPC_EVENTS.ExtensionUiRequests, IPC_EVENTS.ModelProviderAuthState]) {
+      expect(counts.get(channel)).toBe(1000)
+    }
     expect(final).toBe(true)
     expect(f.service.request).toHaveBeenCalledTimes(1)
     await tick() // Framed bytes remain owned until the real write callback.
@@ -110,7 +116,7 @@ it('holds one in-flight hint and coalesces all seven domain bits into one fixed-
   } finally { await f.close() }
 })
 
-it('keeps a critical event intact by reclaiming only unwritten display slots at their original sequences', async () => {
+it('keeps a critical event and every earlier queued display fact at their original sequences', async () => {
   const f = await fixture()
   try {
     f.output.cork()
@@ -119,22 +125,24 @@ it('keeps a critical event intact by reclaiming only unwritten display slots at 
     const criticalValue = { text: 'c'.repeat(64_000) }
     f.publish('pion:native-clipboard', criticalValue)
     expect(f.service.retire).not.toHaveBeenCalled()
-    expect(Math.max(...f.bytes)).toBeLessThanOrEqual(4 * AGENT_FRAME_BYTES)
+    expect(Math.max(...f.bytes)).toBeGreaterThan(4 * AGENT_FRAME_BYTES)
     f.output.uncork()
     await f.peer.send({ kind: 'request', id: 1, method: 'control.status', params: null })
-    let sequence = 0, critical = false, invalidated = false
+    let sequence = 0, critical = false, invalidated = false, preserved = 0
     while (true) {
       const frame = await f.peer.next()
       if (frame.kind === 'response') break
       expect(frame.sequence).toBe(++sequence)
       if (frame.channel === NATIVE_DISPLAY_INVALIDATED) invalidated = true
+      if (frame.channel === IPC_EVENTS.AgentEvent) preserved++
       if (frame.channel === 'pion:native-clipboard') {
         expect(frame.value).toEqual(criticalValue)
         critical = true
       }
     }
     expect(critical).toBe(true)
-    expect(invalidated).toBe(true)
+    expect(invalidated).toBe(false)
+    expect(preserved).toBe(70)
     expect(f.service.request).toHaveBeenCalledTimes(1)
     expect(f.service.retire).not.toHaveBeenCalled()
   } finally { await f.close() }

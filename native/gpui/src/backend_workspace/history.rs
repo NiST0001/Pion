@@ -183,6 +183,7 @@ impl Workspace {
     fn refresh_history_source(&mut self, content: &Entity<MainView>, cx: &App) -> bool {
         if !self.chat.history().is_some_and(|b| b.loaded() && !b.pending()) { return false; }
         let source_refresh = self.chat.history().is_some_and(|b| b.needs_source_refresh());
+        if !source_refresh && !self.chat.has_display_history_refresh() { return false; }
         let Some(route) = self.chat.route().map(str::to_owned) else { return false; };
         let view = content.read(cx);
         let (Some(gesture), Some(viewport)) = (

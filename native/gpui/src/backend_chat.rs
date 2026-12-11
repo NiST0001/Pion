@@ -516,7 +516,7 @@ impl BackendChat {
         // Bridge verifies the exact saved session and its active branch. A
         // settled State or history read failure does not pin an explicit open.
         self.selected_on_host() && self.admission.ready() && self.session_path().is_some()
-            && !self.saved_runtime_active() && self.state_ticket.is_none()
+            && (!self.saved_runtime_active() || self.runtime_mode.is_none()) && self.state_ticket.is_none()
             && !self.runtime_rpc_in_flight() && !self.trust_pending_for_project()
     }
     pub fn resume_pending(&self) -> bool {
@@ -723,14 +723,9 @@ impl BackendChat {
 
     fn arm_row_open(&mut self) {
         if self.resume_pending() { return; }
-        if self.saved_runtime_active() {
-            // A settled mode read may have failed after activation. A new row
-            // click retries only that missing receipt, leaving the SDK lease alone.
-            if self.runtime_mode.is_none() && self.mode_ticket.is_none() {
-                if let Err(error) = self.read_runtime_mode() { self.error = Some(error); }
-            }
-            return;
-        }
+        // mode.get only reads the Bridge cache. Once its original read settles,
+        // an explicit reselect can reobserve SDK mode through the same Resume.
+        if self.saved_runtime_active() && (self.runtime_mode.is_some() || self.mode_ticket.is_some()) { return; }
         self.explicit_open = Some(self.revision);
         self.error = None;
         if self.selected_on_host() {
@@ -743,7 +738,7 @@ impl BackendChat {
     /// navigation restore and background list replacement leave this intent unset.
     pub fn advance_row_open(&mut self) -> bool {
         if self.explicit_open != Some(self.revision) { return false; }
-        if self.saved_runtime_active() {
+        if self.saved_runtime_active() && self.runtime_mode.is_some() {
             self.explicit_open = None;
             return true;
         }

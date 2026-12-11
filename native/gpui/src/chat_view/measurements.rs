@@ -16,6 +16,9 @@ mod history_scroll_bench;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "history_geometry_tests.rs"]
 mod history_geometry_tests;
+#[cfg(all(test, target_os = "linux"))]
+#[path = "load_hotspots.rs"]
+mod load_hotspots;
 
 /// Occupied heights are hints until measured at the current width/DPI. Nearby
 /// rows can warm layout without prepaint, hitboxes or glass; distant rows keep

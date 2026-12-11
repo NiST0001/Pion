@@ -529,6 +529,19 @@ describe('explicit native Send Bridge preparation', () => {
     await h.bridge.syncBackendSession(h.backend)
     expect(h.bridge.listSessions).toHaveBeenCalledExactlyOnceWith(h.target.cwd)
     expect((h.backend as unknown as BackendRecord).modePrimed).toBe(expected === 'unknown' ? undefined : expected)
+    if (expected === 'unknown') {
+      // A cached State/mode read has no branch observation to repair this null.
+      expect((await h.bridge.getNativeConversationState()).nativeControls.mode).toBeNull()
+      expect(getEntries).toHaveBeenCalledOnce()
+      getEntries.mockResolvedValue({ leafId: 'retry', entries: [
+        { id: 'retry', parentId: null, type: 'custom', customType: 'plan-mode-state', data: { enabled: false } }
+      ] })
+      const recovered = await h.bridge.prepareNativeConversation(h.target, () => {}, { resume: true })
+      expect(recovered.nativeControls.mode).toBe('build')
+      expect(getEntries).toHaveBeenCalledTimes(2)
+      expect(h.bridge.backendPool.get(h.backend.key)).toBe(h.backend)
+      expect(h.backend.client).toBe(h.client)
+    }
     expect(h.client.prompt).not.toHaveBeenCalled()
     expect(h.bridge.readPersistedSessionInfo).not.toHaveBeenCalled()
   })

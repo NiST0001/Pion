@@ -225,6 +225,10 @@ fn tool_projection_preserves_user_keys_and_assistant_slots() {
     assert_eq!((rows[5].render_key, rows[5].sdk_id.as_deref()), (Some(76), None));
 }
 
+#[cfg(test)]
+#[path = "chat_load_hotspots.rs"]
+mod chat_load_hotspots;
+
 /// The history model admits settled turns and supplies their exact private row
 /// keys. Verify both anchors survived the visible projection without aliasing.
 fn attach_turn_cards(rows: &mut [BackendRow], scope: Rc<TurnCardScope>, changes: Vec<TurnFileChanges>) {

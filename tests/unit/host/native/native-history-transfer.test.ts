@@ -9,7 +9,7 @@ import { nativeDisplayPayload } from '../../../../src/host/native/conversation/d
 import { encodeHistoryEnvelope } from '../../../../src/host/native/conversation/history-encoding'
 import * as historyEncoding from '../../../../src/host/native/conversation/history-encoding'
 import { resolveHistoryTools, type HistoryToolLink } from '../../../../src/host/native/conversation/history-file-changes'
-import { encodedHistoryPages, historyPublications, historyTransferFingerprints } from '../../../../src/host/native/conversation/history-transfer'
+import { encodedHistoryIndexes, encodedHistoryPages, historyPublications, historyTransferFingerprints } from '../../../../src/host/native/conversation/history-transfer'
 import * as toolProjection from '../../../../src/host/native/conversation/tool-summary'
 import type { NativeHistoryPageParams, NativeHistoryPageResponse } from '../../../../src/shared/desktop-protocol/native-history'
 import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/native-file-change'
@@ -185,7 +185,7 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(f.source).toHaveBeenCalledTimes(2)
   })
 
-  it('reuses a budget-tested index chunk only within its frozen snapshot', async () => {
+  it('packs each index frame once and reuses its measured chunk only within the frozen snapshot', async () => {
     const snippet = '😀'.repeat(80)
     const branch = Array.from({ length: 4097 }, (_, i) => row(`sdk-${i}`, i ? `sdk-${i - 1}` : null, 'user', snippet))
     const f = fixture(branch)
@@ -200,8 +200,8 @@ describe('fixed native history transfer over session.history.page', () => {
     }
 
     const { end: chunk } = (await read()).indexPage
-    expect(attempts()[0]).toBe(branch.length)
-    expect(register.mock.results[0]?.type).toBe('throw')
+    expect(register).toHaveBeenCalledOnce()
+    expect(register.mock.results[0]?.type).toBe('return')
     expect(chunk).toBeGreaterThan(3)
     expect(chunk).toBeLessThan(branch.length)
     for (let cursor = chunk; cursor < branch.length; cursor += chunk) {
@@ -209,8 +209,11 @@ describe('fixed native history transfer over session.history.page', () => {
       const page = await read(cursor)
       expect(attempts()).toEqual([end - cursor])
       expect(page.indexPage).toEqual({ start: cursor, end, total: branch.length })
+      const encoded = encodedHistoryIndexes.get(page)!.plain
+      expect(JSON.parse(encoded)).toEqual(page)
+      expect(encodeHistoryEnvelope(1, encoded).byteLength).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
     }
-    expect(attempts()).toEqual([1]) // Final landmark fits without a retry.
+    expect(register).toHaveBeenCalledOnce() // The final remainder also encodes once.
     expect((await read(0, 3)).indexPage.end).toBe(3)
     expect(attempts()).toEqual([3])
     expect((await read()).indexPage.end).toBe(chunk)
@@ -221,8 +224,9 @@ describe('fixed native history transfer over session.history.page', () => {
     register.mockClear()
     const freshIndex = requireIndex(await f.reader.index(f.indexParams(refreshed), () => {}))
     expect(freshIndex.sourceRevision).toBe('sdk-source-2')
-    expect(attempts()[0]).toBe(branch.length)
-    expect(register.mock.results[0]?.type).toBe('throw')
+    expect(register).toHaveBeenCalledOnce()
+    expect(register.mock.results[0]?.type).toBe('return')
+    expect(JSON.parse(encodedHistoryIndexes.get(freshIndex)!.plain)).toEqual(freshIndex)
   })
 
   it('keeps the frozen body and write-gated baseline after an index failure', async () => {
@@ -375,6 +379,35 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(display(tail).value.page.entries).toEqual([{ type: 'message', id: result.id, parentId: assistant.id, timestamp: result.timestamp }])
     const background = await g.next(tail, { limit: null })
     expect(background.page.entries[0]!.id).toBe(assistant.id)
+  })
+
+  it('charges complete tool previews while packing full pages without repeating their text or losing rows', async () => {
+    const text = 'fixture '.padEnd(16 * 1024, 'x')
+    const branch: unknown[] = []
+    for (let i = 0; i < 160; i++) {
+      const user = row(`u-${i}`, i ? `r-${i - 1}` : null, 'user', text)
+      const assistant = row(`a-${i}`, user.id, 'assistant', [toolCall(`call-${i}`)])
+      branch.push(user, assistant, toolResult(`r-${i}`, assistant.id, `call-${i}`, [{ type: 'text', text }]))
+    }
+    const f = fixture(branch)
+    const seen: string[] = [], outputs: string[] = []
+    let page = await f.first(null, null)
+    for (;;) {
+      const encoded = encodedHistoryPages.get(page)!.plain
+      expect(encodeHistoryEnvelope(Number.MAX_SAFE_INTEGER, encoded).byteLength).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
+      const projected = JSON.parse(encoded) as NativeHistoryPageResponse
+      seen.push(...projected.page.entries.map(entry => entry.id))
+      for (const entry of projected.page.entries) {
+        const output = entry.message?.[NATIVE_TOOL_OUTPUT] as { text: string } | undefined
+        if (output) outputs.push(output.text)
+      }
+      if (page.transfer!.done) break
+      page = await f.next(page, { limit: null })
+    }
+    expect(seen).toEqual(branch.map(entry => (entry as { id: string }).id))
+    expect(outputs).toEqual(Array(160).fill(text))
+    delivered(page)
+    expect((await f.first(page.sourceRevision, null)).transfer).toMatchObject({ prefix: branch.length, done: true })
   })
 
   it('packs the actual escaped context tail and preserves ordinary text beyond 200 rows and 96 KiB', async () => {

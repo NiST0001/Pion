@@ -30,18 +30,32 @@ const stoppedFrame = controlFrame({ kind: 'stopped' })
 function* agentMessageChunks(binding: { kind: 'response-chunk'; id: number } | { kind: 'event-chunk'; eventSequence: number },
   payload: Buffer): Generator<Uint8Array> {
   const json = utf8.decode(payload)
+  const bindingJson = JSON.stringify(binding).slice(0, -1)
   let offset = 0, sequence = 0
   while (offset < json.length) {
-    let low = offset + 1, high = Math.min(json.length, offset + AGENT_FRAME_BYTES), end = offset
-    const encode = (stop: number) => Buffer.from(JSON.stringify({ ...binding, sequence,
-      done: stop === json.length, data: json.slice(offset, stop) }))
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2)
-      if (encode(mid).byteLength <= AGENT_FRAME_BYTES) { end = mid; low = mid + 1 } else high = mid - 1
+    const prefix = `${bindingJson},"sequence":${sequence},"done":`
+    // false, data key, string quotes and closing brace; true saves one byte.
+    const overhead = Buffer.byteLength(prefix) + 'false,"data":""}'.length
+    let end = offset, bytes = 0
+    while (end < json.length) {
+      const code = json.charCodeAt(end)
+      let width = 1, size: number
+      if (code === 0x22 || code === 0x5c) size = 2
+      else if (code < 0x20) size = code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6
+      else if (code < 0x80) size = 1
+      else if (code < 0x800) size = 2
+      else if (code >= 0xd800 && code <= 0xdfff) {
+        const next = json.charCodeAt(end + 1)
+        if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) { width = 2; size = 4 }
+        else size = 6 // JSON.stringify's well-formed lone-surrogate escape.
+      } else size = 3
+      const stop = end + width
+      if (overhead + bytes + size - (stop === json.length ? 1 : 0) > AGENT_FRAME_BYTES) break
+      bytes += size; end = stop
     }
-    if (end < json.length && /[\uD800-\uDBFF]/u.test(json[end - 1]!)) end--
     if (end === offset) throw new Error('Message chunk encoding failed')
-    yield encodeFrame(encode(end), AGENT_FRAME_BYTES)
+    const encoded = Buffer.from(`${prefix}${end === json.length},"data":${JSON.stringify(json.slice(offset, end))}}`)
+    yield encodeFrame(encoded, AGENT_FRAME_BYTES)
     offset = end; sequence++
   }
 }
@@ -52,6 +66,7 @@ export const agentEventChunks = (eventSequence: number, payload: Buffer) => agen
 type OutputItem = {
   frame: Uint8Array
   chunks?: Generator<Uint8Array>
+  response?: boolean
   logicalBytes?: number
   receipt?: boolean
   hint?: { domains: number; sequence: number }
@@ -98,6 +113,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
   let queuedHint: OutputItem | undefined
   let flushDirty: () => void = () => {}
   let tail: Promise<void> = Promise.resolve()
+  const readyResponses = new Set<() => Promise<void>>()
   let refusalPending = false
   let wakeRefusal: (() => void) | undefined
   let parsedRefusal: Promise<void> | undefined
@@ -116,6 +132,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     dataBytes -= heldBytes(item)
     item.frame = failed
     item.read = undefined; item.legacy = undefined
+    item.chunks = undefined; item.logicalBytes = undefined
     item.receipt = true
     receiptBytes += item.frame.byteLength
     trackBytes()
@@ -134,48 +151,73 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     else if (item.receipt) receiptBytes += bytes
     else dataBytes += bytes
     trackBytes()
-    const written = tail.then(async () => {
-      if (!alive) throw new Error('Transport retired')
-      if (queuedHint === item) queuedHint = undefined
-      // Recheck at the original write slot, including zero suffixes and stripped frames.
-      if (retiredRead(item.read?.publication)) loseRead(item)
-      else if (item.legacy) {
-        let withImages = true
-        try { item.legacy.check() } catch { withImages = false }
-        chooseLegacyFrame(item, withImages)
-      }
-      // A logical event owns one output slot. Each fragment waits for its actual
-      // callback, keeping later event sequences behind the complete JSON.
-      if (item.chunks) {
-        for (const frame of item.chunks) {
-          if (!alive) throw new Error('Transport retired')
-          await new Promise<void>((resolve, reject) => output.write(frame, error => {
-            if (error) reject(error)
-            else resolve()
-          }))
+    let resolveResponse: (() => void) | undefined, rejectResponse: ((error: unknown) => void) | undefined
+    const responseWritten = item.response ? new Promise<void>((resolve, reject) => {
+      resolveResponse = resolve; rejectResponse = reject
+    }) : undefined
+    let written: Promise<void> | undefined
+    const write = (): Promise<void> => {
+      if (written) return written
+      readyResponses.delete(write)
+      written = (async () => {
+        if (!alive) throw new Error('Transport retired')
+        if (queuedHint === item) queuedHint = undefined
+        // Recheck at the actual write slot, including zero suffixes and stripped frames.
+        if (retiredRead(item.read?.publication)) loseRead(item)
+        else if (item.legacy) {
+          let withImages = true
+          try { item.legacy.check() } catch { withImages = false }
+          chooseLegacyFrame(item, withImages)
         }
-      } else await new Promise<void>((resolve, reject) => output.write(item.frame, error => {
-        try {
-          if (!error && alive && item.read?.last) item.read.publication!.publishedLast()
-          item.catalogPublished?.(!error && alive && !item.receipt && state === 'ready')
-        } catch (failure) { reject(failure); return }
-        if (error) reject(error)
-        else resolve()
-      }))
-      if (!alive) throw new Error('Transport retired')
+        // Later logical events retain FIFO. Ready responses may use the gap
+        // between physical fragments, after the previous actual callback.
+        if (item.chunks) {
+          for (const frame of item.chunks) {
+            if (!alive) throw new Error('Transport retired')
+            // A later physical response fragment still belongs to the same read.
+            const lost = retiredRead(item.read?.publication)
+            if (lost) loseRead(item)
+            await new Promise<void>((resolve, reject) => output.write(lost ? item.frame : frame, error => {
+              if (error) reject(error)
+              else resolve()
+            }))
+            if (lost) break
+            for (const response of [...readyResponses]) await response()
+          }
+          if (alive && item.read?.last) item.read.publication!.publishedLast()
+          item.catalogPublished?.(alive && !item.receipt && state === 'ready')
+        } else await new Promise<void>((resolve, reject) => output.write(item.frame, error => {
+          try {
+            if (!error && alive && item.read?.last) item.read.publication!.publishedLast()
+            item.catalogPublished?.(!error && alive && !item.receipt && state === 'ready')
+          } catch (failure) { reject(failure); return }
+          if (error) reject(error)
+          else resolve()
+        }))
+        if (!alive) throw new Error('Transport retired')
+      })().finally(() => {
+        if (item.hint) { hintBytes -= heldBytes(item); hintSlots-- }
+        else if (item.receipt) receiptBytes -= heldBytes(item)
+        else dataBytes -= heldBytes(item)
+        trackBytes()
+        flushDirty()
+      })
+      if (responseWritten) void written.then(resolveResponse, rejectResponse)
+      return written
+    }
+    if (item.response) readyResponses.add(write)
+    const queued = tail.then(write, async error => {
+      // Release queued ownership on retirement without entering the writer.
+      await write().catch(() => {})
+      throw error
     })
-    tail = written.finally(() => {
-      if (item.hint) { hintBytes -= heldBytes(item); hintSlots-- }
-      else if (item.receipt) receiptBytes -= heldBytes(item)
-      else dataBytes -= heldBytes(item)
-      trackBytes()
-      flushDirty()
-    })
+    tail = queued
     // A failed output always retires; the stored chain remains rejected to block further writes.
     void tail.catch(retire)
-    return tail
+    // A bypassed response settles at its own actual callback, independent of tail.
+    return responseWritten ?? queued
   }
-  const enqueueSmall = (frame: Uint8Array) => writeInOrder({ frame, receipt: true })
+  const enqueueSmall = (frame: Uint8Array, response = false) => writeInOrder({ frame, receipt: true, response })
   // Keep one bounded undispatched refusal. A subsequent refusal waits on
   // that receipt's own callback (or retirement), never on the whole output tail.
   const writeRefusal = async (id: number, error: FailureCode) => {
@@ -217,7 +259,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     const rejectRead = (id: number) => {
       if (publication) publication.canReuse = false
       catalogPublished?.(false)
-      return enqueueSmall(failedFrame(id))
+      return enqueueSmall(failedFrame(id), true)
     }
     // The dispatch owns the ID; the private map authenticates the response object.
     if (projectionFailureId !== undefined && retiredRead(publication)) return rejectRead(projectionFailureId)
@@ -266,18 +308,13 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
       retire(); return Promise.reject(error)
     }
     if (largePayload && projectionFailureId !== undefined) {
-      const id = projectionFailureId, payload = largePayload
-      return (async () => {
-        for (const chunk of agentResponseChunks(id, payload)) {
-          if (retiredRead(publication)) { await rejectRead(id); return }
-          await writeInOrder({ frame: chunk })
-        }
-        // The logical response is published only after every actual writer callback.
-        if (last) publication!.publishedLast()
-        catalogPublished?.(alive && state === 'ready')
-      })()
+      // One logical slot keeps shutdown behind all response fragments. Small
+      // ready responses still use its physical gaps, just as for large events.
+      return writeInOrder({ frame, chunks: agentResponseChunks(projectionFailureId, largePayload),
+        logicalBytes: largePayload.byteLength, catalogPublished,
+        read: { id: projectionFailureId, publication, last } })
     }
-    return writeInOrder({ frame, legacy, catalogPublished,
+    return writeInOrder({ frame, legacy, catalogPublished, response: projectionFailureId !== undefined,
       read: projectionFailureId === undefined ? undefined : { id: projectionFailureId, publication, last }
     })
   }
@@ -434,7 +471,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
             (error: unknown) => (state === 'ready' || state === 'stopping' && request.method === 'clipboard.ack') && alive
               ? enqueueSmall(failedFrame(request.id,
                 request.method === 'attachments.importClipboard' && (error as { closeUnknown?: boolean } | null)?.closeUnknown === true
-                  ? 'operation-close-unknown' : 'operation-failed')) : undefined
+                  ? 'operation-close-unknown' : 'operation-failed'), true) : undefined
           ).finally(() => { settleCatalog(false) }).catch(retire)
         } else throw new Error('Connection stopping')
       }

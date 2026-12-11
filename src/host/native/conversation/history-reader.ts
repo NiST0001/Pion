@@ -14,7 +14,7 @@ import { historyLiveEvidence, scanHistoryLiveEvidence, type HistoryLiveIndex } f
 import { HistoryPublication, historyPublications, scanHistoryFingerprints, scanHistoryPrefix, scopedHistoryGuards } from './history-transfer'
 import { encodeHistoryRow, historyFrameBudget, registerEncodedHistoryIndex, registerEncodedHistoryPage, type EncodedHistoryRow } from './history-encoding'
 import { scanHistoryBranch, type HistoryAncestry } from './history-branch'
-import { batchHistory, historyCheckpoint, historyTurn, type HistoryCheckpoint } from './history-work'
+import { batchHistory, historyCheckpoint, type HistoryCheckpoint } from './history-work'
 import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
 import { attachHistoryUserImages, type HistoryImageSource, type HistoryJpegEncoder } from './history-user-images'
 import type { HistoryAssistantImagePrivacy } from './history-tool-images'
@@ -682,37 +682,24 @@ export class NativeHistoryReader {
       const start = p.cursor ?? 0
       if (start > landmarks.length) return fail()
       const limit = p.limit ?? landmarks.length
-      let end = Math.min(landmarks.length, start + Math.min(limit, snapshot.indexChunkHint ?? limit))
-      let halved = false
-      // Each G1 frame is bounded; the complete private index has no count cap.
-      // The index's fixed fields survive projection, so charge only the larger
-      // display envelope (snippets share G1 metadata budgets).
-      for (;;) {
-        const response = { target: p.target, sourceRevision: snapshot.sourceRevision,
-          index: { sessionPath: p.target.sessionPath, leafId: snapshot.leafId,
-            totalEntries: snapshot.branch.length, landmarks: landmarks.slice(start, end) },
-          indexPage: { start, end, total: landmarks.length } }
-        try {
-          registerEncodedHistoryIndex(response)
-        } catch {
-          if (end - start <= 1) return fail()
-          end = start + Math.floor((end - start) / 2)
-          halved = true
-          current()
-          await historyTurn()
-          current()
-          continue
-        }
-        current()
-        // A short remainder or caller limit alone says nothing about the budget.
-        if (halved) snapshot.indexChunkHint = Math.min(snapshot.indexChunkHint ?? limit, end - start)
-        if (transfer) {
-          const publication = new HistoryPublication()
-          publication.accept(selected)
-          historyPublications.set(response, publication)
-        }
-        return response
+      const end = Math.min(landmarks.length, start + Math.min(limit, snapshot.indexChunkHint ?? limit))
+      const response = { target: p.target, sourceRevision: snapshot.sourceRevision,
+        index: { sessionPath: p.target.sessionPath, leafId: snapshot.leafId,
+          totalEntries: snapshot.branch.length, landmarks: landmarks.slice(start, end) },
+        indexPage: { start, end, total: landmarks.length } }
+      const count = registerEncodedHistoryIndex(response)
+      current()
+      if (count < response.index.landmarks.length) {
+        response.index.landmarks = response.index.landmarks.slice(0, count)
+        response.indexPage.end = start + count
+        snapshot.indexChunkHint = Math.min(snapshot.indexChunkHint ?? limit, count)
       }
+      if (transfer) {
+        const publication = new HistoryPublication()
+        publication.accept(selected)
+        historyPublications.set(response, publication)
+      }
+      return response
     }, assertCurrent)
   }
 

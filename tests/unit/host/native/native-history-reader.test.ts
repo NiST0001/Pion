@@ -1087,34 +1087,32 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(memory).not.toHaveBeenCalled()
   })
 
-  it('charges the clipped G1 projection for large text, preserving the full source and private snapshot', async () => {
+  it('preserves complete logical large text and its source snapshot independently of physical G1 frames', async () => {
     const body = 'x'.repeat(8 * 1024 * 1024 + 1)
     const f = await fixture([header, entry('u1', null, 'user', body)])
     const before = await fs.readFile(f.path)
     const value = requireHistoryPage(await f.reader.page(f.params, () => {}))
     const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
-    expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThan(NATIVE_HISTORY_RESPONSE_BYTES)
-    expect(wire.value.page.entries[0]!.message!.content).toMatchObject([{
-      _pionDisplayTruncation: { version: 1, displayOnly: true, truncated: true, fields: ['text'] }
-    }])
+    expect(Buffer.byteLength(JSON.stringify(wire))).toBeGreaterThan(NATIVE_HISTORY_RESPONSE_BYTES)
+    expect(wire.value.page.entries[0]!.message!.content).toMatchObject([{ type: 'text', text: body }])
     expect(await fs.readFile(f.path)).toEqual(before)
     expect(memory.mock.calls[0]![2][1].message.content).toBe(body)
     const index = requireHistoryIndex(await f.reader.index({ target: f.target, sourceRevision: value.sourceRevision }, () => {}))
     expect(index.index.landmarks[0]!.snippet).toBe('x'.repeat(160))
   })
 
-  it('keeps an oversized message metadata slot readable and bounds dense pages around their real cursor', async () => {
+  it('keeps complete oversized message slots and dense pages around their real cursor', async () => {
     const calls = Array.from({ length: 20_000 }, (_, i) => ({ type: 'toolCall', id: `call-${i}`, name: 'read' }))
     const f = await fixture([header, entry('a1', null, 'assistant', calls), entry('u1', 'a1')])
     const oversized = requireHistoryPage(await f.reader.page({ ...f.params, before: 1, limit: 1 }, () => {}))
-    expect(oversized.page).toMatchObject({ start: 0, end: 1, total: 2, entries: [{ id: 'a1', type: '_pion_omitted' }] })
+    expect(oversized.page).toMatchObject({ start: 0, end: 1, total: 2, entries: [{ id: 'a1', type: 'message' }] })
+    expect(oversized.page.entries[0]!.message!.content).toHaveLength(calls.length)
     const next = requireHistoryPage(await f.reader.page({ ...f.params, limit: 1, sourceRevision: oversized.sourceRevision }, () => {}))
     expect(next.page.entries.map(row => row.id)).toEqual(['u1'])
     const dense = await fixture([header, ...Array.from({ length: 4 }, (_, i) => entry(`a${i}`, i ? `a${i - 1}` : null,
       'assistant', calls.slice(0, 1800)))])
     const tail = requireHistoryPage(await dense.reader.page(dense.params, () => {}))
-    expect(tail.page.end).toBe(4)
-    expect(tail.page.start).toBeGreaterThan(0)
+    expect(tail.page).toMatchObject({ start: 0, end: 4, total: 4 })
     expect(tail.page.entries.map(row => row.id)).toEqual(Array.from({ length: 4 - tail.page.start }, (_, i) => `a${tail.page.start + i}`))
     const anchored = requireHistoryPage(await dense.reader.page({ ...dense.params, anchorEntryId: 'a0' }, () => {}))
     expect(anchored.page.start).toBe(0)

@@ -7,7 +7,7 @@ import { ProfilePipePeer } from '../../support/profile-pipe-peer'
 
 const paths = { userData: '/unused', sdkAgentDir: '/unused', nodeExecutable: '/unused', runtimeEntry: '/unused', readOnly: false }
 
-it('writes full clipboard events in callback-ordered G1 chunks, ahead of the next event and response', async () => {
+it('writes full clipboard events in callback-ordered G1 chunks, allowing responses ahead of the next event', async () => {
   const input = new PassThrough(), output = new PassThrough()
   const peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
   let publish!: (channel: string, value: unknown) => unknown
@@ -48,6 +48,7 @@ it('writes full clipboard events in callback-ordered G1 chunks, ahead of the nex
     releaseFirst!(); releaseFirst = undefined
     if (typeof frame.data !== 'string') throw new Error('Expected event chunk data')
     let data = frame.data, sequence = 1
+    expect(await peer.next()).toMatchObject({ kind: 'response', id: 1, ok: true })
     for (;;) {
       frame = await peer.next()
       expect(frame).toMatchObject({ kind: 'event-chunk', eventSequence: 1, sequence: sequence++ })
@@ -60,7 +61,6 @@ it('writes full clipboard events in callback-ordered G1 chunks, ahead of the nex
     expect(releaseFinal).toBeTypeOf('function')
     releaseFinal!(); releaseFinal = undefined
     expect(await peer.next()).toMatchObject({ kind: 'event', sequence: 2, channel: 'pion:agent-status', value: { marker: 'next' } })
-    expect(await peer.next()).toMatchObject({ kind: 'response', id: 1, ok: true })
     expect(service.request).toHaveBeenCalledTimes(1)
     await peer.send({ kind: 'shutdown' }); expect((await peer.next()).kind).toBe('stopped'); await server
   } finally { releaseFirst?.(); releaseFinal?.(); input.destroy(); output.destroy(); await server.catch(() => {}) }

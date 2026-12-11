@@ -11,11 +11,11 @@ const paths = { userData: '/tmp/test-profile', sdkAgentDir: '/tmp/test-sdk', nod
 const target = { cwd: '/project', sessionPath: null, sessionId: null, selectionRevision: 1 }
 const tick = () => new Promise<void>(resolve => setImmediate(resolve))
 const frame = (value: unknown) => encodeFrame(Buffer.from(JSON.stringify(value)), AGENT_FRAME_BYTES)
-async function handshake(peer: ProfilePipePeer) {
+async function handshake(peer: ProfilePipePeer, chunks = false) {
   await peer.text(AGENT_HELLO)
   expect((await peer.next()).kind).toBe('desktop-hello')
   expect(await peer.next()).toMatchObject({ kind: 'desktop-selected', major: 1, minor: 0 })
-  await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'] })
+  await peer.send({ kind: 'desktop-accept', major: 1, minor: 0, families: ['agent', 'control'], ...(chunks ? { eventChunks: true, responseChunks: true } : {}) })
   expect((await peer.next()).kind).toBe('ready')
 }
 function harness(request: (request: AgentRequest) => Promise<unknown> = async () => null, readOnly = false,
@@ -137,6 +137,86 @@ it('still rechecks the actual history publication at its queued write slot', asy
     expect(publication.canReuse).toBe(false)
     await h.stop()
   } finally { h.output.uncork(); await h.dispose() }
+})
+
+it.each([false, true])('keeps interleaved history callback ownership and shutdown drain (retired=%s)', async retired => {
+  let selected = true
+  const publication = new HistoryPublication()
+  const commit = vi.fn()
+  publication.accept(() => { if (!selected) throw new Error('retired selection') })
+  publication.whenLastPublished(commit)
+  const historyTarget = { ...target, sessionPath: '/sdk/s.jsonl', sessionId: 's' }
+  const value = { target: historyTarget, sourceRevision: 'source', page: { start: 0, end: 0, total: 0, entries: [] },
+    transfer: { done: true, offset: 0, next: 0, total: 0 } }
+  historyPublications.set(value, publication)
+  const h = harness(async () => value)
+  let releaseFirst: (() => void) | undefined, releaseResponse: (() => void) | undefined
+  const original = h.output.write.bind(h.output)
+  try {
+    await handshake(h.peer, true); await tick()
+    vi.spyOn(h.output, 'write').mockImplementation(((bytes: Uint8Array, callback: (error?: Error | null) => void) => {
+      const message = JSON.parse(Buffer.from(bytes.subarray(4)).toString())
+      return original(bytes, error => {
+        if (message.kind === 'event-chunk' && message.sequence === 0) releaseFirst = () => callback(error)
+        else if (message.kind === 'response') releaseResponse = () => callback(error)
+        else callback(error)
+      })
+    }) as typeof h.output.write)
+    h.publish('fixture:hold', { text: 'x'.repeat(3 * AGENT_FRAME_BYTES) })
+    expect(await h.peer.next()).toMatchObject({ kind: 'event-chunk', sequence: 0 })
+    await h.peer.send({ kind: 'request', id: 1, method: 'session.history.page', params: { target: historyTarget, limit: 1, before: null, sourceRevision: null } })
+    await tick(); selected = !retired
+    releaseFirst!(); releaseFirst = undefined
+    expect(await h.peer.next()).toMatchObject({ kind: 'response', id: 1, ok: !retired })
+    await tick()
+    expect(commit).not.toHaveBeenCalled()
+    expect(publication.reusable()).toBe(false)
+    const held = h.bytes.at(-1)!
+    expect(held).toBeGreaterThan(3 * AGENT_FRAME_BYTES)
+    await h.peer.send({ kind: 'shutdown' }); await tick()
+    expect(h.bytes.at(-1)).toBeGreaterThanOrEqual(held)
+    releaseResponse!(); releaseResponse = undefined
+    let message
+    do { message = await h.peer.next() } while (message.kind === 'event-chunk')
+    expect(message).toEqual({ kind: 'stopped' }); await h.server
+    expect(commit).toHaveBeenCalledTimes(retired ? 0 : 1)
+    expect(publication.reusable()).toBe(!retired)
+    expect(h.bytes.at(-1)).toBe(0)
+  } finally { releaseFirst?.(); releaseResponse?.(); await h.dispose() }
+})
+
+it('drains an admitted large logical response before stopped while its first actual callback is held', async () => {
+  const value = { text: 'x'.repeat(4 * AGENT_FRAME_BYTES) }
+  const h = harness(async () => value)
+  let release: (() => void) | undefined
+  const original = h.output.write.bind(h.output)
+  try {
+    await handshake(h.peer, true); await tick()
+    vi.spyOn(h.output, 'write').mockImplementation(((bytes: Uint8Array, callback: (error?: Error | null) => void) => {
+      const message = JSON.parse(Buffer.from(bytes.subarray(4)).toString())
+      return original(bytes, error => {
+        if (message.kind === 'response-chunk' && message.sequence === 0) release = () => callback(error)
+        else callback(error)
+      })
+    }) as typeof h.output.write)
+    await h.peer.send({ kind: 'request', id: 1, method: 'control.status', params: null })
+    const first = await h.peer.next()
+    expect(first).toMatchObject({ kind: 'response-chunk', id: 1, sequence: 0, done: false })
+    await tick(); expect(h.bytes.at(-1)).toBeGreaterThan(4 * AGENT_FRAME_BYTES)
+    await h.peer.send({ kind: 'shutdown' }); await tick()
+    release!(); release = undefined
+    let data = first.data as string, sequence = 1
+    for (;;) {
+      const fragment = await h.peer.next()
+      expect(fragment).toMatchObject({ kind: 'response-chunk', id: 1, sequence: sequence++ })
+      expect(fragment.data).toBeTypeOf('string')
+      data += fragment.data as string
+      if (fragment.done) break
+    }
+    expect(JSON.parse(data)).toEqual({ kind: 'response', id: 1, ok: true, value })
+    expect(await h.peer.next()).toEqual({ kind: 'stopped' }); await h.server
+    expect(h.bytes.at(-1)).toBe(0)
+  } finally { release?.(); await h.dispose() }
 })
 
 it('keeps explicitly read-only mutation refusal and its original control ordering', async () => {

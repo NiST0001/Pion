@@ -2109,7 +2109,7 @@ impl ChatView {
             self.history_rail_state.borrow_mut().reset();
             return None;
         };
-        let generation = state.generation;
+        let (selection, scope) = (projection.selection, state.gesture.scope);
         drop(state);
         let route = self.route.clone();
         Some(history_rail::Rail { projection: projection.clone(), state: self.history_rail_state.clone(), forced,
@@ -2117,11 +2117,11 @@ impl ChatView {
                 let state = viewport.borrow();
                 // The button identifies an indexed SDK user, not a pixel in the body.
                 // Accept the intent during remeasurement; placement still needs an exact, visible target.
-                if state.generation != generation || !state.rail_visible || state.edge_pending { return None; }
+                if state.selection != Some(selection) || state.gesture.scope != scope || state.edge_pending { return None; }
                 let gesture = state.gesture;
                 drop(state);
                 owner.update(cx, |view, cx| {
-                    (view.workspace_focus_available() && view.history_reading_gesture(&route) == Some(gesture)
+                    (view.history_reading_gesture(&route) == Some(gesture)
                         && !view.backend_draft_has_preedit(window, cx)).then_some(gesture)
                 }).ok().flatten()
             }),

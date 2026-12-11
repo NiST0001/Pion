@@ -1,9 +1,43 @@
-//! Mounted conversation probe. Use a private virtual Wayland socket, with no business service.
+//! Local rail intent regression and an explicit private-Wayland mounted probe; no business service.
 use super::*;
 use crate::chat_view::{BackendHistory, BackendRow, HistoryEdge, HistoryPlacement, history_rail};
 use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent};
 use pion_native_dev::history_index::{HistoryIndex, Landmark};
 use std::{sync::Arc, time::Duration};
+
+#[test]
+fn early_rail_intent_survives_empty_body_remeasurement_and_focus_return() {
+    const ROUTE: &str = "session:early-rail";
+    with_backend_composer(|main, window, cx| {
+            main.update(cx, |view, cx| {
+                view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
+                view.set_history_input(Some(1), false, cx);
+                view.set_backend_chat(ROUTE, vec![], BackendHistory::Ready, String::new(), false, None);
+                view.set_history_rail(Some(history_rail::Projection { selection:1, ticket:3, display_ticket:3,
+                    index:Arc::new(HistoryIndex { landmarks:(0..2).map(|i| Landmark {
+                        entry_id:format!("sdk-{i}"), entry_index:i, ordinal:i + 1,
+                        snippet:String::new(), message_timestamp:None,
+                    }).collect(), total:2, leaf_id:Some("sdk-1".into()), source_revision:"frozen".into() }),
+                    active:history_rail::ActiveEntry::Pending, busy:false, jump:Default::default() }));
+                view.restore_focus = true;
+            });
+            let rail = main.update(cx, |view, cx| view.chat.history_navigation(
+                &crate::chat_view::ChatGlassFrame::new(false), false, false, cx.entity().downgrade())).unwrap();
+            let expected = main.read(cx).history_reading_gesture(ROUTE);
+            assert!(expected.is_some());
+            assert_eq!((rail.gesture)(window, cx), expected,
+                "an indexed SDK target needs no body geometry or keyboard focus return");
+            main.update(cx, |view, _cx| {
+                view.set_backend_chat(ROUTE, vec![BackendRow { render_key:Some(1), sdk_id:Some("sdk-1".into()),
+                    latest_page:true, user:true, text:"newly adopted body".into(), message_time:None,
+                    turn_time:None, turn_files:None, user_images:None, tool_group:None, reasoning_summary:None }],
+                    BackendHistory::Ready, String::new(), false, None);
+            });
+            assert_eq!((rail.gesture)(window, cx), expected, "body remeasurement retains the same SDK intent");
+            main.update(cx, |view, cx| view.set_history_input(Some(2), false, cx));
+            assert!((rail.gesture)(window, cx).is_none(), "a different selection still retires the old button");
+    });
+}
 
 #[test]
 #[ignore = "requires a private, active Wayland output named pion-history-test"]

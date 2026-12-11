@@ -22,6 +22,20 @@ fn failed(chat: &mut BackendChat, ticket: u64) {
         method: Method::State, result: Err("operation-failed".into()) }));
 }
 #[test]
+fn display_history_hint_can_be_peeked_without_consuming_before_body_is_ready() {
+    let (mut chat, wire) = fixture();
+    assert!(!chat.has_display_history_refresh());
+    hint(&mut chat, 1);
+    assert_eq!(wire.borrow().len(), 1);
+    for _ in 0..100 { assert!(chat.has_display_history_refresh()); }
+    assert!(!chat.take_display_history_refresh(), "wait for the original body without consuming its hint");
+    assert!(chat.has_display_history_refresh());
+    chat.closing = true;
+    assert!(!chat.has_display_history_refresh());
+    assert_eq!(wire.borrow().len(), 1, "peeking dispatches no reads");
+}
+
+#[test]
 fn display_recovery_coalesces_actual_state_slot_and_failure_has_no_retry() {
     let (mut chat, wire) = fixture();
     hint(&mut chat, 2);

@@ -26,11 +26,15 @@ impl BackendChat {
         // Failure consumes this hint. Only a newer hint can ask for another read.
     }
 
+    pub(crate) fn has_display_history_refresh(&self) -> bool {
+        self.display_history_dirty && !self.closing && self.selected_on_host()
+    }
+
     /// Workspace owns measured placement. Consume once before its ordinary
     /// anchored Refresh, retaining the old body/index while that read settles.
     /// Never invalidate_source on the hint: it retires the rail's index ticket.
     pub(crate) fn take_display_history_refresh(&mut self) -> bool {
-        if self.closing || !self.display_history_dirty || !self.selected_on_host()
+        if !self.has_display_history_refresh()
             || !self.history().is_some_and(|history| history.loaded() && !history.pending()) { return false; }
         self.display_history_dirty = false;
         true

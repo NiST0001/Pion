@@ -430,7 +430,8 @@ mod tests {
     }
 
     #[test]
-    fn explicit_row_click_retries_only_a_settled_mode_read() {
+    fn explicit_row_click_reobserves_missing_mode_on_the_same_runtime() {
+        for empty_cache in [false, true] {
         let (mut chat, scope, wire) = selected_chat();
         chat.adopt_row(&scope.route, scope.target.clone());
         assert!(chat.adopt_runtime_info(&info(), 1, true, false));
@@ -439,22 +440,34 @@ mod tests {
         assert!(!chat.can_send() && chat.saved_runtime_active());
         chat.open_session_row(&scope.route).unwrap();
         assert!(wire.borrow().is_empty(), "the original mode read retains its slot");
-        chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: failed, ticket: failed,
-            method, result: Err("operation-failed".into()) }));
+        if empty_cache {
+            chat.handle_event(reply(failed, method, json!({"domain":"capabilities", "operation":"mode.get",
+                "target":scope.target.wire(scope.revision), "intentRevision":failed,
+                "payload":{"mode":null, "backendId":"backend-1", "active":true, "yolo":false}})));
+        } else {
+            chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: failed, ticket: failed,
+                method, result: Err("operation-failed".into()) }));
+        }
         assert!(chat.mode_ticket.is_none() && chat.pending.is_empty());
         assert!(!chat.can_send() && !chat.advance_row_open() && wire.borrow().is_empty());
         chat.open_session_row(&scope.route).unwrap();
+        assert!(chat.advance_row_open(), "an explicit reselect must reobserve SDK mode, beyond its empty cache");
         let (method, params, retry) = wire.borrow_mut().pop_front().unwrap();
-        assert_eq!(method, Method::BusinessRequest);
-        assert_eq!(params["operation"], "mode.get");
+        assert_eq!(method, Method::ConversationResume);
         assert_eq!(params["target"], scope.target.wire(scope.revision));
-        assert!(wire.borrow().is_empty() && !chat.resume_pending());
-        chat.handle_event(reply(retry, method, json!({"domain":"capabilities", "operation":"mode.get",
-            "target":params["target"], "intentRevision":retry,
+        assert!(wire.borrow().is_empty() && chat.resume_pending());
+        chat.handle_event(reply(retry, method, json!({"phase":"accepted",
+            "target":params["target"], "info":info()})));
+        assert!(chat.can_send());
+        // The accepted Resume's optional YOLO read retains its original slot.
+        let (method, params, read) = wire.borrow_mut().pop_front().unwrap();
+        chat.handle_event(reply(read, method, json!({"domain":"capabilities", "operation":"mode.get",
+            "target":params["target"], "intentRevision":read,
             "payload":{"mode":"build", "backendId":"backend-1", "active":true, "yolo":false}})));
-        assert!(chat.can_send() && chat.pending.is_empty());
+        assert!(chat.pending.is_empty());
         chat.open_session_row(&scope.route).unwrap();
-        assert!(wire.borrow().is_empty());
+        assert!(!chat.advance_row_open() && wire.borrow().is_empty());
+        }
     }
 
     #[test]
