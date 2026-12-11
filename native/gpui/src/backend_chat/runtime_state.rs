@@ -100,6 +100,7 @@ impl BackendChat {
         // Resume also proves the active lease through Bridge's activation path.
         let source = self.live.as_mut().unwrap();
         source.active = from_resume || info["nativeControls"]["active"].as_bool().unwrap_or(source.active);
+        if !source.active { self.invalidate_idle(); }
         // Resume bypasses the usual State admission-time idle invalidation.
         if from_resume { self.idle_confirmed = false; }
         if self.error == Some(STATE_READ_FAILED) { self.error = None; }
@@ -111,11 +112,22 @@ impl BackendChat {
             self.reconcile_queue_mutation(ticket, revision);
         }
         self.expected_resume_backend = None;
+        if from_resume && let Some((read, _)) = self.mode_ticket.as_ref()
+            && let Some(pending) = self.pending.get_mut(read) {
+            // Retire the older mode projection, keeping its actual wire flight.
+            pending.runtime_changed = true;
+        }
+        if from_resume && !self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight)) {
+            // This exact activation receipt carries Node's confirmed branch mode.
+            // Drop any former display value before reusing the status parser.
+            self.runtime_mode = None;
+            self.runtime_mode = self.status_mode();
+        }
         if may_confirm_idle && self.streaming == Some(false) && positive_idle(info) {
             self.idle_confirmed = true;
         }
-        if self.runtime_mode.is_none() && self.mode_ticket.is_none() {
-            // Existing exact-backend, in-memory P4 mode receipt; no SDK read.
+        if (self.runtime_mode.is_none() || self.runtime_yolo.is_none()) && self.mode_ticket.is_none() {
+            // YOLO still uses the existing exact-backend P4 receipt; no SDK read.
             if let Err(error) = self.read_runtime_mode() { self.error.get_or_insert(error); }
         }
         true
@@ -237,6 +249,212 @@ mod tests {
         assert_eq!(chat.runtime_status, RuntimeStatus::parse(&snapshot));
         assert!(chat.idle_confirmed);
         assert!(wire.borrow().iter().all(|(method, _, _)| *method != Method::State));
+    }
+
+    #[test]
+    fn accepted_resume_mode_survives_the_extra_mode_read_failure() {
+        for mode in ["build", "plan"] {
+            let (mut chat, scope, wire) = selected_chat();
+            let resume = chat.resume().unwrap();
+            wire.borrow_mut().clear();
+            let mut snapshot = info();
+            snapshot["nativeControls"]["mode"] = json!(mode);
+            chat.handle_event(reply(resume, Method::ConversationResume,
+                json!({"phase":"accepted", "target":scope.target.wire(scope.revision), "info":snapshot})));
+            assert!(chat.can_send(), "the accepted Resume already confirms the mode");
+            let (method, _, mode_read) = wire.borrow_mut().pop_front().unwrap();
+            assert_eq!(method, Method::BusinessRequest);
+            assert!(chat.pending.contains_key(&mode_read));
+            chat.handle_event(OwnerEvent::Response(Response { connection_epoch:1, id:mode_read,
+                ticket:mode_read, method, result:Err("operation-failed".into()) }));
+            assert!(chat.can_send() && chat.pending.is_empty());
+            assert_eq!(chat.current_mode().unwrap().wire(), mode);
+            assert!(chat.runtime_yolo.is_none() && wire.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn accepted_resume_mode_survives_a_pre_activation_mode_sample() {
+        for active in [false, true] {
+            let (mut chat, scope, wire) = selected_chat();
+            let resume = chat.resume().unwrap();
+            wire.borrow_mut().clear();
+            let mut background = info();
+            background["nativeControls"]["active"] = json!(false);
+            // A real State can sample the background while Resume is in flight.
+            let state = chat.refresh_state().unwrap();
+            wire.borrow_mut().clear();
+            chat.handle_event(reply(state, Method::State, background));
+            let (method, params, mode_read) = wire.borrow_mut().pop_front().unwrap();
+            chat.handle_event(reply(resume, Method::ConversationResume,
+                json!({"phase":"accepted", "target":scope.target.wire(scope.revision), "info":info()})));
+            assert!(chat.can_send() && chat.pending.contains_key(&mode_read));
+            chat.handle_event(reply(mode_read, method, json!({"domain":"capabilities", "operation":"mode.get",
+                "target":params["target"], "intentRevision":mode_read,
+                "payload":{"mode":"plan", "backendId":"backend-1", "active":active, "yolo":false}})));
+            assert!(chat.pending.is_empty() && chat.can_send());
+            assert_eq!(chat.current_mode(), Some(ConversationMode::Build));
+            assert!(wire.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn current_mode_sample_can_update_or_retire_the_activated_runtime() {
+        for active in [true, false] {
+            let (mut chat, scope, wire) = selected_chat();
+            chat.adopt_row(&scope.route, scope.target.clone());
+            let resume = chat.resume().unwrap();
+            wire.borrow_mut().clear();
+            chat.handle_event(reply(resume, Method::ConversationResume,
+                json!({"phase":"accepted", "target":scope.target.wire(scope.revision), "info":info()})));
+            let (method, params, read) = wire.borrow_mut().pop_front().unwrap();
+            chat.handle_event(reply(read, method, json!({"domain":"capabilities", "operation":"mode.get",
+                "target":params["target"], "intentRevision":read,
+                "payload":{"mode":"plan", "backendId":"backend-1", "active":active, "yolo":false}})));
+            if active {
+                assert_eq!(chat.current_mode(), Some(ConversationMode::Plan));
+                assert!(chat.can_send());
+            } else {
+                assert!(chat.current_mode().is_none() && !chat.saved_runtime_active() && !chat.can_send());
+                assert!(wire.borrow().is_empty(), "inactive metadata never resumes automatically");
+                chat.open_session_row(&scope.route).unwrap();
+                assert!(chat.advance_row_open());
+                assert!(wire.borrow().iter().any(|(method, _, _)| *method == Method::ConversationResume),
+                    "a current inactive receipt lets the next explicit row click reactivate");
+            }
+            assert!(!chat.pending.contains_key(&read));
+        }
+    }
+
+    #[test]
+    fn resume_unknown_mode_and_real_runtime_retirement_stay_unavailable() {
+        for retirement in ["unknown", "inactive", "replacement", "scope"] {
+            let (mut chat, scope, wire) = selected_chat();
+            let resume = chat.resume().unwrap();
+            wire.borrow_mut().clear();
+            let mut snapshot = info();
+            if retirement == "unknown" { snapshot["nativeControls"]["mode"] = Value::Null; }
+            chat.handle_event(reply(resume, Method::ConversationResume,
+                json!({"phase":"accepted", "target":scope.target.wire(scope.revision), "info":snapshot})));
+            let (method, _, read) = wire.borrow_mut().pop_front().unwrap();
+            chat.handle_event(OwnerEvent::Response(Response { connection_epoch:1, id:read, ticket:read,
+                method, result:Err("operation-failed".into()) }));
+            if retirement == "unknown" {
+                assert!(chat.current_mode().is_none() && !chat.can_send());
+                continue;
+            }
+            assert!(chat.can_send());
+            if retirement == "scope" {
+                chat.adopt_row("other", ConversationTarget { cwd:"/work".into(),
+                    session_path:Some("/sdk/other.jsonl".into()), session_id:Some("other".into()) });
+                chat.open_session_row("other").unwrap();
+            } else {
+                let state = chat.refresh_state().unwrap();
+                let mut retired = info();
+                if retirement == "inactive" { retired["nativeControls"]["active"] = json!(false); }
+                else {
+                    retired["liveState"]["backendId"] = json!("backend-2");
+                    retired["queuedMessages"]["queueScope"]["backendId"] = json!("backend-2");
+                }
+                chat.handle_event(reply(state, Method::State, retired));
+            }
+            assert!(chat.current_mode().is_none() && !chat.can_send(), "{retirement}");
+        }
+    }
+
+    #[test]
+    fn stale_state_during_plan_set_keeps_the_actual_mutation_pending() {
+        let (mut chat, scope, wire) = selected_chat();
+        let resume = chat.resume().unwrap();
+        chat.handle_event(reply(resume, Method::ConversationResume,
+            json!({"phase":"accepted", "target":scope.target.wire(scope.revision), "info":info()})));
+        assert!(chat.can_send());
+        let ticket = chat.next_ticket().unwrap();
+        let request = BusinessRequest { ticket, method:Method::BusinessRequest, params:json!({
+            "domain":"capabilities", "operation":"plan.set", "intentRevision":ticket,
+            "target":scope.target.wire(scope.revision), "args":{"expectedBackendId":"backend-1", "enabled":true}}) };
+        assert!(chat.workbench_request_admitted(&request));
+        let state = chat.refresh_state().unwrap();
+        chat.handle_event(reply(state, Method::State, info()));
+        assert!(chat.workbench_plan.contains_key(&ticket));
+        assert!(chat.current_mode().is_none() && !chat.can_send());
+        wire.borrow_mut().clear();
+        chat.handle_event(reply(ticket, Method::BusinessRequest, json!({"domain":"capabilities", "operation":"plan.set",
+            "intentRevision":ticket, "target":request.params["target"],
+            "payload":{"mode":"plan", "backendId":"backend-1", "active":true, "yolo":false}})));
+        assert!(chat.workbench_plan.is_empty() && chat.can_send());
+        assert_eq!(chat.current_mode(), Some(ConversationMode::Plan));
+        assert!(wire.borrow().is_empty());
+    }
+
+    #[test]
+    fn settled_state_read_failure_keeps_confirmed_mode_and_input() {
+        for running in [false, true] {
+            for rejected in [false, true] {
+                let (mut chat, _, wire) = selected_chat();
+                let mut snapshot = info();
+                snapshot["isStreaming"] = json!(running);
+                assert!(chat.adopt_runtime_info(&snapshot, 1, true, false));
+                let (method, params, mode) = wire.borrow_mut().pop_front().unwrap();
+                assert_eq!(method, Method::BusinessRequest);
+                chat.handle_event(reply(mode, method, json!({"domain":"capabilities", "operation":"mode.get",
+                    "target":params["target"], "intentRevision":mode,
+                    "payload":{"mode":"build", "backendId":"backend-1", "active":true, "yolo":false}})));
+                assert!(chat.can_send());
+                let ticket = chat.refresh_state().unwrap();
+                assert!(chat.can_send(), "display sampling keeps the exact producer's mode");
+                assert!(!chat.idle_confirmed);
+                let issued = chat.tickets.get();
+                let response = if rejected { OwnerEvent::Rejected { ticket } } else {
+                    OwnerEvent::Response(Response { connection_epoch: 1, id: ticket, ticket,
+                        method: Method::State, result: Err("operation-failed".into()) })
+                };
+                chat.handle_event(response);
+                assert!(chat.state_ticket.is_none() && chat.pending.is_empty());
+                assert_eq!(chat.tickets.get(), issued, "settled failure never retries");
+                assert_eq!(wire.borrow().len(), 1);
+                assert!(chat.can_send() && chat.saved_runtime_active());
+                assert_eq!(chat.can_stop(), running);
+                assert_eq!(chat.runtime_yolo, Some(false));
+                assert!(!chat.idle_confirmed && !chat.runtime_absent);
+
+                // An actual lease change still retires the formerly confirmed mode.
+                let next = chat.refresh_state().unwrap();
+                snapshot["nativeControls"]["active"] = json!(false);
+                chat.handle_event(reply(next, Method::State, snapshot));
+                assert!(!chat.saved_runtime_active() && !chat.can_send());
+                assert!(chat.runtime_mode.is_none() && chat.runtime_yolo.is_none());
+                assert_eq!(chat.can_stop(), running);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_row_click_retries_only_a_settled_mode_read() {
+        let (mut chat, scope, wire) = selected_chat();
+        chat.adopt_row(&scope.route, scope.target.clone());
+        assert!(chat.adopt_runtime_info(&info(), 1, true, false));
+        let (method, _, failed) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::BusinessRequest);
+        assert!(!chat.can_send() && chat.saved_runtime_active());
+        chat.open_session_row(&scope.route).unwrap();
+        assert!(wire.borrow().is_empty(), "the original mode read retains its slot");
+        chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: failed, ticket: failed,
+            method, result: Err("operation-failed".into()) }));
+        assert!(chat.mode_ticket.is_none() && chat.pending.is_empty());
+        assert!(!chat.can_send() && !chat.advance_row_open() && wire.borrow().is_empty());
+        chat.open_session_row(&scope.route).unwrap();
+        let (method, params, retry) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::BusinessRequest);
+        assert_eq!(params["operation"], "mode.get");
+        assert_eq!(params["target"], scope.target.wire(scope.revision));
+        assert!(wire.borrow().is_empty() && !chat.resume_pending());
+        chat.handle_event(reply(retry, method, json!({"domain":"capabilities", "operation":"mode.get",
+            "target":params["target"], "intentRevision":retry,
+            "payload":{"mode":"build", "backendId":"backend-1", "active":true, "yolo":false}})));
+        assert!(chat.can_send() && chat.pending.is_empty());
+        chat.open_session_row(&scope.route).unwrap();
+        assert!(wire.borrow().is_empty());
     }
 
     #[test]

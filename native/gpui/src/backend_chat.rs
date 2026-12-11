@@ -425,7 +425,8 @@ impl BackendChat {
         }
         // The scoped receipt contributes just one row, not B's entire catalog.
         // Foreign rows are read-only and never register mutation authority.
-        let route = format!("{prefix}:{cwd}\0{path}\0{id}");
+        let route = if cwd == self.cwd { session_route(path, id) } else { format!("{prefix}:{cwd}\0{path}\0{id}") };
+        if cwd == self.cwd { self.undiscovered.insert(route.clone()); }
         self.rows.retain(|row| row.target.cwd == self.cwd && row.route != route);
         let label = if cwd == self.cwd { label.into() } else { format!("只读 · {cwd}") };
         self.rows.push(SessionRow { route: route.clone(), label, target: target.clone(), registered: false, mtime: None, total_tokens: None });
@@ -621,7 +622,7 @@ impl BackendChat {
         let path = target.session_path.as_ref()?;
         let id = target.session_id.as_ref()?;
         if self.rows.iter().any(|row| row.target.session_path.as_ref() == Some(path) && row.target != *target) { return None; }
-        Some(self.rows.iter().find(|row| row.target == *target).map_or_else(|| format!("session:{path}\0{id}"), |row| row.route.clone()))
+        Some(self.rows.iter().find(|row| row.target == *target).map_or_else(|| session_route(path, id), |row| row.route.clone()))
     }
 
     pub(crate) fn discovered_workbench_route(&self, target: &ConversationTarget) -> Option<&str> {
@@ -721,7 +722,15 @@ impl BackendChat {
     }
 
     fn arm_row_open(&mut self) {
-        if self.resume_pending() || self.saved_runtime_active() { return; }
+        if self.resume_pending() { return; }
+        if self.saved_runtime_active() {
+            // A settled mode read may have failed after activation. A new row
+            // click retries only that missing receipt, leaving the SDK lease alone.
+            if self.runtime_mode.is_none() && self.mode_ticket.is_none() {
+                if let Err(error) = self.read_runtime_mode() { self.error = Some(error); }
+            }
+            return;
+        }
         self.explicit_open = Some(self.revision);
         self.error = None;
         if self.selected_on_host() {
@@ -1267,7 +1276,9 @@ impl BackendChat {
     pub fn refresh_state(&mut self) -> Result<u64, &'static str> {
         if !self.selected_on_host() || self.session_path().is_none() { return Err("runtime selection unavailable"); }
         let ticket = self.query(Method::State, Value::Null)?;
-        self.invalidate_idle();
+        // A display read does not revoke the same producer's confirmed mode.
+        // Replacement/retirement and actual mode changes invalidate it separately.
+        self.idle_confirmed = false;
         self.runtime_absent = false;
         self.state_ticket = Some(ticket);
         Ok(ticket)
@@ -1317,15 +1328,15 @@ impl BackendChat {
         Some(BackendEvent::Changed)
     }
     fn read_runtime_mode(&mut self) -> Result<(), &'static str> {
-        // SessionInfo has no mode. Reuse P4's metadata-only mode.get and bind
-        // the answer to the backend from the exact positive state receipt.
+        // Reuse P4's metadata-only mode/YOLO read, bound to the backend from
+        // the exact positive runtime receipt. Resume can already confirm mode.
         let scope = self.selected.clone().ok_or("no selected session")?;
         let backend = self.live.as_ref().ok_or("runtime identity unavailable")?.backend.clone();
         let ticket = self.next_ticket()?;
         let method = Method::BusinessRequest;
         let params = json!({"domain":"capabilities", "operation":"mode.get",
             "target":scope.target.wire(scope.revision), "intentRevision":ticket, "args":{}});
-        self.owner.borrow_mut().request(method, params, ticket)?;
+        Self::dispatch(&self.owner, #[cfg(test)] &self.history_test_wire, method, params, ticket)?;
         self.pending.insert(ticket, Pending { method, scope: Some(scope), visibility: self.visibility,
             anchor: None, explicit_history: false, history_retired: false, runtime_changed: false });
         self.mode_ticket = Some((ticket, backend));
@@ -1838,8 +1849,16 @@ impl BackendChat {
                 let scope = pending.scope.unwrap();
                 if self.live.as_ref().is_some_and(|source| source.backend == backend) {
                     let snapshot = response.result.ok().and_then(|v| mode_receipt(&v, &scope, ticket, &backend));
-                    self.runtime_mode = snapshot.as_ref().and_then(|mode| mode.conversation_mode());
-                    self.runtime_yolo = snapshot.map(|mode| mode.yolo);
+                    if let Some(snapshot) = snapshot {
+                        self.runtime_yolo = snapshot.active.then_some(snapshot.yolo);
+                        if !pending.runtime_changed {
+                            if snapshot.active { self.runtime_mode = snapshot.conversation_mode(); }
+                            else {
+                                self.live.as_mut().unwrap().active = false;
+                                self.invalidate_idle();
+                            }
+                        }
+                    } // A settled read error leaves confirmed runtime facts intact.
                 }
             }
             _ => return None,
@@ -2127,10 +2146,10 @@ impl BackendChat {
         for row in &mut rows {
             if let Some((route, _)) = self.drafts.iter().find(|(_, target)| *target == &row.target) {
                 row.route.clone_from(route);
-                self.undiscovered.remove(route);
             }
+            self.undiscovered.remove(&row.route);
         }
-        // Retain the allocation until discovery first observes it. A later
+        // Retain the allocation or scoped jump until discovery first observes it. A later
         // removal, or any positive same-path/different-ID result, retires it.
         for old in self.rows.iter().filter(|row| row.target.cwd == self.cwd) {
             if self.undiscovered.contains(&old.route)
@@ -2186,6 +2205,8 @@ impl BackendChat {
     }
 }
 
+fn session_route(path: &str, id: &str) -> String { format!("session:{path}\0{id}") }
+
 fn sidebar_revision(value: &Value) -> Option<u64> {
     let list = value.as_array().or_else(|| value["sessions"].as_array())?;
     let revision = list.first()?["sidebarRevision"].as_u64()?;
@@ -2233,7 +2254,7 @@ fn session_rows(value: &Value, cwd: &str) -> Option<Vec<SessionRow>> {
         let registered = item["optimistic"].is_null() || item["optimistic"].as_bool() == Some(false);
         let mtime = item["mtime"].as_f64().filter(|n| n.is_finite());
         let total_tokens = item["totalTokens"].as_u64().filter(|n| *n <= 9_007_199_254_740_991);
-        rows.push(SessionRow { route: format!("session:{path}\0{id}"), label, target, registered, mtime, total_tokens });
+        rows.push(SessionRow { route: session_route(path, id), label, target, registered, mtime, total_tokens });
     }
     Some(rows)
 }
@@ -2265,7 +2286,7 @@ fn mode_receipt(value: &Value, scope: &Selection, ticket: u64, backend: &str) ->
     if value["domain"] != "capabilities" || value["operation"] != "mode.get"
         || value["target"] != scope.target.wire(scope.revision) || value["intentRevision"].as_u64() != Some(ticket) { return None; }
     let snapshot = pion_native_dev::p4_capabilities::ModeSnapshot::parse(&value["payload"])?;
-    (snapshot.active && snapshot.backend_id == backend).then_some(snapshot)
+    (snapshot.backend_id == backend).then_some(snapshot)
 }
 fn live_source(metadata: &Value) -> Option<LiveSource> {
     let backend = metadata["backendId"].as_str().filter(|id| !id.is_empty())?;
@@ -2304,6 +2325,34 @@ mod history_transport_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_target_discovery_keeps_the_bound_draft_route() {
+        let (mut chat, _) = p4_plan_chat();
+        chat.history_test_wire = Some(history_load_tests::TestWire::default());
+        chat.select_pending_target("/work", "/sdk/pending.jsonl", &json!({
+            "cwd":"/work", "sessionPath":"/sdk/pending.jsonl", "sessionId":"pending",
+        })).unwrap();
+        chat.admission.selected = true; // Positive select, before Sessions includes this target.
+        assert!(chat.draft_selection_ready());
+        let selected = chat.selection().unwrap().clone();
+        let mut drafts = crate::backend_drafts::BackendDrafts::new(chat.epoch);
+        drafts.set_selection(Some(&selected)).unwrap();
+        let editor = DraftReceipt { revision:1, text:"keep my draft".into(), attachment_ids:vec![], reference_ids:vec![] };
+        assert!(drafts.can_send(&selected, &editor));
+        // An earlier catalog snapshot may still omit the scoped target.
+        chat.accept_list(&json!([])).unwrap();
+        assert_eq!(chat.selection(), Some(&selected));
+        chat.accept_list(&json!([{"path":"/sdk/pending.jsonl", "id":"pending", "projectCwd":"/work"}])).unwrap();
+        let listed = chat.selection().unwrap();
+        drafts.set_selection(None).unwrap();
+        assert_eq!(drafts.set_selection(Some(listed)), Ok(()), "discovery must reuse the bound editor route");
+        assert_eq!(listed, &selected);
+        assert!(drafts.can_send(listed, &editor));
+        // Once discovered, actual removal still retires the row normally.
+        chat.accept_list(&json!([])).unwrap();
+        assert!(chat.selection().is_none());
+    }
 
     #[test]
     fn releasing_selection_hold_before_owner_ready_keeps_the_latest_intent() {
@@ -2880,11 +2929,12 @@ mod tests {
         chat.handle_event(OwnerEvent::Fault { epoch: 1, code: "fault" });
         chat.handle_event(OwnerEvent::Closed { epoch: 2 });
         assert!(chat.mutation_pending());
-        assert_eq!(chat.admission.attempt.as_ref(), Some(&receipt));
-        assert_eq!(chat.sending_route.as_deref(), Some("draft"));
+        // Fault retires display ownership; the actual request and draft stay parked.
+        assert!(chat.admission.attempt.is_none() && chat.sending_route.is_none());
+        assert_eq!(chat.parked_sends.get(&receipt.ticket), Some(&("draft".into(), receipt.clone())));
         chat.handle_event(OwnerEvent::Closed { epoch: 1 });
         assert!(!chat.mutation_pending());
-        assert!(chat.admission.attempt.is_none() && chat.sending_route.is_none());
+        assert!(chat.admission.attempt.is_none() && chat.sending_route.is_none() && chat.parked_sends.is_empty());
     }
 
     #[test]

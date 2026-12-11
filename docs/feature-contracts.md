@@ -60,7 +60,7 @@ Screen 保 wall 与 Composer／Topbar／Popup 独立源 Frost、guide／去重�
 - GPUI 待处理列表展开沿所属快照；明确点选才调用 `pending.target`。宿主核原权限或提问对象、所属 backend/client/轮次及当前 session ID；撤销、退休或身份不符时保原选择。跨项目仅采用已核的单会话只读投影，固定工作区和项目信任保持；无 SDK 启动、legacy switch、自动授权或回答。仍待跨进程端到端验证。
 - 后续功能沿[全功能迁移清单](native/migration/gpui-glass-feature-parity.md)。此前聊天基线的离线构建、定向回归与隔离开窗各守原快照；本次续聊已通过 Rust/G1 定向回归和 Node 会话准备回归；真实进程与 GUI 待验，未请求真实模型或认证。下述 P3–P4 描述及收据限对应历史快照。
 
-完整有效的 Resume `info` 复用 State 采用逻辑，避免重复 State RPC；旧 State 若已发出，继续收原回执。首次 producer 绑定可并入当前历史链，真实 append 或实例替换仍刷新。源码与集中验证范围见[Pi 当前上下文首显](native/history/gpui-pi-context-first-history.md)。[大会话切换记录](native/history/gpui-large-history-switch-performance.md)保旧性能收据及编辑器、关闭接线：原 picker Future、GPU 和视频沿原 owner 异步收尾；实际完成未知保原资源，平台强制终止另守原边界。
+完整有效的 Resume `info` 复用 State 采用逻辑，避免重复 State RPC；旧 State 若已发出，继续收原回执。真实分支确认的模式同步到同次恢复回执并直接采用，普通 State 读取及已返回的元数据错误保留同 producer 的已确认事实。恢复前已发的模式读退休模式／活性采用，实际请求继续结算；之后有效模式读可更新模式，真实 inactive 回包退休运行资格，下一次明确点选可恢复。草稿交接派发前拒绝释放所属编辑冻结并保稿，journal 等明确重试；同 cwd 待处理跳转与普通目录共用稳定路由，目录首次发现保原草稿绑定，真正移除或身份变化沿原退休。范围见[会话加载收口](native/history/gpui-session-load-lock-recovery.md)。首次 producer 绑定可并入当前历史链，真实 append 或实例替换仍刷新。源码与集中验证范围见[Pi 当前上下文首显](native/history/gpui-pi-context-first-history.md)。[大会话切换记录](native/history/gpui-large-history-switch-performance.md)保旧性能收据及编辑器、关闭接线：原 picker Future、GPU 和视频沿原 owner 异步收尾；实际完成未知保原资源，平台强制终止另守原边界。
 
 ### 当前 GPUI 玻璃入口补迁（仅源码）
 

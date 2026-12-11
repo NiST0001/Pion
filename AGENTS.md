@@ -105,6 +105,8 @@ GPUI 开发窗口默认使用常规材质。只有显式设置 `PION_NATIVE_FORC
 
 跳转条悬停详情使用独立同帧 `OverlayGlass`（深度 0.62）及 Popup 源 4，自字排在 Root popupEnd 和 Composer 锐利前景之后；弹层覆盖、隐藏及换所属即时退休，原 Bubble Base／Raised、60 logical px 槽、完整索引与分隔保持。普通 RPC 投影及输出拥塞按当次失败收口；可重建显示事件沿原预算合并失效提示，通过当前 State／权限／提问／Auth 缓存局部恢复，真实 pending 单槽并保后继 dirty，已有正文与轨道及实测阅读锚点保持。恢复仅覆盖当前显示，后续正常 push 与原目录读取保持；真实权限、信任、IO、协议及关键不可恢复交付仍归原 owner。源码链与用户失活症状吻合，原事故触发包和 fault 尚缺现场收据；限定验证及剩余实际验收见[跳转预览与显示恢复](docs/native/history/gpui-rail-preview-display-recovery.md)。
 
+会话加载沿同次恢复回执采用已确认模式，普通 State 读取失败保同 producer 事实；恢复前的模式读退休模式／活性采用，后发有效样本照常更新。草稿交接派发前拒绝释放编辑冻结，保稿并等待明确重试；当前 cwd 的待处理跳转从首次采用普通稳定路由，目录发现保持草稿绑定。完整历史、真实 inactive／实例替换、权限、IME、CAS 和在途 owner 保持。源码与离线验证见[会话加载收口](docs/native/history/gpui-session-load-lock-recovery.md)，现场触发包与真实窗口仍待对应。
+
 ## 目录组织
 
 当前结构与复用收敛：GPUI 设置、工作台、显示／Dock、终端状态和系统回执按 `settings/`、`workbench/`、`layout/`、`terminal/`、`system/` 归组；物理文件退出阶段前缀，旧模块导出和协议身份保持。`glass_window/` 分持帧接线、时钟、重放布局及根绘制，`backend_workspace/` 分持投影、队列、媒体和 owner pump，`chat_view/` 分持历史行生命周期、实高与锚点。设置共用 `settings/panel_style/picker.rs`，审查与下拉共用反馈，普通侧栏共用纵向滚动容器；F12 连续参数共用 `raytrace::control_spec`。GPUI 后端和 Raytrace 共用 `ui::replay_atlas` 的纯布局与局部预算，各守光学准入。Node `main/agent/agent-bridge/` 分持独立投影、来源、命令与检查点；PTY loader 归 `host/native/system/`，脚本只持准备和 CLI。目录旧点击取证退出，冷目录 DTO、媒体 scope 和权限队列沿共享实现。默认后端纯测试独立于显式 `test-support` GPU／字体夹具，生产保系统字体。范围及验证见[结构与复用收敛](docs/native/history/gpui-structure-reuse-cleanup.md)。

@@ -191,25 +191,27 @@ describe('connection-scoped native conversation', () => {
     expect(dispatch).toHaveBeenCalledTimes(3)
   })
 
-  it('admits long text beyond the former semantic limit within the G1 frame budget', () => {
+  it('keeps complete logical text while physical G1 frames retain their own budget', () => {
     const message = '界'.repeat(17_000)
     const params = { target: target(), message, kind: 'send', mode: 'plan' }
     expect(parseNativeConversationParams('conversation.send', raw(params)).message).toBe(message)
     expect(parseAgentRequest(raw({ kind: 'request', id: 1, method: 'conversation.send', params })).params).toEqual(params)
     expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'x'.repeat(128 * 1024) }))).not.toThrow()
-    // Larger bodies use the existing chunk/reassembly lane, not a single raw G1 frame.
-    expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'x'.repeat(2 * 1024 * 1024) }))).toThrow()
-    expect(() => parseNativeConversationParams('conversation.send', raw({ ...params, message: 'a\0b' }))).toThrow()
+    // Reassembled text has no second body quota; an oversized physical frame still rejects.
+    const large = { ...params, message: 'x'.repeat(2 * 1024 * 1024) }
+    expect(parseNativeConversationParams('conversation.send', raw(large)).message).toBe(large.message)
+    expect(() => parseAgentRequest(raw({ kind: 'request', id: 1, method: 'conversation.send', params: large }))).toThrow()
+    expect(parseNativeConversationParams('conversation.send', raw({ ...params, message: 'a\0b' })).message).toBe('a\0b')
   })
 
-  it('admits only the interactive exact existing resume envelope', () => {
+  it('requires an existing resume target and preserves forward-compatible fields', () => {
     const wire = (params: unknown) => raw({ kind: 'request', id: 1, method: 'conversation.resume', params })
     expect(AGENT_METHODS).toContain('conversation.resume')
     expect(isAgentReadOnlyMethod('conversation.resume')).toBe(false)
     expect(parseAgentRequest(wire({ target: target() })).params).toEqual({ target: target() })
-    for (const params of [{ target: { ...target(), sessionPath: null, sessionId: null } },
-      { target: target(), mode: 'build' }, { target: target(), message: '' }, { target: target(), viewEpoch: 1 }]) {
-      expect(() => parseAgentRequest(wire(params))).toThrow()
+    expect(() => parseAgentRequest(wire({ target: { ...target(), sessionPath: null, sessionId: null } }))).toThrow()
+    for (const params of [{ target: target(), mode: 'build' }, { target: target(), message: '' }, { target: target(), viewEpoch: 1 }]) {
+      expect(parseAgentRequest(wire(params)).params).toEqual(params)
     }
   })
 

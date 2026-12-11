@@ -214,11 +214,10 @@ impl Source {
     }
 
     fn lock(&mut self, reason: &'static str) {
-        if reason != NOT_DISPATCHED {
-            self.journal.failed = true;
-            self.staged = None;
-        }
-        // A known pre-dispatch failure ends this attempt; the next explicit editor action may proceed.
+        self.journal.failed = true;
+        self.staged = None;
+        // A settled failure ends this attempt, including pre-dispatch rejection.
+        // Release the editor transaction; explicit retry reopens the journal lane.
         // A positively published rewind only retains a one-shot restore intent.
         // Retire that intent when the editor changes; keep the journal and any
         // actual RPC flight intact. Unknown rewind outcomes retain their owner.
@@ -1148,6 +1147,38 @@ mod tests {
     }
 
     #[test]
+    fn staged_bind_predispatch_failure_retires_freeze_without_replay() {
+        for busy in [false, true] {
+            let s = selection();
+            let editor = DraftReceipt { revision: 18, text: "keep staged text".into(),
+                attachment_ids: vec![IMAGE.into()], reference_ids: vec![REFERENCE.into()] };
+            let mut drafts = BackendDrafts::new(1);
+            let ack = stage_effect(&mut drafts, &s, &editor);
+            assert!(drafts.finish_destination_ack(&s, Some(&ack)));
+            let tickets = Cell::new(20);
+            let bind = staged_bind(&mut drafts, &tickets, &s, &editor);
+            assert!(drafts.transaction_pending_for(&s));
+            let rejected = if busy {
+                OwnerEvent::Response(Response { connection_epoch: 1, ticket: bind, id: bind,
+                    method: Method::DraftsBind, result: Err("operation-busy".into()) })
+            } else { OwnerEvent::Rejected { ticket: bind } };
+            assert!(drafts.handle_event(1, &rejected).is_none());
+            assert!(!drafts.is_pending());
+            assert!(!drafts.transaction_pending_for(&s), "settled bind rejection releases its editor");
+            assert!(drafts.editor_ready(&s) && drafts.can_send(&s, &editor));
+            assert_eq!(drafts.error(&s), Some(NOT_DISPATCHED));
+            assert_eq!(drafts.request_source_via(&tickets, &s, Some(&editor), |_, _, _| panic!("no automatic bind replay")), Ok(None));
+            assert_eq!(tickets.get(), bind);
+            drafts.retry(&s, &editor).unwrap();
+            assert!(drafts.request_source_via(&tickets, &s, Some(&editor), |method, params, _| {
+                assert_eq!(method, Method::DraftsBind);
+                assert_eq!(params["target"], s.target.wire(s.revision));
+                Ok(())
+            }).unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn exact_destination_ack_allows_send_while_autosave_is_pending() {
         let s = selection();
         for empty in [false, true] {
@@ -1210,7 +1241,7 @@ mod tests {
                     method: Method::DraftsSave, result: Err("CAS rejected by host".into()) }));
             } else { assert!(event.is_none()); }
             assert_eq!(drafts.error(&s), Some(error));
-            assert!(!drafts.can_retry(&s, &editor));
+            assert!(drafts.can_retry(&s, &editor)); // Explicit reconciliation remains available; no automatic replay.
             assert!(drafts.can_send(&s, &editor));
             assert_eq!(drafts.request_source_via(&tickets, &s, Some(&editor), |_, _, _| panic!("locked")), Ok(None));
             assert_eq!(drafts.flush_via(&tickets, &s, &editor, true, |_, _, _| panic!("locked")), Ok(None));
@@ -1240,6 +1271,37 @@ mod tests {
         let edited = DraftReceipt { revision: editor.revision + 2, ..editor };
         assert_eq!(drafts.adopt_editor(&update, Some(&edited), |_, _| panic!("stale staged draft")), Err(CONFLICT));
         assert_eq!(drafts.flush_via(&tickets, &s, &edited, true, |_, _, _| panic!("locked")), Ok(None));
+    }
+
+    #[test]
+    fn restore_retired_by_hide_or_ime_leaves_the_editor_sendable() {
+        for hidden in [false, true] {
+            let s = selection();
+            let mut drafts = BackendDrafts::new(1);
+            drafts.set_selection(Some(&s)).unwrap();
+            let empty = DraftReceipt { revision: 1, text: String::new(), attachment_ids: vec![], reference_ids: vec![] };
+            let edited = DraftReceipt { revision: 2, text: "keep current input".into(),
+                attachment_ids: vec![IMAGE.into()], reference_ids: vec![REFERENCE.into()] };
+            let tickets = Cell::new(0);
+            let load = drafts.request_source_via(&tickets, &s, Some(&empty), |_, _, _| Ok(())).unwrap().unwrap();
+            let reply = OwnerEvent::Response(Response { ticket: load, connection_epoch: 1, id: load,
+                method: Method::DraftsLoad, result: Ok(json!({"key":key_for(&s).unwrap().wire(),
+                    "target":s.target.wire(s.revision), "revision":4, "present":true,
+                    "text":"stored draft", "attachments":[], "references":[]})) });
+            let Some(DraftEvent::Restore(update)) = drafts.handle_event(1, &reply) else { panic!("restore"); };
+            assert!(!drafts.editor_ready(&s));
+            if hidden {
+                drafts.set_selection(None).unwrap();
+                drafts.set_selection(Some(&s)).unwrap();
+                assert_eq!(drafts.adopt_editor(&update, Some(&empty), |_, _| panic!("retired restore")), Ok(false));
+            } else {
+                // Completed receipt is absent while actual markedText is present.
+                assert_eq!(drafts.adopt_editor(&update, None, |_, _| panic!("IME owns input")), Err(CONFLICT));
+            }
+            assert!(drafts.editor_ready(&s) && drafts.can_send(&s, &edited));
+            assert!(!drafts.transaction_pending_for(&s));
+            assert!(drafts.source(&s).unwrap().editor_update.is_none());
+        }
     }
 
     #[test]

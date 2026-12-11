@@ -7512,6 +7512,9 @@ export class AgentBridge {
               const mode = data?.enabled === true ? 'plan' : 'build'
               backend.modePrimed = mode
               this.desiredModes.set(backend.key, mode)
+              // STATE was projected before this branch observation. Return the
+              // confirmed mode on that same activation receipt and cached info.
+              if (info.nativeControls) info.nativeControls.mode = mode
             }
           }
         }
@@ -7603,7 +7606,7 @@ export class AgentBridge {
   /** Native selection/status reads may describe an existing runtime only. */
   async getNativeConversationState(
     target?: { cwd: string; sessionPath: string | null; sessionId: string | null } | null
-  ): Promise<SessionInfo | null> {
+  ): Promise<(SessionInfo & { nativeControls?: ReturnType<typeof projectNativeSessionControls> }) | null> {
     if (target !== undefined) {
       const backend = this.existingNativeBackend(target)
       if (!backend || !target) return null

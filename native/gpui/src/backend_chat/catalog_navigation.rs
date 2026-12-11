@@ -88,7 +88,7 @@ impl BackendChat {
         // Reuse normal, including allocated, route identity. Read-only pending
         // projection rows and their keys are never a source of writable scope.
         let route = self.rows.iter().find(|row| row.target == *target && !row.route.starts_with("pending:"))
-            .map_or_else(|| format!("session:{path}\0{id}"), |row| row.route.clone());
+            .map_or_else(|| super::session_route(path, id), |row| row.route.clone());
         self.rows.iter().all(|row| row.route != route || row.target == *target).then_some(route)
     }
 

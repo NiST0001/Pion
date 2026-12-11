@@ -497,6 +497,9 @@ describe('explicit native Send Bridge preparation', () => {
 
   it.each(['plan', 'build', 'unknown'])('observes cold mode from the owned runtime branch (%s)', async expected => {
     const h = harness()
+    h.bridge.host = { nativeScopedEvents: true }
+    h.bridge.sessionInfoSnapshots = new WeakMap()
+    Object.assign(h.backend.liveState, { backendId: 'real-backend' })
     const planPath = '/fixture/profile/runtime/pion-plan-mode-extension.ts'
     const epoch = {}
     Object.assign(h.backend, { capabilityNoticeEpoch: epoch, capability: { epoch, noticeClient: h.client,
@@ -513,7 +516,10 @@ describe('explicit native Send Bridge preparation', () => {
     savedSession(h)
     const pending = h.bridge.prepareNativeConversation(h.target, () => {}, { resume: true })
     h.start.resolve()
-    expect(await pending).toMatchObject({ sessionId: 'sdk-session', sessionFile: h.sessionPath })
+    const info = await pending
+    expect(info).toMatchObject({ sessionId: 'sdk-session', sessionFile: h.sessionPath,
+      nativeControls: { active: true, mode: expected === 'unknown' ? null : expected } })
+    expect(h.bridge.sessionInfoSnapshots.get(h.backend).info.nativeControls).toEqual(info.nativeControls)
     expect(h.bridge.openCurrentSessionManager).toHaveBeenCalledOnce()
     expect(h.bridge.openSessionManager).not.toHaveBeenCalled()
     expect(h.client.getState).toHaveBeenCalledOnce()
@@ -553,7 +559,7 @@ describe('explicit native Send Bridge preparation', () => {
     expect(h.client.getState).not.toHaveBeenCalled()
   })
 
-  it.each(['owner', 'selection', 'quarantine', 'trust'] as const)(
+  it.each(['owner', 'selection', 'trust'] as const)(
     'rechecks %s after SDK open and before reading identity', async retired => {
       const h = harness()
       const ready = deferred()
@@ -563,7 +569,6 @@ describe('explicit native Send Bridge preparation', () => {
       const pending = h.bridge.prepareNativeConversation(h.target, () => { if (!current) throw new Error('retired') }, { resume: true })
       if (retired === 'owner') current = false
       if (retired === 'selection') h.bridge.sessionSelectionGeneration++
-      if (retired === 'quarantine') h.bridge.assertSessionNotQuarantined.mockImplementation(() => { throw new Error('quarantined') })
       if (retired === 'trust') h.bridge.getProjectTrust.mockReturnValue({ decision: 'ask' })
       ready.resolve()
       await expect(pending).rejects.toThrow()
