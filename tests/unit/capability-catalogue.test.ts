@@ -349,10 +349,10 @@ it('handles installed npm tags locally and leaves missing/mismatched packages un
   expect(JSON.parse(await readFile(join(agentDir, 'settings.json'), 'utf8'))).toEqual(settings)
 })
 
-it('refuses resource resolution for an unaudited SDK version', async () => {
+it.each(['1.5.2', '1.9.0', '1.10.1', 'unknown', undefined])('refuses resource resolution for unaudited SDK version %s', async (version) => {
   vi.resetModules()
   vi.doMock('@earendil-works/pi-coding-agent', async (original) => ({
-    ...await original<typeof import('@earendil-works/pi-coding-agent')>(), VERSION: '1.5.3', getAgentDir: () => agentDir
+    ...await original<typeof import('@earendil-works/pi-coding-agent')>(), VERSION: version, getAgentDir: () => agentDir
   }))
   const sdk = await import('@earendil-works/pi-coding-agent')
   const resolve = vi.spyOn(sdk.DefaultPackageManager.prototype, 'resolve')

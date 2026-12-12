@@ -185,7 +185,7 @@ import {
   promptPreview
 } from './utils'
 
-// Reviewed with the pinned 1.5.2 adapter: spawn and process assignment precede
+// Reviewed with the pinned 1.10.0 adapter: spawn and process assignment precede
 // the first await. Only that exact entry can attest a null, never-created child.
 const PINNED_RPC_START = RpcClient.prototype.start
 const HISTORY_STOP_WAIT_MS = 5_000
@@ -3514,7 +3514,7 @@ export class AgentBridge {
     let noProcessCreated = false
     const startPromise = Promise.resolve().then(() => {
       const ownsHandle = Object.prototype.hasOwnProperty.call(client, 'process')
-      const nativeStart = VERSION === '1.5.2' && client.start === PINNED_RPC_START
+      const nativeStart = VERSION === '1.10.0' && client.start === PINNED_RPC_START
       const before = ownsHandle ? (client as unknown as { process: unknown }).process : undefined
       prepareProcessStart(this.processStopClient(backend))
       try { return client.start() }
@@ -4265,7 +4265,8 @@ export class AgentBridge {
     this.assertSessionNotQuarantined(target)
     const cached = this.sessionManagers.get(target)
     if (cached) return cached
-    const manager = SessionManager.open(target)
+    // Preserve the opened file's storage bucket for Pion copies and forks.
+    const manager = SessionManager.open(target, dirname(target))
     this.sessionManagers.set(target, manager)
     this.sessionManagerSignatures.delete(target)
     return manager
@@ -4284,7 +4285,7 @@ export class AgentBridge {
     const signature = `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}`
     const cached = this.sessionManagers.get(target)
     if (cached && this.sessionManagerSignatures.get(target) === signature) return cached
-    const manager = SessionManager.open(target)
+    const manager = SessionManager.open(target, dirname(target))
     this.sessionManagers.set(target, manager)
     this.sessionManagerSignatures.set(target, signature)
     return manager

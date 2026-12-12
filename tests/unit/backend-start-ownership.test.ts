@@ -5,7 +5,7 @@ import { AgentBridge } from '../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../src/main/agent/backend-pool'
 import type { BackendRecord } from '../../src/main/agent/types'
 
-const sdk = vi.hoisted(() => ({ start: vi.fn(), state: vi.fn(), stop: vi.fn(), version: '1.5.2' }))
+const sdk = vi.hoisted(() => ({ start: vi.fn(), state: vi.fn(), stop: vi.fn(), version: '1.10.0' }))
 vi.mock('@earendil-works/pi-coding-agent', async (original) => {
   const actual = await original<typeof import('@earendil-works/pi-coding-agent')>()
   return { ...actual, get VERSION() { return sdk.version }, RpcClient: class extends actual.RpcClient {
@@ -32,7 +32,7 @@ function deferred<T>() {
 }
 async function gap() { for (let i = 0; i < 40; i++) await Promise.resolve() }
 function harness() {
-  sdk.version = '1.5.2'
+  sdk.version = '1.10.0'
   sdk.start.mockReset()
   sdk.state.mockReset().mockRejectedValue(new Error('initial state failed'))
   sdk.stop.mockReset().mockResolvedValue(undefined)
@@ -144,7 +144,7 @@ describe('backend initialization child ownership', () => {
     expect(sdk.stop).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['1.4.0', '1.5.3'])('isolates a null child after start failure with SDK %s', async (version) => {
+  it.each(['1.5.2', '1.10.1'])('isolates a null child after start failure with SDK %s', async (version) => {
     const h = harness()
     sdk.version = version
     sdk.start.mockRejectedValue(new Error('start failed'))

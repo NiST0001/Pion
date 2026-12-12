@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Type } from 'typebox'
 import { runToolCall } from '@earendil-works/pi-agent-core'
-import { DefaultResourceLoader, SettingsManager, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition, type ToolResultEvent, type ToolResultEventResult, type ResourceLoader } from '@earendil-works/pi-coding-agent'
+import { DefaultResourceLoader, SessionManager, SettingsManager, type ExtensionAPI, type ExtensionToolContext, type ToolDefinition, type ToolResultEvent, type ToolResultEventResult, type ResourceLoader } from '@earendil-works/pi-coding-agent'
 import { createPionNativeExtensions, createPionNativeLoadoutBoundary, NATIVE_SCRIPT_DEADLINE_MS, NATIVE_SCRIPT_MAX_MODEL_CALLS } from '../../src/main/agent/native-extensions'
 import { loadAgentCapabilities } from '../../src/main/agent/capabilities'
 import { DEFAULT_CAPABILITY_PREFERENCES, type CapabilityItem } from '../../src/shared/capability-settings'
@@ -462,7 +462,7 @@ it('keeps unknown usage explicit when real SDK sandbox abort returns before a fi
   mocks.codemode.mockImplementation(sdk.createCodemodeExtension)
   const registerTool = vi.fn<(tool: ToolDefinition) => void>()
   const entry = createPionNativeExtensions().find((extension) => typeof extension !== 'function' && extension.name === 'codemode')!
-  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getAllTools: () => [] } as unknown as ExtensionAPI)
+  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getAllTools: () => [], getPendingNamespaces: () => [] } as unknown as ExtensionAPI)
   const tool = registerTool.mock.calls[0][0]
   const usage = eventWith('codemode', []).usage!
   const entered = deferred<void>()
@@ -473,7 +473,7 @@ it('keeps unknown usage explicit when real SDK sandbox abort returns before a fi
     getModelOfType: vi.fn(() => ({ type: 'classifier', provider: 'fixture', id: 'fixture', name: 'fixture', api: 'fixture', input: ['text'] })),
     classify: vi.fn((_model: unknown, _context: unknown, _options: { signal: AbortSignal }) => { entered.resolve(); return completed.promise })
   }
-  const toolContext = { ...contextWith(registry), tools: [], sessionManager: { getBranch: () => [] } } as unknown as ExtensionToolContext
+  const toolContext = { ...contextWith(registry), tools: [], sessionManager: SessionManager.inMemory(root) } as unknown as ExtensionToolContext
   const parent = new AbortController()
   const consume = vi.fn()
   const onUpdate = vi.fn()
@@ -523,7 +523,7 @@ it.each(['error', 'aborted'] as const)('preserves real SDK codemode usage for a 
   mocks.codemode.mockImplementation(sdk.createCodemodeExtension)
   const registerTool = vi.fn<(tool: ToolDefinition) => void>()
   const entry = createPionNativeExtensions().find((extension) => typeof extension !== 'function' && extension.name === 'codemode')!
-  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getAllTools: () => [] } as unknown as ExtensionAPI)
+  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getAllTools: () => [], getPendingNamespaces: () => [] } as unknown as ExtensionAPI)
   const tool = registerTool.mock.calls[0][0]
   const usage = eventWith('codemode', []).usage!
   const parent = new AbortController()
@@ -531,7 +531,7 @@ it.each(['error', 'aborted'] as const)('preserves real SDK codemode usage for a 
     getModelOfType: vi.fn(() => ({ type: 'classifier', provider: 'fixture', id: 'fixture', name: 'fixture', api: 'fixture', input: ['text'] })),
     classify: vi.fn(async () => ({ provider: 'fixture', model: 'fixture', answers: {}, usage, stopReason, errorMessage: 'fixture model result' }))
   }
-  const context = { ...contextWith(registry), tools: [], sessionManager: { getBranch: () => [] } } as unknown as ExtensionToolContext
+  const context = { ...contextWith(registry), tools: [], sessionManager: SessionManager.inMemory(root) } as unknown as ExtensionToolContext
   const result = await tool.execute('outer', { code: `
     await models.classify({provider: 'fixture', id: 'fixture'}, {
       state: {}, questions: { ok: { type: 'bool', instructions: 'fixture', criteria: { true: 'yes', false: 'no' } } }
@@ -621,7 +621,7 @@ it.each([false, true])('keeps the MCP CallToolResult through SDK tool_result com
     sourceInfo: loaded.extensions.find((entry) => entry.path === 'builtin:mcp')!.sourceInfo }])
   // Real codemode reads pi.getAllTools lazily; bind inert SDK actions without starting a session.
   runner.bindCore({
-    sendMessage: noop, sendUserMessage: noop, appendEntry: noop, setSessionName: noop,
+    sendMessage: noop, sendUserMessage: noop, appendEntry: noop, appendUsage: noop, setSessionName: noop,
     getSessionName: () => undefined, setLabel: noop, getActiveTools: () => ['codemode'], getAllTools,
     getSettings: () => ({}), setActiveTools: noop, refreshTools: noop, getCommands: () => [],
     setModel: async () => false, getThinkingLevel: () => 'off', setThinkingLevel: noop
@@ -646,7 +646,7 @@ it.each([false, true])('keeps the MCP CallToolResult through SDK tool_result com
     return { toolCall: { type: 'toolCall' as const, id: event.toolCallId, name, arguments: args }, result, isError }
   })
   const context = { modelRegistry: {}, tools: [mcp], executeTool,
-    sessionManager: { getBranch: () => [] } } as unknown as ExtensionToolContext
+    sessionManager: SessionManager.inMemory(root) } as unknown as ExtensionToolContext
   const result = await tool.execute('outer', { code: `
     const value = await tools.mcp__fixture__inspect({});
     return { answer: value.structuredContent.answer, length: value.content[0].text.length,

@@ -6,7 +6,7 @@ import type { LoadedMcpConfig, McpServerEntry } from '@earendil-works/pi-coding-
 import { capabilityEnabled, type CapabilityItem, type CapabilityPreferences } from '../../shared/capability-settings'
 import { capabilityResourceId } from '../capability-ids'
 
-const SDK_VERSION = '1.5.2'
+const SDK_VERSION = '1.10.0'
 const require = createRequire(import.meta.url)
 const CONFIG_UNAVAILABLE = '无法只读解析当前版本的原生 MCP 配置；未启动服务器。'
 const CONFIG_INVALID = '部分原生 MCP 配置无效或读取失败，已跳过；未运行配置中的命令或认证。'

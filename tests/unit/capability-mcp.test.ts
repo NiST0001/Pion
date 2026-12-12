@@ -364,9 +364,9 @@ it('spends one restricted admission and carries its original close into the barr
   expect(createCuaMcpTransport).toHaveBeenCalledOnce()
 })
 
-it('refuses an unaudited internal loader rather than returning empty config and reviving registrations', async () => {
+it.each(['1.5.2', '1.9.0', '1.10.1', 'unknown', undefined])('refuses unaudited loader version %s rather than reviving registrations', async (version) => {
   vi.resetModules()
-  vi.doMock('node:fs', () => ({ readFileSync: () => JSON.stringify({ version: '1.5.3' }) }))
+  vi.doMock('node:fs', () => ({ readFileSync: () => JSON.stringify({ version }) }))
   const adapter = await import('../../src/main/agent/capability-mcp')
   expect(() => adapter.loadCapabilityMcpConfiguration({ cwd, agentDir, projectTrusted: true, preferences: preferences() })).toThrow('无法只读解析当前版本')
   expect(fetch).not.toHaveBeenCalled()

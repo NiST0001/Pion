@@ -149,8 +149,8 @@ describe('MCP observer source and lifecycle gates', () => {
     expect(h.nativeHandler).not.toHaveBeenCalled()
   })
 
-  it('skips an unsupported SDK and preserves the actual non-RPC mode', async () => {
-    const unsupported = setup({ sdkVersion: '1.5.3' })
+  it.each(['1.5.2', '1.9.0', '1.10.1', 'unknown'])('skips unsupported SDK %s and preserves the actual non-RPC mode', async (sdkVersion) => {
+    const unsupported = setup({ sdkVersion })
     await unsupported.start()
     expect(unsupported.latest()).toMatchObject({ reason: 'unsupported-sdk', servers: [] })
     expect(unsupported.nativeHandler).not.toHaveBeenCalled()

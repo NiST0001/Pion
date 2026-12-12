@@ -31,7 +31,7 @@
 - 原生 MCP 以已核对 SDK 的纯配置读取器在 spawn、`!command` 和 OAuth 之前覆盖真实 `enabled`；disabled 条目仍参与合并，防止同名扩展登记复活。未知 SDK 版本/布局保守拒绝，不回退到默认连接。旧插件若自行管理连接，必须关闭对应扩展入口，不能声称原生服务器开关或隐藏工具已接管/断开它。真正开启后仍可能发生 MCP 启动副作用，不是 OS 沙箱。
 - 保存后为所有 retained 后端登记待应用：空闲即调度；运行中须等所属轮次真实收口及所有 prompt/steer/control RPC、完成监听器、检查点和交互结束，再优先于下一条本地 FIFO 应用。不借 idle/handled、超时、逻辑 stop 或任务面板状态伪造收口，不整批重发消息。读取/刷新设置不触发应用，应用由显式保存或可靠生命周期/后续显式输入准入触发。
 - 使用公开 `switchSession` 重建同一个已落盘会话的 runtime；未落盘空会话用 `newSession` 并确认零消息，迁移真实分配路径、精确模型偏好，恢复模型/思考、名称、模式及会话子代理偏好。保原会话树、队列、显示与 Composer DOM/草稿，不 stop/restart 传输或发送 `/reload`。SDK 明确 cancelled 保旧 runtime/来源，不误退休；调用后未知失败隔离所属后端与路径，不自动重启、连接重试或宣称 applied。已确认无副作用的有限 SDK 业务否定不当作未知物理收尾。SDK 替换及最终状态已核验后，本地会话模型偏好保存失败仅作 warning，保已确认应用状态、会话及发送资格；后台告警可在设置页查看既有 notices，仅将 Main 有界投影文本经 React 转义显示。runtime/close 未知仍守原隔离。
-- SDK 可吞 lifecycle 错误，故原生 MCP 保留原始 shutdown Promise 并在下个 factory 创建前验证；同一活 factory 的重复 session_start/shutdown 共享实际 Promise，不重复连接，不允许已收尾旧实例复活。失败/未知 close 不启替代连接；这只是软件生命周期屏障，不证明远端进程或计费物理停止。
+- SDK 可吞 lifecycle 错误，故原生 MCP 保留原始 shutdown Promise 并在下个 factory 创建前验证；同一活 factory 的重复 session_start/shutdown 共享实际 Promise，不重复连接，不允许已收尾旧实例复活。失败/未知 close 不启替代连接；stdio 关闭沿用 Pi 1.10.0 原生语义，由 transport 确认直接 child 退出及本机 stdio 句柄关闭，超时路径可能强制断管。后代存活、自然 EOF、远端操作及计费物理停止均保持未知；该软件生命周期屏障保留原 pending/onClose/close/start 等待，不新增 guard、扩大工具授权或自动重连。
 - 能力回执仅通过 `getCommands()` 读取唯一真实 `<inline:pion-capability-policy>` 来源的有界命令描述，核对 client/cwd/path/revision/runtimeId 和退休身份，不能将私有命令发送为 prompt；普通命令列表隐藏它。子代理使用稳定命名 `<inline:pion-subagents>` 来源而非数组位置。应用 epoch 拒绝同路径 A→B→A 的旧回执与 SessionInfo；已确认替换后回收旧 runtime 来源，无累计替换次数寿命门，真实 pending/未知 close 继续保留。恢复中省略默认模型/名称中间态，完成后再读实际状态。
 - 两条 typed IPC 核对所属主窗口/活主帧及异步 owner；设置文件严格 schema、256 KiB/4096 项、修订冲突、串行私有暂存 sync/close 后原子替换，坏文件/失败不默认覆盖。设置页按 API/cwd/scope/generation 隔离，保存真实 Promise 跨切页/关闭保留，仅可见且 pending/applying 时轮询；分开显示 desired、available、已保存/待应用/应用中/失败，不能将刷新或 mock 回归冒称应用成功。未知 pending 保槽，无自动重试；未执行测试、类型检查、构建、GUI 或真实服务器时应明确说明。
 
@@ -101,7 +101,7 @@
 - 仅接纳用户 `agentDir/mcp.json` 的 `cua-driver` 本机 stdio 条目和固定参数 `mcp --direct --text-only --no-overlay`；用户自行安装可信的上游 `cua-driver-rs-v0.70.7` 二进制。`command` 须为绝对路径，Windows 须带盘符且文件名为 `cua-driver.exe`。无需项目配置；拒绝项目覆盖、shell 包装或远程/Cloud。上游握手名称和版本仅核协议兼容性，不认证二进制来源或 OS 身份；工具权限、stdio 与配置开关均非 OS 沙箱。
 - 模板为 `enabled: false`、`exposure: "hidden"`；仅用户配置显式启用或「设置 → 工具与能力」单项开启，标准预设不会隐式启用。配置发现、实际连接和工具准入分别核验。显式开启后，后端启动可建立 stdio 并发现工具；预热、目录与状态读取不会调用计数工具或打开驱动 GUI，目录与状态读取也不启动进程。
 - 只将校验通过的真实 `mcp__cua_driver__list_sessions` 以 `direct` 注册，执行沿普通 SDK 工具权限。成功只返回当前连接可见的完整会话计数；分页或不符契约的结果拒绝，不返回会话明细。Pion 不提供通过此接入看图、截图、点击或按键的能力；不得借通用 MCP 曝光、扩展重名或嵌套调用绕过限制。
-- 停用须关闭服务器而非只隐藏曝光。设置变更待所属轮次及在途 RPC 真实收口后应用；计数请求取消或超时仍持槽至对应响应或原连接实际关闭，停用等待原进程及 stdio 收口，未知收尾保持隔离，不启替代连接。
+- 停用须关闭服务器，单独隐藏曝光仍保留连接。设置变更待所属轮次及在途 RPC 真实收口后应用；计数请求取消或超时仍持槽至对应响应或原连接实际关闭。停用沿 Pi 1.10.0 transport 确认直接 child 退出及本机 stdio 句柄关闭，超时路径可能强制断管；后代存活、自然 EOF 及远端物理停止均保持未知。原 pending/onClose/close/start 屏障继续，transport 收尾未知保持隔离，不启替代连接；工具授权边界保持，不自动重连。
 - 本接入未获捕获、键鼠或外发许可，三者各须独立明确批准。真实驱动/会话身份、目标范围、外发目的地和实际停止边界按操作核验；缺失即拒，启用、连接、普通工具批准、项目信任和 YOLO 不补许可。不自动换模型、改传输、计费回退或重新授权。
 - 已知的 Codex 截图外发上限仅限原会话绑定的实际 `openai-codex / openai-codex-responses`、精确官方端点 `https://chatgpt.com/backend-api/codex/responses` 和显式 SSE；这只是上限，MCP 不扩大范围，也未验收新版实传。
 - `src/main/agent/legacy-desktop-history.ts` 在 SDK 模型出口检查真实会话树（含隐藏分支、旧 taint 与非文本编辑）及模型上下文；旧桌面截图、带标记或图片来源未核实的旧历史只留本地，不自动外发、重放或重新授权。实时及分页的旧工具结果显示省略截图与私有来源，保留原始落盘记录。可识别的普通历史与用户附件沿现有策略；内建 Codex 生图仍走不携该历史的独立 Images 请求和自身授权。

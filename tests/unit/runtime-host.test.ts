@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Api, Model } from '@earendil-works/pi-ai'
 import type { ExtensionAPI, SessionEntry } from '@earendil-works/pi-coding-agent'
@@ -92,6 +92,18 @@ it('injects a compiled SDK tool, preserves trust gating, and recreates tools for
   await expect(factory({ ...target, cwd: resolve('other-project') })).rejects.toThrow(/跨项目/)
   await expect(factory({ ...target, sessionManager: { ...target.sessionManager, getCwd: () => resolve('other-project') } })).rejects.toThrow(/跨项目/)
   expect(mocks.image).toHaveBeenCalledTimes(2)
+})
+
+it('retains the opened session bucket explicitly and leaves fresh storage to the SDK', async () => {
+  const path = resolve('custom-sessions', 'saved.jsonl')
+  await createPionRuntime(['--mode', 'rpc', '--session', path], cwd)
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith(path, dirname(path))
+  expect(mocks.create).not.toHaveBeenCalled()
+  expect(mocks.runtime.mock.calls[0][1].sessionManager).toBe(mocks.open.mock.results[0].value)
+  mocks.open.mockClear()
+  await createPionRuntime(['--mode', 'rpc'], cwd)
+  expect(mocks.open).not.toHaveBeenCalled()
+  expect(mocks.create).toHaveBeenCalledExactlyOnceWith(cwd)
 })
 
 it('restores the timing append wrapper and retires old model entry points on disposal', async () => {

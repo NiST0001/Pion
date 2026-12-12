@@ -116,7 +116,7 @@ it('blocks actual SDK manual compaction, branch summaries and model-generated bu
       noPromptTemplates: true, noThemes: true, noContextFiles: true })
     await resourceLoader.reload()
     const { session } = await createAgentSession({ cwd, agentDir, resourceLoader, settingsManager,
-      sessionManager: f.manager, model: f.model, modelRuntime: f.models, noTools: true })
+      sessionManager: f.manager, model: f.model, modelRuntime: f.models, noTools: 'builtin' })
     try {
       await expect(session.compact()).rejects.toThrow(denied)
       await expect(session.navigateTree(root, { summarize: true })).rejects.toThrow(denied)

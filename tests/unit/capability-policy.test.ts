@@ -516,8 +516,9 @@ it('duplicate native starts await the same actual pending Promise and shutdown c
   const settled = vi.fn()
   const waiting = Promise.all([first.then(settled), second.then(settled)])
   expect(second).toBe(first)
-  await Promise.resolve()
-  expect(h.start).toHaveBeenCalledOnce()
+  // Await this instance's handler admission through the close fence and async
+  // config preparation; startup itself remains pending until explicitly resolved.
+  await vi.waitFor(() => expect(h.start).toHaveBeenCalledOnce())
   expect(h.loadConfig).toHaveBeenCalledOnce()
   expect(h.registrations).toHaveBeenCalledOnce()
   expect(barrierStart).toHaveBeenCalledOnce()

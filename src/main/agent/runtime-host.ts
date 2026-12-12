@@ -1,4 +1,4 @@
-import { relative, resolve } from 'node:path'
+import { dirname, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices,
@@ -40,7 +40,9 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
   const root = resolve(initialCwd)
   const options = parseRuntimeArgs(args, root)
   const agentDir = getAgentDir()
-  const sessionManager = options.sessionPath ? SessionManager.open(options.sessionPath) : SessionManager.create(root)
+  // Keep replacement /new, /fork and /clone in the opened session's bucket.
+  const sessionManager = options.sessionPath
+    ? SessionManager.open(options.sessionPath, dirname(options.sessionPath)) : SessionManager.create(root)
   if (relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('会话目录与当前项目不匹配')
   // One actual status read across SDK replacements. A timed-out old pending
   // keeps its slot until it really settles, without blocking ordinary startup.

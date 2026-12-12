@@ -83,7 +83,9 @@ export function createCuaMcpTransport(command: string): McpTransport {
   }))
 }
 
-/** Pi still supplies the real McpClient, framing, timeouts and process close.
+/** Pi still supplies the real McpClient, framing, timeouts and transport close.
+ * Pi 1.10.0 confirms direct-child exit and local stdio handle closure, possibly
+ * by destroying pipes; descendant exit, natural EOF and remote stop stay unknown.
  * Only the fixed subset crosses either side of the transport. No raw status,
  * stderr, notification, cancellation reason or SDK roots cross the boundary. */
 export function restrictCuaMcpTransport(stdio: McpTransport): McpTransport {
@@ -97,7 +99,8 @@ export function restrictCuaMcpTransport(stdio: McpTransport): McpTransport {
   const close = () => {
     retire()
     // Close the child even if start is pending; Pi's start waits after spawn.
-    // On Windows SDK close can return before the child/stdio close event.
+    // On Windows SDK close can return before onClose. Keep both barriers and
+    // start settlement; onClose carries Pi's local transport semantics above.
     return closing ??= Promise.resolve().then(async () => {
       try { await stdio.close() }
       catch { throw new Error(FAILURE) }

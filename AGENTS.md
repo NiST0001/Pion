@@ -61,7 +61,7 @@ Pion 是 Electron + React + TypeScript + Vite 的 pi coding agent 桌面应用�
 - 子会话仅只读内存投影，保父 DOM/草稿，父控制隐藏且 inert；不导航、解码图片或制造会话/工具/用量。列表折叠不取消任务，TTL/容量/身份门不得放宽。
 - 主题与独立设置持久化失败不得用默认值覆盖，迟到读取不覆盖新选择；安装不清用户配置。保留既有主题与 division-dark ID、毛玻璃默认关闭及必要平台回退，不自动重建窗口。
 - 自研 ComputerUse 已退役。旧 marker、维护归档和截图会话文件原样保留；旧截图及来源未核实的桌面历史只留本地，原独立内建生图沿自身授权且不携该历史。
-- [Cua Driver MCP](docs/local-computer-use-mcp.md) 仅接入用户级本机 stdio；用户配置或设置单项显式启用，标准预设不隐式开启。版本核验只查兼容性；仅以 `direct` 注册经校验的真实 `mcp__cua_driver__list_sessions`，沿普通 SDK 工具权限，只返回本连接完整会话计数。预热与状态读取不调用该工具或打开驱动 GUI；显式启用后，后端启动可建立 stdio。停用须关闭服务器，等待原请求和 stdio 真实收口，未知时隔离。
+- [Cua Driver MCP](docs/local-computer-use-mcp.md) 仅接入用户级本机 stdio；用户配置或设置单项显式启用，标准预设不隐式开启。版本核验只查兼容性；仅以 `direct` 注册经校验的真实 `mcp__cua_driver__list_sessions`，沿普通 SDK 工具权限，只返回本连接完整会话计数。预热与状态读取不调用该工具或打开驱动 GUI；显式启用后，后端启动可建立 stdio。停用复用 Pi 1.10.0 原生 transport 确认直接 child 退出及本机 stdio 句柄关闭（允许其强制断管）；后代存活、自然 EOF 及远端物理停止均保持未知；保留实际 pending/start/close/onClose 屏障，未知本机收尾保持隔离、不自动重连，不新增代码 guard。
 - 本接入无看图、截图、点击或按键能力，亦未获截图、键鼠或外发许可。物理身份、目标、外发目的地或实际停止边界未核即拒；不自动换模型、换传输、计费回退或重新授权。已知 Codex 截图外发上限仅限原会话绑定的实际 `openai-codex / openai-codex-responses` 模型、官方 `https://chatgpt.com/backend-api/codex/responses` 与显式 SSE；MCP 不扩大范围。
 - PTY 由主进程管理、绑定打开时的真实 cwd，隐藏不停止，关闭清理；每窗口活 PTY 与退出快照独立配额，关闭中仍占活槽，真实 onExit 后回收 cwd，退出快照按 LRU 保留。窗口 close 的终端清理只等待所属 PTY；全应用 quit 才关闭 TerminalService 准入并 drain。使用系统用户权限，Agent 审批与系统权限分开。保 Electron ABI 重建与解包配置。
 - 浏览器固定非持久 `pion-browser` guest，显式导航，保 attach/request 门、Node关闭、隔离/沙箱/webSecurity及危险行为拒绝；不暴露 Pion IPC。插件商店持久 guest 独立，不宣称内存 session 零痕迹或浏览器门是网络沙箱；官方目录共享真实 pending，响应/条目有界，超时仅请求取消并等实际收尾。

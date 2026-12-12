@@ -8,6 +8,15 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.1.109',
+    changes: [
+      '内置 Pi coding-agent 与 pi-mcp 升级至 1.10.0，更新上游模型目录、工具与会话运行时修复。',
+      '适配新版 SDK、MCP 与运行时接口，保留既有权限、会话身份和真实收尾约束。',
+      '自研 ComputerUse 退役；可选本机 Cua Driver MCP 需显式启用，仅提供会话计数，旧截图历史保留本地。',
+      '包含上版尚未正式发布的子代理并行改进：不同子代理可并行运行终端和修改不同文件，单个子代理及同路径 SDK 写入保持串行。'
+    ]
+  },
+  {
     version: '0.1.108',
     changes: [
       '不同子代理可并行运行 Bash 或 PowerShell，并用 edit/write 修改不同文件；单个子代理内仍按序执行，SDK 内置 edit/write 对同一路径仍串行，保留权限检查和检查点。'

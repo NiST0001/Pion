@@ -43,7 +43,7 @@ describe('owned SDK export negative receipts', () => {
         : { command: 'export_html', requestId: mismatch === 'request' ? 'req_99' : mismatch === 'missing-request' ? undefined : requestId })).toBe(false)
   })
 
-  it.each(['1.4.0', '1.5.3'])('keeps SDK %s negative responses unbranded', async version => {
+  it.each(['1.5.2', '1.10.1'])('keeps SDK %s negative responses unbranded', async version => {
     vi.resetModules()
     vi.doMock('@earendil-works/pi-coding-agent', async original => ({
       ...await original<typeof import('@earendil-works/pi-coding-agent')>(), VERSION: version
