@@ -66,12 +66,13 @@ const delivered = (page: NativeHistoryPageResponse) => {
   historyPublications.get(page)!.publishedLast()
 }
 
-function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryPageResponse) => void) {
+function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryPageResponse) => void,
+  images?: Parameters<NativeHistoryReader['page']>[2]) {
   const input = new PassThrough(), output = new PassThrough()
   const peer = new ProfilePipePeer(output, input, AGENT_FRAME_BYTES)
   const paths = { userData: '/unused', sdkAgentDir: '/unused', nodeExecutable: '/unused', runtimeEntry: '/unused', readOnly: false }
   const service = { request: async ({ params }: AgentRequest) => {
-    const page = await reader.page(params as NativeHistoryPageParams, () => {}) as NativeHistoryPageResponse
+    const page = await reader.page(params as NativeHistoryPageParams, () => {}, images) as NativeHistoryPageResponse
     onPage?.(page)
     return page
   }, retire: vi.fn(), shutdown: async () => {} }
@@ -95,6 +96,14 @@ function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryP
 }
 
 describe('fixed native history transfer over session.history.page', () => {
+  it('classifies long provider failures while keeping the entire diagnostic private', async () => {
+    const failed = row('failure', null, 'assistant', [])
+    Object.assign(failed.message, { stopReason: 'error', errorMessage: 'private diagnostic '.repeat(500) + 'HTTP 429' })
+    const page = display(await fixture([failed]).first())
+    expect(page.value.page.entries[0].message._pionAssistantError).toBe('rate-limit')
+    expect(JSON.stringify(page)).not.toContain('private diagnostic')
+  })
+
   it('streams a complete large tool without raw hashes, then lazily compares a changed snapshot', async () => {
     const body = 'large tool output '.repeat(100_000)
     const f = fixture([row('u1', null), row('a1', 'u1', 'assistant', [toolCall('call')]),
@@ -252,7 +261,23 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(f.source).toHaveBeenCalledTimes(2)
   })
 
-  it('packs each index frame once and reuses its measured chunk only within the frozen snapshot', async () => {
+  it('does not turn a single oversized index row into one request per remaining user', async () => {
+    const large = '界'.repeat(350_000)
+    const tail = Array.from({ length: 300 }, (_, i) => row(`u${i}`, i ? `u${i - 1}` : large))
+    const f = fixture([row(large, null, 'user', 'first'), ...tail])
+    f.snapshot.contextEntries = f.snapshot.branch.slice(-1)
+    const params = f.indexParams(await f.first(null, null, target, undefined, true))
+    const first = requireIndex(await f.reader.index(params, () => {}))
+    expect(first.indexPage).toEqual({ start: 0, end: 1, total: 301 })
+    expect(first.index.landmarks[0]?.entryId).toBe(large)
+    const next = requireIndex(await f.reader.index({ ...params, cursor: 1 }, () => {}))
+    expect(next.indexPage).toEqual({ start: 1, end: 301, total: 301 })
+    expect(next.index.landmarks.map(item => item.entryId)).toEqual(tail.map(item => item.id))
+    expect(JSON.parse(encodedHistoryIndexes.get(next)!.plain)).toEqual(next)
+    expect(f.source).toHaveBeenCalledOnce()
+  })
+
+  it('packs each index frame once from the frozen snapshot', async () => {
     const snippet = '😀'.repeat(80)
     const branch = Array.from({ length: 4097 }, (_, i) => row(`sdk-${i}`, i ? `sdk-${i - 1}` : null, 'user', snippet))
     const f = fixture(branch)
@@ -271,14 +296,17 @@ describe('fixed native history transfer over session.history.page', () => {
     expect(register.mock.results[0]?.type).toBe('return')
     expect(chunk).toBeGreaterThan(3)
     expect(chunk).toBeLessThan(branch.length)
-    for (let cursor = chunk; cursor < branch.length; cursor += chunk) {
-      const end = Math.min(cursor + chunk, branch.length)
+    for (let cursor = chunk; cursor < branch.length;) {
       const page = await read(cursor)
+      const end = page.indexPage.end
+      expect(end).toBeGreaterThan(cursor)
+      expect(page.index.landmarks.map(row => row.entryId)).toEqual(branch.slice(cursor, end).map(row => row.id))
       expect(attempts()).toEqual([end - cursor])
       expect(page.indexPage).toEqual({ start: cursor, end, total: branch.length })
       const encoded = encodedHistoryIndexes.get(page)!.plain
       expect(JSON.parse(encoded)).toEqual(page)
       expect(encodeHistoryEnvelope(1, encoded).byteLength).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
+      cursor = end
     }
     expect(register).toHaveBeenCalledOnce() // The final remainder also encodes once.
     expect((await read(0, 3)).indexPage.end).toBe(3)
@@ -711,7 +739,7 @@ describe('fixed native history transfer over session.history.page', () => {
     const link = tools.get('r2')!
     const fingerprints = (patch: Partial<HistoryToolLink> = {}) => {
       tools.set('r2', { ...link, ...patch })
-      return historyTransferFingerprints(branch, new Map(), tools, { blocked: false, edited: new Set() })
+      return historyTransferFingerprints(branch, new Map(), tools, new Set())
     }
     const original = fingerprints()
     // Same assistant entry ID on both links, but a different assistant object on r2.
@@ -934,6 +962,65 @@ describe('fixed native history transfer over session.history.page', () => {
         transfer: { snapshotId: null, offset: 0, baseRevision: last.sourceRevision } })
       expect(fresh.transfer).toMatchObject({ baseRevision: last.sourceRevision, prefix: 3, done: true })
       expect(fresh.page.entries).toEqual([])
+      await stop()
+    } finally { await close() }
+  })
+
+  it.each([false, true])('carries a full image receipt across frames with selection authority (transfer=%s)', async transfer => {
+    const jpg = { type: 'image', mimeType: 'image/jpeg', data: Buffer.from('private image').toString('base64') }
+    const png = await encodeNativePreviewPng({ width: 512, height: 512, rgba: new Uint8Array(512 * 512 * 4) }, 0)
+    const image = row('photo', null, 'user', [jpg])
+    const f = fixture(transfer ? [image, row('next', 'photo')] : [image])
+    let selected = true, original!: NativeHistoryPageResponse
+    const jpeg = vi.fn(async () => png)
+    const { send, peer, start, stop, close } = historyPipe(f.reader, page => { original = page },
+      { assertSelected: () => { if (!selected) throw new Error('retired') }, jpeg })
+    try {
+      await start()
+      await send(1, { target, before: null, sourceRevision: null, limit: 2,
+        ...(transfer && { transfer: { snapshotId: null, offset: 0, baseRevision: null } }) })
+      let data = '', sequence = 0
+      for (;;) {
+        const frame = await peer.next()
+        expect(frame).toMatchObject({ kind: 'response-chunk', id: 1, sequence: sequence++ })
+        data += frame.data
+        if (frame.done) break
+      }
+      expect(sequence).toBeGreaterThan(1)
+      const { entries, end } = JSON.parse(data).value.page
+      expect(end).toBe(1)
+      expect(entries[0].message[NATIVE_USER_IMAGES].items[0].thumbnail.data).toBe(Buffer.from(png).toString('base64'))
+      expect(jpeg).toHaveBeenCalledOnce()
+      selected = false
+      expect(JSON.stringify(display(original))).not.toContain(NATIVE_USER_IMAGES)
+      await stop()
+    } finally { await close() }
+  })
+
+  it.each([false, true])('ends only the retired image response between physical writes (transfer=%s)', async transfer => {
+    const image = row('photo', null, 'user', [{ type: 'image', mimeType: 'image/jpeg', data: 'YWJj' }])
+    const f = fixture([image])
+    const png = await encodeNativePreviewPng({ width: 512, height: 512, rgba: new Uint8Array(512 * 512 * 4) }, 0)
+    let selected = true
+    const { send, peer, output, start, stop, close } = historyPipe(f.reader, undefined,
+      { assertSelected: () => { if (!selected) throw new Error('retired') }, jpeg: async () => png })
+    const request = { target, before: null, sourceRevision: null, limit: 1,
+      ...(transfer && { transfer: { snapshotId: null, offset: 0, baseRevision: null } }) }
+    try {
+      await start()
+      const write = output.write.bind(output)
+      vi.spyOn(output, 'write').mockImplementationOnce(((bytes: Uint8Array, callback: (error?: Error | null) => void) =>
+        write(bytes, error => { selected = false; callback(error) })) as typeof output.write)
+      await send(1, request)
+      expect(await peer.next()).toMatchObject({ kind: 'response-chunk', id: 1, sequence: 0, done: false })
+      expect(await peer.next()).toEqual({ kind: 'response', id: 1, ok: false, error: 'operation-failed' })
+      selected = true
+      f.snapshot.branch = []
+      f.snapshot.entries = [header] as typeof f.snapshot.entries
+      f.snapshot.leafId = null
+      f.snapshot.sourceRevision = 'sdk-source-2'
+      await send(2, request)
+      expect(await peer.next()).toMatchObject({ kind: 'response', id: 2, ok: true, value: { page: { entries: [] } } })
       await stop()
     } finally { await close() }
   })

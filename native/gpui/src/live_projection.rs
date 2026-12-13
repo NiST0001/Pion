@@ -335,8 +335,10 @@ impl LiveProjection {
     }
 
     /// Actual SDK object input token, for joining a verified persisted receipt only.
-    pub fn entry_input_id(&self, display_id: &EntryId) -> Option<&str> {
-        self.rows.values().find(|row| &row.identity.display_id == display_id)?.entry_input_id.as_deref()
+    pub fn entry_inputs(&self) -> BTreeMap<&EntryId, &str> {
+        self.rows.values().filter_map(|row| {
+            Some((&row.identity.display_id, row.entry_input_id.as_deref()?))
+        }).collect()
     }
     /// Permanent retirement on disconnect/selection replacement. Does not assert
     /// that any request, process, model call or billing has stopped.

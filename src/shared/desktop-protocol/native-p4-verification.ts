@@ -45,9 +45,9 @@ export function parseNativeP4VerificationArgs(operation: string, raw: unknown): 
     if (!allowed.has(key) || !('value' in descriptor)) throw new Error('Invalid verification args field')
   }
   const args = Object.fromEntries(Object.entries(data).map(([key, d]) => [key, d.value])) as NativeP4VerificationArgs
-  const text = (v: unknown, _max: number) => typeof v === 'string' && v.trim().length > 0 && !v.includes('\0')
-  if (detail && (!text(args.id, 256) || !Number.isSafeInteger(args.expectedRevision) || args.expectedRevision! < 0)) throw new Error('Exact source id/revision required')
-  if (mutation && !text(args.confirmedCwd, 4096)) throw new Error('Explicit cwd confirmation required')
+  const text = (v: unknown) => typeof v === 'string' && v.trim().length > 0 && !v.includes('\0')
+  if (detail && (!text(args.id) || !Number.isSafeInteger(args.expectedRevision) || args.expectedRevision! < 0)) throw new Error('Exact source id/revision required')
+  if (mutation && !text(args.confirmedCwd)) throw new Error('Explicit cwd confirmation required')
   if ((cancel || repair) && args.confirmedTargetId !== args.id) throw new Error('Explicit target confirmation required')
   const checkKinds = (value: unknown) => {
     const kinds = ['typecheck', 'lint', 'test', 'build']

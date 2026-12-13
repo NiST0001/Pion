@@ -31,11 +31,11 @@ fn mode_change_requires_a_current_receipt_and_a_distinct_target() {
 
 #[test]
 fn yolo_toggle_requires_the_current_known_value() {
-    assert_eq!(yolo_target(Some(false), Some(false)), Some(true));
-    assert_eq!(yolo_target(Some(true), Some(true)), Some(false));
-    assert_eq!(yolo_target(Some(false), Some(true)), None);
-    assert_eq!(yolo_target(Some(true), None), None);
-    assert_eq!(yolo_target(None, None), None);
+    assert_eq!(switch_target(Some(false), Some(false)), Some(true));
+    assert_eq!(switch_target(Some(true), Some(true)), Some(false));
+    assert_eq!(switch_target(Some(false), Some(true)), None);
+    assert_eq!(switch_target(Some(true), None), None);
+    assert_eq!(switch_target(None, None), None);
 }
 
 fn pump_until(workspace: &mut Workspace, cx: &mut App, done: impl Fn(&Workspace) -> bool) {
@@ -73,7 +73,7 @@ fn settle_models(workspace: &mut Workspace, barrier: u64, cx: &mut App) {
 fn expect_projection(workspace: &mut Workspace, view: &Entity<MainView>, scope: &Selection,
     (can_mode, can_model, can_think): (bool, bool, bool), model: &str, thinking: &str, cx: &mut App,
 ) {
-    assert_eq!(workspace.status_control_admission(&scope.route, false, cx), (can_mode, can_model, can_think, false));
+    assert_eq!(workspace.status_control_admission(&scope.route), (can_mode, can_model, can_think, false));
     workspace.dirty = true;
     workspace.project_chat(view, &scope.route, cx);
     // set_session_controls returns false for the projection already published
@@ -86,7 +86,7 @@ fn expect_projection(workspace: &mut Workspace, view: &Entity<MainView>, scope: 
 }
 
 fn request(scope: &Selection, control: SessionControl) -> SessionControlRequest {
-    SessionControlRequest { route: scope.route.clone(), revision: scope.revision, mode: Some(ConversationMode::Build), yolo: None, control }
+    SessionControlRequest { route: scope.route.clone(), revision: scope.revision, mode: Some(ConversationMode::Build), yolo: None, subagents: None, control }
 }
 
 fn action(workspace: &mut Workspace, view: &Entity<MainView>, action: ModelAction,
@@ -163,7 +163,7 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         // Headless windows report Hidden; exercise the path after the visibility gate.
         workspace.handle_session_control(&model, view, window, cx);
         assert!(!workspace.chat.advance_draft_start() && workspace.models.pending());
-        expect_projection(workspace, view, &a, (false, true, true), "", "", cx);
+        expect_projection(workspace, view, &a, (true, true, true), "", "", cx);
 
         let ticket = workspace.chat.tickets().get();
         let read_opening = workspace.models.search().unwrap();
@@ -172,7 +172,6 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         workspace.handle_session_control(&thinking, view, window, cx);
         workspace.project_chat(&view, A, cx);
         assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Thinking);
-        workspace.handle_session_control(&plan, view, window, cx);
         workspace.handle_session_control(&model, view, window, cx);
         workspace.project_chat(&view, A, cx);
         assert_eq!(panel.read(cx).model_search(A).unwrap().kind, ModelSearchKind::Model);
@@ -188,6 +187,8 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
             .map(|(_, action, label)| (action, label)).collect::<Vec<_>>();
         action(workspace, view, ModelAction::Choose(1), window, cx);
         assert!(workspace.models.pending() && workspace.models.choices_enabled());
+        workspace.handle_session_control(&plan, view, window, cx);
+        assert_eq!(workspace.chat.current_mode(), Some(ConversationMode::Build));
         assert!(workspace.model_action_selection().is_some());
         let opening = workspace.models.search();
         workspace.observe_model_visibility(true); // Still visible in the inactive headless window.
@@ -261,10 +262,10 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         workspace.chat.select_draft(B).unwrap();
         let b = workspace.chat.selection().unwrap().clone();
         view.update(cx, |view, cx| view.set_chat_context(false, B, CHAT_TAB, window, cx));
-        assert_eq!(workspace.status_control_admission(B, false, cx), (false, false, false, false));
+        assert_eq!(workspace.status_control_admission(B), (false, false, false, false));
         pump_until(workspace, cx, |w| w.chat.draft_selection_ready());
         workspace.drafts.set_selection(Some(&b)).unwrap();
-        expect_projection(workspace, view, &b, (false, true, true), "", "", cx);
+        expect_projection(workspace, view, &b, (true, true, true), "", "", cx);
         workspace.handle_session_control(&model, view, window, cx); // Retired A receipt.
         let mut stale_b = request(&b, SessionControl::Model);
         stale_b.revision = a.revision;
@@ -320,7 +321,10 @@ function info(streaming) {
     revision: states, events: [] };
   return { sessionFile: scope.sessionPath, sessionId: 'warm', messageCount: 0, pendingMessageCount: streaming ? 1 : 0,
     isStreaming: streaming, isCompacting: streaming, liveState,
-    nativeControls: { active: true, mode: 'build', selected: one, thinking: 'off', levels: ['off', 'high'] },
+    subagentsEnabled: true,
+    nativeControls: { active: true, mode: 'build', selected: one, thinking, levels: ['off', 'high'],
+      capacity: 1000, metrics: { backendId: liveState.backendId, cwd: scope.cwd, sessionPath: scope.sessionPath,
+        sessionId: 'warm', sample: states, used: 800 } },
     queuedMessages: { queueScope: liveState, steering: [], followUp: [], nativeFollowUpCount: 0 } };
 }
 function request(frame) {
@@ -376,6 +380,10 @@ function request(frame) {
       if (operation === 'setThinking') {
         assert.deepEqual(args, { backendId, level: 'high' });
         thinking = 'high';
+        write({ kind: 'event', sequence: 1, channel: 'pion:agent-event', value: {
+          type: 'entry_appended', entry: { type: 'thinking_level_change' },
+          _pionLive: { ...info(true).liveState, revision: states + 1 }
+        } });
       } else if (operation === 'setModel') {
         assert.deepEqual(args, { backendId, provider: 'p', id: recovered ? 'three' : 'one', transport: 'api' });
         assert(debug, 'a held read command must not gate a setter');
@@ -456,7 +464,7 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
         workspace.chat.open_session_row(&route).unwrap();
         assert!(workspace.chat.advance_row_open());
         pump_until(workspace, cx, |w| w.chat.current_yolo() == Some(false) && w.chat.trusted() && w.chat.policy_ready());
-        assert_eq!(workspace.status_control_admission(&route, false, cx), (true, true, true, true));
+        assert_eq!(workspace.status_control_admission(&route), (true, true, true, true));
         let ticket = workspace.chat.tickets().get();
         workspace.advance_models(true, false);
         assert!(!workspace.models.pending()); // A warm producer alone triggers no catalog read.
@@ -468,13 +476,7 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
             &crate::draft_media::DraftMedia::default(), window, cx)).unwrap();
         assert!(matches!(workspace.submit_slash_business("/debug", warm.clone(), CommandView::capture(view, window), editor.clone(), cx),
             CommandSubmission::Pending(_)));
-        assert_eq!(workspace.status_control_admission(&route, false, cx), (false, true, true, false));
-        let ticket = workspace.chat.tickets().get();
-        workspace.handle_session_control(&request(&warm, SessionControl::Plan), view, window, cx);
-        let mut yolo = request(&warm, SessionControl::Yolo);
-        yolo.yolo = Some(false);
-        workspace.handle_session_control(&yolo, view, window, cx);
-        assert_eq!(workspace.chat.tickets().get(), ticket);
+        assert_eq!(workspace.status_control_admission(&route), (true, true, true, true));
         assert!(workspace.command_draft.is_some());
         workspace.handle_session_control(&model, view, window, cx);
         workspace.project_chat(view, &route, cx);
@@ -494,8 +496,8 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
         workspace.chat.refresh_state().unwrap();
         pump_until(workspace, cx, |w| w.chat.can_stop() && w.chat.current_yolo() == Some(false));
         assert!(!workspace.chat.mutation_pending()); // Correlated running State, no waiting Send.
-        assert!(!workspace.commands.pending() && !workspace.drafts.transaction_pending());
-        assert_eq!(workspace.status_control_admission(&route, false, cx), (false, true, true, false));
+        assert!(!workspace.commands.pending() && !workspace.drafts.transaction_pending_for(&warm));
+        assert_eq!(workspace.status_control_admission(&route), (true, true, true, true));
         assert!(matches!(workspace.submit_slash_business("/debug", warm.clone(), CommandView::capture(view, window), editor.clone(), cx),
             CommandSubmission::Pending(_)));
         workspace.handle_session_control(&thinking, view, window, cx);
@@ -504,7 +506,25 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
         assert!(workspace.model_action_selection().is_some());
         action(workspace, view, ModelAction::Choose(1), window, cx);
         assert!(workspace.models.apply_pending());
+        let mut yolo = request(&warm, SessionControl::Yolo);
+        yolo.yolo = Some(false);
+        let ticket = workspace.chat.tickets().get();
+        workspace.handle_session_control(&request(&warm, SessionControl::Plan), view, window, cx);
+        workspace.handle_session_control(&yolo, view, window, cx);
+        assert_eq!(workspace.chat.tickets().get(), ticket, "actual model writer still owns the slot");
+        pump_until(workspace, cx, |w| w.chat.status_thinking() == Some("high"));
+        assert!(workspace.models.apply_pending());
+        assert_eq!(workspace.status_control_admission(&route), (false, true, true, false));
+        let check_status = |w: &Workspace| {
+            assert_eq!(w.chat.status_mode(), Some(ConversationMode::Build));
+            assert_eq!(w.chat.status_yolo(), Some(false));
+            assert_eq!(w.chat.status_subagents(), Some(true));
+            assert_eq!(w.run_summary(Default::default()).sample.unwrap()["used"], 800);
+        };
+        check_status(workspace);
         settle_models(workspace, 3, cx);
+        check_status(workspace);
+        assert_eq!(workspace.status_control_admission(&route), (true, true, true, true));
         assert_eq!(workspace.models.thinking_scale().unwrap().current, Some(1));
         workspace.handle_session_control(&model, view, window, cx);
         workspace.project_chat(view, &route, cx);
@@ -525,12 +545,8 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
         })));
         workspace.media.prepare(MediaContext { selection: warm.clone(), draft: editor.clone() },
             Default::default(), vec![PathBuf::from(&warm.target.cwd).join("fixture.png")]).unwrap();
-        assert!(workspace.media.is_busy() && workspace.commands.pending() && workspace.drafts.transaction_pending());
-        assert_eq!(workspace.status_control_admission(&route, false, cx), (false, true, true, false));
-        let ticket = workspace.chat.tickets().get();
-        workspace.handle_session_control(&request(&warm, SessionControl::Plan), view, window, cx);
-        workspace.handle_session_control(&yolo, view, window, cx);
-        assert_eq!(workspace.chat.tickets().get(), ticket);
+        assert!(workspace.media.is_busy() && workspace.commands.pending() && workspace.drafts.transaction_pending_for(&warm));
+        assert_eq!(workspace.status_control_admission(&route), (true, true, true, true));
         // Exercise a real response pending in the synthetic owner. The panel's
         // click bookkeeping is separate and does not own the models lane.
         workspace.owner.borrow_mut().request(AgentMethod::PermissionResolve,
@@ -548,7 +564,7 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
         let b = workspace.chat.selection().unwrap().clone();
         assert!(workspace.drafts.transaction_pending_for(&warm));
         assert!(!workspace.drafts.transaction_pending_for(&b));
-        assert_eq!(workspace.status_control_admission(B, false, cx), (false, true, true, false));
+        assert_eq!(workspace.status_control_admission(B), (true, true, true, false));
         workspace.project_chat(view, B, cx);
         // The mock Models service answers for an existing recovery lease.
         workspace.model_recovery = Some(b.clone());

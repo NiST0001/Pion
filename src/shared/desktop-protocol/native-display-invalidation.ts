@@ -7,6 +7,7 @@ export function nativeDisplayInvalidationDomains(channel: string): number {
   switch (channel) {
     case IPC_EVENTS.AgentEvent:
     case IPC_EVENTS.AgentStatus:
+    case IPC_EVENTS.AgentRunTelemetry:
     case IPC_EVENTS.AgentState:
     case IPC_EVENTS.AgentSessions:
     case IPC_EVENTS.AgentRunningSessions:

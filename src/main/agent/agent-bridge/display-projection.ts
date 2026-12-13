@@ -1,25 +1,25 @@
-import { messageText, messageThinking, type WireMessage } from '../../../shared/types'
+import { messageText, messageThinking, messageToolCalls, type WireMessage } from '../../../shared/types'
 import { transferSnapshotThinkingSummary } from '../../../shared/responses-display-summary'
 
 /** Keep SDK envelopes intact. Only message/tool-result display payloads are
  * copied and bounded; their programmatic structuredContent stays in the SDK. */
-export function projectAgentDisplay<T>(input: T): T {
+export function projectAgentDisplay<T>(input: T, nativeDisplay = false): T {
   let nodes = 8192, remaining = 32 * 1024 * 1024, clipped = 0
-  const copy = (value: unknown, content: boolean, depth: number): unknown => {
+  const copy = (value: unknown, content: boolean, depth: number, identity = false): unknown => {
     if (--nodes < 0 || depth > 16 || remaining <= 0) { clipped++; return undefined }
     if (typeof value === 'string') {
-      const max = content ? 24 * 1024 * 1024 : 1024 * 1024
+      const max = identity ? remaining : content ? 24 * 1024 * 1024 : 1024 * 1024
       const size = Buffer.byteLength(value)
-      if (size > max || size > remaining) { clipped++; return '[输出过长，显示已省略]' }
+      // An identity must never become a shared truncation label.
+      if (size > max || size > remaining) { clipped++; return identity ? undefined : '[输出过长，显示已省略]' }
       remaining -= size
       return value
     }
     if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) return value
     if (!value || typeof value !== 'object') return undefined
     if (Array.isArray(value)) {
-      if (value.length > 4096) clipped++
       const result: unknown[] = []
-      for (let index = 0; index < Math.min(value.length, 4096); index++) {
+      for (let index = 0; index < value.length; index++) {
         if (nodes <= 0 || remaining <= 0) { clipped++; break }
         const projected = copy(value[index], content, depth + 1)
         if (projected !== undefined) result.push(projected)
@@ -27,12 +27,22 @@ export function projectAgentDisplay<T>(input: T): T {
       return result
     }
     const result: Record<string, unknown> = {}
-    const keys = Object.keys(value)
-    if (keys.length > 4096) clipped++
-    for (const key of keys.slice(0, 4096)) {
-      if (key === 'structuredContent' || key === '__proto__' || key.length > 512) continue
+    const raw = value as Record<string, unknown>
+    // The native wire consumes tool identity and image slots, never the private
+    // argument tree or image bytes. Keep redaction/widget evidence on the part.
+    const part = nativeDisplay && content && depth === 1 ? raw.type : undefined
+    for (const key of Object.keys(raw)) {
+      if (key === 'structuredContent' || key === '__proto__'
+        || part === 'toolCall' && key === 'arguments' || part === 'image' && key === 'data') continue
+      remaining -= Buffer.byteLength(key)
+      if (nodes <= 0 || remaining <= 0) {
+        clipped++
+        if (content) return undefined
+        break
+      }
       const before = clipped
-      const projected = copy((value as Record<string, unknown>)[key], content && ['type', 'text', 'thinking', 'data'].includes(key), depth + 1)
+      const identity = part === 'toolCall' && (key === 'id' || key === 'name')
+      const projected = copy(raw[key], content && ['type', 'text', 'thinking', 'data'].includes(key), depth + 1, identity)
       if (projected !== undefined) result[key] = projected
       else if (content && clipped !== before) return undefined // Omit an incomplete content part as a whole.
     }
@@ -54,7 +64,9 @@ export function projectAgentDisplay<T>(input: T): T {
       // large tool arguments. Empty final fields remain authoritative.
       const text = messageText(value as WireMessage)
       const thinking = messageThinking(value as WireMessage)
+      const lostCalls = nativeDisplay && messageToolCalls(value as WireMessage).length !== messageToolCalls(result as WireMessage).length
       result._pionLiveTruncatedFields = [
+        ...(lostCalls ? ['toolCalls'] : []),
         ...(text && text !== messageText(result as WireMessage) ? ['text'] : []),
         ...(thinking && thinking !== messageThinking(result as WireMessage) ? ['thinking'] : []),
         'error', 'diff', 'outputText', 'subagentBatch'
@@ -72,7 +84,7 @@ export function projectAgentDisplay<T>(input: T): T {
   }
   if (event.type === 'turn_end' && Array.isArray(event.toolResults)) result.toolResults = event.toolResults.map(payload)
   if (event.type === 'agent_end' && Array.isArray(event.messages)) result.messages = event.messages.map(payload)
-  if (event.type === 'entry_appended' && event.entry) result.entry = projectAgentDisplay(event.entry)
+  if (event.type === 'entry_appended' && event.entry) result.entry = projectAgentDisplay(event.entry, nativeDisplay)
   if (event.type === 'message_update' && event.assistantMessageEvent && typeof event.assistantMessageEvent === 'object') {
     const delta = { ...event.assistantMessageEvent as Record<string, unknown> }
     for (const key of ['partial', 'message', 'error']) if (delta[key]) delta[key] = payload(delta[key])

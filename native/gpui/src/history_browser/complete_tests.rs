@@ -64,6 +64,7 @@ fn context_is_display_only_and_the_original_root_commits_the_same_snapshot() {
     assert!(b.adopt_context_preview(root.ticket, &work));
     assert!(b.accepts_work(root.ticket));
     assert!(b.is_context_preview());
+    assert!(b.pending() && !b.navigation_pending());
     assert!(b.context_user_anchor("entry-4"));
     assert!(!b.context_user_anchor("compact"));
     assert!(!b.context_user_anchor("entry-0"));

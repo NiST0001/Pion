@@ -17,9 +17,8 @@ pub(crate) fn derive(text: &str, selection: Range<usize>, composing: bool) -> Op
     let before = &prefix[..start];
     if before.chars().next_back().is_some_and(|c| !c.is_whitespace()) { return None; }
     let query = &prefix[start + marker.len_utf8()..];
-    // The native list protocol caps the query at 256 UTF-16 units. Quotes
-    // denote completed tokens, not live queries.
-    if query.encode_utf16().count() > 256 || query.chars().any(|c| {
+    // Quotes denote completed tokens, not live queries.
+    if query.chars().any(|c| {
         c.is_whitespace() || c.is_control() || matches!(c, '"' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fffd}')
     }) { return None; }
     Some(InlineTrigger { range: before.encode_utf16().count()..selection.start, query: query.into() })
@@ -70,13 +69,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_emails_completed_tokens_and_out_of_protocol_queries() {
+    fn rejects_emails_and_completed_tokens_but_keeps_long_queries() {
         for text in ["mail@example.com", "word＠file", "@a@b", "@file trailing", "@a\n", "@\"src/a.rs\"", "@\u{202e}"] {
             let tail = text.encode_utf16().count();
             assert!(derive(text, tail..tail, false).is_none(), "{text:?}");
         }
         let text = format!("@{}", "😀".repeat(129));
-        assert!(derive(&text, 259..259, false).is_none());
+        assert_eq!(derive(&text, 259..259, false).unwrap().query, &text[1..]);
     }
 
     #[test]

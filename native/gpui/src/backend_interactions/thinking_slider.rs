@@ -1,7 +1,7 @@
 //! SliderIndicator owns the focus, accessibility node and value geometry. The
 //! drawer tracks a local pointer gesture without entering workspace drag/drop.
 use super::*;
-use super::command_drawer::{picker_ink, picker_mark, picker_muted};
+use super::command_drawer::{picker_ink, picker_muted};
 use crate::controls::content_glass::{SurfaceLevel, surface};
 use gpui::{AccessibleAction, Axis, FocusHandle, FontWeight, HitboxBehavior, MouseMoveEvent, MouseUpEvent, Orientation, Point, Rgba, Role, TouchDragEvent, TouchPhase, WeakFocusHandle, canvas, relative};
 use gpui::accesskit::ActionData;
@@ -274,15 +274,14 @@ impl ThinkingSlider {
         let hovered = enabled && !window.last_input_was_keyboard() && !window.last_input_was_touch()
             && !cx.has_active_drag() && self.hover.observed.get();
         if self.hover.sample(hovered, now, contrast || cx.reduce_motion()) { window.request_animation_frame(); }
-        let marker = picker_mark(palette);
-        let thumb = if enabled {
-            marker.blend(picker_ink(palette).alpha(self.hover.displayed * 0.65))
-        } else { picker_muted(palette) };
+        let colors = palette.slider_colors();
+        let thumb = rgb(colors.fill).blend(rgb(0xffffff).alpha(self.hover.displayed))
+            .alpha(if enabled || contrast { 1. } else { 0.55 });
         let pos = self.display_position();
         let input = PointerInput { panel: cx.weak_entity(), state: self.state.clone(), origin: self.origin(), gesture: self.gesture.clone(),
             visible: self.visible.clone() };
         let ruler = Ruler::new(&self.scale);
-        let bar = ruler.rail(self.indicator(marker, cx), palette, thumb, pos, self.hover.displayed);
+        let bar = ruler.rail(self.indicator(rgb(colors.readout), cx), palette, thumb, pos, self.hover.displayed);
         let state_id = self.state.entity_id();
         let origin = input.origin;
         let track = div().id("thinking-slider-slot").relative().w(relative(ruler.width()))
@@ -304,7 +303,7 @@ impl ThinkingSlider {
     pub(super) fn paint_copy(scale: &ThinkingScale, palette: NativePalette) -> SliderPaint {
         let ruler = Ruler::new(scale);
         let pos = scale.desired.or(scale.current);
-        let bar = ruler.rail(div(), palette, picker_mark(palette), pos, 0.);
+        let bar = ruler.rail(div(), palette, rgb(palette.slider_colors().fill), pos, 0.);
         let track = div().w(relative(ruler.width())).child(bar);
         slider_paint(slider_face(div(), palette, true), scale, palette, pos, track)
     }
@@ -328,20 +327,20 @@ impl Ruler {
     fn rail<E: Styled + ParentElement + FluentBuilder>(&self, element: E, palette: NativePalette, thumb: Rgba,
         pos: Option<usize>, hover: f32,
     ) -> E {
-        let ink = picker_ink(palette);
-        let muted = picker_muted(palette);
+        let colors = palette.slider_colors();
+        let ink = rgb(colors.fill);
         let contrast = palette == NativePalette::Contrast;
-        let tick = if contrast { ink } else { muted.blend(ink.alpha(0.20 + hover * 0.52)) };
-        let track = if contrast { ink } else { muted.alpha(0.42) };
+        let track = rgb(colors.track);
+        let tick = if contrast { ink } else { track.blend(ink.alpha(0.40 + hover * 0.35)) };
         element.relative().w_full().h(px(26.)).rounded(px(6.))
-            .when(self.0 > 1, |rail| rail.child(div().absolute().left_0().w_full().top(relative(0.5)).mt(px(-1.5))
-                .h(px(3.)).rounded_full().bg(track)
-                .children(pos.filter(|&i| i > 0).map(|i| div().w(relative(self.fraction(i)))
-                    .h_full().rounded_full().bg(thumb)))))
-            .children((0..self.0).map(|i| div().absolute().left(relative(self.fraction(i))).ml(px(-1.))
-                .top(relative(0.5)).mt(px(-3.)).w(px(2.)).h(px(6.)).rounded_full().bg(tick)))
-            .when_some(pos, |rail, i| rail.child(div().absolute().left(relative(self.fraction(i))).ml(px(-5.5))
-                .top(relative(0.5)).mt(px(-5.5)).size(px(11.)).rounded_full().bg(thumb)))
+            .when(self.0 > 1, |rail| rail.child(crate::controls::slider_track(palette, pos.map(|i| self.fraction(i)), thumb)
+                .absolute().left_0().w_full().top(relative(0.5)).mt(px(-1.5)).h(px(3.))))
+            .children((0..self.0).map(|i| div().absolute().left(relative(self.fraction(i))).ml(px(-3.))
+                .top(relative(0.5)).mt(px(-3.)).size(px(6.)).rounded_full()
+                .bg(if pos.is_some_and(|p| i < p) { thumb } else { tick })))
+            .when_some(pos, |rail, i| rail.child(crate::controls::slider_thumb(palette, self.fraction(i), thumb)
+                .flex().items_center().justify_center()
+                .child(div().size(px(6.)).rounded_full().bg(rgb(colors.core)))))
     }
 }
 
@@ -354,12 +353,21 @@ fn slider_paint<E: ParentElement + IntoElement>(face: E, scale: &ThinkingScale, 
     pos: Option<usize>, track: impl IntoElement,
 ) -> SliderPaint {
     let muted = picker_muted(palette);
-    let mark = picker_mark(palette);
-    let element = face.child(div().w_full().min_w_0().h(px(20.)).truncate().text_size(px(15.))
-        .line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
-        .children(pos.and_then(|i| scale.levels.get(i)).map(|(_, name)| name.clone())))
+    let mark = rgb(palette.slider_colors().readout);
+    let readout = |label: &'static str, index: Option<usize>, color| {
+        index.and_then(|i| scale.levels.get(i)).map(|(_, name)| {
+            div().min_w_0().flex().items_center().gap(px(6.))
+                .child(div().flex_none().text_size(px(13.)).text_color(muted).child(label))
+                .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
+                    .text_color(color).child(name.clone()))
+        })
+    };
+    let element = face.child(div().w_full().min_w_0().h(px(20.)).line_height(px(20.))
+        .flex().items_center().justify_between().gap_2().overflow_hidden()
+        .children(readout("当前", scale.current, mark))
+        .children(readout("预览", pos.filter(|&i| Some(i) != scale.current), mark)))
         .child(div().w_full().flex().justify_center().child(track))
-        .child(div().w_full().flex().text_size(px(11.)).line_height(px(16.)).text_color(muted)
+        .child(div().w_full().flex().text_size(px(13.)).line_height(px(16.)).text_color(muted)
             .children(scale.levels.iter().enumerate().map(|(i, (_, name))| div().flex_1().min_w_0().text_center().truncate()
                 .when(pos == Some(i), |d| d.font_weight(FontWeight::SEMIBOLD).text_color(mark)
                     .when(palette == NativePalette::Contrast, |d| d.underline()))

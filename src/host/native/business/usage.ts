@@ -57,7 +57,6 @@ export function createNativeP4UsageDomain(ports: NativeP4UsagePorts): NativeP4Us
   async function execute(operation: string, input: unknown, context: NativeBusinessContext): Promise<unknown> {
     if (retired) throw new Error('Usage domain retired')
     context.assertCurrent()
-    // Validate again at this narrow service boundary, before invoking any collection or settings I/O.
     const args = parseNativeP4UsageArgs(operation, input)
     if (operation === 'overview') {
       // The original API collects the whole fixed history, resolves lineage, then filters.
@@ -88,7 +87,6 @@ export function createNativeP4UsageDomain(ports: NativeP4UsagePorts): NativeP4Us
   }
   return {
     domain: 'usage', operations: NATIVE_P4_USAGE_OPERATIONS,
-    parse: parseNativeP4UsageArgs,
     initialize() {
       if (retired) return Promise.reject(new Error('Usage domain retired'))
       if (initialization) return initialization

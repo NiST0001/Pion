@@ -26,7 +26,6 @@ export function createNativeP4VerificationDomain(ports: NativeP4VerificationPort
   const domain = {
     domain: 'workflows' as const, // Legacy wire name for standalone verification.
     operations: nativeP4VerificationOperations,
-    parse: parseNativeP4VerificationArgs,
     retire() { retired = true },
     async execute(operation: string, rawArgs: unknown, context: NativeP4VerificationContext): Promise<NativeP4VerificationPayload | NativeBusinessWriteCompleted> {
       const { target, intentRevision } = context

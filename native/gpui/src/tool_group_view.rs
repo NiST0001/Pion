@@ -373,7 +373,8 @@ pub(super) fn render(group: &Group, controls: Controls,
     let verb = if open { "收起" } else { "展开" };
     let forced = controls.forced;
     let heading = if group.badges.is_empty() { group.summary.clone() } else { format!("{} · {}", group.summary, group.badges) };
-    let keys = group.call_keys();
+    // Only the open group renders calls or dispatches image retirement on close.
+    let keys = if open { group.call_keys() } else { Vec::new() };
     let group_sources = keys.iter().zip(&group.calls).filter_map(|(key, call)| {
         state?.details.get(key).filter(|fold| fold.pose.open)?;
         Some((key.clone(), call.image_source.clone()?))

@@ -41,7 +41,7 @@ describe('capability settings page reads', () => {
   })
   it('rejects trust accessors without evaluating them', () => {
     const f = fixture(), getter = vi.fn(() => true)
-    expect(() => f.domain.parse('trust.set', Object.defineProperty({}, 'trusted', { get: getter, enumerable: true }))).toThrow()
+    expect(() => f.domain.execute('trust.set', Object.defineProperty({}, 'trusted', { get: getter, enumerable: true }), f.ctx)).toThrow()
     expect(getter).not.toHaveBeenCalled()
   })
 })

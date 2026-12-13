@@ -9,12 +9,12 @@ use crate::theme::NativePalette;
 
 const RADIUS: f32 = 8.;
 
-pub(crate) struct PickerChoice<V> {
+pub struct PickerChoice<V> {
     pub label: String,
     pub value: V,
 }
 
-pub(crate) struct PickerView<'a, K, V> {
+pub struct PickerView<'a, K, V> {
     pub kind: K,
     pub id: &'static str,
     pub title: String,
@@ -26,7 +26,7 @@ pub(crate) struct PickerView<'a, K, V> {
 }
 
 /// One open menu per panel, with a distinct trigger focus handle supplied by the caller.
-pub(crate) struct PanelPicker<K> {
+pub struct PanelPicker<K> {
     menu: Option<K>,
     generation: Rc<()>,
     highlighted: usize,
@@ -69,10 +69,10 @@ fn next_index(index: usize, len: usize, direction: Direction) -> Option<usize> {
 }
 
 impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
-    pub(crate) fn is_open(&self, kind: K) -> bool { self.menu == Some(kind) }
+    pub fn is_open(&self, kind: K) -> bool { self.menu == Some(kind) }
 
     /// Retire callbacks even when closed (e.g. when a panel swaps scopes or choices).
-    pub(crate) fn retire(&mut self) {
+    pub fn retire(&mut self) {
         self.menu = None;
         self.generation = Rc::new(());
         self.highlighted = 0;
@@ -86,7 +86,7 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
         self.highlighted = 0;
     }
 
-    pub(crate) fn render<P: 'static, V: Clone + 'static>(
+    pub fn render<P: 'static, V: Clone + 'static>(
         &self,
         view: PickerView<'_, K, V>,
         // Return the live picker only while this render's business owner is still eligible.
@@ -121,9 +121,14 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
             } else { return; }
             cx.notify();
         }));
-        let trigger = raised(div().id((id, 0usize)).px_3().py_2(), palette, c.surface, RADIUS, cx)
+        let trigger_id = gpui::ElementId::from((id, 0usize));
+        let trigger = raised(div().id(trigger_id.clone()).px_3().py_2(), palette, c.surface, RADIUS, cx)
             .when(contrast, |d| d.border_1().border_color(rgb(c.border)))
-            .text_color(rgb(if enabled { c.text } else { c.muted })).child(format!("{title} ▾"))
+            .text_size(px(14.)).line_height(px(20.)).font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(if enabled { c.text } else { c.muted }))
+            .child(format!("{title}  {}", if open { "▴" } else { "▾" }));
+        let trigger = panel_feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
+            enabled, open, palette, window, cx)
             .when(focused, |d| d.underline().text_color(rgb(c.accent)))
             .on_click({
                 let change_open = change_open.clone();
@@ -159,10 +164,11 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                 let key = gpui::ElementId::from((id, index + 2));
                 let selected = self.highlighted == index;
                 let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected)
-                    .px_2().py_1().text_color(rgb(c.text));
+                    .px_3().py(px(7.)).text_size(px(14.)).line_height(px(20.))
+                    .text_color(rgb(if selected { palette.selection_ink() } else { c.text }));
                 let activate = activate.clone();
                 rows = rows.child(panel_feedback(row.rounded(px(5.)), key, incarnation, enabled, selected, palette, window, cx)
-                    .when_some(heading, |row, heading| row.child(div().text_size(px(11.)).text_color(rgb(c.muted)).child(heading.to_owned())))
+                    .when_some(heading, |row, heading| row.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(heading.to_owned())))
                     .child(choice.label.clone())
                     .on_click(move |_, window, cx| activate(&Some(index), window, cx)));
             }

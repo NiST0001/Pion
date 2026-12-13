@@ -1,5 +1,5 @@
 //! Host frame requests and the window, scene, and background playback clocks.
-use std::{rc::Rc, sync::Arc, time::Instant};
+use std::{rc::Rc, sync::Arc};
 use gpui::{App, Window};
 use pion_raytrace_lab::{dot_matrix::DotAnimation, renderer::Renderer};
 use pion_ui::effects::motion::MotionClock;
@@ -131,7 +131,7 @@ impl GraphicsState {
         if self.closing { return; }
         // A hidden window may skip prepaint entirely.
         if !self.collect_content_glass(window) { self.content_glass.borrow_mut().retire(); }
-        let (logical, scale) = scroll_viewport(window);
+        let (logical, scale) = window_viewport(window);
         let active = window.is_window_active() && window.is_visible();
         if logical != self.logical_size || scale != self.scale || active != self.active {
             if logical != self.logical_size || scale != self.scale {
@@ -141,29 +141,19 @@ impl GraphicsState {
             self.cancel_panel();
             self.settle_clock();
             self.logical_size = logical; self.scale = scale; self.active = active;
-            let edit = self.panel.reflow(logical); self.apply(edit);
             self.settle_clock();
-        }
-        if active && !self.closing {
-            let now = Instant::now();
-            let dt = self.scroll_last.take().map_or(0.0, |last| now.duration_since(last).as_secs_f64());
-            self.panel.advance_scroll(dt, logical, !self.preferences.reduced_motion && !self.preferences.forced_colors);
-            if self.panel.motion_animating() { self.scroll_last = Some(now); }
-        } else {
-            self.panel.settle_motion(logical);
-            self.scroll_last = None;
         }
     }
     fn needs_non_status_frame(&self) -> bool {
         !self.closing && !self.preferences.forced_colors && self.error.is_none()
             && (self.page_animating || ((self.oneiron || self.options.ui_lights) && self.topbar.borrow().animating)
-                || self.sidebar.borrow().animating || self.panel.motion_animating() || self.attachment.borrow().needs_frame()
+                || self.sidebar.borrow().animating || self.attachment.borrow().needs_frame()
                 || self.pending_video.is_some() || self.moving()
                 || ((self.video.is_none() || self.video_has_frame) && self.renderer.as_ref().is_some_and(|r| r.needs_frame(false))))
     }
 }
 
-pub(super) fn scroll_viewport(window: &Window) -> ((u32, u32), f32) {
+fn window_viewport(window: &Window) -> ((u32, u32), f32) {
     let viewport = window.viewport_size();
     ((f32::from(viewport.width).round().max(1.0) as u32,
       f32::from(viewport.height).round().max(1.0) as u32), window.scale_factor())
@@ -184,7 +174,7 @@ pub(super) fn schedule_tick(window: &Window, graphics: &Graphics, workspace: gpu
             // Status demand already excludes disabled lamp-only motion. This
             // wakeup still drives picker, disclosure and ordinary hover feedback.
             let workspace_tick = (state.status_animating || sidebar.session_hover_tick
-                || state.dock_close_lights.animating()) && !state.panel.is_open()
+                || state.dock_close_lights.animating())
                 && !state.preferences.reduced_motion && !state.preferences.forced_colors
                 && window.is_visible() && window.is_window_active();
             // Startup restore can change the mode after prepaint, even in an idle window.

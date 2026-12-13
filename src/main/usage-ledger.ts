@@ -394,7 +394,7 @@ export class UsageLedger implements UsageLedgerCollector {
   }
 
   private normalize(path: string): string {
-    if (typeof path !== 'string' || !path || path.length > 4096 || path.includes('\0')) throw unavailable()
+    if (typeof path !== 'string' || !path || path.includes('\0')) throw unavailable()
     return resolve(path)
   }
 

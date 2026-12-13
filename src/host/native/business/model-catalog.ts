@@ -99,13 +99,13 @@ function number(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error('Invalid model catalog number')
   return value
 }
-function projectCatalogProvider(raw: unknown, id = nativeModelText(field(raw, 'id'), 128)): CatalogProvider {
+function projectCatalogProvider(raw: unknown, id = nativeModelText(field(raw, 'id'))): CatalogProvider {
   return Object.freeze({ id, name: nativeCatalogLabel(field(raw, 'name')), configured: 'unknown' })
 }
 export function projectNativeCatalogModel(raw: unknown, expectedProvider?: string): CatalogModel {
-  const provider = nativeModelText(field(raw, 'provider'), 128)
+  const provider = nativeModelText(field(raw, 'provider'))
   if (expectedProvider !== undefined && provider !== expectedProvider) throw new Error('Model catalog provider mismatch')
-  const api = nativeModelText(field(raw, 'api'), 64)
+  const api = nativeModelText(field(raw, 'api'))
   const rawCost = field(raw, 'cost')
   return Object.freeze({ provider, id: nativeModelText(field(raw, 'id')), name: nativeCatalogLabel(field(raw, 'name')), api, transport: api,
     reasoning: field(raw, 'reasoning') === true,
@@ -152,11 +152,11 @@ export function createNativeModelCatalog(options: { agentDir: string; fixedPaths
     const bases = sdk.builtinProviders()
     const configured = config.getProviderIds()
     if (!Array.isArray(bases) || !Array.isArray(configured)) throw new Error('Invalid model providers metadata')
-    const byId = new Map(bases.map(base => [nativeModelText(field(base, 'id'), 128), base]))
+    const byId = new Map(bases.map(base => [nativeModelText(field(base, 'id')), base]))
     const providers: CatalogProvider[] = []
     const models: CatalogModel[] = []
     for (const id of new Set([...byId.keys(), ...configured])) {
-      nativeModelText(id, 128)
+      nativeModelText(id)
       const definition = config.getProvider(id)
       let base = byId.get(id)
       if (definition?.oauth === 'radius' && definition.baseUrl) base = sdk.radiusProvider({ id, name: definition.name ?? id, gateway: definition.baseUrl.replace(/\/v1\/?$/u, '') })

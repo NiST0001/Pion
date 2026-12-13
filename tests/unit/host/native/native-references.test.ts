@@ -10,7 +10,8 @@ import type { CommandResult } from '../../../../src/main/command-runner'
 
 const cwd = resolve('/native-reference-project')
 const target = { cwd, sessionPath: null, sessionId: null, selectionRevision: 1 }
-const raw = (query = '', limit = 40) => JSON.stringify({ target, query, limit })
+const params = (query = '', limit = 40) => ({ target, query, limit })
+const raw = (query = '', limit = 40) => JSON.stringify(params(query, limit))
 const guard = () => undefined
 const closed: CommandResult = { exitCode: 0, cancelled: false, timedOut: false, durationMs: 1,
   closeReceipt: { version: 1, boundary: 'child-and-stdio-closed' } }
@@ -45,7 +46,7 @@ describe('native project filename candidates', () => {
   })
   it('uses local Git argv only and follows candidate symlinks without repeated source proof', async () => {
     const { service, owner, run, files } = setup('link.ts\0../outside.ts\0src/a.ts\0src/a.ts\0b.ts\0')
-    const response = await service.list(owner, raw('', 1), guard)
+    const response = await service.list(owner, params('', 1), guard)
     expect(response).toEqual({ target, query: '', entries: [{ path: 'link.ts', label: 'link.ts' }], truncated: true })
     expect(run.mock.calls[0][1]).toMatchObject({ executable: 'git', cwd, args: ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
       'ls-files', '--cached', '--others', '--exclude-standard', '-z'] })
@@ -64,7 +65,7 @@ describe('native project filename candidates', () => {
       execFileSync('git', ['init', '--quiet', root], { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } })
       await writeFile(join(root, 'a.ts'), 'PRIVATE_CONTENT_NEVER_READ')
       await writeFile(join(root, 'space name.ts'), 'OTHER_PRIVATE_CONTENT')
-      const response = await service.list(owner, JSON.stringify({ target: { ...target, cwd: root }, query: '', limit: 40 }), guard)
+      const response = await service.list(owner, { target: { ...target, cwd: root }, query: '', limit: 40 }, guard)
       expect(response.entries.map(entry => entry.path)).toEqual(['a.ts', 'space name.ts'])
       expect(JSON.stringify(response)).not.toContain('PRIVATE_CONTENT')
       expect(run.mock.calls[0][1].args).toEqual(['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
@@ -80,19 +81,19 @@ describe('native project filename candidates', () => {
     run.mockImplementationOnce(async (_id, _spec, chunk) => {
       chunk({ stream: 'stdout', text: 'a.ts\0' }); replaceRoot(); return closed
     })
-    await expect(service.list(owner, raw(), guard)).resolves.toMatchObject({ entries: [{ path: 'a.ts', label: 'a.ts' }] })
-    expect(() => service.list(owner, raw(), () => { throw new Error('stale') })).toThrow()
+    await expect(service.list(owner, params(), guard)).resolves.toMatchObject({ entries: [{ path: 'a.ts', label: 'a.ts' }] })
+    expect(() => service.list(owner, params(), () => { throw new Error('stale') })).toThrow()
   })
   it('retirement and shutdown wait for actual runner close, and reject late results', async () => {
     const { service, owner, run } = setup()
     let finish!: (value: CommandResult) => void
     const closing = new Promise<CommandResult>(done => { finish = done })
     run.mockImplementationOnce(async () => closing)
-    const listing = service.list(owner, raw(), guard)
+    const listing = service.list(owner, params(), guard)
     const rejected = expect(listing).rejects.toThrow()
     await vi.waitFor(() => expect(run).toHaveBeenCalledOnce())
     expect(service.hasPending()).toBe(true)
-    await expect(service.list(owner, raw(), guard)).resolves.toMatchObject({ target })
+    await expect(service.list(owner, params(), guard)).resolves.toMatchObject({ target })
     expect(run).toHaveBeenCalledTimes(2)
     let stopped = false
     const shutdown = service.shutdown().then(() => { stopped = true })
@@ -106,19 +107,19 @@ describe('native project filename candidates', () => {
   it.each(['receipt', 'rejection'])('releases a returned runner failure for explicit retry (%s)', async kind => {
     const { service, owner, run } = setup('', { ...closed, timedOut: true, closeReceipt: undefined })
     if (kind === 'rejection') run.mockRejectedValueOnce(new Error('runner failed'))
-    await expect(service.list(owner, raw(), guard)).rejects.toThrow(kind === 'receipt' ? 'closure unconfirmed' : 'command failed')
+    await expect(service.list(owner, params(), guard)).rejects.toThrow(kind === 'receipt' ? 'closure unconfirmed' : 'command failed')
     expect(service.hasPending()).toBe(false)
     run.mockResolvedValueOnce(closed)
-    await expect(service.list(owner, raw(), guard)).resolves.toMatchObject({ entries: [] })
+    await expect(service.list(owner, params(), guard)).resolves.toMatchObject({ entries: [] })
     await expect(service.shutdown()).resolves.toBeUndefined()
   })
   it('reports unsupported local Git and rejects truncated streams without returning an empty success', async () => {
     const failed = setup('', { ...closed, exitCode: 128 })
-    await expect(failed.service.list(failed.owner, raw(), guard)).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(failed.service.list(failed.owner, params(), guard)).rejects.toMatchObject({ code: 'unsupported' })
     const partial = setup('a.ts')
-    await expect(partial.service.list(partial.owner, raw(), guard)).rejects.toThrow()
+    await expect(partial.service.list(partial.owner, params(), guard)).rejects.toThrow()
     const timeout = setup('', { ...closed, timedOut: true })
-    await expect(timeout.service.list(timeout.owner, raw(), guard)).rejects.toThrow()
+    await expect(timeout.service.list(timeout.owner, params(), guard)).rejects.toThrow()
     expect(timeout.service.hasPending()).toBe(false)
   })
 })

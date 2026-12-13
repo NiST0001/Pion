@@ -23,7 +23,7 @@ describe('native owned system URL helper', () => {
     const work = h.opener.openExternal('https://example.com/oauth?a=1&b=2', guard)
     await tick()
     expect(h.runner.run).toHaveBeenCalledWith(expect.any(String), {
-      executable: '/usr/bin/xdg-open', args: ['https://example.com/oauth?a=1&b=2'], cwd: '/', timeoutMs: 0,
+      executable: '/usr/bin/xdg-open', args: ['https://example.com/oauth?a=1&b=2'], cwd: '/',
       inheritEnv: false, captureOutput: false, env: desktopEnvironment
     }, expect.any(Function))
     h.finish(closed); await work

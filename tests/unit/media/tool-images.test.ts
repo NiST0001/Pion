@@ -13,7 +13,7 @@ import {
 const PNG_SIGNATURE = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)
 const JPEG_SOI = Uint8Array.of(0xff, 0xd8)
 const JPEG_EOI = Uint8Array.of(0xff, 0xd9)
-const REJECTION_NOTICE = '部分图片因格式或大小限制未显示。'
+const REJECTION_NOTICE = '部分图片格式未识别。'
 
 function concatBytes(...parts: Uint8Array[]): Uint8Array {
   const bytes = new Uint8Array(parts.reduce((size, part) => size + part.length, 0))
@@ -154,12 +154,11 @@ describe('inspectRasterImage PNG structure', () => {
     expect(inspectRasterImage(bytes, 'image/png')).toEqual({ width: 23, height: 17 })
   })
 
-  it.each(['iCCP', 'zTXt'])('rejects compressed %s metadata in previews before browser decode', (type) => {
+  it.each(['iCCP', 'zTXt'])('distinguishes dimension inspection from explicit compressed %s metadata exclusion', (type) => {
     const bytes = png(1, 1, [pngChunk(type, Uint8Array.of(65, 0, 0, 0x78, 0x9c)), pngChunk('IDAT'), pngChunk('IEND')])
-    expect(inspectRasterImage(bytes, 'image/png')).toBeUndefined()
-    expect(collectToolImages([imagePart(bytes)])).toEqual({ images: [], notice: REJECTION_NOTICE })
-    // Opt-in is metadata inspection only; the original caller must validate
-    // the zlib stream separately before allowing any real image decoder.
+    expect(inspectRasterImage(bytes, 'image/png', { allowCompressedPngMetadata: false })).toBeUndefined()
+    expect(collectToolImages([imagePart(bytes)]).images).toMatchObject([{ width: 1, height: 1 }])
+    // Header inspection does not decode the zlib stream.
     expect(inspectRasterImage(bytes, 'image/png', {
       maxDimension: 512, maxPixels: 512 ** 2, allowCompressedPngMetadata: true
     })).toEqual({ width: 1, height: 1 })
@@ -168,9 +167,9 @@ describe('inspectRasterImage PNG structure', () => {
   it('accepts uncompressed iTXt but rejects compressed or malformed preview envelopes', () => {
     const uncompressed = Uint8Array.of(65, 0, 0, 0, 0, 0, 66)
     const build = (payload: Uint8Array) => png(1, 1, [pngChunk('iTXt', payload), pngChunk('IDAT'), pngChunk('IEND')])
-    expect(inspectRasterImage(build(uncompressed), 'image/png')).toEqual({ width: 1, height: 1 })
+    expect(inspectRasterImage(build(uncompressed), 'image/png', { allowCompressedPngMetadata: false })).toEqual({ width: 1, height: 1 })
     for (const payload of [Uint8Array.of(65, 0, 1, 0, 0, 0, 66), Uint8Array.of(65, 0, 0, 1), Uint8Array.of(65, 0), Uint8Array.of(65), new Uint8Array(81).fill(65)]) {
-      expect(inspectRasterImage(build(payload), 'image/png')).toBeUndefined()
+      expect(inspectRasterImage(build(payload), 'image/png', { allowCompressedPngMetadata: false })).toBeUndefined()
     }
   })
 
@@ -219,7 +218,8 @@ describe('inspectRasterImage PNG structure', () => {
     expect(inspectRasterImage(bytes, 'image/png')).toBeUndefined()
   })
 
-  it('rejects large unsigned IHDR dimensions instead of treating them as signed values', () => {
+  it('accepts the PNG 31-bit boundary and rejects larger IHDR dimensions', () => {
+    expect(inspectRasterImage(png(0x7fffffff, 1), 'image/png')).toEqual({ width: 0x7fffffff, height: 1 })
     expect(inspectRasterImage(png(0x80000000, 1), 'image/png')).toBeUndefined()
     expect(inspectRasterImage(png(1, 0xffffffff), 'image/png')).toBeUndefined()
   })
@@ -399,7 +399,7 @@ describe('collectToolImages', () => {
     expect(collectToolImages(parts)).toEqual({ images: expected })
   })
 
-  it('does not count a rejected image or ignored text against the four accepted-image slots', () => {
+  it('preserves all accepted slots after a rejected image and ignored text', () => {
     const part = imagePart()
     const content = [imagePart(png(), 'image/gif'), { type: 'text', text: 'gap' }, part, part, part, part]
     expect(collectToolImages(content)).toEqual({

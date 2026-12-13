@@ -13,7 +13,7 @@
     "sdk": {
       "type": "object", "additionalProperties": false,
       "required": ["version", "hostPatchVersion"],
-      "properties": { "version": { "enum": ["1.4.0", "1.5.2"] }, "hostPatchVersion": { "const": 1 } }
+      "properties": { "version": { "enum": ["1.4.0", "1.5.2", "1.10.0"] }, "hostPatchVersion": { "const": 1 } }
     },
     "pty": {
       "oneOf": [
@@ -48,7 +48,13 @@
     "properties": { "files": { "items": { "if": { "$ref": "#/$defs/piPackageIdentity" }, "then": { "properties": { "version": { "const": "1.4.0" } } } } } }
   },
   "else": {
-    "properties": { "files": { "items": { "if": { "$ref": "#/$defs/piPackageIdentity" }, "then": { "properties": { "version": { "const": "1.5.2" } } } } } }
+    "if": { "properties": { "sdk": { "properties": { "version": { "const": "1.5.2" } } } } },
+    "then": {
+      "properties": { "files": { "items": { "if": { "$ref": "#/$defs/piPackageIdentity" }, "then": { "properties": { "version": { "const": "1.5.2" } } } } } }
+    },
+    "else": {
+      "properties": { "files": { "items": { "if": { "$ref": "#/$defs/piPackageIdentity" }, "then": { "properties": { "version": { "const": "1.10.0" } } } } } }
+    }
   },
   "$defs": {
     "piPackageIdentity": {

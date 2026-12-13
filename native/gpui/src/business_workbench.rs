@@ -298,8 +298,8 @@ impl BusinessWorkbench {
         cx.notify();
     }
     pub(crate) fn git(&self) -> Entity<GitPanel> { self.git.clone() }
-    pub(crate) fn set_appearance_extra(&self, factory: Rc<dyn Fn() -> gpui::AnyElement>, cx: &mut Context<Self>) {
-        self.preferences.update(cx, |pane, cx| pane.set_appearance_extra(Some(factory), cx));
+    pub(crate) fn set_appearance_extra(&self, editors: pion_native_dev::p4_preferences::AppearanceExtras, cx: &mut Context<Self>) {
+        self.preferences.update(cx, |pane, cx| pane.set_appearance_extra(editors, cx));
     }
     pub fn scope(&self) -> &BusinessScope { &self.scope }
     pub fn navigation_revision(&self) -> u64 { self.navigation_revision }
@@ -496,9 +496,8 @@ impl BusinessWorkbench {
     }
     pub fn cached_display_invalidated(&mut self, epoch: u64, domains: u8, cx: &mut Context<Self>) {
         if epoch != self.scope.epoch { return; }
-        if domains & 16 != 0 { self.git.update(cx, |pane, cx| pane.display_invalidated(epoch, cx)); }
+        if domains & 16 != 0 { self.git.update(cx, |pane, _| pane.display_invalidated(epoch)); }
         if domains & 32 != 0 { self.verification.update(cx, |pane, cx| pane.display_invalidated(epoch, cx)); }
-        self.git.update(cx, |pane, cx| pane.advance_display_recovery(cx));
         self.verification.update(cx, |pane, cx| pane.advance_display_recovery(cx));
     }
     pub fn verification_runs(&mut self, epoch: u64, value: &serde_json::Value, cx: &mut Context<Self>) {
@@ -546,8 +545,7 @@ impl BusinessWorkbench {
             return self.sessions.read(cx).owns_clone_request(request);
         }
         if let Some((review, tree)) = self.dock_git.filter(|_| request.params["domain"] == "git") {
-            return (if self.git.read(cx).is_display_recovery(request) { review || tree }
-                else if request.params["operation"] == "history" { tree } else { review })
+            return (if crate::p4_git::history_request(request) { tree } else { review })
                 && request_matches(&self.scope, 3, request) && self.git.read(cx).can_dispatch(request);
         }
         let Some(tab) = self.destination.map(Destination::pane) else { return false; };

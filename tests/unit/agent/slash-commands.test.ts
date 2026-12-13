@@ -29,17 +29,15 @@ describe('desktop slash command catalog', () => {
     expect(BUILTIN_SLASH_COMMANDS).toBe(DESKTOP_SLASH_COMMANDS)
   })
 
-  it('marks exactly the first-stage pending integrations, without implying that they execute', () => {
-    expect(PENDING_PI_SLASH_COMMAND_NAMES).toEqual([
-      'scoped-models', 'tree', 'fork', 'import', 'share', 'bug', 'reload', 'llama'
-    ])
+  it('publishes all desktop command entries without pending placeholders', () => {
+    expect(PENDING_PI_SLASH_COMMAND_NAMES).toEqual([])
     expect(DESKTOP_SLASH_COMMANDS.filter((command) => command.description?.includes('待接入')).map((command) => command.name).sort())
       .toEqual([...PENDING_PI_SLASH_COMMAND_NAMES].sort())
     expect(DESKTOP_SLASH_COMMANDS.find((command) => command.name === 'debug')?.description).toContain('桌面诊断')
     expect(DESKTOP_SLASH_COMMANDS.find((command) => command.name === 'changelog')?.description).toBe('查看 Pi SDK 更新日志')
   })
 
-  it('keeps backend mutations out of preparation exceptions, while allowing UI, Pion modes and pending notices', () => {
+  it('keeps backend mutations out of preparation exceptions, while allowing UI and Pion modes', () => {
     expect(new Set(PREPARATION_SLASH_COMMAND_NAMES).size).toBe(PREPARATION_SLASH_COMMAND_NAMES.length)
     for (const name of PREPARATION_SLASH_COMMAND_NAMES) expect(DESKTOP_SLASH_COMMAND_NAMES).toContain(name)
     for (const name of [

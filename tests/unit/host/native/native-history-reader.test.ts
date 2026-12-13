@@ -419,12 +419,12 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     const rejected = expect(pending).rejects.toThrow()
     await entered.promise
     current = false
-    // Keep the existing single-admission contract; no caller-owned cancellation
-    // or shared promise can retire another selection's snapshot read.
-    await expect(f.reader.page(f.params, () => {})).rejects.toThrow()
-    release.resolve()
-    await rejected
+    // This request has an independent set of descriptors. The old close is
+    // still held, and the old selection cannot publish or retire this page.
     vi.mocked(fs.open).mockImplementation(actualFs.open)
+    try {
+      expect(requireHistoryPage(await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
+    } finally { release.resolve(); await rejected }
     expect(requireHistoryPage(await f.reader.page(f.params, () => {})).page.entries[0]!.id).toBe('u1')
     expect(memory).toHaveBeenCalledTimes(1)
   })
@@ -567,20 +567,21 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     }
   })
 
-  it('mints bounded evidence on actual result rows across page boundaries', async () => {
+  it('charges complete file changes to their actual result rows across page boundaries', async () => {
+    const diff = '-1 old\n+1 new\n+2 ' + '样 '.repeat(40_000) + '\n+3 last'
     const assistant = entry('assistant-sdk', 'u1', 'assistant', [
       { type: 'toolCall', id: 'edit-call', name: 'edit', arguments: { path: 'src/example.ts', edits: [{ oldText: 'unused', newText: 'unused' }] } },
       { type: 'toolCall', id: 'write-call', name: 'write', arguments: { path: 'README', content: '中文\n' } }])
     const edit = entry('edit-result', 'assistant-sdk', 'toolResult', [{ type: 'text', text: 'private edit summary' }])
     Object.assign(edit.message, { toolCallId: 'edit-call', toolName: 'edit', isError: false,
-      details: { diff: '-1 old\n+1 new\n+2 ' + '样 '.repeat(3000) + '\n+3 omitted', patch: 'private patch' } })
+      details: { diff, patch: 'private patch' } })
     const write = entry('write-result', 'edit-result', 'toolResult', [{ type: 'text', text: 'private write summary' }])
     Object.assign(write.message, { toolCallId: 'write-call', toolName: 'write', isError: false, [NATIVE_FILE_CHANGE]: { fake: true } })
     const f = await fixture([header, entry('u1', null), assistant, edit, write])
     const value = requireHistoryPage(await f.reader.page({ ...f.params, limit: 2 }, () => {}))
     const wire = nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value }, 'session.history.page') as { value: typeof value }
     expect(wire.value.page.entries.map(row => row.message?.[NATIVE_FILE_CHANGE])).toEqual([
-      { version: 1, userEntryId: 'u1', path: 'src/example.ts', kind: 'edit', additions: 3, deletions: 1, diff: '-1 old\n+1 new', omittedLines: 2 },
+      { version: 1, userEntryId: 'u1', path: 'src/example.ts', kind: 'edit', additions: 3, deletions: 1, diff, omittedLines: 0 },
       { version: 1, userEntryId: 'u1', path: 'README', kind: 'write', additions: 2, deletions: 0, diff: '+1 中文\n+2 ', omittedLines: 0 }
     ])
     // File-change receipts remain independent of the fixture's private output marker.
@@ -738,6 +739,13 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     expect(await fs.readFile(f.path)).toEqual(before)
   })
 
+  it('keeps long matching session, entry and parent identities through SDK intake', async () => {
+    const sessionId = 's'.repeat(513), user = 'u'.repeat(513)
+    const f = await fixture([{ ...header, id: sessionId }, entry(user, null), entry('reply', user, 'assistant')])
+    const value = requireHistoryPage(await f.reader.page({ ...f.params, target: { ...f.target, sessionId } }, () => {}))
+    expect(value.page.entries.map(row => [row.id, row.parentId])).toEqual([[user, null], ['reply', user]])
+  })
+
   it.each([
     ['partial last line', `${JSON.stringify(header)}\n{"type":`],
     ['v1 without persisted tree IDs', [ { ...header, version: 1 },
@@ -746,9 +754,8 @@ describe.skipIf(process.platform !== 'linux')('NativeHistoryReader', () => {
     ['unversioned v1 without persisted tree IDs', JSON.stringify({ ...header, version: undefined })],
     ['unknown future version', JSON.stringify({ ...header, version: 4 })],
     ['wrong header owner', JSON.stringify({ ...header, cwd: '/other' })],
-    ['oversized header identity', JSON.stringify({ ...header, id: 's'.repeat(513) })],
+    ['mismatched long header identity', JSON.stringify({ ...header, id: 's'.repeat(513) })],
     ['NUL header identity', JSON.stringify({ ...header, id: 'session-real\0' })],
-    ['oversized entry identity', [header, entry('u'.repeat(513), null)].map(value => JSON.stringify(value)).join('\n')],
     ['NUL entry identity', [header, entry('u\0', null)].map(value => JSON.stringify(value)).join('\n')],
     ['header as parent', [header, entry('u1', header.id)].map(value => JSON.stringify(value)).join('\n')],
     ['missing parent', [header, { ...entry('u1', null), parentId: undefined }].map(value => JSON.stringify(value)).join('\n')],

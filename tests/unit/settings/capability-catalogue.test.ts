@@ -108,7 +108,7 @@ afterEach(async () => {
   }
 })
 
-it('lists globals and every fixed slot without cwd, without accidentally trusting a project or probing ComputerUse', async () => {
+it('lists globals and every fixed slot without cwd or implicit project trust', async () => {
   const globalSkill = await skill(join(agentDir, 'skills', 'global', 'SKILL.md'), 'global-skill')
   const agentsSkill = await skill(join(home, '.agents', 'skills', 'user', 'SKILL.md'), 'user-agents-skill')
   await skill(join(agentDir, '.pi', 'skills', 'not-selected', 'SKILL.md'), 'must-not-load-project')
@@ -122,8 +122,7 @@ it('lists globals and every fixed slot without cwd, without accidentally trustin
     expect(result.items.some((item) => item.id === `tool:${name}`)).toBe(true)
   }
   expect(result.items.filter((item) => item.id === 'tool:pion_subagents')).toMatchObject([{ kind: 'subagent' }])
-  expect(result.items.find((item) => item.name === 'pion_computer_observe')).toMatchObject({ available: false })
-  expect(result.items.find((item) => item.name === 'pion_computer_act')).toMatchObject({ available: false })
+  expect(result.items.some(item => item.name.startsWith('pion_computer_'))).toBe(false)
   expect(result.items.find((item) => item.id === 'tool:read')?.enabled).toBe(true)
   expect(result.items.find((item) => item.id === 'tool:bash')?.enabled).toBe(false)
   expect(result.items.find((item) => item.id === 'tool:codemode')?.enabled).toBe(false)
@@ -291,12 +290,12 @@ it('limits public catalogue rows without truncating the full preference-filtered
   const result = await scan(prefs({ overrides: {
     [capabilityResourceId('extension', metadata.source, metadata.scope, disabled)]: false
   } }))
-  expect(result.items).toHaveLength(4096)
+  expect(result.items.length).toBeGreaterThan(4100)
   expect(result.extensionPaths).toHaveLength(4099)
   expect(result.extensionPaths).toContain(extensions[4099].path)
   expect(result.extensionPaths).not.toContain(disabled)
   expect(result.skillPaths).toEqual([selectedSkill])
-  expect(result.notices.join(' ')).toContain('资源加载仍按完整集合筛选')
+  expect(result.notices.join(' ')).not.toContain('显示上限')
 })
 
 it('handles installed npm tags locally and leaves missing/mismatched packages unknown without legacy probes or repairs', async () => {
@@ -379,7 +378,7 @@ it('keeps source revisions stable across real OFF notices and retains dynamic Sk
   expect((await scan(prefs())).catalogueRevision).not.toBe(mcpDisabled.catalogueRevision)
 })
 
-it('accepts only bounded runtime metadata with matching kind/keys and an explicit public whitelist', async () => {
+it('accepts runtime metadata with matching kind/keys and an explicit public whitelist', async () => {
   const dynamic: CapabilityItem = { id: capabilityResourceId('skill', 'fixture-source'), kind: 'skill', name: 'discovered',
     label: 'Discovered', description: 'x'.repeat(1024), origin: 'extension', enabled: true, available: false, unavailableReason: 'Not in final loader' }
   const extension: CapabilityItem = { ...dynamic, kind: 'extension', id: capabilityResourceId('extension', 'fixture-source') }
@@ -391,9 +390,6 @@ it('accepts only bounded runtime metadata with matching kind/keys and an explici
     { ...dynamic, kind: 'tool', id: 'tool:pion_subagents', name: 'pion_subagents' },
     { ...dynamic, kind: 'mcp', id: dynamic.id }, { ...dynamic, kind: 'unknown' }, { ...dynamic, origin: 'unknown' },
     { ...dynamic, kind: ['skill'] }, { ...dynamic, origin: ['extension'] },
-    { ...dynamic, name: 'x'.repeat(129) }, { ...dynamic, label: 'x'.repeat(129) }, { ...dynamic, description: 'x'.repeat(1025) },
-    { ...dynamic, name: 'control\ncharacter' }, { ...dynamic, description: '\u0000' },
-    { ...dynamic, unavailableReason: 'x'.repeat(257) }, { ...dynamic, unavailableReason: '\u007f' },
     { ...dynamic, enabled: 'true' }, { ...dynamic, available: 1 }
   ]
   const polluted = await scan(prefs(), true, [

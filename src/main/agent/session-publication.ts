@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import type { SessionManager } from '@earendil-works/pi-coding-agent'
 
 type Handle = Awaited<ReturnType<typeof open>>
-type Snapshot = { path: string; header: NonNullable<ReturnType<SessionManager['getHeader']>>; entries: ReturnType<SessionManager['getEntries']>; leaf: string | null; bytes: string }
+type Snapshot = { path: string; header: NonNullable<ReturnType<SessionManager['getHeader']>>; leaf: string | null; bytes: string }
 /** Private recovery evidence only: a path alone never authorizes recovery. */
 export interface SessionPublishedEvidence {
   path: string
@@ -64,12 +64,12 @@ function snapshot(manager: SessionManager, child = false): Snapshot {
     ids.add(entry.id)
   }
   if (leaf !== null && !ids.has(leaf)) throw new Error('SDK session snapshot leaf mismatch')
+  // The SDK mutates its manager on branching. Retain the serialized entries
+  // once, and detach only the small header used by publication evidence.
   const bytes = [header, ...entries].map(entry => JSON.stringify(entry)).join('\n') + '\n'
-  // Retain values independently of createBranchedSession mutating the source manager.
-  const [savedHeader, ...savedEntries] = JSON.parse(`[${[header, ...entries].map(entry => JSON.stringify(entry)).join(',')}]`)
-  return { path, header: savedHeader, entries: savedEntries, leaf, bytes }
+  return { path, header: { ...header }, leaf, bytes }
 }
-async function verify(handle: Handle, expected: Snapshot): Promise<string> {
+async function verify(handle: Handle, expected: Snapshot) {
   const before = await handle.stat()
   if (!before.isFile() || await realpath(expected.path) !== expected.path || stamp(before) !== stamp(await stat(expected.path))) throw new Error('Session publication path/FD changed')
   const buffer = Buffer.alloc(before.size)
@@ -80,10 +80,11 @@ async function verify(handle: Handle, expected: Snapshot): Promise<string> {
     offset += bytesRead
   }
   const bytes = buffer.toString('utf8')
-  const lines = bytes.trimEnd().split('\n').map(line => JSON.parse(line))
-  if (JSON.stringify(lines) !== JSON.stringify([expected.header, ...expected.entries])
+  // SDK JSONL is normally byte-identical. Normalize only differently
+  // formatted sources, retaining the digest of the actual file.
+  if ((bytes !== expected.bytes && bytes.trimEnd().split('\n').map(line => JSON.stringify(JSON.parse(line))).join('\n') + '\n' !== expected.bytes)
     || stamp(before) !== stamp(await handle.stat()) || stamp(before) !== stamp(await stat(expected.path))) throw new Error('Session publication snapshot changed')
-  return createHash('sha256').update(buffer).digest('hex')
+  return { digest: createHash('sha256').update(buffer).digest('hex'), stamp: stamp(before) }
 }
 /** Materialize only the real public SDK snapshot. No open(missing path), SDK
  * private flags, replay or synthetic entries. Host materialization is no-replace;
@@ -110,7 +111,6 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
     await fact[closeKey]
     fact[key] = undefined
   }
-  let sourceStamp: string | undefined
   let committed = false
   let publishedCallbackCompleted = false
   const notifyCommitted = (path: string) => {
@@ -121,12 +121,8 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
   try {
     options.assertCurrent()
     fact.source = await open(original.path, constants.O_RDONLY | constants.O_NOFOLLOW)
-    const sourceDigest = await verify(fact.source, original)
-    sourceStamp = stamp(await fact.source.stat())
-    const current = async () => {
-      if (!fact.published) options.assertCurrent()
-    }
-    await current()
+    const verified = await verify(fact.source, original)
+    options.assertCurrent()
     options.beforeMutation()
     fact.child = create(fact)
     fact.path = fact.child.getSessionFile() ? resolve(fact.child.getSessionFile()!) : undefined
@@ -144,7 +140,7 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
         path: child.path, header: child.header,
         bytesDigest,
         source: { path: original.path, cwd: original.header.cwd, sessionId: original.header.id,
-          leafId: original.leaf, bytesDigest: sourceDigest, stamp: sourceStamp! },
+          leafId: original.leaf, bytesDigest: verified.digest, stamp: verified.stamp },
         origin
       })
       await options.published?.(fact.evidence)
@@ -153,10 +149,10 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
     if (fact.target) {
       // Record the SDK's actual file before any owner/source recheck. The SDK
       // writer has its own software boundary; host no-replace applies to link only.
-      const bytesDigest = await verify(fact.target, child)
-      await published('sdk-existing', bytesDigest)
+      const { digest } = await verify(fact.target, child)
+      await published('sdk-existing', digest)
     } else {
-      await current()
+      options.assertCurrent()
       if (await realpath(dirname(child.path)) !== dirname(child.path)) throw new Error('Fork destination directory changed')
       const directory = await stat(dirname(child.path))
       fact.temporary = join(dirname(child.path), `.${basename(child.path)}.${randomUUID()}.tmp`)
@@ -165,7 +161,7 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
       await fact.stage.sync()
       const stagedStamp = stamp(await fact.stage.stat())
       await close('stage')
-      await current()
+      options.assertCurrent()
       const actualDirectory = await stat(dirname(child.path))
       if (actualDirectory.dev !== directory.dev || actualDirectory.ino !== directory.ino
         || await realpath(dirname(child.path)) !== dirname(child.path)

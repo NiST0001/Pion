@@ -1,12 +1,10 @@
 //! Display projection of the existing local commit-tree service.
-use super::text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
 const PAGE_SIZE: usize = 200;
 const MAX_OFFSET: u64 = 0x7fff_ffff - PAGE_SIZE as u64;
-const PAGE_BYTES: usize = 192 * 1024;
 const LANES: usize = 8;
 const COLORS: usize = 6;
 pub(super) const ROW: f32 = 56.;
@@ -78,7 +76,6 @@ fn hex(value: &str) -> bool {
 impl HistoryPage {
     pub(super) fn parse_reply(value: Value, args: &Value, root: &str) -> Option<(Self, Option<Cursor>)> {
         let cursor: Option<Cursor> = serde_json::from_value(args.get("cursor")?.clone()).ok()?;
-        if value.get("page")?.to_string().len() > PAGE_BYTES { return None; }
         // The surrounding compatibility fields carry no review or pagination authority.
         let History { page } = serde_json::from_value(value).ok()?;
         page.valid(root, cursor.as_ref()).then_some((page, cursor))
@@ -99,9 +96,9 @@ impl HistoryPage {
             && self.commits.len() <= PAGE_SIZE
             && (offset != 0 || self.commits.is_empty() == sample.is_none())
             && self.head.as_deref().is_none_or(hash)
-            && self.current_branch.as_deref().is_none_or(|b| text(b, PAGE_BYTES))
+            && self.current_branch.as_deref().is_none_or(|b| !b.is_empty() && !b.contains('\0'))
             && self.refs.iter().all(|r| {
-                text(&r.name, PAGE_BYTES) && hash(&r.hash)
+                !r.name.is_empty() && !r.name.contains('\0') && hash(&r.hash)
                     && r.full_name.strip_prefix(r.kind.prefix()) == Some(r.name.as_str())
                     && refs.insert(r.full_name.as_str())
             })
@@ -243,6 +240,7 @@ pub(super) fn reading_row(scroll_y: f32, count: usize) -> Option<(usize, f32)> {
 #[derive(Default)]
 pub(super) struct Graph {
     pub rows: Vec<GraphRow>,
+    pub last_lane: usize,
     pub clipped: bool,
     frontier: Frontier,
 }
@@ -320,9 +318,11 @@ impl Graph {
                     frontier.lanes[i] = Some(Lane { hash: Rc::from(parent.as_str()), color });
                     i
                 };
+                self.last_lane = self.last_lane.max(target);
                 let target_lane = frontier.lanes[target].as_ref().unwrap();
                 edges.push(Edge::Parent { from: lane, to: target, color: target_lane.color, target: target_lane.hash.clone() });
             }
+            self.last_lane = self.last_lane.max(lane);
             self.clipped |= clipped;
             self.rows.push(GraphRow { lane, color, edges, clipped });
         }

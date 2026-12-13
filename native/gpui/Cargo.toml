@@ -35,6 +35,8 @@ chrono = "=0.4.45"
 # Bytes-only preview helper: existing locked raster codecs, no default codecs.
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "ico", "tiff", "webp"] }
 libc = "=0.2.191"
+# Load the local HEIF codec only inside the image worker.
+libloading = "=0.8.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_linux = { package = "gpui-pre-linux", version = "=0.3.10", default-features = false, features = ["wayland"] }

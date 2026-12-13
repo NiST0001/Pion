@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NativeDraftStore, validateNativeDraftSnapshot, type NativeDraftFileSystem } from '../../../../src/host/native/conversation/draft-store'
 import { NativeAttachmentStore } from '../../../../src/host/native/media/attachments'
 import { NativeTextReferenceStore } from '../../../../src/host/native/media/text-references'
@@ -17,7 +17,7 @@ afterEach(async () => { await fs.rm(root, { recursive: true, force: true }) })
 const key: NativeDraftKey = { cwd: '/project', sessionPath: null, sessionId: null, localDraftId: '11111111-1111-4111-8111-111111111111' }
 const guard = (): void => undefined
 const raw = (value: unknown): string => JSON.stringify(value)
-const save = (expectedRevision = 0, text = 'draft'): string => raw({ key, expectedRevision, text, attachmentIds: [], referenceIds: [] })
+const save = (expectedRevision = 0, text = 'draft') => ({ key, expectedRevision, text, attachmentIds: [], referenceIds: [] })
 const empty = () => ({ attachments: [], references: [] })
 const metadata = (): string => join(root, 'native-drafts', 'journal.json')
 
@@ -38,7 +38,7 @@ describe('private native draft journal', () => {
     const attachments = new NativeAttachmentStore(owner)
     const receipts = attachments.restore(owner, scope, originals, guard)
     const store = new NativeDraftStore(root)
-    await store.save(raw({ key, expectedRevision: 0, text: '', attachmentIds: receipts.map(r => r.id), referenceIds: [] }),
+    await store.save({ key, expectedRevision: 0, text: '', attachmentIds: receipts.map(r => r.id), referenceIds: [] },
       p => ({ attachments: attachments.snapshot(owner, p.attachmentIds, scope, guard), references: [] }), guard)
     await store.shutdown()
     const reopened = new NativeDraftStore(root)
@@ -55,10 +55,11 @@ describe('private native draft journal', () => {
     await next.shutdown()
   })
 
-  it('accepts reassembled draft text beyond old quotas and retains NUL validation', () => {
-    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(256 * 1024)))).not.toThrow()
-    expect(() => parseNativeDraftParams('drafts.save', save(0, 'x'.repeat(2 * 1024 * 1024)))).not.toThrow()
-    expect(() => parseNativeDraftParams('drafts.save', save(0, 'a\0b'))).toThrow()
+  it('parses complete reassembled text and validates NUL at the journal boundary', () => {
+    expect(() => parseNativeDraftParams('drafts.save', raw(save(0, 'x'.repeat(256 * 1024))))).not.toThrow()
+    expect(() => parseNativeDraftParams('drafts.save', raw(save(0, 'x'.repeat(2 * 1024 * 1024))))).not.toThrow()
+    expect(parseNativeDraftParams('drafts.save', raw(save(0, 'a\0b'))).text).toBe('a\0b')
+    expect(() => validateNativeDraftSnapshot({ text: 'a\0b', attachments: [], references: [] })).toThrow()
   })
 
   it('reads missing data without writes, restores stable UUIDs and keeps CAS tombstones across restart', async () => {
@@ -70,7 +71,7 @@ describe('private native draft journal', () => {
     const next = new NativeDraftStore(root)
     expect(await next.list(guard)).toEqual([{ key, revision: 1, present: true }])
     expect((await next.load(key, guard)).snapshot?.text).toBe('draft')
-    await next.clear(raw({ key, expectedRevision: 1 }), guard)
+    await next.clear({ key, expectedRevision: 1 }, guard)
     await next.shutdown()
     const third = new NativeDraftStore(root)
     expect(await third.load(key, guard)).toEqual({ key, revision: 2, present: false, snapshot: null })
@@ -82,11 +83,11 @@ describe('private native draft journal', () => {
   it('cold discards only an exact local key and CAS; untouched blank drafts create no journal', async () => {
     const store = new NativeDraftStore(root)
     const peer = { ...key, cwd: '/other-worktree' } // Same UUID, distinct key.
-    const discard = (expectedRevision: number, target = key) => raw({ key: target, expectedRevision })
+    const discard = (expectedRevision: number, target = key) => ({ key: target, expectedRevision })
     expect(await store.discardLocal(discard(0), guard)).toEqual({ key, revision: 0, present: false })
     await expect(fs.stat(join(root, 'native-drafts'))).rejects.toMatchObject({ code: 'ENOENT' })
     await store.save(save(), empty, guard)
-    await store.save(raw({ ...JSON.parse(save()), key: peer }), empty, guard)
+    await store.save({ ...save(), key: peer }, empty, guard)
     await store.save(save(1, 'newer'), empty, guard)
     await store.shutdown()
 
@@ -110,7 +111,7 @@ describe('private native draft journal', () => {
     const image = attachments.restore(owner, scope, [{ name: 'original.png', mimeType: 'image/png', bytes: makeStaticPng() }], guard)[0]
     const ref = references.restore(owner, scope, [{ name: 'gone.txt', path: 'gone.txt', content: 'frozen private reference' }], guard)[0]
     const store = new NativeDraftStore(root)
-    await store.save(raw({ key, expectedRevision: 0, text: 'with inputs', attachmentIds: [image.id], referenceIds: [ref.id] }), p => ({
+    await store.save({ key, expectedRevision: 0, text: 'with inputs', attachmentIds: [image.id], referenceIds: [ref.id] }, p => ({
       attachments: attachments.snapshot(owner, p.attachmentIds, scope, guard),
       references: references.snapshot(owner, p.referenceIds, scope, guard)
     }), guard)
@@ -132,7 +133,7 @@ describe('private native draft journal', () => {
   it('preserves a leading BOM in an already decoded private reference snapshot', async () => {
     const content = '\ufeffkept after File.text decoding'
     const store = new NativeDraftStore(root)
-    const params = raw({ ...JSON.parse(save()), referenceIds: ['reference-00000000-0000-4000-8000-000000000000'] })
+    const params = { ...save(), referenceIds: ['reference-00000000-0000-4000-8000-000000000000'] }
     await store.save(params, () => ({ attachments: [], references: [{ name: 'source.txt', path: 'source.txt', content }] }), guard)
     await store.shutdown()
     const reopened = new NativeDraftStore(root)
@@ -147,13 +148,13 @@ describe('private native draft journal', () => {
     const owner = {}, draftKey = { ...key, cwd: root }
     const scope = { cwd: root, sessionPath: null, sessionId: null, selectionRevision: 1 }
     const refs = new NativeTextReferenceStore(owner)
-    const { reference } = await refs.prepare(owner, raw({ target: scope, path: 'source.txt' }), guard)
+    const { reference } = await refs.prepare(owner, { target: scope, path: 'source.txt' }, guard)
     const snapshots = refs.snapshot(owner, [reference.id], scope, guard)
     const expected = `\0${'\ufffd'.repeat(source.length - 1)}`
     expect(snapshots[0].content).toBe(expected)
     expect(Buffer.byteLength(expected)).toBeGreaterThan(referenceFixtureBytes)
     const store = new NativeDraftStore(root)
-    await store.save(raw({ key: draftKey, expectedRevision: 0, text: '', attachmentIds: [], referenceIds: [reference.id] }),
+    await store.save({ key: draftKey, expectedRevision: 0, text: '', attachmentIds: [], referenceIds: [reference.id] },
       () => ({ attachments: [], references: snapshots }), guard)
     await Promise.all([store.shutdown(), refs.shutdown()])
     const reopened = new NativeDraftStore(root)
@@ -183,13 +184,13 @@ describe('private native draft journal', () => {
 
   it('saves and cold-reloads original media beyond former item, blob and combined quotas', async () => {
     // Arbitrary private bytes exercise persistence only; no image codec or SDK.
-    const image = { name: 'original.png', mimeType: 'image/png' as const, bytes: new Uint8Array(8 * 1024 * 1024 + 1).fill(37) }
-    const reference = { name: 'source.txt', path: 'source.txt', content: 'x'.repeat(3 * 1024 * 1024 + 1) }
+    const image = { name: '图'.repeat(513) + '.png', mimeType: 'image/png' as const, bytes: new Uint8Array(8 * 1024 * 1024 + 1).fill(37) }
+    const reference = { name: 'source.txt', path: 'folder/'.repeat(160) + 'source.txt', content: 'x'.repeat(3 * 1024 * 1024 + 1) }
     const attachments = [image, ...Array.from({ length: 39 }, (_, i) => ({ ...image, name: `small-${i}.png`, bytes: Uint8Array.of(i) }))]
     const references = Array.from({ length: 40 }, (_, i) => ({ ...reference, name: `source-${i}.txt`, content: i < 6 ? reference.content : 'small' }))
     const store = new NativeDraftStore(root)
     const ids = (prefix: string) => Array.from({ length: 40 }, (_, i) => `${prefix}-00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
-    await store.save(raw({ key, expectedRevision: 0, text: 'original draft', attachmentIds: ids('attachment'), referenceIds: ids('reference') }),
+    await store.save({ key, expectedRevision: 0, text: 'original draft', attachmentIds: ids('attachment'), referenceIds: ids('reference') },
       () => ({ attachments, references }), guard)
     await store.shutdown()
     const next = new NativeDraftStore(root)
@@ -239,7 +240,7 @@ describe('private native draft journal', () => {
     const attachments = new NativeAttachmentStore(owner)
     const image = attachments.restore(owner, scope, [{ name: 'original.png', mimeType: 'image/png', bytes: makeStaticPng() }], guard)[0]
     const store = new NativeDraftStore(root)
-    await store.save(raw({ key, expectedRevision: 0, text: 'with image', attachmentIds: [image.id], referenceIds: [] }),
+    await store.save({ key, expectedRevision: 0, text: 'with image', attachmentIds: [image.id], referenceIds: [] },
       p => ({ attachments: attachments.snapshot(owner, p.attachmentIds, scope, guard), references: [] }), guard)
     const journal = await fs.readFile(metadata(), 'utf8')
     const blob = JSON.parse(journal).records[0].snapshot.attachments[0].blob.file as string
@@ -248,10 +249,10 @@ describe('private native draft journal', () => {
     await fs.writeFile(path, 'damaged')
     await expect(store.load(key, guard)).rejects.toThrow()
     await expect(store.save(save(1, 'overwrite bad source'), empty, guard)).rejects.toThrow()
-    await expect(store.clear(raw({ key, expectedRevision: 1 }), guard)).rejects.toThrow()
+    await expect(store.clear({ key, expectedRevision: 1 }, guard)).rejects.toThrow()
     expect(await fs.readFile(metadata(), 'utf8')).toBe(journal)
     const other = { ...key, localDraftId: '22222222-2222-4222-8222-222222222222' }
-    await store.save(raw({ key: other, expectedRevision: 0, text: 'healthy', attachmentIds: [], referenceIds: [] }), empty, guard)
+    await store.save({ key: other, expectedRevision: 0, text: 'healthy', attachmentIds: [], referenceIds: [] }, empty, guard)
     expect((await store.load(other, guard)).snapshot?.text).toBe('healthy')
     expect(await fs.readFile(path, 'utf8')).toBe('damaged')
     await fs.writeFile(path, original)
@@ -281,6 +282,23 @@ describe('private native draft journal', () => {
     await expect(loading).rejects.toThrow('new draft input')
     await reader.shutdown()
     expect((await store.load(key, guard)).snapshot?.text).toBe('draft')
+    await store.shutdown()
+  })
+
+  it('re-reads the actual revision after a settled rename error without locking the store', async () => {
+    let after = false
+    const rename = vi.fn<typeof fs.rename>().mockImplementation(async (from, to) => {
+      if (after) await fs.rename(from, to)
+      throw new Error('rename failed')
+    })
+    const store = new NativeDraftStore(root, { ...fs, rename })
+    await expect(store.save(save(), empty, guard)).rejects.toThrow('rename failed')
+    expect((await store.load(key, guard)).revision).toBe(0)
+    after = true
+    await expect(store.save(save(), empty, guard)).rejects.toThrow('rename failed')
+    expect((await store.load(key, guard)).revision).toBe(1)
+    rename.mockImplementation(fs.rename)
+    await expect(store.save(save(1), empty, guard)).resolves.toMatchObject({ revision: 2 })
     await store.shutdown()
   })
 
@@ -375,10 +393,10 @@ describe('private native draft journal', () => {
     await expect(next.recoverRewind({ ...session, sessionId: 'other' }, ticket, 0, guard)).rejects.toThrow()
     await expect(next.commitRewind(session, otherTicket, 0, payload, guard, guard, missing)).rejects.toThrow()
     expect(await fs.readFile(metadata(), 'utf8')).toBe(manifest)
-    await next.save(raw({ key: session, expectedRevision: 0, text: 'keep me', attachmentIds: [], referenceIds: [] }), empty, guard)
+    await next.save({ key: session, expectedRevision: 0, text: 'keep me', attachmentIds: [], referenceIds: [] }, empty, guard)
     await expect(next.recoverRewind(session, ticket, 1, guard)).rejects.toThrow()
     expect((await next.load(session, guard)).snapshot?.text).toBe('keep me')
-    await next.clear(raw({ key: session, expectedRevision: 1 }), guard)
+    await next.clear({ key: session, expectedRevision: 1 }, guard)
     expect(await next.rewindStatus(session, guard)).toEqual(unknown)
     const recovered = { ticket, phase: 'recovered', draft: { key: session, revision: 3, present: true } }
     expect(await next.recoverRewind(session, ticket, 2, guard)).toEqual(recovered)
@@ -418,9 +436,9 @@ describe('private native draft journal', () => {
     await unreadable.shutdown()
   })
 
-  it('rejects selection epochs as durable keys and rejects untrusted snapshot payloads on G1', () => {
-    expect(() => parseNativeDraftParams('drafts.save', save())).not.toThrow()
-    expect(() => parseNativeDraftParams('drafts.load', raw({ key: { ...key, selectionRevision: 8 } }))).toThrow()
-    expect(() => parseNativeDraftParams('drafts.save', raw({ key, expectedRevision: 0, text: '', attachmentIds: [], referenceIds: [], bytes: 'private' }))).toThrow()
+  it('drops selection epochs and untrusted snapshot fields from durable draft parameters', () => {
+    expect(() => parseNativeDraftParams('drafts.save', raw(save()))).not.toThrow()
+    expect(parseNativeDraftParams('drafts.load', raw({ key: { ...key, selectionRevision: 8 } }))).toEqual({ key })
+    expect(parseNativeDraftParams('drafts.save', raw({ key, expectedRevision: 0, text: '', attachmentIds: [], referenceIds: [], bytes: 'private' }))).not.toHaveProperty('bytes')
   })
 })

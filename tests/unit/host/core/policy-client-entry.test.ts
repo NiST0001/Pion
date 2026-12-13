@@ -49,7 +49,7 @@ it('preserves the generated gate API at the actual configured policy-client entr
   expect(typeof policy.recordPermissionIntent).toBe('function')
   expect(typeof policy.takePermissionIntent).toBe('function')
   const pipe = await readFile(new URL('../../../../src/host/policy-pipe.ts', import.meta.url), 'utf8')
-  expect(pipe).toContain('connectPermissionRuntimeChannel(new Socket({ fd: 3, readable: true, writable: true }))')
+  expect(pipe).toContain('connectPermissionRuntimeChannel(new Socket({ fd: 3, readable: true, writable: true }), runDesktop)')
 })
 
 it('enforces owner policy deny on the actual private framed channel before tool execution', async () => {

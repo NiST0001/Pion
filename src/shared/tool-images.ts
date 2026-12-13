@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer'
+
 /** Static tool-result previews retain original content positions. */
 export const MAX_TOOL_IMAGE_DIMENSION = 512
 
@@ -19,7 +21,7 @@ export interface ImageDimensions {
 export interface RasterImageLimits {
   maxDimension?: number
   maxPixels?: number
-  /** Only callers with their own bounded PNG inflate validator may opt in. */
+  /** Header inspection only. Raster decoders own validation of compressed streams. */
   allowCompressedPngMetadata?: boolean
 }
 
@@ -28,12 +30,16 @@ const PREVIEW_LIMITS: RasterImageLimits = { allowCompressedPngMetadata: true }
 /** Canonical base64 decoding; an explicit caller budget remains caller-owned. */
 export function decodeImageBase64(data: unknown, maxBytes?: number): Uint8Array | undefined {
   if (typeof data !== 'string' || (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 1))) return undefined
-  if (!data.length || (maxBytes !== undefined && data.length > Math.ceil(maxBytes / 3) * 4) || data.length % 4 !== 0) return undefined
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return undefined
+  if (!data.length || data.length % 4 !== 0) return undefined
+  const length = data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0)
+  if (maxBytes !== undefined && length > maxBytes) return undefined
   try {
-    const binary = atob(data)
-    if ((maxBytes !== undefined && binary.length > maxBytes) || btoa(binary) !== data) return undefined
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0))
+    // Decode directly into the private result. Round-trip also checks the
+    // alphabet, padding and unused bits that Node's decoder accepts loosely.
+    const bytes = new Uint8Array(length)
+    const view = Buffer.from(bytes.buffer)
+    if (view.write(data, 'base64') !== length || view.toString('base64') !== data) return undefined
+    return bytes
   } catch {
     return undefined
   }
@@ -57,7 +63,8 @@ export function inspectRasterImage(
     const signature = [137, 80, 78, 71, 13, 10, 26, 10]
     if (bytes.length < 45 || signature.some((byte, index) => bytes[index] !== byte)) return undefined
     if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return undefined
-    const dimensions = valid(view.getUint32(16), view.getUint32(20))
+    // PNG IHDR dimensions are positive 31-bit integers.
+    const dimensions = valid(view.getInt32(16), view.getInt32(20))
     if (!dimensions) return undefined
     let offset = 8
     let hasImageData = false
@@ -109,6 +116,15 @@ export function inspectRasterImage(
   return undefined
 }
 
+/** Inspect one known image slot without collecting or decoding the rest of a result. */
+export function toolImageAt(part: { data?: unknown; mimeType?: unknown }, partIndex: number): ToolResultImage | undefined {
+  const { data, mimeType } = part
+  if (typeof data !== 'string' || (mimeType !== 'image/png' && mimeType !== 'image/jpeg')) return
+  const bytes = decodeImageBase64(data)
+  const dimensions = bytes && inspectRasterImage(bytes, mimeType)
+  if (dimensions) return { type: 'image', data, mimeType, ...dimensions, partIndex }
+}
+
 /** Preserve every supported image and its original content-array position. */
 export function collectToolImages(content: unknown): { images: ToolResultImage[]; notice?: string } {
   const images: ToolResultImage[] = []
@@ -117,18 +133,9 @@ export function collectToolImages(content: unknown): { images: ToolResultImage[]
   for (let partIndex = 0; partIndex < content.length; partIndex++) {
     const part: unknown = content[partIndex]
     if (!part || typeof part !== 'object' || (part as { type?: unknown }).type !== 'image') continue
-    const { data, mimeType } = part as { data?: unknown; mimeType?: unknown }
-    if (mimeType !== 'image/png' && mimeType !== 'image/jpeg') {
-      rejected = true
-      continue
-    }
-    const bytes = decodeImageBase64(data)
-    const dimensions = bytes && inspectRasterImage(bytes, mimeType)
-    if (!dimensions || typeof data !== 'string') {
-      rejected = true
-      continue
-    }
-    images.push({ type: 'image', data, mimeType, ...dimensions, partIndex })
+    const image = toolImageAt(part, partIndex)
+    if (image) images.push(image)
+    else rejected = true
   }
   return { images, ...(rejected ? { notice: '部分图片格式未识别。' } : {}) }
 }

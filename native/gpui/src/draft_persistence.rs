@@ -19,9 +19,7 @@ impl DraftKey {
     }
     pub fn wire(&self) -> Value { json!({"cwd":self.cwd,"sessionPath":self.session_path,"sessionId":self.session_id,"localDraftId":self.local_draft_id}) }
 }
-pub fn uuid_v4(s: &str) -> bool {
-    let b = s.as_bytes(); b.len() == 36 && b.iter().enumerate().all(|(i,c)| if [8,13,18,23].contains(&i) { *c == b'-' } else { c.is_ascii_digit() || (b'a'..=b'f').contains(c) }) && b[14] == b'4' && matches!(b[19], b'8' | b'9' | b'a' | b'b')
-}
+pub use crate::agent_wire::uuid_v4;
 /// Linux kernel UUID source, invoked only by an explicit new-draft action.
 pub fn new_local_id() -> Option<String> { let s = std::fs::read_to_string("/proc/sys/kernel/random/uuid").ok()?.trim().to_owned(); uuid_v4(&s).then_some(s) }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,7 +134,7 @@ pub fn valid_params(method: AgentMethod, p: &Value) -> bool {
     if !target_identity_valid || (method != AgentMethod::DraftsClear
         && (t["sessionPath"] != json!(key.session_path) || t["sessionId"] != json!(key.session_id))) { return false; }
     if !matches!(method, AgentMethod::DraftsLoad | AgentMethod::DraftsBind) && !p["expectedRevision"].as_u64().is_some_and(|n| n <= SAFE) { return false; }
-    let ids = |k: &str, prefix: &str| p[k].as_array().is_some_and(|a| a.iter().all(|id| id.as_str().and_then(|s| s.strip_prefix(prefix)).is_some_and(uuid_v4)) && a.iter().enumerate().all(|(i,x)| !a[..i].contains(x)));
+    let ids = |k: &str, prefix: &str| crate::agent_wire::opaque_ids(&p[k], prefix);
     method != AgentMethod::DraftsSave || (p["text"].is_string() && ids("attachmentIds", "attachment-") && ids("referenceIds", "reference-"))
 }
 #[cfg(test)] mod tests {

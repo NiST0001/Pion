@@ -116,7 +116,6 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
   const mutations = NATIVE_P4_SESSION_MUTATIONS.filter(op => (op !== 'revert' || !!ports.rewind) && ports.source?.mutations.includes(op))
   return {
     domain: 'sessions', operations: NATIVE_P4_SESSIONS_OPERATIONS,
-    parse: parseNativeP4SessionsArgs,
     execute(operation: string, input: unknown, context: NativeBusinessContext): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints | NativeP4RevertReceipt> {
       if (retired || pending) return Promise.reject(new Error('Sessions domain closed or operation pending'))
       const args = parseNativeP4SessionsArgs(operation, input)

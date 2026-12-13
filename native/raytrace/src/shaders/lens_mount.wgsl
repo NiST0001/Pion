@@ -1,8 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Physical light-plane placement shared by reflection and direct visibility.
-fn lens_corner_mount_plane(light: UiLight, front: f32) -> f32 {
-    let rise = min(-light.shape.y, 0.5 * max(UI_EMITTER_PLANE_Z - front, 0.0));
+const UI_LIGHT_MAX_STANDOFF_PX: f32 = 120.0;
+// Local only; keep the mount identity alongside its shifted XY geometry.
+struct LensMount { light: UiLight, tab_surface: bool }
+
+fn lens_light_mount_plane(front: f32, max_rise: f32) -> f32 {
+    let rise = min(max_rise, 0.5 * max(UI_EMITTER_PLANE_Z - front, 0.0));
     return min(UI_EMITTER_PLANE_Z, front + rise);
+}
+
+fn lens_corner_mount_plane(light: UiLight, front: f32) -> f32 {
+    return lens_light_mount_plane(front, -light.shape.y);
 }
 
 fn lens_topbar_plane(light: UiLight) -> f32 {
@@ -51,24 +59,25 @@ fn lens_topbar_source_raise() -> f32 {
     return lens_shape(bar).edge;
 }
 
-fn lens_mounted_light(light: UiLight) -> UiLight {
-    if (light.shape.x != 2.25) { return light; }
+fn lens_mounted_light(light: UiLight) -> LensMount {
+    if (light.shape.x != 2.25) { return LensMount(light,false); }
     let index = ui_style.indices.y;
-    if (index >= min(u.counts.x,arrayLength(&primitives))) { return light; }
+    if (index >= min(u.counts.x,arrayLength(&primitives))) { return LensMount(light,false); }
     let bar = primitives[index];
-    if (!lens_registered(bar,3u)) { return light; }
+    if (!lens_registered(bar,3u)) { return LensMount(light,false); }
     let bottom = bar.a.y - bar.b.y;
     let tie = 4.7683716e-7 * max(1.0,abs(bar.a.y) + bar.b.y);
-    if (abs(light.params.y - bottom) > tie) { return light; }
+    if (abs(light.params.y - bottom) > tie) { return LensMount(light,false); }
     let rise = lens_shape(bar).edge;
     var mounted = light;
     mounted.position += vec4f(0.0,rise,0.0,rise);
     mounted.params += vec4f(0.0,rise,0.0,rise);
-    return mounted;
+    return LensMount(mounted,ui_style.appearances[0].extra.z == 1.0);
 }
 
 // Shared by direct visibility and the lightweight reflected source lobe.
-fn direct_light_plane(light: UiLight) -> f32 {
+fn direct_light_plane(mount: LensMount) -> f32 {
+    let light = mount.light;
     if (light.shape.x == 2.5) { return -light.shape.y; }
     if (ui_light_kind(light) == 2.0 && light.shape.y < 0.0 && ui_style.appearances[0].extra.z == 1.0) {
         let index = lens_source.base.x;
@@ -84,11 +93,13 @@ fn direct_light_plane(light: UiLight) -> f32 {
             joined = lens_join(indices,min(u.counts.x,arrayLength(&primitives)));
             let bar = lens_panel(index,3u);
             if (lens_registered(bar,3u)) {
-                // Clear the real front as well as the lower roll. Seating on
-                // the depressed lip puts the source below the inner face and
-                // removes its mirror when the bevel grows.
+                // Use the joined panel's real front and the same finite-source
+                // stand-off as card/composer corners. shape.w is the reciprocal
+                // logical viewport height; XY stays on the measured inner lip.
                 let shape = lens_shape(bar);
-                return bar.a.z + shape.half_size.z + 0.25 * light.shape.w;
+                if (!mount.tab_surface) { return bar.a.z + shape.half_size.z + 0.25 * light.shape.w; }
+                return lens_light_mount_plane(bar.a.z + shape.half_size.z,
+                    UI_LIGHT_MAX_STANDOFF_PX * light.shape.w);
             }
         }
     }

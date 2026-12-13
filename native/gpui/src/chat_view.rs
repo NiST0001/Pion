@@ -140,14 +140,18 @@ pub struct SessionControls {
     pub can_think: bool,
     pub yolo: Option<bool>,
     pub can_yolo: bool,
+    pub subagents: Option<bool>,
+    pub can_subagents: bool,
+    pub context: crate::run_metrics::Occupancy,
+    pub palette: crate::theme::NativePalette,
     pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionControl { Build, Plan, Model, Thinking, Yolo }
+pub(crate) enum SessionControl { Build, Plan, Model, Thinking, Yolo, Subagents }
 
 impl SessionControl {
-    const ALL: [Self; 5] = [Self::Build, Self::Plan, Self::Model, Self::Thinking, Self::Yolo];
+    const ALL: [Self; 6] = [Self::Build, Self::Plan, Self::Model, Self::Thinking, Self::Yolo, Self::Subagents];
     pub(super) fn index(self) -> usize { self as usize }
 }
 
@@ -157,6 +161,7 @@ pub(crate) struct SessionControlRequest {
     pub control: SessionControl,
     pub mode: Option<pion_native_dev::conversation_state::ConversationMode>,
     pub yolo: Option<bool>,
+    pub subagents: Option<bool>,
     pub revision: u64,
 }
 
@@ -167,6 +172,7 @@ impl SessionControls {
             SessionControl::Model => self.can_model,
             SessionControl::Thinking => self.can_think,
             SessionControl::Yolo => self.can_yolo,
+            SessionControl::Subagents => self.can_subagents,
         }
     }
 
@@ -177,6 +183,7 @@ impl SessionControls {
             SessionControl::Model => &self.model,
             SessionControl::Thinking => &self.thinking,
             SessionControl::Yolo => "YOLO",
+            SessionControl::Subagents => "子代理",
         }
     }
 }
@@ -809,7 +816,12 @@ impl HistoryViewport {
 
     fn record_input(&mut self, scope: u64) -> bool {
         if !self.accepts_physical_scroll() || self.gesture.scope != scope { return false; }
-        self.gesture.generation = self.gesture.generation.wrapping_add(1);
+        self.begin_navigation(true);
+        true
+    }
+
+    fn begin_navigation(&mut self, user_input: bool) {
+        if user_input { self.gesture.generation = self.gesture.generation.wrapping_add(1); }
         self.following = false;
         self.wheel_to_bottom = false;
         self.pending_bottom_input = None;
@@ -817,7 +829,6 @@ impl HistoryViewport {
         self.placement = None;
         self.jump_motion = None;
         self.merge_placement = None;
-        true
     }
 
     fn retire_edge(&mut self) {
@@ -904,18 +915,28 @@ impl gpui::Render for BackendActivityBody {
                 body = body.child(div().min_w_0().flex().flex_col().gap_1().text_size(px(13.))
                     .text_color(ink(forced, FOREGROUND)).children(label.lines().map(|line| div().child(line.to_owned()))));
             }
-            for row in activities.iter() {
+            let controls = reasoning_summary_view::Controls {
+                owner: owner.clone(), states: summaries.clone(), generation, enabled, immediate, forced,
+            };
+            let gap = window.rem_size().as_f32() * 0.5; // gap_2
+            let mut headers = Vec::new();
+            for (index, row) in activities.iter().enumerate() {
                 if let (Some(key), Some(summary)) = (row.render_key, &row.reasoning_summary) {
-                    body = body.child(reasoning_summary_view::render(key, summary, reasoning_summary_view::Controls {
-                        owner: owner.clone(), states: summaries.clone(), generation, enabled, immediate, forced,
-                    }));
+                    if controls.is_open(key) {
+                        body = controls.flush(body, activities, &mut headers, gap)
+                            .child(reasoning_summary_view::render(key, summary, controls.clone()));
+                    } else {
+                        headers.push((index, key));
+                    }
                 }
                 if let Some(group) = row.tool_group.as_ref().filter(|group| group.belongs_to_turn(user_key)) {
+                    body = controls.flush(body, activities, &mut headers, gap);
                     body = body.child(tool_group_view::render(group, tool_group_view::Controls {
                         owner: owner.clone(), states: states.clone(), generation, enabled, immediate, forced,
                     }, |image| { images.entry(image.id).or_insert_with(|| image.clone()); }));
                 }
             }
+            body = controls.flush(body, activities, &mut headers, gap);
         }
         let (atlas, states, summaries) = (atlas.clone(), states.clone(), summaries.clone());
         body.child(canvas(move |_, window, _| {
@@ -1023,6 +1044,7 @@ impl ChatView {
                     && match control {
                         SessionControl::Build | SessionControl::Plan => old.mode == controls.mode,
                         SessionControl::Yolo => old.yolo == controls.yolo,
+                        SessionControl::Subagents => old.subagents == controls.subagents,
                         // These buttons open the same page regardless of the displayed value.
                         SessionControl::Model | SessionControl::Thinking => true,
                     }
@@ -1054,7 +1076,7 @@ impl ChatView {
     pub(super) fn session_request(&self, control: SessionControl, generation: u64) -> Option<SessionControlRequest> {
         let controls = self.session_control_current(control, generation)?;
         // Generation binds this button's meaning and eligibility, including A→B→A.
-        Some(SessionControlRequest { route: self.route.clone(), control, mode: controls.mode, yolo: controls.yolo, revision: controls.revision })
+        Some(SessionControlRequest { route: self.route.clone(), control, mode: controls.mode, yolo: controls.yolo, subagents: controls.subagents, revision: controls.revision })
     }
 
     pub(super) fn session_hover(&mut self, action: StatusAction, hovered: bool, now: f64) -> bool {
@@ -1065,7 +1087,9 @@ impl ChatView {
     }
 
     pub(super) fn advance_session_hover(&mut self, now: f64, admitted: bool, immediate: bool) -> (bool, bool) {
-        if admitted { self.session_feedback.advance(now, immediate) } else { (self.session_feedback.clear(), false) }
+        if admitted {
+            self.session_feedback.advance(now, immediate, self.session_controls.as_ref().and_then(|c| c.yolo))
+        } else { (self.session_feedback.clear(), false) }
     }
 
     pub(super) fn set_queue_slot(&mut self, slot: gpui::Entity<crate::backend_interactions::InteractionPanel>) {
@@ -1327,15 +1351,12 @@ impl ChatView {
         if let Some(scroll) = self.backend_scroll.get(&(self.bot_mode, self.route.clone())) { scroll.smooth.cancel(); }
         let mut viewport = self.history_viewport.borrow_mut();
         viewport.invalidate();
-        viewport.following = false;
-        viewport.wheel_to_bottom = false;
-        viewport.pending_bottom_input = None;
-        if placement == HistoryPlacement::FollowBottom { viewport.retire_edge(); }
+        // An explicit return supersedes rail jumps waiting for Full.
+        let returning = placement == HistoryPlacement::FollowBottom;
+        viewport.begin_navigation(returning);
+        if returning { viewport.retire_edge(); }
         else { viewport.edge_input = None; viewport.edge_armed = false; }
-        viewport.jump_motion = None;
         viewport.placement = Some(placement);
-        viewport.merge_placement = None;
-        viewport.reading_placement = None;
     }
 
     /// History gestures stay scoped to the real selection even when the UI route is reused.
@@ -1467,12 +1488,18 @@ impl ChatView {
     /// The return control only needs this frame's uncovered clip and gesture.
     /// It stays usable while manual reading awaits a fresh SDK row measurement.
     pub(crate) fn history_bottom_clip(&self, route: &str, has_newer: bool) -> Option<(Bounds<Pixels>, HistoryReadingGesture)> {
-        if !self.on_route(false, route) { return None; }
+        if !self.on_route(false, route) || self.history_rail_state.borrow().preview_visible() { return None; }
         let state = self.history_viewport.borrow();
-        if !state.accepts_physical_scroll() || (!has_newer && state.following) || state.placement == Some(HistoryPlacement::FollowBottom) {
-            return None;
+        let clip = state.bottom_clip?;
+        if !state.accepts_physical_scroll() || state.placement == Some(HistoryPlacement::FollowBottom) { return None; }
+        if !has_newer {
+            if state.following || matches!(state.current_bottom_input(), Some(BottomInput::Seek)) { return None; }
+            // Passive reflow can reach the tail without opting into auto-follow.
+            if state.latest_layout && state.measured.as_ref().is_some_and(|m|
+                history_edge_at(m.offset.y, m.max_y, HistoryEdge::Bottom)) && self.history_layout_measured(route)
+            { return None; }
         }
-        Some((state.bottom_clip?, state.gesture))
+        Some((clip, state.gesture))
     }
 
     /// After publishing the accepted Ready page, queue a one-shot persisted
@@ -1616,7 +1643,7 @@ impl ChatView {
 
     pub(super) fn status_action_fits(space: StatusSpace, action: StatusAction) -> bool {
         match action {
-            StatusAction::Replay | StatusAction::Session(SessionControl::Build | SessionControl::Plan | SessionControl::Yolo, _) => true,
+            StatusAction::Replay | StatusAction::Session(SessionControl::Build | SessionControl::Plan | SessionControl::Yolo | SessionControl::Subagents, _) => true,
             StatusAction::Session(SessionControl::Model | SessionControl::Thinking, _) => Self::picker_has_room(space),
             StatusAction::Detail | StatusAction::Record(_) | StatusAction::Records => Self::drawer_has_room(space),
         }
@@ -2216,16 +2243,26 @@ impl ChatView {
                 .focus_visible(|s| s.border_0().underline())
                 .on_click(move |event, window, cx| activate(action, event, window, cx))
         };
+        let picker = command && queue_slot.as_ref().is_some_and(|panel| PickerSurface::present(panel, cx));
+        let expanded = self.view().disclosure.open && can_disclose;
+        let context = self.session_controls.as_ref().map(|c| (c.context, c.palette));
         let session_row = self.session_controls.as_ref().map(|controls| {
+            let active_picker = queue_slot.as_ref().filter(|_| picker && expanded && Self::picker_has_room(space))
+                .and_then(|panel| panel.read(cx).model_search(&self.route))
+                .map(|search| match search.kind {
+                    crate::backend_models::ModelSearchKind::Model => SessionControl::Model,
+                    crate::backend_models::ModelSearchKind::Thinking => SessionControl::Thinking,
+                });
             let owner = self.activity_owner.clone();
             let without_picker;
             let controls = if Self::picker_has_room(space) { controls } else {
                 without_picker = SessionControls { can_model: false, can_think: false, ..controls.clone() };
                 &without_picker
             };
-            session_status_controls::row(controls, &self.session_generation, &self.session_feedback,
+            session_status_controls::row(controls, &self.session_generation, &self.session_feedback, active_picker,
                 !blocked && header_effects && owner.is_some() && gpui_base::active_focus_trap(window, cx).is_none(),
-                forced, immediate, &button, move |action, over, window, cx| {
+                forced, immediate, frame.status_lamps(forced, blocked || !header_effects, !ui_lights),
+                &button, move |action, over, window, cx| {
                     if let Some(owner) = &owner {
                         let _ = owner.update(cx, |this, cx| this.status_control_hover(action, over, window, cx));
                     }
@@ -2236,7 +2273,6 @@ impl ChatView {
         // The header stays in the hit area from the first frame of opening,
         // before the clipped drawer's mutation buttons can take input.
         let view = self.view();
-        let expanded = view.disclosure.open && can_disclose;
         let amount = if can_disclose { view.disclosure.amount } else { 0. };
         let selected = backend.is_none() && !bot && view.selected_record.is_some() && amount > 0.;
         let interactive = !blocked && expanded && amount == 1.;
@@ -2312,7 +2348,10 @@ impl ChatView {
             // Let the metadata clip inside its own lane before it can crowd
             // the real pointer/keyboard target at the end of the header.
             controls.child(div().h_full().flex_1().min_w_0().flex().items_center().gap(px(2.)).overflow_hidden()
-                .children(session_row).child(track).children(count)
+                .children(session_row)
+                .when_some(context, |d, (usage, palette)| d.child(usage.meter(
+                    if forced { crate::theme::NativePalette::Contrast } else { palette }, true)))
+                .when(wave_active, |d| d.child(track)).children(count)
                 .children(queue_summary.as_ref().map(|label| div().text_size(px(if quiet { 16. } else { 12. })).text_color(ink(forced, MUTED))
                     .max_w(gpui::relative(0.40)).truncate().child(label.clone()))))
                 .child(toggle.w(px(32.)).max_w(gpui::relative(1.)).min_w_0().px(px(0.)).flex_shrink_0().justify_center()
@@ -2338,7 +2377,6 @@ impl ChatView {
         let mut status = div().relative().w_full().h(px(header_height + detail_height)).min_h(px(header_height))
             .flex_shrink_1().flex().flex_col().child(wheel_listener).child(header);
         if detail_height > 0. {
-            let picker = command && queue_slot.as_ref().is_some_and(|panel| PickerSurface::present(panel, cx));
             let body = if completing {
                 // Preserve the activity/record state and scroll handles while
                 // the edit-owned completion list temporarily takes this lane.
@@ -2826,7 +2864,7 @@ mod tests {
         assert!(!chat.set_session_controls("a", controls.clone()));
         let first = chat.session_generation[SessionControl::Model.index()];
         assert_eq!(chat.session_request(SessionControl::Model, first), Some(SessionControlRequest {
-            route: "a".to_owned(), control: SessionControl::Model, mode: None, yolo: None, revision: 7,
+            route: "a".to_owned(), control: SessionControl::Model, mode: None, yolo: None, subagents: None, revision: 7,
         }));
         assert!(chat.session_request(SessionControl::Plan, first).is_none());
         assert!(chat.set_session_controls("a", SessionControls { revision: 8, ..controls.clone() }));

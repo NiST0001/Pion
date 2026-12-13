@@ -2,7 +2,6 @@
 //! Textarea stays in its slot with its complete editor state and media.
 use super::*;
 use crate::{backend_interactions::{InteractionPanel, MODEL_KEYS}, backend_models::{ModelSearch, ModelSearchKind}};
-use gpui::ScrollHandle;
 use gpui_base::input::InputAccessibility;
 
 pub(super) fn search_row_min_height(oneiron: bool) -> Pixels {
@@ -27,7 +26,7 @@ impl ComposerView {
     }
 
     pub(super) fn start_model_search(&mut self, opening: ModelSearch, panel: &Entity<InteractionPanel>,
-        scroll: ScrollHandle, interactive: bool, window: &mut Window, cx: &mut Context<Self>,
+        interactive: bool, window: &mut Window, cx: &mut Context<Self>,
     ) {
         // The initiating input already honored the press's IME latch. On
         // mounting, only a real mark in the original editor delays the swap.
@@ -60,7 +59,6 @@ impl ComposerView {
             }
             if !search.draining && !search.exit_pending && opening.kind == ModelSearchKind::Model && matches!(event, InputEvent::Change) {
                 let query = input.read(cx).value();
-                scroll.set_offset(point(px(0.), px(0.)));
                 let _ = panel.update(cx, |panel, cx| panel.set_model_query(opening, &query, cx));
             }
         });
@@ -334,8 +332,7 @@ impl MainView {
             }
         }
         if let (Some(desired), Some(panel)) = (desired, panel) {
-            let scroll = self.chat.command_scroll();
-            self.composer.update(cx, |view, cx| view.start_model_search(desired, &panel, scroll, interactive, window, cx));
+            self.composer.update(cx, |view, cx| view.start_model_search(desired, &panel, interactive, window, cx));
         }
     }
 
@@ -362,8 +359,7 @@ impl MainView {
         let escape = stroke.key == "escape" && !mods.shift;
         if !escape && stroke.key != "tab" { return false; }
         if self.navigation_blocked(window, cx, !event.is_held) {
-            // Own this press even after spending the preedit latch. Suppress
-            // app navigation/bindings while leaving the platform IME default alone.
+            // Leave the active IME its default and suppress workspace navigation.
             cx.stop_propagation();
             return true;
         }
@@ -462,7 +458,6 @@ mod tests {
                 main.update(cx, |main, cx| {
                     let panel = main.backend_panel.clone().unwrap();
                     assert!(main.open_command_drawer(ROUTE, cx));
-                    let scroll = main.chat.command_scroll();
                     let (draft, receipt, range) = main.composer.update(cx, |view, cx| {
                         let draft = view.editor.input.clone();
                         draft.update(cx, |input, cx| {
@@ -470,7 +465,7 @@ mod tests {
                             input.replace_and_mark_text_in_range(None, "海", None, window, cx);
                         });
                         assert!(view.editor.has_preedit(window, cx));
-                        view.start_model_search(OPENING, &panel, scroll.clone(), true, window, cx);
+                        view.start_model_search(OPENING, &panel, true, window, cx);
                         assert_eq!(view.visible_input(), &draft);
                         assert!(view.editor.has_preedit(window, cx));
                         draft.update(cx, |input, cx| input.replace_text_in_range(None, "海风", window, cx));
@@ -484,7 +479,7 @@ mod tests {
                         let range = draft.read(cx).selected_range();
                         let receipt = view.editor.receipt(cx);
                         view.editor.saw_preedit = true; // a retained latch, no live mark
-                        view.start_model_search(OPENING, &panel, scroll, true, window, cx);
+                        view.start_model_search(OPENING, &panel, true, window, cx);
                         let search = view.visible_input().clone();
                         assert_ne!(search, draft);
                         search.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "海", None, window, cx));
@@ -515,7 +510,7 @@ mod tests {
                     let panel = cx.new(|cx| InteractionPanel::new(window, cx));
                     composer.update(cx, |view, cx| {
                         assert!(view.editor.replace_draft("原草稿", &DraftMedia::default(), &view.revision_clock, window, cx));
-                        view.start_model_search(OPENING, &panel, ScrollHandle::new(), true, window, cx);
+                        view.start_model_search(OPENING, &panel, true, window, cx);
                     });
                     let root = cx.new(|cx| Surface {
                         composer, candidate: cx.focus_handle(), other: cx.focus_handle(), requested: false,

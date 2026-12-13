@@ -14,9 +14,6 @@ export const UNREAD_SESSIONS_CHANNEL = IPC_EVENTS.AgentUnreadSessions
 export const RUN_TELEMETRY_CHANNEL = IPC_EVENTS.AgentRunTelemetry
 export const TREE_CHANNEL = IPC_EVENTS.AgentTree
 
-/** Global pool size shared by every project and worktree. */
-export const MAX_RETAINED_BACKENDS = 10
-
 /** Pi's RPC get_commands returns only resource commands. Share the desktop
     catalog with the renderer, including explicitly pending Pi integrations. */
 export const BUILTIN_SLASH_COMMANDS = DESKTOP_SLASH_COMMANDS

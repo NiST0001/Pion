@@ -49,7 +49,7 @@ function harness(withTiming: boolean | 'inside' = false) {
 const message = (role = 'assistant') => Object.freeze({ role, content: 'identical content', timestamp: 7 })
 
 describe('message identity exact display schema', () => {
-  it('accepts only the exact fields and bounded valid identities', () => {
+  it('accepts only the exact fields and preserves complete identities', () => {
     expect(parseMessageIdentity(record)).toEqual(record)
     expect(parseMessageIdentity({ ...record, text: 'secret' })).toBeUndefined()
     expect(parseMessageIdentity({ ...record, version: 2 })).toBeUndefined()
@@ -59,7 +59,9 @@ describe('message identity exact display schema', () => {
       expect(parseMessageIdentity(missing)).toBeUndefined()
     }
     for (const key of ['runtimeId', 'inputId', 'entryId', 'sessionId', 'cwd', 'sessionPath']) {
-      for (const value of ['', null, 1, 'a\0b', 'x'.repeat(key === 'cwd' || key === 'sessionPath' ? 32769 : 513)]) {
+      const long = { ...record, [key]: 'x'.repeat(key === 'cwd' || key === 'sessionPath' ? 32769 : 513) }
+      expect(parseMessageIdentity(long)).toEqual(long)
+      for (const value of ['', null, 1, 'a\0b']) {
         expect(parseMessageIdentity({ ...record, [key]: value })).toBeUndefined()
       }
     }
@@ -110,6 +112,20 @@ describe('actual SDK append identity receipts', () => {
     expect(result.usage.total).toBe(1)
     h.fire('agent_settled')
     expect(events.filter(event => event._pionSdkToolEntry)).toHaveLength(2)
+  })
+
+  it('preserves the earliest tool receipt in a large turn and retires it after delivery', () => {
+    const h = harness(), ids: string[] = []
+    h.session.subscribe(event => {
+      const tool = (event as { _pionSdkToolEntry?: { id: string } })._pionSdkToolEntry
+      if (tool) ids.push(tool.id)
+    })
+    h.persist({ role: 'toolResult', toolCallId: 'early', content: 'result' })
+    for (let i = 0; i < 2048; i++) h.persist(message('user'))
+    h.fire('agent_settled')
+    expect(ids).toEqual(['sdk-0'])
+    h.append(...h.append.mock.calls[0])
+    expect(ids).toEqual(['sdk-0'])
   })
 
   it('gives equal-text/equal-clock objects distinct identities without a synthetic event', () => {

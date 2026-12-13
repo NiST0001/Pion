@@ -7,17 +7,14 @@ const tasks: SubagentBatchTask[] = planned.tasks.map((task, i) => ({ ...task,
   status: (['completed', 'failed', 'aborted', 'running'] as const)[i], summary: `summary ${i}` }))
 const payload = (rows = tasks) => ({ content: [{ type: 'text', text: 'same aggregate' }],
   details: { subagentBatch: { version: 1, tasks: rows } } })
-describe('bounded parent subagent batches', () => {
-  it('projects 100 real indices with fair bounded summaries and rejects 101', () => {
-    const tasks = Array.from({ length: 100 }, (_, index) => ({ name: `task-${index}`, task: 'private instruction' }))
+describe('parent subagent display batches', () => {
+  it('projects all indices in plan order, with complete summaries and no task bodies', () => {
+    const tasks = Array.from({ length: 101 }, (_, index) => ({ name: `task-${index}`, task: 'private instruction' }))
     const planned = plannedSubagentBatch({ tasks })!
-    expect(planned.tasks).toHaveLength(100)
-    expect(plannedSubagentBatch({ tasks: [...tasks, tasks[0]] })).toBeUndefined()
-    const rows = planned.tasks.map((task) => ({ ...task, status: 'completed', summary: '界'.repeat(2048) }))
-    const projected = projectSubagentBatchResult({ subagentBatch: { version: 1, tasks: rows } }, planned, true)!
-    expect(projected.tasks.map((task) => task.index)).toEqual(Array.from({ length: 100 }, (_, i) => i))
-    expect(projected.tasks.every((task) => task.summary!.length > 0 && task.summaryTruncated)).toBe(true)
-    expect(Buffer.byteLength(projected.tasks.map((task) => task.summary).join(''))).toBeLessThanOrEqual(16 * 1024)
+    expect(planned.tasks).toHaveLength(tasks.length)
+    const rows = planned.tasks.map(task => ({ ...task, status: 'completed', summary: '界'.repeat(2049) }))
+    const projected = projectSubagentBatchResult({ subagentBatch: { version: 1, tasks: [...rows].reverse() } }, planned, true)!
+    expect(projected.tasks).toEqual(rows)
     expect(projectSubagentBatchResult({ subagentBatch: { version: 1, tasks: [...rows, rows[0]] } }, undefined, true)).toBeUndefined()
     expect(JSON.stringify(projected)).not.toContain('private instruction')
   })
@@ -48,31 +45,19 @@ describe('bounded parent subagent batches', () => {
     expect(final.tasks.every((task) => task.summary === undefined)).toBe(true)
   })
 
-  it('keeps SDK-valid whitespace names and rejects overlong names without changing task identity', () => {
+  it('keeps SDK-valid whitespace names and long names without changing task identity', () => {
     const batch = plannedSubagentBatch({ tasks: [{ name: ' ' }, { name: 'same' }] })!
     expect(batch.tasks).toEqual([{ index: 0, name: ' ', status: 'pending' }, { index: 1, name: 'same', status: 'pending' }])
     expect(plannedSubagentBatch({ tasks: [{ name: '' }] })).toBeUndefined()
-    expect(plannedSubagentBatch({ tasks: [{ name: ' '.repeat(100000) }] })).toBeUndefined()
+    expect(plannedSubagentBatch({ tasks: [{ name: ' '.repeat(100000) }] })?.tasks[0].name).toHaveLength(100000)
   })
 
-  it('reserves a nonempty Unicode summary for every one of eight children', () => {
-    const names = plannedSubagentBatch({ tasks: Array.from({ length: 8 }, (_, index) => ({ name: `task-${index}` })) })!
+  it('preserves Unicode summaries and only explicit truncation flags', () => {
+    const summary = '界😀'.repeat(5000)
     const result = projectSubagentBatchResult({ subagentBatch: { version: 1,
-      tasks: names.tasks.map((task) => ({ ...task, status: 'completed', summary: '界😀'.repeat(5000) })) } }, names, true)!
-    expect(result.tasks).toHaveLength(8)
-    for (const task of result.tasks) {
-      expect(task.summary!.length).toBeGreaterThan(0)
-      expect(task.summaryTruncated).toBe(true)
-      expect(task.summary).toMatch(/^(?:界😀)+界?$/)
-    }
-    expect(Buffer.byteLength(result.tasks.map((task) => task.summary).join(''), 'utf8')).toBeLessThanOrEqual(16 * 1024)
-  })
-
-  it('bounds Unicode summaries by per-child chars and total UTF-8 bytes, marking truncation', () => {
-    const result = projectSubagentBatchResult({ subagentBatch: { version: 1,
-      tasks: tasks.map((task) => ({ ...task, summary: '界'.repeat(5000), usage: { secret: true }, body: 'PRIVATE' })) } }, planned, true)!
-    expect(result.tasks.every((task) => task.summary!.length <= 2048 && task.summaryTruncated)).toBe(true)
-    expect(Buffer.byteLength(result.tasks.map((task) => task.summary).join(''), 'utf8')).toBeLessThanOrEqual(16 * 1024)
+      tasks: tasks.map((task, i) => ({ ...task, summary, summaryTruncated: i === 0, usage: { secret: true }, body: 'PRIVATE' })) } }, planned, true)!
+    expect(result.tasks.map(task => task.summary)).toEqual(tasks.map(() => summary))
+    expect(result.tasks.map(task => task.summaryTruncated)).toEqual([true, undefined, undefined, undefined])
     expect(JSON.stringify(result)).not.toMatch(/PRIVATE|usage|secret/)
   })
 

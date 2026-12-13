@@ -101,7 +101,7 @@ impl NotificationSettings {
         self.request = Some((request.clone(), want));
         Some(request)
     }
-    pub(super) fn section(&self, palette: NativePalette, cx: &mut Context<CapabilitiesPanel>) -> impl IntoElement {
+    pub(super) fn section(&self, palette: NativePalette, cx: &mut Context<CapabilitiesPanel>) -> gpui::Div {
         let colors = palette.colors();
         let action = |id, label, want, cx: &mut Context<CapabilitiesPanel>| {
             let stamp = self.stamp.clone();
@@ -114,9 +114,8 @@ impl NotificationSettings {
                     }
                 }))
         };
-        let mut section = crate::p4_models::panel_style::settings_card("系统通知", "会话完成与权限提醒", palette, cx)
-            .child("权限提醒由启动时显式配置的 Linux 通知 helper 启用，需回 Pion 手动确认。通知和回复摘要可能在锁屏或系统通知中心显示敏感信息。")
-            ;
+        let mut section = crate::p4_models::panel_style::settings_surface(palette, cx)
+            .child("权限提醒由启动时显式配置的 Linux 通知 helper 启用，需回 Pion 手动确认。通知和回复摘要可能在锁屏或系统通知中心显示敏感信息。");
         if let Some(error) = self.error { section = section.child(div().text_color(rgb(colors.warm)).child(error))
             .child(controls::button("notifications-retry", "重试", palette).disabled(self.wire.busy()).on_click(cx.listener(|pane, _, _, cx| pane.notifications.refresh(cx)))); }
         if let Some(data) = &self.data {

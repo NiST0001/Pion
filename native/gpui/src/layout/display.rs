@@ -1,4 +1,4 @@
-//! Pure, bounded display metadata. No storage, system appearance, SDK or business dispatch.
+//! Pure display metadata. No storage, system appearance, SDK or business dispatch.
 use serde_json::Value;
 use crate::theme::NativePalette;
 
@@ -69,12 +69,11 @@ fn boolean(v: &Value, k: &str) -> Result<Option<bool>, &'static str> {
 }
 impl Metadata {
     pub fn parse(v: &Value) -> Result<Self, &'static str> {
-        if serde_json::to_vec(v).map_or(true, |b| b.len() > 64 * 1024)
-            || !exact(v, &["version", "state", "themeId", "visibility", "layout", "preferences", "preserved"])
+        if !exact(v, &["version", "state", "themeId", "visibility", "layout", "preferences", "preserved"])
             || v["version"] != 1 { return Err("display schema"); }
         let ready = match v["state"].as_str() { Some("ready") => true, Some("absent") => false, _ => return Err("display state") };
         let theme_id = if v["themeId"].is_null() { None } else {
-            Some(v["themeId"].as_str().filter(|s| s.len() <= 128 && !s.contains('\0')).ok_or("display theme")?.to_owned())
+            Some(v["themeId"].as_str().filter(|s| !s.contains('\0')).ok_or("display theme")?.to_owned())
         };
         let vis = &v["visibility"];
         if !optional_keys(vis, &PANELS) { return Err("display visibility"); }
@@ -96,7 +95,7 @@ impl Metadata {
         };
         let preserved = &v["preserved"];
         if !exact(preserved, &["favorites", "sort", "reading", "unsupported"]) { return Err("display preserved"); }
-        let unsupported = preserved["unsupported"].as_array().filter(|a| a.len() <= 256).ok_or("display unsupported")?.iter()
+        let unsupported = preserved["unsupported"].as_array().ok_or("display unsupported")?.iter()
             .map(|v| v.as_str().filter(|s| matches!(*s, "layout-metadata-only" | "legacy-reading-reference" | "legacy-preference")).map(str::to_owned).ok_or("display unsupported field"))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { ready, theme_id, visibility, layout, preferences,

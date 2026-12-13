@@ -52,13 +52,13 @@ it('reads complete display JSON with ordinary readFile, preserves unknown fields
   state.files.set(file, JSON.stringify({ ...document(), future: 'x'.repeat(13 * 1024 * 1024) }))
   const io = { readFile: vi.fn(async () => state.files.get(file)!) } as unknown as typeof fs
   const store = new NativeDisplaySettingsStore(file, io)
-  await store.read('{}', () => {})
-  const previous = await store.collections('{"kind":"snapshot"}', () => {})
+  await store.read({}, () => {})
+  const previous = await store.collections({ kind: 'snapshot' }, () => {})
   state.files.set(file, '{bad')
-  await expect(store.read('{}', () => {})).rejects.toThrow()
-  expect(await store.collections('{"kind":"snapshot"}', () => {})).toEqual(previous)
+  await expect(store.read({}, () => {})).rejects.toThrow()
+  expect(await store.collections({ kind: 'snapshot' }, () => {})).toEqual(previous)
   state.files.set(file, JSON.stringify({ ...document(), future: { kept: true } }))
-  await store.read('{}', () => {})
+  await store.read({}, () => {})
   await store.patchPreferences({ showCost: false }, () => {})
   expect(state.writes[0].value.future).toEqual({ kept: true })
   expect(io.readFile).toHaveBeenCalledWith(file, 'utf8')
@@ -74,8 +74,8 @@ it('keeps exact source CAS and published preference success after owner retireme
   await expect(store.patchPreferences({ showCost: false }, () => { if (!active) throw new Error('retired') }))
     .resolves.toMatchObject({ preferences: { showCost: false } })
   active = true; state.afterCommit = undefined
-  await store.read('{}', () => {})
-  const old = await store.collections('{"kind":"snapshot"}', () => {}) as any
+  await store.read({}, () => {})
+  const old = await store.collections({ kind: 'snapshot' }, () => {}) as any
   state.files.set(file, JSON.stringify({ ...document(), external: true }))
   const next = { layout: defaultDockLayout(), visibility: { projects: true, chat: true, review: true, terminal: true, gitCommitTree: true } }
   await expect(store.setLayout({ expected: { layout: old.display.layout, visibility: old.display.visibility }, next }, async () => {}, () => {}))
@@ -125,7 +125,7 @@ function client() {
   }
   return { request, requests, respond }
 }
-const remote = (url: string) => JSON.stringify({ target: { cwd: '/mock', sessionPath: null, sessionId: null, selectionRevision: 1 }, url })
+const remote = (url: string) => ({ target: { cwd: '/mock', sessionPath: null, sessionId: null, selectionRevision: 1 }, url })
 
 it('follows ordinary redirects after actual socket close and decodes compressed cookie-bearing responses', async () => {
   const pipe = client(), owner = {}, encoder = vi.fn(async () => Uint8Array.of(1)), service = new NativeRemoteResourceService(owner, { request: pipe.request, encoder })

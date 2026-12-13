@@ -51,7 +51,7 @@ function savedSession(h: ReturnType<typeof harness>) {
     getCwd: vi.fn(() => h.target.cwd), getBranch: vi.fn(() => []), getLeafId: vi.fn(() => 'current-leaf'), getEntryCount: () => 0
   }
   Object.assign(h.bridge, { desiredModes: new Map(), backendKeysBySessionPath: new Map([[h.sessionPath, h.backend.key]]),
-    revokeComputerUseAgent: vi.fn(), pushRunCheckpoint: vi.fn(), pushQueueSnapshot: vi.fn(),
+    pushRunCheckpoint: vi.fn(), pushQueueSnapshot: vi.fn(),
     openCurrentSessionManager: vi.fn(async () => manager), openSessionManager: vi.fn(() => manager) })
   return manager
 }
@@ -498,6 +498,7 @@ describe('explicit native Send Bridge preparation', () => {
   it.each(['plan', 'build', 'unknown'])('observes cold mode from the owned pipe fact without a tree RPC (%s)', async expected => {
     const h = harness()
     h.bridge.host = { nativeScopedEvents: true }
+    h.bridge.runStore = { metrics: vi.fn() }
     h.bridge.sessionInfoSnapshots = new WeakMap()
     Object.assign(h.backend.liveState, { backendId: 'real-backend' })
     const getEntries = vi.fn(() => { throw new Error('unexpected full tree RPC') })

@@ -5,7 +5,7 @@ use bytemuck::{Pod, Zeroable};
 pub(super) const MAX_SURFACES: usize = 256;
 const OFFSET: u64 = std::mem::size_of::<GpuUniforms>() as u64;
 const MOUNTED_MAX_HALF_Z: f32 = 0.020;
-const MOUNTED_HALF_Z_PER_RADIUS: f32 = 0.25;
+const COMPACT_THICKNESS_RATIO: f32 = 0.25;
 const MOUNTED_ROLL_PER_RADIUS: f32 = 1.0 / 24.0;
 const MOUNTED_REAR_Z: f32 = scene::GLASS_FRONT_Z + 0.005;
 const ROUNDED: f32 = 0.0;
@@ -15,6 +15,7 @@ const FOREGROUND: f32 = 3.0;
 const TRANSCRIPT_RAISED: f32 = 4.0;
 const BODY_RAISED: f32 = 5.0;
 const BODY_TRANSCRIPT_RAISED: f32 = 6.0;
+const DIVIDER: f32 = 7.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -76,19 +77,20 @@ impl ChatGlass {
         Self::pack(surfaces, session_cards, transcript.len().saturating_add(foreground.len()), raised, sidebar_lens)
     }
 
-    pub(super) fn with_body_scopes(surfaces: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32, bool)],
+    pub(super) fn with_body_scopes(surfaces: &[ChatGlassSurface], dividers: &[ChatGlassSurface], foreground: &[(ChatGlassSurface, f32, bool)],
         session_cards: &[ChatGlassSurface], transcript: &[(ChatGlassSurface, f32, bool)],
     ) -> Result<Self, String> {
         let raised = transcript.iter().map(|&(s, z, body)|
             (s, if body { BODY_TRANSCRIPT_RAISED } else { TRANSCRIPT_RAISED }, Some(z)))
             .chain(foreground.iter().map(|&(s, z, body)| (s, if body { BODY_RAISED } else { FOREGROUND }, Some(z))));
-        Self::pack(surfaces, session_cards, transcript.len().saturating_add(foreground.len()), raised, None)
+        let extra = dividers.iter().map(|&s| (s, DIVIDER, None)).chain(raised);
+        Self::pack(surfaces, session_cards, dividers.len() + transcript.len() + foreground.len(), extra, None)
     }
 
-    fn pack(surfaces: &[ChatGlassSurface], session_cards: &[ChatGlassSurface], raised_len: usize,
-        raised: impl Iterator<Item = (ChatGlassSurface, f32, Option<f32>)>, sidebar_lens: Option<ChatGlassSurface>,
+    fn pack(surfaces: &[ChatGlassSurface], session_cards: &[ChatGlassSurface], extra_len: usize,
+        extra: impl Iterator<Item = (ChatGlassSurface, f32, Option<f32>)>, sidebar_lens: Option<ChatGlassSurface>,
     ) -> Result<Self, String> {
-        let count = [surfaces.len(), session_cards.len(), raised_len, sidebar_lens.is_some() as usize]
+        let count = [surfaces.len(), session_cards.len(), extra_len, sidebar_lens.is_some() as usize]
             .into_iter().fold(0usize, usize::saturating_add);
         if count > MAX_SURFACES {
             return Err(format!("chat glass accepts at most {MAX_SURFACES} measured surfaces"));
@@ -97,7 +99,7 @@ impl ChatGlass {
         // Cards sit behind ordinary surfaces (including bubbles) and menus.
         for (input, kind, front_z) in session_cards.iter().copied().map(|s| (s, SESSION_CARD, None))
             .chain(surfaces.iter().copied().map(|s| (s, ROUNDED, None)))
-            .chain(raised)
+            .chain(extra)
             .chain(sidebar_lens.map(|s| (s, MOUNTED, None))) {
             if let Some(z) = front_z {
                 if !z.is_finite() || z <= scene::GLASS_FRONT_Z || z >= 2.5 {
@@ -155,14 +157,18 @@ impl ChatGlass {
                 // A compact mounted lens has a small physical shoulder. Using
                 // the parent panel's wide roll tilts several pixels away from
                 // the lamp and shadows its return on the surrounding rail.
-                let half_z = (half[0] * MOUNTED_HALF_Z_PER_RADIUS).min(MOUNTED_MAX_HALF_Z);
+                let half_z = (half[0] * COMPACT_THICKNESS_RATIO).min(MOUNTED_MAX_HALF_Z);
                 (MOUNTED_REAR_Z + half_z, half_z, half[0] * MOUNTED_ROLL_PER_RADIUS)
             } else if let Some(front) = front_z {
                 let half_z = MOUNTED_MAX_HALF_Z.min(half[0]).min(half[1])
                     .min((front - scene::GLASS_FRONT_Z) * 0.5);
                 (front - half_z, half_z, corner)
             } else {
-                let half_z = scene::GLASS_FULL_THICKNESS * 0.5;
+                // Keep the front seat and thickness while chat_shape stretches
+                // the bevel laterally, leaving at least half the strip flat.
+                let half_z = if kind == DIVIDER {
+                    half[0].min(half[1]) * COMPACT_THICKNESS_RATIO
+                } else { scene::GLASS_FULL_THICKNESS * 0.5 };
                 let profile = if kind == SESSION_CARD { card_cut } else { corner };
                 (scene::GLASS_FRONT_Z - half_z, half_z, profile)
             };
@@ -179,7 +185,7 @@ impl ChatGlass {
 
     // The surviving raised slabs and mounted lens form a paint-ordered suffix.
     pub(super) fn foreground_start(&self) -> u32 {
-        self.patches.partition_point(|p| p.half[3] == ROUNDED || p.half[3] == SESSION_CARD) as u32
+        self.patches.partition_point(|p| matches!(p.half[3], ROUNDED | SESSION_CARD | DIVIDER)) as u32
     }
 
     pub(super) fn has_popup_replay_tail(&self) -> bool {
@@ -220,6 +226,26 @@ mod tests {
         assert_eq!(ChatGlass::new(&[whole; MAX_SURFACES], None).unwrap().count() as usize, MAX_SURFACES);
         assert!(ChatGlass::new(&[whole; MAX_SURFACES + 1], None).is_err());
         assert!(ChatGlass::new(&[ChatGlassSurface { clip: [1.0, 0.0, -1.0, 1.0], ..whole }], None).is_err());
+    }
+
+    #[test]
+    fn divider_uses_compact_section_on_the_shared_base_plane() {
+        let surface = GlassSurface { x: 10., y: 4., width: 16., height: 52., viewport_width: 100., viewport_height: 60., corner_radius: 1.5 };
+        let strip = ChatGlassSurface { surface, clip: [0., 0., 100., 60.] };
+        let list = ChatGlass::with_body_scopes(&[strip], &[strip], &[(strip, 0.62, false)], &[], &[]).unwrap();
+        assert_eq!(list.foreground_start(), 2);
+        assert_eq!(list.patches[1].half[3], DIVIDER);
+        assert_eq!(list.optical_layers()[0], list.optical_layers()[1]);
+        let [base, divider] = [list.patches[0], list.patches[1]];
+        assert_eq!(base.half[2], scene::GLASS_FULL_THICKNESS * 0.5);
+        assert_eq!(base.center[..2], divider.center[..2]);
+        assert_eq!(base.center[3], divider.center[3]);
+        assert!((2. * divider.half[2] * surface.viewport_height - 4.).abs() < 1.0e-5);
+        let horizontal = ChatGlassSurface { surface: GlassSurface { width: 52., height: 14., ..surface }, ..strip };
+        let list = ChatGlass::with_body_scopes(&[], &[horizontal], &[], &[], &[]).unwrap();
+        let divider = list.patches[0];
+        assert_eq!(divider.center[2] + divider.half[2], scene::GLASS_FRONT_Z);
+        assert!((2. * divider.half[2] * surface.viewport_height - 3.5).abs() < 1.0e-5);
     }
 
     #[test]

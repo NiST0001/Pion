@@ -153,7 +153,7 @@ export interface VerificationCommand {
   args: string[]
   cwd: string
   source: string
-  timeoutMs: number
+  timeoutMs?: number
 }
 
 export interface VerificationPlan {

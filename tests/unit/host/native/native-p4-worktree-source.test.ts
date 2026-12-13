@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import { BackendPool } from '../../../../src/main/agent/backend-pool'
@@ -10,8 +9,6 @@ function harness() {
   const rules = { read: 'allow', write: 'ask', shell: 'ask', network: 'ask', external: 'ask' }
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
     backendPool: new BackendPool(),
-    nativeGitMutationScope: new AsyncLocalStorage<object>(), nativeGitReservedBackends: new WeakMap(),
-    sessionOperationsInFlight: 0,
     toolPermissionStore: { getPolicySnapshot: vi.fn(() => ({ rules })), load: vi.fn(() => { throw new Error('unexpected load') }) },
     runStore: { hasUnsettledCwdRuns: vi.fn(() => false), hasUnsettledSessionRuns: vi.fn(() => false) },
     getProjectTrust: vi.fn(() => ({ decision: 'trusted' })),
@@ -31,7 +28,7 @@ describe('native worktree pure source admission (source only)', () => {
     expect(bridge.ensureActiveBackend).not.toHaveBeenCalled()
     expect(bridge.toolPermissionStore.load).not.toHaveBeenCalled()
   })
-  it('allows loaded ask policy only after trust and actual all-backend idle', () => {
+  it('requires trust and ignores unrelated backend activity for a loaded ask policy', () => {
     const { bridge } = harness()
     expect(() => bridge.assertNativeGitMutationReady('/fixture/project')).not.toThrow()
     bridge.getProjectTrust.mockReturnValue({ decision: 'untrusted' })
@@ -39,12 +36,12 @@ describe('native worktree pure source admission (source only)', () => {
     bridge.getProjectTrust.mockReturnValue({ decision: 'trusted' })
     bridge.backendPool.add({ key: 'background', cwd: '/fixture/other', phase: 'running',
       pendingRunIds: [], promptDispatch: {} } as unknown as BackendRecord)
-    expect(() => bridge.assertNativeGitMutationReady('/fixture/project')).toThrow('all backends')
+    expect(() => bridge.assertNativeGitMutationReady('/fixture/project')).not.toThrow()
   })
-  it.each(['sessionOperationsInFlight', 'providerMutationInFlight', 'stopping'])('holds %s admission', field => {
+  it.each(['hostServicesClosing', 'stopping'])('rejects Git mutation during %s', field => {
     const { bridge } = harness()
-    bridge[field] = 1
-    expect(() => bridge.assertNativeGitMutationReady('/fixture/project')).toThrow('lifecycle idle')
+    bridge[field] = true
+    expect(() => bridge.assertNativeGitMutationReady('/fixture/project')).toThrow('宿主正在关闭')
   })
   it('keeps legacy helpers disabled without actual filesystem instrumentation', () => {
     const { bridge } = harness()

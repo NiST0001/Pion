@@ -262,11 +262,17 @@ describe('subagent display bridge (no SDK sessions or process launches)', () => 
     expect(h.forbidden).not.toHaveBeenCalled()
   })
 
-  it('rejects other owners and invalid bounded identifiers without SDK calls', () => {
+  it('rejects other owners and reads long exact child IDs without SDK calls', () => {
     const h = fixture()
     expect(() => h.bridge.getSubagentSessions(8)).toThrow('所属主窗口')
     expect(() => h.bridge.getSubagentSession('child', 'backend', 8)).toThrow('所属主窗口')
-    for (const id of ['', 'a'.repeat(257), 'a\0b']) expect(() => h.bridge.getSubagentSession(id, 'backend', 7)).toThrow('标识无效')
+    expect(() => h.bridge.getSubagentSession('', 'backend', 7)).toThrow('标识无效')
+    const id = 'a'.repeat(257)
+    h.emit(h.packet({ id }))
+    const backendId = h.backend.liveState!.backendId
+    expect(h.bridge.getSubagentSession(id, backendId, 7)?.id).toBe(id)
+    expect(h.bridge.getSubagentSession(id.slice(1), backendId, 7)).toBeNull()
+    expect(h.bridge.getSubagentSession('a\0b', backendId, 7)).toBeNull()
     expect(h.forbidden).not.toHaveBeenCalled()
   })
   it('fences replaced clients, evicted backends and history mutation', () => {

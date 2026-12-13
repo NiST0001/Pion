@@ -15,7 +15,7 @@ async function fixture(initial: any[] = []) {
   const publishNativeTasks = vi.fn(async (snapshot: any) => { cache = snapshot })
   const receipts = createNativeTaskReceipts({ runtimeId: 'runtime', isCurrent: () => current,
     channel: { publishNativeTasks, beginExecution: vi.fn(), endExecution: vi.fn(), getQuestionSettings: vi.fn(), retire() {}, async shutdown() {} } })
-  const appendEntry = vi.fn((customType: string, data: any) => { entries.push({ id: String(entries.length + 1), type: 'custom', customType, data }) })
+  const appendEntry = vi.fn((customType: string, data: any) => { entries.push({ id: String(entries.length + 1), parentId: manager.getLeafId(), type: 'custom', customType, data }) })
   await receipts.extension({
     on: (name: string, handler: any) => { handlers.set(name, handler) },
     registerTool: (definition: any) => { tool = definition },
@@ -90,14 +90,42 @@ describe('owned native task producer', () => {
     expect(h.publishNativeTasks.mock.calls.every(([value]) => value === null)).toBe(true)
   })
 
-  it('clears authority before an invalid snapshot rather than retaining stale tasks', async () => {
+  it('publishes complete long titles after a previous projection failure', async () => {
     const h = await fixture()
     await h.handlers.get('session_start')!({}, { sessionManager: h.manager })
-    const result = await h.tool.execute('call', { action: 'create', subject: 'x'.repeat(4097) }, undefined, undefined, { sessionManager: h.manager })
-    expect(result.details.tasks[0].subject).toHaveLength(4097)
-    expect(h.appendEntry).toHaveBeenCalledTimes(1)
+    const publish = h.publishNativeTasks.getMockImplementation()!
+    let unavailable = true
+    h.publishNativeTasks.mockImplementation(async snapshot => {
+      if (snapshot && unavailable) throw new Error('temporary observation failure')
+      await publish(snapshot)
+    })
+    const ctx = { sessionManager: h.manager }
+    await h.tool.execute('call', { action: 'create', subject: 'first' }, undefined, undefined, ctx)
     expect(h.cache()).toBeNull()
-    expect(h.publishNativeTasks.mock.calls.at(-1)?.[0]).toBeNull()
+    unavailable = false
+    const subject = 'x'.repeat(4097)
+    await h.tool.execute('next', { action: 'update', id: 1, subject }, undefined, undefined, ctx)
+    expect(h.appendEntry).toHaveBeenCalledTimes(2)
+    expect(h.cache().tasks[0].title).toBe(subject)
+  })
+
+  it('does not revoke a newer append when a prior publication settles late', async () => {
+    const h = await fixture()
+    const ctx = { sessionManager: h.manager }
+    let reject!: (error: Error) => void, start!: () => void
+    const started = new Promise<void>(resolve => { start = resolve })
+    const old = new Promise<void>((_, fail) => { reject = fail })
+    const publish = h.publishNativeTasks.getMockImplementation()!
+    h.publishNativeTasks.mockImplementation(async snapshot => {
+      if (snapshot?.leafId === '1') { start(); return old }
+      await publish(snapshot)
+    })
+    const first = h.tool.execute('first', { action: 'create', subject: 'first' }, undefined, undefined, ctx)
+    await started
+    await h.tool.execute('second', { action: 'update', id: 1, subject: 'second' }, undefined, undefined, ctx)
+    reject(new Error('late failure'))
+    await first
+    expect(h.cache()).toMatchObject({ leafId: '2', tasks: [{ title: 'second' }] })
   })
 
   it('requires the actual successful append object rather than matching snapshot fields', async () => {
@@ -148,7 +176,14 @@ describe('owned native task producer', () => {
     const update = await h.tool.execute('update', { action: 'update', id: 1, subject: 'Committed update' }, undefined, undefined, { sessionManager: h.manager })
     expect(update.details.tasks[0].subject).toBe('Committed update')
     expect(h.appendEntry).toHaveBeenCalledTimes(1)
-    expect(h.publishNativeTasks.mock.calls.every(([snapshot]) => snapshot === null)).toBe(true)
+    expect(h.publishNativeTasks.mock.calls.filter(([value]) => value !== null)).toMatchObject([
+      [{ leafId: '2', tasks: [{ title: 'Committed update' }] }]
+    ])
+    expect(h.publishNativeTasks.mock.calls.at(-1)?.[0]).toBeNull()
+    expect(h.cache()).toBeNull()
+    h.publishNativeTasks.mockResolvedValue(undefined)
+    await h.tool.execute('update', { action: 'update', id: 1, subject: 'Next' }, undefined, undefined, { sessionManager: h.manager })
+    expect(h.publishNativeTasks.mock.calls.at(-1)?.[0]).toMatchObject({ leafId: '3', tasks: [{ title: 'Next' }] })
   })
 
   it('preserves actual append errors and preexisting data even if revocation fails', async () => {

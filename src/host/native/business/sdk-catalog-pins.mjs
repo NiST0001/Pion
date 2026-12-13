@@ -21,6 +21,19 @@ const pins = new Map(Object.entries({
       'providers/model-schema.js': 'cab7de29fa76728a436979e228c41e8c6abce999477f2c98fa7e2c97b6ef3cf7'
     }
   },
+  '1.10.0': {
+    coding: {
+      'core/model-config.js': 'f03200776dbefa9171da850724e2e2eb20d865768feb0cb3f5b9e5f3260d13fe',
+      'core/provider-composer.js': 'b12d8250a2cc2b7da2690ba5de590eaed130b260e14875280143f1a60f81aee2',
+      'core/pi-ai-schemas.js': '1bb7c31c57b5af6282b406679c5bc2b10f1d5009b62491fb72f3c069cec98874',
+      ...commonCoding
+    },
+    ai: {
+      'providers/all.js': 'e1f34813a8a47dd0f56a8cacd33fdb270b38a31bb47d92600f4283e75e382ba7',
+      'providers/compat-schema.js': '0d2552e22645dc970ce723f00c4e970f5ee3aff77122cbbbb0451680dbb45f6b',
+      'providers/model-schema.js': 'cb185ea62592e67a5bd0f3439e2c4c512786697351901d42c988310ac863f870'
+    }
+  },
   '1.5.2': {
     coding: {
       'core/model-config.js': 'f03200776dbefa9171da850724e2e2eb20d865768feb0cb3f5b9e5f3260d13fe',

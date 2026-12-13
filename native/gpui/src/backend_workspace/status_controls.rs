@@ -7,7 +7,7 @@ fn mode_change(shown: Option<ConversationMode>, current: Option<ConversationMode
     shown == current && current != Some(target)
 }
 
-fn yolo_target(shown: Option<bool>, current: Option<bool>) -> Option<bool> {
+fn switch_target(shown: Option<bool>, current: Option<bool>) -> Option<bool> {
     shown.filter(|value| Some(*value) == current).map(|enabled| !enabled)
 }
 
@@ -28,9 +28,8 @@ impl Workspace {
         })
     }
 
-    fn status_mode_selection(&self, _cx: &App) -> Option<&Selection> {
-        self.model_selection().filter(|selection|
-            !self.models.pending_at(selection.revision))
+    pub(super) fn can_change_mode(&self, selection: &Selection) -> bool {
+        self.chat.status_can_mode() && !(self.models.apply_pending() && self.models.pending_at(selection.revision))
     }
 
     fn status_picker_admission(&self, selection: &Selection, navigation: &CommandNavigation) -> Option<PickerAdmission> {
@@ -43,11 +42,11 @@ impl Workspace {
         } else { None }
     }
 
-    pub(super) fn status_control_admission(&self, route: &str, _freeze_draft: bool, cx: &App) -> (bool, bool, bool, bool) {
+    pub(super) fn status_control_admission(&self, route: &str) -> (bool, bool, bool, bool) {
         let Some(selection) = self.status_selection(route) else {
             return (false, false, false, false);
         };
-        let can_mode = self.status_mode_selection(cx) == Some(selection) && self.chat.status_can_mode();
+        let can_mode = self.can_change_mode(selection);
         let can_model = self.status_picker_admission(selection, &picker_navigation(SessionControl::Model)).is_some();
         let can_think = self.status_picker_admission(selection, &picker_navigation(SessionControl::Thinking)).is_some();
         let can_yolo = can_mode && self.chat.current_yolo().is_some();
@@ -70,22 +69,25 @@ impl Workspace {
         }).cloned() else { return; };
         let navigation = match request.control {
             SessionControl::Model | SessionControl::Thinking => picker_navigation(request.control),
-            SessionControl::Yolo => {
+            SessionControl::Yolo | SessionControl::Subagents => {
+                let subagents = request.control == SessionControl::Subagents;
                 let Some(mode) = request.mode.filter(|mode| self.chat.current_mode() == Some(*mode)) else { return; };
-                let Some(enabled) = yolo_target(request.yolo, self.chat.current_yolo()) else { return; };
-                if self.status_mode_selection(cx) != Some(&selection)
-                    || !self.chat.status_can_mode() || selection.target.session_path.is_none()
+                let target = if subagents {
+                    if !self.chat.can_toggle_subagents() { return; }
+                    switch_target(request.subagents, self.chat.status_subagents())
+                } else { switch_target(request.yolo, self.chat.current_yolo()) };
+                let Some(enabled) = target else { return; };
+                if !self.can_change_mode(&selection) || selection.target.session_path.is_none()
                     || content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
                 self.retire_command_display();
                 self.retire_inline_references(cx);
-                self.status_yolo_target(selection, mode, enabled, content, window, cx);
+                self.status_switch_target(subagents, selection, mode, enabled, content, window, cx);
                 return;
             }
             SessionControl::Build | SessionControl::Plan => {
                 let target = if request.control == SessionControl::Plan { ConversationMode::Plan } else { ConversationMode::Build };
                 let current = self.chat.current_mode();
-                if self.status_mode_selection(cx) != Some(&selection)
-                    || !self.chat.status_can_mode() || !mode_change(request.mode, current, target) { return; }
+                if !self.can_change_mode(&selection) || !mode_change(request.mode, current, target) { return; }
                 let live = if selection.target.session_path.is_some() {
                     let Some(current) = current else { return; };
                     Some(current)

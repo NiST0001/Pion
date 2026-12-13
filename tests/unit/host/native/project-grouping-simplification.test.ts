@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ProjectStore } from '../../../../src/main/projects'
 import type { ProjectWorktreeRegistry } from '../../../../src/main/git'
+import { createNativeP4Destinations } from '../../../../src/host/native/business/destinations'
 import { readCatalogWorktrees } from '../../../../src/host/native/conversation/workspace'
 import { withReadonlyGitRunner } from '../../../../src/main/git/process'
 
@@ -49,6 +50,42 @@ describe('catalog Git facts', () => {
       expect(runner).toHaveBeenCalledTimes(2)
     } finally {
       await store.shutdown()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('shares destination membership, skips unrelated Git probes and retires captures on mutation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pion-destinations-'))
+    const projects = new ProjectStore(directory)
+    try {
+      await projects.touch('/first')
+      await projects.touch('/second')
+      const capture = vi.spyOn(projects, 'captureNativeProjects')
+      const listWorktrees = vi.fn(async (cwd: string) => {
+        if (cwd === '/second') throw new Error('offline')
+        return [{ name: 'topic', cwd: '/external/topic', isMain: false }]
+      })
+      const destinations = createNativeP4Destinations({ projects, listWorktrees })
+      const guard = () => {}
+      const direct = await destinations.capture('/second', guard)
+      expect(listWorktrees).not.toHaveBeenCalled()
+      const branch = await destinations.capture('/external/topic', guard)
+      expect(listWorktrees).toHaveBeenCalledExactlyOnceWith('/first')
+      capture.mockClear()
+      expect(await destinations.list(guard)).toEqual([
+        { cwd: '/first', title: 'first' }, { cwd: '/external/topic', title: 'first · topic' },
+        { cwd: '/second', title: 'second' }
+      ])
+      expect(capture).toHaveBeenCalledTimes(1)
+      await expect(destinations.capture('/unknown', guard)).rejects.toThrow(/absent/)
+      const removal = projects.remove('/second')
+      expect(direct).toThrow(/membership retired/)
+      expect(branch).toThrow(/membership retired/)
+      await removal
+      listWorktrees.mockImplementationOnce(async () => { await projects.remove('/first'); throw new Error('offline') })
+      await expect(destinations.list(guard)).rejects.toThrow(/membership retired/)
+    } finally {
+      await projects.shutdown()
       await rm(directory, { recursive: true, force: true })
     }
   })

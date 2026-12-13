@@ -1,4 +1,4 @@
-/** Pure, bounded parent-tool projection. Never retain child bodies, usage or raw args. */
+/** Parent-tool display fields only. Never retain child bodies, usage or raw args. */
 export interface SubagentBatchTask {
   index: number
   name: string
@@ -52,29 +52,28 @@ export function projectSubagentBatchResult(
   if ((!explicit || batch?.version === 1) && Array.isArray(tasks) && tasks.length > 0
     && (!known || tasks.length === known.tasks.length)) {
     const projected: SubagentBatchTask[] = []
+    const names = known && new Map(known.tasks.map(row => [row.index, row.name]))
     for (let position = 0; position < tasks.length; position++) {
       const task = record(tasks[position])
       const index = legacy ? position : task?.index
       const name = task?.name, status = task?.status
       const text = legacy ? task?.text : task?.summary
       if (!Number.isInteger(index) || (index as number) < 0 || (index as number) >= tasks.length
-        || projected.some((row) => row.index === index) || !validName(name)
+        || projected[index as number] !== undefined || !validName(name)
         || typeof status !== 'string' || !statuses.has(status)
         || (legacy && !['completed', 'failed', 'aborted'].includes(status))
         || (text !== undefined && typeof text !== 'string')
         || (task?.summaryTruncated !== undefined && typeof task.summaryTruncated !== 'boolean')
-        || (known && !known.tasks.some((row) => row.index === index && row.name === name))) {
+        || (names && names.get(index as number) !== name)) {
         projected.length = 0
         break
       }
       const row: SubagentBatchTask = { index: index as number, name, status: status as SubagentBatchTask['status'] }
-      if (typeof text === 'string') {
-        row.summary = text
-        if (task?.summaryTruncated === true) row.summaryTruncated = true
-      } else if (task?.summaryTruncated === true) row.summaryTruncated = true
-      projected.push(row)
+      if (typeof text === 'string') row.summary = text
+      if (task?.summaryTruncated === true) row.summaryTruncated = true
+      projected[row.index] = row
     }
-    if (projected.length === tasks.length) next = { version: 1, tasks: projected.sort((a, b) => a.index - b.index) }
+    if (projected.length === tasks.length) next = { version: 1, tasks: projected }
   }
   if (!next) next = final && known
     ? { version: 1, tasks: known.tasks.map(({ index, name }) => ({ index, name, status: 'unknown' })) }

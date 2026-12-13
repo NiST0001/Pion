@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import * as files from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
@@ -17,10 +17,13 @@ vi.mock('node:fs/promises', async importOriginal => {
 let realOpen: typeof files.open
 const roots: string[] = []
 beforeEach(async () => {
+  const root = mkdtempSync(join(tmpdir(), 'pion-fork-agent-')); roots.push(root)
+  vi.stubEnv('PI_CODING_AGENT_DIR', root)
   realOpen = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).open
   vi.mocked(files.open).mockReset().mockImplementation(realOpen)
 })
 afterEach(() => {
+  vi.unstubAllEnvs()
   vi.restoreAllMocks()
   vi.mocked(files.open).mockReset()
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
@@ -44,7 +47,6 @@ function source(settings = false, assistant = false) {
 function bridge() {
   const host: AgentBridge = Object.create(AgentBridge.prototype)
   const facts = new Set<SessionPublicationFact>()
-  const quarantined = new Set<string>()
   const captureForkUsage = vi.fn(async (_source: string, _child: string) => {})
   const rememberTranscriptModel = vi.fn(async (_path: string) => {})
   // Keep private fixture state in external typed references; intersecting the
@@ -52,12 +54,11 @@ function bridge() {
   const state = {
     sessionSelectionGeneration: 0, stopInFlight: false, sessionManagers: new Map<string, SessionManager>(),
     sessionManagerSignatures: new Map<string, string>(), sessionPublicationFacts: facts,
-    quarantinedSessionPaths: quarantined, assertHistoryAvailable: vi.fn(), assertSessionLoadAllowed: vi.fn(),
-    assertSessionNotQuarantined: vi.fn(), resolveListedSession: async (path: string) => path,
+    assertHistoryAvailable: vi.fn(), assertSessionLoadAllowed: vi.fn(),
     captureForkUsage, rememberTranscriptModel
   }
   for (const [key, value] of Object.entries(state)) Reflect.set(host, key, value)
-  return { host, facts, quarantined, captureForkUsage, rememberTranscriptModel }
+  return { host, facts, captureForkUsage, rememberTranscriptModel }
 }
 function metadataBranch(manager: SessionManager, first: string) {
   const parentId = manager.getEntry(first)!.parentId
@@ -73,6 +74,7 @@ function hooks(manager: SessionManager) {
     committed: path => { expect(events[0]).toBe('before'); expect(existsSync(path!)).toBe(true); events.push('committed') },
     realTarget: target => {
       const lines = readFileSync(target.sessionPath!, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+      expect(dirname(target.sessionPath!)).toBe(dirname(manager.getSessionFile()!))
       expect(lines[0].id).toBe(target.sessionId)
       expect(basename(target.sessionPath!)).toMatch(new RegExp(`_${target.sessionId}\\.jsonl$`))
       events.push('target')
@@ -198,13 +200,18 @@ describe.skipIf(process.platform === 'win32')('real SDK branch snapshot publicat
       return handle
     })
     try {
-      await expect(publishSessionChild(manager, () => {
+      const result = publishSessionChild(manager, () => {
         manager.createBranchedSession(manager.getLeafId()!)
         return manager
       }, { assertCurrent() { if (retired) throw failure }, beforeMutation() {},
-        retain(value) { fact = value }, published, committed })).rejects.toMatchObject({
-          message: expect.stringContaining('分支已创建'), cause: failure
-        })
+        retain(value) { fact = value }, published, committed })
+      if (failureAt === 'owner') await expect(result).rejects.toMatchObject({
+        message: expect.stringContaining('分支已创建'), cause: failure
+      })
+      else {
+        await expect(result).resolves.toMatchObject({ manager })
+        expect(fact!.warning).toContain(failureAt)
+      }
       expect(published).toHaveBeenCalledOnce()
       expect(fact!.published).toBe(true)
       expect(fact!.durable).toBe(failureAt === 'owner' ? true : undefined)
@@ -221,7 +228,7 @@ describe.skipIf(process.platform === 'win32')('real SDK branch snapshot publicat
         await expect(fact!.targetClose).resolves.toBeUndefined()
         await expect(fact!.directoryClose).resolves.toBeUndefined()
       } else {
-        expect(committed).not.toHaveBeenCalled()
+        expect(committed).toHaveBeenCalledExactlyOnceWith(fact!.path)
         expect(fact!.durability).toBeUndefined()
       }
       if (failureAt === 'target-close') {
@@ -259,7 +266,7 @@ describe.skipIf(process.platform === 'win32')('real SDK branch snapshot publicat
 
   it('captures usage and private publication evidence before a later native owner rejection', async () => {
     const { manager, path } = source(false, true)
-    const { host, facts, quarantined, captureForkUsage } = bridge()
+    const { host, facts, captureForkUsage } = bridge()
     const { intent, events } = hooks(manager)
     let evidence: Parameters<NonNullable<NativeP4SessionCoreHooks['published']>>[0] | undefined
     intent.published = actual => {
@@ -276,13 +283,10 @@ describe.skipIf(process.platform === 'win32')('real SDK branch snapshot publicat
     expect(fact).toMatchObject({ published: true, durable: true, path: evidence!.path,
       evidence: { durability: 'file-and-directory-synced', header: evidence!.header } })
     for (const key of ['source', 'target', 'stage', 'directory', 'temporary'] as const) expect(fact[key]).toBeUndefined()
-    expect(quarantined.has(evidence!.path)).toBe(true)
-    expect(quarantined.has(path)).toBe(true)
+    // The existing owner lost adoption; the source and child remain independently readable.
+    expect(SessionManager.open(path).getSessionId()).toBe(intent.source.sessionId)
+    expect(SessionManager.open(evidence!.path).getSessionId()).toBe(evidence!.header.id)
     expect(Reflect.get(host, 'sessionManagers').has(evidence!.path)).toBe(false)
-    expect(Reflect.get(host, 'sessionManagers').has(path)).toBe(false)
-    const assertNotQuarantined = Reflect.get(AgentBridge.prototype, 'assertSessionNotQuarantined')
-    expect(() => assertNotQuarantined.call(host, evidence!.path)).toThrow('无法确认旧 Agent 已退出')
-    expect(() => assertNotQuarantined.call(host, path)).toThrow('无法确认旧 Agent 已退出')
   })
 
   it('keeps a collision intact and retains the original child fact', async () => {
@@ -312,7 +316,7 @@ describe.skipIf(process.platform === 'win32')('real SDK branch snapshot publicat
     let retired = false
     let inode: number | undefined
     const published = vi.fn(), committed = vi.fn()
-    await expect(publishSessionChild(manager, () => {
+    const operation = publishSessionChild(manager, () => {
       if (existing) {
         manager.createBranchedSession(first)
         inode = statSync(manager.getSessionFile()!).ino
@@ -321,12 +325,17 @@ describe.skipIf(process.platform === 'win32')('real SDK branch snapshot publicat
       else writeFileSync(path, readFileSync(path, 'utf8') + '\n')
       return manager
     }, { assertCurrent() { if (retired) throw new Error('retired') }, beforeMutation() {},
-      retain(value) { fact = value }, published, committed })).rejects.toThrow('分支已创建')
+      retain(value) { fact = value }, published, committed })
+    if (change === 'owner') await expect(operation).rejects.toThrow('分支已创建')
+    else {
+      await expect(operation).resolves.toMatchObject({ manager })
+      expect(readFileSync(path, 'utf8').endsWith('\n\n')).toBe(true)
+    }
     expect(fact!.child).toBe(manager)
     expect(fact!.path).toBe(manager.getSessionFile())
-    expect(existsSync(fact!.path!)).toBe(existing)
+    const physicallyCommitted = existing || change === 'parent'
+    expect(existsSync(fact!.path!)).toBe(physicallyCommitted)
     expect(existsSync(path)).toBe(true)
-    const physicallyCommitted = existing && change === 'owner'
     expect(fact!.durable).toBe(physicallyCommitted ? true : undefined)
     if (physicallyCommitted) {
       expect(committed).toHaveBeenCalledExactlyOnceWith(fact!.path)
@@ -336,12 +345,12 @@ describe.skipIf(process.platform === 'win32')('real SDK branch snapshot publicat
       expect(fact!.durability).toBeUndefined()
     }
     for (const key of ['source', 'target', 'stage', 'directory'] as const) expect(fact![key]).toBeUndefined()
-    if (existing) {
+    if (physicallyCommitted) {
       expect(published).toHaveBeenCalledOnce()
       expect(fact!.published).toBe(true)
-      expect(fact!.evidence).toMatchObject({ origin: 'sdk-existing', path: fact!.path,
+      expect(fact!.evidence).toMatchObject({ origin: existing ? 'sdk-existing' : 'host-link', path: fact!.path,
         header: { id: manager.getSessionId(), parentSession: path } })
-      expect(statSync(fact!.path!).ino).toBe(inode)
+      if (existing) expect(statSync(fact!.path!).ino).toBe(inode)
       expect(SessionManager.open(fact!.path!).getEntries()).toEqual(manager.getEntries())
     } else {
       expect(published).not.toHaveBeenCalled()

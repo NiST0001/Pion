@@ -377,10 +377,10 @@ impl SidebarView {
                     }
                 } else if let Some(wash) = frame.group_wash {
                     if gain > 0. {
-                        let ink = rgb(0xd4c9bb);
+                        let ink = rgb(crate::theme::WHITE);
                         window.paint_quad(fill(wash, linear_gradient(90.,
-                            linear_color_stop(ink.opacity(0.16 * gain), 0.),
-                            linear_color_stop(ink.opacity(0.), 1.))));
+                            linear_color_stop(ink.opacity(0.13 * gain), 0.),
+                            linear_color_stop(ink.opacity(0.), 1.))).corner_radii(px(8.)));
                     }
                 } else {
                     paint_session_wash(window, slot, gain, selected_mix);
@@ -430,10 +430,10 @@ fn mouse_hover_allowed(window: &Window, cx: &App) -> bool {
 // fixed row bounds so an entering scroll clip never moves the gradient.
 fn group_hover_wash(slot: Bounds<Pixels>, inset: f32) -> Bounds<Pixels> {
     let left = px((inset - 4.).max(0.)).min(slot.size.width);
-    let height = slot.size.height.min(px(28.));
+    let height = slot.size.height.min(px(34.));
     bounds(
         point(slot.left() + left, slot.center().y - height / 2.),
-        size((slot.size.width - left).min(px(120.)), height),
+        size((slot.size.width - left).min(px(208.)), height),
     )
 }
 
@@ -509,9 +509,9 @@ mod tests {
     fn group_hover_is_inset_centered_and_bounded_at_rail_width() {
         let slot = bounds(point(px(10.), px(20.)), size(px(117.), px(52.)));
         assert_eq!(group_hover_wash(slot, 16.),
-            bounds(point(px(22.), px(32.)), size(px(105.), px(28.))));
+            bounds(point(px(22.), px(29.)), size(px(105.), px(34.))));
         let wide = Bounds { size: size(px(416.), px(52.)), ..slot };
-        assert_eq!(group_hover_wash(wide, 16.).size.width, px(120.));
+        assert_eq!(group_hover_wash(wide, 16.).size.width, px(208.));
     }
 
     #[test]

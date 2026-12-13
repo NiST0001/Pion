@@ -10,11 +10,12 @@ pub const UI_GOLD_SRGB: u32 = 0xff9e40;
 
 const UI_LIGHT_GPU_LIMIT: f32 = 1.0e20;
 const UI_EMITTER_PLANE_Z: f32 = 0.495;
-const COMPOSER_CORNER_MAX_STANDOFF_PX: f32 = 120.0;
+// Shared with lens_mount.wgsl for corner brackets and the Oneiron topbar underline.
+const UI_LIGHT_MAX_STANDOFF_PX: f32 = 120.0;
 
-/// Shared corner bracket plane, halfway toward the UI plane with a logical-pixel rise cap.
+/// Shared finite-source bracket plane, halfway toward the UI plane with a logical-pixel rise cap.
 pub fn corner_light_plane(front: f32, viewport_height: f32) -> f32 {
-    let rise = (COMPOSER_CORNER_MAX_STANDOFF_PX / viewport_height)
+    let rise = (UI_LIGHT_MAX_STANDOFF_PX / viewport_height)
         .min(0.5 * (UI_EMITTER_PLANE_Z - front).max(0.));
     UI_EMITTER_PLANE_Z.min(front + rise)
 }
@@ -403,7 +404,7 @@ impl UiLight {
             UiLightShape::Segment { end, stroke } | UiLightShape::FadedSegment { end, stroke }
                 if end.into_iter().all(f32::is_finite) && stroke.is_finite() && stroke > 0.0 && end != self.center => {
                     let profile = if matches!(self.shape, UiLightShape::ComposerCorner { .. }) {
-                        -COMPOSER_CORNER_MAX_STANDOFF_PX / h
+                        -UI_LIGHT_MAX_STANDOFF_PX / h
                     } else if matches!(shape, UiLightShape::FadedSegment { .. }) { 1.0 } else { 0.0 };
                     (2.0, world(end), profile, stroke / h)
                 }
@@ -669,7 +670,7 @@ mod tests {
     #[test]
     #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
     fn film_band_vulkan() {
-        use crate::{glass_surface::{ChatGlassSurface, GlassSurface}, panel::{Control::*, DrawCommand, PanelDraw, PanelEdit, Rect},
+        use crate::{glass_surface::{ChatGlassSurface, GlassSurface}, panel::{Control::*, PanelEdit},
             renderer::{RenderOptions, Renderer}};
         const W: u32 = 512;
         const H: u32 = 256;
@@ -702,18 +703,9 @@ mod tests {
             }
         };
         let draw = |r: &mut Renderer, label: &str| {
-            let rendered = r.render_into(false, &PanelDraw::default(), 1.0, false, &target, &view);
+            let rendered = r.render_into(false, false, &view);
             if rendered.is_err() { finish(r); }
             rendered.unwrap();
-            if label == "overlay" {
-                let rect = Rect { x: 124.0, y: 116.0, width: 12.0, height: 12.0 };
-                let panel = PanelDraw { commands: vec![DrawCommand::Rect {
-                    bounds: rect, color: [1.0; 4], clip: rect,
-                }] };
-                let overlay = r.render_overlay(&view, &panel, 1.0);
-                finish(r);
-                overlay.unwrap();
-            }
             let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut copy = device.create_command_encoder(&Default::default());
             copy.copy_texture_to_buffer(wgpu::TexelCopyTextureInfo { texture: &target, mip_level: 0,
@@ -779,11 +771,6 @@ mod tests {
         }
         assert_eq!(r.set_ui_lights(&lamps), Ok(false));
         assert!(!r.needs_frame(false));
-        let overlay = draw(&mut r,"overlay");
-        for c in 0..3 {
-            assert_eq!(code(&overlay,130,121,c),255,"panel overlay covers the lamp");
-            assert_eq!(code(&overlay,110,121,c),code(&direct,110,121,c));
-        }
         // Split vs unsplit collinear polygon: no additive seam or pixel gap.
         assert_eq!(r.set_ui_lights(&[make(6150,a,c,gold), lamps[2]]), Ok(true));
         let whole = draw(&mut r,"whole");

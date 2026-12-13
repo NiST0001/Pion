@@ -235,6 +235,12 @@ impl Workspace {
         self.recovery_owner_event(event, exposed, content, window, cx);
         match event {
             OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
+                if *connection_epoch == self.chat.epoch() && channel == "pion:git-snapshot"
+                    && value["snapshot"]["root"].as_str() == view.read(cx).scope().target.as_ref().map(|t| t.cwd.as_str()) =>
+            {
+                view.read(cx).git().update(cx, |pane, _| pane.display_invalidated(*connection_epoch));
+            }
+            OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
                 if *connection_epoch == self.chat.epoch() && channel == "pion:verification-runs" =>
             {
                 view.update(cx, |workbench, cx| workbench.verification_runs(*connection_epoch, value, cx));

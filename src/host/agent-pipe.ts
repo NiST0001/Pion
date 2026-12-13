@@ -1,21 +1,20 @@
 import type { Readable, Writable } from 'node:stream'
 import { TextDecoder } from 'node:util'
-import { FrameDecoder, encodeFrame } from './frame-codec'
-import { openAgentService, type AgentService, type AgentServicePaths } from './agent-service'
+import { AGENT_FRAME_BYTES, FrameDecoder, encodeFrame, jsonChunkEnd } from './frame-codec'
+import { openAgentPipeService, type AgentServicePaths } from './agent-service'
 import { negotiateDesktopHello } from '../shared/desktop-protocol/handshake'
 import { AGENT_HELLO, AGENT_CACHED_DISPLAY_DOMAINS, AgentEventNotDispatchedError, AgentRequestParameterError, isAgentAccept, parseAgentRequest } from '../shared/desktop-protocol/agent'
 import { isDesktopShutdown } from '../shared/desktop-protocol/profile'
 import { agentReadOnlyMode, isAgentReadOnlyMethod } from './agent-read-only'
 import { nativeDisplayPayload, type NativeDisplaySuccessMethod } from './native/conversation/display-payload'
-import { historyImages } from './native/conversation/history-user-images'
-import { encodedHistoryIndexes, encodedHistoryPages, historyPublications, type HistoryPublication } from './native/conversation/history-transfer'
+import { currentHistoryImages, encodedHistoryIndexes, encodedHistoryPages, historyPublications, HistoryPublication } from './native/conversation/history-transfer'
 import { encodeHistoryEnvelope } from './native/conversation/history-encoding'
 import type { NativeHistoryPageResponse } from '../shared/desktop-protocol/native-history'
 import type { SessionInfo } from '../shared/types'
 import { NATIVE_DISPLAY_INVALIDATED, nativeDisplayInvalidationDomains } from '../shared/desktop-protocol/native-display-invalidation'
 import { IPC_EVENTS } from '../shared/ipc'
 
-export const AGENT_FRAME_BYTES = 1024 * 1024
+export { AGENT_FRAME_BYTES }
 const utf8 = new TextDecoder('utf-8', { fatal: true })
 const recoveryDomains = (channel: string) => nativeDisplayInvalidationDomains(channel) | (AGENT_CACHED_DISPLAY_DOMAINS[channel] ?? 0)
 
@@ -36,24 +35,7 @@ function* agentMessageChunks(binding: { kind: 'response-chunk'; id: number } | {
     const prefix = `${bindingJson},"sequence":${sequence},"done":`
     // false, data key, string quotes and closing brace; true saves one byte.
     const overhead = Buffer.byteLength(prefix) + 'false,"data":""}'.length
-    let end = offset, bytes = 0
-    while (end < json.length) {
-      const code = json.charCodeAt(end)
-      let width = 1, size: number
-      if (code === 0x22 || code === 0x5c) size = 2
-      else if (code < 0x20) size = code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6
-      else if (code < 0x80) size = 1
-      else if (code < 0x800) size = 2
-      else if (code >= 0xd800 && code <= 0xdfff) {
-        const next = json.charCodeAt(end + 1)
-        if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) { width = 2; size = 4 }
-        else size = 6 // JSON.stringify's well-formed lone-surrogate escape.
-      } else size = 3
-      const stop = end + width
-      if (overhead + bytes + size - (stop === json.length ? 1 : 0) > AGENT_FRAME_BYTES) break
-      bytes += size; end = stop
-    }
-    if (end === offset) throw new Error('Message chunk encoding failed')
+    const end = jsonChunkEnd(json, offset, AGENT_FRAME_BYTES - overhead)
     const encoded = Buffer.from(`${prefix}${end === json.length},"data":${JSON.stringify(json.slice(offset, end))}}`)
     yield encodeFrame(encoded, AGENT_FRAME_BYTES)
     offset = end; sequence++
@@ -98,14 +80,14 @@ function stateWithoutReplay(value: unknown) {
 /** One inherited byte stream. Requests run concurrently; publication is ordered.
  * The optional observer measures framed bytes held by this pipe, including its active write. */
 export async function serveAgentPipe(input: Readable, output: Writable, paths: AgentServicePaths,
-  openService: typeof openAgentService = openAgentService, observeOutputBytes?: (bytes: number) => void): Promise<void> {
+  openService: typeof openAgentPipeService = openAgentPipeService, observeOutputBytes?: (bytes: number) => void): Promise<void> {
   const readOnly = agentReadOnlyMode(paths.readOnly)
   paths = Object.freeze({ ...paths, readOnly })
   const decoder = new FrameDecoder(AGENT_FRAME_BYTES)
   let state: 'hello' | 'accept' | 'ready' | 'stopping' | 'finishing' | 'stopped' = 'hello'
   const isStopped = () => state === 'stopped'
   const canParse = () => state !== 'finishing' && !isStopped()
-  let service: AgentService | undefined
+  let service: Awaited<ReturnType<typeof openAgentPipeService>> | undefined
   let alive = true
   let responseChunks = false, eventChunks = false
   let lastId = 0, sequence = 0, dataBytes = 0, receiptBytes = 0
@@ -255,7 +237,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
       && value.value && typeof value.value === 'object' ? value.value : undefined
     const page = index ? undefined : history
     const displayMethod = index ? undefined : successfulMethod
-    const publication = history && historyPublications.get(history)
+    let publication = history && historyPublications.get(history)
     const rejectRead = (id: number) => {
       if (publication) publication.canReuse = false
       catalogPublished?.(false)
@@ -270,7 +252,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
     try {
       const encodedPage = page && encodedHistoryPages.get(page)
       const encoded = index && history ? encodedHistoryIndexes.get(history) : encodedPage
-      const check = page && historyImages(page)?.check
+      const check = page && currentHistoryImages(page)
       const plain = () => encoded && projectionFailureId !== undefined
         ? encodeHistoryEnvelope(projectionFailureId, encoded.plain) : serialize(value, displayMethod)
       let payload: Buffer | undefined
@@ -284,6 +266,11 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
         if (!payload || payload.byteLength > AGENT_FRAME_BYTES && !responseChunks) {
           if (publication) publication.canReuse = false
           payload = undefined
+        } else if (!publication && payload.byteLength > AGENT_FRAME_BYTES) {
+          // A legacy selected page has no transfer witness. Its image owner
+          // still has to cover each physical fragment of this one response.
+          publication = new HistoryPublication()
+          publication.accept(check)
         } else if (!publication) {
           const stripped = plain()
           // Keep only bounded projections and the private guard, never the original page.
@@ -293,7 +280,7 @@ export async function serveAgentPipe(input: Readable, output: Writable, paths: A
         }
       }
       payload ??= plain()
-      last = page && publication ? encodedPage?.last ?? (page as NativeHistoryPageResponse).transfer!.done : undefined
+      last = page && publication ? encodedPage?.last ?? (page as NativeHistoryPageResponse).transfer?.done : undefined
       if (payload.byteLength > AGENT_FRAME_BYTES && responseChunks && projectionFailureId !== undefined) {
         largePayload = payload
         frame = new Uint8Array()

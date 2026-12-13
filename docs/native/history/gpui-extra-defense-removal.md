@@ -1,5 +1,7 @@
 # GPUI 额外防御移除：完整103组接续
 
+本页记录原 103 组。后续会话、协议、媒体、业务及权限定向验证见[跨层清理接续](../audits/defensive-measures/cross-layer-cleanup.md)。
+
 ## 范围与源码结果
 
 用户要求清理原A–F全部103个审查分组；103为审查组织口径，组内可含多项政策。ComputerUse活源完全退出，无`optionalCuaMCP`替代。当前逐行删除／保留依据见[实账](../audits/defensive-measures/cleanup-status.md)，原[清单](../gpui-defensive-measures-inventory.md)与早期报告保持原快照。原35/44/3状态统计及早期跨文件交接已由后续实现替代。文档静态复核发现的C02权限说明解析裁剪也已移除，并将原截断测试改为核完整说明；全部103组沿当前源码收口。

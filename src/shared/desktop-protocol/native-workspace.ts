@@ -56,12 +56,17 @@ export function parseNativeWorkspaceParams<M extends NativeWorkspaceMethod>(
   method: M, input: unknown
 ): NativeWorkspaceParameters[M] {
   if (typeof input !== 'string') throw new Error('Invalid native workspace parameters')
-  const p: unknown = JSON.parse(input)
+  return validateNativeWorkspaceParams(method, JSON.parse(input))
+}
+
+export function validateNativeWorkspaceParams<M extends NativeWorkspaceMethod>(
+  method: M, p: unknown
+): NativeWorkspaceParameters[M] {
   if (method === 'project.catalog') {
     if (!fields(p, ['generation', 'offset']) || typeof p.generation !== 'number'
       || !Number.isSafeInteger(p.generation) || p.generation < 1 || typeof p.offset !== 'number'
       || !Number.isSafeInteger(p.offset) || p.offset < 0) throw new Error('Invalid project catalog parameters')
-    return p as unknown as NativeWorkspaceParameters[M]
+    return { generation: p.generation, offset: p.offset } as NativeWorkspaceParameters[M]
   }
   const worktrees = method === 'project.worktrees'
   if ((!worktrees && method !== 'project.list')
@@ -70,5 +75,5 @@ export function parseNativeWorkspaceParams<M extends NativeWorkspaceMethod>(
     || p.selectionRevision < 1 || (worktrees && !cwd(p.cwd))) {
     throw new Error('Invalid native workspace parameters')
   }
-  return p as unknown as NativeWorkspaceParameters[M]
+  return { selectionRevision: p.selectionRevision, ...(worktrees && { cwd: p.cwd }) } as NativeWorkspaceParameters[M]
 }

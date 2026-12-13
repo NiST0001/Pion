@@ -1,15 +1,15 @@
 # 原生模块导航
 
-> GPUI、独立窗口及 probe 共用用户确认性能达标的唯一 Screen 玻璃。原 SDF／L4 法线乘有界虚拟厚度作单次 UV／RGB 偏移，透射沿低／中／高4／8／16 tap正权mip Frost，零模糊精确旁路；反射沿背景屏幕近似与有限 UI 灯形状屏幕光瓣，保实际灯面 Z、接收朝向和 clip 距离。直视灯在玻璃滤镜之后、文字与 F12 之前沿原覆盖合成，输入／IME、guide、预算和 owner 保持。旧物理参考、采样档位、Post 与灯缓存退出，详见[唯一 Screen 记录](../docs/native/history/gpui-screen-space-glass.md)。无全屏 Bloom、跨帧玻璃历史或预热。
+> GPUI 与 probe 共用用户确认性能达标的唯一 Screen 玻璃。原 SDF／L4 法线乘有界虚拟厚度作单次 UV／RGB 偏移，透射沿低／中／高4／8／16 tap正权mip Frost，零模糊精确旁路；反射沿背景屏幕近似与有限 UI 灯形状屏幕光瓣，保实际灯面 Z、接收朝向和 clip 距离。直视灯在玻璃滤镜之后、文字与 F12 之前沿原覆盖合成，输入／IME、guide、预算和 owner 保持。旧物理参考、采样档位、Post 与灯缓存退出，详见[唯一 Screen 记录](../docs/native/history/gpui-screen-space-glass.md)。无全屏 Bloom、跨帧玻璃历史或预热。
 
 | 目录 | 职责 |
 | --- | --- |
 | [`ui/`](ui/README.md) | 纯 Rust 颜色、材质与场景计算；无 IO、定时器或 GPU。 |
-| [`raytrace/`](raytrace/README.md) | Linux Wayland 窗口、GPU 混合渲染及同 surface F12 面板；独立 bin 与统一开发入口共用渲染器。 |
+| [`raytrace/`](raytrace/README.md) | GPUI 的 GPU 混合渲染库、参数定义与离屏验证。 |
 | [`gpui/`](gpui/README.md) | 唯一桌面前端、共享光追材质宿主和私有业务协议；日常启动需要 Node 业务 sidecar，显式诊断预览不接业务。 |
-| [`gpui-wgpu/`](gpui-wgpu/README.md) | 受维护的 GPUI wgpu 后端补丁，在同一 surface 的 GPUI 绘制前后合成光追材质与 F12。 |
+| [`gpui-wgpu/`](gpui-wgpu/README.md) | 受维护的 GPUI wgpu 后端补丁，在同一 surface 的 GPUI 绘制链中合成光追材质。 |
 | [`gpui-linux/`](gpui-linux/README.md) | 随 `gpui` 锁定的 Linux 平台补丁；维护 Wayland 输入适配及原上游许可。 |
-| [`naga/`](naga/PION.md) | GPUI 和独立渲染器共用的锁定着色器编译器；维护 Vulkan 缓冲区与局部值的类型布局。 |
+| [`naga/`](naga/PION.md) | GPUI 和渲染库共用的锁定着色器编译器；维护 Vulkan 缓冲区与局部值的类型布局。 |
 | [`licenses/`](licenses/README.md) | 原生依赖及素材许可来源、通知和审查账本归档；发行仍须核对实际构件。 |
 
 依赖方向为 `gpui → raytrace → ui`；`gpui` 与 `gpui-wgpu` 也直接依赖 `ui`，共同使用纯数值的局部重放 atlas 布局与预算。实际声明见各目录 `Cargo.toml`。统一入口 [`scripts/dev-native.mjs`](../scripts/dev-native.mjs) 调用 `gpui` wrapper；原 Node 诊断、业务 owner 和关闭屏障保留，当前窗口绘制背景、玻璃输入框/附件/侧栏/顶栏与 F12；纯动效归 `ui::animation`，GPUI `controls/` 与 `system/` 分持控件适配和仅本地文件选择请求，局部 UI 发光沿 `raytrace::ui_material` 进入确定性有限灯反射；GPUI 提供现成输入/IME，光追沿同一设备和 surface 合成。详见[输入框接线](../docs/native/gpui-glass-composer.md)。

@@ -163,24 +163,20 @@ it('validates JSON fields, IDs, revisions, booleans and both size budgets', asyn
     expect(Object.getPrototypeOf(parsed.overrides)).toBeNull()
     expect(() => validateCapabilityPreferences({ ...base, overrides: { [id]: 'false' } })).toThrow()
   }
-  expect(() => validateCapabilityPreferences({
-    ...base, overrides: Object.fromEntries(Array.from({ length: 4097 }, (_, i) => [`tool:t${i}`, true]))
-  })).toThrow()
-  expect(() => validateCapabilityPreferences({
-    ...base, overrides: Object.fromEntries(Array.from({ length: 2048 }, (_, i) => [`tool:${`t${i}`.padEnd(128, 'x')}`, true]))
-  })).toThrow('256 KiB')
   const { path, store } = await fixture()
+  const overrides = Object.fromEntries(Array.from({ length: 4100 }, (_, i) => [`tool:${String(i).padEnd(100, 'x')}`, true]))
+  await writeFile(path, JSON.stringify({ ...base, overrides }))
+  expect((await readCapabilityPreferences(path)).overrides).toEqual(overrides)
   await writeFile(path, JSON.stringify({ ...base, revision: Number.MAX_SAFE_INTEGER }))
   await expect(store.update(Number.MAX_SAFE_INTEGER, { type: 'preset', preset: 'minimal' }, ITEMS)).rejects.toThrow('上限')
   expect((await readCapabilityPreferences(path)).revision).toBe(Number.MAX_SAFE_INTEGER)
 })
 
-it('never defaults over a corrupt, oversized, non-file or unreadable configuration', async () => {
+it('never defaults over a corrupt, non-file or unreadable configuration', async () => {
   const secret = 'private-config-fixture'
   for (const content of [
     `{"secret":"${secret}",`,
-    JSON.stringify({ ...DEFAULT_CAPABILITY_PREFERENCES, overrides: { [secret]: true } }),
-    JSON.stringify(DEFAULT_CAPABILITY_PREFERENCES).padEnd(256 * 1024 + 1, ' ')
+    JSON.stringify({ ...DEFAULT_CAPABILITY_PREFERENCES, overrides: { [secret]: true } })
   ]) {
     const { path, store } = await fixture()
     await writeFile(path, content)

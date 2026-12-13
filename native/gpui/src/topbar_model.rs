@@ -36,7 +36,7 @@ impl TabId {
         match self {
             Self::Chat => "对话",
             Self::Memory => "记忆",
-            Self::Status => "状态",
+            Self::Status => "统计",
             Self::Projects => "项目",
             Self::Review => "审查",
             Self::Terminal => "终端",

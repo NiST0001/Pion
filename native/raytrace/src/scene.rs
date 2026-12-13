@@ -349,7 +349,8 @@ impl Scene {
         changed
     }
 
-    /// Update the draggable Composer from rest; the other slabs follow host layout.
+    /// Exercise offset geometry independently of host layout in BVH tests.
+    #[cfg(test)]
     pub fn set_pose(&mut self, seconds: f64, offsets: &std::collections::BTreeMap<u32, [f32; 2]>) -> bool {
         if !seconds.is_finite() { return false; }
         let Some((p, rest)) = self.primitives.iter_mut().zip(&self.rest_primitives)

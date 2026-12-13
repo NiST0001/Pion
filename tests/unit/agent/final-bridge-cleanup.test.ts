@@ -49,15 +49,14 @@ describe('provider runtime refresh scope', () => {
 })
 
 describe('settled writer failures', () => {
-  it.each([false, true])('releases only a positively exited and closed original child (%s)', async closed => {
-    const failure = new Error('SDK stop returned an error')
+  it.each([false, true])('respects the shared writer barrier close result (known: %s)', async closed => {
+    const failure = Object.assign(new Error('SDK stop returned an error'), { closeUnknown: !closed })
     vi.mocked(stopWithProcessExitBarrier).mockRejectedValueOnce(failure)
     const release = vi.fn(), quarantine = vi.fn()
     const bridge = Object.assign(Object.create(AgentBridge.prototype), {
       pendingWriterOperations: () => [], releaseStoppedBackend: release, retainStoppingBackend: quarantine
     }) as { stopBackendWriter(backend: BackendRecord): Promise<void> }
-    const record = { client: { process: { exitCode: closed ? 1 : null, signalCode: null,
-      stdio: [{ closed }, { closed }, { closed }] } } } as unknown as BackendRecord
+    const record = { client: {} } as BackendRecord
     await expect(bridge.stopBackendWriter(record)).rejects.toThrow('SDK stop returned an error')
     expect(release).toHaveBeenCalledTimes(closed ? 1 : 0)
   })

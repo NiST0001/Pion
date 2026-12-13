@@ -62,7 +62,7 @@ function object(value: unknown): NativeP4ModelArgs {
   for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) if (!('value' in descriptor)) throw new Error('Invalid models property')
   return value as NativeP4ModelArgs
 }
-export function nativeModelText(value: unknown, _max = 256): string {
+export function nativeModelText(value: unknown): string {
   if (typeof value !== 'string' || !value.length) throw new Error('Invalid model identity')
   return value
 }
@@ -72,7 +72,7 @@ export function nativeThinkingLevels(value: unknown): string[] {
   if (!Array.isArray(value)) return []
   const levels: string[] = []
   for (const entry of value) {
-    try { levels.push(nativeModelText(entry, 64)) } catch { /* No choice for this entry. */ }
+    try { levels.push(nativeModelText(entry)) } catch { /* No choice for this entry. */ }
   }
   return levels
 }
@@ -101,13 +101,13 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
     case 'pageSnapshot': {
       exact(args, ['snapshotId', 'provider', 'providerOffset', 'modelOffset', ...(Object.hasOwn(args, 'runtimeActual') ? ['runtimeActual'] : [])])
       if (Object.hasOwn(args, 'runtimeActual') && args.runtimeActual !== true) throw new Error('Invalid runtime snapshot intent')
-      return { snapshotId: nativeModelText(args.snapshotId), provider: args.provider === null ? null : nativeModelText(args.provider, 128), providerOffset: pageOffset(args.providerOffset), modelOffset: pageOffset(args.modelOffset), ...(args.runtimeActual === true ? { runtimeActual: true } : {}) }
+      return { snapshotId: nativeModelText(args.snapshotId), provider: args.provider === null ? null : nativeModelText(args.provider), providerOffset: pageOffset(args.providerOffset), modelOffset: pageOffset(args.modelOffset), ...(args.runtimeActual === true ? { runtimeActual: true } : {}) }
     }
     case 'resolveCommand': {
       exact(args, ['backendId', 'kind', 'arg', 'snapshotId', 'provider', 'providerOffset', 'modelOffset'])
       if (args.kind !== 'models' && args.kind !== 'thinking') throw new Error('Invalid models command')
       const cursor = parseNativeP4ModelsArgs('pageSnapshot', { snapshotId: args.snapshotId, provider: args.provider, providerOffset: args.providerOffset, modelOffset: args.modelOffset })
-      return { ...cursor, backendId: nativeModelText(args.backendId), kind: args.kind, arg: nativeModelText(args.arg, 385) }
+      return { ...cursor, backendId: nativeModelText(args.backendId), kind: args.kind, arg: nativeModelText(args.arg) }
     }
     case 'cancelAuth':
       exact(args, ['operationId']); return { operationId: nativeModelText(args.operationId) }
@@ -120,15 +120,15 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
       return { operationId: nativeModelText(args.operationId), linkId: nativeModelText(args.linkId) }
     case 'setModel':
       exact(args, ['backendId', 'provider', 'id', 'transport'])
-      return { backendId: nativeModelText(args.backendId), provider: nativeModelText(args.provider, 128), id: nativeModelText(args.id), transport: nativeModelText(args.transport, 64) }
+      return { backendId: nativeModelText(args.backendId), provider: nativeModelText(args.provider), id: nativeModelText(args.id), transport: nativeModelText(args.transport) }
     case 'setThinking':
       exact(args, ['backendId', 'level'])
-      return { backendId: nativeModelText(args.backendId), level: nativeModelText(args.level, 64) }
+      return { backendId: nativeModelText(args.backendId), level: nativeModelText(args.level) }
     case 'setProviderVisible': {
       const paged = Object.hasOwn(args, 'snapshotId') || Object.hasOwn(args, 'providerOffset')
       exact(args, paged ? ['provider', 'visible', 'snapshotId', 'providerOffset'] : ['provider', 'visible'])
       if (typeof args.visible !== 'boolean') throw new Error('Invalid provider visibility')
-      return { provider: nativeModelText(args.provider, 128), visible: args.visible,
+      return { provider: nativeModelText(args.provider), visible: args.visible,
         ...(paged ? { snapshotId: nativeModelText(args.snapshotId), providerOffset: pageOffset(args.providerOffset) } : {}) }
     }
     case 'addProvider': {
@@ -140,11 +140,12 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
       try { url = new URL(args.baseUrl) } catch { throw new Error('Invalid provider URL') }
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Invalid provider URL')
       if (!Array.isArray(args.modelIds) || !args.modelIds.length) throw new Error('Invalid provider models')
-      const modelIds = [...new Set(args.modelIds.map(id => nativeModelText(id, 200)))]
+      const modelIds = [...new Set(args.modelIds.map(id => nativeModelText(id)))]
       if (typeof args.contextWindow !== 'number' || !Number.isSafeInteger(args.contextWindow) || args.contextWindow < 1) throw new Error('Invalid context window')
       if (typeof args.maxTokens !== 'number' || !Number.isSafeInteger(args.maxTokens) || args.maxTokens < 1 || args.maxTokens > args.contextWindow) throw new Error('Invalid max tokens')
       for (const key of ['reasoning', 'imageInput', 'authHeader']) if (typeof args[key] !== 'boolean') throw new Error('Invalid provider capability')
-      return { ...args, modelIds }
+      const { providerId, baseUrl, api, contextWindow, maxTokens, reasoning, imageInput, authHeader } = args
+      return { providerId, baseUrl, api, modelIds, contextWindow, maxTokens, reasoning, imageInput, authHeader }
     }
     case 'setSubagentSettings': {
       const keys = [...SUBAGENT_SETTING_KEYS]
@@ -167,9 +168,9 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
     case 'login':
       exact(args, ['provider', 'authType'])
       if (args.authType !== 'oauth' && args.authType !== 'api_key') throw new Error('Invalid provider auth type')
-      return { provider: nativeModelText(args.provider, 128), authType: args.authType }
+      return { provider: nativeModelText(args.provider), authType: args.authType }
     case 'logout':
-      exact(args, ['provider']); return { provider: nativeModelText(args.provider, 128) }
+      exact(args, ['provider']); return { provider: nativeModelText(args.provider) }
     default: throw new Error('Unsupported models operation')
   }
 }

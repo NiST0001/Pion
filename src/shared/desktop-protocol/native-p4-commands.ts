@@ -1,4 +1,4 @@
-import { DESKTOP_SLASH_COMMANDS, isRetiredSlashCommand, parseDesktopSlashCommand, PENDING_PI_SLASH_COMMAND_NAMES } from '../slash-commands'
+import { PI_RUNTIME_COMMANDS, DESKTOP_SLASH_COMMANDS, isRetiredSlashCommand, parseDesktopSlashCommand, PENDING_PI_SLASH_COMMAND_NAMES } from '../slash-commands'
 import type { PiChangelog } from '../slash-command-protocol'
 
 export const NATIVE_P4_COMMAND_OPERATIONS = ['list', 'prepare', 'execute'] as const
@@ -6,13 +6,13 @@ export interface NativeP4CommandScope {
   cwd: string; sessionPath?: string; sessionId: string; backendId: string
   selectionRevision: number; revision: number; leafId: string | null
 }
-export interface NativeP4CommandArgs { rawSlash?: string; scope?: NativeP4CommandScope }
+export interface NativeP4CommandArgs { rawSlash?: string; scope?: NativeP4CommandScope; confirmed?: true }
 export interface NativeP4CommandEntry { name: string; description: string; availability: 'available' | 'unsupported' }
-export const NATIVE_COMMAND_NAVIGATION_KINDS = ['settings', 'models', 'thinking', 'auth', 'sessions', 'new-session', 'clone-session', 'trust', 'quit', 'debug', 'hotkeys', 'plan', 'yolo', 'verify', 'usage'] as const
+export const NATIVE_COMMAND_NAVIGATION_KINDS = ['settings', 'models', 'thinking', 'auth', 'sessions', 'new-session', 'clone-session', 'fork-session', 'trust', 'quit', 'debug', 'hotkeys', 'plan', 'yolo', 'verify', 'usage'] as const
 export type NativeCommandNavigationKind = typeof NATIVE_COMMAND_NAVIGATION_KINDS[number]
 export const NATIVE_P4_COMMAND_NAVIGATION: Readonly<Partial<Record<string, NativeCommandNavigationKind>>> = {
   settings: 'settings', model: 'models', thinking: 'thinking', login: 'auth', logout: 'auth',
-  new: 'new-session', resume: 'sessions', clone: 'clone-session', trust: 'trust', quit: 'quit', debug: 'debug', hotkeys: 'hotkeys',
+  new: 'new-session', resume: 'sessions', clone: 'clone-session', fork: 'fork-session', trust: 'trust', quit: 'quit', debug: 'debug', hotkeys: 'hotkeys',
   plan: 'plan', yolo: 'yolo', verify: 'verify', stats: 'usage'
 }
 /** Metadata only. The receiving UI binds its own original request/UI epoch before routing. */
@@ -42,7 +42,7 @@ const LOCAL = [
 ]
 export const NATIVE_P4_COMMAND_NAMES = [...DESKTOP_SLASH_COMMANDS.map(c => c.name), ...LOCAL.map(c => c.name)]
 const IMPLEMENTED = new Set(['help', 'status', 'credits', 'session', 'name', 'compact', 'copy', 'export', 'changelog',
-  ...Object.keys(NATIVE_P4_COMMAND_NAVIGATION)])
+  'import', ...PI_RUNTIME_COMMANDS, ...Object.keys(NATIVE_P4_COMMAND_NAVIGATION)])
 export function nativeP4CommandCatalog(options: { clipboardAvailable?: boolean } = {}): NativeP4CommandEntry[] {
   return [...DESKTOP_SLASH_COMMANDS, ...LOCAL].map(c => ({ name: c.name,
     description: NATIVE_P4_COMMAND_NAVIGATION[c.name] && !['quit', 'debug', 'new'].includes(c.name)
@@ -62,11 +62,14 @@ function object(v: unknown): Record<string, unknown> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid command arguments')
   return v as Record<string, unknown>
 }
-export function parseNativeP4CommandArgs(operation: string, value: unknown): NativeP4CommandArgs {
+export function parseNativeP4CommandArgs(operation: string, value: unknown): NativeP4CommandArgs & { command?: ReturnType<typeof parseNativeP4Slash> } {
   const v = object(value)
   if (['list', 'prepare'].includes(operation) && Object.keys(v).length === 0) return {}
-  if (operation !== 'execute' || Object.keys(v).some(k => !['rawSlash', 'scope'].includes(k))
-    || typeof v.rawSlash !== 'string' || !v.rawSlash.length || (!parseNativeP4Slash(v.rawSlash) && !isRetiredSlashCommand(v.rawSlash))) throw new Error('Invalid native command')
+  if (operation !== 'execute' || Object.keys(v).some(k => !['rawSlash', 'scope', 'confirmed'].includes(k))
+    || (v.confirmed !== undefined && v.confirmed !== true)
+    || typeof v.rawSlash !== 'string') throw new Error('Invalid native command')
+  const command = parseNativeP4Slash(v.rawSlash)
+  if (!command && !isRetiredSlashCommand(v.rawSlash)) throw new Error('Invalid native command')
   let scope: NativeP4CommandScope | undefined
   if (v.scope !== undefined) {
     const s = object(v.scope)
@@ -79,7 +82,7 @@ export function parseNativeP4CommandArgs(operation: string, value: unknown): Nat
       ...(s.sessionPath === undefined ? {} : { sessionPath: s.sessionPath as string }),
       selectionRevision: s.selectionRevision as number, revision: s.revision as number, leafId: s.leafId as string | null }
   }
-  return { rawSlash: v.rawSlash, ...(scope ? { scope } : {}) }
+  return { rawSlash: v.rawSlash, command, ...(v.confirmed ? { confirmed: true } : {}), ...(scope ? { scope } : {}) }
 }
 export function sameNativeP4CommandScope(a: NativeP4CommandScope, b: NativeP4CommandScope): boolean {
   return a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId && a.backendId === b.backendId

@@ -5,7 +5,7 @@
 use super::{edit, lane, media_at, readback, Frame, Probe, FORMAT};
 use crate::{
     glass_surface::GlassSurface,
-    panel::{Control, PanelDraw, PanelEdit},
+    panel::{Control, PanelEdit},
     renderer::{RenderOptions, Renderer, tests::{finish_hardware_fixture, lens_hardware_fixture_with_options}},
     ui_material::{UiLight, UiLightShape},
 };
@@ -124,7 +124,7 @@ fn screen_topbar_flush_underline_keeps_direct_and_reflected_peaks_in_one_band_af
         let center = viewport[0] * 0.5;
         // Same flush capsule placement as the native indicator: lower edge
         // touches the panel bottom. UpwardSegment packs GPU kind 2.25 and
-        // production mount clears the actual front by 0.25 logical px.
+        // production mount uses the shared half-distance corner-light plane.
         let underline = UiLight::graded_segment(9044,
             [center - 20., bar_height - 1.], [center + 20., bar_height - 1.],
             viewport, [1., 0.23, 0.025], 2., [0.4; 2]).unwrap().upward();
@@ -266,6 +266,262 @@ fn screen_topbar_flush_underline_keeps_direct_and_reflected_peaks_in_one_band_af
         assert!(below > 0.0001, "ordinary segment lost lower receivers: {context}, sum={below}");
     }
     finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn screen_topbar_scrolling_body_edges_do_not_create_detached_or_white_light_bands() {
+    use crate::glass_surface::ChatGlassSurface;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
+    setup(&mut r);
+    let (width, height) = (320u32, 1350u32);
+    let viewport = [width as f32, height as f32];
+    r.resize(width, height).unwrap();
+    r.set_composer_visible(false);
+    r.set_glass_panels(None, Some(GlassSurface { x: 8., y: 0., width: 304.,
+        height: 91., corner_radius: 0., viewport_width: viewport[0], viewport_height: viewport[1] })).unwrap();
+    r.update_media_background(9044, 1, 1, 1, &[24, 24, 24, 255]).unwrap();
+    for (control, value) in [(Control::ReflectionStrength, 4.),
+        (Control::ReflectionRoughness, 0.06), (Control::EdgeWidth, 0.01),
+        (Control::ReflectionExposure, 5.), (Control::UiBrightness, 4.),
+        (Control::LightExposure, 1.5), (Control::LightAttenuation, 0.30),
+        (Control::ReflectionAttenuation, 2.35), (Control::BlurQuality, 3.),
+        (Control::BackgroundBlur, 0.30)] { edit(&mut r, control, value); }
+    let lamp = UiLight::graded_segment(9044, [126., 90.], [194., 90.], viewport,
+        [1., 0.23, 0.025], 2., [1.65; 2]).unwrap().upward();
+    let probe = Probe::new(&r);
+    let index = |x: u32, y: u32| (y * width + x) as usize;
+    r.set_ui_lights(&[]).unwrap();
+    let reference_off = probe.draw(&mut r, "scrolling body edge: unobstructed lamp off");
+    r.set_ui_lights(&[lamp]).unwrap();
+    let reference_on = probe.draw(&mut r, "scrolling body edge: unobstructed lamp on");
+    let core_y = (0..91).max_by_key(|&y| {
+        let i = 4 * index(160,y);
+        reference_on.rgba[i].saturating_sub(reference_off.rgba[i])
+    }).unwrap();
+    // Compare against the actual unoccluded profile at every X, including
+    // the capsule ends. This distinguishes a moving donor from the same glow.
+    let reference: Vec<_> = reference_on.rgba.chunks_exact(4).zip(reference_off.rgba.chunks_exact(4))
+        .take((width * 91) as usize).map(|(on,off)| on[0] as i16 - off[0] as i16).collect();
+    drop((reference_off, reference_on));
+    // Scroll one horizontal edge through the title and the space above it,
+    // using Root's BodyBase and transcript-owned BodyRaised production routes.
+    for raised in [false, true] { for edge in [32., 56., 78.] {
+        let patch = ChatGlassSurface { surface: GlassSurface { x: 16., y: edge,
+            width: 288., height: 360., corner_radius: 0.,
+            viewport_width: viewport[0], viewport_height: viewport[1] },
+            clip: [16., edge, 304., edge + 360.] };
+        r.set_oneiron_layout_glass_body_scoped(
+            if raised { &[] } else { std::slice::from_ref(&patch) }, &[], &[],
+            &if raised { vec![(patch, 0.36, true)] } else { vec![] }).unwrap();
+        r.set_ui_lights(&[]).unwrap();
+        let off = probe.draw(&mut r, "scrolling body edge: lamp off");
+        r.set_ui_lights(&[lamp]).unwrap();
+        let on = probe.draw(&mut r, "scrolling body edge: lamp on");
+        let delta = |x, y, c| { let i = 4 * index(x, y) + c;
+            on.rgba[i] as f32 - off.rgba[i] as f32 };
+        let mut excess = 0.;
+        for y in 8..core_y-3 { for x in 48..272 {
+            let change = delta(x,y,0) - f32::from(reference[index(x,y)]);
+            excess = f32::max(excess, change.abs());
+        }}
+        let white = (72..88).flat_map(|y| (116..204).map(move |x| (x,y)))
+            .filter(|&(x,y)| { let i = 4 * index(x,y);
+                on.rgba[i..i+3].iter().all(|&v| v >= 250)
+                    && off.rgba[i..i+3].iter().any(|&v| v < 245) }).count();
+        let warm: [f32; 3] = std::array::from_fn(|c|
+            (144..176).map(|x| delta(x, core_y-6, c)).sum::<f32>() / 32.);
+        let i = 4 * index(160,core_y);
+        let core = on.rgba[i..i+3].to_vec();
+        eprintln!("TOPBAR_SCROLL_EDGE raised={raised} edge={edge} excess={excess} white={white} warm={warm:?} core={core:?}");
+        assert_eq!(white, 0, "near-source white clipping: raised={raised} edge={edge}");
+        assert!(excess <= 4., "moving body changed lamp: raised={raised} edge={edge} excess={excess}");
+        assert!(warm[0] >= 9. && warm[0] > warm[1] && warm[1] >= warm[2],
+            "warm shoulder missing: raised={raised} edge={edge} {warm:?}");
+        assert!(core[0] >= core[1].saturating_add(8)
+            && core[1] >= core[2].saturating_add(8),
+            "orange direct core missing: raised={raised} edge={edge} {core:?}");
+    }}
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn screen_topbar_production_height_warm_shoulder_is_independent_of_background() {
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
+    setup(&mut r);
+    // Production height keeps bevel and half-distance mount geometry intact.
+    let (width, height) = (320u32, 1350u32);
+    let viewport = [width as f32, height as f32];
+    let bar_height = 91.;
+    r.resize(width, height).unwrap();
+    r.set_composer_visible(false);
+    r.set_glass_panels(None, Some(GlassSurface { x: 8., y: 0.,
+        width: viewport[0]-16., height: bar_height, corner_radius: 0.,
+        viewport_width: viewport[0], viewport_height: viewport[1] })).unwrap();
+    let half_distance_px = (crate::ui_material::corner_light_plane(
+        crate::scene::GLASS_FRONT_Z, viewport[1]) - crate::scene::GLASS_FRONT_Z) * viewport[1];
+    assert!((half_distance_px-120.).abs() < 0.001);
+    // Real 2px upward underline and shared production mount.
+    let lamp = UiLight::graded_segment(9044, [100., 90.], [220., 90.], viewport,
+        [1., 0.23, 0.025], 2., [1.65; 2]).unwrap().upward();
+    let probe = Probe::new(&r);
+    let index = |x: u32, y: u32| (y*width+x) as usize;
+    let mut reports = Vec::new();
+    for actual in [false, true] {
+        let strength = if actual { 4. } else { 0.4 };
+        for (control, value) in [(Control::EdgeWidth, if actual { 0.01 } else { 0.005 }),
+            (Control::ReflectionStrength, strength), (Control::ReflectionRoughness, if actual { 0.06 } else { 0.1 }),
+            (Control::BlurQuality, if actual { 3. } else { 2. }),
+            (Control::ReflectionExposure, if actual { 5. } else { 0. }),
+            (Control::UiBrightness, if actual { 4. } else { 1. }),
+            (Control::LightExposure, if actual { 1.5 } else { 0. }),
+            (Control::LightAttenuation, if actual { 0.3 } else { 0. }),
+            (Control::ReflectionAttenuation, if actual { 2.35 } else { 0. }),
+            (Control::Exposure, 0.), (Control::BackgroundBlur, if actual { 0.30 } else { 0. })] {
+            edit(&mut r, control, value);
+        }
+        // Locate the actual direct footprint once per profile; retire both
+        // large readbacks before collecting each background A/B pair.
+        let first_frame = 1 + u64::from(actual)*4;
+        r.update_media_background(9044, first_frame, width, height, &media_at(width, height, |_,_| [0,0,0,255])).unwrap();
+        edit(&mut r, Control::ReflectionStrength, 0.);
+        r.set_ui_lights(&[]).unwrap();
+        let base = probe.draw(&mut r, "topbar footprint: unlit");
+        r.set_ui_lights(&[lamp]).unwrap();
+        let direct = probe.draw(&mut r, "topbar footprint: direct only");
+        let rows: Vec<_> = (0..100).map(|y| (136..184).map(|x| {
+            let i = index(x,y); direct.rgba[4*i].saturating_sub(base.rgba[4*i]) as u32
+        }).sum::<u32>()).collect();
+        let direct_y = (0..100).max_by_key(|&y| rows[y as usize]).unwrap();
+        let direct_top = (0..100).find(|&y| rows[y as usize] > 0).unwrap();
+        drop((base, direct));
+        edit(&mut r, Control::ReflectionStrength, strength);
+        // A real corner emitter, aligned to the exact same lip and width,
+        // is the reference for both gains. Compare the full measured profile
+        // before the tab's display highlight compression.
+        let lip = 90. - height as f32 * if actual { 0.01 } else { 0.005 };
+        let reference = UiLight { id: 9010, center: [100.,lip], viewport,
+            color: lamp.color, power: lamp.power, shape: UiLightShape::MountedSegment {
+                end: [220.,lip], stroke: 2., plane_z: crate::ui_material::corner_light_plane(
+                    crate::scene::GLASS_FRONT_Z, viewport[1]), clip: None } };
+        r.set_ui_lights(&[reference]).unwrap();
+        let corner = probe.draw(&mut r, "topbar: matched corner emitter");
+        let reference_red: Vec<_> = (0..direct_top).map(|y| corner.reflected[index(160,y)][0]).collect();
+        drop(corner);
+        for (source, label) in ["black", "white", "white-strokes"].into_iter().enumerate() {
+            // Font-independent white stems/crossbars; compare across their 8px edge.
+            let pixels = media_at(width, height, |x, y| match source {
+                0 => [0, 0, 0, 255],
+                1 => [255, 255, 255, 255],
+                _ if (x % 32 < 8 || y % 48 < 2) && (60..260).contains(&x) => [240, 240, 240, 255],
+                _ => [24, 24, 24, 255],
+            });
+            r.update_media_background(9044, first_frame+1+source as u64, width, height, &pixels).unwrap();
+            r.set_ui_lights(&[]).unwrap();
+            let unlit = probe.draw(&mut r, "topbar background A: environment only");
+            r.set_ui_lights(&[lamp]).unwrap();
+            let lit = probe.draw(&mut r, "topbar background B: same environment plus underline");
+            let mut shoulder = Vec::new();
+            for depth in [2, 3, 4, 5, 8, 12, 16, 24] {
+                let y = direct_top-depth; // measured actual direct footprint, not authored XY
+                if source == 0 {
+                    let raw = reference_red[y as usize];
+                    let expected = raw / (1. + 8. * raw.sqrt()).powi(2);
+                    let measured = lit.reflected[index(160,y)][0];
+                    assert!(raw > 0. && (measured - expected).abs() < expected*0.01,
+                        "different corner profile {actual} {depth}px: {raw} -> {expected}, got {measured}");
+                }
+                let mut rgb = [0.; 3];
+                let mut reflected = [0.; 3];
+                for x in 136..184 {
+                    let i = index(x, y);
+                    assert_eq!(lit.guide[i][3].floor(), 3003., "warm shoulder at {x},{y}");
+                    assert_eq!(lit.guide[i], unlit.guide[i]);
+                    for c in 0..3 {
+                        rgb[c] += (lit.rgba[4*i+c] as f32-unlit.rgba[4*i+c] as f32)/48.;
+                        reflected[c] += (lit.reflected[i][c]-unlit.reflected[i][c])/48.;
+                    }
+                }
+                // Same 3003 plane and depth, well beyond either source endpoint.
+                let far = [32, 287].map(|x| {
+                    let i = index(x, y);
+                    assert_eq!(lit.guide[i][3].floor(), 3003.);
+                    (lit.rgba[4*i] as f32-unlit.rgba[4*i] as f32,
+                        lit.reflected[i][0]-unlit.reflected[i][0])
+                });
+                eprintln!("TOPBAR_BACKGROUND actual={actual} {label} inward={depth}px y={y} receiver=3003 resolved_delta={rgb:?} reflected_delta={reflected:?} far_delta={far:?}");
+                shoulder.push((depth, rgb, reflected, far));
+            }
+            for y in 91..95 { for x in 100..220 {
+                let i = index(x,y);
+                assert_eq!(lit.reflected[i][..3], unlit.reflected[i][..3],
+                    "actual={actual} {label}: downward leak at {x},{y}");
+            }}
+            let mut white_patch_pixels = 0;
+            for y in direct_top-5..direct_top { for x in 110..210 {
+                let i = index(x,y);
+                if lit.rgba[4*i..4*i+3].iter().all(|v| *v >= 250)
+                    && unlit.rgba[4*i..4*i+3].iter().any(|v| *v < 245) { white_patch_pixels += 1; }
+            }}
+            // Compare rendered ink contrast, including the user's blur setting.
+            let mut minimum_ink_contrast = 1_f32;
+            let mut ink_edges = 0;
+            for y in direct_top-5..direct_top-1 { for x in 110..210 {
+                let a = 4*index(x,y);
+                let b = 4*index(x+8,y);
+                let base = unlit.rgba[a] as f32-unlit.rgba[b] as f32;
+                if base.abs() >= 40. {
+                    let changed = lit.rgba[a] as f32-lit.rgba[b] as f32;
+                    minimum_ink_contrast = minimum_ink_contrast.min(changed/base);
+                    ink_edges += 1;
+                }
+            }}
+            let row_signal = |frame: &Frame, y| (136..184).map(|x| {
+                let i = index(x,y); (frame.reflected[i][0]-unlit.reflected[i][0]).max(0.)
+            }).sum::<f32>();
+            let peak_y = (0..91).max_by(|&a,&b| row_signal(&lit,a).total_cmp(&row_signal(&lit,b))).unwrap();
+            let peak = row_signal(&lit,peak_y);
+            let core = &lit.rgba[4*index(160,direct_y)..4*index(160,direct_y)+3];
+            eprintln!("TOPBAR_BACKGROUND actual={actual} {label}: direct_y={direct_y} direct_top={direct_top} peak_y={peak_y} peak={peak} white_patches={white_patch_pixels} contrast={minimum_ink_contrast} edges={ink_edges} core={core:?}");
+            reports.push((actual, source, shoulder, peak_y.abs_diff(direct_y), white_patch_pixels,
+                minimum_ink_contrast, ink_edges, core.to_vec(), peak));
+        }
+    }
+    // Emit all profiles before asserting; retain scalar reports, never Frames.
+    finish_hardware_fixture(&r, &errors);
+    for (actual, source, shoulder, separation, white, contrast, edges, core, peak) in &reports {
+        assert_eq!(*white, 0, "actual={actual} source={source}: clipped ink");
+        assert!(*peak > 0.0001 && *separation <= 2, "actual={actual} source={source}: detached band");
+        if *source == 2 { assert!(*edges >= 8 && *contrast >= 0.9, "actual={actual}: ink contrast={contrast}, edges={edges}"); }
+        if *actual && *source == 1 { assert!(core[0] >= core[1].saturating_add(8)
+            && core[1] >= core[2].saturating_add(8), "white background erased orange core: {core:?}"); }
+        if *source == 0 {
+            for (depth, rgb, reflected, far) in shoulder {
+                // The default profile follows the corner reference above;
+                // the high-EV profile must also stay visible well beyond the core.
+                if *actual {
+                    let minimum = match depth { 8 => 22., 12 => 14., 16 => 9., _ => 2. };
+                    assert!(rgb[0] >= minimum, "missing warm shoulder {depth}px: {rgb:?}");
+                }
+                assert!(rgb[0] > rgb[1] && rgb[1] >= rgb[2] && reflected[0] > 0.0001);
+                assert!(far.iter().all(|&(red, reflection)| red < rgb[0]*0.35 && reflection < reflected[0]*0.35),
+                    "actual={actual}: endpoint spread at {depth}px: center={rgb:?}/{reflected:?}, far={far:?}");
+            }
+            for pair in shoulder.windows(2) {
+                assert!(pair[1].1[0] <= pair[0].1[0] + 1.,
+                    "actual={actual}: inward shoulder grew: {pair:?}");
+            }
+        }
+    }
+    // Retain only tiny scalar reports, with binary16 subtraction tolerance.
+    for profile in reports.chunks_exact(3) { for other in &profile[1..] { for depth in 0..8 { for c in 0..3 {
+        let black = profile[0].2[depth].2[c];
+        assert!((black-other.2[depth].2[c]).abs() < 0.002_f32.max(black.abs()*0.002),
+            "actual={}: background multiplied lamp at {depth}/{c}", profile[0].0);
+    }}}}
 }
 
 #[test]
@@ -466,7 +722,7 @@ fn screen_glass_current_lower_topbar_source_and_owner_removal() {
     let topbar = [8, 0, 13, 18];
     assert!(r.admits_topbar_transcript_source(topbar, Some((lower, 0))));
     let mut calls = 0;
-    r.render_into_with_local_replays(false, &PanelDraw::default(), 1., false,
+    r.render_into_with_local_replays(false, false,
         &probe.target, &probe.view, Some((lower, 0)), Some(topbar), |encoder, source| {
             calls += 1;
             // Synthetic ink is only the source paint. Production crop admission,
@@ -514,5 +770,64 @@ fn screen_glass_current_lower_topbar_source_and_owner_removal() {
     }
     let retired = probe.draw(&mut r, "screen: replay retired");
     assert_eq!(retired.bytes, wall.bytes, "same-frame replay left stale ink or owner");
+    // Hold the real wall, actualTopbar crop and lamp fixed; only replay ink
+    // changes. Compare separated T/R, then move the lamp to identify its R.
+    for (control, value) in [(Control::GlassReflections, 1.), (Control::UiLights, 1.),
+        (Control::ReflectionStrength, 4.), (Control::ReflectionExposure, 5.),
+        (Control::ReflectionRoughness, 0.05), (Control::UiBrightness, 4.),
+        (Control::LightExposure, 1.5), (Control::LightAttenuation, 0.3),
+        (Control::ReflectionAttenuation, 2.35), (Control::EdgeWidth, 0.01),
+        (Control::Exposure, 0.), (Control::BackgroundBlur, 0.30)] { edit(&mut r, control, value); }
+    let replay = |r: &mut Renderer, ink| {
+        r.render_into_with_local_replays(false, false,
+            &probe.target, &probe.view, None, Some(topbar), |encoder, source| {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: source, resolve_target: None, depth_slice: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(ink),
+                            store: wgpu::StoreOp::Store },
+                    })], ..Default::default()
+                });
+                Ok(())
+            }).unwrap();
+        assert!(r.had_transcript_source(), "actualTopbar high-EV replay was retired");
+        let raw = readback(r, 48*n, |encoder, dst| {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&probe.unpack);
+            pass.set_bind_group(0, &probe.inputs, &[]);
+            pass.dispatch_workgroups(WIDTH.div_ceil(8), HEIGHT.div_ceil(8), 1);
+            drop(pass);
+            encoder.copy_buffer_to_buffer(&probe.unpacked, 0, dst, 0, (48*n) as u64);
+        });
+        assert_eq!(lane(&raw[16*at(14,7)..], 3), 3003.+20./256., "actualTopbar owner");
+        raw.chunks_exact(16).map(|p| std::array::from_fn::<_, 4, _>(|c| lane(p, c)))
+            .collect::<Vec<_>>()
+    };
+    let lamp = |x| UiLight::graded_segment(9044, [x,13.], [x+8.,13.], VIEWPORT,
+        [1.,0.23,0.025], 2., [1.65;2]).unwrap().upward();
+    r.set_ui_lights(&[lamp(12.)]).unwrap();
+    let dark = replay(&mut r, wgpu::Color::BLACK);
+    let white = replay(&mut r, wgpu::Color::WHITE);
+    assert_eq!(&dark[..n], &white[..n], "ink changed same-frame owner/dedup");
+    let mut transmission_delta = 0.;
+    let mut receivers = Vec::new();
+    for i in 0..n {
+        if white[i][3].floor() != 3003. { continue; }
+        receivers.push(i);
+        assert_eq!(dark[2*n+i], white[2*n+i], "replay ink amplified topbar R at {i}");
+        // HDR stores T+R; subtract the independently stored reflection plane.
+        for c in 0..3 {
+            transmission_delta += (white[n+i][c]-white[2*n+i][c])
+                - (dark[n+i][c]-dark[2*n+i][c]);
+        }
+    }
+    assert!(receivers.len() > 100 && transmission_delta > 1.,
+        "actualTopbar replay failed to change T: receivers={}, delta={transmission_delta}", receivers.len());
+    r.set_ui_lights(&[lamp(60.)]).unwrap();
+    let moved = replay(&mut r, wgpu::Color::WHITE);
+    assert_eq!(&white[..n], &moved[..n], "moving lamp changed same-frame owner/dedup");
+    let lamp_delta: f32 = receivers.iter().flat_map(|&i| (0..3).map(move |c| (i,c)))
+        .map(|(i,c)| (moved[2*n+i][c]-white[2*n+i][c]).abs()).sum();
+    assert!(lamp_delta > 0.001, "actualTopbar R ignored lamp position: delta={lamp_delta}");
     finish_hardware_fixture(&r, &errors);
 }

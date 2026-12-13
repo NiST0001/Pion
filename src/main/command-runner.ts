@@ -7,7 +7,7 @@ export interface CommandSpec {
   executable: string
   args: string[]
   cwd: string
-  timeoutMs: number
+  timeoutMs?: number
   env?: NodeJS.ProcessEnv
   /** Defaults to the legacy inherited environment. */
   inheritEnv?: boolean
@@ -92,8 +92,7 @@ export class CommandRunner {
     onStdoutBytes?: (chunk: Buffer) => void
   ): Promise<CommandResult> {
     if (this.active.has(id)) throw new Error(`命令 ${id} 已在运行`)
-    if (spec.input !== undefined && (!(typeof spec.input === 'string' || Buffer.isBuffer(spec.input))
-      || Buffer.byteLength(spec.input) > 4 * 1024 * 1024)) throw new Error('Command stdin exceeds supported bounds')
+    if (spec.input !== undefined && typeof spec.input !== 'string' && !Buffer.isBuffer(spec.input)) throw new Error('Invalid command stdin')
     const startedAt = Date.now()
     let child: ChildProcess
     try {
@@ -188,10 +187,10 @@ export class CommandRunner {
         resolve({ ...result, spawnError, durationMs: Math.max(0, Date.now() - startedAt) })
       }
 
-      timeout = setTimeout(() => {
+      if (spec.timeoutMs !== undefined) timeout = setTimeout(() => {
         active.timedOut = true
         void this.terminate(active)
-      }, Math.max(1_000, spec.timeoutMs))
+      }, spec.timeoutMs)
 
       // Error alone may describe a failed kill while the child still runs.
       child.once('spawn', () => { spawned = true })

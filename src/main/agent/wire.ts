@@ -5,12 +5,13 @@ import type { SessionEntry, SessionTreeNode } from '@earendil-works/pi-coding-ag
 import type { AgentMode, SessionTask, TreeNodeLite, WireEntry, WireMessage } from '../../shared/types'
 import { taskSnapshotFromEntry, taskSnapshotFromResult } from '../../shared/task-history'
 import { messageText, messageToolCalls } from '../../shared/types'
+import { promptPreview } from './utils'
 import { parseTurnTiming, turnTimingFromEntry, turnTimingReceiptUser, type TurnTiming, type TurnTimingRecord } from '../../shared/conversation-timing'
 
 /** Derive the current build/plan mode from Pion plan-mode-state custom entries. */
-export function sessionMode(entries: SessionEntry[]): AgentMode {
-  let mode: AgentMode = 'build'
-  for (const entry of entries) {
+export function sessionMode(entries: readonly SessionEntry[], end = entries.length): AgentMode {
+  for (let i = end - 1; i >= 0; i--) {
+    const entry = entries[i]
     if (entry.type !== 'custom') continue
     const record = entry as unknown as Record<string, unknown>
     if (record.customType !== 'plan-mode-state') continue
@@ -18,9 +19,9 @@ export function sessionMode(entries: SessionEntry[]): AgentMode {
     const enabled = data && typeof data === 'object'
       ? (data as Record<string, unknown>).enabled
       : undefined
-    if (typeof enabled === 'boolean') mode = enabled ? 'plan' : 'build'
+    if (typeof enabled === 'boolean') return enabled ? 'plan' : 'build'
   }
-  return mode
+  return 'build'
 }
 
 /** Physical JSONL order contains abandoned branches; UI paging follows only ancestry. */
@@ -102,18 +103,27 @@ export function sessionTasks(entries: SessionEntry[], leafId: string | null): Se
     visited.add(id)
     const entry = byId.get(id)
     if (!entry) break
-    const customTasks = taskSnapshotFromEntry(entry)
-    if (customTasks !== undefined) return customTasks
-    if (entry.type === 'message') {
-      const message = entry.message as unknown as WireMessage
-      if (message.role === 'toolResult') {
-        const tasks = taskSnapshotFromResult(message.toolName, message)
-        if (tasks !== undefined) return tasks // [] is an explicit clear, not missing data.
-      }
-    }
+    const snapshot = tasksAt(entry)
+    if (snapshot !== undefined) return snapshot
     id = entry.parentId
   }
   return []
+}
+
+/** HistoryReader has already resolved the selected ancestry, oldest first. */
+export function branchTasks(branch: readonly SessionEntry[]): SessionTask[] {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const snapshot = tasksAt(branch[i])
+    if (snapshot !== undefined) return snapshot
+  }
+  return []
+}
+
+function tasksAt(entry: SessionEntry): SessionTask[] | undefined {
+  const custom = taskSnapshotFromEntry(entry)
+  if (custom !== undefined || entry.type !== 'message') return custom
+  const message = entry.message as unknown as WireMessage
+  if (message.role === 'toolResult') return taskSnapshotFromResult(message.toolName, message)
 }
 
 function isToolResult(entry: SessionEntry): boolean {
@@ -179,10 +189,10 @@ export function toTreeNodeLite(node: SessionTreeNode): TreeNodeLite {
   let snippet = ''
   if (message?.role === 'user') {
     kind = 'user'
-    snippet = messageText(message).replace(/\s+/g, ' ').slice(0, 90)
+    snippet = promptPreview(messageText(message), 90, false)
   } else if (message?.role === 'assistant') {
     kind = 'assistant'
-    snippet = messageText(message).replace(/\s+/g, ' ').slice(0, 70)
+    snippet = promptPreview(messageText(message), 70, false)
   } else if (node.entry.type === 'compaction') {
     kind = 'compaction'
     snippet = '上下文压缩点'

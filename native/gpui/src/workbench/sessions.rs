@@ -36,6 +36,13 @@ impl Item {
 struct Folder { id: String, name: String, parent: Option<String>, collapsed: bool, order: Option<u64> }
 #[derive(Clone)]
 struct Session { path: String, title: String, folder: Option<String>, archived: bool, order: Option<u64>, identity: Option<String>, temporary: bool, deleting: bool, discovered: bool }
+impl Session {
+    fn archive_change(&self, cwd: &str) -> Value {
+        let mut change = json!({"type":"setSession","cwd":cwd,"path":self.path,"archived":!self.archived});
+        if !self.archived && !self.title.is_empty() { change["title"] = json!(self.title); }
+        change
+    }
+}
 #[derive(Clone)]
 struct Snapshot { cwd: String, revision: u64, folders: Vec<Folder>, sessions: Vec<Session>, mutations: BTreeSet<String>, destinations: Vec<(String, String)>, members: Rc<Value>, organizer: OrganizerProjection }
 fn text(value: &Value) -> Option<String> { value.as_str().filter(|s| !s.is_empty() && !s.contains('\0')).map(str::to_owned) }
@@ -256,7 +263,7 @@ impl SessionOperationReceipt {
         let source = scope.target.as_ref()?;
         let revision = scope.selection.checked_add(1).filter(|n| *n <= SAFE)?;
         let effect = &self.payload["effect"];
-        let id = effect["effectId"].as_str().filter(|id| !id.is_empty() && id.len() <= 512 && !id.contains('\0'))?;
+        let id = effect["effectId"].as_str().filter(|id| !id.is_empty() && !id.contains('\0'))?;
         let target = &effect["adoptedTarget"];
         if target.as_object()?.len() != 4 || target["selectionRevision"] != revision { return None; }
         if effect["kind"] == "new-draft" {
@@ -280,8 +287,8 @@ impl ForkPoints {
         let mut ids = BTreeSet::new(); let mut points = Vec::new();
         for point in value["points"].as_array()? {
             let id = text(&point["entryId"])?;
-            if id.len() > 200 || !ids.insert(id.clone()) { return None; }
-            points.push((id, point["preview"].as_str()?.chars().take(2000).collect()));
+            if !ids.insert(id.clone()) { return None; }
+            points.push((id, point["preview"].as_str()?.to_owned()));
         }
         Some(Self { points, leaf })
     }
@@ -412,9 +419,7 @@ impl RustSessionsPanel {
         }
         let operation = match intent.action {
             Archive => {
-                let mut change = json!({"type":"setSession","cwd":snapshot.cwd,"path":row.path,"archived":true});
-                if !row.title.is_empty() { change["title"] = json!(row.title.chars().take(120).collect::<String>()); }
-                self.patch(change, false, cx);
+                self.patch(row.archive_change(&snapshot.cwd), false, cx);
                 return;
             },
             Move => return, // Existing explicit root/folder destination controls.
@@ -932,7 +937,7 @@ impl Render for RustSessionsPanel {
                         });
                         preview
                     }))
-                .child(button(format!("sessions-select-{key}"), format!("{}{}", if selected { "● " } else { "" }, label.chars().take(200).collect::<String>()), self.palette)
+                .child(button(format!("sessions-select-{key}"), format!("{}{}", if selected { "● " } else { "" }, label), self.palette)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.state.scope() != &scope || this.current().is_none_or(|s| s.revision != revision) { return; }
                         this.organizer_selection = None;
@@ -955,7 +960,7 @@ impl Render for RustSessionsPanel {
                 let path = session.path.clone(); let item = Item::Session(path.clone()); let scope = self.state.scope().clone();
                 let selected = self.selected.as_ref() == Some(&item);
                 let mut row = div().id(gpui::SharedString::from(format!("sessions-archived-{path}"))).flex().gap_2()
-                    .child(button(format!("sessions-archived-select-{path}"), format!("{}归档 · {}", if selected { "● " } else { "" }, session.title.chars().take(200).collect::<String>()), self.palette)
+                    .child(button(format!("sessions-archived-select-{path}"), format!("{}归档 · {}", if selected { "● " } else { "" }, session.title), self.palette)
                         .on_click(cx.listener(move |this, _, _, cx| { if this.state.scope() == &scope && this.current().is_some_and(|s| s.selectable(&item).is_some()) {
                             this.organizer_selection = None;
                             this.selected = Some(item.clone()); this.confirmation = None; cx.notify();
@@ -991,8 +996,7 @@ impl Render for RustSessionsPanel {
         match &self.selected {
             Some(Item::Session(path)) => {
                 if let Some(session) = snapshot.sessions.iter().find(|s| &s.path == path) {
-                    let mut change = json!({"type":"setSession","cwd":snapshot.cwd,"path":path,"archived":!session.archived});
-                    if !session.archived && !session.title.is_empty() { change["title"] = json!(session.title.chars().take(120).collect::<String>()); }
+                    let change = session.archive_change(&snapshot.cwd);
                     let selected = self.selected.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
                     panel = panel.child(button("sessions-archive", if session.archived { "恢复所选归档…" } else { "归档所选会话…" }, self.palette)
                         .disabled(disabled || session.temporary || session.deleting)
@@ -1037,7 +1041,7 @@ impl Render for RustSessionsPanel {
                 if let Some(points) = &self.fork_points {
                     for (id, preview) in &points.points {
                         let entry = id.clone(); let scope = self.state.scope().clone();
-                        panel = panel.child(button(format!("sessions-entry-{id}"), format!("{} {} · {}", if self.selected_entry.as_ref() == Some(id) { "●" } else { "○" }, id, preview.chars().take(100).collect::<String>()), self.palette)
+                        panel = panel.child(button(format!("sessions-entry-{id}"), format!("{} {} · {}", if self.selected_entry.as_ref() == Some(id) { "●" } else { "○" }, id, preview), self.palette)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.state.scope() == &scope { this.selected_entry = Some(entry.clone()); this.confirmation = None; cx.notify(); }
                             })));
@@ -1205,12 +1209,25 @@ mod tests {
         assert!(!snapshot.clone_source(&target));
     }
     #[test]
+    fn archiving_keeps_the_complete_selected_title() {
+        let mut snapshot = Snapshot::parse(&payload(), "/work").unwrap();
+        let session = &mut snapshot.sessions[1];
+        session.title = "长标题".repeat(100);
+        assert_eq!(session.archive_change("/work")["title"], session.title);
+        session.archived = true;
+        assert!(session.archive_change("/work").get("title").is_none());
+    }
+    #[test]
     fn fork_points_preserve_real_ids_and_reject_duplicate_ids_without_text_guessing() {
         let mut value = json!({"points":[{"entryId":"actual-a","preview":"same"},{"entryId":"actual-b","preview":"same"}],"leafId":"actual-leaf"});
         let parsed = ForkPoints::parse(&value).unwrap();
         assert_eq!(parsed.points[0].0, "actual-a");
         assert_eq!(parsed.points[1].0, "actual-b");
         assert_eq!(parsed.leaf.as_deref(), Some("actual-leaf"));
+        value["points"][1]["preview"] = json!("界".repeat(2001));
+        assert_eq!(ForkPoints::parse(&value).unwrap().points[1].1, "界".repeat(2001));
+        value["points"][1]["entryId"] = json!("x".repeat(513));
+        assert_eq!(ForkPoints::parse(&value).unwrap().points[1].0.len(), 513);
         value["points"][1]["entryId"] = json!("actual-a");
         assert!(ForkPoints::parse(&value).is_none());
         value["points"][1]["entryId"] = Value::Null;

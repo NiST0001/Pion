@@ -52,7 +52,7 @@ interface Entry {
 export class NativeGeneratedImageStore {
   private retired = false
   private entries = new Map<string, Entry>()
-  private pending = new Set<Promise<unknown>>()
+  private pending = new Map<string, Promise<NativeGeneratedImagePreview>>()
   constructor(private readonly owner: object, private readonly claim: NativeGeneratedImageClaimer) {}
   private check(owner: object, guard: () => void): void {
     if (owner !== this.owner || this.retired) throw new Error('Generated image owner retired')
@@ -112,7 +112,7 @@ export class NativeGeneratedImageStore {
   preview(owner: object, id: string, guard: () => void): Promise<NativeGeneratedImagePreview> {
     const entry = this.entry(owner, id, guard)
     if (entry.preview) return Promise.resolve({ id, thumbnail: { ...entry.preview.thumbnail } })
-    if (this.pending.size) throw new Error('Generated image preview pending')
+    if (this.pending.has(id)) throw new Error('Generated image preview pending')
     const operation = Promise.resolve().then(async () => {
       this.entry(owner, id, guard)
       const raster = scaleNativePreview(await decodeNativePreviewPng(entry.bytes))
@@ -124,8 +124,8 @@ export class NativeGeneratedImageStore {
       entry.preview = preview
       return { id, thumbnail: { ...preview.thumbnail } }
     })
-    this.pending.add(operation)
-    void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation))
+    this.pending.set(id, operation)
+    void operation.then(() => this.pending.delete(id), () => this.pending.delete(id))
     return operation
   }
   /** Call only for the explicit Reference button. No automatic draft insertion. */
@@ -135,13 +135,13 @@ export class NativeGeneratedImageStore {
   }
   release(owner: object, id: string, guard: () => void): void {
     this.entry(owner, id, guard)
-    if (this.pending.size) throw new Error('Generated image preview pending')
+    if (this.pending.has(id)) throw new Error('Generated image preview pending')
     this.entries.delete(id)
   }
   retire(): void { this.retired = true }
   async shutdown(): Promise<void> {
     this.retire()
-    await Promise.allSettled([...this.pending])
+    await Promise.allSettled(this.pending.values())
     this.entries.clear()
   }
 }

@@ -250,14 +250,14 @@ it('keeps cached Git, Verification and image hint bits within the 127 domain mas
 
 it('maps only fixed trusted live channels to recovery domains', () => {
   for (const channel of [IPC_EVENTS.AgentEvent, IPC_EVENTS.AgentStatus, IPC_EVENTS.AgentState,
-    IPC_EVENTS.AgentSessions, IPC_EVENTS.AgentRunningSessions, IPC_EVENTS.AgentUnreadSessions, IPC_EVENTS.AgentTree]) {
+    IPC_EVENTS.AgentSessions, IPC_EVENTS.AgentRunningSessions, IPC_EVENTS.AgentUnreadSessions, IPC_EVENTS.AgentTree, IPC_EVENTS.AgentRunTelemetry]) {
     expect(nativeDisplayInvalidationDomains(channel)).toBe(1)
   }
   expect(nativeDisplayInvalidationDomains(IPC_EVENTS.ToolPermissionRequests)).toBe(2)
   expect(nativeDisplayInvalidationDomains(IPC_EVENTS.ExtensionUiRequests)).toBe(4)
   expect(nativeDisplayInvalidationDomains(IPC_EVENTS.ModelProviderAuthState)).toBe(8)
   for (const channel of ['pion:native-clipboard', 'pion:native-generated-image', 'permission.pending', NATIVE_DISPLAY_INVALIDATED,
-    IPC_EVENTS.AgentRunCheckpoint, IPC_EVENTS.AgentRunTelemetry, IPC_EVENTS.GitSnapshot, IPC_EVENTS.VerificationRuns, IPC_EVENTS.VerificationLog]) {
+    IPC_EVENTS.AgentRunCheckpoint, IPC_EVENTS.GitSnapshot, IPC_EVENTS.VerificationRuns, IPC_EVENTS.VerificationLog]) {
     expect(nativeDisplayInvalidationDomains(channel)).toBe(0)
   }
 })

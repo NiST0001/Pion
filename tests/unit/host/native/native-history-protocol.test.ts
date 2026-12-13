@@ -36,7 +36,8 @@ describe('native history parameter schema (unregistered)', () => {
       expect(() => parseIndex({ target, sourceRevision: 'source', cursor })).toThrow()
     }
     expect(() => parseIndex({ target, sourceRevision: null, cursor: 1 })).toThrow()
-    for (const limit of [0, -1, 4097, 0.5, '1', null]) {
+    expect(parseIndex({ target, sourceRevision: 'source', limit: 4097 }).limit).toBe(4097)
+    for (const limit of [0, -1, 0.5, '1', null]) {
       expect(() => parseIndex({ target, sourceRevision: 'source', limit })).toThrow()
     }
   })
@@ -52,18 +53,18 @@ describe('native history parameter schema (unregistered)', () => {
       frozen.snapshotId.toUpperCase(), `${frozen.snapshotId}\n`, `${frozen.snapshotId}\0`, `${frozen.snapshotId}a`]) {
       expect(() => parseIndex({ ...frozen, snapshotId })).toThrow()
     }
-    expect(() => parsePage({ ...page, sourceRevision: frozen.sourceRevision, snapshotId })).toThrow()
+    expect(parsePage({ ...page, sourceRevision: frozen.sourceRevision, snapshotId })).not.toHaveProperty('snapshotId')
     expect(() => parseNativeHistoryParams('session.history.index', JSON.stringify(frozen)
       .replace('"snapshotId":', `"snapshotId":"${snapshotId}","snapshotId":`))).toThrow()
   })
 
   it('accepts fresh exact anchors alongside live probes and rejects pinned or positional anchors', () => {
-    for (const anchorEntryId of ['sdk-entry', 'x'.repeat(512)]) {
+    for (const anchorEntryId of ['sdk-entry', 'x'.repeat(513)]) {
       const anchored = { ...page, anchorEntryId, liveProbes: ['sdk:entry', 'input:message'] }
       expect(parsePage(anchored)).toEqual(anchored)
       expect(parsePage({ ...page, anchorEntryId }).anchorEntryId).toBe(anchorEntryId)
     }
-    for (const anchorEntryId of ['', 'x'.repeat(513), '\0', null, 1, []]) {
+    for (const anchorEntryId of ['', '\0', null, 1, []]) {
       expect(() => parsePage({ ...page, anchorEntryId })).toThrow()
     }
     expect(() => parsePage({ ...page, anchorEntryId: 'entry', before: 0 })).toThrow()
@@ -81,7 +82,8 @@ describe('native history parameter schema (unregistered)', () => {
     expect(parsePage({ ...page, transfer }).transfer).toEqual(transfer)
     const continuation = { snapshotId: 'history-12345678-1234-1234-1234-123456789abc', offset: 200, baseRevision: 'base' }
     expect(parsePage({ ...page, sourceRevision: 'pinned', transfer: continuation }).transfer).toEqual(continuation)
-    for (const invalid of [null, {}, { ...transfer, extra: true }, { ...transfer, offset: 1 },
+    expect(parsePage({ ...page, transfer: { ...transfer, extra: true } }).transfer).toEqual(transfer)
+    for (const invalid of [null, {}, { ...transfer, offset: 1 },
       { ...transfer, offset: -1 }, { ...transfer, offset: 0.5 }, { ...transfer, baseRevision: '' },
       { ...continuation, snapshotId: 'invented-sdk-id' }]) {
       expect(() => parsePage({ ...page, transfer: invalid })).toThrow()
@@ -95,23 +97,23 @@ describe('native history parameter schema (unregistered)', () => {
     expect(() => parseNativeHistoryParams('session.history.page', raw.replace('"offset":0', '"offset":0,"offset":0'))).toThrow()
   })
 
-  it('requires every field and rejects unknown target/parameter fields', () => {
-    for (const value of [null, [], {}, { ...page, owner: 'claimed' },
-      { ...page, target: { ...target, backend: 'claimed' } },
-      { ...page, target: { ...target, sessionPath: undefined } },
+  it('requires every field and projects only history parameters', () => {
+    expect(parsePage({ ...page, owner: 'claimed', target: { ...target, backend: 'claimed' } })).toEqual(page)
+    for (const value of [null, [], {}, { ...page, target: { ...target, sessionPath: undefined } },
       ...Object.keys(page).map(key => ({ ...page, [key]: undefined })),
       ...Object.keys(target).map(key => ({ ...page, target: { ...target, [key]: undefined } })),
     ]) expect(() => parsePage(value)).toThrow('Invalid native history parameters')
-    expect(() => parseIndex(page)).toThrow()
+    expect(parseIndex(page)).toEqual({ target, sourceRevision: null, limit: page.limit })
     expect(() => parseIndex({ target })).toThrow()
-    expect(() => parseIndex({ target, sourceRevision: null, before: null })).toThrow()
+    expect(parseIndex({ target, sourceRevision: null, before: null })).not.toHaveProperty('before')
   })
 
-  it('bounds paths, IDs, revisions and page numbers without coercion', () => {
-    expect(parsePage({ ...page, target: { ...target, cwd: 'c'.repeat(4096), sessionPath: 'p'.repeat(4096),
-      sessionId: 's'.repeat(512) } }).target.cwd.length).toBe(4096)
+  it('keeps long identities and validates page numbers without coercion', () => {
+    const long = { ...page, target: { ...target, cwd: 'c'.repeat(4097), sessionPath: 'p'.repeat(4097),
+      sessionId: 's'.repeat(513) }, sourceRevision: 'r'.repeat(513), limit: 201 }
+    expect(parsePage(long)).toEqual(long)
     for (const key of ['cwd', 'sessionPath', 'sessionId'] as const) {
-      for (const value of ['', '\0', 1, 'x'.repeat(key === 'sessionId' ? 513 : 4097)]) {
+      for (const value of ['', '\0', 1]) {
         expect(() => parsePage({ ...page, target: { ...target, [key]: value } })).toThrow()
       }
     }
@@ -121,8 +123,8 @@ describe('native history parameter schema (unregistered)', () => {
     for (const value of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '0']) {
       expect(() => parsePage({ ...page, before: value })).toThrow()
     }
-    for (const value of [0, 201, 1.5, '1', null]) expect(() => parsePage({ ...page, limit: value })).toThrow()
-    for (const value of ['', 'x'.repeat(513), '\0', 1, {}]) {
+    for (const value of [0, 1.5, '1', null]) expect(() => parsePage({ ...page, limit: value })).toThrow()
+    for (const value of ['', '\0', 1, {}]) {
       expect(() => parsePage({ ...page, sourceRevision: value })).toThrow()
       expect(() => parseIndex({ target, sourceRevision: value })).toThrow()
     }

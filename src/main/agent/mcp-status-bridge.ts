@@ -8,8 +8,6 @@ import {
 import type { McpStatusReason, McpStatusSnapshot, McpStatusTarget } from '../../shared/mcp'
 import type { BackendRecord } from './types'
 
-const MAX_RETIRED_RUNTIME_IDS = 8
-
 interface McpStatusWidget {
   type: 'extension_ui_request'
   widgetKey: typeof MCP_STATUS_WIDGET_KEY
@@ -31,7 +29,7 @@ export function projectMcpStatusTarget(value: unknown): McpStatusTarget | undefi
   const source = value as Record<string, unknown>
   if ((source.cwd !== undefined && !mcpScopeString(source.cwd))
     || (source.sessionPath !== undefined && !mcpScopeString(source.sessionPath))
-    || (source.backendId !== undefined && (!mcpScopeString(source.backendId) || source.backendId.length > 128))) return undefined
+    || (source.backendId !== undefined && !mcpScopeString(source.backendId))) return undefined
   return {
     ...(source.cwd !== undefined ? { cwd: source.cwd as string } : {}),
     ...(source.sessionPath !== undefined ? { sessionPath: source.sessionPath as string } : {}),
@@ -62,13 +60,13 @@ export function cacheMcpStatusWidget(backend: BackendRecord, event: McpStatusWid
   // SDK replacement can change its session path before the bridge's get_state
   // publication. Ignore this notice; its next periodic notice can match later.
   if (notice && (notice.cwd !== backend.cwd || notice.sessionPath !== backend.sessionPath)) return false
-  if (notice && (previous?.retiredRuntimeIds.includes(notice.runtimeId)
+  if (notice && (previous?.retiredRuntimeIds.has(notice.runtimeId)
     || (notice.runtimeId === previous?.runtimeId && notice.revision <= (previous?.runtimeRevision ?? 0)))) return false
   const revision = (previous?.snapshot.revision ?? 0) + 1
   if (!Number.isSafeInteger(revision)) return false
-  const retiredRuntimeIds = [...(previous?.retiredRuntimeIds ?? [])]
+  const retiredRuntimeIds = previous?.retiredRuntimeIds ?? new Set<string>()
   if (notice && previous?.runtimeId && notice.runtimeId !== previous.runtimeId) {
-    retiredRuntimeIds.push(previous.runtimeId)
+    retiredRuntimeIds.add(previous.runtimeId)
   }
   const scope = mcpBackendScope(backend)
   let snapshot = unknownMcpStatus('invalid-notice', scope, revision, now)
@@ -80,7 +78,7 @@ export function cacheMcpStatusWidget(backend: BackendRecord, event: McpStatusWid
     client: backend.client,
     runtimeId: notice?.runtimeId ?? previous?.runtimeId,
     runtimeRevision: notice?.revision ?? previous?.runtimeRevision,
-    retiredRuntimeIds: retiredRuntimeIds.slice(-MAX_RETIRED_RUNTIME_IDS),
+    retiredRuntimeIds,
     observedAt: performance.now(),
     snapshot
   }

@@ -36,7 +36,7 @@ fn rows(value: &Value, revision: u64) -> Option<Vec<ProjectRow>> {
     value["projects"].as_array()?.iter().map(|row| {
         let cwd = row["cwd"].as_str()?;
         let name = row["name"].as_str()?;
-        if !Path::new(cwd).is_absolute() || cwd.contains('\0') || cwd.encode_utf16().count() > 4096 || !seen.insert(cwd) { return None; }
+        if !Path::new(cwd).is_absolute() || cwd.contains('\0') || !seen.insert(cwd) { return None; }
         Some(ProjectRow { cwd: cwd.into(), name: name.into() })
     }).collect()
 }

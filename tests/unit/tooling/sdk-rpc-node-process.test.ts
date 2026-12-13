@@ -14,7 +14,7 @@ it('uses the explicit Node executable for an isolated fixture and awaits process
   let releaseVerified = true
   try {
     const { target, version } = await preparePatchedRpcFixture(root)
-    expect(version).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: expect.stringMatching(/^(1\.4\.0|1\.5\.2)$/u) })
+    expect(version).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: expect.stringMatching(/^(1\.4\.0|1\.5\.2|1\.10\.0)$/u) })
     const executable = join(root, process.platform === 'win32' ? 'node fixture.exe' : 'node fixture')
     await copyFile(process.execPath, executable)
     await chmod(executable, 0o700)

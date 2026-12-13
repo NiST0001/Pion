@@ -173,7 +173,7 @@ fn apply_override_edit(overrides: &mut UiOverrides, id: u64, edit: PanelEdit) ->
     else { overrides.set(id, c, edit.value) }
 }
 impl Renderer {
-    /// Geometry and sparse F12 visibility only. The material stays entirely on the GPU.
+    /// Geometry and sparse appearance visibility only. The material stays entirely on the GPU.
     pub fn oneiron_composer_active(&self) -> bool {
         self.oneiron_ui && self.composer_visible && self.glass_surface.is_some() && self.element_values(3000).glass
     }
@@ -187,9 +187,6 @@ impl Renderer {
     }
     fn resolved_values(&self, id: u64, paused: bool) -> PanelValues {
         resolve_element_values(self.oneiron_ui, id, &self.global_panel_values(paused), &self.overrides)
-    }
-    pub(super) fn enabled_glasses(&self) -> [bool;4] {
-        std::array::from_fn(|slot| (slot != 0 || self.composer_visible) && self.element_values(3000+slot as u64).glass)
     }
     pub fn settings_snapshot(&self, paused: bool) -> SettingsSnapshot {
         SettingsSnapshot {
@@ -243,9 +240,6 @@ impl Renderer {
         if id != 0 {
             let before = self.element_values(id);
             if apply_override_edit(&mut self.overrides, id, edit)? {
-                if c == Control::Glass || (c == Control::Defaults && (3000..=3003).contains(&id)) {
-                    self.end_drag(false);
-                }
                 let after = self.element_values(id);
                 self.invalidate_appearance(id, appearance::persistent_controls().iter().copied()
                     .filter(|&field| before.get(field) != after.get(field)))?;
@@ -267,7 +261,6 @@ impl Renderer {
         let mut after = before;
         apply_global_appearance_edit(&mut after, edit)?;
         if before.get(c) == after.get(c) && before.override_mask == after.override_mask { return Ok(true); }
-        if c == Control::Glass { self.end_drag(false); }
         self.set_global_appearance(&after);
         // A source-only edit belongs to the snapshot even when every receiver
         // is masked or already displays this value. Chat uses raw globals.
@@ -578,7 +571,6 @@ mod tests {
 
     #[test]
     fn panel_restore_inheritance_follows_all_composer_globals() {
-        use crate::panel::{DrawCommand, Panel};
         use Control::*;
         let mut global = PanelValues::default();
         let mut overrides = UiOverrides::default();
@@ -595,15 +587,7 @@ mod tests {
         assert_eq!(local.glass_opacity, 0.75);
         assert!(fields.clone().all(|c| local.has_override(c) == (c != Opacity)));
 
-        let size = (800, 800);
-        let mut panel = Panel::default();
-        panel.toggle();
-        panel.pointer_down([610.0, 65.0], size, &local); // Glass category
-        let button = panel.draw(size, &local, false).commands.into_iter().find_map(|cmd| match cmd {
-            DrawCommand::Text { position, text, .. } if text == "恢复继承" => Some(position), _ => None,
-        }).unwrap();
-        let (_, edit) = panel.pointer_down(button, size, &local);
-        apply_override_edit(&mut overrides, 3000, edit.unwrap()).unwrap();
+        apply_override_edit(&mut overrides, 3000, PanelEdit::scalar(Defaults, 0.)).unwrap();
         assert!(overrides.entries().is_empty());
         for c in fields {
             assert_eq!(resolve(3000, &global, &overrides).get(c), resolve(0, &global, &overrides).get(c));
@@ -667,9 +651,9 @@ mod tests {
     #[test]
     fn render_switches_restore_independently_and_preserve_explicit_zero() {
         use Control::*;
-        let standalone = RenderOptions::default();
+        let defaults = RenderOptions::default();
         let gpui = RenderOptions { render_scale: 0.75, ui_lights: false, glass_reflections: false };
-        for startup in [standalone, gpui] {
+        for startup in [defaults, gpui] {
             let exposure = PanelEdit::scalar(Exposure, 1.0);
             let (options, authored) = restore_global_options(startup, &[exposure]).unwrap();
             assert_eq!((options.ui_lights, options.glass_reflections, authored),

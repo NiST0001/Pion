@@ -29,8 +29,10 @@ describe('branch deletion isolated mock fixtures', () => {
     expect(git.mock.calls.map(([cwd, args]) => [cwd, args])).toEqual([
       [root, ['worktree', 'remove', '--', target]], [root, ['branch', '-d', '--', 'feature']]
     ])
+    expect(idle).toHaveBeenLastCalledWith('removed')
     await expect(commit()).rejects.toThrow('已经尝试')
     expect(git).toHaveBeenCalledTimes(2)
+    expect(git.mock.calls.every(([, , options]) => options.timeout === undefined)).toBe(true)
   })
   it.each(['dirty worktree', 'locked worktree', 'main worktree'])('preserves Git own %s refusal without running branch -d', async message => {
     git.mockRejectedValueOnce(new Error(message))

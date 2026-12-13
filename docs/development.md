@@ -1,6 +1,6 @@
 # 开发
 
-> **当前源码优先说明：** [GPUI 切换台账](native/gpui-transition-ledger.md)定义唯一桌面前端、数据保留与交付门。`./dev.sh`、`npm run dev`、`npm start` 启动 Linux Wayland GPUI，无 Electron 回退；`npm run build` 只构建 GPUI 开发目标及 Node 服务，候选包与发行仍阻断。GPUI 底板复用确定性玻璃光学，并保 F12 同 surface 面板；诊断预览的业务后端休眠；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。旧图形构件与窗口收据见[历史图形记录](#历史图形记录)。
+> **当前源码优先说明：** [GPUI 切换台账](native/gpui-transition-ledger.md)定义唯一桌面前端、数据保留与交付门。`./dev.sh`、`npm run dev`、`npm start` 启动 Linux Wayland GPUI，无 Electron 回退；`npm run build` 只构建 GPUI 开发目标及 Node 服务，候选包与发行仍阻断。GPUI 底板复用确定性玻璃光学，F12 直达外观页；诊断预览的业务后端休眠；Node 后端与 GPUI 业务纯库/主题/clipboard 适配保留。旧图形构件与窗口收据见[历史图形记录](#历史图形记录)。
 
 历史快照的 main→GPUI 及 narrow 修复已完成源码与非 GUI 集中验证收敛：当时完整 coverage、三套 types、Rust all-target 构建/测试、限定 Node 构件与实际进程已有分层收据，累计工作树快照已按用户要求提交。精确范围及失败历史见[同步验证记录](native/history/gpui-main-sync-review.md#9-同步后集中验证与源码收敛)与[P4 集中证据](native/history/gpui-p4-business-workbench.md#同步后当前源码与非-gui-集中收敛)。按用户最新决定，P4 实现任务 #5 已完成，G4 留待后续 UI 迭代联合验收；安装、发行与真实服务保持独立门。旧二进制/收据仅覆盖各自快照；命令示例需取得对应运行授权后使用。
 
@@ -12,7 +12,7 @@
 
 导入时在「设置 → 外观」选「SVG 背景」，输入本机 `.svg` 文件的完整绝对路径后点击「应用」，沿用 `svg` 偏好。颜色、透明度、图形大小和动效由 SVG 定义；完整画布居中等比适配窗口，无裁切、拉伸或自动像素化。现有背景附件与有限后壁供玻璃透射和倒角反射，彩色 SVG 无 HDR 亮部提升。
 
-文件须为 1 MiB 以内的独立 SVG，栅格输出至多 1600×900。支持 SVG XML 的内联 SMIL 子集：`animate` 数值透明度和几何属性、`animateTransform` 平移／缩放／旋转，可用 `values`／`keyTimes` 或 `from`／`to`，支持线性／离散插值、时间偏移及有限／无限重复。无脚本、外部资源引用、复杂运动或 CSS 动画运行时；读入失败或遇到不支持的内容时在外观页明确报错。宿主时钟在暂停、减少动效、失焦或隐藏时冻结，强制色彩使用黑底高对比路径。栅格化沿现有 GPUI 后台执行器，至多一个任务在途。
+独立 SVG 沿 XML/usvg 读取及栅格能力处理。支持 SVG XML 的内联 SMIL 子集：`animate` 数值透明度和几何属性、`animateTransform` 平移／缩放／旋转，可用 `values`／`keyTimes` 或 `from`／`to`，支持线性／离散插值、时间偏移及有限／无限重复。无脚本、外部资源引用、复杂运动或 CSS 动画运行时；读入失败或遇到不支持的内容时在外观页明确报错。SVG 宿主时钟仅在明确暂停或减少动效时冻结，强制色彩使用黑底高对比路径。栅格化沿现有 GPUI 后台执行器，至多一个任务在途。
 
 Oneiron 首页显示当前项目的近期会话，沿原会话入口打开；单排居中导航统一使用「对话」，状态栏、抽屉和输入行共用四角切边实测玻璃，输入行复用原编辑器。
 
@@ -20,11 +20,11 @@ GPUI 的 `--background-mode` 仅接受 `dots` 或 `media`，旧 `scene` 参数�
 
 临时图片示例：`node scripts/dev-native.mjs --background-image /absolute/path/to/image.png`，也可配置绝对路径 `backgroundImage` 后显式选择 `media`。图片按内容识别 PNG/JPEG、居中等比铺满，玻璃共读该图。视频示例：`node scripts/dev-native.mjs --background-video /absolute/path/clip.mp4 --ffmpeg /absolute/path/ffmpeg --ffprobe /absolute/path/ffprobe`，也可配置 `backgroundVideo`、`ffmpegPath`、`ffprobePath` 后显式选择 `media`。图片与视频互斥；视频限明确 SDR BT.709/sRGB、固定尺寸无旋转的本地 flat 容器，静音一次播放，EOF 保末帧；默认曝光 EV 0。媒体只作本机开发资源，无上传或捆绑。
 
-GPUI 工作树的 `./dev.sh` 经 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` 调用 `glass_window::run_with_preferences`。GPUI 管理窗口和现成输入组件，玻璃与 F12 复用同一设备与 surface。独立 bin 沿 `raytrace::window::run_with_preferences` 使用同一 renderer；详见[输入框接线](native/gpui-glass-composer.md)及[光追说明](../native/raytrace/README.md)。
+GPUI 工作树的 `./dev.sh` 经 `scripts/dev-native.mjs` → `native/gpui` 的 `pion-native-dev` 调用 `glass_window::run_with_preferences`。GPUI 管理窗口和现成输入组件，`native/raytrace` 仅提供渲染库；详见[输入框接线](native/gpui-glass-composer.md)及[光追说明](../native/raytrace/README.md)。
 
 所有显卡默认使用常规材质。仅显式设置 `PION_NATIVE_FORCED_COLORS=1` 才启用黑底高对比：保留编辑器、IME 和 F12，跳过玻璃与光学背景。未设置或 `0` 都使用常规配色；其他值报错。此开关只作用于本次启动。RTX 5090 搭配 NVIDIA 620.73.04 在常规材质下曾触发 [Xid 109 驱动超时](native/history/gpui-dev-startup-cold-warm.md#后续rtx-5090-驱动超时与兼容启动)，原因仍待定位。
 
-GPUI、独立窗口及 probe 统一采用用户确认性能达标的 Screen 玻璃。`lens_screen` 共用原 shape／chat／source／mount，原 SDF／L4 法线乘有界虚拟厚度作单次屏幕 UV／RGB 偏移，沿原固定 4-tap 正权 mip 采样磨砂（零模糊走清晰采样）；反射沿背景屏幕近似与有限 UI 灯形状屏幕光瓣，保真实灯面 Z、接收朝向和 clip 距离。原 direct lamp、resolve、guide、Lower／Topbar 正文 replay、锐利前景、输入／IME、预算及 owner 保持。
+GPUI 与 probe 统一采用用户确认性能达标的 Screen 玻璃。`lens_screen` 共用原 shape／chat／source／mount，原 SDF／L4 法线乘有界虚拟厚度作单次屏幕 UV／RGB 偏移，沿原固定 4-tap 正权 mip 采样磨砂（零模糊走清晰采样）；反射沿背景屏幕近似与有限 UI 灯形状屏幕光瓣，保真实灯面 Z、接收朝向和 clip 距离。原 direct lamp、resolve、guide、Lower／Topbar 正文 replay、锐利前景、输入／IME、预算及 owner 保持。
 
 `RenderOptions` 仅保 `render_scale`、`glass_reflections`、`ui_lights`。无 Screen flag、frost／quality 运行分叉或独立物理参考入口；旧 Full／Coarse、实体 exit／TIR、GGX／W 积分、Post／Kawase 和灯缓存退出。用户拒绝的 compactbell／单次镜面修整保持撤回。性能确认与既有 CPU／GPU／窗口收据分开，本轮清理的离线构建、定向回归和小尺寸 GPU 核验已完成；见[Screen 玻璃记录](native/history/gpui-screen-space-glass.md)。
 
@@ -90,13 +90,13 @@ CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
 
 旧曲线／粒子／体积雾、旧背景比较 fixture、反射回退、Ramp、锐化与辉光修正的离线构件、定向回归及截图见[背景重建记录](gpui-ui-background-reset.md)和[输入框接线记录](native/gpui-glass-composer.md)。v555 艺术反射已被用户拒绝。GPU 分段与整窗呈现的历史收据分别见[分段开销测量](native/history/gpui-frame-cost-profile.md)和 [Oneiron 120 FPS 记录](native/history/gpui-oneiron-120hz.md)，各自仅覆盖当时快照。
 
-### 共享 UI 库与 F12 面板
+### 共享 UI 库与外观设置
 
 `native/ui/` 提供纯 color/material/ValueRange/ScalarRamp/effects/Tidal/Bezier/Track/Arc，库无 IO、timer 或 GPU；旧 GPUI renderer、Slider 和 gizmo 已退出。[库说明](../native/ui/README.md)与[历史性能记录](gpui-ui-background-reset.md#背景性能优化)分账。
 
-F12 开合同 surface 外观面板，在 tone map 后叠加。面板保 Tab/方向/Home/End/Enter/Space，Tab 仅遍历可见项，隐藏前取消捕获及退休焦点。拖动实时预览、松开确认，右键/Esc 回滚；真实焦点/几何/seat 变化取消捕获。侧栏会话/设置、溢出输入区与 F12 的离散轮滚沿宿主帧平滑；精确输入、减少动效和 forced-colors 即时，输入区保原 caret/IME 并在 marked text 时停用平滑。外观沿显式配置恢复，启动始终只读，确认保存才清已知旧传输键，未知字段保留。详见[渲染说明](../native/raytrace/README.md)及[外观存储说明](../native/gpui/README.md#外观设置)。
+F12 直达「设置 → 外观 → 画面参数」，再次按 F12 返回工作区。主题、背景和画面参数共用一个滚动区，侧栏保持原分类。「场景」「玻璃」「渲染」分别折叠，默认展开「渲染」。选择全局或具体对象后只显示适用参数，单项可恢复默认或继承。滑杆支持方向键、Home／End，拖动即时预览，松开确认；右键、Esc、窗口失焦、尺寸变化或离页回滚。Delete 清除局部覆盖或可重置的全局字段。确认值沿原工作树偏好保存，显式 0、稀疏继承和未知字段保留。
 
-`PION_NATIVE_REDUCED_MOTION` 显式设置时严格接受 `0`/`1`；启用后冻结动效。独立 bin 支持 `--render-scale 0.25..1`（默认 1）；获准的独立窗口所属 surface 可通过 `PION_NATIVE_CAPTURE_PPM` 指定绝对新 PPM 路径，以 `PION_NATIVE_CAPTURE_SIZE` 指定 `WIDTHxHEIGHT`。GPU 完成未知时保留原资源；剪贴板及系统输入各守独立授权。`cosmic-text` 0.19 只使用运行时系统字体，无字体捆绑、上传或联网；G7 发行许可/构件保门。
+`PION_NATIVE_REDUCED_MOTION` 显式设置时严格接受 `0`/`1`；启用后冻结动效。GPU 完成未知时保留原资源；剪贴板及系统输入各守独立授权。`cosmic-text` 0.19 只使用运行时系统字体，无字体捆绑、上传或联网；G7 发行许可/构件保门。
 
 复现宽倒角问题时使用隔离 fixture：边宽 `.054`、反射粗糙度 `.05`、毛玻璃粗糙度 `.4`（R.05/T.4），详见[接线记录](native/gpui-glass-composer.md#状态前景与宽倒角源码及隔离收据)。这些值仅用于复现；保留真实偏好文件及用户此后的独立修改，勿用 fixture 覆写或回退。
 
@@ -129,7 +129,7 @@ Node 按工作树复用 `.pion-native-dev-cache`，每次从独立的 `0700` 暂
 
 四条路径启用只读工作区，附加 `--interactive` 开放文本发送、流式回复、停止及所属会话权限／提问。普通交互历史复用原 `AgentBridge.resolveListedSession` / `openCurrentSessionManager` 与 SDK `SessionManager.open`，旧格式迁移沿原 SDK；显式只读／诊断保留只读适配。普通列表与目录读取保持冷态；明确新建会话或打开会话模型选择器时沿原流程准备 runtime，已有会话点选即可续聊。发送保留原模式、项目信任和权限；`/model`、`/thinking` 接当前选择器，`/resume` 使用当前项目完整已保存会话集合。详细范围见[日常源码记录](native/history/gpui-daily-behavior-parity.md)与[迁移清单](native/migration/gpui-glass-feature-parity.md)。
 
-当前日常行为对齐范围见[源码记录](native/history/gpui-daily-behavior-parity.md)：图片 helper 复用锁定 `image` codec，预览支持 PNG/JPEG/GIF/WebP/BMP/TIFF/ICO 七类栅格及本机 SVG；原文件附件保留格式，AVIF/HEIC 可接收，预览留待后续。Enter 复用原 Bridge 的发送／运行中 steer 与队列语义，队列单击操作；草稿保存与发送解耦，草稿、阅读位置、模型选择按所属会话隔离，普通文字引用与符号链接沿原读取路径。业务工作区一次关窗即退休 owner，无额外草稿读取、保存、清理、IME 门、回执等待或再次点击要求；已接纳的文件事务与 Node 子进程操作在正常窗口关闭后沿原 owner shutdown 收尾。picker 的 UI／App 继续持有实际 Future 收尾，关闭意图一次退休，沿原 GPU 收尾路径退出。这些业务交互沿用原验收范围；新增启动收据仅覆盖隔离场景，既有收据仍归各自快照。
+当前日常行为对齐范围见[源码记录](native/history/gpui-daily-behavior-parity.md)：图片 helper 复用锁定 `image` codec，预览支持 PNG/JPEG/GIF/WebP/BMP/TIFF/ICO 七类栅格及本机 SVG；原文件附件保留格式，AVIF/HEIC 预览由独立图片 worker 按需加载系统 `libheif.so.1`，需对应 AV1／HEVC 解码器。缺少解码器时仍可发送原文件。Enter 复用原 Bridge 的发送／运行中 steer 与队列语义，队列单击操作；草稿保存与发送解耦，草稿、阅读位置、模型选择按所属会话隔离，普通文字引用与符号链接沿原读取路径。业务工作区一次关窗即退休 owner，无额外草稿读取、保存、清理、IME 门、回执等待或再次点击要求；已接纳的文件事务与 Node 子进程操作在正常窗口关闭后沿原 owner shutdown 收尾。picker 的 UI／App 继续持有实际 Future 收尾，关闭意图一次退休，沿原 GPU 收尾路径退出。这些业务交互沿用原验收范围；新增启动收据仅覆盖隔离场景，既有收据仍归各自快照。
 
 API key 提交、登录与登出复用原 `ProviderAuthService`。原生 PTY 默认复用原 `TerminalService` 的惰性 Node `node-pty` 加载，可选私有 root 覆盖；实际 Node ABI 兼容性待运行确认，无自动安装。Linux 通知默认从 PATH 调用 `notify-send`，可选显式 helper；状态读取仅读本地状态，无系统探测。上述清理仅源码，未构建、测试或 GUI 验证，旧证据冻结。
 
@@ -213,9 +213,9 @@ Pi Durable 的渐进替换提案见 [迁移方案](pi-durable-migration.md)；�
 
 ## 优化与共享基础设施
 
-后续优化拆分与验收边界见 [优化路线](optimization-roadmap.md)。已有基础设施优先复用：`ipc/owner.ts` 校验活主窗口/主帧；`atomic-json-file.ts` 供应用、项目、主题、提问、子代理、能力、提供商显示及会话组织配置复用，调用 Store 成功后提交内存并在退出等待；`process-exit.ts` 为初始化失败及历史撤销统一核真实 stop/exit/stdio，无期限真实屏障与有界 UI 等待分开，迟到成功仅回收所属实例，已启动且缺捕获屏障的 null writer 继续拒绝；`shared/capability-item.ts` 统一纯条目解析；`features/session/session-folder-projection.ts` 统一目录与同级索引。
+后续优化拆分与验收边界见 [优化路线](optimization-roadmap.md)。已有基础设施优先复用：`ipc/owner.ts` 校验活主窗口/主帧；`atomic-json-file.ts` 供应用、项目、主题、提问、子代理、能力、提供商显示及会话组织配置复用，调用 Store 成功后提交内存并在退出等待；`process-exit.ts` 为初始化失败、历史操作及退出统一核原进程和真实 stop/exit/stdio。UI 等待到期保原屏障，SDK 清空句柄后仍等原 child；换进程或已启动且缺捕获的 writer 保未知。确认关闭后等原权限通道与所属 RPC，统一释放该实例，迁移碰到同名文件或选择变化也沿此路径。工作区普通停止在真实收尾后允许再次显式启动；永久退出与关闭未知仍保留原状态；`shared/capability-item.ts` 统一纯条目解析；`features/session/session-folder-projection.ts` 统一目录与同级索引。
 
-`SessionDiscovery` 流式投影只读列表，元数据缓存用一次路径 stamp 命中；单文件故障保其已核身份旧值，健康文件继续更新，目录故障保旧列表。`SessionTokenCache` 已核成功快照以一次路径 stamp 命中，变化后经 no-follow FD/header 完整重读并核 FD 前后/最终路径快照。普通 close 已收口拒绝仅本次读取失败，后续可显式重读；真实 pending 继续持读槽。两者只服务侧栏，账本独立完整解析。Token owner 在准入时捕获普通字段快照；侧栏省略与用量无关的显示元数据 schema，继续校验 entry 身份、已知类型和 usage，账本保完整来源校验。Markdown 按实例最新正文/管线缓存纯解析与高亮树，逐次克隆后执行渐显及安全转换；工具组按真实调用 ID 线性匹配原组身份。内建生图由 transport 私有完整验证后直接交工具，注入输出先复制快照再完整验证。调用计数与实机耗时/帧率分别记录。
+`SessionDiscovery` 流式投影只读列表，元数据缓存用一次路径 stamp 命中；单文件故障保其已核身份旧值，健康文件继续更新，目录故障保旧列表。Token 直接取同次元数据扫描到 EOF 的结果，省去独立缓存和二次补读。普通 close 已收口拒绝仅本次读取失败，后续可显式重读；真实 pending 继续持读槽。侧栏省略与用量无关的显示元数据 schema，继续校验 entry 身份、已知类型和 usage，账本保完整来源校验。Markdown 按实例最新正文/管线缓存纯解析与高亮树，逐次克隆后执行渐显及安全转换；工具组按真实调用 ID 线性匹配原组身份。内建生图由 transport 私有完整验证后直接交工具，注入输出先复制快照再完整验证。调用计数与实机耗时/帧率分别记录。
 
 完成工具 ID 使用 `DatabaseSync('')` 的当前进程私有临时索引；批量提交后才回收对象，rollback/close 未知继续隔离。旧 completed.sqlite 保原样，详见[回执生命周期](native-tool-receipt-lifecycle.md)。普通 JSON/structured-clone DTO 复用字段 schema，来源/owner 在真实边界核验，省去 prototype/descriptor 防御及重复验证。计划只读工具名共用 `shared/capabilities.ts` 并核实际 builtin/SDK 提问来源，能力过滤与普通运行时共用单一 loadout owner/ceiling。
 
@@ -265,7 +265,7 @@ ChatTimeline 把直接相邻工具调用默认收为一行：读取/编辑文件
 
 `pion_ask_user` 直接作为 SDK `customTools` 编入 Pion，不使用插件商店、用户插件目录、第三方问答插件或运行时生成的提问扩展文件。它每次提出一个明确问题，可给出 2–8 个选项，始终支持自定义回答；无选项时直接输入回答。取消、现有交互通道超时或中止不会选择默认答案，也不代表权限授权。回答保存在会话并发送给模型，不应用来收集密码或密钥。
 
-AI提问等待设置独立保存到 userData/pion-questions.json，默认10分钟，可选1–300分钟或不自动超时，只影响下一题。每题捕获配置，选择后进入自定义输入仍沿原 monotonic deadline；不改变120秒工具授权或普通扩展/提供商认证交互的旧期限。backend捕获随机nonce及设置文件路径；私有 question-wait widget 在计费/正文/通用UI前消费，仅凭同 backend/client/当前run 的真实 pion_ask_user running receipt 关联下一次 select/input，未知来源不扩展期限。nonce不是OS/同进程恶意插件认证边界。无自动期限仍可手动取消/中止。
+AI 提问等待设置独立保存到 `userData/pion-questions.json`，默认 10 分钟，可选正整数分钟（Node 计时器上限 35791）或关闭超时，下一题生效。同题选择与自定义输入共享原单调期限；回答去掉首尾空白后完整传递。受管运行时经私有管道读取设置，私有 widget 沿原后端、client 和工具回执关联本题。工具确认、扩展与认证沿各自明确期限，保留手动取消与中止。
 
 本地队列按最新输入所属 `agent_settled` 正面凭证及全部 prompt/steer/abort 实际 RPC、检查点、完成监听器收口逐项 FIFO。正常回复、工具错误、权限/提问超时、模型失败或中止均可在真实收口后继续；旧持久 `queuePauses` 忽略，原生任务 pending 与计划完成度独立。单项发送后须等所属本轮实际结束才发下一项；idle、handled、逻辑 stop 和等待超时仅作状态信息，真实 pending 未知继续持槽。
 
@@ -300,10 +300,8 @@ AI提问等待设置独立保存到 userData/pion-questions.json，默认10分�
 参考输入读取与上传边界（`src/main/agent/image-inputs.ts`）：
 
 - 输入是完整原文件，PNG/JPEG 中 metadata 随字节一起上传，不剥除或承诺清除 EXIF、ICC、文本等隐私信息，调用前须说明。读取器完成文件快照与结构/尺寸预算后进入 transport；transport 对私有字节快照做一次完整 PNG/JPEG 验证、复核剩余累计预算并序列化，全部在 OAuth/网络前完成。读取或验证失败时无参考图上传，认证等待后仅使用私有快照。
-- 原生读取器无 mkdir、写入或不安全 open 回退，使用 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`；O_NOFOLLOW 或 O_NONBLOCK 缺失/零值，或文件系统拒绝这些 flags 时失败，不重试为 `r` 或更弱选项。只读取普通非符号链接文件；绑定输出预检捕获的 cwd、真实项目/worktree root 及身份，复查 cwd 的真实映射、root/每层父目录的真实路径与 BigInt dev/ino，读前/读后各做一轮完整路径身份核验，已打开 FD 的 dev/ino、size、mtimeNs/ctimeNs 快照在打开后/读取后各核一次，拒绝已知符号链接、目录/文件替换或快照变化。
-- 每张输入非空且最多 8 MiB，合计最多 16 MiB；每边最多 4096，累计最多 1600 万像素。先检查剩余字节预算，再以最多 64 KiB 分块读取私有快照并做一字节 EOF 探测，拒绝异常读取、成长或截断，不靠 stat 大小单独判定。读取器按剩余累计像素预算做结构准入；transport 在其私有上传快照上、inflate 前再次核剩余预算，完成 PNG CRC/IDAT zlib/scanline/调色板/元数据检查，JPEG 则检查有界帧/扫描结构及完整最终 EOI；entropy、色彩及 ICC 完整解码另行验证。
-- 同运行时进程跨工具实例/同进程 backend 替换仅允许一个真实读取操作，无排队；槽保持到真实 Promise 收口，而非外层 abort race 返回。取消/超时只是停止等待，late stat/open/read/close 仍需收尾，迟到 open 返回的 FD 在 finally 中关闭；底层永久挂起则持续阻止新读取，不能称为已取消底层操作。close 已收口拒绝仅使本次读取失败，无进程级隔离锁存；该 FD 无 close 重试，后续显式读取使用新 FD，真实 pending 仍持槽。省略/空引用不占槽、不读文件。
-- 这些检查不是 openat 目录遍历或 OS 沙箱，严格 final no-follow open 仍不能排除所有检查/系统调用之间的并发目录替换，也不能证明项目内硬链接内容的来源；不替代 read 权限。编辑服务错误只保留固定 HTTP 提示及精确白名单公开错误码，不把可能回显输入片段、metadata、文件名或 prompt 的任意诊断放入结果。
+- 参考图按 `realpath`、`O_RDONLY` 和实际 FD 文件类型读取，分块读到 EOF 后核快照。每张非空且最多 8 MiB，合计最多 16 MiB；每边最多 4096，累计最多 1600 万像素。原读取与关闭 Promise 持续到收尾，取消只停止等待；后续明确读取独立。路径检查有并发替换局限，保留原 read 授权。
+- 编辑服务错误只显示固定 HTTP 提示及白名单公开错误码。校验、授权、认证及发布顺序见[功能约束](feature-contracts.md)。
 
 保存与恢复边界：
 
@@ -316,7 +314,7 @@ AI提问等待设置独立保存到 userData/pion-questions.json，默认10分�
 
 内建 transport 仅将私有新字节的完整 PNG 验证结果直接交给工具，移除旧 PNG receipt/逐字节复验协议；发布前原图只在该执行与本地文件事务内流转，进度仅文字。注入生成器输出通过 typed-array 原生槽复制独立快照，再完整验证，保存/等待均只用该快照。内建 generator 的认证、fetch、正文及取消仍持真实在途门至收口。
 
-原图发布是保存提交点：缩略图失败、超时或提交后的中止都不会回滚保存成功。SDK 解码没有取消契约，缩略图超时仅停止等待；同一运行时进程最多一个实际未结束的解码任务，槽占用时后续调用跳过缩略图而继续保留原图。只有真实解码 Promise 收口才释放槽，换工具实例不绕过限制；永久挂起时该进程继续跳过预览。工具返回项目相对输出路径与非敏感输出元数据，以及可用时的一张小型 PNG/JPEG 预览，不把输出原图、输入原图、输入 metadata 或引用路径数组塞进工具结果/历史预览；可用 `read` 读取已保存路径，不应再次生成。此限制不等于清除会话输入：SDK 工具参数历史仍保留用户 prompt 和引用路径，不能宣称从未记录。`shared/tool-images.ts` 对通用工具结果仅扫描前 128 个内容项、最多保留 4 张静态 PNG/JPEG，每张最多 512 像素/边、96 KiB 解码字节（128 KiB base64）；这是 base64/结构/尺寸检查，不额外宣称预览 CRC 或真实栅格解码成功。PNG 预览拒绝 `iCCP` / `zTXt` 和压缩 `iTXt`，避免把未受解压预算约束的压缩元数据交给浏览器；原图仅在随后执行完整的有界 PNG inflate 校验时允许这些块。实时进度只投影文字，最终结果与历史回放共用校验投影；最终消息/持久结果优先于低层执行通知，预览等价与终态字段等价分开：型号、请求设置、保存尺寸、文字、状态或 diff 变化仍更新最终结果；无拒绝提示且图片内容及位置相同时，保留预览数组和组件身份而不重解码。带拒绝提示的结果（包括混合有效/被拒图片）仍保守重新投影，不能宣称这类重复结果不会再次进行 base64 解码。同会话 reload/jump 在 reducer 事件边界保留匹配工具的终态和 key，旧分页及只有结果的页面可补完已有调用而不创建孤立结果行；真实切换和分支重置不复活旧工具状态。`ToolResultImages.tsx` 按详情开关挂载/释放图片，用固定框显示加载或失败状态，图片加载事件不调用滚动或恢复跟随。
+原图发布是保存提交点：缩略图失败、超时或提交后的中止都不会回滚保存成功。SDK 解码没有取消契约，缩略图超时仅停止等待；同一运行时进程最多一个实际未结束的解码任务，槽占用时后续调用跳过缩略图而继续保留原图。只有真实解码 Promise 收口才释放槽，换工具实例不绕过限制；永久挂起时该进程继续跳过预览。工具返回项目相对输出路径与非敏感输出元数据，以及可用时的一张小型 PNG/JPEG 预览，不把输出原图、输入原图、输入 metadata 或引用路径数组塞进工具结果/历史预览；可用 `read` 读取已保存路径，不应再次生成。此限制不等于清除会话输入：SDK 工具参数历史仍保留用户 prompt 和引用路径，不能宣称从未记录。`shared/tool-images.ts` 对通用工具结果按原始位置检查所有图片，保可识别的 PNG／JPEG。头部、尺寸与 Base64 检查独立于实际像素解码；PNG 压缩元数据沿具体解码器约束。
 
 使用前需要 Codex OAuth 登录、账号图片生成权益与额度，不承诺免费或服务可用。发出请求后的失败、超时或中止可能已经消耗图片额度，工具不自动重试；服务返回的图片用量不作为 chat token/费用转发或估算。相关回归源码使用模拟认证、网络和文件系统及内存 PNG/JPEG fixture；验证报告必须区分类型检查、相关模拟回归、全量测试、coverage、构建、安装、GUI 和真实 API 的实际执行范围，不能以源码或模拟测试通过宣称已发布或正在运行的安装版已更新。真实服务协议（含编辑及请求设置的接受情况）、账号权益/额度尚未验证，mock 测试不能替代真实生图或跨平台发布/GUI 验证。真实调用涉及用户凭据、参考图上传和额度，须单独获得用户授权；不以本次文档同步新增正式版本发布日志或测试数量结论。
 
@@ -324,7 +322,7 @@ AI提问等待设置独立保存到 userData/pion-questions.json，默认10分�
 
 ## 使用总览与账期筛选
 
-工具栏“使用总览”与`/stats`共用全局长期本地账本，不绑定当前项目或有限运行统计。面板打开/刷新完整采集固定SDK会话根，后台默认低频串行补录，可在设置→会话关闭；采集无文件/行/记录数人为上限。账本仅元信息/哈希，按真实session/entry及已核验lineage去重，删除/迁移前强制 capture，失败保源；复制/分叉保源，SDK 创建成功后采集源与副本，统计失败仅 warning 并保成功路径与所属选择接管；关闭UI不解除真实FS pending。普通 sync/unlink/采集及已收口 FD close 错误仅本次失败，后续可显式重读，该 FD 无 close 重试，真实 pending 继续等待；自有锁在事务实际结束（含失败）后核身份清理，他者/未知 wx 锁与坏源保持原样。目录身份只核账本直接目录及固定 SDK 根/会话桶，省去文件系统根祖先巡检；JSON 必需字段/回执继续校验，未知字段与旧 checksum 原样保留，无 checksum 强校验或新写入；alias 恢复原身份及回执一致性后可清冲突标记。未变后台采集跳过正文及重复 overview 聚合，dirty 提交前仍验证聚合，显式总览沿请求投影。
+工具栏“使用总览”与`/stats`共用全局长期本地账本，不绑定当前项目或有限运行统计。面板打开/刷新完整采集固定SDK会话根，后台默认低频串行补录，可在设置→会话关闭；采集无文件/行/记录数人为上限。账本仅元信息/哈希，按真实session/entry及已核验lineage去重，删除/迁移等待源 capture，迁移另等已发布目标的 capture，普通统计失败保原账本并提示，实际删除或迁移按文件事务回执报告；复制/分叉保源，SDK 创建成功后采集源与副本，统计失败仅 warning 并保成功路径与所属选择接管；关闭UI不解除真实FS pending。普通 sync/unlink/采集及已收口 FD close 错误仅本次失败，后续可显式重读，该 FD 无 close 重试，真实 pending 继续等待；自有锁在事务实际结束（含失败）后核身份清理，他者/未知 wx 锁与坏源保持原样。目录身份只核账本直接目录及固定 SDK 根/会话桶，省去文件系统根祖先巡检；JSON 必需字段/回执继续校验，未知字段与旧 checksum 原样保留，无 checksum 强校验或新写入；alias 恢复原身份及回执一致性后可清冲突标记。未变后台采集跳过正文及重复 overview 聚合，dirty 提交前仍验证聚合，显式总览沿请求投影。
 
 年、账期月、日期筛选互斥。年/日用UTC自然年/日，月起始日1–31本地记住，短月截月末，区间为UTC半开边界；先全历史去重再筛，不从近30日倒推。费用/Token/项目/模型/每日明细同步，候选和coverage保全局，旧成功金额只配其返回period标签。详见[使用总览与长期本地账本](feature-contracts.md#使用总览与长期本地账本)，费用仅SDK估算，不是账单。
 
@@ -332,7 +330,7 @@ AI提问等待设置独立保存到 userData/pion-questions.json，默认10分�
 
 统计条优先展示 `dispatching` / `running` / `ending` 的运行，没有执行中记录时展示最近实际派发的记录。统计查询使用 `metricsOnly`：主进程和 renderer 都在限制条数之前排除 `queued` 及未派发就丢弃的记录，避免队列占满窗口或把统计切成零；默认运行/恢复查询不变。记录按实际启动或派发时间排序，排队消息只有派发后才进入统计窗口。
 
-当前累计仍基于最多 20 条已加载的统计记录，不代表无限历史的整个会话累计，不计排队等待时长。实时更新保留 revision 检查及有界的已排除记录版本信息，避免迟到快照恢复已退回队列的旧执行状态。
+当前累计取本会话保留的已派发运行，完整历史另见使用总览。恢复候选、显式续接和激活时的队列恢复使用同一条运行的派发、启动或工具记录。同文的不同消息按各自 runId 处理，恢复时无需匹配历史正文。
 
 ## 任务面板与历史分页
 
@@ -366,6 +364,8 @@ Pion 当前将 pi 精确锁定为 1.4.0，依赖与解析以 `package.json` / `p
 
 `runtime-host.ts` 在加载前过滤可选扩展入口，`agent/capability-policy.ts` 再过滤最终 Skill、工具声明/发现/嵌套和晚注册；模式从所选真实分支状态读取，`defaultTools` 正负规则及计划/权限/实验门共用单一执行 ceiling/loadout owner，计划只读集合统一引用 `shared/capabilities.ts` 并核真实工具来源；计划退出仅恢复进入前真实 active 集合及既有内置提问例外，再按当前 ceiling 删禁用项，保隐藏选择。prompt 文本仅作提示；pattern 共用锁定 SDK 的 matcher 语义（仅 `*` 特殊，其余字符字面匹配）。`agent/capability-mcp.ts` 对锁定 SDK 1.4.0 适配纯 `config.js` 读取器，在 native MCP 启动前覆盖真实 enabled，不执行配置命令/凭据解析；该读取器并非公开 root export，版本/布局不符时 fail closed。disabled 定义仍保留，不能让同名注册补位。旧插件自行管理的连接不受原生服务器开关接管，需关闭相应扩展入口。
 
+原生思考设置沿 `capability-state.ts::setSdkThinkingLevel` 调 SDK setter；适配 SDK 忽略否定响应的实现时，只接管同步派发的这一次 `send`，发出后即恢复。回复沿原请求 ID、超时和 `getData`，其他 RPC 保原方法。
+
 Bridge 显式保存后将全部 retained 后端标待应用，仅在所属轮次及实际调用/检查点/完成监听器收口后，优先于下一本地 FIFO 用公开同路径 `switchSession` 替换 runtime；未落盘空会话以 `newSession` 恢复精确模型、思考、名称和模式/子代理偏好并映射新路径。旧分支/队列与 Composer/草稿不重建，SDK cancelled 保旧来源；替换未知失败及 MCP 真实 close 失败隔离，不自动重启/重试连接。SDK 最终核验后的本地会话模型偏好保存错误单列，保已确认应用状态。`native-extensions.ts` 保留真实 close Promise；SDK replacement 与 RPC 外层可能重复 bind，同 factory 共享 start/close Promise，不重复启动。状态回执只读真正命名来源的 getCommands 描述，保持与 prompt 分离；应用 epoch 拒旧查询和中间默认模型，已确认替换后退休旧来源，无累计替换次数寿命门，真实 pending/未知 close 继续持槽。
 
 SDK 1.4.0 RpcClient 会将业务负响应抹成普通 Error。`agent/capability-state.ts` 的窄版本适配仅观察所属实际 client 的原始 getData 解码结果，以 WeakMap 关联 `set_model`/`compact` 的有限明确无副作用否定及 `export_html` 的明确失败响应；后者确认 writer RPC 已结束，允许后续显式导出。未知 transport/timeout、丢 ACK 或同文普通 Error 继续守原隔离。升级 SDK 时应复核或替换该内部适配，不能仅靠错误字符串放宽隔离。
@@ -386,21 +386,21 @@ Pion 通过 `agent/native-extensions.ts` 向 SDK 显式注入 CLI 同源的 MCP�
 
 “技能与工具 → MCP”查看所选现有后端的状态、登记工具数和曝光方式。刷新只读主进程缓存，不创建后端或 manager，不发 prompt、调用模型、启动/重连服务器或认证；服务器原有的启动副作用仍按上一节处理。旧插件接管 `/mcp`、原生未启用、没有后端、等待/超时及格式不支持均单独显示，不从工具目录、注册或历史推断连接。工具数来自 `connection.tools.length`，不是当前模式可见或获准数量；`starting` / `disabled` 是原生格式的派生显示，不是额外的连接状态。
 
-SDK 没有公开结构化状态 getter。`agent/mcp-status-observer.ts` 仅适配已核对的 SDK 1.4.0：捕获真正 builtin 的空参数 handler，检查成功的原生启动和 `getCommands()` 的 builtin 来源，并使用所属 SDK `extensionRunner.createCommandContext()` 的真实 RPC 上下文。传入的固定窄上下文仅有 RPC mode 与一次 info notify，活 session/model/control 接口保持私有，不执行旧插件同名 handler。每 3 秒更新，2 秒 deadline 只关闭采集；实际 pending 未收口前，同 RPC owner 跨 SDK 替换保持一个槽，不排队。关闭/替换使迟到结果失效，不声称取消了原生连接等待。
+SDK 没有公开结构化状态 getter。`agent/mcp-status-observer.ts` 仅适配 `shared/mcp.ts` 中已核对的 SDK 版本：捕获真正 builtin 的空参数 handler，检查成功的原生启动和 `getCommands()` 的 builtin 来源，并使用所属 SDK `extensionRunner.createCommandContext()` 的真实 RPC 上下文。传入的固定窄上下文仅有 RPC mode 与一次 info notify，活 session/model/control 接口保持私有，不执行旧插件同名 handler。每 3 秒观察一次，前次读取未完成时仍可采样。关闭／替换退休旧观察的发布资格；原生连接和关闭仍由 SDK 持有。
 
-`shared/mcp.ts` 按 SDK 文字格式作白名单投影：最多 128 台服务器、64 KiB 单行私有通知；只保留名称、状态、曝光和 connected 的工具数。私有通知接收时规范化一次，缓存读取复制 typed 快照，页面省去重复 schema 投影。原始错误、配置尾部及其中的路径、URL、headers、命令参数不进入状态列表；未知格式整份转为未知。限制只覆盖 Pion 投影，不限制 SDK 构造原始状态字符串的开销。`__pion_mcp_status_v1` 是私有传输标记，不是插件身份或认证边界。
+`shared/mcp.ts` 按 SDK 文字格式作白名单投影，只保留名称、状态、曝光和 connected 的工具数。私有通知接收时规范化一次，缓存读取复制 typed 快照，页面省去重复 schema 投影。原始错误、配置尾部及其中的路径、URL、headers、命令参数不进入状态列表；未知格式整份转为未知。限制只覆盖 Pion 投影，不限制 SDK 构造原始状态字符串的开销。`__pion_mcp_status_v1` 是私有传输标记，不是插件身份或认证边界。
 
-私有 widget 在 `AgentBridge` 的 live/正文/任务/计费及普通扩展 UI 之前消费。`mcp-status-bridge.ts` 绑定捕获的 client、后端池身份、cwd/path 和主窗口 owner；typed IPC 另校验主帧，读取不登记会话变更。Main 维护独立单调 revision、有限 retired-runtime fence、私有单调收件时间和过期锁存，12 秒没有新观察就隐藏旧列表，墙上时钟回拨不能复活缓存。公开 `receivedAt` 只是收件时间，不是连接探测。
+私有 widget 在 `AgentBridge` 的 live/正文/任务/计费及普通扩展 UI 之前消费。`mcp-status-bridge.ts` 绑定捕获的 client、后端池身份、cwd/path 和主窗口 owner；typed IPC 另校验主帧，读取不登记会话变更。Main 维护独立单调 revision、由该后端持有的退休 runtime ID 集合、私有单调收件时间和过期锁存，12 秒没有新观察就隐藏旧列表，墙上时钟回拨不能复活缓存。公开 `receivedAt` 只是收件时间，不是连接探测。
 
-`McpStatusPage.tsx` 仅在页面打开且可见时订阅并每 3 秒读缓存，推送优先于旧读取；scope/后端及同步 selection generation 拒绝迟到结果。页面用局部在途状态防重复读主进程内存缓存；隐藏/卸载/换代退休回调，新页面可独立读取，SDK 采集实际 pending 仍持原槽。页面单调 deadline 隐藏过期列表，相同 revision/receivedAt 的缓存不续期。关闭、隐藏、切 tab 清理计时器/订阅，服务器生命周期独立。模拟回归不证明真实服务器兼容或可卸载全部旧插件。
+`McpStatusPage.tsx` 仅在页面打开且可见时订阅并每 3 秒读缓存，推送优先于旧读取；scope/后端及同步 selection generation 拒绝迟到结果。页面用局部在途状态防重复读主进程内存缓存；隐藏/卸载/换代退休回调，新页面可独立读取。页面单调 deadline 隐藏过期列表，相同 revision/receivedAt 的缓存不续期。关闭、隐藏、切 tab 清理计时器/订阅，服务器生命周期独立。模拟回归不证明真实服务器兼容或可卸载全部旧插件。
 
 #### 原生脚本、费用与结果投影
 
 codemode 明确启用 `models: true`，允许脚本调用模型（包括分类和图片生成），可能使用付费服务。外层 codemode 每次执行必须取得 `allowOnce`，确认声明费用风险，并同时检查 `read`、`write`、`shell`、`network`、`external` 五类权限；任一 deny 阻止执行。此授权不是逐模型调用审批，不应声称每个脚本内部模型调用均单独确认，也不能将原生模型图片生成自动作为 `pion_generate_image` 失败后的回退。
 
-每个脚本最多发起 8 次模型调用，5 分钟期限及父级中止信号阻止新派发、屏蔽进度；宿主继续等待原 SDK execute，挂起继续占槽。取消结果只保一次 SDK 已返回 usage 并丢弃迟到正文；SDK sandbox 仍可能先于模型/认证 Promise 返回，未回报的用量及底层请求/收费停止状态保持未知。模型调用的原 SDK usage 只沿既有累计计费链路汇总，不充当父会话上下文占用，不额外重复上报。嵌套工具事件保留 `parentToolCallId` 供过滤，不另建独立的根 transcript 或重复统计。
+父级中止信号阻止新派发、屏蔽进度，宿主无额外调用次数和固定期限；宿主继续等待原 SDK execute，挂起继续占槽。取消结果只保一次 SDK 已返回 usage 并丢弃迟到正文；SDK sandbox 仍可能先于模型/认证 Promise 返回，未回报的用量及底层请求/收费停止状态保持未知。模型调用的原 SDK usage 只沿既有累计计费链路汇总，不充当父会话上下文占用，不额外重复上报。嵌套工具事件保留 `parentToolCallId` 供过滤，不另建独立的根 transcript 或重复统计。
 
-codemode、MCP 工具及 MCP resource 的图片结果在输出边界做 fail-closed 投影，最多保留 4 张静态 PNG/JPEG，每张不超过 512 像素/边、96 KiB 原始字节；超限或无效载荷返回安全提示，不解码原图。`structuredContent` 保留给 SDK 的程序化调用，renderer 在 `projectAgentDisplay` 白名单及节点/深度/字节预算内接收显示副本并省略该字段；预算耗尽时整项省略受影响的 `content` 项，保留其余结构。codemode 包装进度与 final，final 只投影一次；MCP 动态/resource 工具沿结果 hook。任意文字/base64、脚本/store/参数仍可能进入记录，识别/净化范围有限。SDK 可能把原图保存在 OS 临时目录而非项目中，metadata 未保证清除；这不是 Pion 内置生图的项目保存契约。
+codemode、MCP 工具及 MCP resource 的图片结果沿通用 PNG/JPEG 检查投影，格式未识别时给出提示。`structuredContent` 保留给 SDK 的程序化调用，renderer 在 `projectAgentDisplay` 白名单及节点/深度/字节预算内接收显示副本并省略该字段；预算耗尽时整项省略受影响的 `content` 项，保留其余结构。codemode 包装进度与 final，final 只投影一次；MCP 动态/resource 工具沿结果 hook。任意文字/base64、脚本/store/参数仍可能进入记录，识别/净化范围有限。SDK 可能把原图保存在 OS 临时目录而非项目中，metadata 未保证清除；这不是 Pion 内置生图的项目保存契约。
 
 计划模式重新应用白名单，并在执行时阻止 codemode、tool search 与动态 MCP，不能借嵌套执行绕过；子代理继续限定为父级可见的 SDK 内置编码工具并使用 `noExtensions`，不扩大原生扩展或模型脚本范围。
 
@@ -422,13 +422,13 @@ Azure 的提供商 ID 从 `azure-openai-responses` 改为 `azure`。使用 Azure
 
 验证报告应分别列出静态检查、类型检查、相关模拟回归、全量测试、coverage、构建、安装、GUI 与真实 API 的实际执行范围；依赖锁定、源码适配或模拟测试不能替代其他范围的验证，真实认证/API 调用需要单独授权。
 
-沿用 pi 的缓存预热设置；子代理内存设置继承父级的 `off` / `streaming` / `idle`，不写用户配置。预热可能额外调用模型并产生费用：主会话按 backend 实例、项目/会话、提供商与条目时间归入最近已派发运行（预热返回的模型别名不必等于配置 ID），子代理独立 usage 随结果累计。两者只更新累计用量，不覆盖真实上下文占用。子代理使用有界的近期 ID 窗口去重；主进程 receipt 与运行账本原子持久化，淘汰后以时间下界保守拒绝旧事件，避免重复计费，但可能漏计非常迟到的首次事件。无匹配已派发运行的费用不虚构运行、不算给未来队列；完整记录保留在 SDK 会话文件，运行统计仍仅代表已加载运行，不是整个会话账单。
+沿用 pi 的缓存预热设置；子代理内存设置继承父级的 `off` / `streaming` / `idle`，不写用户配置。预热可能额外调用模型并产生费用：主会话按 backend 实例、项目/会话、提供商与条目时间归入最近已派发运行（预热返回的模型别名不必等于配置 ID），子代理独立 usage 随结果累计。两者只更新累计用量，不覆盖真实上下文占用。子代理按本次子会话生命周期持有真实 usage ID 去重；主进程按会话路径与 entry ID 保留完整回执，随运行账本原子保存。旧版本曾经淘汰回执的时间下界保持原值，该范围仍可能漏记首次到达的旧事件。无匹配已派发运行的费用不虚构运行、不算给未来队列；完整记录保留在 SDK 会话文件，运行统计仍仅代表已加载运行，不是整个会话账单。
 
 ## 用户消息撤销
 
 用户消息的“撤销”回到该消息之前，将文字和图片恢复到空输入框；所选消息及之后的条目仍在同一 JSONL 的旧分支中，不回滚项目文件。已有草稿（含纯空白）、附件或异步读取时不覆盖；确认后冻结输入直到恢复完成。撤销与现有 Git 检查点“撤销本轮修改”是不同操作。
 
-typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`AgentBridge` 从 IPC 进入时预留异步变更，空闲门控包含运行、压缩、队列、派发/收尾 Promise、检查点及完整运行账本。先停止对应空闲 SDK 子进程，通过共享 `process-exit.ts` 核真实 stop/exit/stdio；有界 UI 等待到期保原监听/屏障，所属 RPC/检查点也须实际收口后才授写入许可。等待中隔离路径；UI 超时后，迟到原屏障成功仅回收对应实例，仅当前所属 client/cwd/path/选择代际且仍为原退出错误时恢复 ready 并清除此错误；恢复只更新状态，不重试撤销或自动启动后端。逻辑 stop/start、池清理或迁移保原隔离；已启动且缺捕获屏障的 null writer 继续拒绝。此私有进程适配须在 SDK 升级时复核。
+typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`AgentBridge` 从 IPC 进入时预留异步变更，空闲门控包含运行、压缩、队列、派发/收尾 Promise、检查点及完整运行账本。先停止对应空闲 SDK 子进程，通过共享 `process-exit.ts` 核真实 stop/exit/stdio；有界 UI 等待到期保原监听/屏障，所属 RPC/检查点也须实际收口后才授写入许可。等待中隔离路径；UI 超时后，迟到原屏障成功仅回收对应实例，等待期间的发送、排队等复用失败保原退出提示，只有 client/cwd/path/选择代际与原提示仍匹配时才恢复 ready 并清除此错误；恢复只更新状态，不重试撤销或自动启动后端。逻辑 stop/start、池清理或迁移保原隔离；已启动且缺捕获屏障的 null writer 继续拒绝。此私有进程适配须在 SDK 升级时复核。
 
 `message-revert.ts` 只在旧写入者退出后重新校验完整文件、当前分支及内容，用 SDK `branch(parentId)` / `resetLeaf()` 和普通 custom 标记持久化新叶节点，不直接修剪 JSONL、不生成摘要或调用导航扩展。内置计划扩展关闭时不重复保存未变化状态，避免无意义地移动叶节点；真实的退出期间历史变化仍拒绝旧请求。随后只重新加载会话后端，不重建窗口或终端；子代理按既有后端重建规则恢复默认开启。
 
@@ -452,13 +452,13 @@ typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`Agent
 
 开启后，在工具可用且参数可读时，系统提示要求主 AI 先评估复杂任务的独立子任务，有安全拆分时主动调用 `pion_subagents`，不必等用户再次要求；简单任务、强依赖工作及冲突修改仍直接处理。当至少两个独立任务已就绪且上限允许时，应在一次调用的 `tasks` 数组中组成 2 至当前上限的有效任务批次，避免连续发起多个单任务调用；各主要阶段重新评估并行机会，依赖任务等前置完成再派发，不为填满上限虚构工作。上限为 1 或只有一个有效子任务时仍允许单任务。运行时 `executionMode: sequential` 串行化的是批次，批次内通过 `Promise.all` 并发执行，不能误改为允许重叠批次以绕过限制。开关本身不启动模型任务，实际委派以工具调用为准；提示策略不保证每次回复都会使用子代理，也不替代工具授权。若其他模式隐藏了工具或参数读取失败，提示不委派，不能为满足协作偏好重新激活受限工具。
 
-`src/main/agent/subagents.ts` 使用 SDK customTools 和编译内联控制命令，不安装第三方插件。设置 → 会话提供全局默认参数：每批最大子代理数 1–100（默认 3）、超时 1–300 分钟（默认 10）、每个子代理最多 1–1000 轮（默认 24）、结果正文 1000–32000 字符（默认 16000）。每批任务数量不能超过配置的并行上限，超出会明确拒绝。模型选择按逐任务 `model: { provider, id }` > 全局 `defaultModel` > 父模型生效；逐任务 `model: null` 明确继承父模型，省略则用批次默认。设置 → 会话的“默认子代理模型”通过独立 `getSubagentModels` typed IPC 沿所属 `ProviderAuthService` 读取 SDK 本地 `getAvailableSnapshot()`（现有 `allowModelNetwork:false` factory），不依赖主会话候选刷新或 Pion 提供商显示过滤，不发起登录或模型请求、不启动后端或切换主模型。目录至多 4096 项，页面等待期限 10 秒，保留 owner/generation 与主帧/窗口身份隔离；超时只停止页面等待，不宣称中止 SDK 初始化；bridge 将普通目录读取共享为单槽至 Promise 真正收口，重开页面或替换窗口沿用 pending；遇既有提供商 mutation 先等其真实收口，避免发布中间目录。提供商配置强失效退休外层旧槽，旧 Promise 继续观察，旧结果拒绝发布且仅清理所属槽。空目录或失败明确提示，保留原选择，不冒充只有继承候选。旧设置缺 `defaultModel` 规范化为 null，恢复默认值也回到继承。用户未指定子代理模型时主 AI 必须省略 `task.model`，使用设置默认，未设置才继承父模型；仅用户明确指定时才逐任务覆盖，不自主选择或使用 null 绕过默认，SDK 提供商 ID 与模型 ID 精确匹配，不按 API 类型或展示名猜测，未知/当前不可用只使对应子任务失败，不静默回退或自行登录/修改凭据。运行时只读所属已有 `ModelRuntime.getModel/getAvailableSnapshot`，提示候选至多 64 项/8 KiB UTF-8，扫描有界且标记部分目录；可用快照不保证远程请求成功，不同模型可能产生不同费用。子会话使用选定模型及经 SDK 按模型能力限制的思考等级（设置默认优先，null/旧缺字段继承父会话）、父级系统规则、最近用户约束和相同项目目录，独立内存上下文，并在父会话下显示一个只读临时子会话；最终摘要与模型回复用量仍随父级工具结果保存。结果正文按该批配置限制，超出另附明确截断标记。子模型回复用量计入累计计费统计，不改写父会话上下文占用。
+`src/main/agent/subagents.ts` 使用 SDK customTools 和编译内联控制命令，不安装第三方插件。设置 → 会话提供全局默认参数：每批并发数、超时分钟、每个子代理的轮数和结果字符数均为正安全整数，默认分别为 3、10、24、16000；超时受 Node 计时器上限 35791 分钟约束。每批任务数量不能超过配置的并行上限，超出会明确拒绝。模型选择按逐任务 `model: { provider, id }` > 全局 `defaultModel` > 父模型生效；逐任务 `model: null` 明确继承父模型，省略则用批次默认。设置 → 会话的“默认子代理模型”通过独立 `getSubagentModels` typed IPC 沿所属 `ProviderAuthService` 读取 SDK 本地 `getAvailableSnapshot()`（现有 `allowModelNetwork:false` factory），不依赖主会话候选刷新或 Pion 提供商显示过滤，不发起登录或模型请求、不启动后端或切换主模型。目录至多 4096 项，页面等待期限 10 秒，保留 owner/generation 与主帧/窗口身份隔离；超时只停止页面等待，不宣称中止 SDK 初始化；bridge 将普通目录读取共享为单槽至 Promise 真正收口，重开页面或替换窗口沿用 pending；遇既有提供商 mutation 先等其真实收口，避免发布中间目录。提供商配置强失效退休外层旧槽，旧 Promise 继续观察，旧结果拒绝发布且仅清理所属槽。空目录或失败明确提示，保留原选择，不冒充只有继承候选。旧设置缺 `defaultModel` 规范化为 null，恢复默认值也回到继承。用户未指定子代理模型时主 AI 必须省略 `task.model`，使用设置默认，未设置才继承父模型；仅用户明确指定时才逐任务覆盖，不自主选择或使用 null 绕过默认，SDK 提供商 ID 与模型 ID 精确匹配，不按 API 类型或展示名猜测，未知/当前不可用只使对应子任务失败，不静默回退或自行登录/修改凭据。运行时只读所属已有 `ModelRuntime.getModel/getAvailableSnapshot`，提示候选至多 64 项/8 KiB UTF-8，扫描有界且标记部分目录；可用快照不保证远程请求成功，不同模型可能产生不同费用。子会话使用选定模型及经 SDK 按模型能力限制的思考等级（设置默认优先，null/旧缺字段继承父会话）、父级系统规则、最近用户约束和相同项目目录，独立内存上下文，并在父会话下显示一个只读临时子会话；最终摘要与模型回复用量仍随父级工具结果保存。结果正文按该批配置限制，超出另附明确截断标记。子模型回复用量计入累计计费统计，不改写父会话上下文占用。
 
 主会话中的 `pion_subagents` 工具卡展示整批任务数，并直接列出每项名称/状态，有结果时点击整条名称/状态行独立展开或折叠摘要，左侧箭头指示；不再提供单独摘要按钮，无摘要行保持静态，原生整行按钮保Enter/Space与键盘焦点，不切换父工具展开；无底色任务行整项（名称、状态及整行入口）用普通行渐显的共享时钟，历史恢复等待 DOM 顺序扫描后按工具头→各任务从上往下显现，noReveal 不注册，状态/展开更新不重排延迟。透明度改为可感知的连续线性淡入：历史字符/行 220/280ms、实时字符/行 440/560ms；排队间隔仍为历史字符1.2ms（上限180ms）/行20ms、实时字符2.4ms（上限360ms）/行40ms，不继续延长串行等待来冒充渐变。快速 token 更新及正常流式收口不提前取消尚未完成的字符动画，保留原延迟和位置节点，只为新增内容启动；Markdown 采用 layout-committed 的有界活跃窗口（至多128批/4096活跃字符），单timer回收，超出直接显示，不延迟或丢弃正文；解析格式树变化仍可能重建节点，不宣称所有Markdown编辑保持同一DOM。思考、工具与子摘要共享字符时长，工具/审查文字分组回收等待该组末字符结束或对应更新后的安全期限，保留 reduced-motion 和静态旧行回退。这是同一真实批次内的显示行，不是额外 SDK 工具调用，也不证明请求数等于已启动模型数。进度与终态通过 `details.subagentBatch` v1 携带原输入索引，重名不作为身份；旧 `details.results` 只在完整有序 final 时兼容，旧完成顺序 partial 不猜各项状态。显示投影至多 100 项/名称 80 字符/摘要 2048 字符每项、整批摘要最多 16 KiB UTF-8，按剩余项公平分配并提示裁剪，不带临时正文、原始任务参数或用量。后台快照只保留名字及该白名单元数据，显式 `subagentBatch` 字段裁剪保护同身份已接纳摘要，真实新状态仍优先，未标裁剪的空/缺失终态不补旧值；保持原工具 ID、终态优先及不变引用，不重复计费。
 
 父会话下的子列表可独立展开/收起，默认展开并显示子会话数量；原生 disclosure 在同一父行刷新/重排时保留收起状态，收起不停止子任务或关闭已选查看，最后一个子会话消失时移除空分组。临时子会话通过会话列表直接选择，复用普通 `ChatTimeline`、`ChatMessage`、`ToolCallItem`，而不是另做查看面板或“返回父会话”按钮；点击父行或其他普通会话行切回。显示投影依据 observer 真实 `message-N-text/thinking` 共同身份合并消息，数字 key 只作显示定位，原行顺序不按数字重排；明确 `running/completed` 行状态控制流式呈现，旧无状态包保守显示，不猜 SDK entry ID、任务提示词或错误。父时间线、输入框及草稿保持挂载与阅读位置，查看时父统计/历史导航/任务/队列/输入控制隐藏且 inert；子滚动使用独立普通导航，`viewportActive` 在实际条件挂载后绑定 wheel/touch/键盘/尺寸观察，关闭清理；主动阅读后增量不回底部，无磁盘分页。同一可信子身份的 revision 更新只触发新正文读取，等待期间保留旧有界正文、DOM、展开状态和正文原 revision；新终态摘要立即停止旧流式呈现，旧/迟到读取仍由 generation、binding、revision 与期限门拒绝。首次父路径补绑可保留数据，真正身份/已知路径变化或过期仍清空。只读消息保留普通 Markdown 格式、思考折叠与工具卡片，但不挂载 URL 图片/HTML/可导航链接或解码工具预览，不提供发送、分叉、撤销或项目回滚。选择当前父行只结束查看，不调用 SDK switch/start/reload；选择其他普通会话才沿原切换流程，不改变父权限、队列或计费。完成、失败或取消真正收口后保留 30 分钟，主进程及页面按单调时钟清理，重复读取/终态不续期；挂起的取消、逻辑 stop、未知退出不能冒充已结束。查看记录只存应用内存，退出 Pion 即清理，不生成或删除正常 SDK 会话文件；父级摘要和委派参数仍留在正常历史，不承诺所有子代理文字都从历史删除。
 
-展示采用单独的宿主私有 RPC 通道，不将快照加入父工具 details/history。首个 starting widget 按真实 root source 与当前容量最佳努力接纳，无预留配额/同步 ACK；来源失效、容量不足或发布失败仅降级为普通批次摘要。显示通道独立于执行授权；每项模型派发继续核取消、可见工具/模式、权限、并发与预算，真实中止仍阻止新派发。创建同时核对捕获的 backend/client、nonce、运行中的 native SDK custom-tool root receipt；私有标题/key/nonce 不是恶意同进程插件或 OS 安全边界。每条最多 200 行、64 KiB 字符、每包最多 128 KiB 字符，全局最多 256 条，配额不足仅省略临时显示，保留未到期记录；backend/退休来源随真实父工具结束、已确认 runtime 退休与记录到期回收。批次/tombstone 与退休 runtime 无累计数量寿命阈值，旧包仍凭捕获 backend/client 及真实活父工具 receipt 拒绝复活。图片、任意结构内容、签名和 usage 不传入查看层；普通工具文字不解码 base64。高频快照合并，列表只推摘要，正文按需读取；隐藏窗口或关闭查看后停止采集，实际在途 IPC 收口前仍持单槽。撤销后隐藏所有旧父分支的已有后端 incarnation，新分支的子任务可正常显示。
+展示采用单独的宿主私有 RPC 通道，不将快照加入父工具 details/history。首个 starting widget 按真实 root source 最佳努力接纳，无预留配额/同步 ACK；来源失效或发布失败仅降级为普通批次摘要。显示通道独立于执行授权；每项模型派发继续核取消、可见工具/模式、权限、并发与预算，真实中止仍阻止新派发。创建同时核对捕获的 backend/client、nonce、运行中的 native SDK custom-tool root receipt；私有标题/key/nonce 不是恶意同进程插件或 OS 安全边界。backend/退休来源随真实父工具结束、已确认 runtime 退休与记录到期回收。批次/tombstone 与退休 runtime 无累计数量寿命阈值，旧包仍凭捕获 backend/client 及真实活父工具 receipt 拒绝复活。图片、任意结构内容、签名和 usage 不传入查看层；普通工具文字不解码 base64。高频快照合并，列表只推摘要，正文按需读取；隐藏窗口或关闭查看后停止采集，实际在途 IPC 收口前仍持单槽。撤销后隐藏所有旧父分支的已有后端 incarnation，新分支的子任务可正常显示。
 
 子代理仅取得父会话当前启用的内置编码工具，不加载插件、提问或任务管理工具，不递归委派。每次调用转发父级实时 `beforeToolCall`/`afterToolCall`，保留计划模式门控、项目权限、YOLO 和首次写入检查点；委派工具本身不提前创建检查点。子工具 ID 带独立前缀，通过非序列化的 `pion.subagent.abort` Symbol 将取消信号传到内置权限交互；关闭、超时、父级中止均不代表批准，批次结束清理所属子工具的待确认请求。
 
@@ -472,7 +472,7 @@ typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`Agent
 
 shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命令 network 识别；目录外/敏感路径等真实风险继续单次确认并由后端拒绝长期记住。权限局部修改/reset与批准的读源、继承合并、owner 定位及发布全程共用单一队列，原子发布成功才提交内存并通知。Store 的实际读取持槽至收口，失败后可显式重读修复源；校验成功才解除该故障，坏源继续 deny/禁覆盖。验证保坏读写隔离；启动恢复的普通已收口保存失败只 warn，保已读状态并继续打开工作台，后续显式保存可重试，实际 pending 继续等待且显式 closeUnknown 保留隔离；验证策略合并、快照计算与 runs 保存共队列，原子发布成功才提交策略，失败保原 autoRun/autoRepair；普通已收口保存错误保原错误，后续显式操作可重试，避免失败路径补写掩盖首次错误；实际 pending/显式 closeUnknown 继续保留。
 
-官方插件目录共享同一实际 pending；20 秒期限请求 abort，待 fetch/正文/cancel 实际收口再释放，成功后开始缓存期限。响应最多 4 MiB、2000 项，字段、链接与安装源有界校验；错误保旧成功缓存，安装仍须显式用户操作。
+官方插件目录共享同一实际 pending，待 fetch／正文／取消收口后释放，成功后开始缓存期限。保留字段、链接与安装源校验，错误保旧成功缓存。安装须显式用户操作；CLI 沿首次捕获的绝对 Node 路径直接执行，等待 callback 和实际 close。
 
 ## 主题持久化
 
@@ -515,11 +515,11 @@ shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命�
 
 ### 工作树删除
 
-分支操作菜单保留重命名，并提供“删除分支与工作树”的路径确认；会话历史不删除。当前选中工作树须先切走，主工作树不可删除。主进程验证主帧/所属窗口，持全程生命周期门：Git 无副作用预检确认规范真实路径、登记及分支、无修改/未跟踪/忽略文件、目标提交已合入主工作树 HEAD；目标空闲后端通过实际进程退出屏障收口后，仍使用预检捕获的身份与提交再次校验，再执行非 force `git worktree remove` 和 `git branch -d`。
+分支操作菜单保留重命名及“删除分支与工作树”的路径确认，保留会话历史。删除前先切走当前工作树；主工作树保持。沿已登记路径与分支，目标后端等实际进程、stdio 及权限通道收尾。SDK 停止报错且确认退出时释放该实例并报告本次错误。明确操作执行非强制 `git worktree remove`，成功后沿原权限与占用检查执行 `git branch -d`，省去已移除目录的路径查询。
 
-运行、排队、权限等待、压缩/收尾、活跃终端及验证均阻断；终端按初始绑定目录检查，不追踪 shell 后续 cd。退役的角色目录原地保留。旧 Agent/终端/命令退出尚未确认时保留所属 cwd 占用，迟到原真实收尾后回收；真正未知继续隔离，目录别名、映射未知同样拒绝。后端停止只为安全收口，不删除或迁移会话记录。
+目标工作树的运行、排队、权限等待、压缩/收尾及相关终端与验证按实际占用处理；终端按初始绑定目录检查，不追踪 shell 后续 cd。退役的角色目录原地保留。旧 Agent/终端/命令退出尚未确认时保留所属 cwd 占用，迟到原真实收尾后回收；真正未知继续隔离，目录别名、映射未知同样拒绝。后端停止只为安全收口，不删除或迁移会话记录。
 
-两个 Git 操作不是原子事务：工作树移除后分支删除失败返回部分成功及提示；列表刷新失败不改写已完成的删除，不自动重新执行。Git 命令报错/超时亦不证明磁盘没有部分变化，需用户检查。所有检查是应用策略，不能阻止外部 Git/进程并发修改，不是 OS 沙箱。列表 bootstrap 与 create/rename/delete 共用按 API/cwd 隔离的有界 revision fence，迟到读取不能复活已移除投影。
+两步 Git 操作分别结算。移除后删分支失败会提示部分成功；刷新失败保已确认结果。命令报错时须核对磁盘，外部进程仍可并发修改。
 
 P6 原生终端/系统端口、显式隔离启动与 Node ABI 准备见 [P6 记录](native/history/gpui-p6-terminal-system.md)。新源码验证与 G6 尚待执行；基本 F1–F12 已接，扩展键盘协议和平台效果保待验。系统 helper 缓存配置仅在完整显式 interactive 路径下传递，普通启动保诊断/只读。
 

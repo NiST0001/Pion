@@ -20,7 +20,6 @@ describe('native host-derived cancellation lanes', () => {
     const start = deferred(), entered = deferred()
     let original!: NativeBusinessContext
     const adapter: NativeBusinessDomain = { domain: 'workflows', operations: ['verification.start', 'verification.cancel', 'verification.list'],
-      parse: (_op, args) => args,
       execute: vi.fn(async (op, _args, context) => {
         if (op === 'verification.start') { original = context; entered.resolve(); await start.promise; context.assertCurrent() }
         return { accepted: op }
@@ -96,9 +95,9 @@ describe('native host-derived cancellation lanes', () => {
     await expect(send('logout', 7, { provider: 'provider' })).rejects.toThrow('pending')
     let closed = false
     const closing = service.shutdown().then(() => { closed = true })
-    const retired = expect(opening).rejects.toThrow()
+    const completed = expect(opening).resolves.toMatchObject({ operation: 'openAuthUrl', payload: { operationCompleted: true } })
     sdk.resolve(); await Promise.resolve(); expect(closed).toBe(false)
-    opener.resolve(); await retired; await closing
+    opener.resolve(); await completed; await closing
     expect(cancelSdk).toHaveBeenCalledTimes(1); expect(cancelExternal).toHaveBeenCalledTimes(1)
   })
 })

@@ -31,22 +31,25 @@ describe('media persistence quota removal', () => {
     const images = [{ type: 'image' as const, mimeType: 'image/png' as const, data: bytes.toString('base64') + '\n' },
       ...Array.from({ length: 39 }, () => ({ type: 'image' as const, mimeType: 'image/png' as const, data: 'Kg==' }))]
     const content = { text: 'original draft', images, digest: 'digest', parentId: 'parent' }
-    const assertMedia = vi.fn<Ports['assertMedia']>((_target, _snapshot, check) => check())
+    const commitRewind = vi.fn<Ports['store']['commitRewind']>(async (_key, ticket) => ({ phase: 'pre-mutation-rejected', ticket }))
     const ports: Ports = {
       assertOwner: guard,
       bridge: { captureNativeRewindIntent: () => ({ assertIdle: guard,
         prepareRevert: async () => content, commitRevert: async () => { throw new Error('unexpected commit') } }) },
       conversation: { withExternalMutation: async (_target, operation) => operation(guard) },
       store: { checkRewindEmpty: async () => {}, rewindStatus: async () => ({ phase: 'none' }),
-        commitRewind: async () => { throw new Error('unexpected commit') }, recoverRewind: async () => { throw new Error('unexpected recovery') } },
-      selection: () => selection, captureDraft: () => guard, assertMedia
+        commitRewind, recoverRewind: async () => { throw new Error('unexpected recovery') } },
+      selection: () => selection, captureDraft: () => guard, assertMedia: guard
     }
     const context = { ownerId: 1, target, intentRevision: 1, assertCurrent: guard }
-    const result = await createNativeSessionRewind(ports).execute('revert.prepare', {
+    const rewind = createNativeSessionRewind(ports)
+    const result = await rewind.execute('revert.prepare', {
       entryId: 'user-entry', expectedLeafId: 'leaf', expectedDraftRevision: 0, selectionEpoch: 1, selectionIntent: 1
     }, context, guard)
     expect(result.phase).toBe('prepared')
-    const snapshot = assertMedia.mock.calls[0][1]
+    if (result.phase !== 'prepared') throw new Error('missing ticket')
+    await rewind.execute('revert.commit', { ticket: result.ticket }, context, guard)
+    const snapshot = commitRewind.mock.calls[0][3]
     expect(snapshot.text).toBe(content.text)
     expect(snapshot.attachments).toHaveLength(40)
     expect(Buffer.from(snapshot.attachments[0].bytes).equals(bytes)).toBe(true)

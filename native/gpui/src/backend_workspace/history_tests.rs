@@ -215,7 +215,7 @@ fn retained_full_source_refresh_pending_and_failure_preserve_local_navigation_wi
     let nav = navigation(SELECTION);
     full.invalidate_source();
     let refresh = full.begin(HistoryAction::Refresh { entry_id: TAIL.into() }, ROOT + 2).unwrap();
-    assert!(full.pending());
+    assert!(full.pending() && !full.navigation_pending());
     assert_retained(&nav.rail(&full, SELECTION).unwrap(), ROOT);
     let guard = PageGuard::CompleteJump { gesture: HistoryReadingGesture { scope: 7, generation: 2 }, ticket: ROOT };
     let placement = HistoryPlacement::Jump { entry_id: FIRST.into() };

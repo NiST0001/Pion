@@ -119,17 +119,17 @@ fn screen_unlit_rgb_environment_and_exact_reflection_bypasses() {
 
 #[test]
 #[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
-fn divider_arrow_reflection_stays_on_its_narrow_glass_with_a_shallow_mount() {
+fn divider_arrow_reflection_reaches_neighbors_and_corner_glints_follow_the_rim() {
     let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
         RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
     setup(&mut r);
     r.set_composer_visible(false);
     r.update_media_background(77, 1, WIDTH, HEIGHT,
-        &media_at(WIDTH, HEIGHT, |_, _| [0, 0, 0, 255])).unwrap();
-    // Match the relative bevel width of a 16px divider in a taller window.
-    edit(&mut r, Control::EdgeWidth, 0.02);
+        &media_at(WIDTH, HEIGHT, |_, _| [14, 14, 14, 255])).unwrap();
     let probe = Probe::new(&r);
-    for horizontal in [false, true] {
+    // Exercise the global setting both below and beyond the geometric roll cap.
+    for (horizontal, width) in [false, true].into_iter().flat_map(|h| [0.005, 0.02, 0.033].map(|w| (h, w))) {
+        edit(&mut r, Control::EdgeWidth, width);
         let face = if horizontal { surface(80., 113., 320., 14., 1.5) }
             else { surface(232., 20., 16., 200., 1.5) };
         let neighbors = if horizontal {
@@ -138,42 +138,108 @@ fn divider_arrow_reflection_stays_on_its_narrow_glass_with_a_shallow_mount() {
             [surface(100., 20., 126., 200., 6.), surface(254., 20., 126., 200., 6.)]
         };
         let patch = |surface| ChatGlassSurface { surface, clip: [0., 0., WIDTH as f32, HEIGHT as f32] };
-        r.set_oneiron_layout_glass(&[patch(neighbors[0]), patch(neighbors[1]), patch(face)], &[], &[]).unwrap();
+        r.set_workspace_layout_glass(&neighbors.map(patch), &[patch(face)], &[], &[], &[]).unwrap();
+        // Separate the pale environment glint from the colored lamp on the
+        // same glass. The peak position must be checked across the strip.
+        let axis_pixel = |inset: u32, along: u32| if horizontal { at(along, 113+inset) } else { at(232+inset, along) };
+        let span = if horizontal { 14 } else { 16 };
+        r.set_ui_lights(&[]).unwrap();
+        let wall = probe.draw(&mut r, "divider: environment");
+        let white: Vec<_> = (0..span).map(|i| wall.reflected[axis_pixel(i, 120)][0]).collect();
+        let normals: Vec<_> = (0..span).map(|i| wall.guide[axis_pixel(i, 120)][usize::from(horizontal)]).collect();
+        for i in 0..span as usize / 2 {
+            let j = span as usize - 1 - i;
+            assert!((normals[i] + normals[j]).abs() < 0.0001);
+            assert!((white[i] - white[j]).abs() < 0.000001);
+        }
+        let flat = (0..span).filter(|&i| wall.guide[axis_pixel(i, 120)][..2] == [0., 0.]).count();
+        let roll = (2. * width * HEIGHT as f32).min(span as f32 * 0.25);
+        assert!((flat as f32 - (span as f32 - 2. * roll)).abs() <= 1.,
+            "unexpected bevel: {face:?}, {width}, {flat}");
+        for side in 0..2 {
+            let pane = if horizontal { surface(152., if side == 0 { 35. } else { 151. }, 132., 54., 9.) }
+                else { surface(if side == 0 { 76. } else { 272. }, 92., 132., 54., 9.) };
+            r.set_ui_lights(&corners(pane, 12640, false)).unwrap();
+            let card = probe.draw(&mut r, "divider: corner lights");
+            let orange: Vec<_> = (0..span).map(|i| (35..210).map(|along| {
+                let j = axis_pixel(i, along);
+                card.reflected[j][0] - wall.reflected[j][0]
+            }).fold(0., f32::max)).collect();
+            let edge = if side == 0 { 0 } else { span as usize - 1 };
+            let half = span as usize / 2;
+            assert_eq!(white[edge], white[side*half..(side+1)*half].iter().copied().fold(0., f32::max));
+            assert!(orange[edge] > 0.001 && orange[edge] == orange.iter().copied().fold(0., f32::max),
+                "misaligned glint: horizontal={horizontal} edge={edge} white={white:?} orange={orange:?}");
+        }
         let point = |along: f32, across: f32| if horizontal { [240. + across, 120. + along] }
             else { [240. + along, 120. + across] };
         let tip = point(2.5, 0.);
         let arms: Vec<_> = [-3.75, 3.75].into_iter().enumerate().map(|(i, across)| UiLight {
             id: 12500 + i as u64, center: tip, viewport: [WIDTH as f32, HEIGHT as f32],
-            color: [1., 0.035, 0.025], power: 1.1,
+            color: [1., 0.035, 0.025], power: 0.275,
             shape: UiLightShape::MountedSegment { end: point(-2.5, across), stroke: 1.4,
-                plane_z: crate::scene::GLASS_FRONT_Z + 1. / HEIGHT as f32, clip: None },
-        }).collect();
+                plane_z: crate::ui_material::corner_light_plane(crate::scene::GLASS_FRONT_Z, HEIGHT as f32), clip: None },
+        }.clipped_to(match (horizontal, i) {
+            (true, 0) => [0., 0., 240., 240.],
+            (false, 0) => [0., 0., 480., 120.],
+            (true, _) => [240., 0., 480., 240.],
+            (false, _) => [0., 120., 480., 240.],
+        }).unwrap()).collect();
+        let bright: Vec<_> = arms.iter().map(|&lamp| UiLight { power: 0.55, ..lamp }).collect();
+        r.set_ui_lights(&bright).unwrap();
+        let previous = probe.draw(&mut r, "divider: former arrow power");
         r.set_ui_lights(&arms).unwrap();
-        let mounted = probe.draw(&mut r, "divider: shallow arrow mount");
-        finite(&mounted);
-        let inside = |s: GlassSurface, x: f32, y: f32| x >= s.x && x < s.x+s.width && y >= s.y && y < s.y+s.height;
-        let mut on_divider = 0.;
-        let mut on_neighbors = 0.;
-        for y in 0..HEIGHT { for x in 0..WIDTH {
-            let value = mounted.reflected[at(x,y)][0];
-            if inside(face, x as f32+0.5, y as f32+0.5) { on_divider += value; }
-            else if neighbors.iter().any(|s| inside(*s, x as f32+0.5, y as f32+0.5)) { on_neighbors += value; }
-            else { assert_eq!(value, 0., "reflection outside glass at {x},{y}"); }
-        }}
-        assert!(on_divider > 0.01, "divider lost its reflection: {on_divider}");
-        assert!(on_neighbors < on_divider * 0.05,
-            "arrow reflection detached from divider: divider={on_divider}, neighbors={on_neighbors}");
-        let elevated: Vec<_> = arms.iter().map(|light| {
-            let UiLightShape::MountedSegment { end, stroke, .. } = light.shape else { unreachable!() };
-            UiLight { shape: UiLightShape::Segment { end, stroke }, ..*light }
-        }).collect();
-        r.set_ui_lights(&elevated).unwrap();
-        let old = probe.draw(&mut r, "divider: elevated generic plane reference");
-        let old_neighbors: f32 = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x,y)))
-            .filter(|&(x,y)| neighbors.iter().any(|s| inside(*s, x as f32+0.5, y as f32+0.5)))
-            .map(|(x,y)| old.reflected[at(x,y)][0]).sum();
-        assert!(old_neighbors > on_neighbors + 0.01,
-            "fixture missed displaced reflection: old={old_neighbors}, mounted={on_neighbors}");
+        let arrow = probe.draw(&mut r, "divider: shared arrow mount");
+        finite(&arrow);
+        reflections(&mut r, false);
+        let direct = probe.draw(&mut r, "divider: direct light only");
+        reflections(&mut r, true);
+        no_reflection(&direct);
+        // Exclude the arrow, outline and both GPUI glow strokes. Check each
+        // neighboring receiver separately, including the final resolved image.
+        for pane in [face, neighbors[0], neighbors[1]] {
+            let mut peak = 0.0_f32;
+            let mut visible = 0;
+            for y in pane.y as u32..(pane.y + pane.height) as u32 {
+                for x in pane.x as u32..(pane.x + pane.width) as u32 {
+                    let across = if horizontal { (x as f32 + 0.5 - 240.).abs() } else { (y as f32 + 0.5 - 120.).abs() };
+                    let along = if horizontal { (y as f32 + 0.5 - 120.).abs() } else { (x as f32 + 0.5 - 240.).abs() };
+                    if along < 6. && across < 7.5 { continue; }
+                    let j = at(x,y);
+                    let red = arrow.reflected[j][0] - wall.reflected[j][0];
+                    peak = peak.max(red);
+                    let old_red = previous.reflected[j][0] - wall.reflected[j][0];
+                    if old_red > 0.0005 {
+                        assert!((red / old_red - 0.5).abs() < 0.002);
+                        if arrow.rgba[4*j] > wall.rgba[4*j] && arrow.rgba[4*j] > direct.rgba[4*j] { visible += 1; }
+                    }
+                }
+            }
+            assert!(visible > 0, "missing red reflection outside the glyph: {pane:?}, width={width}, peak={peak}");
+        }
+    }
+    // Off-center at 125% DPI. Compare the actual display on a mirrored,
+    // high-contrast background, with AA, sharpening and dispersion enabled.
+    r.set_ui_lights(&[]).unwrap();
+    for (control, value) in [(Control::AntiAlias, 1.), (Control::Sharpen, 2.),
+        (Control::GlassDispersion, 0.5), (Control::EdgeWidth, 0.02)] { edit(&mut r, control, value); }
+    let mut face = surface(99.2, 16., 16., 160., 1.5);
+    face.viewport_width /= 1.25;
+    face.viewport_height /= 1.25;
+    let strip = ChatGlassSurface { surface: face, clip: [99.2, 16., 115.2, 176.] };
+    r.set_workspace_layout_glass(&[], &[strip], &[], &[], &[]).unwrap();
+    r.update_media_background(77, 2, WIDTH, HEIGHT, &media_at(WIDTH, HEIGHT, |x, _| {
+        let distance = (x as i32 * 2 + 1 - 268).unsigned_abs();
+        let v = if distance < 15 { 220 } else { 35 };
+        [v, v, v, 255]
+    })).unwrap();
+    let mirrored = probe.draw(&mut r, "divider: fractional DPI mirror");
+    for channel in 0..3 {
+        let row: Vec<_> = (124..144).map(|x| mirrored.rgba[4 * at(x, 120) + channel]).collect();
+        assert!(row[2] > row[0] && row[2] < row[9], "missing bevel: {row:?}");
+        for i in 0..10 {
+            assert!(row[i].abs_diff(row[19 - i]) <= 1, "{row:?}");
+        }
     }
     finish_hardware_fixture(&r, &errors);
 }
@@ -432,7 +498,13 @@ fn screen_card_corners_light_the_interior_like_composer_without_a_composer_owner
     let mut compared = 0;
     for y in 63..111 { for x in 83..207 {
         let i = at(x, y);
-        if card.guide[i][..2] != [0., 0.] || composer.guide[i][..2] != [0., 0.] { continue; }
+        // A zero XY normal can also mean air at a diagonal boundary.
+        // Compare only pixels whose entire footprint lies beyond the roll.
+        let dx = (x - 80).min(209 - x) as f32;
+        let dy = (y - 60).min(113 - y) as f32;
+        if dx+dy < face.corner_radius + std::f32::consts::SQRT_2*0.005*HEIGHT as f32 { continue; }
+        assert_eq!(card.guide[i][..2], [0., 0.]);
+        assert_eq!(composer.guide[i][..2], [0., 0.]);
         for channel in 0..3 {
             let (a, b) = (card.reflected[i][channel], composer.reflected[i][channel]);
             let storage = a.abs().max(b.abs()) * 0.003 + 0.000002;
@@ -629,10 +701,10 @@ fn screen_actual_l4_corner_roll_receives_rough_light_beyond_the_mirror_horizon()
         edit(&mut r, Control::ReflectionStrength, 0.);
         edit(&mut r, Control::UiBrightness, 4.);
         r.set_ui_lights(&[]).unwrap();
-        let dark = probe.draw_with(&mut r, label, scale, false);
+        let dark = probe.draw(&mut r, label);
         let lamps = corners(face, 12930, composer);
         r.set_ui_lights(&lamps).unwrap();
-        let direct = probe.draw_with(&mut r, label, scale, false);
+        let direct = probe.draw(&mut r, label);
         no_reflection(&direct);
         let owner = if composer { 3000. } else { 3100. };
         let mut witnesses: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
@@ -690,10 +762,10 @@ fn screen_actual_l4_corner_roll_receives_rough_light_beyond_the_mirror_horizon()
         for roughness in [0., 0.1, 0.35] {
             edit(&mut r, Control::ReflectionRoughness, roughness);
             edit(&mut r, Control::ReflectionStrength, 0.);
-            let direct_again = probe.draw_with(&mut r, label, scale, false);
+            let direct_again = probe.draw(&mut r, label);
             assert_eq!(direct_again.bytes, direct.bytes, "{label}: roughness changed direct-only attachments");
             edit(&mut r, Control::ReflectionStrength, 4.);
-            let lit = probe.draw_with(&mut r, label, scale, false);
+            let lit = probe.draw(&mut r, label);
             for data in [&lit.guide, &lit.hdr, &lit.reflected] {
                 assert_eq!(data.len(), (width*height) as usize);
                 assert!(data.iter().flatten().all(|v| v.is_finite()));
@@ -740,7 +812,7 @@ fn screen_actual_l4_corner_roll_receives_rough_light_beyond_the_mirror_horizon()
         edit(&mut r, Control::ReflectionRoughness, 0.1);
         edit(&mut r, Control::ReflectionStrength, 0.4);
         edit(&mut r, Control::UiBrightness, 1.);
-        let ordinary = probe.draw_with(&mut r, label, scale, false);
+        let ordinary = probe.draw(&mut r, label);
         for (corner, indices) in witnesses.iter().enumerate() {
             let mean = indices.iter().map(|&i| ordinary.reflected[i][0]).sum::<f32>() / indices.len() as f32;
             let visible = indices.iter().filter(|&&i| ordinary.rgba[4*i] >= dark.rgba[4*i].saturating_add(2)).count();

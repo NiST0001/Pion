@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { writeAtomicJson } from '../../../main/atomic-json-file'
 import {
-  parseNativeReadingDocument, parseNativeReadingParams,
+  parseNativeReadingDocument, parseNativeReadingParams, readingPosition, type NativeReadingParameters,
   type NativeReadingDocument, type NativeReadingResponse
 } from '../../../shared/desktop-protocol/native-reading'
 
@@ -76,24 +76,36 @@ export class NativeReadingStore {
     return loaded
   }
 
-  get(rawParams: unknown, assertCurrent: AssertNativeReadingCurrent): Promise<NativeReadingResponse> {
+  async get(rawParams: unknown, assertCurrent: AssertNativeReadingCurrent): Promise<NativeReadingResponse> {
+    return this.getParsed(parseNativeReadingParams('reading.get', rawParams), assertCurrent)
+  }
+
+  getParsed({ target }: NativeReadingParameters['reading.get'], assertCurrent: AssertNativeReadingCurrent): Promise<NativeReadingResponse> {
     return this.enqueue(assertCurrent, async current => {
-      const { target } = parseNativeReadingParams('reading.get', rawParams)
       const data = await this.load(current, true)
       current()
       const record = data.records.find(r => r.cwd === target.cwd && r.sessionPath === target.sessionPath)
-      return { target: { ...target }, position: record ? { ...record.position } : null }
+      return { target: { ...target }, position: record ? readingPosition(record.position) : null }
     })
   }
 
-  set(rawParams: unknown, assertCurrent: AssertNativeReadingCurrent): Promise<NativeReadingResponse> {
+  async set(rawParams: unknown, assertCurrent: AssertNativeReadingCurrent): Promise<NativeReadingResponse> {
+    return this.setParsed(parseNativeReadingParams('reading.set', rawParams), assertCurrent)
+  }
+
+  setParsed({ target, position }: NativeReadingParameters['reading.set'], assertCurrent: AssertNativeReadingCurrent): Promise<NativeReadingResponse> {
     return this.enqueue(assertCurrent, async current => {
-      const { target, position } = parseNativeReadingParams('reading.set', rawParams)
       const data = await this.load(current)
       current()
-      const records = data.records.filter(r => r.cwd !== target.cwd || r.sessionPath !== target.sessionPath)
-      records.push({ cwd: target.cwd, sessionPath: target.sessionPath, position: { ...position } })
-      const candidate: NativeReadingDocument = { version: 1, records }
+      const records = data.records.slice()
+      const index = records.findIndex(r => r.cwd === target.cwd && r.sessionPath === target.sessionPath)
+      if (index < 0) records.push({ cwd: target.cwd, sessionPath: target.sessionPath, position })
+      else {
+        const previous = records[index]
+        const { reference: _, ...rest } = previous.position
+        records[index] = { ...previous, position: { ...rest, ...position } }
+      }
+      const candidate = { ...data, records }
       current()
       try {
         // Atomic helper owns mkdir/open/write/sync/close/rename and staging cleanup.

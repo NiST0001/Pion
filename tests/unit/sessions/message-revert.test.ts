@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  readMessageRevertTarget, revertSessionMessage, type MessageRevertTarget
+  readMessageRevertTarget, readNativeMessageRevert, revertSessionMessage, type MessageRevertTarget
 } from '../../../src/main/agent/message-revert'
 import type { ImageContent } from '../../../src/shared/types'
 
@@ -136,6 +136,45 @@ describe('SDK-only message revert', () => {
       expect(reopened.getBranch().map((entry) => entry.id)).toEqual([result.leafId])
       expect(reopened.getTree()).toHaveLength(2)
     }
+  })
+
+  it('joins leading native text blocks, retains the source prefix and commits just one marker', () => {
+    const { manager, project: cwd } = createSession()
+    const id = user(manager, [{ type: 'text', text: 'first\n' }, { type: 'text', text: '🙂' }, ...images])
+    assistant(manager)
+    const target = { ...targetFor(manager, id), cwd }
+    const before = readFileSync(target.sessionPath)
+    const prepared = readNativeMessageRevert(target, JSON.parse(before.toString().split('\n')[1]))
+    expect(prepared).toMatchObject({ text: 'first\n🙂', images })
+    const result = revertSessionMessage(target, { cwd, prepared, beforeAppend() {} })
+    const after = readFileSync(target.sessionPath)
+    expect(after.subarray(0, before.length)).toEqual(before)
+    expect(JSON.parse(after.subarray(before.length).toString())).toMatchObject({ id: result.leafId, parentId: null })
+  })
+
+  it('keeps native rewind tied to exact preview bytes, even for changes outside the selected message', () => {
+    const { manager, project: cwd } = createSession()
+    const id = user(manager)
+    assistant(manager)
+    const target = { ...targetFor(manager, id), cwd }
+    const before = readFileSync(target.sessionPath, 'utf8')
+    const prepared = readNativeMessageRevert(target, JSON.parse(before.split('\n')[1]))
+    const changed = before.replace('reply', 'other')
+    writeFileSync(target.sessionPath, changed)
+    expect(() => revertSessionMessage(target, { cwd, prepared, beforeAppend() {} })).toThrow('Prepared rewind source changed')
+    expect(readFileSync(target.sessionPath, 'utf8')).toBe(changed)
+    writeFileSync(target.sessionPath, before)
+    expect(() => revertSessionMessage(target, { cwd, prepared, beforeAppend() {
+      writeFileSync(target.sessionPath, changed)
+    } })).toThrow('Rewind marker persistence unconfirmed')
+  })
+
+  it('keeps text after an image out of native rewind when the composer would reorder it', () => {
+    const { manager, project: cwd } = createSession()
+    const id = user(manager, [images[0], { type: 'text', text: 'after' }])
+    const target = { ...targetFor(manager, id), cwd }
+    const live = JSON.parse(readFileSync(target.sessionPath, 'utf8').split('\n')[1])
+    expect(() => readNativeMessageRevert(target, live)).toThrow('ordering')
   })
 
   it('accepts an image-only user at the current leaf', () => {

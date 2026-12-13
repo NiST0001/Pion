@@ -4,7 +4,7 @@ import type { GitConflictStageModes } from '../operations'
 
 export const NATIVE_GIT_CONFLICT_MUTATIONS = ['resolveConflict', 'continueOperation', 'abortOperation'] as const
 export type NativeGitConflictMutation = typeof NATIVE_GIT_CONFLICT_MUTATIONS[number]
-export const NATIVE_P4_GIT_OPERATIONS = ['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard', 'createWorktree', 'deleteWorktree', 'renameBranch', 'applySelection', 'readConflict', ...NATIVE_GIT_CONFLICT_MUTATIONS] as const
+export const NATIVE_P4_GIT_OPERATIONS = ['status', 'diff', 'history', 'worktrees', 'changes', 'stage', 'unstage', 'commit', 'discard', 'createWorktree', 'deleteWorktree', 'renameBranch', 'applySelection', 'readConflict', ...NATIVE_GIT_CONFLICT_MUTATIONS] as const
 export function isNativeGitConflictMutation(operation: string): operation is NativeGitConflictMutation {
   return (NATIVE_GIT_CONFLICT_MUTATIONS as readonly string[]).includes(operation)
 }
@@ -62,6 +62,7 @@ export interface NativeGitSelectionArgs extends NativeGitSnapshot {
   reviewReceipt: string; patchDigest: string; patchBytes: number; hunkId: string | null; lineIds: string[]
 }
 export type NativeGitArgs = NativeGitSelectionArgs | NativeGitMutationArgs | NativeGitWorktreeArgs | {} | { snapshotId: string; stamp: string; revision: string; path: string; scope: GitDiffScope }
+  | { view: 'review' | 'history' | 'worktrees' }
   | { cursor: GitCommitTreeCursor | null } | NativeGitConflictArgs | NativeGitResolveConflictArgs | NativeGitOperationArgs
 
 function record(v: unknown): v is Record<string, unknown> { return !!v && typeof v === 'object' && !Array.isArray(v) }
@@ -132,6 +133,9 @@ export function parseNativeP4GitArgs(operation: string, args: unknown): NativeGi
         : (args.paths.length === 0 || args.message !== null))) throw new Error('Invalid confirmed Git mutation')
     return { root: args.root, snapshotId: args.snapshotId, stamp: args.stamp, revision: args.revision,
       confirmed: true, sideEffectsConfirmed: true, paths: args.paths as string[], message: args.message as string | null }
+  }
+  if (operation === 'changes' && (args.view === 'review' || args.view === 'history' || args.view === 'worktrees')) {
+    return { view: args.view }
   }
   if (operation === 'status' || operation === 'worktrees') return {}
   if (operation === 'history' && Object.hasOwn(args, 'cursor')) {

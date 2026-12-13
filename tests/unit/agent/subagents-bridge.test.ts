@@ -138,6 +138,22 @@ it('uses the same task snapshot validation for custom and final tool messages', 
   expect(history[0]).toMatchObject({ key: 'user', tasks: [{ id: 1, title: 'Keep', status: 'completed' }] })
 })
 
+it('classifies a long final by its actual tail and requires real settlement', () => {
+  const { backend } = setup()
+  const content = Array.from({ length: 4097 }, () => ({ type: 'text' }))
+  const end = { type: 'agent_end', messages: [{ role: 'assistant', stopReason: 'stop', content }] }
+  const apply = (event: unknown) => applyBackendEvent(backend, event, new Map()).sessionCompleted
+  expect(apply(end)).toBe(false)
+  expect(apply({ type: 'agent_settled' })).toBe(true)
+  for (const type of ['toolCall', 'unknown']) {
+    content.push({ type })
+    apply({ type: 'agent_start' })
+    apply(end)
+    expect(apply({ type: 'agent_settled' })).toBe(false)
+    content.pop()
+  }
+})
+
 it('mirrors direct command state events into their own backend', () => {
   const h = setup()
   applyBackendEvent(h.backend, { type: 'entry_appended', entry: { type: 'custom', customType: 'pion-subagents-state', data: { enabled: true } } }, new Map())

@@ -37,7 +37,6 @@ function fixture() {
     createBackend(key: string, cwd: string, path: string): Promise<BackendRecord>
     processStopClient(backend: BackendRecord): InstanceType<typeof RpcClient>
     stopHistoryWriter(backend: BackendRecord): Promise<void>
-    startupQuarantinedCwds?: Set<string>
   }
   const child = new CapturedProcess()
   children.push(child)
@@ -98,6 +97,5 @@ describe('AgentBridge actual SDK start wiring (synthetic processes only)', () =>
     expect(h.child.exitCode).toBe(0)
     expect(h.child.stdio.every(stream => stream.closed)).toBe(true)
     expect(h.backendPool.size).toBe(0)
-    expect(h.internals.startupQuarantinedCwds?.has(h.cwd)).not.toBe(true)
   })
 })

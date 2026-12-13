@@ -96,17 +96,17 @@ export interface NativeHistoryResponses {
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
   && keys.every(key => Object.hasOwn(value, key))
-const text = (value: unknown, _max: number): value is string =>
+const text = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && !value.includes('\0')
 const unsigned = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const target = (value: unknown): value is NativeHistoryTarget =>
   fields(value, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision'])
-  && text(value.cwd, 4096) && text(value.sessionPath, 4096) && text(value.sessionId, 512)
+  && text(value.cwd) && text(value.sessionPath) && text(value.sessionId)
   && unsigned(value.selectionRevision) && value.selectionRevision > 0
-const sourceRevision = (value: unknown): value is string | null => value === null || text(value, 512)
+const sourceRevision = (value: unknown): value is string | null => value === null || text(value)
 const snapshotId = (value: unknown): value is string =>
-  text(value, 128) && /^history-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+  text(value) && /^history-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
 
 /** Parse primitive raw JSON parameters, preserving duplicate/numeric-token checks.
  * Shape validation conveys no ownership, filesystem access or snapshot authority.
@@ -115,50 +115,58 @@ export function parseNativeHistoryParams<M extends NativeHistoryMethod>(method: 
   // G1 already bounds the complete UTF-8 frame. Keep legal escaped paths and
   // live probes inside that same transport budget, without a second smaller cap.
   const parsed = parseDesktopJson(input, 1024 * 1024)
-  const p = parsed.ok ? parsed.value : undefined
+  return validateNativeHistoryParams(method, parsed.ok ? parsed.value : undefined)
+}
+
+export function validateNativeHistoryParams<M extends NativeHistoryMethod>(method: M, p: unknown): NativeHistoryParameters[M] {
   const page = method === 'session.history.page'
   if ((!page && method !== 'session.history.index')
-    || !fields(p, page ? ['target', 'before', 'limit', 'sourceRevision',
-      ...(['liveProbes', 'anchorEntryId', 'transfer', 'context'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))]
-      : ['target', 'sourceRevision',
-        ...(['cursor', 'limit', 'snapshotId'].filter(key => p && typeof p === 'object' && Object.hasOwn(p, key)))])
+    || !fields(p, page ? ['target', 'before', 'limit', 'sourceRevision'] : ['target', 'sourceRevision'])
     || !target(p.target) || !sourceRevision(p.sourceRevision)
     || (page && !((p.before === null || unsigned(p.before)) && (p.limit === null
-      ? Object.hasOwn(p, 'transfer') : unsigned(p.limit) && p.limit >= 1)))) {
+      ? p.transfer !== undefined : unsigned(p.limit) && p.limit >= 1)))) {
     throw new Error('Invalid native history parameters')
   }
-  if (!page && ((Object.hasOwn(p, 'cursor') && (!unsigned(p.cursor) || (p.cursor > 0 && p.sourceRevision === null)))
-    || (Object.hasOwn(p, 'limit') && (!unsigned(p.limit) || p.limit < 1)))) {
+  if (!page && ((p.cursor !== undefined && (!unsigned(p.cursor) || (p.cursor > 0 && p.sourceRevision === null)))
+    || (p.limit !== undefined && (!unsigned(p.limit) || p.limit < 1)))) {
     throw new Error('Invalid native history index cursor')
   }
-  if (Object.hasOwn(p, 'snapshotId') && (!snapshotId(p.snapshotId) || p.sourceRevision === null)) {
+  if (p.snapshotId !== undefined && (!snapshotId(p.snapshotId) || p.sourceRevision === null)) {
     throw new Error('Invalid native history index snapshot')
   }
-  if (Object.hasOwn(p, 'anchorEntryId')
-    && !(text(p.anchorEntryId, 512) && p.sourceRevision === null && p.before === null)) {
+  if (p.anchorEntryId !== undefined
+    && !(text(p.anchorEntryId) && p.sourceRevision === null && p.before === null)) {
     throw new Error('Invalid native history anchor')
   }
-  if (Object.hasOwn(p, 'transfer')) {
+  if (p.transfer !== undefined) {
     const t = p.transfer
     if (!page || !fields(t, ['snapshotId', 'offset', 'baseRevision'])
       || !(t.snapshotId === null || snapshotId(t.snapshotId))
       || !unsigned(t.offset) || !sourceRevision(t.baseRevision) || p.before !== null
-      || Object.hasOwn(p, 'anchorEntryId')
+      || p.anchorEntryId !== undefined
       || (t.snapshotId === null ? t.offset !== 0 || p.sourceRevision !== null : p.sourceRevision === null)) {
       throw new Error('Invalid native history transfer')
     }
   }
-  if (Object.hasOwn(p, 'context') && (!page || p.context !== true
-    || !Object.hasOwn(p, 'transfer') || (p.transfer as { snapshotId?: unknown }).snapshotId !== null)) {
+  if (p.context !== undefined && (!page || p.context !== true
+    || p.transfer === undefined || (p.transfer as { snapshotId?: unknown }).snapshotId !== null)) {
     throw new Error('Invalid native history context preview')
   }
-  if (Object.hasOwn(p, 'liveProbes')) {
+  if (p.liveProbes !== undefined) {
     const probes = p.liveProbes
     if (!Array.isArray(probes) || new Set(probes).size !== probes.length
       || !probes.every(item => typeof item === 'string' && (item.startsWith('sdk:')
-        ? text(item.slice(4), 512) : item.startsWith('input:') && text(item.slice(6), 512)))) {
+        ? text(item.slice(4)) : item.startsWith('input:') && text(item.slice(6))))) {
       throw new Error('Invalid native history live probes')
     }
   }
-  return p as unknown as NativeHistoryParameters[M]
+  const { cwd, sessionPath, sessionId, selectionRevision } = p.target
+  const result: Record<string, unknown> = { target: { cwd, sessionPath, sessionId, selectionRevision }, sourceRevision: p.sourceRevision }
+  const keys = page ? ['before', 'limit', 'context', 'liveProbes', 'anchorEntryId'] : ['cursor', 'limit', 'snapshotId']
+  for (const key of keys) if (p[key] !== undefined) result[key] = p[key]
+  if (p.transfer !== undefined) {
+    const { snapshotId, offset, baseRevision } = p.transfer as NonNullable<NativeHistoryPageParams['transfer']>
+    result.transfer = { snapshotId, offset, baseRevision }
+  }
+  return result as unknown as NativeHistoryParameters[M]
 }

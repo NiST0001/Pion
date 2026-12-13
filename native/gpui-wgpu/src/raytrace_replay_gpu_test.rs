@@ -2,7 +2,7 @@
 use super::*;
 use pion_raytrace_lab::{
     glass_surface::{ChatGlassSurface, GlassSurface},
-    panel::{Control, PanelDraw, PanelEdit},
+    panel::{Control, PanelEdit},
     renderer::{RenderOptions, Renderer},
 };
 
@@ -142,7 +142,7 @@ fn headless_raytrace_composited_popup_uses_actual_gpui_replay_and_guide() -> any
         assert_eq!(guide.is_some(), popup_open, "only layered replay allocates retirement snapshots");
         let mut calls = Vec::new();
         let mut offset = 0;
-        raytrace.render_into_with_glass_sources(false, &PanelDraw::default(), 1., false, &target, &view,
+        raytrace.render_into_with_glass_sources(false, false, &target, &view,
             Some(crop), Some(crop), owner.map(|owner| (crop, owner)), |encoder, source, band| {
                 calls.push(band);
                 if band == 4 { popup_witnesses.push(witness.encode(&device, encoder, source, guide.as_ref().unwrap())); }

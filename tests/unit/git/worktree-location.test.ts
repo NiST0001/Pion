@@ -64,6 +64,10 @@ describe('worktree location with scoped Git/filesystem mocks', () => {
         })
       }
     })
+    vi.doMock('../../../src/main/git/process', async importOriginal => ({
+      ...await importOriginal<typeof import('../../../src/main/git/process')>(),
+      runGitBuffer: async (cwd: string, args: string[]) => Buffer.from(await mocks.git(cwd, args))
+    }))
     vi.doMock('node:fs', () => ({ existsSync: mocks.existsSync, constants: fsConstants }))
     vi.doMock('node:fs/promises', () => ({
       mkdir: mocks.mkdir, lstat: mocks.lstat, realpath: mocks.realpath, open: mocks.open
@@ -71,6 +75,7 @@ describe('worktree location with scoped Git/filesystem mocks', () => {
     try {
       ;({ createWorktreeBranch, listBranchInfos, canonicalProjectCwd } = await import('../../../src/main/git'))
     } finally {
+      vi.doUnmock('../../../src/main/git/process')
       vi.doUnmock('node:child_process')
       vi.doUnmock('node:fs')
       vi.doUnmock('node:fs/promises')
@@ -278,7 +283,15 @@ describe('worktree location with scoped Git/filesystem mocks', () => {
     expect(mocks.fdClose).toHaveBeenCalledOnce()
   })
 
-  it.each(['fd-identity', 'path-swap', 'oversize', 'short-append'])('rejects an unsafe exclude %s and closes the FD', async (kind) => {
+  it('keeps a large local exclude intact when appending the managed rule', async () => {
+    const content = '#' + 'x'.repeat(1024 * 1024) + '\n'
+    files.set(excludePath, content)
+    await createWorktreeBranch(root, 'large-exclude')
+    expect(files.get(excludePath)).toBe(content + '/.pion-worktrees/\n')
+    expect(mocks.fdClose).toHaveBeenCalledOnce()
+  })
+
+  it.each(['fd-identity', 'path-swap', 'short-append'])('rejects an unsafe exclude %s and closes the FD', async (kind) => {
     const content = files.get(excludePath)!
     if (kind === 'fd-identity') mocks.fdStat.mockResolvedValueOnce({ ...regularFile(99), size: BigInt(Buffer.byteLength(content)) })
     else if (kind === 'path-swap') {
@@ -286,8 +299,7 @@ describe('worktree location with scoped Git/filesystem mocks', () => {
         entries.set(excludePath, symlink())
         return { bytesRead: Buffer.from(content).copy(buffer, offset, position, position + length) }
       })
-    } else if (kind === 'oversize') files.set(excludePath, 'x'.repeat(1024 * 1024 + 1))
-    else mocks.fdWrite.mockResolvedValueOnce({ bytesWritten: 1 })
+    } else mocks.fdWrite.mockResolvedValueOnce({ bytesWritten: 1 })
     await expect(createWorktreeBranch(root, 'blocked')).rejects.toThrow()
     expect(mocks.fdClose).toHaveBeenCalledTimes(1)
     expect(mocks.fdWrite).toHaveBeenCalledTimes(kind === 'short-append' ? 1 : 0)

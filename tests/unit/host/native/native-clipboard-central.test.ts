@@ -18,11 +18,14 @@ const paths = { userData: '/unused-profile', sdkAgentDir: '/unused-sdk', nodeExe
 it('limits clipboard intent to exact explicit copy Send and strict UUID/safe-integer fields', () => {
   expect(parseNativeConversationParams('conversation.send', JSON.stringify(send))).toEqual(send)
   for (const patch of [{ message: 'hello' }, { message: '/COPY' }, { message: '/copy extra' }, { kind: 'queue' },
-    { clipboard: { ...intent, extra: true } }, { clipboard: { ...intent, requestId: 0 } },
+    { clipboard: { ...intent, requestId: 0 } },
     { clipboard: { ...intent, documentId: '00000000-0000-1000-8000-000000000001' } }]) {
     expect(() => parseNativeConversationParams('conversation.send', JSON.stringify({ ...send, ...patch }))).toThrow()
   }
-  expect(() => parseNativeConversationParams('conversation.select', JSON.stringify({ target, clipboard: intent }))).toThrow()
+  expect(parseNativeConversationParams('conversation.send', JSON.stringify({
+    ...send, clipboard: { ...intent, extra: true }, target: { ...target, backendId: 'foreign' }
+  }))).toEqual(send)
+  expect(parseNativeConversationParams('conversation.select', JSON.stringify({ target, clipboard: intent }))).toEqual({ target })
 })
 
 function deferred() {

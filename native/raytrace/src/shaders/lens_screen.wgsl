@@ -38,6 +38,28 @@ fn screen_xy(pixel: vec2f, size: vec2f) -> vec2f {
     return (pixel - vec2f(size.x, 0.0)) / size.y * vec2f(1.0, -1.0) + vec2f(0.8, 0.5);
 }
 
+// An empty layered pixel would discard all four samples and restore
+// these same inputs. Include partial coverage and the joined bar extension.
+fn screen_seat_near(xy: vec2f, half_px: f32, indices: vec4u, candidates: ChatMask) -> bool {
+    let rank = lens_source.base.y;
+    if (rank == 3u || rank == 4u) {
+        for (var slot = 0u; slot < 4u; slot++) {
+            if (rank != select(3u, 4u, slot == 1u) || indices[slot] >= min(u.counts.x,arrayLength(&primitives))) { continue; }
+            let p = lens_panel(indices[slot], slot);
+            if (all(abs(xy - p.a.xy) <= p.b.xy + half_px + 2.0e-6)) { return true; }
+        }
+    }
+    // The tile mask already intersects the actual clip and slab extent.
+    var mask = candidates;
+    loop {
+        let id = chat_mask_next(&mask);
+        if (id == CHAT_CAPACITY) { break; }
+        let slab = u.chat_patches[id];
+        if (screen_layer_rank(slab) == rank && bitcast<u32>(slab.center.z+slab.half.z) == lens_source.base.z) { return true; }
+    }
+    return false;
+}
+
 // Depth selects structural seats; the shared reverse-paint test selects the
 // temporary owner. Re-evaluate each AA tap so mixed sources retain their area.
 fn screen_hit(xy: vec2f, indices: vec4u, candidates: ChatMask) -> ScreenHit {
@@ -97,7 +119,7 @@ fn screen_hit(xy: vec2f, indices: vec4u, candidates: ChatMask) -> ScreenHit {
     var chat = chat_sample_hit(xy, chat_mask_and_not(candidates, mounted_mask));
     let mounted = chat_sample_hit(xy, mounted_mask);
     if (chat_in_front(mounted, hit.z)) {
-        if (chat.face.covered && chat.surface.half.w == 0.0 && chat_raised_kind(mounted.surface) &&
+        if (chat.face.covered && (chat.surface.half.w == 0.0 || chat.surface.half.w == CHAT_DIVIDER) && chat_raised_kind(mounted.surface) &&
             chat.surface.center.z + chat.surface.half.z < mounted.surface.center.z - mounted.surface.half.z) {
             hit.base_coating = bitcast<vec4f>(u.reserved0[0]);
         }
@@ -124,7 +146,7 @@ fn screen_crop_live(crop: vec4u) -> bool {
     let foreground = lens_source.foreground_crop;
     let size = u.viewport.xy;
     return lens_source.base.w != 0u && all(textureDimensions(raster_background) == size) &&
-        all(textureDimensions(composer_crop) == vec2u(max(max(lower.z, bar.z), foreground.z), lower.w + bar.w + foreground.w)) &&
+        all(textureDimensions(composer_crop) >= vec2u(max(max(lower.z, bar.z), foreground.z), lower.w + bar.w + foreground.w)) &&
         all(crop.zw > vec2u(0u)) && all(crop.xy <= size) && all(crop.zw <= size - min(crop.xy, size));
 }
 fn screen_inside_crop(pixel: vec2f, crop: vec4u) -> bool {
@@ -324,6 +346,39 @@ fn screen_emitter_site(xy: vec2f, normal: vec3f, gap: f32) -> vec3f {
     return vec3f(xy + ray.xy * (gap / ray.z), 1.0);
 }
 
+// Each 2x2 area sample spans half a pixel. On thin rolls, a single
+// center ray can jump over an entire lamp. Bound the visible range of
+// normal slopes x³/y³ on this sample's actual L4 section. At slope 1
+// the mirror ray is parallel to the source plane.
+fn screen_roll_span(hit: ScreenHit, xy: vec2f, pixel: f32) -> vec4f {
+    if (hit.slot != CHAT_SLOT || all(hit.face.normal.xy == vec2f(0.0))) { return vec4f(0.0); }
+    let axis = normalize(hit.face.normal.xy);
+    let d = lens_side(abs(xy - hit.surface.center.xy) / hit.shape.scale, hit.shape);
+    let radius = dot(abs(axis), vec2f(0.25 * pixel) / hit.shape.scale);
+    let x = clamp(1.0 + (d + vec2f(-radius, radius)) / hit.shape.edge, vec2f(0.0), vec2f(1.0));
+    let y = sqrt(sqrt((1.0 - x) * (1.0 + x) * (1.0 + x * x)));
+    let a = (x * x * x) / hit.shape.scale.x;
+    return vec4f(axis, a / max(a, y * y * y));
+}
+
+// Match the projected finite source to the slopes inside this subpixel.
+// Keep the center ray for tails and resolved highlights. A missed source
+// contributes only its covered fraction, never a second mirror budget.
+fn screen_filtered_site(site: vec3f, xy: vec2f, gap: f32, span: vec4f, center: vec2f, extent: vec2f) -> vec3f {
+    if (span.w <= span.z) { return site; }
+    let radius = dot(abs(span.xy), extent);
+    let reach = dot(center - xy, span.xy);
+    let distances = reach + vec2f(-radius, radius);
+    let slopes = distances / (gap + sqrt(gap * gap + distances * distances));
+    let lo = max(span.z, slopes.x);
+    let hi = min(span.w, slopes.y);
+    if (hi <= lo || (lo == span.z && hi == span.w)) { return site; }
+    // Factor 1 - slope² before averaging to retain grazing precision.
+    let slope = 0.5 * (lo + hi);
+    let travel = gap * (2.0 * slope) / ((0.5 * ((1.0 - lo) + (1.0 - hi))) * (1.0 + slope));
+    return vec3f(xy + span.xy * travel, (hi - lo) / (span.w - span.z));
+}
+
 // Finite lamps have a concentrated radiance scale separate from the low-frequency
 // environment. Real receiving angle shapes the highlight; sliders retain their
 // original linear range. This never changes directly visible lamp emission.
@@ -442,8 +497,10 @@ fn screen_reflection_logical_pixel(hit: ScreenHit, size: vec2f) -> f32 {
 
 fn screen_environment(hit: ScreenHit, pixel: vec2f, size: vec2f, roughness: f32) -> vec3f {
     let normal = hit.face.normal;
-    let band = screen_band(hit, pixel);
-    // Reuse this frame's RGB backdrop, including the admitted local replay.
+    // Ink behind the Oneiron bar belongs to transmission. Use the current
+    // layer's underlay for its environment instead of reflecting that ink again.
+    let band = select(screen_band(hit, pixel), SOURCE_WALL,
+        hit.owner == 3003u && ui_style.appearances[0].extra.z == 1.0);
     // A broad mip is an environment footprint, independent of transmission Frost.
     let offset = normal.xy * vec2f(-1.0, 1.0) * min(0.12 * size.y, 96.0);
     let site = clamp(pixel + offset, vec2f(0.0), size - 1.0);
@@ -470,7 +527,7 @@ fn screen_environment(hit: ScreenHit, pixel: vec2f, size: vec2f, roughness: f32)
     return screen_frost_tap(frost_scene, 0, uv, lod) * attenuation_gain;
 }
 
-fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f) -> vec3f {
+fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f, tab_surface: ptr<function,vec3f>) -> vec3f {
     if (!LENS_GLASS_REFLECTIONS || hit.owner == 0u) { return vec3f(0.0); }
     var strength = bitcast<vec4f>(u.reserved0[1]).x;
     var roughness = bitcast<vec4f>(u.reserved0[1]).y;
@@ -492,16 +549,25 @@ fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f) -> vec3f
         reflected += screen_environment(hit, pixel, size, roughness) * (fresnel * contour);
     }
     let rough_weight = screen_emitter_rough_weight(normal, roughness);
+    let span = screen_roll_span(hit, xy, 1.0 / size.y);
     let count = min(ui_material.indices.w, arrayLength(&ui_lights));
     for (var id = 0u; id < count; id++) {
-        let light = lens_mounted_light(ui_lights[id]);
+        let mount = lens_mounted_light(ui_lights[id]);
+        // A mounted underline lights its own glass only. Earlier body seats
+        // feed the bar's transmission and would otherwise carry a second image.
+        if (mount.tab_surface && hit.owner != 3003u) { continue; }
+        let light = mount.light;
         if (!(light.color.w > 0.0) || !ui_light_emits_toward(light, xy)) { continue; }
-        let plane = direct_light_plane(light);
+        let plane = direct_light_plane(mount);
         if (!(plane > hit.z)) { continue; }
         let gap = plane - hit.z;
-        let site = screen_emitter_site(xy, normal, gap);
+        let site = screen_filtered_site(screen_emitter_site(xy, normal, gap), xy, gap, span,
+            0.5 * (light.params.xy + light.params.zw), 0.5 * (light.params.zw - light.params.xy));
         var mirror = vec2f(0.0);
-        if (site.z > 0.0) { mirror = screen_regular_transfer(light, xy, site.xy, normal, gap); }
+        if (site.z > 0.0) {
+            mirror = screen_regular_transfer(light, xy, site.xy, normal, gap);
+            mirror.y *= site.z;
+        }
         var local = vec2f(0.0);
         if (rough_weight > 0.0) { local = screen_regular_transfer(light, xy, xy, normal, gap); }
         // An absent ideal mirror image retires only its own transfer. The
@@ -519,15 +585,29 @@ fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f) -> vec3f
                     screen_reflection_logical_pixel(hit, size));
             }
         }
-        reflected += max(light.color.rgb, vec3f(0.0)) * (light.color.w * transfer * attenuation_gain);
+        let contribution = max(light.color.rgb, vec3f(0.0)) * (light.color.w * transfer * attenuation_gain);
+        if (mount.tab_surface) {
+            // Apply the same optical transfer as corner lights. Only compress
+            // the exposed highlight, never the source or the transmitted ink.
+            let lit = contribution * clamp(strength, 0.0, 4.0) * exp2(reflection_controls.x);
+            let peak = max(lit.r, max(lit.g, lit.b));
+            let knee = 1.0 + 8.0 * sqrt(peak);
+            *tab_surface = lit / (knee * knee);
+        } else {
+            reflected += contribution;
+        }
     }
     // Attachment cross shares its actual transformed finite shape. Resolve
     // continues to draw its directly visible body after the glass pass.
     if (hit.owner != 3001u && hit.z < UI_EMITTER_PLANE_Z && ui_cross_geometry_valid(ui_material)) {
         let gap = UI_EMITTER_PLANE_Z - hit.z;
-        let site = screen_emitter_site(xy, normal, gap);
+        let site = screen_filtered_site(screen_emitter_site(xy, normal, gap), xy, gap, span,
+            ui_material.position.xy, bitcast<vec2f>(ui_material.indices.yz) * ui_material.shape.z);
         var mirror = vec2f(0.0);
-        if (site.z > 0.0) { mirror = screen_cross_transfer(xy, site.xy, normal, gap, 1.0 / size.y); }
+        if (site.z > 0.0) {
+            mirror = screen_cross_transfer(xy, site.xy, normal, gap, 1.0 / size.y);
+            mirror.y *= site.z;
+        }
         var local = vec2f(0.0);
         if (rough_weight > 0.0) { local = screen_cross_transfer(xy, xy, normal, gap, 1.0 / size.y); }
         if (mirror.y > 0.0 || local.y > 0.0) {
@@ -604,6 +684,13 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     let pixel = vec2f(gid.xy);
     let xy = screen_xy(pixel + 0.5, size);
     let half_px = 0.5 / size.y;
+    if (lens_source.base.y != 0u && lens_source.base.y != 7u && !screen_seat_near(xy, half_px, indices, candidates)) {
+        let q = vec2i(gid.xy);
+        textureStore(out_color, q, textureLoad(raster_background, q, 0));
+        textureStore(out_reflection, q, vec4f(0.0, 0.0, 0.0, 1.0));
+        textureStore(out_guide, q, textureLoad(previous_guide, q, 0));
+        return;
+    }
     let center = screen_hit(xy, indices, candidates);
     var split = false;
     // Test all candidate footprints, including edges whose center misses.
@@ -621,7 +708,7 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
     }
     let footprint = chat_lens_hit(xy, half_px, candidates);
     split = split || chat_mask_any(footprint.partial);
-    if (footprint.id != 0u && lens_side(abs(xy - footprint.surface.center.xy) + half_px, footprint.shape) > -footprint.shape.edge) { split = true; }
+    if (footprint.id != 0u && lens_side((abs(xy - footprint.surface.center.xy) + half_px) / footprint.shape.scale, footprint.shape) > -footprint.shape.edge) { split = true; }
     // Each bounded layer uses the same four geometric area samples. This
     // also catches scoped donors whose ordinary ownership footprint is hidden.
     let area_split = split || lens_source.base.y != 0u;
@@ -666,9 +753,18 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
         if (band == SOURCE_FOREGROUND) { foreground_replay_weight += weight; }
         let t = screen_transmit(hit, sample_pixel, size, band);
         var r = vec3f(0.0);
-        if (LENS_GLASS_REFLECTIONS) { r = screen_reflect(hit, sample_xy, sample_pixel, size); }
-        if (lens_source.base.y != 0u) { transmitted += weight * screen_layer_coat(hit,t,r); }
-        else { transmitted += weight*t; reflected += weight*r; }
+        var tab_surface = vec3f(0.0);
+        if (LENS_GLASS_REFLECTIONS) { r = screen_reflect(hit, sample_xy, sample_pixel, size, &tab_surface); }
+        var backing = t;
+        if (any(tab_surface > vec3f(0.0))) {
+            // Add in approximate perceptual light: (sqrt(T)+sqrt(R))².
+            // Limit the lift to SDR headroom, leaving over-range T intact.
+            let room = max(1.0 - t, vec3f(0.0));
+            backing += min(2.0 * sqrt(t * tab_surface), room - tab_surface);
+            r += tab_surface;
+        }
+        if (lens_source.base.y != 0u) { transmitted += weight * screen_layer_coat(hit,backing,r); }
+        else { transmitted += weight*backing; reflected += weight*r; }
     }
     var guide = vec4f(0.0);
     var key = 1.0;

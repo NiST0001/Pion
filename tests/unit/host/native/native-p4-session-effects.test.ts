@@ -100,6 +100,8 @@ describe('native session effect owner transaction', () => {
     expect(f.service.execute('effect.take', { ...take, target }, f.context).payload).toMatchObject({ target })
   })
   it('strictly validates explicit empty intent, target and applied numeric receipt', () => {
+    const effectId = 'e'.repeat(513)
+    expect(parseSessionEffectArgs('effect.take', { ...take, effectId }).effectId).toBe(effectId)
     expect(() => parseSessionEffectArgs('effect.take', { ...take, rootEmpty: false })).toThrow()
     expect(() => parseSessionEffectArgs('effect.take', { ...take, images: ['PRIVATE'] })).toThrow()
     expect(() => parseSessionEffectArgs('effect.take', { ...take, target: { ...fresh, sessionId: null } })).toThrow()

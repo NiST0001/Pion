@@ -198,17 +198,19 @@ it.each(['snapshot', 'setThinking'] as const)('preserves prepared %s through Sto
     expect(h.sdkAbort).toHaveBeenCalledOnce()
     h.sendReceipt.resolve()
     await expect(sending).resolves.toMatchObject({ phase: 'accepted', target: h.actual })
-    await expect(h.models(operation, operation === 'snapshot' ? {} : h.thinkingArgs, h.actual)).rejects.toThrow('pending')
+    if (operation === 'snapshot') {
+      await expect(h.models('snapshot', {}, h.actual)).resolves.toMatchObject({ target: h.actual })
+    } else await expect(h.models(operation, h.thinkingArgs, h.actual)).rejects.toThrow('pending')
     receipt.resolve()
     await expect(action).resolves.toMatchObject({ operation, target: h.target, payload: { availability: 'available',
       backendId: h.modelArgs.backendId, thinking: operation === 'snapshot' ? 'low' : 'high' } })
-    expect(h.client.getAvailableModels).toHaveBeenCalledOnce()
+    expect(h.client.getAvailableModels).toHaveBeenCalledTimes(operation === 'snapshot' ? 2 : 1)
     if (operation === 'setThinking') expect(h.client.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('xhigh')
     expect(h.sdkStart).not.toHaveBeenCalled()
   } finally { receipt.resolve(); await h.close() }
 })
 
-it.each(['A→B→A', 'view epoch', 'view ABA', 'client'] as const)('rejects a late model snapshot after changing %s while holding the original slot', async change => {
+it.each(['A→B→A', 'view epoch', 'view ABA', 'client'] as const)('rejects a late model snapshot after changing %s and scopes the read slot by target', async change => {
   const h = await openModelRuntime('saved')
   const reading = deferred<void>(), receipt = deferred<void>()
   const getModels = h.client.getAvailableModels.getMockImplementation()!
@@ -230,10 +232,12 @@ it.each(['A→B→A', 'view epoch', 'view ABA', 'client'] as const)('rejects a l
     } else {
       h.backend.client = { ...h.client } as unknown as RpcClient
     }
-    await expect(h.models('snapshot', {}, target)).rejects.toThrow('pending')
-    receipt.resolve(); await rejected
-    await expect(h.models('snapshot', {}, target)).resolves.toMatchObject({ target, payload: {
+    const read = () => expect(h.models('snapshot', {}, target)).resolves.toMatchObject({ target, payload: {
       availability: 'available', backendId: h.modelArgs.backendId } })
+    if (change === 'A→B→A') await read()
+    else await expect(h.models('snapshot', {}, target)).rejects.toThrow('pending')
+    receipt.resolve(); await rejected
+    if (change !== 'A→B→A') await read()
     expect(h.client.getAvailableModels).toHaveBeenCalledTimes(2)
   } finally { receipt.resolve(); await h.close() }
 })
@@ -389,9 +393,9 @@ it('composes all eight domains with cache-only metadata and explicit auth port a
     await expect(business('workflows', 'verification.list')).resolves.toMatchObject({ domain: 'workflows', payload: { runs: [] } })
     expect(verification).toHaveBeenCalledWith(h.root, undefined)
     await expect(business('workflows', 'workflow.list')).rejects.toThrow(/unsupported/i)
-    // Domain parse runs before any Git port. No live Git command runs here.
+    // Extra arguments cannot redirect the captured Git root.
     await expect(business('git', 'status', { cwd: '/foreign' })).rejects.toThrow()
-    expect(CommandRunner.prototype.run).not.toHaveBeenCalled()
+    expect(vi.mocked(CommandRunner.prototype.run).mock.calls.map(([, spec]) => spec.cwd)).toEqual([h.root])
     for (const spy of [sdkStart, authFactory, authLogin, authLogout]) expect(spy).not.toHaveBeenCalled()
     await expect(lstat(h.paths.sdkAgentDir)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally { await h.service.shutdown() }
@@ -428,8 +432,7 @@ it('materializes public model metadata and persists visibility through the real 
       subagentModels: [{ provider: 'fixture', id: 'exact' }] } })
     expect(JSON.parse(await readFile(join(h.paths.userData, 'pion-provider-visibility.json'), 'utf8'))).toEqual({ version: 1, disabledProviderIds: ['fixture'] })
     expect(read).toHaveBeenCalledTimes(1)
-    expect(cacheReads).toContain(false)
-    expect(cacheReads.at(-1)).toBe(true)
+    expect(cacheReads).toEqual([true])
     for (const spy of [providers, submodels, setModel, setThinking]) expect(spy).not.toHaveBeenCalled()
     await expect(lstat(h.paths.sdkAgentDir)).rejects.toMatchObject({ code: 'ENOENT' })
   } finally { await h.service.shutdown() }

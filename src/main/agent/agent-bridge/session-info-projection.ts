@@ -9,8 +9,8 @@ type AvailableModels = Awaited<ReturnType<RpcClient['getAvailableModels']>>
 // The narrow SDK catalogue declaration omits API/name. The actual sample can
 // supply them; missing transport evidence still fails closed.
 export function projectNativeModelIdentity(model: { provider: string; id: string }): NativeP4ModelIdentity {
-  return { provider: nativeModelText(model.provider, 128), id: nativeModelText(model.id),
-    transport: nativeModelText('api' in model ? model.api : undefined, 64) }
+  return { provider: nativeModelText(model.provider), id: nativeModelText(model.id),
+    transport: nativeModelText('api' in model ? model.api : undefined) }
 }
 
 export function projectNativeModelCatalogue(catalogue: AvailableModels) {

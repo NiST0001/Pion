@@ -81,6 +81,7 @@ mod workspace_dock;
 mod dock_host;
 #[cfg(target_os = "linux")]
 mod dock_view;
+mod run_metrics;
 #[cfg(target_os = "linux")]
 mod glass_window;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};

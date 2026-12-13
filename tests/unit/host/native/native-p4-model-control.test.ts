@@ -1,6 +1,7 @@
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { RpcClient } from '@earendil-works/pi-coding-agent'
+import { AGENT_FRAME_BYTES } from '../../../../src/host/frame-codec'
 import { serveAgentPipe } from '../../../../src/host/agent-pipe'
 import { createNativeP4ModelsDomain } from '../../../../src/host/native/business/models'
 import { createNativeBusinessService } from '../../../../src/host/native/business/registry'
@@ -45,7 +46,7 @@ function harness() {
     win: { isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, mainFrame: {} } },
     sessionSelectionGeneration: 1, getProjectTrust: vi.fn(() => ({ decision: 'trusted' })),
     capabilityHasPendingInteraction: vi.fn(() => false), scheduleCapabilityApplications: vi.fn(),
-    refresh: vi.fn(async () => {}), revokeComputerUseAgent: vi.fn(),
+    refresh: vi.fn(async () => {}),
     sessionModelPreferences: { setSessionModel: vi.fn(async () => {}) },
     ensureActiveBackend: vi.fn(() => { throw new Error('unexpected startup') }),
     authService: vi.fn(() => { throw new Error('unexpected authentication factory') }),
@@ -87,14 +88,14 @@ describe('native existing model control composition lease', () => {
     expect(h.bridge.activeKey).toBe('B')
     for (const spy of [h.bridge.ensureActiveBackend, h.bridge.authService, h.bridge.getModelProviders, h.bridge.getSubagentModels]) expect(spy).not.toHaveBeenCalled()
   })
-  it.each(['主力模型', 'Real SDK name'])('preserves SDK display name %s for native model cards and name search', async name => {
+  it.each(['主力模型', 'Real SDK name', 'x'.repeat(257), 'name\0suffix', 'name\u0085suffix'])('preserves nonempty SDK display names for native model cards and search %#', async name => {
     const h = harness()
     h.a.client.getAvailableModels.mockImplementationOnce(async () => [{ ...model, name }])
     expect(await h.lease().read()).toMatchObject({ models: [{ ...choice, name }] })
     expect(h.b.client.getState).not.toHaveBeenCalled()
   })
   it('omits invalid optional names while retaining exact available runtime identities', async () => {
-    for (const name of ['', 'x'.repeat(257), 'bad\0name', 'bad\u0085name', 42]) {
+    for (const name of ['', 42, undefined]) {
       const h = harness()
       h.a.client.getAvailableModels.mockImplementationOnce(async () => [{ ...model, name }])
       const snapshot = await h.lease().read()
@@ -189,11 +190,10 @@ describe('native existing model control composition lease', () => {
     await expect(pending).rejects.toThrow()
     expect(h.a.client.getAvailableModels).not.toHaveBeenCalled()
   })
-  it('sets the exact model on the captured SDK, revokes Cua and guards preference persistence', async () => {
+  it('sets the exact model on the captured SDK and guards preference persistence', async () => {
     const h = harness(); h.activateA()
     await h.lease().setModel(choice)
     expect(h.a.client.setModel).toHaveBeenCalledExactlyOnceWith('fixture', 'exact')
-    expect(h.bridge.revokeComputerUseAgent).toHaveBeenCalledTimes(1)
     expect(h.bridge.sessionModelPreferences.setSessionModel).toHaveBeenCalledExactlyOnceWith(h.a.target.sessionPath,
       { provider: 'fixture', modelId: 'exact' }, expect.any(Function))
     expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
@@ -346,7 +346,7 @@ it('keeps the private pipe open through invalid levels, rejected SDK setters and
   const peer = new ProfilePipePeer(output, input)
   const server = serveAgentPipe(input, output, fixturePaths, async () => ({
     request(request: { params: { intentRevision: number } }) {
-      if (request.params.intentRevision === 8) return { payload: { oversized: 'x'.repeat(200 * 1024) } }
+      if (request.params.intentRevision === 8) return { payload: { oversized: 'x'.repeat(AGENT_FRAME_BYTES) } }
       // Exercise synchronous pending admission and asynchronous RPC rejection.
       return business.request(JSON.stringify(request.params))
     }, retire: business.retire, shutdown: business.shutdown
@@ -369,7 +369,7 @@ it('keeps the private pipe open through invalid levels, rejected SDK setters and
     const request = await sdk.entered
     expect(request).toEqual({ id: 'req_1', type: 'set_thinking_level', level: 'high' })
     await send(5, 'snapshot')
-    expect(await peer.next()).toEqual(failed(5))
+    expect(await peer.next()).toMatchObject({ id: 5, ok: true, value: { payload: { backendId: thinking.backendId, thinking: 'low' } } })
     await send(6, 'setThinking', thinking)
     expect(await peer.next()).toEqual(failed(6))
     expect(h.a.client.setThinkingLevel).toHaveBeenCalledExactlyOnceWith('high')
@@ -418,17 +418,20 @@ it('publishes a scoped hint for a silent model switch, even with a deep tree and
   Object.assign(backend, { busy: false, compacting: false, modePrimed: 'build' })
   const sendEvent = vi.fn()
   Object.assign(h.bridge.win.webContents, { send: sendEvent })
-  Object.assign(h.bridge, { host: { nativeScopedEvents: true }, historyRevision: 0, yoloSessions: new Set(), listSessions: vi.fn(async () => []) })
+  Object.assign(h.bridge, { host: { nativeScopedEvents: true }, historyRevision: 0, policyPipes: new WeakMap(),
+    runStore: { metrics: vi.fn() }, yoloSessions: new Set(), listSessions: vi.fn(async () => []) })
   // The regression would invoke the actual full refresh, not a stub that hides the tree push.
   delete h.bridge.refresh
   h.bridge.attachBackendEvents(backend)
   const tree = await h.bridge.getTree()
   expect(tree).not.toBeNull()
-  expect(() => nativeDisplayPayload({ kind: 'event', channel: IPC_EVENTS.AgentTree, value: tree })).toThrow('budget exceeded')
+  expect(nativeDisplayPayload({ kind: 'event', channel: IPC_EVENTS.AgentTree, value: tree })).toMatchObject({ value: { leafId: 'e79' } })
   getTree.mockClear()
-  for (let i = 0; i < 80; i++) live.record({ type: 'tool_execution_start', toolCallId: `${i}-${'t'.repeat(500)}`, toolName: 'shell' })
+  for (let i = 0; i < 80; i++) live.record({ type: 'tool_execution_start', toolCallId: `${i}-${'t'.repeat(14_000)}`, toolName: 'shell' })
   const oversized = await h.bridge.getNativeConversationState(target)
-  expect(() => nativeDisplayPayload({ kind: 'event', channel: IPC_EVENTS.AgentState, value: oversized })).toThrow('budget exceeded')
+  // This peer negotiates single-frame replies, so only the wire encoder drops replay.
+  const projected = nativeDisplayPayload({ kind: 'event', channel: IPC_EVENTS.AgentState, value: oversized })
+  expect(Buffer.byteLength(JSON.stringify(projected))).toBeGreaterThan(AGENT_FRAME_BYTES)
   client.setModel.mockImplementationOnce(async () => { state.model = nextModel })
   client.setThinkingLevel.mockImplementationOnce(async level => {
     state.thinkingLevel = level
@@ -460,8 +463,8 @@ it('publishes a scoped hint for a silent model switch, even with a deep tree and
     expect(await peer.next()).toEqual(hint(1, 'model_change'))
     expect(live.revision).toBe(beforeSwitchRevision + 1)
     expect(await peer.next()).toMatchObject({ id: 1, ok: true, value: { payload: { selected, thinking: 'low' } } })
-    // Without a cached session receipt: one identity sample and one snapshot.
-    expect(client.getState).toHaveBeenCalledTimes(beforeSwitchReads + 2)
+    // One post-setter snapshot, with no speculative read before mutation.
+    expect(client.getState).toHaveBeenCalledTimes(beforeSwitchReads + 1)
     expect(client.getAvailableModels).toHaveBeenCalledOnce()
     expect(getTree).not.toHaveBeenCalled()
     await readState(2)

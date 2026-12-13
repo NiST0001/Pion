@@ -1,6 +1,6 @@
-import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import { parseNativeConversationParams } from '../../../shared/desktop-protocol/native-conversation'
+import { nativeConversationTarget, sameTarget as same, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeP4SessionTakeoverRequest } from '../../../shared/desktop-protocol/native-p4-sessions'
+import { isDraftText } from '../conversation/draft-store'
 import type { NativeBusinessContext } from './types'
 import type { NativeAttachmentStore } from '../media/attachments'
 import type { createNativeConversationService } from '../conversation/conversation'
@@ -31,18 +31,13 @@ export function parseSessionEffectArgs(operation: string, args: unknown): Effect
   if (!take && operation !== 'effect.ack') throw new Error('Unsupported session effect operation')
   const value = record(args, take ? ['effectId', 'target', 'viewEpoch', 'draftRevision', 'selectionEpoch', 'selectionIntent', 'rootEmpty']
     : ['effectId', 'target', 'viewEpoch', 'draftRevision', 'appliedReceipt'])
-  if (typeof value.effectId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/.test(value.effectId)
+  if (typeof value.effectId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value.effectId)
     || !integer(value.viewEpoch) || !integer(value.draftRevision, 0)
     || (take ? value.rootEmpty !== true || !integer(value.selectionEpoch) || !integer(value.selectionIntent) : !integer(value.appliedReceipt))) throw new Error('Invalid session effect receipt')
   const rawTarget = record(value.target, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision'])
-  const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: rawTarget })).target
-  // Null/null is a structural candidate only. The private retained kind below
-  // supplies its authority; requests carry no allowNewDraft flag.
-  if ((target.sessionPath === null) !== (target.sessionId === null)) throw new Error('Invalid effect target identity')
+  const target = nativeConversationTarget(rawTarget)
   return { ...value, target } as unknown as EffectArgs
 }
-const same = (a: NativeConversationTarget | null, b: NativeConversationTarget) => !!a && a.cwd === b.cwd
-  && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId && a.selectionRevision === b.selectionRevision
 export interface NativeSessionEffectPorts {
   source: Pick<ReturnType<typeof createNativeP4SessionSource>, 'takeEffect' | 'ackEffect'>
   conversation: Pick<ReturnType<typeof createNativeConversationService>, 'assertSelected'> & {
@@ -68,7 +63,9 @@ export function createNativeP4SessionEffects(ports: NativeSessionEffectPorts) {
     operations: SESSION_EFFECT_OPERATIONS,
     parse: parseSessionEffectArgs,
     execute(operation: string, raw: unknown, context: NativeBusinessContext) {
-      const args = parseSessionEffectArgs(operation, raw)
+      return this.executeParsed(operation, parseSessionEffectArgs(operation, raw), context)
+    },
+    executeParsed(operation: string, args: EffectArgs, context: NativeBusinessContext) {
       ports.assertOwner(context.ownerId, args.viewEpoch)
       if (operation === 'effect.take') {
         const request = args as Take
@@ -80,9 +77,9 @@ export function createNativeP4SessionEffects(ports: NativeSessionEffectPorts) {
           const newDraft = effect.kind === 'new-draft'
           if (newDraft ? request.target.sessionPath !== null || request.target.sessionId !== null || effect.text !== '' || effect.images.length !== 0
             : !request.target.sessionPath || !request.target.sessionId) throw new Error('Actual effect target required')
-          if (typeof effect.text !== 'string') throw new Error('Invalid effect text')
+          if (!isDraftText(effect.text)) throw new Error('Invalid effect text')
           // Stage complete private bytes before changing NativeConvo selection.
-          const attachments = ports.attachments.importImages(ports.owner, request.target, request.effectId, effect.images, guard, effect.images.length ? Buffer.byteLength(effect.text, 'utf8') : 0)
+          const attachments = ports.attachments.importImages(ports.owner, request.target, request.effectId, effect.images, guard)
           guard()
           const target = ports.conversation.adopt(request.target, guard, newDraft ? { allowNewDraft: true } : undefined)
           taken.set(request.effectId, { target, ownerId: context.ownerId, viewEpoch: request.viewEpoch, draftRevision: request.draftRevision })

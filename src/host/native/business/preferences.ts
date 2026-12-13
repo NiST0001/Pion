@@ -1,8 +1,8 @@
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeDisplayResponse } from '../../../shared/native-display-settings'
 import { isThemeId, type ThemeId } from '../../../shared/theme'
-import { parseNativeDisplayPreferencesPatch, type NativeDisplaySettingsStore } from '../system/display-settings'
-import { nativeBusinessPageFits, publishNativeBusinessWrite, type NativeBusinessContext, type NativeBusinessDomain } from './types'
+import type { NativeDisplaySettingsStore } from '../system/display-settings'
+import { nativeBusinessPageBudget, publishNativeBusinessWrite, type NativeBusinessContext, type NativeBusinessDomain } from './types'
 
 export interface NativeSessionPreferences {
   active: boolean
@@ -47,62 +47,46 @@ export function parseNativeSessionPreferencesPatch(raw: unknown): NativeSessionP
   } else if (key === 'steeringMode' || key === 'followUpMode') {
     if (value !== 'all' && value !== 'one-at-a-time') throw new Error('Invalid session mode')
   } else throw new Error('Unsupported session preference')
-  return { ...patch }
+  return { [key]: value }
 }
 export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBusinessDomain {
   return {
     domain: 'preferences', operations,
-    parse(operation, raw) {
-      const args = object(raw), keys = Object.keys(args)
-      if (operation === 'theme.set') {
-        if (keys.length !== 1 || !isThemeId(args.themeId)) throw new Error('Invalid theme')
-        return { themeId: args.themeId }
-      }
-      if (operation === 'display.set') {
-        if (keys.length !== 1 || !Object.hasOwn(args, 'patch')) throw new Error('Invalid display patch')
-        return { patch: parseNativeDisplayPreferencesPatch(args.patch) }
-      }
-      if (operation === 'session.set') {
-        if (keys.length !== 2 || typeof args.expectedBackendId !== 'string' || !args.expectedBackendId) throw new Error('Invalid session owner')
-        return { expectedBackendId: args.expectedBackendId, patch: parseNativeSessionPreferencesPatch(args.patch) }
-      }
-      if (operation === 'about.page') {
-        if (keys.length !== 1 || !Number.isSafeInteger(args.offset) || (args.offset as number) < 0) throw new Error('Invalid release notes offset')
-        return { offset: args.offset as number }
-      }
-      if (!(operations as readonly string[]).includes(operation) || keys.length) throw new Error('Invalid preferences operation')
-      return {}
-    },
     async execute(operation, raw, context) {
       context.assertCurrent()
       if (ports.readOnly && operation.endsWith('.set')) throw new Error('Read-only preferences')
-      const args = raw as { themeId: ThemeId; patch: NativeSessionPreferencesPatch; expectedBackendId: string; offset: number }
-      const session = operation.startsWith('session.')
+      const args = object(raw), count = Object.keys(args).length
+      if (count && !operation.endsWith('.set') && operation !== 'about.page') throw new Error('Invalid preferences operation')
+      const session = operation === 'session.read' || operation === 'session.set'
       if (session && !context.target) throw new Error('Session target required')
       if (!session && operation !== 'diagnostics.read' && context.target) throw new Error('Global preferences target required')
       if (operation === 'read' || operation === 'theme.set' || operation === 'display.set') {
         if (operation === 'theme.set') {
+          if (count !== 1 || !isThemeId(args.themeId)) throw new Error('Invalid theme')
           await ports.setTheme(args.themeId, context.assertCurrent)
           return publishNativeBusinessWrite(async () => {
             context.assertCurrent()
-            return { display: await ports.display.read(JSON.stringify({}), context.assertCurrent) }
+            return { display: await ports.display.read({}, context.assertCurrent) }
           })
         }
+        if (operation === 'display.set' && (count !== 1 || !Object.hasOwn(args, 'patch'))) throw new Error('Invalid display patch')
         const display: NativeDisplayResponse = operation === 'display.set'
           ? await ports.display.patchPreferences(args.patch, context.assertCurrent)
-          : await ports.display.read(JSON.stringify({}), context.assertCurrent)
+          : await ports.display.read({}, context.assertCurrent)
         if (operation === 'read') context.assertCurrent()
         return { display }
       }
       if (session) {
+        if (operation === 'session.set' && (count !== 2 || typeof args.expectedBackendId !== 'string' || !args.expectedBackendId)) throw new Error('Invalid session owner')
+        const patch = operation === 'session.set' ? parseNativeSessionPreferencesPatch(args.patch) : null
         const lease = ports.captureExisting(context.target!, context)
         if (!lease) {
           if (operation === 'session.set') throw new Error('Existing session required')
           return { active: false }
         }
-        if (operation === 'session.set') {
+        if (patch) {
           if (lease.backendId !== args.expectedBackendId) throw new Error('Session backend changed')
-          await lease.set(args.patch)
+          await lease.set(patch)
           return publishNativeBusinessWrite(async () => {
             context.assertCurrent(); lease.assertCurrent()
             const result = await lease.read(); context.assertCurrent(); lease.assertCurrent()
@@ -114,22 +98,23 @@ export function createNativePreferencesDomain(ports: PreferencesPorts): NativeBu
       }
       if (operation === 'about' || operation === 'about.page') {
         const offset = operation === 'about.page' ? args.offset : 0
+        if (count !== Number(operation === 'about.page') || typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid release notes offset')
         const { releaseNotes, ...about } = ports.about
         if (offset > releaseNotes.length) throw new Error('Release notes offset outside history')
         // Keep whole notes in source order, within the actual G1 response frame.
         const notes: { version: string; date: string; changes: string[] }[] = []
-        const result = () => ({ ...about, releaseNotes: notes, offset, total: releaseNotes.length,
-          nextOffset: offset + notes.length < releaseNotes.length ? offset + notes.length : null })
-        for (const note of releaseNotes.slice(offset)) {
-          notes.push({ ...note, date: note.date ?? '', changes: [...note.changes] })
-          if (!nativeBusinessPageFits(context, 'preferences', operation, result())) {
-            notes.pop()
-            if (!notes.length) throw new Error('Release note exceeds G1 frame')
-            break
-          }
+        // Reserve the wider spelling of the last offset or the terminal null.
+        const total = releaseNotes.length
+        const admit = nativeBusinessPageBudget(context, 'preferences', operation, {
+          ...about, releaseNotes: [], offset, total, nextOffset: String(total).length > 'null'.length ? total : null
+        })
+        for (let i = offset; i < releaseNotes.length; i++) {
+          const note = releaseNotes[i]!
+          const row = { ...note, date: note.date ?? '', changes: [...note.changes] }
+          if (!admit(notes.length, row)) break
+          notes.push(row)
         }
-        if (!nativeBusinessPageFits(context, 'preferences', operation, result())) throw new Error('About metadata exceeds G1 frame')
-        return result()
+        return { ...about, releaseNotes: notes, offset, total, nextOffset: offset + notes.length < total ? offset + notes.length : null }
       }
       if (operation === 'diagnostics.read') {
         const result = ports.diagnostics(context)

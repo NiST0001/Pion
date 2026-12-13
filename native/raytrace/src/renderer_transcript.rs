@@ -270,6 +270,7 @@ impl Renderer {
             foreground: lower.filter(|(_, owner)| *owner != 0).map_or([0; 4], |(rect, _)| rect),
         };
         let Some(atlas) = crops.atlas() else { return false; };
+        let atlas = atlas.drawer_capacity(size.1);
         let [w, h] = atlas.size;
         let frost = self.replay_frost(crops, lower.map_or(0, |(_, owner)| owner));
         w <= self.device.limits().max_texture_dimension_2d && h <= self.device.limits().max_texture_dimension_2d
@@ -278,44 +279,44 @@ impl Renderer {
 
     /// Same render transaction as render_into. The caller replays only the current
     /// transcript paint span, using Load and this physical scissor, on the original queue.
-    pub fn render_into_with_transcript(&mut self, moving: bool, panel: &crate::panel::PanelDraw,
-        scale: f32, forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
+    pub fn render_into_with_transcript(&mut self, moving: bool,
+        forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
         rect: [u32; 4],
         paint: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.render_into_with_glass_replay(moving, panel, scale, forced_colors, target, view, rect, 0, paint)
+        self.render_into_with_glass_replay(moving, forced_colors, target, view, rect, 0, paint)
     }
 
-    pub fn render_into_with_glass_replay(&mut self, moving: bool, panel: &crate::panel::PanelDraw,
-        scale: f32, forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
+    pub fn render_into_with_glass_replay(&mut self, moving: bool,
+        forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
         rect: [u32; 4], foreground_id: u32,
         paint: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.render_into_with_local_replays(moving, panel, scale, forced_colors, target, view,
+        self.render_into_with_local_replays(moving, forced_colors, target, view,
             Some((rect, foreground_id)), None, paint)
     }
 
     /// Legacy combined callback, invoked exactly once. A nonzero owner maps
     /// the historical Lower argument into the independent Popup atlas slot.
-    pub fn render_into_with_local_replays(&mut self, moving: bool, panel: &crate::panel::PanelDraw,
-        scale: f32, forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
+    pub fn render_into_with_local_replays(&mut self, moving: bool,
+        forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
         lower: Option<([u32; 4], u32)>, topbar: Option<[u32; 4]>,
         paint: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView) -> Result<(), String>,
     ) -> Result<(), String> {
         let composer = lower.filter(|(_, owner)| *owner == 0).map(|(rect, _)| rect);
         let foreground = lower.filter(|(_, owner)| *owner != 0);
-        self.render_glass_sources(moving, panel, scale, forced_colors, target, view,
+        self.render_glass_sources(moving, forced_colors, target, view,
             composer, topbar, foreground, Replay::Legacy(Some(Box::new(paint))))
     }
 
     /// Replay each source independently at native viewport coordinates. The
     /// source mask is Composer=1, Topbar=2 or Popup=4. Final display resolve stays shared.
-    pub fn render_into_with_glass_sources(&mut self, moving: bool, panel: &crate::panel::PanelDraw,
-        scale: f32, forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
+    pub fn render_into_with_glass_sources(&mut self, moving: bool,
+        forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
         lower: Option<[u32; 4]>, topbar: Option<[u32; 4]>, foreground: Option<([u32; 4], u32)>,
         paint: impl FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView, u32) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.render_glass_sources(moving, panel, scale, forced_colors, target, view,
+        self.render_glass_sources(moving, forced_colors, target, view,
             lower, topbar, foreground, Replay::Independent(Box::new(paint)))
     }
 
@@ -337,6 +338,7 @@ impl Renderer {
         let crops = ReplayCrops { lower: lower.unwrap_or([0; 4]), topbar: topbar.unwrap_or([0; 4]),
             foreground: foreground.map_or([0; 4], |(rect, _)| rect) };
         let Some(atlas) = crops.atlas() else { return false; };
+        let atlas = atlas.drawer_capacity(size.1);
         atlas.size.into_iter().all(|v| v <= self.device.limits().max_texture_dimension_2d)
             && self.admits_replay_bytes(atlas.bytes, self.replay_frost(crops, foreground.map_or(0, |(_, id)| id)), size)
             && (self.layered_seats().is_empty() || Self::composited_source_temporary_bytes(crops.foreground)
@@ -344,8 +346,8 @@ impl Renderer {
                     .checked_add(self.replay_frost(crops, foreground.map_or(0, |(_, id)| id)).byte_size(size)?).map(|_| ())).is_some())
     }
 
-    fn render_glass_sources(&mut self, moving: bool, panel: &crate::panel::PanelDraw,
-        scale: f32, forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
+    fn render_glass_sources(&mut self, moving: bool,
+        forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView,
         lower: Option<[u32; 4]>, topbar: Option<[u32; 4]>, foreground: Option<([u32; 4], u32)>,
         replay: Replay<'_>,
     ) -> Result<(), String> {
@@ -356,7 +358,7 @@ impl Renderer {
         let crops = ReplayCrops { lower: lower.unwrap_or([0; 4]), topbar: topbar.unwrap_or([0; 4]),
             foreground: foreground.map_or([0; 4], |(rect, _)| rect) };
         let foreground_id = foreground.map_or(0, |(_, id)| id);
-        self.render_target(moving, panel, scale, false, target, view, None, None,
+        self.render_target(moving, false, view,
             Some((crops, Paint { foreground_id, replay })))
     }
 
@@ -400,7 +402,7 @@ impl Optics {
         let layers = frost.layers();
         let frame = &mut self.frame;
         let hdr = &frame.hdr_view;
-        let atlas = crops.atlas().ok_or("invalid admitted replay atlas")?;
+        let atlas = crops.atlas().ok_or("invalid admitted replay atlas")?.drawer_capacity(frame.size.1);
         let [width, height] = atlas.size;
         let size = (width, height);
         let wallpaper = if composited { &frame.layered.as_ref().expect("layered source").composite_view } else { &frame.background_view };

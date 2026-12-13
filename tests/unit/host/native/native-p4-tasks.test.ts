@@ -29,11 +29,10 @@ const child: SubagentSessionSnapshot = { id: 'child', backendId: scope.backendId
 describe('native P4 tasks read-only domain', () => {
   it('has a strict read-only operation and argument allowlist', () => {
     const { domain } = setup()
-    expect(domain.operations).toEqual(['snapshot', 'run.detail', 'subagent.list', 'subagent.detail'])
-    expect(() => domain.parse('subagent.stop', {})).toThrow()
-    expect(() => parseNativeP4TaskArgs('snapshot', { prompt: 'x' })).toThrow()
-    expect(() => parseNativeP4TaskArgs('snapshot', { target: { cwd: '/other' } })).toThrow()
-    expect(() => parseNativeP4TaskArgs('snapshot', { sourceRevision: 'foreign' })).toThrow()
+    expect(domain.operations).toEqual(['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'])
+    expect(() => parseNativeP4TaskArgs('subagent.stop', {})).toThrow()
+    expect(() => parseNativeP4TaskArgs('history.read', {})).toThrow()
+    expect(parseNativeP4TaskArgs('snapshot', { prompt: 'x', target: { cwd: '/other' }, sourceRevision: 'foreign' })).toEqual({})
     expect(() => parseNativeP4TaskArgs('run.detail', { id: 'x', backendId: scope.backendId, revision: -1 })).toThrow()
   })
   it('distinguishes missing task facts from an authoritative empty snapshot', async () => {

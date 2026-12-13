@@ -5,12 +5,12 @@ import * as fs from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { readImageInputFile, type ImageInputFileSystem } from '../../../main/agent/image-inputs'
-import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import { nativeConversationTarget, sameScope, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import {
-  parseNativeTextReferenceParams, validateNativeTextReferenceIds,
+  validateNativeTextReferenceParams, validateNativeTextReferenceIds,
   type NativeTextReferenceReceipt
 } from '../../../shared/desktop-protocol/native-text-references'
-import { rebindMediaScope, sameScope } from './scope-rebind'
+import { rebindMediaScope, selectMediaEntries } from './scope-rebind'
 
 export type NativeTextReferenceGuard = () => void
 /** HOST ONLY: complete frozen reference content, excluded from G1. */
@@ -26,7 +26,7 @@ const localFiles: ImageInputFileSystem = {
 }
 function fail(): never { throw new Error('Native text reference operation rejected') }
 function target(value: NativeConversationTarget): NativeConversationTarget {
-  const result = parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
+  const result = nativeConversationTarget(value)
   if (!isAbsolute(result.cwd) || resolve(result.cwd) !== result.cwd || (result.sessionPath !== null && !isAbsolute(result.sessionPath))) fail()
   return result
 }
@@ -41,7 +41,7 @@ function block(entry: Pick<Entry, 'receipt' | 'content'>): string {
 export class NativeTextReferenceStore {
   private retired = false
   private readonly entries = new Map<string, Entry>()
-  private readonly pending = new Set<Promise<unknown>>()
+  private readonly pending = new Map<Promise<unknown>, NativeConversationTarget>()
   constructor(private readonly owner: object, private readonly files: ImageInputFileSystem = localFiles) {
     if (!owner || typeof owner !== 'object') fail()
   }
@@ -50,14 +50,16 @@ export class NativeTextReferenceStore {
     guard()
     if (this.retired) fail()
   }
-  hasPending(): boolean { return this.pending.size > 0 }
+  hasPending(scope: NativeConversationTarget): boolean {
+    for (const target of this.pending.values()) if (sameScope(scope, target)) return true
+    return false
+  }
   private read(path: string, check: () => void): Promise<Uint8Array> {
     return readImageInputFile(path, this.files, check)
   }
-  prepare(owner: object, raw: unknown, guard: NativeTextReferenceGuard): Promise<{ target: NativeConversationTarget; reference: NativeTextReferenceReceipt }> {
+  prepare(owner: object, input: unknown, guard: NativeTextReferenceGuard): Promise<{ target: NativeConversationTarget; reference: NativeTextReferenceReceipt }> {
     this.check(owner, guard)
-    const params = parseNativeTextReferenceParams('references.prepare', raw)
-    if (!isNativeReferencePath(params.path)) fail()
+    const params = validateNativeTextReferenceParams('references.prepare', input)
     const scope = target(params.target)
     const operation = (async () => {
       const check = () => this.check(owner, guard)
@@ -71,13 +73,13 @@ export class NativeTextReferenceStore {
         return { target: scope, reference: { ...receipt } }
       } catch { throw new Error('Native text reference preparation rejected') }
     })()
-    this.pending.add(operation)
+    this.pending.set(operation, scope)
     void operation.then(() => this.pending.delete(operation), () => this.pending.delete(operation))
     return operation
   }
-  release(owner: object, raw: unknown, guard: NativeTextReferenceGuard): { target: NativeConversationTarget } {
+  release(owner: object, input: unknown, guard: NativeTextReferenceGuard): { target: NativeConversationTarget } {
     this.check(owner, guard)
-    const params = parseNativeTextReferenceParams('references.release', raw)
+    const params = validateNativeTextReferenceParams('references.release', input)
     const scope = target(params.target)
     for (const id of params.ids) {
       const entry = this.entries.get(id)
@@ -87,21 +89,12 @@ export class NativeTextReferenceStore {
     for (const id of params.ids) this.entries.delete(id)
     return { target: scope }
   }
-  resolve(owner: object, ids: unknown, candidateScopes: readonly NativeConversationTarget[], guard: NativeTextReferenceGuard, message: string): string {
+  resolve(owner: object, ids: unknown, candidateScopes: readonly NativeConversationTarget[], guard: NativeTextReferenceGuard, message: string, checkOnly = false): string {
     this.check(owner, guard)
-    const selected = validateNativeTextReferenceIds(ids)
-    if (typeof message !== 'string' || !Array.isArray(candidateScopes) || candidateScopes.length < 1 || candidateScopes.length > 2) fail()
-    const scopes = candidateScopes.map(target)
-    if (scopes.some(scope => scope.cwd !== scopes[0].cwd)
-      || (scopes.length === 2 && !sameScope(scopes[0], scopes[1]) && scopes.every(scope => scope.sessionPath !== null))) fail()
-    const parts = selected.map(id => {
-      const entry = this.entries.get(id)
-      if (!entry || !scopes.some(scope => sameScope(entry.scope, scope))) fail()
-      return block(entry)
-    })
-    const result = [message, ...parts].filter(Boolean).join('\n\n')
+    if (typeof message !== 'string') fail()
+    const entries = selectMediaEntries(this.entries, validateNativeTextReferenceIds(ids), candidateScopes, target, fail)
     this.check(owner, guard)
-    return result
+    return checkOnly || !entries.length ? message : [message, ...entries.map(block)].filter(Boolean).join('\n\n')
   }
   rebind(owner: object, from: NativeConversationTarget, to: NativeConversationTarget, guard: NativeTextReferenceGuard): void {
     this.rebindWithRollback(owner, from, to, guard)
@@ -112,7 +105,6 @@ export class NativeTextReferenceStore {
     const source = target(from), actual = target(to)
     return rebindMediaScope(this.entries, source, actual, {
       selectIds: ids === undefined ? undefined : () => validateNativeTextReferenceIds(ids),
-      assertBudget: () => {},
       beforeCommit: () => this.check(owner, guard),
       fail
     })
@@ -154,7 +146,7 @@ export class NativeTextReferenceStore {
   retire(): void { this.retired = true }
   async shutdown(): Promise<void> {
     this.retire()
-    await Promise.allSettled([...this.pending])
+    await Promise.allSettled(this.pending.keys())
     this.entries.clear()
   }
 }

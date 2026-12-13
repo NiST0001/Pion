@@ -58,13 +58,44 @@ fn parse_logical_json(bytes: &[u8]) -> WireResult<Value> {
     decoder.end().map_err(|_| "trailing JSON")?;
     Ok(value)
 }
-pub fn encode(value: &Value) -> WireResult<Vec<u8>> {
-    let payload = serde_json::to_vec(value).map_err(|_| "JSON encoding")?;
-    if payload.is_empty() || payload.len() > FRAME_BYTES { return Err("frame budget"); }
-    let mut frame = Vec::with_capacity(payload.len() + 4);
-    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&payload);
+pub fn encode(value: &impl serde::Serialize) -> WireResult<Vec<u8>> {
+    let mut frame = vec![0; 4];
+    serde_json::to_writer(&mut frame, value).map_err(|_| "JSON encoding")?;
+    let size = frame.len() - 4;
+    if size == 0 || size > FRAME_BYTES { return Err("frame budget"); }
+    frame[..4].copy_from_slice(&(size as u32).to_be_bytes());
     Ok(frame)
+}
+
+#[derive(serde::Serialize)]
+struct Request<'a> { kind: &'static str, id: u64, method: &'static str, params: &'a Value }
+
+fn request(id: u64, method: AgentMethod, params: &Value) -> Request<'_> {
+    Request { kind: "request", id, method: method.name(), params }
+}
+
+fn request_space(id: u64, method: AgentMethod, params: &Value) -> Option<usize> {
+    let bytes = serde_json::to_vec(&request(id, method, params)).ok()?;
+    FRAME_BYTES.checked_sub(bytes.len())
+}
+
+/// Bytes of the longest UTF-8 prefix fitting a serde_json string field, excluding quotes.
+pub fn json_string_prefix(text: &str, mut available: usize) -> usize {
+    for (offset, ch) in text.char_indices() {
+        let bytes = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
+            '\0'..='\x1f' => 6,
+            _ => ch.len_utf8(),
+        };
+        if bytes > available { return offset; }
+        available -= bytes;
+    }
+    text.len()
+}
+
+/// Optional fields are packed before the guardian assigns the actual request ID.
+pub fn request_headroom(method: AgentMethod, params: &Value) -> usize {
+    request_space(SAFE_INTEGER, method, params).unwrap_or(0)
 }
 #[derive(Default)]
 pub struct FrameDecoder { buffered: Vec<u8>, retired: bool }
@@ -586,16 +617,11 @@ fn reference_path(value: &Value) -> bool {
 }
 fn reference_ids(value: &Value) -> bool { opaque_ids(value, "reference-") }
 fn attachment_ids(value: &Value) -> bool { opaque_ids(value, "attachment-") }
-fn opaque_ids(value: &Value, prefix: &str) -> bool {
+pub(crate) fn opaque_ids(value: &Value, prefix: &str) -> bool {
     let Some(ids) = value.as_array() else { return false; };
     let mut seen = std::collections::BTreeSet::new();
-    ids.iter().all(|id| id.as_str().is_some_and(|s| {
-        let Some(uuid) = s.strip_prefix(prefix) else { return false; };
-        let bytes = uuid.as_bytes();
-        bytes.len() == 36 && [8, 13, 18, 23].iter().all(|i| bytes[*i] == b'-') && bytes[14] == b'4'
-            && matches!(bytes[19], b'8' | b'9' | b'a' | b'b')
-            && bytes.iter().enumerate().all(|(i,b)| [8,13,18,23].contains(&i) || b.is_ascii_digit() || (b'a'..=b'f').contains(b)) && seen.insert(s)
-    }))
+    ids.iter().all(|id| id.as_str().and_then(|s| s.strip_prefix(prefix))
+        .is_some_and(|id| uuid_v4(id) && seen.insert(id)))
 }
 fn id(value: &Value) -> WireResult<u64> {
     value.as_u64().filter(|v| *v > 0 && *v <= SAFE_INTEGER).ok_or("unsafe identity")
@@ -635,7 +661,8 @@ impl GeneratedImageBinding {
     }
 }
 
-pub fn generated_image_id(id: &str) -> bool {
+pub use uuid_v4 as generated_image_id;
+pub fn uuid_v4(id: &str) -> bool {
     let b = id.as_bytes();
     b.len() == 36 && b.iter().enumerate().all(|(i, c)| if [8, 13, 18, 23].contains(&i) { *c == b'-' }
         else { c.is_ascii_digit() || (b'a'..=b'f').contains(c) })
@@ -688,11 +715,14 @@ impl Session {
         self.request(method, params, ticket)
     }
     pub fn request(&mut self, method: AgentMethod, params: Value, ticket: u64) -> WireResult<(u64, Vec<u8>)> {
+        self.request_ref(method, &params, ticket)
+    }
+    pub(crate) fn request_ref(&mut self, method: AgentMethod, params: &Value, ticket: u64) -> WireResult<(u64, Vec<u8>)> {
         if self.phase != Phase::Ready && !(self.phase == Phase::Stopping && method == AgentMethod::ClipboardAck) { return Err("connection not ready"); }
         if ticket == 0 || self.next_id > SAFE_INTEGER { return Err("request admission"); }
-        validate_request(self.mode, method, &params)?;
+        validate_request(self.mode, method, params)?;
         let request_id = self.next_id;
-        let frame = encode(&json!({"kind":"request","id":request_id,"method":method.name(),"params":params}))?;
+        let frame = encode(&request(request_id, method, params))?;
         self.next_id += 1;
         self.pending.insert(request_id, (method, ticket));
         Ok((request_id, frame))
@@ -809,8 +839,8 @@ impl Session {
     pub fn retire(&mut self) { self.phase = Phase::Retired; self.response_chunks.clear(); self.event_chunks.clear(); }
     pub fn pending_len(&self) -> usize { self.pending.len() }
     pub(crate) fn accepting_messages(&self) -> bool { matches!(self.phase, Phase::Ready | Phase::Stopping) }
-    pub(crate) fn request_fits(&self, method: AgentMethod, params: &Value) -> bool {
-        encode(&json!({"kind":"request","id":self.next_id,"method":method.name(),"params":params})).is_ok()
+    pub(crate) fn next_request_headroom(&self, method: AgentMethod, params: &Value) -> usize {
+        request_space(self.next_id, method, params).unwrap_or(0)
     }
 }
 
@@ -818,6 +848,17 @@ impl Session {
 mod tests {
     use super::*;
     const GIT_CONFLICT_TEXT_BYTES: usize = FRAME_BYTES;
+    #[test]
+    fn string_prefix_matches_serde_at_every_escape_and_utf8_boundary() {
+        let text = (0u8..=127).map(char::from).collect::<String>() + "汉字🙂\u{2028}";
+        let mut used = 0;
+        for (offset, ch) in text.char_indices() {
+            let next = serde_json::to_vec(&text[..offset + ch.len_utf8()]).unwrap().len() - 2;
+            for budget in used..next { assert_eq!(json_string_prefix(&text, budget), offset); }
+            used = next;
+        }
+        assert_eq!(json_string_prefix(&text, used), text.len());
+    }
     #[test]
     fn large_response_chunks_preserve_pending_identity_and_full_body() {
         let mut wire = Session::new(17).unwrap();
@@ -891,6 +932,27 @@ mod tests {
         assert!(!reference_ids(&json!([ids[0], ids[0]])));
         assert!(!attachment_ids(&json!([ids[0]])));
     }
+    #[test]
+    fn retired_image_reply_discards_only_its_partial_body() {
+        let mut wire = Session::new(17).unwrap();
+        wire.phase = Phase::Ready;
+        let (id, _) = wire.request(AgentMethod::Status, Value::Null, 91).unwrap();
+        let (other, _) = wire.request(AgentMethod::Status, Value::Null, 92).unwrap();
+        let chunk = |id| serde_json::to_vec(&json!({"kind":"response-chunk","id":id,"sequence":0,
+            "done":false,"data":"{"})).unwrap();
+        for id in [id, other] { assert_eq!(wire.receive(&chunk(id)).unwrap(), Incoming::ResponseChunk); }
+        let failure = json!({"kind":"response","id":id,"ok":false,"error":"operation-failed"});
+        let Incoming::Response(reply) = wire.receive(&serde_json::to_vec(&failure).unwrap()).unwrap() else { panic!(); };
+        assert_eq!((reply.ticket, reply.result), (91, Err("operation-failed".into())));
+        assert!(!wire.response_chunks.contains_key(&id));
+        let success = json!({"kind":"response","id":other,"ok":true,"value":42}).to_string();
+        let last = json!({"kind":"response-chunk","id":other,"sequence":1,"done":true,"data":&success[1..]});
+        let Incoming::Response(reply) = wire.receive(&serde_json::to_vec(&last).unwrap()).unwrap() else { panic!(); };
+        assert_eq!((reply.ticket, reply.result), (92, Ok(json!(42))));
+        assert_eq!(wire.pending_len(), 0);
+        assert!(wire.response_chunks.is_empty());
+    }
+
     #[test]
     fn malformed_chunk_sequence_finishes_only_its_original_ticket() {
         let mut wire = Session::new(17).unwrap();

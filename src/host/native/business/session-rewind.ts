@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { isUnicodeText } from '../../../shared/json-string'
 import type { AgentBridge } from '../../../main/agent/agent-bridge'
 import type { NativePreparedMessageRevert } from '../../../main/agent/message-revert'
 import type { NativeDraftKey } from '../../../shared/desktop-protocol/native-drafts'
 import { isNativeAttachmentMimeType, nativeAttachmentExtension } from '../../../shared/desktop-protocol/native-attachments'
-import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import { sameScope as same, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeP4RevertArgs, NativeP4RevertOperation, NativeP4RevertPrepare, NativeP4RevertReceipt, NativeP4RevertRecover, NativeP4RevertTicket } from '../../../shared/desktop-protocol/native-p4-sessions'
 import { validateNativeDraftSnapshot, type NativeDraftSnapshot, type NativeDraftStore } from '../conversation/draft-store'
 import type { createNativeConversationService } from '../conversation/conversation'
@@ -24,15 +25,12 @@ interface Ports {
   store: Pick<NativeDraftStore, 'checkRewindEmpty' | 'commitRewind' | 'rewindStatus' | 'recoverRewind'>
   selection(): NativeP4SessionSelectionReceipt | null
   captureDraft(target: NativeConversationTarget, key: NativeDraftKey, expected: number): () => void
-  assertMedia(target: NativeConversationTarget, snapshot: NativeDraftSnapshot, guard: () => void): void
+  assertMedia(target: NativeConversationTarget): void
 }
-const same = (a: NativeDraftKey | NativeConversationTarget, b: NativeDraftKey | NativeConversationTarget) =>
-  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
 function rejected(): never { throw new Error('Native rewind source, draft or ticket unavailable') }
 
 function snapshot(prepared: NativePreparedMessageRevert): NativeDraftSnapshot {
-  if ((!prepared.text.trim() && !prepared.images.length)
-    || Buffer.from(prepared.text, 'utf8').toString('utf8') !== prepared.text) rejected()
+  if (!isUnicodeText(prepared.text) || (!prepared.text.trim() && !prepared.images.length)) rejected()
   const attachments = prepared.images.map<NativeDraftSnapshot['attachments'][number]>((image, i) => {
     const { mimeType, data } = image
     if (!isNativeAttachmentMimeType(mimeType)) rejected()
@@ -110,7 +108,7 @@ export function createNativeSessionRewind(ports: Ports) {
           check()
           const payload = snapshot(content)
           await ports.store.checkRewindEmpty(key, args.expectedDraftRevision, check)
-          ports.assertMedia(target, payload, check)
+          ports.assertMedia(target)
           check(); bridge.assertIdle()
           const ticket = randomUUID()
           prepared = { ticket, key, args, sourceGuard, draftGuard, bridge, content, snapshot: payload }
@@ -131,10 +129,10 @@ export function createNativeSessionRewind(ports: Ports) {
           receipt = await ports.conversation.withExternalMutation(target, lane => {
             const check = () => { lane(); guard(); attempt.sourceGuard(); draftGuard() }
             check(); bridge.assertIdle()
-            ports.assertMedia(target, snapshot, check)
+            ports.assertMedia(target)
             return ports.store.commitRewind(key, ticket, args.expectedDraftRevision, snapshot, check, ports.assertOwner, async beforeAppend => {
               const result = await bridge.commitRevert(args.entryId, args.expectedLeafId, { cwd: key.cwd, prepared: content,
-                beforeAppend: () => { ports.assertMedia(target, snapshot, check); beforeAppend() } }, check)
+                beforeAppend: () => { ports.assertMedia(target); beforeAppend() } }, check)
               return result?.leafId
             })
           })

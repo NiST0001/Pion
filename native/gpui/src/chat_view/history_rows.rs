@@ -115,6 +115,17 @@ struct BackendRowContent {
     dirty: bool,
 }
 
+fn plain_user(row: &BackendRow) -> bool {
+    row.user && !row.text.contains(['#', '*', '_', '~', '`', '[', '>', '$', '\\', '|'])
+        && !row.text.lines().any(|line| {
+            if line.starts_with("    ") || line.starts_with('\t') { return true; }
+            let line = line.trim_start();
+            let marker = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            ["- ", "+ ", "---", "==="].iter().any(|&m| line.starts_with(m))
+                || (marker.len() < line.len() && (marker.starts_with(". ") || marker.starts_with(") ")))
+        })
+}
+
 impl BackendRowContent {
     fn new(rows: TranscriptRows, index: usize) -> Self {
         let mut content = Self { rows, index, user_text: SharedString::default(), markdown: OwnedBlocks::default(), dirty: false };
@@ -125,7 +136,7 @@ impl BackendRowContent {
     fn refresh(&mut self) {
         self.dirty = false;
         let row = &self.rows[self.index];
-        if row.user {
+        if plain_user(row) {
             if self.user_text.as_ref() != row.text.as_str() { self.user_text = row.text.clone().into(); }
             self.markdown = OwnedBlocks::default();
         } else {
@@ -162,15 +173,18 @@ pub(super) struct BackendRowView {
 impl gpui::Render for BackendRowView {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let row = &self.content.rows[self.content.index];
-        if row.user {
+        if row.user && (row.text.is_empty() || !self.content.user_text.is_empty()) {
             return transcript_user(row, self.content.user_text.clone(), self.content.index, self.selection.as_ref(), &self.frame, self.forced, self.oneiron);
         }
         let body = if let Some(copy_code) = self.measure_code_copy {
             self.content.markdown.measure(self.forced, copy_code)
         } else {
-            self.content.markdown.render(self.forced, self.animate, self.live, self.now, &self.receipts,
+            self.content.markdown.render(self.forced, !row.user && self.animate, self.live, self.now, &self.receipts,
                 self.open_link.as_ref(), self.selection.as_ref(), self.content.index)
         };
+        if row.user {
+            return user_bubble(row, body, self.content.index, &self.frame, self.forced, self.oneiron);
+        }
         message_body(self.content.index, MessageBodyRole::Assistant, body, &self.frame, self.forced, self.oneiron)
     }
 }
@@ -229,19 +243,20 @@ impl BackendHistoryRows {
             }
             let Some(key) = unique_key else {
                 // Rows without an unambiguous private key retain their existing inert projection.
-                if row.user {
+                if plain_user(row) {
                     return message(index, true, row.text.clone(), &self.frame, self.forced, self.oneiron).into_any_element();
                 }
                 let mut markdown = OwnedBlocks::default();
                 markdown.update(&row.text);
                 let body = if measure_only { markdown.measure(self.forced, false) }
                     else { markdown.render(self.forced, false, false, self.markdown_now, &self.markdown_receipts, None, None, index) };
+                if row.user { return user_bubble(row, body, index, &self.frame, self.forced, self.oneiron).into_any_element(); }
                 return message_body(index, MessageBodyRole::Assistant, body, &self.frame, self.forced, self.oneiron).into_any_element();
             };
             // Live rows converge to SDK rows under the same private render key.
             // SDK identity never participates in the cache or Entity key.
             let code_copy = self.code_copy_available();
-            let measure_code_copy = measure_only.then_some(code_copy);
+            let measure_code_copy = measure_only.then_some(code_copy && !row.user);
             let selection = self.selection.as_ref().filter(|_| !measure_only).cloned();
             let open_link: Option<MarkdownLinkAction> = self.links.as_ref().filter(|_| !row.user && !measure_only && code_copy)
                 .map(|scope| {
@@ -436,11 +451,15 @@ fn transcript_user(row: &BackendRow, text: SharedString, index: usize, selection
             SelectableLabel::new(text.clone(), gpui::StyledText::new(text), leaf).into_any_element()
         } else { text.into_any_element() }
     };
+    user_bubble(row, text_body(), index, frame, forced, oneiron)
+}
+
+fn user_bubble(row: &BackendRow, content: impl IntoElement, index: usize, frame: &ChatGlassFrame, forced: bool, oneiron: bool) -> Div {
     let (Some(key), Some(_), Some(images)) = (row.render_key, row.sdk_id.as_ref(), row.user_images.as_ref()) else {
-        return message_body(index, MessageBodyRole::User, text_body(), frame, forced, oneiron);
+        return message_body(index, MessageBodyRole::User, content, frame, forced, oneiron);
     };
     let body = div().flex().flex_col().min_w(px(0.)).gap(px(7.))
-        .when(!row.text.is_empty(), |d| d.child(text_body()))
+        .when(!row.text.is_empty(), |d| d.child(content))
         .child(history_image_strip::render(key, images, ink(forced, FOREGROUND), forced));
     message_body(index, MessageBodyRole::User, body, frame, forced, oneiron)
 }
@@ -456,6 +475,14 @@ fn content_row(text: &str, user: bool) -> BackendRow {
 mod tests {
     use super::*;
     use super::super::{BackendHistory, ChatView};
+
+    #[test]
+    fn formatted_user_rows_use_the_same_owned_markdown_and_retain_source() {
+        let source = "**能量** $E=mc^2$";
+        let content = BackendRowContent::new(vec![content_row(source, true)].into(), 0);
+        assert!(content.user_text.is_empty());
+        assert_eq!(content.rows[0].text, source);
+    }
 
     #[test]
     fn row_content_reuses_exact_snapshot_but_adopts_replacement_and_reordered_slots() {

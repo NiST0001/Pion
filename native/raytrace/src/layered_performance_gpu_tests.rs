@@ -1,4 +1,77 @@
 // Opt-in renderer-only receipts, sharing the local source fixture above.
+// Vary the real Composer and its replay rect, with both body and picker glass.
+#[test]
+#[ignore = "explicit headless Vulkan drawer cost receipt"]
+fn composer_drawer_cost_receipt() {
+    use std::{hash::{DefaultHasher, Hasher}, time::Instant};
+    let (adapter, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
+    let (width, height) = (1728, 1382);
+    r.resize(width, height).unwrap();
+    r.set_oneiron_ui(true).unwrap();
+    let surface = |x, y, w, h| GlassSurface { x, y, width:w, height:h, corner_radius:10.,
+        viewport_width:width as f32, viewport_height:height as f32 };
+    let pane = |s:GlassSurface| ChatGlassSurface { surface:s, clip:[s.x,s.y,s.x+s.width,s.y+s.height] };
+    r.set_glass_panels(None,Some(surface(400.,0.,1328.,91.))).unwrap();
+    for (c,v) in [(Control::Opacity,0.), (Control::BackgroundBlur,0.3), (Control::BlurQuality,3.),
+        (Control::ReflectionStrength,4.), (Control::Sharpen,0.), (Control::GlassBrightness,1.)] { edit(&mut r,c,v); }
+    let pixels = media_at(width,height,|x,y|[(30+x%90) as u8,(50+y%90) as u8,100,255]);
+    r.set_svg_dot_background(width,height,&pixels,crate::dot_matrix::DotAnimation::Dawn).unwrap();
+    let target = r.device.create_texture(&wgpu::TextureDescriptor { label:Some("drawer cost"),
+        size:wgpu::Extent3d {width,height,depth_or_array_layers:1}, mip_level_count:1,sample_count:1,
+        dimension:wgpu::TextureDimension::D2,format:FORMAT,view_formats:&[],
+        usage:wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC });
+    let view = target.create_view(&Default::default());
+    let ink = ink_pipeline(&r,[0.1,0.03,0.02]);
+    let mut times = Vec::new();
+    let mut previous = None;
+    let mut changed = 0;
+    let mut partial = None;
+    for cycle in 0..3 {
+        for step in (0..=8).chain((1..8).rev()) {
+            let start = Instant::now();
+            let h = 140 + step*36;
+            let y = 1350-h;
+            r.set_glass_surface(surface(520.,y as f32,1088.,h as f32)).unwrap();
+            let cards:Vec<_> = (0..5).filter_map(|i| {
+                let mut card = pane(surface(555.,925.+i as f32*56.,1018.,50.));
+                card.clip[1] = card.clip[1].max(y as f32+38.);
+                (card.clip[1]<card.clip[3]).then_some((card,0.36))
+            }).collect();
+            r.set_oneiron_layout_glass_scoped(&[pane(surface(490.,750.,800.,470.))],&cards,&[],&[]).unwrap();
+            let lower = [520,y,1088,h];
+            let bar = [400,0,1328,91];
+            r.render_into_with_glass_sources(false,false,&target,&view,Some(lower),Some(bar),None,
+                |encoder, target, band| {
+                    let [x,y,w,h] = if band==1 {lower} else {bar};
+                    let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments:&[Some(wgpu::RenderPassColorAttachment {view:target,resolve_target:None,depth_slice:None,
+                            ops:wgpu::Operations {load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],..Default::default()});
+                    pass.set_pipeline(&ink); pass.set_scissor_rect(x,y,w,h); pass.draw(0..3,0..1); Ok(())
+                }).unwrap();
+            r.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            if cycle>0 { times.push(start.elapsed().as_secs_f64()*1000.); }
+            let crop = &r.frame.transcript.as_ref().unwrap().crop;
+            if previous.as_ref()!=Some(crop) { changed+=1; previous=Some(crop.clone()); }
+            if cycle==0 && [0,3,8].contains(&step) {
+                let pixels = readback(&r,(width*height*4) as usize,|encoder,dst|
+                    encoder.copy_texture_to_buffer(target.as_image_copy(),wgpu::TexelCopyBufferInfo {buffer:dst,
+                        layout:wgpu::TexelCopyBufferLayout {offset:0,bytes_per_row:Some(width*4),rows_per_image:None}},target.size()));
+                let mut hash = DefaultHasher::new();
+                hash.write(&pixels);
+                if step == 3 {
+                    assert_eq!(*partial.get_or_insert(hash.finish()), hash.finish(), "same opening and closing pose");
+                }
+                eprintln!("drawer step={step} hash={:x}",hash.finish());
+            }
+        }
+    }
+    assert!(changed <= 13, "reallocated {changed} crops for 48 drawer frames");
+    times.sort_by(f64::total_cmp);
+    eprintln!("drawer {:?} crops={changed} median={:.3}ms p90={:.3}ms",adapter.get_info().name,times[16],times[28]);
+    finish_hardware_fixture(&r,&errors);
+}
+
 #[test]
 #[ignore = "explicit bounded offline hardware layered cost receipt"]
 fn layered_renderer_cost_receipt() {
@@ -45,7 +118,7 @@ fn layered_renderer_cost_receipt() {
                     let start=Instant::now();
                     if dirty {
                         assert!(r.admits_glass_sources(Some(lower),None,Some((upper,owner))));
-                        r.render_into_with_glass_sources(false,&PanelDraw::default(),1.,false,&target,&view,
+                        r.render_into_with_glass_sources(false,false,&target,&view,
                             Some(lower),None,Some((upper,owner)),|encoder,target,band| {
                             let (scissor,pipeline)=if band==1 {(lower,&inks[0])} else {(upper,&inks[1])};
                             let mut p=encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -53,7 +126,7 @@ fn layered_renderer_cost_receipt() {
                                     ops:wgpu::Operations {load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],..Default::default()});
                             p.set_pipeline(pipeline); p.set_scissor_rect(scissor[0],scissor[1],scissor[2],scissor[3]);p.draw(0..3,0..1);Ok(())
                         }).unwrap();
-                    } else {r.render_into(false,&PanelDraw::default(),1.,false,&target,&view).unwrap();}
+                    } else {r.render_into(false,false,&view).unwrap();}
                     r.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     let elapsed=start.elapsed().as_secs_f64()*1000.;
                     if let Some(t)=&mut r.gpu_timings {

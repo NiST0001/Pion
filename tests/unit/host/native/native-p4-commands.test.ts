@@ -38,9 +38,9 @@ describe('native P4 command route', () => {
     expect(await x.domain.execute('execute', { rawSlash: '/compact', scope: { ...scope, leafId: 'old' } }, x.context)).toMatchObject({ status: 'unavailable' })
     expect(x.executeDesktopCommand).not.toHaveBeenCalled()
   })
-  it('never forwards pending core names or malformed native arguments', async () => {
+  it('never forwards unconfirmed sharing or malformed native arguments', async () => {
     const x = setup()
-    expect(await x.domain.execute('execute', { rawSlash: '/share', scope }, x.context)).toMatchObject({ status: 'unsupported' })
+    expect(await x.domain.execute('execute', { rawSlash: '/share', scope }, x.context)).toMatchObject({ status: 'unavailable' })
     await x.domain.execute('execute', { rawSlash: '/name a\nb', scope }, x.context)
     await x.domain.execute('execute', { rawSlash: '/session extra', scope }, x.context)
     expect(x.executeDesktopCommand).not.toHaveBeenCalled()
@@ -133,7 +133,27 @@ describe('native P4 command route', () => {
     expect(x.captureExisting).not.toHaveBeenCalled()
     expect(await executeNativeP4ComposerCommand(ports, x.domain, '/session', x.context)).toMatchObject({ status: 'display' })
     expect(x.executeDesktopCommand).toHaveBeenCalledWith('/session', x.lease, expect.objectContaining({ ownerId: 8 }))
-    expect(await executeNativeP4ComposerCommand(ports, x.domain, '/share', x.context)).toMatchObject({ status: 'unsupported' })
+    expect(await executeNativeP4ComposerCommand(ports, x.domain, '/share', x.context)).toMatchObject({ status: 'unavailable' })
+  })
+  it('dispatches confirmed actions once on the captured session and keeps import local', async () => {
+    const x = setup()
+    const runDesktop = vi.fn(async () => 'ok')
+    const importSession = vi.fn(async () => 'imported')
+    const domain = createNativeP4CommandsDomain({
+      captureExisting: x.captureExisting, prepareExisting: async () => ({ ...x.lease, runDesktop }), importSession,
+      executeDesktopCommand: createNativeP4DesktopCommandExecutor({
+        withSessionOperation: async op => op()
+      } as NativeP4CommandBridge)
+    })
+    for (const rawSlash of ['/tree', '/tree leaf', '/reload', '/share', '/bug sample', '/llama list', '/scoped-models all']) {
+      const confirmed = rawSlash === '/tree' ? {} : { confirmed: true }
+      expect(await domain.execute('execute', { rawSlash, ...confirmed }, x.context)).toMatchObject({ text: 'ok' })
+      const [name, argument = ''] = rawSlash.slice(1).split(' ')
+      expect(runDesktop).toHaveBeenLastCalledWith(name, argument, expect.any(Function))
+    }
+    expect(await domain.execute('execute', { rawSlash: '/import x.jsonl', confirmed: true }, x.context)).toMatchObject({ text: 'imported' })
+    expect(importSession).toHaveBeenCalledOnce()
+    expect(runDesktop).toHaveBeenCalledTimes(7)
   })
   it('keeps idle checks before actual mutation API invocation', async () => {
     const x = setup(); const compact = x.lease.compact

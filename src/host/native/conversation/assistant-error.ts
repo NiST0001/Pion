@@ -5,7 +5,7 @@ export const ASSISTANT_ERROR = '_pionAssistantError'
 // transport and the native serializer never accept them from input.
 export const LIVE_ASSISTANT_ERROR = Symbol('native final assistant error')
 export function assistantErrorKind(value: unknown): string {
-  const sample = typeof value === 'string' && value.length <= 4096 ? value : ''
+  const sample = typeof value === 'string' ? value : ''
   if (/\binsufficient_quota\b|\bquota exceeded\b/i.test(sample)) return 'quota'
   if (/\bcontext_length_exceeded\b|\bmaximum context length\b/i.test(sample)) return 'context'
   if (/\b(?:status(?: code)?[: ]+|HTTP )401\b|\binvalid_api_key\b/i.test(sample)) return 'auth'

@@ -25,6 +25,7 @@ interface BridgeHarness {
   abort(): Promise<void>
   send(message: string, images?: ImageContent[], assertPrepared?: () => void, onAccepted?: () => void, onInvoked?: () => void): Promise<void>
   queue(message: string, images?: ImageContent[], assertPrepared?: () => void, onAccepted?: () => void, onInvoked?: () => void): Promise<void>
+  getRunRecoveryCandidates: AgentBridge['getRunRecoveryCandidates']
   resumeRun(runId: string): Promise<RunOperation>
   startVerificationRepair(sessionPath: string, cwd: string, message: string): Promise<RunOperation | null>
   sendQueuedMessage(request: QueuedMessageEditRequest, ownerId: number,
@@ -282,7 +283,7 @@ describe('AgentBridge queue draft retrieval', () => {
     await h.runStore.shutdown()
   })
 
-  it.each(['image-count', 'unsupported-image'])('preserves the original queued native payload on %s preflight rejection', async reason => {
+  it.each(['image-count', 'webp'])('retrieves the original queued native payload without a %s gate', async reason => {
     const h = await harness()
     h.backend.sessionPath = join(h.backend.cwd, 'native-session.jsonl')
     const text = 'original'
@@ -292,11 +293,10 @@ describe('AgentBridge queue draft retrieval', () => {
       : [{ type: 'image' as const, mimeType: 'image/webp', data: 'original-image' }]
     h.runStore.update(run.id, value => { value.prompt.images = images })
     const snapshot = h.bridge.projectedQueueSnapshot(h.backend)
-    expect(() => h.bridge.editQueuedMessage({ cwd: h.backend.cwd, sessionFile: h.backend.sessionPath, runId: run.id,
-      backendId: snapshot.queueScope!.backendId, queueRevision: snapshot.queueScope!.revision }, 7)).toThrow(reason === 'image-count'
-      ? '图片附件过大' : '原生附件编辑暂支持 PNG/JPEG')
-    expect(h.backend.localFollowUps!.map(item => item.runId)).toEqual([run.id])
-    expect(h.runStore.get(run.id)?.state).toBe('queued')
+    expect(h.bridge.editQueuedMessage({ cwd: h.backend.cwd, sessionFile: h.backend.sessionPath, runId: run.id,
+      backendId: snapshot.queueScope!.backendId, queueRevision: snapshot.queueScope!.revision }, 7)).toEqual({ runId: run.id, text, images })
+    expect(h.backend.localFollowUps).toEqual([])
+    expect(h.runStore.get(run.id)).toMatchObject({ state: 'discarded', stopReason: 'queue-edited' })
     expect(h.runStore.get(run.id)?.prompt).toEqual({ message: text, images })
     expect(h.prompt).not.toHaveBeenCalled()
     await h.runStore.shutdown()
@@ -646,6 +646,50 @@ describe('AgentBridge bounded queue admission notices', () => {
     expect(h.runStore.get(run.id)?.error).toBeUndefined()
     expect(h.prompt).not.toHaveBeenCalled()
     expect(h.steer).not.toHaveBeenCalled()
+    await h.runStore.flush()
+  })
+
+  it('binds each queued run once and restores only its session without cloning the full list', async () => {
+    const h = await harness()
+    const queued = h.addQueued('first')
+    const path = join(h.backend.cwd, 'session.jsonl')
+    const update = vi.spyOn(h.runStore, 'update')
+    const bridge = h.bridge as BridgeHarness & { updateRunSession(b: BackendRecord, path: string, id: string): void }
+    bridge.updateRunSession(h.backend, path, 'session')
+    bridge.updateRunSession(h.backend, path, 'session')
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(h.runStore.get(queued.id)).toMatchObject({ sessionPath: path, sessionId: 'session' })
+    h.backend.sessionPath = join(h.backend.cwd, 'other.jsonl')
+    h.addQueued('other')
+    h.backend.sessionPath = path
+    h.backend.pendingRunIds = []
+    h.backend.localFollowUps = []
+    const list = vi.spyOn(h.runStore, 'list')
+    h.bridge.restoreQueuedRuns(h.backend)
+    expect(h.backend.localFollowUps.map(item => item.runId)).toEqual([queued.id])
+    expect(list).not.toHaveBeenCalled()
+    await h.runStore.flush()
+  })
+
+  it('uses dispatch evidence per run for recovery without searching history for identical prompts', async () => {
+    const h = await harness()
+    h.backend.sessionPath = join(h.backend.cwd, 'session.jsonl')
+    const unsent = h.addQueued('repeat')
+    const sent = h.addQueued('repeat')
+    h.runStore.update(sent.id, run => { run.dispatchedAt = run.createdAt })
+    const openSessionManager = vi.fn(() => ({ getEntries: () => [{ type: 'message', timestamp: new Date().toISOString(),
+      message: { role: 'user', content: 'repeat' } }] }))
+    Object.assign(h.bridge, { openSessionManager })
+    h.backend.pendingRunIds = []
+    h.backend.localFollowUps = []
+    const candidates = await h.bridge.getRunRecoveryCandidates()
+    expect(candidates.map(({ run }) => run.id)).toEqual([sent.id])
+    expect(h.runStore.get(sent.id)?.state).toBe('interrupted')
+    expect(h.runStore.get(unsent.id)?.state).toBe('queued')
+    h.bridge.restoreQueuedRuns(h.backend)
+    expect(h.backend.localFollowUps.map(item => item.runId)).toEqual([unsent.id])
+    expect(openSessionManager).not.toHaveBeenCalled()
+    expect(h.prompt).not.toHaveBeenCalled()
     await h.runStore.flush()
   })
 
@@ -1237,7 +1281,7 @@ describe('AgentBridge live session state', () => {
     expect((h.bridge as unknown as { syncBackendSession: ReturnType<typeof vi.fn> }).syncBackendSession).toHaveBeenCalledWith(h.backend)
   })
 
-  it('publishes a first persisted session after a pre-file empty scan is softly dirtied', async () => {
+  it('publishes a first persisted session on the next message after a softly dirtied empty scan', async () => {
     const h = await harness()
     const path = join(h.backend.cwd, 'first.jsonl')
     Object.assign(h.state, { sessionFile: path })
@@ -1258,6 +1302,10 @@ describe('AgentBridge live session state', () => {
     expect(load).toHaveBeenCalledTimes(1)
     h.emit('message_end', { message: { role: 'user', timestamp: 1, content: [] } })
     pending.resolve([])
+    await dispatchGap()
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(h.backend.sidebarPublishedSessionPath).toBeUndefined()
+    h.emit('message_start', { message: { role: 'assistant', timestamp: 2, content: [] } })
     await dispatchGap()
     expect(load).toHaveBeenCalledTimes(2)
     expect(h.backend.sidebarPublishedSessionPath).toBe(path)

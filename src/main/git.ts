@@ -56,7 +56,7 @@ export async function runGit(
   }
   const pending = execFileAsync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
+    maxBuffer: Infinity,
     env: options.env,
     timeout: options.timeout
   })
@@ -174,7 +174,6 @@ const PROJECT_WORKTREE_DIRECTORY = '.pion-worktrees'
 
 async function excludeWorktreeDirectory(root: string, hooks?: NativeWorktreeHooks): Promise<void> {
   const excludePath = resolve(root, (await runGit(root, ['rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'], { trim: false })).replace(gitPathLineEnding, ''))
-  const maxBytes = 1024n * 1024n
   const invalidFile = () => new Error('Git 本地排除文件不是稳定的普通文件')
   const sameSnapshot = (actual: BigIntStats, expected: BigIntStats): boolean =>
     actual.isFile() && actual.nlink === expected.nlink
@@ -206,7 +205,6 @@ async function excludeWorktreeDirectory(root: string, hooks?: NativeWorktreeHook
         || !sameSnapshot(await lstat(excludePath, { bigint: true }), snapshot)) throw invalidFile()
     }
     if (!sameSnapshot(await lstat(excludePath, { bigint: true }), snapshot)) throw invalidFile()
-    if (snapshot.size < 0n || snapshot.size > maxBytes) throw new Error('Git 本地排除文件过大')
     const buffer = Buffer.alloc(Number(snapshot.size) + 1)
     let length = 0
     while (length < buffer.length) {
@@ -222,7 +220,6 @@ async function excludeWorktreeDirectory(root: string, hooks?: NativeWorktreeHook
     if (snapshot.nlink !== 1n) throw invalidFile()
     const eol = content.includes('\r\n') ? '\r\n' : '\n'
     const addition = Buffer.from(`${content && !content.endsWith('\n') ? eol : ''}${rule}${eol}`, 'utf8')
-    if (snapshot.size + BigInt(addition.length) > maxBytes) throw new Error('Git 本地排除文件过大')
     await beforeWorktreeWrite(hooks)
     await checkSnapshot()
     const { bytesWritten } = await file.write(addition, 0, addition.length, null)

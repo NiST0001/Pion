@@ -62,8 +62,8 @@ it('strictly validates history parameters while preserving ordinary G1 methods',
   expect(parseAgentRequest(frame('session.history.index', indexParams)).params).toEqual(indexParams)
   expect(parseAgentRequest(frame('session.history.index', pinnedIndex)).params).toEqual(pinnedIndex)
   expect(() => parseAgentRequest(frame('session.history.index', { ...pinnedIndex, sourceRevision: null }))).toThrow()
-  expect(() => parseAgentRequest(frame('session.history.page', { ...pageParams, limit: 201 }))).toThrow()
-  expect(() => parseAgentRequest(frame('session.history.index', { ...indexParams, backendId: 'forged' }))).toThrow()
+  expect(parseAgentRequest(frame('session.history.page', { ...pageParams, limit: 201 })).params).toMatchObject({ limit: 201 })
+  expect(() => parseAgentRequest(frame('session.history.index', { ...indexParams, limit: 0 }))).toThrow()
   expect(() => parseAgentRequest(frame('session.history.index', { ...indexParams, target: { ...target, selectionRevision: 0 } }))).toThrow()
   const duplicate = frame('session.history.page', pageParams).replace('"limit":2', '"limit":1,"limit":2')
   expect(() => parseAgentRequest(duplicate)).toThrow()
@@ -163,7 +163,7 @@ async function frozenHistory() {
   const pinned = { target, sourceRevision, snapshotId: transfer!.snapshotId }
 
   // Hold projection inside the actual reader after Context has pinned the branch.
-  const actual = getReader() as unknown as Record<'contextById' | 'fingerprints', (...args: unknown[]) => Promise<unknown>>
+  const actual = getReader() as unknown as Record<'contextById' | 'derive', (...args: unknown[]) => Promise<unknown>>
   const hold = (step: keyof typeof actual) => {
     const entered = deferred<void>(), release = deferred<void>()
     const original = actual[step].bind(actual)
@@ -174,7 +174,7 @@ async function frozenHistory() {
     })
     return { entered: entered.promise, release: release.resolve }
   }
-  const heldIndex = hold('contextById'), heldBody = hold('fingerprints')
+  const heldIndex = hold('contextById'), heldBody = hold('derive')
   const index = request('session.history.index', pinned)
   const readBody = (offset: number, limit: number | null) => request('session.history.page', { target, before: null, limit, sourceRevision,
     transfer: { snapshotId: pinned.snapshotId, offset, baseRevision: null } }) as Promise<NativeHistoryPageResponse>

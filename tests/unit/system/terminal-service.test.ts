@@ -193,6 +193,24 @@ it('reserves opens before realpath and rechecks the mutation guard before spawni
   await expect(service.open(1, resolve('/project'), 80, 24)).rejects.toThrow('deletion active')
 })
 
+it('scopes an opening to its resolved worktree while project admission is pending', async () => {
+  const { service } = setup()
+  const directory = resolve('/project/worktree')
+  vi.mocked(realpath).mockResolvedValueOnce(directory)
+  let arrive!: () => void, release!: () => void
+  const ready = new Promise<void>(done => { arrive = done })
+  const pending = new Promise<void>(done => { release = done })
+  const opening = service.open(1, resolve('/alias'), 80, 24, {
+    assertCwd: () => { arrive(); return pending }, assertCurrent() {}
+  })
+  await ready
+  expect(() => service.assertWorktreeDeletionIdle(directory)).toThrow(/打开/)
+  expect(() => service.assertWorktreeDeletionIdle(resolve('/project'))).toThrow(/打开/)
+  expect(() => service.assertWorktreeDeletionIdle(resolve('/project/worktree-other'))).not.toThrow()
+  release()
+  await expect(opening).resolves.toMatchObject({ cwd: directory })
+})
+
 it('binds a shell to its opening project and reuses it without changing cwd', async () => {
   const { service, processes, closeWindow } = setup()
   const first = await service.open(1, resolve('/project-a'), 80, 24)

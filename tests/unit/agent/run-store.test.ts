@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RunOperation } from '../../../src/shared/operations'
-import { EMPTY_TOKEN_USAGE, MAX_USAGE_RECEIPTS, RunStore } from '../../../src/main/run-store'
+import { EMPTY_TOKEN_USAGE, RunStore } from '../../../src/main/run-store'
 
 const roots: string[] = []
 
@@ -37,6 +37,24 @@ describe('RunStore standalone SDK usage', () => {
   const billedRun = (overrides: Partial<RunOperation> = {}) => operation({
     sessionPath: source.sessionPath, usageBackendId: source.backendId, provider: 'provider', modelId: 'model',
     state: 'completed', dispatchedAt: 100, ...overrides
+  })
+
+  it('projects only dispatched usage for this session, and only live-backend context', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-metrics-')); roots.push(root)
+    const store = new RunStore(join(root, 'runs.json')); await store.load()
+    try {
+      const usage = { ...EMPTY_TOKEN_USAGE, input: 17, total: 17 }
+      store.create(billedRun({ sessionId: 's', state: 'running', liveUsage: usage, contextTokens: 17, contextWindow: 50 }))
+      store.create(billedRun({ id: 'old', sessionId: 's', usage, usageBackendId: 'old' }))
+      store.create(billedRun({ id: 'foreign', sessionId: 'other', usage }))
+      store.create(billedRun({ id: 'queued', sessionId: 's', state: 'queued', usage }))
+      const read = (id: string) => store.metrics(source.cwd, source.sessionPath, 's', id)
+      expect(read(source.backendId)).toMatchObject({ current: { input: 17 }, total: { input: 34 }, used: 17, count: 2 })
+      expect(read(source.backendId)).not.toHaveProperty('prompt')
+      expect(read('replacement')?.used).toBeUndefined()
+      store.update('run-1', run => { run.contextTokens = undefined; run.contextUsagePending = true })
+      expect(read(source.backendId)).toMatchObject({ pending: true })
+    } finally { await store.shutdown() }
   })
 
   it('accounts active and idle entries without changing compacted context, and persists deduplication', async () => {
@@ -99,21 +117,45 @@ describe('RunStore standalone SDK usage', () => {
     await store.flush()
   })
 
-  it('persists a conservative replay floor instead of re-billing evicted FIFO receipts', async () => {
+  it('retains exact receipts beyond 2048, including late and equal-time entries across restart', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pion-usage-')); roots.push(root)
     const file = join(root, 'runs.json')
     const store = new RunStore(file); await store.load(); store.create(billedRun())
-    for (let i = 0; i <= MAX_USAGE_RECEIPTS; i++) store.recordUsageEntry(source, event(`entry-${i}`, 200 + i))
-    await store.flush()
-    const disk = JSON.parse(await readFile(file, 'utf8'))
-    expect(disk.usageReceipts.length).toBeLessThanOrEqual(MAX_USAGE_RECEIPTS)
+    for (let i = 0; i < 2049; i++) store.recordUsageEntry(source, event(`entry-${i}`, 200 + i))
+    await store.shutdown()
     const restored = new RunStore(file); await restored.load()
     expect(restored.recordUsageEntry(source, event('entry-0'))).toBeNull()
-    expect(restored.recordUsageEntry(source, event('unseen-old'))).toBeNull()
-    expect(restored.recordUsageEntry(source, event('entry-1', 201))).toBeNull()
-    expect(restored.get('run-1')?.usage.costUsd).toBe((MAX_USAGE_RECEIPTS + 1) * 0.25)
-    expect(restored.recordUsageEntry(source, event('fresh', 10000))?.usage.costUsd).toBe((MAX_USAGE_RECEIPTS + 2) * 0.25)
-    await restored.flush()
+    expect(restored.recordUsageEntry(source, event('late', 150))?.usage.costUsd).toBe(2050 * 0.25)
+    expect(restored.recordUsageEntry(source, event('same-time'))?.usage.costUsd).toBe(2051 * 0.25)
+    expect(restored.recordUsageEntry(source, event('late', 150))).toBeNull()
+    await restored.shutdown()
+  })
+
+  it('keeps the old replay floor for IDs already lost by a previous writer', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-usage-')); roots.push(root)
+    const file = join(root, 'runs.json')
+    await writeFile(file, JSON.stringify({ version: 1, runs: [billedRun()], usageReplayFloor: 200 }))
+    const store = new RunStore(file); await store.load()
+    expect(store.recordUsageEntry(source, event('unknown'))).toBeNull()
+    expect(store.recordUsageEntry(source, event('fresh', 201))?.usage.costUsd).toBe(0.25)
+    await store.shutdown()
+    expect(JSON.parse(await readFile(file, 'utf8')).usageReplayFloor).toBe(200)
+  })
+
+  it('drops a failed read’s queued prefix and receipt state before adopting a repaired ledger', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-usage-')); roots.push(root)
+    const file = join(root, 'runs.json')
+    const key = JSON.stringify([resolve(source.sessionPath), 'valid'])
+    await writeFile(file, JSON.stringify({ version: 1, runs: [billedRun({ id: 'stale', state: 'queued' }), null],
+      usageReceipts: [{ key, at: 200 }], usageReplayFloor: 150 }))
+    const store = new RunStore(file)
+    await expect(store.load()).rejects.toThrow()
+    expect(store.get('stale')).toBeNull()
+    await writeFile(file, JSON.stringify({ version: 1, runs: [billedRun()] }))
+    await store.load()
+    expect(store.queuedRuns(source.cwd, source.sessionPath)).toEqual([])
+    expect(store.recordUsageEntry(source, event('valid'))?.usage.costUsd).toBe(0.25)
+    await store.shutdown()
   })
 })
 

@@ -4,8 +4,6 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { runGit } from './git'
 
-const CHECKPOINT_TIMEOUT_MS = 20_000
-
 /** Internal Git object IDs needed to restore a workspace exactly. */
 export interface GitRunCheckpoint {
   id: string
@@ -28,13 +26,9 @@ interface WorkspaceSnapshot {
   indexTree: string
 }
 
-function gitOptions(env?: NodeJS.ProcessEnv): { env?: NodeJS.ProcessEnv; timeout: number } {
-  return { env, timeout: CHECKPOINT_TIMEOUT_MS }
-}
-
 async function repositoryRoot(cwd: string): Promise<string> {
   try {
-    return resolve(await runGit(resolve(cwd), ['rev-parse', '--show-toplevel'], gitOptions()))
+    return resolve(await runGit(resolve(cwd), ['rev-parse', '--show-toplevel']))
   } catch {
     throw new Error('当前目录不是 Git 工作区，无法创建运行检查点')
   }
@@ -43,8 +37,7 @@ async function repositoryRoot(cwd: string): Promise<string> {
 async function ensureResolvableIndex(cwd: string): Promise<void> {
   const conflicts = await runGit(
     cwd,
-    ['diff', '--name-only', '--diff-filter=U'],
-    gitOptions()
+    ['diff', '--name-only', '--diff-filter=U']
   )
   if (conflicts) throw new Error('工作区存在未解决的 Git 冲突，暂时无法创建运行检查点')
 }
@@ -60,11 +53,11 @@ async function writeWorktreeTree(cwd: string): Promise<string> {
   const indexFile = join(tempDir, 'index')
   const env = { ...process.env, GIT_INDEX_FILE: indexFile }
   try {
-    const hasHead = await runGit(cwd, ['rev-parse', '--verify', 'HEAD'], gitOptions())
+    const hasHead = await runGit(cwd, ['rev-parse', '--verify', 'HEAD'])
       .then(() => true, () => false)
-    await runGit(cwd, hasHead ? ['read-tree', 'HEAD'] : ['read-tree', '--empty'], gitOptions(env))
-    await runGit(cwd, ['add', '-A', '--', '.'], gitOptions(env))
-    return await runGit(cwd, ['write-tree'], gitOptions(env))
+    await runGit(cwd, hasHead ? ['read-tree', 'HEAD'] : ['read-tree', '--empty'], { env })
+    await runGit(cwd, ['add', '-A', '--', '.'], { env })
+    return await runGit(cwd, ['write-tree'], { env })
   } finally {
     await rm(tempDir, { recursive: true, force: true })
   }
@@ -74,7 +67,7 @@ async function snapshotWorkspace(cwd: string): Promise<WorkspaceSnapshot> {
   const root = await repositoryRoot(cwd)
   await ensureResolvableIndex(root)
   const [indexTree, worktreeTree] = await Promise.all([
-    runGit(root, ['write-tree'], gitOptions()),
+    runGit(root, ['write-tree']),
     writeWorktreeTree(root)
   ])
   return { cwd: root, indexTree, worktreeTree }
@@ -98,7 +91,7 @@ export async function inspectGitRunCheckpoint(
   const changed = await runGit(
     checkpoint.cwd,
     ['diff', '--name-only', '-z', checkpoint.worktreeTree, currentTree, '--'],
-    { ...gitOptions(), trim: false }
+    { trim: false }
   )
   const changedFileCount = changed.split('\0').filter(Boolean).length
   return { hasChanges: changedFileCount > 0, changedFileCount }
@@ -117,7 +110,7 @@ async function removeNonIgnoredUntracked(cwd: string): Promise<void> {
   const output = await runGit(
     cwd,
     ['ls-files', '--others', '--exclude-standard', '-z'],
-    { ...gitOptions(), trim: false }
+    { trim: false }
   )
   for (const path of output.split('\0').filter(Boolean)) {
     await rm(safeWorkspacePath(cwd, path), { recursive: true, force: true })
@@ -130,10 +123,9 @@ async function restoreWorkspace(snapshot: WorkspaceSnapshot): Promise<void> {
   // without -u so staged and unstaged states remain exactly as they were.
   await runGit(
     snapshot.cwd,
-    ['read-tree', '--reset', '-u', snapshot.worktreeTree],
-    gitOptions()
+    ['read-tree', '--reset', '-u', snapshot.worktreeTree]
   )
-  await runGit(snapshot.cwd, ['read-tree', snapshot.indexTree], gitOptions())
+  await runGit(snapshot.cwd, ['read-tree', snapshot.indexTree])
 }
 
 export async function rollbackGitRunCheckpoint(checkpoint: GitRunCheckpoint): Promise<void> {

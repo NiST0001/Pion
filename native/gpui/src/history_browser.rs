@@ -63,8 +63,8 @@ pub struct HistoryBrowser {
     accepted_prefix: u64,
     last_complete_reused: bool,
 }
-fn text(value: &str, limit: usize) -> bool {
-    !value.is_empty() && !value.contains('\0') && value.encode_utf16().count() <= limit
+fn text(value: &str) -> bool {
+    !value.is_empty() && !value.contains('\0')
 }
 fn scope(target: &HistoryTarget, epoch: u64, selection: u64) -> ChatScope {
     // backend/branch are LOCAL display source generations only. No SDK backend
@@ -75,7 +75,7 @@ fn scope(target: &HistoryTarget, epoch: u64, selection: u64) -> ChatScope {
 impl HistoryBrowser {
     pub fn new(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
         if epoch == 0 || selection == 0 || selection > SAFE_INTEGER
-            || !text(&target.cwd, 4096) || !text(&target.session_path, 4096) || !text(&target.session_id, 512) {
+            || !text(&target.cwd) || !text(&target.session_path) || !text(&target.session_id) {
             return Err("invalid history target");
         }
         let chat = ChatState::new(scope(&target, epoch, selection))?;
@@ -270,7 +270,7 @@ impl HistoryBrowser {
             "cursor":self.index_pager.as_ref().map_or(0, IndexPager::cursor),"limit":4096}) }
             else { json!({"target":target,"sourceRevision":revision,"before":before,"limit":LIMIT}) };
         if let HistoryAction::Refresh { entry_id } = &action {
-            if !text(entry_id, 512) { return Err("invalid history anchor"); }
+            if !text(entry_id) { return Err("invalid history anchor"); }
             params["anchorEntryId"] = json!(entry_id);
         }
         let request = HistoryRequest { ticket, method, params };
@@ -656,6 +656,11 @@ impl HistoryBrowser {
     }
     pub fn loaded(&self) -> bool { self.chat.history_loaded() }
     pub fn pending(&self) -> bool { self.pending.is_some() || self.transfer.is_some() }
+
+    /// Context and retained complete snapshots already own their local tail.
+    pub fn navigation_pending(&self) -> bool {
+        self.pending() && (!self.is_complete_mode() || !(self.loaded() || self.is_context_preview()))
+    }
     pub fn error(&self) -> Option<&'static str> { self.error }
     pub fn can_older(&self) -> bool { self.loaded() && self.cursor.as_ref().is_some_and(|c| c.start > 0) }
     pub fn can_newer(&self) -> bool { self.loaded() && self.cursor.as_ref().is_some_and(|c| c.end < c.total) }
@@ -708,7 +713,7 @@ mod tests {
         assert!(b.receive(page(&latest, 120, 200, 200, "old")));
         let older = b.begin(HistoryAction::Older, 2).unwrap();
         b.invalidate_source();
-        assert!(b.pending());
+        assert!(b.pending() && b.navigation_pending());
         assert!(b.begin(HistoryAction::Refresh { entry_id: "entry-130".into() }, 3).is_err());
         let mut failed = page(&older, 40, 120, 200, "unused");
         failed.result = Err("old source read failed".into());

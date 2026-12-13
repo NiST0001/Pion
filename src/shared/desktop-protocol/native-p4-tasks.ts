@@ -1,5 +1,5 @@
 import type { SessionTask } from '../types'
-import { parseNativeHistoryParams, type NativeHistoryTarget } from './native-history'
+import { validateNativeHistoryParams, type NativeHistoryTarget } from './native-history'
 
 /** Display-only full branch projection; never a live task-state receipt. */
 export interface NativeP4PersistedTaskDisplay {
@@ -71,10 +71,10 @@ export function parseNativeP4TaskArgs(operation: string, value: unknown): Native
   if (keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid tasks arguments')
   if (detail && (!validId(args.id) || !validId(args.backendId) || !Number.isSafeInteger(args.revision) || (args.revision as number) < 0)) throw new Error('Invalid tasks identity')
   if (operation === 'history.read') {
-    const { target } = parseNativeHistoryParams('session.history.index', JSON.stringify({ target: args.historyTarget, sourceRevision: null }))
+    const { target } = validateNativeHistoryParams('session.history.index', { target: args.historyTarget, sourceRevision: null })
     return { historyTarget: target }
   }
-  return args as NativeP4TaskArgs
+  return detail ? { id: args.id, backendId: args.backendId, revision: args.revision } as NativeP4TaskArgs : {}
 }
 function validId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0

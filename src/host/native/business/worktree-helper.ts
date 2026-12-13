@@ -102,7 +102,7 @@ export function createNativeWorktreeHelperScope(options: {
             const configured = await execute(cwd, FILTER, { allowExitCodes: [0, 1] })
             if (configured.length) throw new Error('Native worktree custom filters unsupported')
           }
-          let stdout = '', stderr = '', bytes = 0
+          let stdout = '', stderr = ''
           // Synchronous and asynchronous runner failures settle this invocation.
           const command = Promise.resolve().then(() => options.runner.run(`native-worktree-${randomUUID()}`, {
             executable: 'git', args: [...CONFIG, ...(args[0] === 'status' ? ['-c', 'diff.ignoreSubmodules=all'] : []), ...args], cwd,
@@ -111,10 +111,8 @@ export function createNativeWorktreeHelperScope(options: {
               GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', ...ENV,
               // check-ignore accepts a pathname, and rejects literal pathspec mode.
               GIT_LITERAL_PATHSPECS: checkIgnore ? '0' : ENV.GIT_LITERAL_PATHSPECS },
-            timeoutMs: processOptions.timeoutMs ?? 30_000
+            timeoutMs: processOptions.timeoutMs
           }, chunk => {
-            bytes += Buffer.byteLength(chunk.text)
-            if (bytes > 4 * 1024 * 1024) throw new Error('Native worktree output budget exceeded')
             if (chunk.stream === 'stdout') stdout += chunk.text
             else stderr += chunk.text
           }))

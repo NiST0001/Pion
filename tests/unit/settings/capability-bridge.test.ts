@@ -411,7 +411,7 @@ describe('queue admission and verification repair receipts', () => {
     const h = await harness()
     const controller = new AbortController()
     const pending = deferred<void>()
-    const start = vi.spyOn(h.bridge, 'startBackendWithLimit')
+    const start = vi.spyOn(h.bridge, 'startBackend')
     if (stage === 'before-start') { h.pool.delete(h.backend.key); controller.abort() }
     if (stage === 'starting') h.backend.startPromise = pending.promise
     if (stage === 'state') h.client.getState.mockImplementationOnce(async () => { await pending.promise; return { ...h.state } })

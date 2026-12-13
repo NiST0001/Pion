@@ -29,7 +29,7 @@ export async function readRuntimeQuestionSettings(): Promise<QuestionSettings> {
 export function createAskUserTool(readSettings: () => Promise<QuestionSettings> = readRuntimeQuestionSettings) { return defineTool({
   name: 'pion_ask_user',
   label: '向用户提问',
-  description: 'Ask the user one focused clarification question and wait for their answer. Optional choices always allow a custom answer. Answers are stored in the session; do not request passwords or API keys. Answers longer than 8000 characters are truncated with an explicit marker.',
+  description: 'Ask the user one focused clarification question and wait for their answer. Optional choices always allow a custom answer. Answers are stored in the session; do not request passwords or API keys.',
   promptSnippet: 'Ask the user when missing information or a consequential choice blocks progress',
   promptGuidelines: [
     'Use pion_ask_user for consequential ambiguity that cannot be resolved from the request or available context; do not ask about trivial implementation details.',
@@ -90,12 +90,11 @@ export function createAskUserTool(readSettings: () => Promise<QuestionSettings> 
       answer = await dialog((opts) => ctx.ui.input(title, '输入回答（将发送给 AI 并保存在会话中，请勿输入密码或密钥）', opts))
     }
     if (signal?.aborted) return stop('aborted')
-    if (!answer?.trim()) return stop('cancelled')
-    const truncated = answer.length > 8000
-    answer = answer.trim().slice(0, 8000)
+    answer = answer?.trim()
+    if (!answer) return stop('cancelled')
     return {
-      content: [{ type: 'text' as const, text: JSON.stringify({ question, answer, truncated }) + (truncated ? '\n[Answer truncated to 8000 characters.]' : '') }],
-      details: { question, status: 'answered', answer, truncated }
+      content: [{ type: 'text' as const, text: JSON.stringify({ question, answer, truncated: false }) }],
+      details: { question, status: 'answered', answer, truncated: false }
     }
   }
 }) }

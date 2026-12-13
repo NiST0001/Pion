@@ -18,6 +18,20 @@ pub struct ReplayAtlas {
 }
 
 impl ReplayAtlas {
+    /// Round only the allocation tail. The current crops, including each
+    /// source's row offset, stay tightly packed as the drawer slides.
+    pub fn drawer_capacity(mut self, viewport_height: u32) -> Self {
+        if self.lower_y.is_some() && self.size[1] < viewport_height {
+            let rows = self.size[1].checked_next_multiple_of(256).unwrap_or(viewport_height);
+            let size = [self.size[0], rows.min(viewport_height)];
+            if let Some(bytes) = local_bytes(size) {
+                self.size = size;
+                self.bytes = bytes;
+            }
+        }
+        self
+    }
+
     /// Packs Lower first, then Topbar, both left-aligned. An absent band takes
     /// no rows; a present band must have positive width and height. An empty,
     /// overflowing atlas has no layout.
@@ -48,6 +62,21 @@ impl ReplayAtlas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawer_reuses_storage_but_moves_the_following_sources() {
+        let atlas = |h| ReplayAtlas::new_with_foreground(Some([800, h]), Some([1200, 91]), Some([400, 100]))
+            .unwrap().drawer_capacity(720);
+        for h in [140, 210, 300, 285, 150] {
+            let a = atlas(h);
+            assert_eq!(a.size, [1200, 512]);
+            assert_eq!(a.bytes, 1200 * 512 * 16);
+            assert_eq!((a.topbar_y, a.foreground_y), (Some(h), Some(h + 91)));
+        }
+        assert_eq!(atlas(400).size[1], 720);
+        assert_eq!(atlas(600).size[1], 791);
+        assert_eq!(ReplayAtlas::new(None, Some([1200, 91])).unwrap().drawer_capacity(720).size[1], 91);
+    }
 
     #[test]
     fn layouts_keep_lower_then_topbar_and_charge_padding() {

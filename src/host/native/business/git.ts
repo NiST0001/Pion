@@ -14,6 +14,7 @@ export interface NativeP4GitPorts {
    * for status/diff as well as history. Missing proof keeps the entire domain closed. */
   assertOfflineReads?(): void
   git: Pick<GitService, 'getStatus' | 'getDiff' | 'getCommitTree'>
+  historySnapshot?(cwd: string): Promise<{ root: string; revision: string }>
   /** Strict local metadata receipt, including root directory identity and Git
    * registration/refs/index/dirty source revision. Errors propagate, never synthesize
    * an empty repo or listBranchInfos' non-Git fallback. No SDK/open/fetch/auth. */
@@ -45,7 +46,6 @@ function projectConflict(source: NativeGitSource, snapshotId: string, conflict: 
   for (const key of ['base', 'ours', 'theirs', 'working'] as const) {
     result[key] = conflict[key] ?? null
   }
-  if (result.truncated) result.reviewReceipt = null
   return result
 }
 
@@ -61,7 +61,7 @@ function sameSnapshot(a: GitWorkspaceSnapshot, b: GitWorkspaceSnapshot): boolean
  * Composition retains service shutdown ownership; this domain only drains its calls. */
 export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusinessDomain {
   let retired = false
-  let pending: Promise<unknown> | undefined
+  const pending = new Map<string, Promise<unknown>>()
   // Only a successfully published review can authorize writes. Consume before
   // invoking; command failure/unknown/late completion never revives its receipt.
   let review: { source: NativeGitSource; snapshot: GitWorkspaceSnapshot; ownerId: number; target: string; complete: boolean; registeredBranch?: string } | undefined
@@ -78,6 +78,22 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
     ports.assertOfflineReads()
     const cwd = ctx.target?.cwd
     if (!cwd || !isAbsolute(cwd) || resolve(cwd) !== cwd) throw new Error('Exact selected Git cwd required')
+    // Change hints never issue or consume review/selection/preview receipts.
+    if (operation === 'changes' && 'view' in args) {
+      if (args.view === 'history') {
+        const { root, revision } = await (ports.historySnapshot?.(cwd) ?? ports.git.getCommitTree(cwd))
+        assertLive(ctx)
+        return { root, revision }
+      }
+      if (args.view === 'worktrees') {
+        const worktrees = await ports.listWorktrees(cwd)
+        assertLive(ctx)
+        return { root: cwd, worktrees, worktreeMutationsEnabled: Boolean(ports.worktreesAvailable?.(cwd)) }
+      }
+      const { root, snapshotId, operation: state } = await ports.git.getStatus(cwd)
+      assertLive(ctx)
+      return { root, snapshotId, operation: state, mutationsEnabled: Boolean(ports.mutationsAvailable?.(cwd)) }
+    }
     if (operation === 'history' && 'cursor' in args) {
       // The original commit tree verifies its graph revision around each page.
       // The index and dirty/ignored files are only sources for workspace review.
@@ -171,8 +187,11 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
         || ((operation === 'commit' || operation === 'discard') && before.snapshotId !== args.snapshotId)) throw new Error('Git mutation review stale; refresh review')
       if (!ports.mutate || !ports.mutationsAvailable?.(cwd)) throw new Error('Git mutation gates unavailable')
       if (operation === 'commit' && (before.operation !== 'none' || before.conflictCount)) throw new Error('Git operation/conflicts require dedicated resolution')
-      if (args.paths.some(path => !before.files.some(file => file.path === path && !file.conflicted
-        && (operation === 'stage' || operation === 'discard' ? file.unstaged : file.staged)))) throw new Error('Git mutation paths stale')
+      if (args.paths.length) {
+        const allowed = new Set(before.files.filter(file => !file.conflicted
+          && (operation === 'unstage' ? file.staged : file.unstaged)).map(file => file.path))
+        if (args.paths.some(path => !allowed.has(path))) throw new Error('Git mutation paths stale')
+      }
       if (operation === 'commit' && !before.stagedCount) throw new Error('Git staged changes required')
       return ports.mutate(operation as 'stage' | 'unstage' | 'commit' | 'discard', { ...args, snapshotId: before.snapshotId }, () => assertLive(ctx))
     }
@@ -250,16 +269,19 @@ export function createNativeP4GitDomain(ports: NativeP4GitPorts): NativeBusiness
     return result
   }
   return {
-    domain: 'git', operations: NATIVE_P4_GIT_OPERATIONS, parse: parseNativeP4GitArgs,
+    domain: 'git', operations: NATIVE_P4_GIT_OPERATIONS,
     execute(operation, args, ctx) {
       assertLive(ctx)
-      if (pending) throw new Error('Git operation pending')
+      // Graph pages and change hints never read or replace mutation receipts.
+      const lane = operation === 'history' || operation === 'changes' ? operation : 'review'
+      if (pending.has(lane)) throw new Error('Git operation pending')
       const call = run(operation, args, ctx)
-      pending = call
-      void call.finally(() => { if (pending === call) pending = undefined }).catch(() => {})
+      pending.set(lane, call)
+      const release = () => pending.delete(lane)
+      void call.then(release, release)
       return call
     },
     retire() { retired = true; review = undefined; selectionReview = undefined; conflictReview = undefined },
-    async shutdown() { retired = true; await pending?.catch(() => {}) }
+    async shutdown() { retired = true; await Promise.allSettled(pending.values()) }
   }
 }

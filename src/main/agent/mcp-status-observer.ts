@@ -7,11 +7,8 @@ import {
 import type { McpObservedStatus, McpStatusNotice } from '../../shared/mcp'
 
 type NativeHandler = Parameters<ExtensionAPI['registerCommand']>[1]['handler']
-/** Compatibility shape for existing host composition; reads have no busy admission gate. */
-export interface McpStatusReadSlot { busy: boolean }
 export interface McpStatusObserverOptions {
   createContext: () => ExtensionCommandContext | undefined
-  slot?: McpStatusReadSlot
   /** Dependency injection for mock compatibility tests, never user configuration. */
   sdkVersion?: string
 }

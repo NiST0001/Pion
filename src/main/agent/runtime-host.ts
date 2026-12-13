@@ -11,6 +11,7 @@ import {
 } from '@earendil-works/pi-coding-agent'
 import { createAskUserTool } from './ask-user'
 import { installPermissionExecutionBoundary } from './permission-runtime'
+import { runDesktopCommand } from './desktop-commands'
 import { openPermissionRuntimeChannel } from '../../host/policy-pipe'
 import type { PermissionRuntimeChannel } from '../../shared/desktop-protocol/policy-runtime'
 import { createConversationTiming } from './conversation-timing'
@@ -23,7 +24,7 @@ import { capabilityResourceSettings, createCapabilityPolicy, immutableCapability
 import { claimBuiltinGeneratedImage, createImageGenerationTool } from './image-generation'
 import { createGeneratedImageProvenance, type GeneratedImageAppendProof } from './generated-image-provenance'
 import { GENERATED_IMAGE_CHUNK_BYTES } from '../../shared/desktop-protocol/policy-runtime'
-import { createMcpStatusObserver, type McpStatusReadSlot } from './mcp-status-observer'
+import { createMcpStatusObserver } from './mcp-status-observer'
 import { createSubagentControl, createSubagentRunner } from './subagents'
 import { createSubagentSessionPublisher, type SubagentSessionPublisher } from './subagent-session-observer'
 
@@ -57,8 +58,9 @@ export function parseRuntimeArgs(args: string[], cwd: string) {
 export async function createPionRuntime(args: string[], initialCwd = process.cwd(), dependencies: { modelRuntime?: ModelRuntime } = {}) {
   const root = resolve(initialCwd)
   const options = parseRuntimeArgs(args, root)
+  let desktopRuntime: Awaited<ReturnType<typeof createAgentSessionRuntime>> | undefined
   const policy: (PermissionRuntimeChannel & { bindGeneratedImage?(proof: GeneratedImageAppendProof): Promise<void> }) | undefined =
-    process.env.PION_POLICY_OWNER_REQUIRED === '1' ? await openPermissionRuntimeChannel() : undefined
+    process.env.PION_POLICY_OWNER_REQUIRED === '1' ? await openPermissionRuntimeChannel(request => runDesktopCommand(desktopRuntime?.session, request)) : undefined
   let policyEpoch: object = {}
   // Select only the exact application-produced module bytes; no user data is
   // evaluated or used as a factory. The compiled inline implementation owns it.
@@ -77,9 +79,6 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
   const agentDir = getAgentDir()
   const sessionManager = options.sessionPath ? SessionManager.open(options.sessionPath) : SessionManager.create(root)
   if (relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('会话目录与当前项目不匹配')
-  // One actual status read across SDK replacements. A timed-out old pending
-  // keeps its slot until it really settles, without blocking ordinary startup.
-  const mcpReadSlot: McpStatusReadSlot = { busy: false }
   let previousSubagentPublisher: SubagentSessionPublisher | undefined
   let previousNativeClose: ReturnType<typeof createPionNativeMcpCloseBarrier> | undefined
   let previousCapabilityPolicy: ReturnType<typeof createCapabilityPolicy> | undefined
@@ -144,7 +143,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     previousSubagentPublisher = subagentPublisher
     const subagents = createSubagentControl(createSubagentRunner(() => parent, () => models, cwd, agentDir), undefined, subagentPublisher,
       // Read only this existing runtime's snapshot. No refresh, login or auth lookup.
-      () => models.getAvailableSnapshot().slice(0, 4096).map(({ provider, id }) => ({ provider, id })),
+      () => models.getAvailableSnapshot().map(({ provider, id }) => ({ provider, id })),
       () => capabilityPolicy?.isToolEnabled('pion_subagents') ?? true, () => capabilityPolicy?.refreshNotice())
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: options.approved })
     // Capture raw and resolved tools together: ResourceLoader.reload may reread
@@ -152,7 +151,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     const rawDefaultTools = settingsManager.getSettings().defaultTools?.slice()
     const defaultTools = options.tools ?? (resources ? settingsManager.getDefaultTools()?.slice() : undefined)
     const loadout = createPionNativeLoadoutBoundary(options.tools ?? rawDefaultTools)
-    const mcpStatus = createMcpStatusObserver({ slot: mcpReadSlot,
+    const mcpStatus = createMcpStatusObserver({
       createContext: () => parent?.extensionRunner?.createCommandContext() })
     const nativeClose = createPionNativeMcpCloseBarrier()
     previousNativeClose = nativeClose
@@ -245,8 +244,10 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     return { ...created, services, diagnostics: [...services.diagnostics, ...scope.diagnostics] }
   }
   const runtime = await createAgentSessionRuntime(createRuntime, { cwd: root, agentDir, sessionManager })
+  desktopRuntime = runtime
   const dispose = runtime.dispose.bind(runtime)
   runtime.dispose = async () => {
+    desktopRuntime = undefined
     policyEpoch = {}
     previousTasks?.retire()
     await dispose()

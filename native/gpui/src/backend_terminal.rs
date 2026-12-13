@@ -13,23 +13,11 @@ mod tests;
 
 // Encode the complete envelope, reserving the valid wire IDs' full decimal width.
 fn input_chunk(id: &str, data: &str) -> usize {
-    let fits = |end| pion_native_dev::agent_wire::encode(&json!({
-        "kind":"request", "id":9_007_199_254_740_991u64, "method":"business.request",
-        "params":{"domain":"terminal","operation":"write","target":null,
-            "intentRevision":9_007_199_254_740_991u64,"args":{"terminalId":id,"data":&data[..end]}}
-    })).is_ok();
-    let mut low = 0;
-    let mut high = data.len().min(pion_native_dev::agent_wire::FRAME_BYTES);
-    while !data.is_char_boundary(high) { high -= 1; }
-    while low < high {
-        let mut end = low + (high - low).div_ceil(2);
-        while !data.is_char_boundary(end) { end += 1; }
-        if fits(end) { low = end; } else {
-            high = end - 1;
-            while !data.is_char_boundary(high) { high -= 1; }
-        }
-    }
-    low
+    if data.is_empty() { return 0; }
+    let params = json!({"domain":"terminal","operation":"write","target":null,
+        "intentRevision":9_007_199_254_740_991u64,"args":{"terminalId":id,"data":""}});
+    let available = pion_native_dev::agent_wire::request_headroom(AgentMethod::BusinessRequest, &params);
+    pion_native_dev::agent_wire::json_string_prefix(data, available)
 }
 const PULL: Duration = Duration::from_millis(100);
 const BACKGROUND_PULL: Duration = Duration::from_millis(350);

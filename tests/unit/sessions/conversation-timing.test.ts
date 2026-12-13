@@ -76,8 +76,9 @@ describe('turn timing whitelist', () => {
     expect(turnTimingFromEntry({ ...custom(record), customType: 'other' })).toBeUndefined()
     expect(turnTimingFromEntry(custom({ ...record, version: 2 }))).toBeUndefined()
     for (const key of ['userEntryId', 'inputId']) {
-      for (const value of ['', 'x'.repeat(513), 'x\0y', 1]) expect(turnTimingFromEntry(custom({ ...record, [key]: value }))).toBeUndefined()
-      expect(turnTimingFromEntry(custom({ ...record, [key]: 'x'.repeat(512) }))).toBeDefined()
+      for (const value of ['', 1]) expect(turnTimingFromEntry(custom({ ...record, [key]: value }))).toBeUndefined()
+      const long = { ...record, [key]: 'x'.repeat(513) }
+      expect(turnTimingFromEntry(custom(long))).toEqual(long)
     }
   })
 
@@ -342,7 +343,6 @@ describe('SDK settled timing receipts', () => {
     const manager = h.session.sessionManager
     const inner = manager.appendMessage
     const innerDispose = h.session.dispose
-    // Model only Cua's public wrapper chain; no real Cua, model or image loads.
     const outer: typeof manager.appendMessage = function (value) {
       expect(manager.appendMessage).toBe(outer)
       return inner.call(manager, value)

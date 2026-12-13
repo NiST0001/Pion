@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   negotiateDesktopHello,
-  parseDesktopHello,
+  parseDesktopHello, parseDesktopJson,
 } from '../../../src/shared/desktop-protocol/handshake'
 
 const offer = (major = 1, minor = 0, supported = ['control'], required = ['control']) => ({ major, minor, supported, required })
@@ -36,6 +36,15 @@ describe('desktop candidate bootstrap handshake', () => {
       valid.replace('"kind":', '"token":"untrusted","kind":'),
       '{}', '[]', 'null', '{',
     ]) expect(parseDesktopHello(text)).toEqual({ ok: false, error: 'invalid-hello' })
+  })
+
+  it('walks deep arrays and objects without decoding string bodies twice', () => {
+    const deep = '['.repeat(12_000) + '{"ok":true}' + ']'.repeat(12_000)
+    const body = JSON.stringify('a"\\\n🌿'.repeat(10_000))
+    const raw = `{"body":${body},"nested":[{},[],${deep}],"next":{"a":1}}`
+    expect(parseDesktopJson(raw).ok).toBe(true)
+    expect(parseDesktopJson(raw.replace('"a":1', '"a":1,"\\u0061":2')).ok).toBe(false)
+    expect(parseDesktopJson(raw.replace('"a":1', '"a":1e0')).ok).toBe(false)
   })
 
   it('requires exact canonical safe integers and unique versions', () => {

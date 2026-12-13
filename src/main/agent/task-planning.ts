@@ -80,17 +80,19 @@ let planId: string | undefined;
 // History labels/UUIDs remain display/continuity data and confer no authority.
 const ownedEntries = new WeakSet<object>();
 const unknownAppendScopes = new Set<string>();
-let authority: { manager: any; branch: any[]; entry: any } | undefined;
+let authority: { manager: any; entry: any } | undefined;
 
 function authorityCurrent(manager: any) {
   if (!authority || authority.manager !== manager || !ownedEntries.has(authority.entry)) return false;
+  const owned = authority.entry;
+  if (manager.getEntry(owned.id) !== owned) return false;
+  if (manager.getLeafId() === owned.id) return true;
   const branch = manager.getBranch();
-  return branch.length >= authority.branch.length
-    && authority.branch.every((entry, index) => branch[index] === entry && manager.getEntry(entry.id) === entry)
-    && !branch.slice(authority.branch.length).some((entry: any) =>
+  const index = branch.lastIndexOf(owned);
+  return index >= 0 && !branch.some((entry: any, i: number) => i > index && (
       (entry.type === "custom" && entry.customType === "pion-task-state")
       || (entry.type === "message" && entry.message?.role === "toolResult"
-        && [TOOL_NAME, "todo"].includes(entry.message.toolName)));
+        && [TOOL_NAME, "todo"].includes(entry.message.toolName))));
 }
 
 // Projection is observational. Always await its actual settlement, while an
@@ -100,7 +102,6 @@ async function observe(tasks: unknown, manager: any, entry?: unknown) {
     await publish?.(tasks, manager, entry);
     return true;
   } catch {
-    authority = undefined;
     return false;
   }
 }
@@ -158,7 +159,9 @@ async function restore(ctx: any) {
   tasks = [];
   nextId = 1;
   planId = undefined;
-  for (const entry of ctx.sessionManager.getBranch()) {
+  const branch = ctx.sessionManager.getBranch();
+  for (let index = branch.length - 1; index >= 0; index--) {
+    const entry = branch[index];
     let details;
     let nativePlan = false;
     if (entry.type === "custom" && entry.customType === "pion-task-state" && entry.data?.native === "pion") {
@@ -175,6 +178,7 @@ async function restore(ctx: any) {
     tasks = restored.tasks;
     nextId = restored.nextId;
     planId = restored.planId;
+    return;
   }
 }
 
@@ -233,9 +237,9 @@ function formatTasks(list: any[]) {
         if (planStart) result.details.planStart = true;
         if (["clear", "create", "update", "delete"].includes(action)) {
           const manager = ctx?.sessionManager;
-          let branchBefore: any[] | undefined;
+          let priorLeaf: string | null | undefined;
           if (publish) {
-            try { branchBefore = [...manager.getBranch()]; } catch { /* No source witness. */ }
+            try { priorLeaf = manager.getLeafId(); } catch { /* No source witness. */ }
           }
           // Preserve the SDK's synchronous append success/throw contract. Only
           // an actual append failure rolls local state back and errors the tool.
@@ -253,20 +257,20 @@ function formatTasks(list: any[]) {
           }
           if (publish) {
             try {
-              const branch = [...manager.getBranch()];
-              const appended = branch.at(-1);
-              if (!branchBefore || branch.length !== branchBefore.length + 1
-                || !branchBefore.every((entry: any, index: number) => branch[index] === entry)
-                || !appended || appended.type !== "custom" || appended.customType !== "pion-task-state"
-                || appended.data !== result.details
-                || branch.some((entry: any) => manager.getEntry(entry.id) !== entry)
-                || manager.getLeafId() !== appended.id) {
+              const leaf = manager.getLeafId();
+              const appended = leaf && manager.getEntry(leaf);
+              if (priorLeaf === undefined || priorLeaf === leaf || !appended || appended.id !== leaf
+                || appended.parentId !== priorLeaf || appended.type !== "custom"
+                || appended.customType !== "pion-task-state" || appended.data !== result.details) {
                 throw new Error("Native task append source unavailable");
               }
               ownedEntries.add(appended);
-              authority = { manager, branch, entry: appended };
+              authority = { manager, entry: appended };
               const published = await observe(result.details.tasks, manager, appended);
-              if (!published || !hasAuthority(manager)) await invalidate(manager);
+              if (authority?.entry === appended) {
+                if (!published) authority = undefined; // The receipt owner already revoked its own failed publication.
+                else if (!hasAuthority(manager)) await invalidate(manager);
+              }
             } catch {
               // The append already committed. Witness/cache failure only
               // revokes authority, preserving the original SDK result/facts.

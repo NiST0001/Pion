@@ -22,7 +22,30 @@ pub enum NativePalette {
     TerracottaDark, TerracottaLight, PlainDark, PlainLight, DivisionDark,
 }
 
+pub const DEEP_BLACK: u32 = 0x080808;
+pub const GRAPHITE: u32 = 0x303030;
+pub const WHITE: u32 = 0xf5f5f5;
+pub const SIGNAL_ORANGE: u32 = 0xff681f;
+
+/// Shared by continuous sliders, the thinking ruler and context meters.
+#[derive(Clone, Copy)]
+pub struct SliderColors {
+    pub fill: u32,
+    pub track: u32,
+    pub core: u32,
+    pub readout: u32,
+    pub alert: u32,
+}
+
 impl NativePalette {
+    pub fn slider_colors(self) -> SliderColors {
+        if self == Self::Contrast {
+            return SliderColors { fill: 0xffffff, track: 0, core: 0, readout: 0xffffff, alert: 0xffffff };
+        }
+        SliderColors { fill: WHITE, track: GRAPHITE, core: DEEP_BLACK,
+            readout: if self.is_light() { DEEP_BLACK } else { WHITE }, alert: SIGNAL_ORANGE }
+    }
+
     pub fn label(self) -> &'static str {
         match self { Self::Tidal => "光潮", Self::Pearl => "珍珠", Self::Contrast => "高对比",
             Self::TerracottaDark => "陶土深色", Self::TerracottaLight => "陶土浅色",
@@ -40,6 +63,16 @@ impl NativePalette {
             "plain-dark" => Self::PlainDark, "plain-light" => Self::PlainLight, "division-dark" => Self::DivisionDark, _ => return None })
     }
     pub fn is_light(self) -> bool { matches!(self, Self::TerracottaLight | Self::PlainLight) }
+
+    /// Small selection marks over the workspace glass.
+    pub fn selection_ink(self) -> u32 {
+        match self {
+            Self::Contrast | Self::DivisionDark => self.colors().accent,
+            Self::PlainDark | Self::PlainLight => self.colors().warm,
+            _ if self.is_light() => 0x994220,
+            _ => 0xffb180,
+        }
+    }
 
     pub fn colors(self) -> NativeColors {
         match self {
@@ -76,6 +109,18 @@ impl NativePalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slider_fill_stays_white_across_theme_accents() {
+        use NativePalette::*;
+        for palette in [Tidal, Pearl, TerracottaDark, TerracottaLight, PlainDark, PlainLight, DivisionDark] {
+            let c = palette.slider_colors();
+            assert_eq!((c.fill, c.track, c.core, c.alert), (0xf5f5f5, 0x303030, 0x080808, 0xff681f));
+            assert_eq!(c.readout, if palette.is_light() { c.core } else { c.fill });
+        }
+        let c = Contrast.slider_colors();
+        assert_eq!((c.fill, c.track, c.alert), (0xffffff, 0, 0xffffff));
+    }
 
     #[test]
     fn saved_ids_keep_their_palettes_and_appearance() {

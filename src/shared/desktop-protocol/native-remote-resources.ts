@@ -1,6 +1,6 @@
 import { isAllowedExternalLink } from '../external-link'
 import { parseDesktopJson } from './handshake'
-import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
+import { nativeConversationTarget, type NativeConversationTarget } from './native-conversation'
 
 export interface NativeRemoteResourceParams { target: NativeConversationTarget; url: string }
 export interface NativeRemoteResourceOpened { target: NativeConversationTarget; sourceUrl: string; opened: true }
@@ -19,13 +19,15 @@ export function parseNativeRemoteResourceUrl(value: unknown): URL {
 /** Accept raw JSON, preserving duplicate-key rejection and avoiding getters. */
 export function parseNativeRemoteResourceParams(raw: unknown, open = false): NativeRemoteResourceParams {
   const parsed = parseDesktopJson(raw)
-  const p = parsed.ok ? parsed.value : undefined
+  return validateNativeRemoteResourceParams(parsed.ok ? parsed.value : undefined, open)
+}
+export function validateNativeRemoteResourceParams(p: unknown, open = false): NativeRemoteResourceParams {
   if (!p || typeof p !== 'object' || Array.isArray(p)
     || !Object.hasOwn(p, 'target') || !Object.hasOwn(p, 'url')) throw new Error('Invalid remote resource parameters')
   const record = p as Record<string, unknown>
   if (open) {
     if (!isAllowedExternalLink(record.url)) throw new Error('Invalid external URL')
   } else parseNativeRemoteResourceUrl(record.url)
-  const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: record.target })).target
+  const target = nativeConversationTarget(record.target)
   return { target, url: record.url as string }
 }

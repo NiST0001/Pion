@@ -163,13 +163,13 @@ it('retires a factory preflight before waiting for its original start', async ()
     interruptBackendRuns: vi.fn(async () => {}), pushRunningSessionPaths: vi.fn(), setStatus: vi.fn(),
     pushRunCheckpoint: vi.fn(), runStore: { flush: vi.fn(async () => {}) }
   })
-  const start = pool.startWithLimit(backend.key, async () => {
+  const start = pool.start(backend.key, async () => {
     pool.add(backend)
     await gate
     if (retired) { pool.delete(backend.key); throw new Error('retired') }
     spawned = true
     return backend
-  }, () => false, async () => {})
+  })
   void start.catch(() => {})
   await Promise.resolve(); await Promise.resolve()
   const stopped = h.bridge.stop()

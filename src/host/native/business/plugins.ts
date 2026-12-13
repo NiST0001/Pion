@@ -5,7 +5,7 @@ import { NATIVE_P5_PLUGIN_OPERATIONS, parseNativePluginInput,
   type NativePluginOperation, type NativePluginOperations, type NativePluginResponse,
   type NativePluginScope, type NativePluginItem, type NativePluginPage,
   type NativePluginMutation, type NativePluginSnapshot, type NativePluginCollectionState } from '../../../shared/desktop-protocol/native-p5-plugins'
-import { nativeBusinessPageFits, type NativeBusinessContext, type NativeBusinessDomain } from './types'
+import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 
 export interface NativeP5PluginsPorts {
   manager: Pick<PluginManager, 'getCatalog' | 'getCachedCatalog' | 'getInstalled' | 'install' | 'uninstall'>
@@ -41,6 +41,7 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
     ? { kind: 'agent-user', id: ports.scope.id, label: ports.scope.label } : null
   let catalog: Collection | null = null
   let installed: Collection | null = null
+  let installedSources = new Set<string>()
   let catalogState: NativePluginCollectionState = { state: 'unloaded', id: null, total: 0, stale: false }
   let installedState: NativePluginCollectionState = { state: 'unknown', id: null, total: 0 }
   let mutation: Promise<NativePluginMutation> | null = null
@@ -92,19 +93,11 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
       source: item.source, packageUrl: item.packageUrl,
       ...(item.npmUrl ? { npmUrl: item.npmUrl } : {}),
       ...(Number.isSafeInteger(item.downloads) && Number(item.downloads) >= 0 ? { downloads: item.downloads } : {}),
-      installed: installedState.state === 'ready' && installed ? installed.items.some(v => v.source === item.source) : null }
+      installed: installedState.state === 'ready' && installed ? installedSources.has(item.source) : null }
   }
-  function page(collection: 'catalog' | 'installed', data: Collection, items: PluginCatalogItem[], offset: number, limit: number, context: NativeBusinessContext): NativePluginPage {
-    const result: NativePluginPage = { kind: 'page', collection, snapshotId: data.id, total: items.length, offset, items: [] }
-    for (const item of items.slice(offset, offset + limit)) {
-      result.items.push(project(item))
-      if (!nativeBusinessPageFits(context, 'plugins', collection, result)) {
-        result.items.pop()
-        if (!result.items.length) throw error('frame-size')
-        break
-      }
-    }
-    return result
+  function page(collection: 'catalog' | 'installed', data: Collection, items: PluginCatalogItem[], offset: number, limit: number): NativePluginPage {
+    return { kind: 'page', collection, snapshotId: data.id, total: items.length, offset,
+      items: items.slice(offset, offset + limit).map(project) }
   }
   function loadCatalog(refresh: boolean): Promise<void> {
     if (catalogPending) return catalogPending
@@ -136,6 +129,7 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
         })
         if (retired) return
         installed = { id: randomUUID(), items }
+        installedSources = new Set(items.map(item => item.source))
         installedState = { state: 'ready', id: installed.id, total: items.length }
         // Installed badges belong to this exact successful read.
         if (catalog) { catalog.id = randomUUID(); catalogState.id = catalog.id }
@@ -162,12 +156,12 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
       if (a.snapshotId !== null && a.snapshotId !== catalog.id) throw error('stale-snapshot')
       const query = a.query.toLocaleLowerCase()
       const items = catalog.items.filter(item => {
-        const badge = installedState.state === 'ready' && installed ? installed.items.some(v => v.source === item.source) : null
+        const badge = installedState.state === 'ready' && installed ? installedSources.has(item.source) : null
         return (!query || `${item.name} ${item.description} ${item.source}`.toLocaleLowerCase().includes(query))
           && (a.filter === 'all' || a.filter === 'installed' && badge === true || a.filter === 'not-installed' && badge === false
             || item.type.split(/[\s,]+/).includes(a.filter))
       })
-      return page('catalog', catalog, items, a.offset, a.limit, context)
+      return page('catalog', catalog, items, a.offset, a.limit)
     }
     if (operation === 'installed') {
       const a = args as NativePluginOperations['installed'] & { snapshotId?: string | null }
@@ -176,7 +170,7 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
       if (a.snapshotId == null && a.offset === 0) await loadInstalled()
       live(context)
       if (a.snapshotId != null && a.snapshotId !== installed?.id) throw error('stale-snapshot')
-      return installedState.state === 'ready' && installed ? page('installed', installed, installed.items, a.offset, a.limit, context) : summary()
+      return installedState.state === 'ready' && installed ? page('installed', installed, installed.items, a.offset, a.limit) : summary()
     }
     if (operation === 'prepare') {
       if (!summary().available.mutation) throw error('unavailable-or-busy')
@@ -247,7 +241,6 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
   }
   return {
     domain: 'plugins', operations: NATIVE_P5_PLUGIN_OPERATIONS,
-    parse: (operation, args) => parseInput(operation as NativePluginOperation, args),
     execute: (operation, args, context) => track(execute(operation, args, context).catch(failure => {
       const message = failure instanceof Error ? failure.message : ''
       throw /^plugins\.[a-z-]+$/.test(message) ? new Error(message) : error('unavailable')

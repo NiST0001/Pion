@@ -465,7 +465,7 @@ it('keeps unknown usage explicit when real SDK sandbox abort returns before a fi
   mocks.codemode.mockImplementation(sdk.createCodemodeExtension)
   const registerTool = vi.fn<(tool: ToolDefinition) => void>()
   const entry = createPionNativeExtensions().find((extension) => typeof extension !== 'function' && extension.name === 'codemode')!
-  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getAllTools: () => [] } as unknown as ExtensionAPI)
+  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getPendingNamespaces: () => [], getAllTools: () => [] } as unknown as ExtensionAPI)
   const tool = registerTool.mock.calls[0][0]
   const usage = eventWith('codemode', []).usage!
   const entered = deferred<void>()
@@ -476,7 +476,7 @@ it('keeps unknown usage explicit when real SDK sandbox abort returns before a fi
     getModelOfType: vi.fn(() => ({ type: 'classifier', provider: 'fixture', id: 'fixture', name: 'fixture', api: 'fixture', input: ['text'] })),
     classify: vi.fn((_model: unknown, _context: unknown, _options: { signal: AbortSignal }) => { entered.resolve(); return completed.promise })
   }
-  const toolContext = { ...contextWith(registry), tools: [], sessionManager: { getBranch: () => [] } } as unknown as ExtensionToolContext
+  const toolContext = { ...contextWith(registry), tools: [], sessionManager: { getSessionId: () => 'fixture-session', getBranch: () => [] } } as unknown as ExtensionToolContext
   const parent = new AbortController()
   const consume = vi.fn()
   const onUpdate = vi.fn()
@@ -526,7 +526,7 @@ it.each(['error', 'aborted'] as const)('preserves real SDK codemode usage for a 
   mocks.codemode.mockImplementation(sdk.createCodemodeExtension)
   const registerTool = vi.fn<(tool: ToolDefinition) => void>()
   const entry = createPionNativeExtensions().find((extension) => typeof extension !== 'function' && extension.name === 'codemode')!
-  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getAllTools: () => [] } as unknown as ExtensionAPI)
+  if (typeof entry !== 'function') await entry.factory({ registerTool, on: () => () => {}, getPendingNamespaces: () => [], getAllTools: () => [] } as unknown as ExtensionAPI)
   const tool = registerTool.mock.calls[0][0]
   const usage = eventWith('codemode', []).usage!
   const parent = new AbortController()
@@ -534,7 +534,7 @@ it.each(['error', 'aborted'] as const)('preserves real SDK codemode usage for a 
     getModelOfType: vi.fn(() => ({ type: 'classifier', provider: 'fixture', id: 'fixture', name: 'fixture', api: 'fixture', input: ['text'] })),
     classify: vi.fn(async () => ({ provider: 'fixture', model: 'fixture', answers: {}, usage, stopReason, errorMessage: 'fixture model result' }))
   }
-  const context = { ...contextWith(registry), tools: [], sessionManager: { getBranch: () => [] } } as unknown as ExtensionToolContext
+  const context = { ...contextWith(registry), tools: [], sessionManager: { getSessionId: () => 'fixture-session', getBranch: () => [] } } as unknown as ExtensionToolContext
   const result = await tool.execute('outer', { code: `
     await models.classify({provider: 'fixture', id: 'fixture'}, {
       state: {}, questions: { ok: { type: 'bool', instructions: 'fixture', criteria: { true: 'yes', false: 'no' } } }
@@ -624,7 +624,7 @@ it.each([false, true])('keeps the MCP CallToolResult through SDK tool_result com
     sourceInfo: loaded.extensions.find((entry) => entry.path === 'builtin:mcp')!.sourceInfo }])
   // Real codemode reads pi.getAllTools lazily; bind inert SDK actions without starting a session.
   runner.bindCore({
-    sendMessage: noop, sendUserMessage: noop, appendEntry: noop, setSessionName: noop,
+    sendMessage: noop, sendUserMessage: noop, appendEntry: noop, appendUsage: noop, setSessionName: noop,
     getSessionName: () => undefined, setLabel: noop, getActiveTools: () => ['codemode'], getAllTools,
     getSettings: () => ({}), setActiveTools: noop, refreshTools: noop, getCommands: () => [],
     setModel: async () => false, getThinkingLevel: () => 'off', setThinkingLevel: noop
@@ -643,13 +643,13 @@ it.each([false, true])('keeps the MCP CallToolResult through SDK tool_result com
       ...await runner.emitToolResult(event) }
     expect(result.structuredContent).toBe(value)
     expect(result.isError).toBe(isError)
-    expect((result.content[0] as { text: string }).text.length).toBe(64 * 1024)
+    expect((result.content[0] as { text: string }).text.length).toBe(80_000)
     expect(result.content.some((part) => part.type === 'image')).toBe(false)
     expect(result.structuredContent).toHaveProperty('content.1', image)
     return { toolCall: { type: 'toolCall' as const, id: event.toolCallId, name, arguments: args }, result, isError }
   })
   const context = { modelRegistry: {}, tools: [mcp], executeTool,
-    sessionManager: { getBranch: () => [] } } as unknown as ExtensionToolContext
+    sessionManager: { getSessionId: () => 'fixture-session', getBranch: () => [] } } as unknown as ExtensionToolContext
   const result = await tool.execute('outer', { code: `
     const value = await tools.mcp__fixture__inspect({});
     return { answer: value.structuredContent.answer, length: value.content[0].text.length,
@@ -678,7 +678,7 @@ it('projects the codemode final result once and preserves full text/details', as
   const result = await tool.execute('outer', {}, undefined, undefined, contextWith({}))
   expect(result.usage).toBe(event.usage)
   expect(result.structuredContent).toBe(event.structuredContent)
-  expect(result.content!.filter((part) => part.type === 'image')).toHaveLength(4)
+  expect(result.content!.filter((part) => part.type === 'image')).toHaveLength(5)
   expect(result.content![0]).toEqual({ type: 'text', text: 'literal base64 text remains: ' + safePng })
   const details = result.details as { summary: string; calls: unknown[] }
   expect(details.summary).toHaveLength(8000)

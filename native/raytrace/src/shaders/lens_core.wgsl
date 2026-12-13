@@ -99,13 +99,15 @@ struct LensCore {
     solid: vec3f,
     tab: vec3f,
     coverage: f32,
+    surface: vec3f,
+    surface_coverage: f32,
 }
-fn direct_lamp_coverage(light: UiLight, spot: vec2f, extent: f32, square: bool,
+fn direct_lamp_coverage(mount: LensMount, spot: vec2f, extent: f32, square: bool,
         candidates: ChatMask, coverage: f32) -> f32 {
     if (lens_source.base.y == 6u) { return coverage; }
     if (coverage <= 0.0 || !chat_mask_any(candidates)) { return coverage; }
-    return direct_visible_coverage(direct_source(light,spot),spot,extent,square,
-        direct_light_plane(light),candidates,coverage);
+    return direct_visible_coverage(direct_source(mount.light,spot),spot,extent,square,
+        direct_light_plane(mount),candidates,coverage);
 }
 
 fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
@@ -115,6 +117,8 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
     let pane_reach = max(aperture,0.5*pixel_width);
     var tab = vec3f(0.0);
     var tab_coverage = 0.0;
+    var surface = vec3f(0.0);
+    var surface_coverage = 0.0;
     var partial_tabs = 0u;
     let count = lens_light_count();
     let mount_reach = vec2f(0.0,lens_topbar_source_raise());
@@ -137,10 +141,11 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
             }
         }
         for (var i = begin; i < end; i++) {
-            let light = lens_mounted_light(ui_lights[i]);
+            let mount = lens_mounted_light(ui_lights[i]);
+            let light = mount.light;
             if (!lens_light_enabled(light)) { continue; }
             if (lens_source.base.y == 6u) {
-                let plane = direct_light_plane(light);
+                let plane = direct_light_plane(mount);
                 if (plane < bitcast<f32>(lens_source.crop.x) || plane >= bitcast<f32>(lens_source.base.z)) { continue; }
             }
             let film = ui_light_kind(light) == UI_LIGHT_FILM_BAND;
@@ -152,7 +157,7 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
             }
             if (film) {
                 let coverage = lens_film_square_coverage(light,spot,pixel_width);
-                sum += lens_light_rgb(light)*direct_lamp_coverage(light,spot,0.5*pixel_width,true,candidates,coverage);
+                sum += lens_light_rgb(light)*direct_lamp_coverage(mount,spot,0.5*pixel_width,true,candidates,coverage);
                 continue;
             }
             if (ui_is_trapezoid(light)) {
@@ -161,7 +166,7 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
                 let contact = ui_trapezoid_contact(shape,d);
                 let rgb = lens_light_rgb(light);
                 if (rounded) {
-                    let coverage = direct_lamp_coverage(light,spot,0.5*pixel_width,true,candidates,
+                    let coverage = direct_lamp_coverage(mount,spot,0.5*pixel_width,true,candidates,
                         tab_square_coverage(light,shape,d,contact.distance,pixel_width));
                     if (coverage >= 1.0) { sum += rgb; }
                     else if (coverage > 0.0) {
@@ -175,7 +180,7 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
                     }
                 } else {
                     let coverage = lens_trapezoid_coverage(light,shape,d,contact.distance,aperture);
-                    sum += rgb*direct_lamp_coverage(light,spot,aperture,false,candidates,coverage);
+                    sum += rgb*direct_lamp_coverage(mount,spot,aperture,false,candidates,coverage);
                 }
                 continue;
             }
@@ -187,8 +192,14 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
             } else {
                 coverage = lens_regular_coverage(ui_light_kind(light),shape,aperture);
             }
-            coverage = direct_lamp_coverage(light,spot,aperture,false,candidates,coverage);
-            sum += lens_light_rgb(light)*(coverage*lens_profile(light,spot));
+            coverage = direct_lamp_coverage(mount,spot,aperture,false,candidates,coverage);
+            let rgb = lens_light_rgb(light)*lens_profile(light,spot);
+            if (mount.tab_surface) {
+                surface = rgb;
+                surface_coverage = coverage;
+            } else {
+                sum += rgb*coverage;
+            }
         }
     }
     let material = ui_material;
@@ -217,5 +228,5 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
         sum += tab*tab_coverage;
         tab_coverage = 0.0;
     }
-    return LensCore(sum,tab,tab_coverage);
+    return LensCore(sum,tab,tab_coverage,surface,surface_coverage);
 }

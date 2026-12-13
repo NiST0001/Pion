@@ -45,13 +45,13 @@ const LABELS: [&str; 8] = ["全部", "扩展", "技能", "主题", "提示词", 
 fn global_scope(scope: BusinessScope) -> BusinessScope {
     BusinessScope { target: None, selection: 1, ..scope }
 }
-fn text(s: &str, _max: usize) -> bool {
+fn text(s: &str) -> bool {
     !s.contains('\0')
 }
 fn id(s: &str) -> bool {
     !s.is_empty() && !s.contains('\0')
 }
-fn source(s: &str) -> bool { !s.is_empty() && text(s, 2048) }
+fn source(s: &str) -> bool { !s.is_empty() && text(s) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,7 +72,7 @@ struct CollectionState { state: ReadState, id: Option<String>, #[serde(default)]
 #[derive(Clone, Deserialize)]
 struct UserScope { kind: String, id: String, label: String }
 impl UserScope {
-    fn valid(&self) -> bool { self.kind == "agent-user" && id(&self.id) && !self.label.is_empty() && text(&self.label, 128) }
+    fn valid(&self) -> bool { self.kind == "agent-user" && id(&self.id) && !self.label.is_empty() && text(&self.label) }
 }
 #[derive(Deserialize)]
 struct Available { catalog: bool, installed: bool, mutation: bool, open: bool }
@@ -112,8 +112,8 @@ impl Page {
             && snapshot.is_none_or(|id| id == self.snapshot_id)
             && self.items.len() <= self.total.saturating_sub(offset)
             && (offset >= self.total || !self.items.is_empty())
-            && self.items.iter().all(|row| source(&row.source) && text(&row.name, 2048)
-                && text(&row.description, 512) && text(&row.r#type, 64))
+            && self.items.iter().all(|row| source(&row.source) && text(&row.name)
+                && text(&row.description) && text(&row.r#type))
     }
 }
 struct MutationIntent { action: Action, source: String }
@@ -381,7 +381,7 @@ impl PluginState {
     }
     fn catalog_request(&mut self, refresh: bool, offset: usize, filter: usize, query: String) {
         let snapshot = if refresh { None } else { self.catalog_id().map(str::to_owned) };
-        if !text(&query, 256) { self.status_error = Some("搜索内容过长或包含控制字符。"); self.update(); return; }
+        if !text(&query) { self.status_error = Some("搜索内容包含控制字符。"); self.update(); return; }
         self.send(Lane::Catalog, "catalog", json!({"refresh":refresh,"offset":offset,"limit":PAGE,"query":query,"filter":FILTERS[filter],"snapshotId":snapshot}), None);
     }
     fn installed_request(&mut self, offset: usize) {
@@ -481,7 +481,7 @@ impl PluginsPanel {
 
 impl Render for PluginsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut body = div().flex().flex_col().gap_4().p_4()
+        let mut body = panel_style::settings_page(self.palette)
             .child(panel_style::settings_header("插件", "管理当前 Agent 用户级扩展与资源。官方目录仅在明确获取时联网。", self.palette));
         let state = &self.state;
         let scroll = state.view as usize;

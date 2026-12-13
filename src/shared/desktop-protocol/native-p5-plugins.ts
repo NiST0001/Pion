@@ -44,7 +44,7 @@ export interface NativePluginOperations {
 export const NATIVE_P5_PLUGIN_OPERATIONS = ['snapshot', 'catalog', 'installed', 'prepare', 'apply', 'operation', 'open'] as const
 export type NativePluginOperation = keyof NativePluginOperations
 const filters: NativePluginFilter[] = ['all', 'extension', 'skill', 'theme', 'prompt', 'package', 'installed', 'not-installed']
-function text(value: unknown, _max: number): value is string {
+function text(value: unknown): value is string {
   return typeof value === 'string'
 }
 /** Strict keys; source identity is validated again at the manager dispatch boundary. */
@@ -60,13 +60,13 @@ export function parseNativePluginInput<K extends NativePluginOperation>(operatio
   if (!allowed || allowed.some(k => !Object.hasOwn(v, k))) throw new Error('plugins.invalid-input')
   const page = () => Number.isSafeInteger(v.offset) && Number(v.offset) >= 0 && Number.isSafeInteger(v.limit) && Number(v.limit) >= 1
   const valid = operation === 'snapshot'
-    || operation === 'catalog' && page() && typeof v.refresh === 'boolean' && text(v.query, 256) && filters.includes(v.filter as NativePluginFilter) && (v.snapshotId === null || text(v.snapshotId, 128))
+    || operation === 'catalog' && page() && typeof v.refresh === 'boolean' && text(v.query) && filters.includes(v.filter as NativePluginFilter) && (v.snapshotId === null || text(v.snapshotId))
     || operation === 'installed' && page() && (!Object.hasOwn(v, 'snapshotId') || v.snapshotId === null
       || typeof v.snapshotId === 'string' && /^[a-zA-Z0-9._:-]+$/.test(v.snapshotId))
-    || operation === 'prepare' && ['install', 'uninstall'].includes(String(v.action)) && text(v.source, 2048) && v.source.length > 0
-    || operation === 'apply' && text(v.ticket, 128) && v.confirmed === true
-    || operation === 'operation' && text(v.operationId, 128)
-    || operation === 'open' && text(v.snapshotId, 128) && text(v.source, 2048) && ['package', 'npm'].includes(String(v.kind))
+    || operation === 'prepare' && ['install', 'uninstall'].includes(String(v.action)) && text(v.source) && v.source.length > 0
+    || operation === 'apply' && text(v.ticket) && v.confirmed === true
+    || operation === 'operation' && text(v.operationId)
+    || operation === 'open' && text(v.snapshotId) && text(v.source) && ['package', 'npm'].includes(String(v.kind))
   if (!valid) throw new Error('plugins.invalid-input')
   return v as unknown as NativePluginOperations[K]
 }

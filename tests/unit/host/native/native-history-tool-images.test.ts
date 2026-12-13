@@ -2,12 +2,13 @@ import { expect, it, vi } from 'vitest'
 import { NATIVE_ATTACHMENT_IMAGE_TYPES } from '../../../../src/shared/desktop-protocol/native-attachments'
 import { NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES } from '../../../../src/shared/desktop-protocol/native-attachment-preview'
 import { NATIVE_USER_IMAGES } from '../../../../src/shared/desktop-protocol/native-user-images'
-import type { FileEntry, SessionEntry } from '@earendil-works/pi-coding-agent'
+import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { NativeHistoryPageResponse } from '../../../../src/shared/desktop-protocol/native-history'
 import { NATIVE_TOOL_IMAGES } from '../../../../src/shared/desktop-protocol/native-tool-images'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { resolveHistoryTools } from '../../../../src/host/native/conversation/history-file-changes'
-import { attachHistoryUserImages } from '../../../../src/host/native/conversation/history-user-images'
+import { historyImageField } from '../../../../src/host/native/conversation/history-user-images'
+import { encodeHistoryRow, registerEncodedHistoryPage } from '../../../../src/host/native/conversation/history-encoding'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 
 it('projects independent pixels only on the exact selected result page, even with its assistant on an earlier page', async () => {
@@ -25,7 +26,6 @@ it('projects independent pixels only on the exact selected result page, even wit
     tool('pion_generate_image', 'codemode', [image], { imageGeneration: { version: 2, provider: 'openai-codex', requestedModel: 'gpt-image-2', resolvedModel: null } }),
     tool('screenshot', 'pion_generate_image', [image])]
   const window = branch.slice(1)
-  const source = [{ type: 'session' }, ...branch] as FileEntry[]
   const response: NativeHistoryPageResponse = {
     target: { cwd: '/project', sessionId: 'session', sessionPath: '/sessions/session.jsonl', selectionRevision: 1 }, sourceRevision: 'nh1:fixture',
     page: { entries: window.map(({ id, parentId }) => ({ type: 'message', id, parentId, timestamp,
@@ -34,9 +34,12 @@ it('projects independent pixels only on the exact selected result page, even wit
   }
   let selected = true
   const links = resolveHistoryTools(branch, window)
-  await attachHistoryUserImages(response, source, branch, window, new Map(), () => {
-    if (!selected) throw new Error('Retired')
-  }, undefined, links)
+  const check = () => { if (!selected) throw new Error('Retired') }
+  const rows = response.page.entries.map(slot => encodeHistoryRow(slot))
+  for (const [i, entry] of window.entries()) {
+    rows[i].imageField = await historyImageField(entry, rows[i].row, undefined, links.get(entry.id), new Set(), check)
+  }
+  registerEncodedHistoryPage(response, rows, check)
   const envelope = { kind: 'response', id: 1, ok: true, value: response }
   const project = (value: unknown = envelope) => JSON.parse(JSON.stringify(nativeDisplayPayload(value, 'session.history.page')))
   const projected = project()
@@ -80,8 +83,10 @@ it.each([...new Set(Object.values(NATIVE_ATTACHMENT_IMAGE_TYPES))].flatMap(mimeT
       expect(Buffer.from(bytes)).toEqual(original)
       return png
     })
-    await attachHistoryUserImages(response, [{ type: 'session' }, ...branch] as FileEntry[], branch, [entry], new Map(),
-      () => {}, helper, resolveHistoryTools(branch, [entry]))
+    const row = encodeHistoryRow(response.page.entries[0])
+    const link = resolveHistoryTools(branch, [entry]).get(entry.id)
+    row.imageField = await historyImageField(entry, row.row, undefined, link, new Set(), () => {}, helper)
+    registerEncodedHistoryPage(response, [row], () => {})
     const projected = JSON.parse(JSON.stringify(nativeDisplayPayload({ kind: 'response', id: 1, ok: true, value: response }, 'session.history.page')))
     const receipt = projected.value.page.entries[0].message[role === 'user' ? NATIVE_USER_IMAGES : NATIVE_TOOL_IMAGES]
     const supported = (NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES as readonly string[]).includes(mimeType)

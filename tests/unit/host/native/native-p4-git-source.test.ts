@@ -525,7 +525,10 @@ describe('native P4 owner-guarded offline Git source (mock runner only)', () => 
         expect(spec.args.indexOf('--no-textconv')).toBeLessThan(spec.args.indexOf('--'))
       }
     }
+    const snapshot = await f.source.historySnapshot!(f.cwd)
+    expect(f.runner.run.mock.calls.some(([, spec]) => spec.args.includes('log'))).toBe(false)
     const history = await f.source.git.getCommitTree(f.cwd)
+    expect(snapshot.revision).toBe(history.revision)
     expect(history.root).toBe(f.cwd)
     expect(history.commits).toEqual([{ hash: 'a'.repeat(40), parents: [], subject: 'fixture commit',
       author: 'Fixture', authoredAt: '2026-01-01T00:00:00+00:00' }])

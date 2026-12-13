@@ -3,7 +3,7 @@ import { isRetiredSlashCommand, parseDesktopSlashCommand, RETIRED_SLASH_COMMAND_
 import { parseNativeP4Slash, type NativeP4CommandResult } from '../../../shared/desktop-protocol/native-p4-commands'
 import { QueuedMessageTargetError, type ImageContent, type SessionInfo } from '../../../shared/types'
 import {
-  parseNativeConversationParams,
+  parseNativeConversationParams, sameTarget as same,
   type NativeConversationMethod, type NativeConversationTarget, type NativeConversationResponse,
   type NativeConversationErrorCode, type NativeConversationParameters, type NativeExistingConversationTarget
 } from '../../../shared/desktop-protocol/native-conversation'
@@ -47,8 +47,8 @@ export interface NativeConversationDependencies {
   prepareResume?(target: NativeExistingConversationTarget, assertCurrent: () => void): Promise<SessionInfo>
   /** Source check for legacy Send ports without the combined switch/prepare path. */
   validateTarget?(target: NativeConversationTarget, assertCurrent: () => void): Promise<void>
-  resolveAttachments?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, messageLength: number): ImageContent[]
-  resolveReferences?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, message: string): string
+  resolveAttachments?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, checkOnly: boolean): ImageContent[]
+  resolveReferences?(ids: string[], logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, message: string, checkOnly: boolean): string
   rebindReferences?(logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, ids: readonly string[]): void
   consumeReferences?(ids: string[]): void
   preparedTarget?(logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, ids: NativeInputIds): void
@@ -66,9 +66,6 @@ const path = (value: string): string => {
 const normalize = (target: NativeConversationTarget): NativeConversationTarget => Object.freeze({
   ...target, cwd: path(target.cwd), sessionPath: target.sessionPath === null ? null : path(target.sessionPath)
 })
-const same = (a: NativeConversationTarget, b: NativeConversationTarget): boolean =>
-  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
-  && a.selectionRevision === b.selectionRevision
 const idle = (info: SessionInfo): boolean => {
   const queue = info.queuedMessages
   return info.isStreaming === false && info.isCompacting === false && info.pendingMessageCount === 0
@@ -311,11 +308,13 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       const referenceIds = [...(p.referenceIds ?? [])]
       const assertPreparedCurrent = () => current(selection, generation)
       if ((ids.length && !resolveAttachments) || (referenceIds.length && !resolveReferences)) throw new Rejected('scope-unverified')
-      // Reference text remains Node-private. Validate actual UTF-8 text plus image
-      // base64, including image-only sends, before any SDK startup.
-      const resolveMessage = () => resolveReferences?.(referenceIds, selection.intent, actualTarget, assertPreparedCurrent, p.message) ?? p.message
-      let sendMessage = resolveMessage()
-      resolveAttachments?.(ids, selection.intent, actualTarget, assertPreparedCurrent, Buffer.byteLength(sendMessage, 'utf8'))
+      // Check membership before startup. Resolve bytes only against the final dispatch scope.
+      const messageFor = (checkOnly: boolean) => referenceIds.length
+        ? resolveReferences!(referenceIds, selection.intent, actualTarget, assertPreparedCurrent, p.message, checkOnly) : p.message
+      const imagesFor = (checkOnly: boolean) => ids.length
+        ? resolveAttachments!(ids, selection.intent, actualTarget, assertPreparedCurrent, checkOnly) : []
+      messageFor(true)
+      imagesFor(true)
       await trusted(selection, generation)
       // An already adopted session has an active Bridge identity. Capture that
       // original Send path directly; re-preparing it would impose idle-only
@@ -355,7 +354,9 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       const prepared: NativeExistingConversationTarget = Object.freeze({ ...target, sessionId: info.sessionId, sessionPath: path(info.sessionFile!) })
       actualTarget = prepared
       if (!sendLease) {
-        await call(selection, generation, 'agent.yolo.set', { enabled: yoloApprovedBackends.has(backendId) })
+        // An approved backend already has the explicit setter's result.
+        // The preparation fallback only resets unapproved instances.
+        if (!yoloApprovedBackends.has(backendId)) await call(selection, generation, 'agent.yolo.set', { enabled: false })
         if (appliedModes.get(backendId) !== p.mode) {
           await call(selection, generation, 'agent.mode.set', { mode: p.mode })
           appliedModes.set(backendId, p.mode)
@@ -364,7 +365,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       await trusted(selection, generation)
       const liveInfo = verify(sendLease?.info ?? await call(selection, generation, 'session.state', { target: actualTarget }), actualTarget, backendId)
       current(selection, generation)
-      sendMessage = resolveMessage()
+      const sendMessage = messageFor(false)
       // Bridge's scoped get_state projection populates all three own fields,
       // even when the SDK has no selected model. Slash commands may run without one.
       if (liveInfo.isStreaming === false && liveInfo.isCompacting === false && !sendMessage.startsWith('/')
@@ -375,7 +376,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
         }
         throw new Rejected('model-unavailable')
       }
-      const images = resolveAttachments?.(ids, selection.intent, actualTarget, assertPreparedCurrent, Buffer.byteLength(sendMessage, 'utf8')) ?? []
+      const images = imagesFor(false)
       current(selection, generation)
       const explicitPreparation = recovery?.staged === true
       const bindMedia = () => {
@@ -580,17 +581,17 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
         runtimeTarget: { ...(selection.bound ?? selection.modelRecovery?.target ?? selection.intent) } }
     },
     canonicalTarget(target: NativeConversationTarget): NativeConversationTarget { const selection = match(normalize(target)); return { ...(selection.bound ?? selection.intent) } },
-    /** rawParams is primitive JSON text, matching the other G1 native parsers. */
-    request(method: NativeConversationMethod, rawParams: unknown): Promise<NativeConversationResponse> {
+    async request(method: NativeConversationMethod, rawParams: unknown): Promise<NativeConversationResponse> {
+      return this.requestParsed(method, parseNativeConversationParams(method, rawParams))
+    },
+    requestParsed(method: NativeConversationMethod, p: NativeConversationParameters[NativeConversationMethod]): Promise<NativeConversationResponse> {
       try {
         owner()
-        if (method === 'conversation.select') {
-          // Older peers still send catalogSource; selection only uses the ordinary intent and view epoch.
-          const p = parseNativeConversationParams(method, rawParams)
-          return Promise.resolve(select(normalize(p.target), p.viewEpoch))
-        }
-        const p = parseNativeConversationParams(method, rawParams)
         const target = normalize(p.target)
+        if (method === 'conversation.select') {
+          // Older peers still send catalogSource; selection uses the ordinary intent and view epoch.
+          return Promise.resolve(select(target, (p as NativeConversationParameters['conversation.select']).viewEpoch))
+        }
         if (method === 'conversation.start') {
           if (!same(target, p.target)) return Promise.resolve(response(p.target, 'not-sent', 'scope-unverified'))
           return start(target, (p as NativeConversationParameters['conversation.start']).mode)

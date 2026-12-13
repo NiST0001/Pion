@@ -6,12 +6,12 @@ import type { ImageContent } from '../../../shared/types'
 import { decodeImageBase64 } from '../../../shared/tool-images'
 import {
   isNativeClipboardNonce, isNativeAttachmentMimeType, nativeAttachmentMimeType,
-  parseNativeAttachmentParams, validateNativeAttachmentIds,
+  validateNativeAttachmentParams, validateNativeAttachmentIds,
   type NativeAttachmentReceipt, type NativeAttachmentMimeType, type NativeAttachmentSnapshot
 } from '../../../shared/desktop-protocol/native-attachments'
-import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import { nativeConversationTarget, sameScope, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import { readImageInputFile, type ImageInputFileSystem } from '../../../main/agent/image-inputs'
-import { rebindMediaScope, sameScope } from './scope-rebind'
+import { rebindMediaScope, selectMediaEntries } from './scope-rebind'
 
 export type NativeAttachmentGuard = () => void
 export type { NativeAttachmentSnapshot } from '../../../shared/desktop-protocol/native-attachments'
@@ -27,7 +27,7 @@ const localFiles: ImageInputFileSystem = {
 }
 function fail(): never { throw new Error('Native attachment operation rejected') }
 function target(value: NativeConversationTarget): NativeConversationTarget {
-  const checked = parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
+  const checked = nativeConversationTarget(value)
   if (!isAbsolute(checked.cwd) || (checked.sessionPath !== null && !isAbsolute(checked.sessionPath))) fail()
   return checked
 }
@@ -67,9 +67,9 @@ export class NativeAttachmentStore {
   private read(path: string): Promise<Uint8Array> {
     return readImageInputFile(path, this.files)
   }
-  prepare(owner: object, raw: unknown, guard: NativeAttachmentGuard): Promise<{ target: NativeConversationTarget; attachment: NativeAttachmentReceipt }> {
+  prepare(owner: object, input: unknown, guard: NativeAttachmentGuard): Promise<{ target: NativeConversationTarget; attachment: NativeAttachmentReceipt }> {
     this.check(owner, guard)
-    const params = parseNativeAttachmentParams('attachments.prepare', raw)
+    const params = validateNativeAttachmentParams('attachments.prepare', input)
     const scope = target(params.target)
     if (!isAbsolute(params.path) || resolve(params.path) !== params.path) fail()
     // Keep each actual read/close operation owned until it settles.
@@ -87,9 +87,9 @@ export class NativeAttachmentStore {
     })
   }
   /** Launch-scoped directory plus a nonce; never reopen or remove any caller-selected path. */
-  importClipboard(owner: object, raw: unknown, profileRoot: string, windowNonce: string, guard: NativeAttachmentGuard, assertProfile: () => Promise<void>): Promise<{ target: NativeConversationTarget; attachment: NativeAttachmentReceipt }> {
+  importClipboard(owner: object, input: unknown, profileRoot: string, windowNonce: string, guard: NativeAttachmentGuard, assertProfile: () => Promise<void>): Promise<{ target: NativeConversationTarget; attachment: NativeAttachmentReceipt }> {
     this.check(owner, guard)
-    const { target: selected, transfer } = parseNativeAttachmentParams('attachments.importClipboard', raw)
+    const { target: selected, transfer } = validateNativeAttachmentParams('attachments.importClipboard', input)
     if (process.platform !== 'linux' || !isNativeClipboardNonce(windowNonce) || transfer.sequence <= this.clipboardSequence) fail()
     this.clipboardSequence = transfer.sequence
     const scope = target(selected)
@@ -108,52 +108,45 @@ export class NativeAttachmentStore {
       }
     })
   }
-  clipboardCloseUnknown(): boolean { return false }
-  release(owner: object, raw: unknown, guard: NativeAttachmentGuard): { target: NativeConversationTarget } {
+  release(owner: object, input: unknown, guard: NativeAttachmentGuard): { target: NativeConversationTarget } {
     this.check(owner, guard)
-    const params = parseNativeAttachmentParams('attachments.release', raw)
+    const params = validateNativeAttachmentParams('attachments.release', input)
     const scope = target(params.target)
     for (const id of params.ids) {
       const entry = this.entries.get(id)
       if (entry && !sameScope(entry.scope, scope)) fail()
     }
     this.check(owner, guard)
-    for (const id of params.ids) this.entries.delete(id)
+    const released = new Set(params.ids)
+    for (const id of released) this.entries.delete(id)
     // Explicit release ends retry retention for the affected edit result.
-    for (const [key, value] of this.imported) if (value.receipts.some(r => params.ids.includes(r.id))) this.imported.delete(key)
+    for (const [key, value] of this.imported) if (value.receipts.some(r => released.has(r.id))) this.imported.delete(key)
     return { target: scope }
   }
   /** Candidates come only from the parent's positively prepared logical/actual
    * mapping. selectionRevision is UI correlation, never conversation identity.
    * Return values stay inside Node and go straight to the original SDK path. */
-  resolve(owner: object, ids: unknown, candidateScopes: readonly NativeConversationTarget[], guard: NativeAttachmentGuard, messageLength = 0): ImageContent[] {
+  resolve(owner: object, ids: unknown, candidateScopes: readonly NativeConversationTarget[], guard: NativeAttachmentGuard, checkOnly = false): ImageContent[] {
     this.check(owner, guard)
-    const selected = validateNativeAttachmentIds(ids)
-    if (!Array.isArray(candidateScopes) || candidateScopes.length < 1 || candidateScopes.length > 2) fail()
-    const scopes = candidateScopes.map(target)
-    if (scopes.some(scope => scope.cwd !== scopes[0].cwd)
-      || (scopes.length === 2 && !sameScope(scopes[0], scopes[1]) && scopes.every(scope => scope.sessionPath !== null))) fail()
-    const entries = selected.map(id => {
-      const entry = this.entries.get(id)
-      if (!entry || !scopes.some(scope => sameScope(scope, entry.scope))) fail()
-      return entry
-    })
-    if (!Number.isSafeInteger(messageLength) || messageLength < 0) fail()
+    const entries = selectMediaEntries(this.entries, validateNativeAttachmentIds(ids), candidateScopes, target, fail)
     this.check(owner, guard)
-    return entries.map(entry => ({ type: 'image', mimeType: entry.receipt.mimeType, data: Buffer.from(entry.bytes).toString('base64') }))
+    return checkOnly ? [] : entries.map(({ bytes, receipt }) => ({
+      type: 'image', mimeType: receipt.mimeType,
+      data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
+    }))
   }
   /** Call on the original queue-edit result before serializing any G1 response.
    * An original runId is retry-idempotent; keep it until explicit release or
    * shutdown. A failed import leaves the parent's original result untouched. */
-  importImages(owner: object, scopeValue: NativeConversationTarget, runId: string, images: readonly ImageContent[], guard: NativeAttachmentGuard, messageLength = 0): NativeAttachmentReceipt[] {
+  importImages(owner: object, scopeValue: NativeConversationTarget, runId: string, images: readonly ImageContent[], guard: NativeAttachmentGuard): NativeAttachmentReceipt[] {
     this.check(owner, guard)
     const scope = target(scopeValue)
-    if (typeof runId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,511}$/.test(runId)) fail()
+    if (typeof runId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(runId)) fail()
     const key = JSON.stringify([scope.cwd, scope.sessionPath, scope.sessionId, runId])
     if (Array.isArray(images) && images.length === 0) return []
     const existing = this.imported.get(key)
     if (existing) return existing.receipts.map(receipt => ({ ...receipt }))
-    if (!Array.isArray(images) || !Number.isSafeInteger(messageLength) || messageLength < 0) fail()
+    if (!Array.isArray(images)) fail()
     const entries = images.map((image, index) => {
       if (!image || image.type !== 'image' || !isNativeAttachmentMimeType(image.mimeType)) fail()
       const bytes = decodeImageBase64(image.data, bufferConstants.MAX_LENGTH)
@@ -177,7 +170,6 @@ export class NativeAttachmentStore {
     const source = target(from), actual = target(to)
     return rebindMediaScope(this.entries, source, actual, {
       selectIds: ids === undefined ? undefined : () => validateNativeAttachmentIds(ids),
-      assertBudget: () => {},
       beforeCommit: () => this.check(owner, guard),
       fail
     })
@@ -193,13 +185,6 @@ export class NativeAttachmentStore {
     })
     this.check(owner, guard)
     return result
-  }
-  /** Host-only dry run for rewind: no attachment IDs are admitted. */
-  assertRewindCapacity(owner: object, scopeValue: NativeConversationTarget, snapshots: readonly NativeAttachmentSnapshot[],
-    textBytes: number, guard: NativeAttachmentGuard): void {
-    this.check(owner, guard)
-    target(scopeValue)
-    if (!Array.isArray(snapshots) || !Number.isSafeInteger(textBytes) || textBytes < 0) fail()
   }
   /** All-or-nothing fresh admission; persisted IDs are never reused. */
   restore(owner: object, scopeValue: NativeConversationTarget, snapshots: readonly NativeAttachmentSnapshot[], guard: NativeAttachmentGuard): NativeAttachmentReceipt[] {

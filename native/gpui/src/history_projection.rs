@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::conversation_time::MessageTime;
 use serde_json::Value;
 use crate::chat_state::{ChatScope, Entry, EntryId, HistoryWindow, Role, ThinkingSummary};
-use crate::history_user_images::{self, ImageBudget};
+use crate::history_user_images;
 pub use crate::history_user_images::{ProjectedUserImage, ProjectedUserImages};
 
 const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -102,7 +102,7 @@ pub struct ToolCallReceipt {
 const TOOL_OUTPUT_OMITTED: &str = "\n…（其余输出已省略）";
 
 pub(crate) fn tool_id(value: &Value) -> Option<&str> {
-    value.as_str().filter(|value| bounded_string(value, 512))
+    value.as_str().filter(|value| nonempty_string(value))
 }
 
 pub(crate) fn root_tool(value: &Value) -> bool {
@@ -113,7 +113,7 @@ pub(crate) fn root_tool(value: &Value) -> bool {
 pub(crate) fn tool_path<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
     if !matches!(name, "read" | "edit" | "write") { return None; }
     part.get("path").or_else(|| part["arguments"].get("path"))
-        .and_then(Value::as_str).filter(|path| bounded_string(path, 1024))
+        .and_then(Value::as_str).filter(|path| nonempty_string(path))
 }
 
 /// A stripped content array and SDK details have no preview authority.
@@ -121,7 +121,6 @@ pub(crate) fn tool_path<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
 /// valid on their own. This check runs after the original identity join.
 pub(crate) fn tool_detail(value: &Value) -> (Option<String>, bool) {
     let output = &value["_pionToolOutput"];
-    let fallback = tool_summary(value);
     if root_tool(value)
         && output["version"].as_u64() == Some(1)
         && let (Some(text), Some(omitted)) = (output["text"].as_str(), output["omitted"].as_bool())
@@ -130,7 +129,7 @@ pub(crate) fn tool_detail(value: &Value) -> (Option<String>, bool) {
         if omitted { detail.push_str(TOOL_OUTPUT_OMITTED); }
         return (Some(detail), omitted);
     }
-    fallback
+    tool_summary(value)
 }
 
 /// Validate the host's optional metadata-only summary.
@@ -164,21 +163,21 @@ pub fn tool_receipts(envelope: &Value) -> Result<Vec<ToolCallReceipt>> {
 /// Within a physical page, only results following their assistant in the same
 /// run of slots can join. Live append notices are not a physical branch slice.
 pub(crate) fn collect_tool_receipts(entries: &[Value], physical: bool) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
-    collect_tool_receipts_inner(entries, physical, false, true)
+    collect_tool_receipts_inner(entries.iter(), physical, false, true)
 }
 
 /// The assembled transfer has already rejected duplicate physical entry IDs
 /// within and across chunks. Cross-chunk joins still check tool ID ambiguity.
-pub(crate) fn collect_complete_tool_receipts(entries: &[Value]) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
+pub(crate) fn collect_complete_tool_receipts<'a>(entries: impl Iterator<Item = &'a Value> + Clone) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
     collect_tool_receipts_inner(entries, true, true, true)
 }
 
-fn collect_tool_receipts_inner(entries: &[Value], physical: bool,
+fn collect_tool_receipts_inner<'a>(entries: impl Iterator<Item = &'a Value> + Clone, physical: bool,
     unique_entries: bool, include_detail: bool) -> Result<(Vec<ToolCallReceipt>, BTreeSet<String>)> {
     let mut repeated_entries = BTreeSet::new();
     if !unique_entries {
         let mut entry_ids = BTreeSet::new();
-        for entry in entries {
+        for entry in entries.clone() {
             if let Some(id) = tool_id(&entry["id"]) {
                 if !entry_ids.insert(id) { repeated_entries.insert(id); }
             }
@@ -324,7 +323,7 @@ pub struct ProjectedToolImages {
 
 fn project_tool_images(
     entries: &[Value], ids: &BTreeSet<&str>, calls: &[ToolCallReceipt], ambiguous: &BTreeSet<String>,
-    budget: &mut ImageBudget, starts_mid_branch: bool,
+    starts_mid_branch: bool,
 ) -> BTreeMap<String, ProjectedToolImages> {
     let calls: BTreeMap<_, _> = calls.iter().map(|call| (call.call_id.as_str(), call)).collect();
     let mut before_boundary = starts_mid_branch;
@@ -357,7 +356,7 @@ fn project_tool_images(
             _ => return None,
         };
         if name == Some("pion_generate_image") || assistant == result { return None; }
-        let images = budget.project_slots(descriptor)?;
+        let images = history_user_images::project_slots(descriptor)?;
         Some((result.to_owned(), ProjectedToolImages { assistant_entry_id: assistant.to_owned(),
             call_id: call_id.to_owned(), tool_name: name.map(str::to_owned), images }))
     }).collect()
@@ -384,7 +383,7 @@ pub enum ProjectionError {
 }
 
 type Result<T> = std::result::Result<T, ProjectionError>;
-fn bounded_string(value: &str, _limit: usize) -> bool {
+fn nonempty_string(value: &str) -> bool {
     !value.is_empty() && !value.contains('\0')
 }
 fn integer(value: &Value) -> Option<u64> { value.as_u64().filter(|n| *n <= SAFE_INTEGER) }
@@ -505,9 +504,9 @@ fn project_page(
     input: PageInput<'_>,
 ) -> Result<ProjectedHistory> {
     if [expected.connection, expected.selection, expected.backend, expected.branch].contains(&0)
-        || !bounded_string(&expected.cwd, 4096) || !bounded_string(&expected.session_path, 4096)
-        || !bounded_string(expected_session_id, 512) || selection_revision == 0 || selection_revision > SAFE_INTEGER
-        || expected_source_revision.is_some_and(|s| !bounded_string(s, 512))
+        || !nonempty_string(&expected.cwd) || !nonempty_string(&expected.session_path)
+        || !nonempty_string(expected_session_id) || selection_revision == 0 || selection_revision > SAFE_INTEGER
+        || expected_source_revision.is_some_and(|s| !nonempty_string(s))
         || expected_before.is_some_and(|n| n > SAFE_INTEGER)
         || expected_limit == Some(0) {
         return Err(ProjectionError::InvalidExpectation);
@@ -526,7 +525,7 @@ fn project_page(
         return Err(ProjectionError::TargetMismatch);
     }
     let revision = envelope.get("sourceRevision").and_then(Value::as_str)
-        .filter(|s| bounded_string(s, 512)).ok_or(ProjectionError::MissingSourceRevision)?;
+        .filter(|s| nonempty_string(s)).ok_or(ProjectionError::MissingSourceRevision)?;
     if expected_source_revision.is_some_and(|expected| expected != revision) {
         return Err(ProjectionError::SourceRevisionMismatch);
     }
@@ -547,7 +546,7 @@ fn project_page(
     }
     let leaf_id = match page.get("leafId") {
         Some(Value::Null) if total == 0 => None,
-        Some(Value::String(id)) if total > 0 && bounded_string(id, 512) => Some(id.clone()),
+        Some(Value::String(id)) if total > 0 && nonempty_string(id) => Some(id.clone()),
         _ => return Err(ProjectionError::InvalidPage),
     };
     if !matches!(page["mode"].as_str(), Some("build" | "plan")) { return Err(ProjectionError::InvalidPage); }
@@ -565,14 +564,13 @@ fn project_page(
     let mut costs = BTreeMap::new();
     let mut assistant_errors = BTreeMap::new();
     let mut user_images = BTreeMap::new();
-    let mut image_budget = ImageBudget::default();
     let exact_page = entries.len() as u64 == end - start;
     let mut bytes = 0usize;
     let mut has_tool_images = false;
     let mut has_context_file_changes = false;
     for (index, raw) in entries.iter().enumerate() {
         // Even non-displayable entries participate in actual-ID collision checks.
-        let id = match raw.get("id").and_then(Value::as_str).filter(|s| bounded_string(s, 512)) {
+        let id = match raw.get("id").and_then(Value::as_str).filter(|s| nonempty_string(s)) {
             Some(id) => id,
             None => { notice(&mut notices, Some(index), Unsupported::MissingEntryId); continue; }
         };
@@ -606,7 +604,7 @@ fn project_page(
         // The descriptor is neither a content block nor a live identity hint.
         // Legacy shortened slices lack exact page membership evidence.
         let images = (role == Role::User && exact_page && !context)
-            .then(|| message.get(history_user_images::FIELD).and_then(|value| image_budget.project(value)))
+            .then(|| message.get(history_user_images::FIELD).and_then(history_user_images::project_slots))
             .flatten();
         // Only usage.cost.total enters the display cost table. User SDK clocks enter a separate display table;
         // entry.timestamp and assistant clocks never provide a user/turn clock.
@@ -647,7 +645,7 @@ fn project_page(
                             // The host strips SDK arguments before transport.
                             let call = role == Role::Assistant
                                 && [&part["id"], &part["name"]].into_iter()
-                                    .all(|value| value.as_str().is_some_and(|s| bounded_string(s, 512)))
+                                    .all(|value| value.as_str().is_some_and(|s| nonempty_string(s)))
                                 && part.get("arguments").is_none_or(Value::is_object);
                             has_tool_call |= call;
                             call
@@ -682,17 +680,16 @@ fn project_page(
     // ordinary chunks only need this pass for eligible chunk-local media.
     // Transfer counts are bounded by frame bytes, not the legacy page limit.
     let (tool_calls, ambiguous_tool_calls) = match (transfer, context, has_tool_images) {
-        (false, _, _) | (true, true, _) => collect_tool_receipts_inner(entries, true, true, true)?,
-        (true, false, true) => collect_tool_receipts_inner(entries, true, true, false)?,
+        (false, _, _) | (true, true, _) => collect_tool_receipts_inner(entries.iter(), true, true, true)?,
+        (true, false, true) => collect_tool_receipts_inner(entries.iter(), true, true, false)?,
         _ => (Vec::new(), BTreeSet::new()),
     };
-    // Match the host's user-first allocation with exactly one budget per page.
     let tool_images = if exact_page && has_tool_images && !context {
-        project_tool_images(entries, &ids, &tool_calls, &ambiguous_tool_calls, &mut image_budget, start > 0)
+        project_tool_images(entries, &ids, &tool_calls, &ambiguous_tool_calls, start > 0)
     } else { BTreeMap::new() };
     let skipped_entries = entries.len() - projected.len();
     let turn_file_changes = if !transfer || has_context_file_changes {
-        crate::turn_file_changes::project_history_turns(entries, &projected, end == total && exact_page)
+        crate::turn_file_changes::project_history_turns(entries.iter(), &projected, end == total && exact_page)
     } else { Vec::new() };
     Ok(ProjectedHistory {
         window: HistoryWindow { entries: projected, has_newer: end < total }, times, thinking_summaries, costs, assistant_errors, user_images, tool_images, tool_calls, ambiguous_tool_calls, turn_file_changes,
@@ -915,7 +912,7 @@ mod tests {
                 assert_eq!(boundary.id, EntryId::Sdk("boundary".into()));
                 assert_eq!((reply.role, reply.text.as_str()), (Role::Assistant, "**真实回复**"));
             }
-            let (full_calls, _) = collect_complete_tool_receipts(full.page()["entries"].as_array().unwrap()).unwrap();
+            let (full_calls, _) = collect_complete_tool_receipts(full.page()["entries"].as_array().unwrap().iter()).unwrap();
             for calls in [&full_calls, &context_page.tool_calls] {
                 assert_eq!(calls.iter().map(|call| (call.call_id.as_str(), call.result_entry_id.as_deref())).collect::<Vec<_>>(),
                     [("kept", Some("kept-result")), ("cut", None)]);
@@ -1042,7 +1039,7 @@ mod tests {
             && matches!(n.unsupported, Unsupported::Fields { location: "text block", .. })));
     }
     #[test]
-    fn history_projects_only_explicit_bounded_assistant_summaries() {
+    fn history_projects_only_explicit_assistant_summaries() {
         let value = response(json!([
             {"type":"message","id":"a","message":{"role":"assistant",
                 "content":[{"type":"thinking","thinking":"private","thinkingSignature":"opaque"}],
@@ -1055,7 +1052,9 @@ mod tests {
                 "_pionThinkingSummary":{"source":"unsupported-alias","text":"ignored","partial":false}}}
         ]));
         let result = project(&value).unwrap();
-        assert_eq!(result.thinking_summaries.len(), 1);
+        assert_eq!(result.thinking_summaries.len(), 3);
+        assert_eq!(result.thinking_summaries[&EntryId::Sdk("b".into())].text, "界".repeat(2731));
+        assert!(!result.thinking_summaries.contains_key(&EntryId::Sdk("c".into())));
         let summary = &result.thinking_summaries[&EntryId::Sdk("a".into())];
         assert_eq!(summary.text, "Old public summary");
         assert!(!summary.partial);

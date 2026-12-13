@@ -5,6 +5,8 @@ use pion_native_dev::p4_capabilities::{ModeSnapshot, confirms_mode};
 pub(super) struct RuntimeStatus {
     mode: Option<ConversationMode>,
     active: bool,
+    subagents: Option<bool>,
+    capacity: Option<u64>,
     model: Option<String>,
     level: Option<&'static str>,
     levels: Vec<&'static str>,
@@ -16,6 +18,10 @@ fn level(value: &Value) -> Option<&'static str> {
 }
 
 impl RuntimeStatus {
+    pub(super) fn same_switches(&self, other: &Self) -> bool {
+        (self.active, self.mode, self.subagents) == (other.active, other.mode, other.subagents)
+    }
+
     pub(super) fn parse(info: &Value) -> Option<Self> {
         let status = info.get("nativeControls")?;
         let active = status["active"].as_bool()?;
@@ -36,7 +42,7 @@ impl RuntimeStatus {
             }
         }
         let level = level(&status["thinking"]).filter(|level| levels.contains(level));
-        Some(Self { mode, active, model, level, levels })
+        Some(Self { mode, active, model, level, levels, capacity: status["capacity"].as_u64(), subagents: info["subagentsEnabled"].as_bool() })
     }
 }
 
@@ -46,11 +52,43 @@ impl BackendChat {
         self.runtime_status.as_ref()
     }
 
+    fn current_metrics(&self, sample: &Value) -> bool {
+        let Some(selection) = self.selection() else { return false; };
+        self.slash_mode_backend().is_some_and(|(id, _)| sample["backendId"] == id)
+            && sample["cwd"] == selection.target.cwd && sample["sessionPath"].as_str() == self.session_path()
+            && sample["sessionId"].as_str() == selection.target.session_id.as_deref()
+    }
+
+    pub(crate) fn metrics(&self) -> Option<&Value> {
+        self.metrics.as_ref().filter(|m| self.current_metrics(m))
+    }
+
+    pub(super) fn accept_metrics(&mut self, sample: &Value) -> bool {
+        if !self.current_metrics(sample)
+            || sample["sample"].as_u64() <= self.metrics().and_then(|m| m["sample"].as_u64()) { return false; }
+        self.metrics = Some(sample.clone());
+        true
+    }
+
+    pub(crate) fn occupancy(&self) -> crate::run_metrics::Occupancy {
+        crate::run_metrics::Occupancy::from_sample(self.metrics(), self.status().and_then(|s| s.capacity))
+    }
+
     pub(crate) fn status_mode(&self) -> Option<ConversationMode> {
         if self.session_path().is_none() { return self.current_mode(); }
         if self.slash_mode_backend().is_none() { return None; }
         // Keep the last verified display while the setter blocks admission.
         self.runtime_mode.or_else(|| self.status().and_then(|status| status.mode))
+    }
+
+    pub(crate) fn status_subagents(&self) -> Option<bool> {
+        self.session_path()?;
+        self.status()?.subagents.map(|on| on && self.status_mode() == Some(ConversationMode::Build))
+    }
+
+    pub(crate) fn can_toggle_subagents(&self) -> bool {
+        self.status_can_mode() && self.current_mode() == Some(ConversationMode::Build)
+            && self.status_subagents().is_some_and(|on| on || self.idle_confirmed)
     }
 
     pub(crate) fn status_yolo(&self) -> Option<bool> {
@@ -62,7 +100,7 @@ impl BackendChat {
     /// Called with a correlated reply and the existing setter's original params.
     pub(super) fn adopt_workbench_mode(&mut self, response: &Response, params: &Value) -> bool {
         let Ok(value) = &response.result else { return false; };
-        let Some(operation @ ("plan.set" | "yolo.set")) = params["operation"].as_str() else { return false; };
+        let Some(operation @ ("plan.set" | "yolo.set" | "subagents.set")) = params["operation"].as_str() else { return false; };
         if value["domain"] != "capabilities" || value["operation"] != operation
             || value["target"] != params["target"] || value["intentRevision"] != params["intentRevision"] { return false; }
         let Some(snapshot) = ModeSnapshot::parse(&value["payload"]) else { return false; };
@@ -83,7 +121,10 @@ impl BackendChat {
         self.mode_ticket = None;
         self.runtime_mode = Some(mode);
         self.runtime_yolo = Some(snapshot.yolo);
-        if let Some(status) = &mut self.runtime_status { status.mode = Some(mode); }
+        if let Some(status) = &mut self.runtime_status {
+            status.mode = Some(mode);
+            if let Some(enabled) = snapshot.subagents { status.subagents = Some(enabled); }
+        }
         true
     }
 
@@ -126,7 +167,17 @@ mod tests {
         chat.admission.selected = true;
         chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true });
         chat.runtime_mode = Some(ConversationMode::Build);
-        chat.runtime_status = RuntimeStatus::parse(&json!({"nativeControls":{"active":true,"mode":"build"}}));
+        chat.runtime_status = RuntimeStatus::parse(&json!({"nativeControls":{"active":true,"mode":"build"}, "subagentsEnabled":true}));
+        let sample = json!({"backendId":"backend","cwd":"/work","sessionPath":"/sdk/session","sessionId":"session","sample":9,"used":17});
+        assert!(chat.accept_metrics(&sample));
+        let mut late = sample.clone();
+        late["sample"] = json!(8);
+        assert!(!chat.accept_metrics(&late));
+        late["sample"] = json!(10);
+        late["sessionId"] = json!("other");
+        assert!(!chat.accept_metrics(&late));
+        assert_eq!(chat.metrics(), Some(&sample));
+        assert!(chat.can_toggle_subagents());
         chat.streaming = Some(true);
         let mut other = scope.clone();
         other.route = "other".into();
@@ -138,6 +189,8 @@ mod tests {
         assert!(chat.queue_lines().is_none());
         assert!(chat.status_can_mode());
         chat.live = None;
+        assert!(chat.metrics().is_none());
+        assert!(!chat.can_toggle_subagents());
         assert!(!chat.status_can_mode());
         chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true });
         chat.admission.selected = false;

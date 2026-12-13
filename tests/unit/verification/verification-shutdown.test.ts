@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -20,6 +20,19 @@ async function fixture() {
   const discover = vi.spyOn(service, 'discover').mockResolvedValue(plan)
   return { root, service, run, cancel, discover, plan }
 }
+
+it('keeps every retained run reachable by session, including older detail and cancel targets', async () => {
+  const { root, service } = await fixture()
+  const sessionPath = join(root, 'session.jsonl')
+  const runs = Array.from({ length: 42 }, (_, i) => ({
+    id: String(i), cwd: root, sessionPath: i ? sessionPath : join(root, 'other.jsonl'),
+    state: 'passed', createdAt: i, steps: []
+  }))
+  await writeFile(service.filePath, JSON.stringify({ version: 1, policies: {}, runs }))
+  await service.load()
+  expect(service.listRuns(root, sessionPath).map(run => run.id)).toEqual(runs.slice(1).reverse().map(run => run.id))
+  await service.shutdown()
+})
 
 it('holds a preparing start, closes admission, and rejects late dispatch after discovery', async () => {
   const h = await fixture()

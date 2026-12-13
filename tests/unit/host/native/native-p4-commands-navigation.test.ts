@@ -13,7 +13,7 @@ function setup() {
   return { context, ports, domain: createNativeP4CommandsDomain(ports), retire() { current = false } }
 }
 const routes = { settings: 'settings', model: 'models', thinking: 'thinking', login: 'auth', logout: 'auth',
-  new: 'new-session', resume: 'sessions', clone: 'clone-session', trust: 'trust', quit: 'quit', debug: 'debug',
+  new: 'new-session', resume: 'sessions', clone: 'clone-session', fork: 'fork-session', trust: 'trust', quit: 'quit', debug: 'debug',
   plan: 'plan', yolo: 'yolo', verify: 'verify', stats: 'usage' }
 describe('native core navigation receipts', () => {
   it.each(Object.entries(routes))('consumes /%s as exact original-owner metadata without touching SDK/auth/runtime', async (name, kind) => {
@@ -63,12 +63,17 @@ describe('native core navigation receipts', () => {
     expect(second).toMatchObject({ navigation: { argument: 'high', intentRevision: 24 } })
     expect(h.ports.executeDesktopCommand).not.toHaveBeenCalled()
   })
-  it('rejects retired original owner and keeps original pending commands explicitly unsupported', async () => {
+  it('lists all native entries and requires confirmation before touching the runtime', async () => {
     const h = setup()
     for (const name of ['tree', 'fork', 'import', 'reload', 'share', 'bug', 'llama', 'scoped-models']) {
-      expect(nativeP4CommandCatalog().find(c => c.name === name)?.availability).toBe('unsupported')
-      expect(await h.domain.execute('execute', { rawSlash: `/${name}` }, h.context)).toMatchObject({ status: 'unsupported' })
+      expect(nativeP4CommandCatalog().find(c => c.name === name)?.availability).toBe('available')
     }
+    for (const rawSlash of ['/tree leaf', '/import x.jsonl', '/reload', '/share', '/bug text', '/llama list', '/scoped-models next']) {
+      expect(await h.domain.execute('execute', { rawSlash }, h.context)).toMatchObject({ status: 'unavailable' })
+      expect(await executeNativeP4ComposerCommand(h.ports, h.domain, rawSlash, h.context)).toMatchObject({ status: 'unavailable' })
+    }
+    expect(h.ports.prepareExisting).not.toHaveBeenCalled()
+    expect(h.ports.executeDesktopCommand).not.toHaveBeenCalled()
     h.retire()
     await expect(h.domain.execute('execute', { rawSlash: '/settings' }, h.context)).rejects.toThrow('retired')
   })

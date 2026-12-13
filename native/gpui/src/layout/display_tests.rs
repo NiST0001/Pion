@@ -19,6 +19,12 @@ fn pure_serde_metadata_rejects_arbitrary_payloads_and_preserves_counts() {
     let mut v = value.clone(); v["body"] = json!("arbitrary transcript"); assert!(Metadata::parse(&v).is_err());
     v = value.clone(); v["visibility"]["browser"] = json!(true); assert!(Metadata::parse(&v).is_err());
     v = value.clone(); v["preserved"]["favorites"] = json!(-1); assert!(Metadata::parse(&v).is_err());
+    v = value.clone();
+    v["themeId"] = json!("legacy".repeat(50));
+    v["preserved"]["unsupported"] = json!(vec!["legacy-preference"; 257]);
+    let retained = Metadata::parse(&v).unwrap();
+    assert_eq!(retained.palette(), None);
+    assert_eq!(retained.unsupported.len(), 257);
     v = value; v["preserved"]["unsupported"] = json!(["x".repeat(65536)]); assert!(Metadata::parse(&v).is_err());
     assert!(!m.summary(true).contains("layout"));
     assert!(m.summary(true).contains("legacy-preference"));

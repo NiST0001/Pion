@@ -28,15 +28,11 @@ pub(super) const HOTKEYS: &str = concat!(
 );
 
 fn metadata(text: &str) -> String {
-    // Display-only: preserve the verified target internally, but bound and
-    // flatten each visible label, including bidi overrides and line breaks.
-    let mut chars = text.chars();
-    let mut label: String = chars.by_ref().take(1024).map(|c| {
+    // Keep the complete label on one line, including long session and export paths.
+    text.chars().map(|c| {
         if c.is_control() || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' }
         else { c }
-    }).collect();
-    if chars.next().is_some() { label.push('…'); }
-    label
+    }).collect()
 }
 
 pub(super) fn session_text(selection: &Selection, stats: &SessionStats) -> String {
@@ -154,6 +150,8 @@ pub(crate) fn diagnostics_text(payload: &Value) -> Option<String> {
 fn slash_result_copy_distinguishes_output_from_recovery() {
     assert_eq!(outcome_notice(&CommandOutcome::Name("散步".into())).as_deref(), Some("会话名称：散步"));
     assert_eq!(outcome_notice(&CommandOutcome::Unknown).as_deref(), Some("请检查实际结果后再执行此命令。"));
+    let path = format!("/{}\n导出", "项目/".repeat(400));
+    assert_eq!(outcome_notice(&CommandOutcome::Exported(path.clone())), Some(format!("已导出到：{}", path.replace('\n', " "))));
     assert!(outcome_notice(&CommandOutcome::Hotkeys).is_none()); // Rendered in the reading dialog.
 }
 

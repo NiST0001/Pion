@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { TerminalService } from '../../../main/terminal-service'
 import type { TerminalSnapshot } from '../../../shared/terminal'
-import { NATIVE_P6_TERMINAL_OPERATIONS, NATIVE_TERMINAL_PAGE_BYTES, parseNativeTerminalInput,
+import { jsonStringEnd } from '../../../shared/json-string'
+import { NATIVE_P6_TERMINAL_OPERATIONS, parseNativeTerminalInput,
   type NativeTerminalOperation, type NativeTerminalOperations, type NativeTerminalOutput,
   type NativeTerminalResponse, type NativeTerminalSummary } from '../../../shared/desktop-protocol/native-p6-terminal'
-import type { NativeBusinessContext, NativeBusinessDomain } from './types'
+import { nativeBusinessHeadroom, type NativeBusinessContext, type NativeBusinessDomain } from './types'
 
 export interface NativeP6TerminalPorts {
   service: TerminalService
@@ -33,30 +34,25 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
     if (retired || context.target !== null || context.ownerId !== ports.ownerId) throw new Error('terminal.retired-or-owner')
     context.assertCurrent(); ports.assertCurrent()
   }
-  function page(terminalId: string, replay: Replay, initial: boolean): NativeTerminalOutput {
-    // Leave envelope headroom under the 96 KiB business budget even when
-    // every byte needs six JSON escape bytes (terminal control characters).
-    // Iterate code points, not UTF-16 units. An update may span many packets.
-    const pageBytes = NATIVE_TERMINAL_PAGE_BYTES - 1024
-    let data = '', bytes = 0, consumed = 0
-    for (const char of replay.data.slice(replay.offset)) {
-      const length = Buffer.byteLength(char, 'utf8')
-      if (bytes + length > pageBytes) break
-      data += char; bytes += length; consumed += char.length
-    }
-    replay.offset += consumed
-    replays.delete(terminalId)
-    let cursor: string | null = null
-    if (replay.offset < replay.data.length) {
-      replay.token = randomUUID(); cursor = replay.token
+  function page(context: NativeBusinessContext, terminalId: string, replay: Replay, initial: boolean): NativeTerminalOutput {
+    const payload: NativeTerminalOutput = { kind: 'output', terminalId, sequence: replay.sequence, data: '',
+      reset: initial && replay.reset, lostOutput: initial && replay.lostOutput, exitCode: replay.exitCode, cursor: null }
+    // The final null replaces a quoted UUID. Small deltas always fit even
+    // with six-byte escapes, so only scan larger ones.
+    const cursorBytes = 36 + 2 - 'null'.length
+    const available = nativeBusinessHeadroom(context, 'terminal', 'read', payload)
+    const start = replay.offset
+    const end = replay.data.length - start <= available / 6 ? replay.data.length
+      : jsonStringEnd(replay.data, start, available - cursorBytes, cursorBytes)
+    payload.data = replay.data.slice(start, end)
+    if (end < replay.data.length) {
+      replay.offset = end
+      payload.cursor = replay.token = randomUUID()
       replays.set(terminalId, replay)
-    }
-    return { kind: 'output', terminalId, sequence: replay.sequence, data, reset: initial && replay.reset,
-      lostOutput: initial && replay.lostOutput, exitCode: replay.exitCode, cursor }
+    } else replays.delete(terminalId)
+    return payload
   }
-  async function run(operation: NativeTerminalOperation, input: unknown, context: NativeBusinessContext): Promise<NativeTerminalResponse> {
-    live(context)
-    const args = parseNativeTerminalInput(operation, input)
+  async function run(operation: NativeTerminalOperation, args: NativeTerminalOperations[NativeTerminalOperation], context: NativeBusinessContext): Promise<NativeTerminalResponse> {
     if (operation === 'snapshot') {
       return { kind: 'snapshot', available: ports.available !== false, terminals: ports.service.snapshots(ports.ownerId).map(summary) }
     }
@@ -78,15 +74,15 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
       const v = args as NativeTerminalOperations['read']
       // Ownership/existence is rechecked even while continuing a frozen replay.
       if (v.cursor) {
-        ports.service.snapshot(ports.ownerId, terminalId)
+        ports.service.ownedId(ports.ownerId, terminalId)
         const replay = replays.get(terminalId)
         if (!replay || replay.token !== v.cursor || replay.after !== v.after) throw new Error('terminal.invalid-cursor')
-        return page(terminalId, replay, false)
+        return page(context, terminalId, replay, false)
       }
       if (replays.has(terminalId)) throw new Error('terminal.cursor-required')
       const result = ports.service.readSince(ports.ownerId, terminalId, v.after)
       // Freeze this exact delta/reset and its flags until every suffix is consumed.
-      return page(terminalId, { token: '', after: v.after, sequence: result.sequence,
+      return page(context, terminalId, { token: '', after: v.after, sequence: result.sequence,
         data: result.data, offset: 0, exitCode: result.exitCode ?? null,
         reset: result.reset, lostOutput: result.lostOutput }, true)
     }
@@ -108,12 +104,11 @@ export function createNativeP6TerminalDomain(ports: NativeP6TerminalPorts): Nati
     captureLane(operation, args) {
       ports.assertCurrent()
       if (retired) throw new Error('terminal.retired-or-owner')
-      const input = parseNativeTerminalInput(operation as NativeTerminalOperation, args)
-      if (!('terminalId' in input)) return `terminal:${operation}`
-      const source = ports.service.snapshot(ports.ownerId, input.terminalId)
-      return `terminal:${operation}:${source.id}`
+      if (operation === 'open' || operation === 'snapshot') return `terminal:${operation}`
+      const id = (args as { terminalId?: string } | null)?.terminalId
+      if (!id) throw new Error('terminal.invalid-input')
+      return `terminal:${operation}:${ports.service.ownedId(ports.ownerId, id)}`
     },
-    parse(operation, args) { return parseNativeTerminalInput(operation as NativeTerminalOperation, args) },
     execute(operation, args, context) {
       live(context)
       const parsed = parseNativeTerminalInput(operation as NativeTerminalOperation, args)

@@ -6,7 +6,7 @@ import { brotliDecompress, gunzip, inflate } from 'node:zlib'
 import { promisify } from 'node:util'
 import { isAbsolute } from 'node:path'
 import {
-  parseNativeRemoteResourceParams, parseNativeRemoteResourceUrl,
+  validateNativeRemoteResourceParams, parseNativeRemoteResourceUrl,
   type NativeRemoteResourcePreview, type NativeRemoteResourceOpened
 } from '../../../shared/desktop-protocol/native-remote-resources'
 import {
@@ -52,9 +52,9 @@ export class NativeRemoteResourceService {
     guard()
     if (this.retired) throw new Error('Native remote resource owner retired')
   }
-  preview(owner: object, raw: unknown, guard: NativeRemoteResourceGuard): Promise<NativeRemoteResourcePreview> {
+  preview(owner: object, input: unknown, guard: NativeRemoteResourceGuard): Promise<NativeRemoteResourcePreview> {
     this.check(owner, guard)
-    const params = parseNativeRemoteResourceParams(raw)
+    const params = validateNativeRemoteResourceParams(input)
     if (!isAbsolute(params.target.cwd) || (params.target.sessionPath !== null && !isAbsolute(params.target.sessionPath))) {
       throw new Error('Invalid native remote resource target')
     }
@@ -85,12 +85,12 @@ export class NativeRemoteResourceService {
           : await this.ports.jpegEncoder!.encode(owner, bytes.data, check)
         check()
         if (!(encoded instanceof Uint8Array) || encoded.length === 0) throw failure()
-        const snapshot = Uint8Array.from(encoded)
+        const snapshot = Buffer.from(encoded)
         const verified = raster ?? await decodeNativePreviewPng(snapshot)
         check()
         return { target: params.target, sourceUrl: params.url, thumbnail: {
           mimeType: 'image/png' as const, width: verified.width, height: verified.height,
-          data: Buffer.from(snapshot).toString('base64')
+          data: snapshot.toString('base64')
         } }
       } finally {
         this.stops.delete(stop)
@@ -104,9 +104,9 @@ export class NativeRemoteResourceService {
   /** Generic resources go to the explicitly injected system-browser port.
    * This path never resolves DNS, downloads bytes or loads a WebView. The helper
    * dispatch receipt does not claim browser navigation or remote network closure. */
-  openLink(owner: object, raw: unknown, guard: NativeRemoteResourceGuard): Promise<NativeRemoteResourceOpened> {
+  openLink(owner: object, input: unknown, guard: NativeRemoteResourceGuard): Promise<NativeRemoteResourceOpened> {
     this.check(owner, guard)
-    const { target, url } = parseNativeRemoteResourceParams(raw, true)
+    const { target, url } = validateNativeRemoteResourceParams(input, true)
     if (!isAbsolute(target.cwd) || (target.sessionPath !== null && !isAbsolute(target.sessionPath))) throw failure()
     const opener = this.ports.externalOpener
     if (!opener) throw new Error('Native remote link opener unavailable')

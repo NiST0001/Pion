@@ -49,12 +49,13 @@ test('manifest schema 2 defines exact entry identities and hard release blocker'
 
 test('manifest schema declares exact SDK/host patch pairs for both Pi package identities', async () => {
   const schema = JSON.parse(await readFile(new URL('../../native-runtime.manifest.schema.json', import.meta.url), 'utf8'))
-  assert.deepEqual(schema.properties.sdk.properties, { version: { enum: ['1.4.0', '1.5.2'] }, hostPatchVersion: { const: 1 } })
+  assert.deepEqual(schema.properties.sdk.properties, { version: { enum: ['1.4.0', '1.5.2', '1.10.0'] }, hostPatchVersion: { const: 1 } })
   assert.deepEqual(schema.$defs.piPackageIdentity.properties.path.enum,
     ['pi-coding-agent', 'pi-ai'].map(name => `service/node_modules/@earendil-works/${name}/package.json`))
   assert.equal(schema.if.properties.sdk.properties.version.const, '1.4.0')
-  for (const [branch, version] of [['then', '1.4.0'], ['else', '1.5.2']]) {
-    const item = schema[branch].properties.files.items
+  assert.equal(schema.else.if.properties.sdk.properties.version.const, '1.5.2')
+  for (const [branch, version] of [[schema.then, '1.4.0'], [schema.else.then, '1.5.2'], [schema.else.else, '1.10.0']]) {
+    const item = branch.properties.files.items
     assert.equal(item.if.$ref, '#/$defs/piPackageIdentity')
     assert.equal(item.then.properties.version.const, version)
   }
@@ -217,10 +218,11 @@ test('plan requires the exact supported version and matching per-version catalog
 })
 
 for (const [sdkVersion, sdkModules] of [
-  ['1.4.0', process.env.PION_TEST_SDK_140_NODE_MODULES ?? fileURLToPath(new URL('../../node_modules/', import.meta.url))],
+  ['1.4.0', process.env.PION_TEST_SDK_140_NODE_MODULES],
+  ['1.10.0', process.env.PION_TEST_SDK_1100_NODE_MODULES ?? fileURLToPath(new URL('../../node_modules/', import.meta.url))],
   ['1.5.2', process.env.PION_TEST_SDK_152_NODE_MODULES]
 ]) test(`temporary mixed fixture (${sdkVersion}) binds checked bytes and rejects tampering`, {
-  skip: process.platform !== 'linux' || (!sdkModules && 'Set PION_TEST_SDK_152_NODE_MODULES to an offline patched SDK fixture')
+  skip: process.platform !== 'linux' || (!sdkModules && `Set PION_TEST_SDK_${sdkVersion.replaceAll('.', '')}_NODE_MODULES to an offline patched SDK fixture`)
 }, async () => {
   // SDK payloads are copied from already-staged packages; no code is imported or run.
   // GPUI, Node, probe, bundle and license evidence are synthetic.
@@ -261,7 +263,7 @@ for (const [sdkVersion, sdkModules] of [
     const npm = []
     const sdkFiles = requiredSdkFiles(sdkVersion)
     const sdkInput = path => readFile(join(sdkModules, path.slice('service/node_modules/'.length)))
-    for (const [name, version] of [['@earendil-works/pi-coding-agent', sdkVersion], ['@earendil-works/pi-ai', sdkVersion], ['typebox', '1.3.7']]) {
+    for (const [name, version] of [['@earendil-works/pi-coding-agent', sdkVersion], ['@earendil-works/pi-ai', sdkVersion], ['typebox', sdkVersion === '1.10.0' ? '1.3.27' : '1.3.7']]) {
       const files = sdkFiles.filter(path => path.startsWith(`service/node_modules/${name}/`))
       npm.push({ name, version, license: 'MIT' })
       components.push(component('npm', name, version, files))

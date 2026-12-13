@@ -14,8 +14,9 @@ function paeth(a: number, b: number, c: number): number {
 /** Full sample reconstruction, including packed/16-bit samples and Adam7.
  * Parses sample layout once and returns only pixels.
  * This renderer uses PNG sample values, with no ICC/profile transformations. */
-export async function decodeNativePreviewPng(input: Uint8Array, _thumbnailOnly = false): Promise<NativePreviewRaster> {
-  const bytes = Buffer.from(input)
+export async function decodeNativePreviewPng(input: Uint8Array): Promise<NativePreviewRaster> {
+  // Private snapshot. Only the compressed data and palette survive the async inflate.
+  const bytes = Buffer.from(input.buffer, input.byteOffset, input.byteLength)
   if (bytes.length < 33 || !bytes.subarray(0, 8).equals(signature)
     || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') return invalid()
   const dimensions = { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }
@@ -26,7 +27,7 @@ export async function decodeNativePreviewPng(input: Uint8Array, _thumbnailOnly =
     || dimensions.width * dimensions.height > Math.floor(bufferConstants.MAX_LENGTH / 4)) return invalid()
   const channels = color === 0 || color === 3 ? 1 : color === 2 ? 3 : color === 4 ? 2 : 4
   const bpp = Math.max(1, Math.ceil(depth * channels / 8))
-  let palette = Buffer.alloc(0), transparency = Buffer.alloc(0)
+  let palette: Buffer = Buffer.alloc(0), transparency: Buffer = Buffer.alloc(0)
   const compressed: Buffer[] = []
   for (let offset = 8; offset < bytes.length;) {
     if (offset + 12 > bytes.length) invalid()
@@ -43,7 +44,7 @@ export async function decodeNativePreviewPng(input: Uint8Array, _thumbnailOnly =
     height: Math.max(0, Math.ceil((dimensions.height - y) / dy))
   })).filter(p => p.width && p.height)
   const expected = passes.reduce((n, p) => n + p.height * (1 + Math.ceil(p.width * depth * channels / 8)), 0)
-  const packed = Buffer.concat(compressed)
+  const packed = compressed.length === 1 ? compressed[0] : Buffer.concat(compressed)
   const decoded = await new Promise<Buffer>((resolve, reject) => {
     inflate(packed, { maxOutputLength: expected, info: true }, (error, result) => {
       if (error) { reject(error); return }
@@ -97,6 +98,7 @@ export async function decodeNativePreviewPng(input: Uint8Array, _thumbnailOnly =
 }
 export function scaleNativePreview(source: NativePreviewRaster): NativePreviewRaster {
   const ratio = Math.min(1, L.dimension / Math.max(source.width, source.height))
+  if (ratio === 1) return source
   const width = Math.max(1, Math.floor(source.width * ratio)), height = Math.max(1, Math.floor(source.height * ratio))
   const rgba = new Uint8Array(width * height * 4)
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {

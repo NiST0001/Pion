@@ -71,7 +71,7 @@ pub(crate) fn encode_png(snapshot: &Snapshot) -> Result<Vec<u8>, String> {
 }
 pub(crate) fn output_path(path: &Path) -> Result<(), String> {
     let value = path.to_str().ok_or("输出路径须为 UTF-8。")?;
-    if !path.is_absolute() || value.len() > 4096 || value.chars().any(|c| c.is_control()
+    if !path.is_absolute() || value.chars().any(|c| c.is_control()
         || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         || path.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_)))
         || path.file_name().is_none() || path.extension().and_then(|s| s.to_str())

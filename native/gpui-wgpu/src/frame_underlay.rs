@@ -127,6 +127,7 @@ impl UnderlayFrame<'_> {
             if band == 2 { Some(crop.size_for_atlas()) } else { size(2) },
             if band == 4 { Some(crop.size_for_atlas()) } else { size(4) },
         )?;
+        let atlas = atlas.drawer_capacity(self.size.1);
         if !admit(rect, atlas.bytes) { return None; }
         let y = |b| match b { 1 => atlas.lower_y, 2 => atlas.topbar_y, _ => atlas.foreground_y }.unwrap();
         crop.place_at(y(band));
@@ -156,7 +157,7 @@ impl UnderlayFrame<'_> {
         let mut crop = GlassCrop::new(glass.bounds, scale, self.target, foreground_id)?;
         let barriers = crop.barriers(self.scene)?;
         crop.barriers = barriers;
-        let atlas = crop.atlas(None)?;
+        let atlas = crop.atlas(None)?.drawer_capacity(self.size.1);
         if !crop.has_ink(self.scene, barriers, self.text_outline.is_some_and(|o| o.title_glow.is_some()))
             || !admit(atlas.bytes) { return None; }
         let rect = crop.rect();

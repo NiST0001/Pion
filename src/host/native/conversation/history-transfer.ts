@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { TurnTiming } from '../../../shared/conversation-timing'
 import type { HistoryToolLink } from './history-file-changes'
-import type { HistoryImageSource } from './history-user-images'
 import { finishHistory } from './history-work'
 
 /** The same host check within one lifetime needs one publication witness,
@@ -66,7 +65,11 @@ export class HistoryPublication {
 export const historyPublications = new WeakMap<object, HistoryPublication>()
 
 /** Reader-only JSON; neither SDK entries nor untrusted response flags grant this fast path. */
-export const encodedHistoryPages = new WeakMap<object, { plain: string; withImages?: string; last: boolean }>()
+export const encodedHistoryPages = new WeakMap<object, { plain: string; withImages?: string; checkImages?: () => void; last: boolean }>()
+export function currentHistoryImages(page: object) {
+  const check = encodedHistoryPages.get(page)?.checkImages
+  try { check?.(); return check } catch { return undefined }
+}
 export const encodedHistoryIndexes = new WeakMap<object, { plain: string }>()
 
 const fingerprint = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -76,13 +79,13 @@ const fingerprint = (value: unknown): string => createHash('sha256').update(JSON
  * private; these hashes are comparison evidence, never SDK IDs or clocks. */
 export function historyTransferFingerprints(branch: readonly SessionEntry[],
   timings: ReadonlyMap<string, TurnTiming | null>, tools: ReadonlyMap<string, HistoryToolLink>,
-  imageSource: HistoryImageSource): string[] {
-  return finishHistory(scanHistoryFingerprints(branch, timings, tools, imageSource))
+  edited: ReadonlySet<string>): string[] {
+  return finishHistory(scanHistoryFingerprints(branch, timings, tools, edited))
 }
 
 export function* scanHistoryFingerprints(branch: readonly SessionEntry[],
   timings: ReadonlyMap<string, TurnTiming | null>, tools: ReadonlyMap<string, HistoryToolLink>,
-  { blocked, edited }: HistoryImageSource): Generator<void, string[]> {
+  edited: ReadonlySet<string>): Generator<void, string[]> {
   // The same assistant body serves its own row and every linked result. Use a
   // shared digest so raw arguments/thinking are serialized once, even when an
   // assistant has several calls. Keep exact call association and result origin.
@@ -109,7 +112,7 @@ export function* scanHistoryFingerprints(branch: readonly SessionEntry[],
         edited.has(link.assistantEntryId)]
     }
     const raw = entry.type === 'message' && shared.has(entry.message) ? { ...entry, message: digest(entry.message) } : entry
-    fingerprints.push(fingerprint([raw, timings.has(entry.id), timings.get(entry.id), dependency, blocked, edited.has(entry.id)]))
+    fingerprints.push(fingerprint([raw, timings.has(entry.id), timings.get(entry.id), dependency, edited.has(entry.id)]))
   }
   return fingerprints
 }

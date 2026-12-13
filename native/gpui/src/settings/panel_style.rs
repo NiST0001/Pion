@@ -1,40 +1,55 @@
 //! Shared settings styling; the window host supplies the optical layer to the library panes.
 use std::time::{Duration, Instant};
 use crate::theme::NativePalette;
-use gpui::{AnyElement, App, Div, ElementId, Global, Hsla, Pixels, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, App, Div, ElementId, FontWeight, Global, Hsla, Pixels, Window, div, prelude::*, px, rgb};
 use gpui_base::{animation::ease_out_cubic, input::{Input, InputState}, motion::Interpolate};
 
 #[path = "panel_style/picker.rs"]
 mod picker;
-pub(crate) use picker::{PanelPicker, PickerChoice, PickerView};
+pub use picker::{PanelPicker, PickerChoice, PickerView};
 
-/// Shared heading for retained settings panes.
-pub fn settings_header(title: &str, detail: &str, palette: NativePalette) -> Div {
-    let c = palette.colors();
-    div().w_full().flex().flex_col().gap_2().pb_3()
-        .child(div().text_size(px(24.)).text_color(rgb(c.text)).child(title.to_owned()))
+/// The viewport stays full width. Only the reading column is constrained.
+pub fn settings_page(palette: NativePalette) -> Div {
+    div().w_full().min_w_0().max_w(px(1040.)).self_center().flex().flex_col()
+        .gap(px(18.)).px(px(24.)).pt(px(26.)).pb(px(40.))
+        .text_size(px(15.)).text_color(rgb(palette.colors().text))
+}
+
+fn heading(title: &str, detail: &str, palette: NativePalette, size: f32) -> Div {
+    div().min_w_0().flex().flex_col().gap(px(4.))
+        .child(div().text_size(px(size)).line_height(px(size + 8.))
+            .font_weight(FontWeight::SEMIBOLD).text_color(rgb(palette.colors().text)).child(title.to_owned()))
         .when(!detail.is_empty(), |d| d.child(settings_hint(detail, palette)))
+}
+
+/// Trailing actions share the title row and wrap in narrow panes.
+pub fn settings_header(title: &str, detail: &str, palette: NativePalette) -> Div {
+    div().w_full().flex().flex_wrap().items_center().justify_between().gap_2().pb_1()
+        .child(heading(title, detail, palette, 27.))
 }
 
 /// Raised optical card; callers append their existing controls with `.child(...)`.
 pub fn settings_card(title: &str, detail: &str, palette: NativePalette, cx: &App) -> Div {
+    settings_surface(palette, cx).child(heading(title, detail, palette, 19.))
+}
+
+pub fn settings_surface(palette: NativePalette, cx: &App) -> Div {
     let c = palette.colors();
-    raised(div().w_full().flex().flex_col().gap_3().p_4(), palette, c.raised, 12., cx)
+    raised(div().w_full().min_w_0().flex().flex_col().gap(px(12.)).p(px(20.)), palette, c.raised, 16., cx)
         .when(palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(c.border)))
-        .child(div().text_size(px(17.)).text_color(rgb(c.text)).child(title.to_owned()))
-        .when(!detail.is_empty(), |d| d.child(settings_hint(detail, palette)))
 }
 
 /// Wrapping label/detail row. Append the trailing control without fixed widths.
 pub fn settings_row(label: &str, detail: &str, palette: NativePalette) -> Div {
-    div().w_full().flex().flex_wrap().items_center().justify_between().gap_3().py_2()
-        .child(div().flex().flex_col().gap_1().flex_grow(1.).min_w_0()
-            .child(div().text_color(rgb(palette.colors().text)).child(label.to_owned()))
+    div().w_full().min_w_0().flex().flex_wrap().items_center().justify_between().gap_3().py(px(5.))
+        .child(div().flex().flex_col().gap(px(3.)).flex_grow(1.).min_w_0()
+            .child(div().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.colors().text)).child(label.to_owned()))
             .when(!detail.is_empty(), |d| d.child(settings_hint(detail, palette))))
 }
 
 pub fn settings_hint(text: &str, palette: NativePalette) -> Div {
-    div().text_size(px(13.)).text_color(rgb(palette.colors().muted)).child(text.to_owned())
+    div().text_size(px(14.)).line_height(px(21.)).text_color(rgb(palette.colors().muted)).child(text.to_owned())
 }
 
 pub struct PanelGlass(pub fn(f32) -> AnyElement);

@@ -7,7 +7,8 @@ use gpui_base::{Button, input::{Input, InputAccessibility, InputEditorStyle, Inp
 mod dialogs;
 pub(super) mod visible_action;
 use visible_action::ClipAction;
-use crate::controls::{content_glass::{SurfaceLevel, surface}, primary_activation};
+use crate::controls::{ControlIcon, content_glass::{SurfaceLevel, surface}, paint_icon, primary_activation};
+use crate::theme::{DEEP_BLACK, GRAPHITE, SIGNAL_ORANGE, WHITE};
 
 use super::{NewDraftIntent, SidebarView, organizer::OrganizerPage, session_route, tree::{Row, Session, SessionFilter, SessionSort}};
 
@@ -17,8 +18,9 @@ const HEADER_CONTROL: f32 = 22.;
 const SEARCH_RADIUS: f32 = 5.;
 const ARCHIVE_COUNT_RADIUS: f32 = 8.;
 const WARM_HOVER: u32 = 0xb4a89c30;
-const WARM_INK: u32 = 0xd6cfc6;
-const WARM_MUTED: u32 = 0xbdb4a9;
+const TOOL_INK: u32 = 0xdcdcdc;
+const TOOL_MUTED: u32 = 0xbdbdbd;
+const TOOL_GAP: f32 = 6.;
 const FILTERS: [(SessionFilter, &str); 3] = [
     (SessionFilter::All, "全部"), (SessionFilter::Running, "运行中"), (SessionFilter::Idle, "空闲"),
 ];
@@ -226,14 +228,15 @@ impl SidebarView {
                 if !oneiron && !item.hovered && shown == 0. { item.measured = false; }
             }
         }
-        let mut hover = rgb(0xf4ede5);
+        let mut hover = rgb(WHITE);
         hover.a = if warm { shown } else { 0. };
         let mut fill = rgba(WARM_HOVER);
         fill.a *= shown;
-        let color = rgb(if forced { 0xffffff } else if warm { WARM_INK } else { 0xe8f4f5 });
+        let color = rgb(if forced { 0xffffff } else if warm { TOOL_INK } else { 0xe8f4f5 });
         Button::new(id.clone()).h(px(ROW)).min_w(px(0.)).rounded(px(5.))
             .px(px(6.)).text_size(px(14.)).justify_start().items_center()
-            .when(warm, |b| b.text_size(px(13.)).border_0())
+            .when(warm, |b| b.text_size(px(14.)).rounded(px(8.)).px(px(8.)).border_0()
+                .when(shown > 0., |b| b.bg(rgb(WHITE).opacity(0.11 * shown))))
             .text_color(color.blend(hover))
             .when(!oneiron && shown > 0., |b| b.bg(fill))
             .when_some(media_feedback, |b, (visible, animating)| {
@@ -251,7 +254,7 @@ impl SidebarView {
                 }, |_, _, _, _| {}).absolute().inset_0().size_full())
             })
             .when(forced || self.reduced && (warm || enabled), |b| b.hover(move |style| style.bg(
-                if forced { rgba(0xffffff30) } else if warm { rgba(0xb4a89c24) } else { rgba(WARM_HOVER) })))
+                if forced { rgba(0xffffff30) } else if warm { rgba(0xf5f5f51c) } else { rgba(WARM_HOVER) })))
             .when(animated, |b| b.on_hover(cx.listener(move |this, over: &bool, window, cx| {
                 if this.oneiron != oneiron || this.reduced || !this.running || !this.session_rows_enabled() { return; }
                 this.now = this.clock.advance(this.started.elapsed(), this.running);
@@ -349,7 +352,7 @@ impl SidebarView {
         let expanded = self.project.quick_open;
         let toggle = self.project_button("project-tools-toggle", "折叠或展开快捷操作", enabled, cx, |this, _, _| {
             this.project.quick_open = !this.project.quick_open;
-        }).aria_expanded(expanded).child(chevron(expanded));
+        }).aria_expanded(expanded).child(disclosure_mark(expanded, warm));
         if warm {
             // The two icon slots stay together if the project picker needs its own line.
             let compact = |b: Button| b.size(px(HEADER_CONTROL)).px(px(0.)).justify_center().in_scroll_clip();
@@ -363,7 +366,7 @@ impl SidebarView {
         use crate::glass_window::project_picker::OpenProjectPicker;
         let picker = if self.warm_project_tools() {
             self.project_control("project-picker-open".into(), enabled, cx)
-                .h(px(HEADER_CONTROL)).px(px(5.)).text_size(px(12.)).flex_none().whitespace_nowrap()
+                .h(px(HEADER_CONTROL)).px(px(5.)).text_size(px(13.)).flex_none().whitespace_nowrap()
                 .accessibility_label("项目…").child("项目…")
         } else {
             let palette = if self.forced_colors { crate::theme::NativePalette::Contrast } else { Default::default() };
@@ -419,8 +422,8 @@ impl SidebarView {
             editor.marked_text_range(window, cx).is_some()
         });
         let mut body = div().w_full().px(px(gutter)).flex_none().flex().flex_col()
-            .when(self.oneiron, |body| body.gap(px(if warm { 3. } else { 6. })).pb(px(10.)))
-            .text_color(rgb(if forced { 0xffffff } else if warm { WARM_MUTED } else { 0xbdcdd8 }));
+            .when(self.oneiron, |body| body.gap(px(TOOL_GAP)).pb(px(if warm { 4. } else { 10. })))
+            .text_color(rgb(if forced { 0xffffff } else if warm { TOOL_MUTED } else { 0xbdcdd8 }));
         let backend = self.tree.is_backend();
         if let Some(status) = self.project.catalog_notice.filter(|_| backend) {
             body = body.child(div().flex_none().px(px(6.)).py(px(4.))
@@ -428,7 +431,9 @@ impl SidebarView {
         }
         // Keep the same input Entity and key context when promoting search.
         if self.oneiron { body = body.child(self.render_project_search(enabled, cx)); }
-        if self.tree.can_new_draft() && (backend || self.project.quick_open) {
+        let show_actions = self.project.quick_open || (backend && !warm);
+        let mut shortcuts = None;
+        if self.tree.can_new_draft() && show_actions {
             let description = if backend { "新建会话" } else { "新建会话，仅内存" };
             let new = self.project_button("project-new-session", description, enabled, cx, |this, window, cx| {
                 this.create_project_draft(window, cx);
@@ -436,20 +441,22 @@ impl SidebarView {
                 .when(self.oneiron, |button| button.h(px(if warm { 32. } else { 40. }))
                     .px(px(if warm { 6. } else { 10. })).text_size(px(if warm { 14. } else { 15. }))
                     .font_weight(gpui::FontWeight::MEDIUM))
-                .when(warm, |button| button.bg(rgba(0x766c6234)))
-                .when(warm && backend, |button| button.min_w(px(95.)))
+                .when(warm, |button| button.min_w(px(94.)).justify_center()
+                    .relative().child(div().absolute().inset_0().rounded(px(8.)).bg(rgb(GRAPHITE).opacity(0.52))))
                 .child(project_icon(Mark::New, warm)).child(label("新建会话".into()));
             let mut actions = div().w_full().flex().items_center()
-                .when(self.oneiron, |row| row.gap(px(if warm { 3. } else { 6. })))
+                .when(self.oneiron, |row| row.gap(px(TOOL_GAP)))
                 .when(warm, |row| row.flex_wrap())
                 .child(new.in_scroll_clip());
             if backend {
                 let intent = self.organizer_intent(OrganizerPage::NewFolder);
                 let folder = self.project_button("project-new-folder", "新建文件夹", enabled && intent.is_some(), cx,
                     move |this, _, cx| { if let Some(intent) = &intent { this.emit_organizer(intent, cx); } });
-                actions = actions.child(folder.flex_none().child("新建文件夹").in_scroll_clip());
+                actions = actions.child(folder.flex_none()
+                    .when(warm, |b| b.px(px(6.)).gap(px(5.)).child(project_icon(Mark::Folder, true)))
+                    .child("新建文件夹").in_scroll_clip());
             }
-            body = body.child(actions);
+            if warm && backend { shortcuts = Some(actions); } else { body = body.child(actions); }
         }
         if !backend && self.project.quick_open {
             let count = self.tree.demo_archive_count();
@@ -475,18 +482,19 @@ impl SidebarView {
                 body.child(tools.in_scroll_clip()).child(archived.in_scroll_clip())
             };
         }
-        if backend {
+        let pending = if backend { self.archived_pending_count() } else { 0 };
+        if backend && (show_actions || pending > 0) {
             let intent = self.organizer_intent(OrganizerPage::Archive);
             let count = self.tree.archive_count();
-            let pending = self.archived_pending_count();
             let description = count.map_or_else(|| "归档".to_string(), |n| format!("归档，{n} 个会话"));
             let archived = self.project_button("project-archive", if pending == 0 { description } else { format!("{description}，{pending} 个会话有待处理请求") },
                 enabled && intent.is_some(), cx, move |this, _, cx| { if let Some(intent) = &intent { this.emit_organizer(intent, cx); } });
-            let archived = archived.w_full().gap(px(if warm { 5. } else { 8. }));
+            let archived = archived.when(!warm, |b| b.w_full()).gap(px(if warm { 5. } else { 8. }));
             let count = archive_count(count.map_or_else(|| "—".to_string(), |n| n.to_string()), self.oneiron, forced);
             let archived = if warm {
                 // Keep the name and count together; pending text may flow to a second line.
-                archived.h_auto().min_h(px(ROW)).py(px(3.)).flex_wrap()
+                archived.h_auto().min_h(px(ROW)).py(px(3.)).px(px(5.)).flex_wrap()
+                    .when(pending > 0, |b| b.w_full())
                     .child(div().flex_none().flex().items_center().gap(px(5.))
                         .child(project_icon(Mark::Archive, warm)).child("归档").child(count))
                     .when(pending > 0, |b| b.child(div().text_size(px(12.)).child(format!("待处理 {pending}"))))
@@ -494,7 +502,9 @@ impl SidebarView {
                 archived.child(project_icon(Mark::Archive, warm)).child("归档").child(count)
                     .when(pending > 0, |b| b.child(format!("待处理 {pending}")))
             };
-            body = body.child(archived.in_scroll_clip());
+            body = if let Some(actions) = shortcuts {
+                body.child(actions.child(archived.in_scroll_clip()))
+            } else { body.child(archived.in_scroll_clip()) };
         }
         if !self.oneiron { body = body.child(self.render_project_search(enabled, cx)); }
         if backend { body = body.child(self.render_session_list_controls(enabled, cx)); }
@@ -514,22 +524,27 @@ impl SidebarView {
         let favorite = self.project_button("project-favorites", "收藏", enabled, cx, |this, _, _| {
             this.project.favorites_open = !this.project.favorites_open;
         });
-        body.child(disclosure(favorite, "收藏".into(), open).in_scroll_clip())
+        let favorite = if warm {
+            favorite.w_full().h(px(34.)).gap(px(7.)).aria_expanded(open).font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(disclosure_mark(open, true)).child(project_icon(Mark::Star, true)).child("收藏")
+        } else { disclosure(favorite, "收藏".into(), open) };
+        body.child(favorite.in_scroll_clip())
             .when(open, |body| body.children(self.render_favorites(enabled, cx)))
     }
 
     fn render_project_search(&self, enabled: bool, cx: &App) -> gpui::Stateful<Div> {
         let warm = self.warm_project_tools();
-        let glass = !self.oneiron && !self.forced_colors;
+        let glass = !self.forced_colors;
+        let radius = if warm { 10. } else { SEARCH_RADIUS };
         let mut search = div().id("project-search").key_context("PionProjectSearch")
-            .h(px(if warm { 32. } else if self.oneiron { 40. } else { ROW })).flex_none().flex().items_center()
-            .px(px(if self.oneiron && !warm { 10. } else { 6. }))
-            .rounded(px(SEARCH_RADIUS)).when(self.forced_colors, |search| search.border_1().border_color(rgba(0xffffffff)))
-            .text_size(px(if warm { 13. } else { 14. })).min_w(px(0.))
-            .gap(px(if warm { 5. } else if self.oneiron { 8. } else { 7. })).overflow_hidden()
-            .when(glass, |search| search.relative().child(surface(SurfaceLevel::Raised, SEARCH_RADIUS)))
-            .when(!glass, |search| search.bg(if warm { rgba(0x302d293c) }
-                else if self.oneiron { rgba(0x302b252e) } else { rgba(0x000000ff) }))
+            .h(px(if warm { 38. } else if self.oneiron { 40. } else { ROW })).flex_none().flex().items_center()
+            .px(px(if self.oneiron { 10. } else { 6. }))
+            .rounded(px(radius)).when(self.forced_colors, |search| search.border_1().border_color(rgba(0xffffffff)))
+            .text_size(px(14.)).min_w(px(0.))
+            .gap(px(if self.oneiron { 8. } else { 7. })).overflow_hidden()
+            .when(glass, |search| search.relative().child(surface(SurfaceLevel::Raised, radius)))
+            .when(warm, |search| search.bg(rgb(DEEP_BLACK).opacity(0.38)))
+            .when(!glass, |search| search.bg(if self.oneiron { rgba(0x302b252e) } else { rgba(0x000000ff) }))
             .child(project_icon(Mark::Search, warm));
         if enabled {
             search = search.child(div().flex_1().min_w(px(0.)).child(Input::new(&self.project.input)));
@@ -552,8 +567,10 @@ impl SidebarView {
         });
         let warm = self.warm_project_tools();
         let trigger = if warm {
-            trigger.w_full().h_auto().min_h(px(ROW)).py(px(4.)).gap(px(5.)).aria_expanded(open)
-                .child(div().flex_1().min_w_0().whitespace_normal().child(summary)).child(chevron(open))
+            trigger.w_full().h_auto().min_h(px(ROW)).py(px(4.)).gap(px(7.)).aria_expanded(open)
+                .child(project_icon(Mark::Filter, true))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(format!("{filter_label} · {sort_label}")))
+                .child(disclosure_mark(open, true))
         } else {
             disclosure(trigger, summary.into(), open)
         };
@@ -566,23 +583,26 @@ impl SidebarView {
                 .child(self.project_button("project-catalog-refresh", "刷新项目与会话目录", enabled && can_refresh, cx,
                     |this, _, _| {
                         if this.project.catalog_refresh_enabled { this.project.catalog_refresh_requested = true; }
-                    }).flex_none().child("刷新").in_scroll_clip()))
+                    }).flex_none().when(warm, |b| b.gap(px(5.)).child(project_icon(Mark::Refresh, true)))
+                        .child("刷新").in_scroll_clip()))
         } else {
             controls.child(trigger.in_scroll_clip())
         };
         if open {
-            let choices = || div().flex().flex_wrap().when(warm, |row| row.gap(px(2.)));
+            let choices = || div().flex().flex_wrap().when(warm, |row| row.gap(px(4.)));
+            let option = |b: Button, selected| b.aria_selected(selected)
+                .when(selected && warm, |b| b.font_weight(gpui::FontWeight::SEMIBOLD)
+                    .relative().child(div().absolute().inset_0().rounded(px(8.)).bg(rgb(WHITE).opacity(0.12))))
+                .when(selected && !warm, |b| b.underline());
             let mut filters = choices();
             for (index, (value, text)) in FILTERS.into_iter().enumerate() {
-                filters = filters.child(self.project_button(("session-filter", index), text, enabled, cx,
-                    move |this, _, _| this.tree.set_filter(value))
-                    .aria_selected(filter == value).when(filter == value, |b| b.underline()).child(text).in_scroll_clip());
+                filters = filters.child(option(self.project_button(("session-filter", index), text, enabled, cx,
+                    move |this, _, _| this.tree.set_filter(value)), filter == value).child(text).in_scroll_clip());
             }
             let mut sorts = choices();
             for (index, (value, text)) in SORTS.into_iter().enumerate() {
-                sorts = sorts.child(self.project_button(("session-sort", index), text, enabled, cx,
-                    move |this, _, _| this.tree.set_sort(value))
-                    .aria_selected(sort == value).when(sort == value, |b| b.underline()).child(text).in_scroll_clip());
+                sorts = sorts.child(option(self.project_button(("session-sort", index), text, enabled, cx,
+                    move |this, _, _| this.tree.set_sort(value)), sort == value).child(text).in_scroll_clip());
             }
             controls = controls.child(note("按运行状态筛选")).child(filters)
                 .child(note("排列当前分组内的会话")).child(sorts);
@@ -642,7 +662,10 @@ impl SidebarView {
                         && this.tree.session(&key).is_some_and(|s| s.matches(&this.project.query)) {
                         this.request_session_chat(&key);
                     }
-                }).w_full().aria_selected(selected).when(selected, |b| b.underline()).child(label(title.into()));
+                }).w_full().aria_selected(selected)
+                .when(self.warm_project_tools(), |b| b.pl(px(25.)).gap(px(8.))
+                    .child(div().flex_none().size(px(5.)).rounded_full().bg(rgb(if selected { SIGNAL_ORANGE } else { TOOL_MUTED }))))
+                .when(selected, |b| b.underline()).child(label(title.into()));
             list = Some(list.unwrap_or_else(section).child(open.in_scroll_clip()));
         }
         list.or_else(|| (!self.tree.is_backend()).then(|| section().child(note(if self.project.query.is_empty() {
@@ -652,18 +675,20 @@ impl SidebarView {
 }
 
 fn search_editor_style(forced: bool, warm: bool) -> InputEditorStyle {
-    let foreground = rgb(if forced { 0xffffff } else if warm { WARM_INK } else { 0xe8f4f5 }).into();
+    let foreground = rgb(if forced { 0xffffff } else if warm { WHITE } else { 0xe8f4f5 }).into();
     InputEditorStyle {
         foreground, caret: foreground,
-        muted_foreground: rgb(if forced { 0xffffff } else if warm { WARM_MUTED } else { 0xb6c8d4 }).into(),
-        selection: rgb(if forced { 0x005fcc } else if warm { 0x655e56 } else { 0x496d80 }).into(),
+        muted_foreground: rgb(if forced { 0xffffff } else if warm { TOOL_MUTED } else { 0xb6c8d4 }).into(),
+        selection: rgb(if forced { 0x005fcc } else if warm { 0x555555 } else { 0x496d80 }).into(),
         ..Default::default()
     }
 }
 
 fn archive_count(count: String, oneiron: bool, forced: bool) -> Div {
     let count = div().text_size(px(12.)).child(count);
-    if oneiron && !forced { return count.text_color(rgb(WARM_MUTED)); }
+    if oneiron && !forced {
+        return count.rounded(px(ARCHIVE_COUNT_RADIUS)).px(px(5.)).text_color(rgb(WHITE)).bg(rgb(GRAPHITE).opacity(0.6));
+    }
     count.rounded(px(ARCHIVE_COUNT_RADIUS)).px(px(5.))
         .when(oneiron, |count| count.bg(rgba(0xb9a28b20)))
         .when(!oneiron && forced, |count| count.bg(rgba(0xffffff30)))
@@ -676,11 +701,19 @@ fn disclosure(button: Button, text: SharedString, open: bool) -> Button {
     button.w_full().gap(px(8.)).aria_expanded(open).child(label(text).flex_1()).child(chevron(open))
 }
 
-#[derive(Clone,Copy)]
-enum Mark { New, Tools, Archive, Search }
+fn disclosure_mark(open: bool, styled: bool) -> gpui::AnyElement {
+    if !styled { return chevron(open).into_any_element(); }
+    gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let angle = if open { 0. } else { -std::f32::consts::FRAC_PI_2 };
+        paint_icon(ControlIcon::ChevronDown, bounds, angle, [0.85; 2], window);
+    }).size(px(16.)).flex_none().into_any_element()
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Mark { New, Tools, Archive, Search, Project, Branch, Folder, Star, Filter, Refresh }
 
 /// Thin foreground marks on the existing sidebar surface. No new lamp or asset.
-fn project_icon(mark: Mark, warm: bool) -> impl IntoElement {
+pub(super) fn project_icon(mark: Mark, warm: bool) -> impl IntoElement {
     gpui::canvas(|_,_,_|(),move |b,_,window,_| {
         let p=|x:f32,y:f32| gpui::point(b.left()+px(x),b.top()+px(y));
         let mut path=gpui::PathBuilder::stroke(px(1.15));
@@ -689,13 +722,48 @@ fn project_icon(mark: Mark, warm: bool) -> impl IntoElement {
             for &(x,y) in &points[1..] { path.line_to(p(x,y)); }
         };
         match mark {
+            Mark::Project => {
+                for (x, y) in [(1.5, 1.5), (9.5, 1.5), (1.5, 9.5), (9.5, 9.5)] {
+                    line(&[(x, y), (x+5., y), (x+5., y+5.), (x, y+5.), (x, y)]);
+                }
+            }
+            Mark::Branch => {
+                line(&[(4., 1.5), (4., 10.5)]);
+                line(&[(4., 10.5), (5., 8.), (7., 7.), (10., 7.), (12., 5.5)]);
+                for (x, y) in [(4., 12.4), (12., 3.6)] {
+                    path.move_to(p(x + 1.9, y));
+                    for i in 1..=16 {
+                        let a = std::f32::consts::TAU * i as f32 / 16.;
+                        path.line_to(p(x + 1.9 * a.cos(), y + 1.9 * a.sin()));
+                    }
+                }
+            }
+            Mark::Folder => line(&[(1.5, 3.), (6., 3.), (8., 5.), (14.5, 5.), (14.5, 13.), (1.5, 13.), (1.5, 3.)]),
+            Mark::Star => line(&[(8., 1.2), (10.1, 5.5), (15., 6.2), (11.5, 9.6), (12.3, 14.4),
+                (8., 12.1), (3.7, 14.4), (4.5, 9.6), (1., 6.2), (5.9, 5.5), (8., 1.2)]),
+            Mark::Filter => {
+                line(&[(1., 4.), (15., 4.)]); line(&[(3.5, 8.), (12.5, 8.)]); line(&[(6., 12.), (10., 12.)]);
+            }
+            Mark::Refresh => {
+                line(&[(14., 1.5), (14., 6.), (9.5, 6.)]);
+                path.move_to(p(14., 6.));
+                for i in 0..=24 {
+                    let a = -0.48 - 5.4 * i as f32 / 24.;
+                    path.line_to(p(8. + 6. * a.cos(), 8. + 6. * a.sin()));
+                }
+            }
             Mark::New=>{line(&[(1.5,2.),(14.,2.),(14.,11.),(6.,11.),(2.,14.),(2.,2.)]);line(&[(5.,6.5),(10.5,6.5)]);line(&[(7.75,4.),(7.75,9.)]);}
             Mark::Archive=>{line(&[(1.5,3.),(14.5,3.),(14.5,6.),(1.5,6.),(1.5,3.)]);line(&[(3.,6.),(3.,13.5),(13.,13.5),(13.,6.)]);line(&[(6.,8.5),(10.,8.5)]);}
             Mark::Tools=>line(&[(13.,1.5),(10.,4.5),(11.5,6.),(14.5,3.),(14.,7.),(11.5,8.5),(9.,8.2),(4.,14.),(2.,13.8),(1.7,12.),(7.5,6.6),(7.3,4.),(9.,2.),(13.,1.5)]),
             Mark::Search=>{line(&[(10.,10.),(14.,14.)]); path.move_to(p(11.5,6.7));
                 for i in 1..=24 { let a=std::f32::consts::TAU*i as f32/24.; path.line_to(p(6.7+4.8*a.cos(),6.7+4.8*a.sin())); }}
         }
-        if let Ok(path)=path.build() { window.paint_path(path, rgb(if warm { WARM_MUTED } else { 0xeff5f8 })); }
+        let ink = if !warm { 0xeff5f8 } else { match mark {
+            Mark::Project | Mark::Star | Mark::New => SIGNAL_ORANGE,
+            Mark::Branch | Mark::Search => WHITE,
+            _ => TOOL_MUTED,
+        }};
+        if let Ok(path) = path.build() { window.paint_path(path, rgb(ink)); }
     }).size(px(16.)).flex_none()
 }
 
@@ -705,4 +773,39 @@ fn label(text: SharedString) -> Div { div().min_w(px(0.)).truncate().child(text)
 
 fn note(text: impl Into<SharedString>) -> Div {
     div().h(px(ROW)).flex_none().px(px(6.)).flex().items_center().text_size(px(13.)).child(label(text.into()))
+}
+
+#[test]
+fn oneiron_shortcuts_wrap_then_collapse_without_replacing_search() {
+    use gpui::{WindowBounds, WindowOptions, bounds, point, size};
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let mut deltas = Vec::new();
+        for width in [1000., 365.] {
+            let handle = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(width), px(720.))))),
+                ..Default::default()
+            }, |win, cx| cx.new(|cx| {
+                let mut view = SidebarView::new(win, cx, Default::default(), false);
+                view.start_in_sessions();
+                view.set_shell_style(true, 0., cx);
+                view.set_backend_sessions("/fixture", super::benchmark::catalog(20));
+                view.set_backend_interactive(true);
+                view.sync_project_catalog_notice(None, true);
+                view
+            })).unwrap();
+            let view = handle.read(cx).unwrap();
+            let input = view.project.input.clone();
+            let scroll = view.session_scroll.native();
+            let expanded = scroll.max_offset().y;
+            handle.update(cx, |view, _, cx| { view.project.quick_open = false; cx.notify(); }).unwrap();
+            cx.update_window(handle.into(), |_, win, cx| { win.refresh(); win.draw(cx).clear(cx); }).unwrap();
+            let view = handle.read(cx).unwrap();
+            assert_eq!(view.project.input, input);
+            assert!(view.project.favorites_open);
+            deltas.push(expanded - scroll.max_offset().y);
+        }
+        assert!(deltas[0] >= px(ROW) && deltas[1] > deltas[0], "{deltas:?}");
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
 }

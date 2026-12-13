@@ -3,7 +3,7 @@
 /// Match Node's absolute lexical cwd identity without resolving symlink aliases.
 pub fn normalize_cwd(cwd: &str) -> Option<String> {
     use std::path::{Component, Path, PathBuf};
-    if cwd.contains('\0') || cwd.encode_utf16().count() > 4096 || !Path::new(cwd).is_absolute() { return None; }
+    if cwd.contains('\0') || !Path::new(cwd).is_absolute() { return None; }
     let mut normalized = PathBuf::new();
     for part in Path::new(cwd).components() {
         match part {
@@ -27,7 +27,7 @@ mod tests {
         assert_eq!(normalize_cwd("/../../"), Some("/".into()));
         assert!(normalize_cwd("relative").is_none());
         assert!(normalize_cwd("/bad\0cwd").is_none());
-        assert!(normalize_cwd(&format!("/{}", "a".repeat(4096))).is_none());
+        assert!(valid_cwd(&format!("/{}work", "dir/".repeat(1024))));
         assert!(valid_cwd("/fixture/alias"));
         assert!(!valid_cwd("/fixture/./alias"));
     }

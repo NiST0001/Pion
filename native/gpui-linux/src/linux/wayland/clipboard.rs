@@ -3,7 +3,6 @@ use std::{
     fs::File,
     io::{ErrorKind, Read, Write},
     os::fd::{AsRawFd, BorrowedFd, OwnedFd},
-    rc::Rc,
 };
 
 use calloop::{LoopHandle, PostAction};
@@ -37,7 +36,7 @@ pub(crate) struct Clipboard {
     // External clipboard
     cached_read: Option<ClipboardItem>,
     current_offer: Option<DataOffer<WlDataOffer>>,
-    composer_offer_epoch: Rc<()>,
+    composer_offer_epoch: (smol::channel::Sender<()>, smol::channel::Receiver<()>),
     cached_primary_read: Option<ClipboardItem>,
     current_primary_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>,
 }
@@ -152,7 +151,7 @@ impl Clipboard {
 
             cached_read: None,
             current_offer: None,
-            composer_offer_epoch: Rc::new(()),
+            composer_offer_epoch: smol::channel::bounded(1),
             cached_primary_read: None,
             current_primary_offer: None,
         }
@@ -173,7 +172,8 @@ impl Clipboard {
     }
 
     pub(super) fn invalidate_composer_offer(&mut self) {
-        self.composer_offer_epoch = Rc::new(());
+        // Dropping the old sender also wakes a read waiting for the offer's FD.
+        self.composer_offer_epoch = smol::channel::bounded(1);
     }
 
     pub fn set_primary_offer(&mut self, data_offer: Option<DataOffer<ZwpPrimarySelectionOfferV1>>) {

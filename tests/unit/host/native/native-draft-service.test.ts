@@ -24,9 +24,9 @@ function fixture(snapshot: NativeDraftSnapshot | null = null) {
   const textReferences = new NativeTextReferenceStore(owner)
   const store: NativeDraftServicePorts['store'] = {
     load: vi.fn(async (k, g) => { g(); return { key: k, revision: 0, present: snapshot !== null, snapshot } }),
-    save: vi.fn(async (p, resolve, g) => { g(); resolve(JSON.parse(p as string), g); return { key: JSON.parse(p as string).key, revision: 1, present: true } }),
-    clear: vi.fn(async (p, g) => { g(); return { key: JSON.parse(p as string).key, revision: 1, present: false } }),
-    discardLocal: vi.fn(async (p, g) => { g(); const { key, expectedRevision } = JSON.parse(p as string); return { key, revision: expectedRevision + 1, present: false } }),
+    save: vi.fn(async (p, resolve, g) => { g(); resolve(p, g); return { key: p.key, revision: 1, present: true } }),
+    clear: vi.fn(async (p, g) => { g(); return { key: p.key, revision: 1, present: false } }),
+    discardLocal: vi.fn(async (p, g) => { g(); return { key: p.key, revision: p.expectedRevision + 1, present: false } }),
     list: vi.fn(async g => { g(); return [{ key: key(), revision: 0, present: false }] }),
     hasPending: () => false
   }
@@ -58,11 +58,13 @@ describe('native draft owner-bound composition', () => {
     let finish!: () => void
     vi.mocked(f.store.discardLocal).mockImplementationOnce((params, guard) => new Promise(resolve => {
       guard()
-      expect(JSON.parse(params as string)).toEqual({ key: cold, expectedRevision: 4 })
+      expect(params).toEqual({ key: cold, expectedRevision: 4 })
       finish = () => { guard(); resolve({ key: cold, revision: 5, present: false }) }
     }))
     const pending = f.service.execute('drafts.discardLocal', raw({ key: cold, expectedRevision: 4 }))
     expect(f.service.hasPending()).toBe(true)
+    const rewind = f.service.captureRewindSource(a, key(), 0)
+    expect(rewind).not.toThrow()
     await expect(f.service.execute('drafts.discardLocal', raw({ key: cold, expectedRevision: 4 }))).rejects.toThrow()
     await expect(f.service.execute('drafts.save', save())).resolves.toMatchObject({ key: key(), present: true })
     finish()
@@ -74,6 +76,17 @@ describe('native draft owner-bound composition', () => {
     expect(f.store.load).toHaveBeenCalledTimes(1)
     await expect(f.service.execute('drafts.discardLocal', raw({ key: key(), expectedRevision: 1 }))).rejects.toThrow()
   })
+  it('holds rewind only for work on its exact draft and retires the old revision after save', async () => {
+    const f = fixture()
+    f.choose(a)
+    await f.service.execute('drafts.load', raw({ target: a, key: key() }))
+    const check = f.service.captureRewindSource(a, key(), 0)
+    const writing = f.service.execute('drafts.save', save())
+    expect(check).toThrow()
+    await writing
+    expect(check).toThrow()
+    expect(f.service.captureRewindSource(a, key(), 1)).not.toThrow()
+  })
   it('needs discard provenance and leaves zero-CAS absence and latest CAS to the real Store', async () => {
     const f = fixture()
     const root = await mkdtemp(join(tmpdir(), 'pion-draft-service-'))
@@ -83,7 +96,7 @@ describe('native draft owner-bound composition', () => {
     const cold = key({ ...a, sessionPath: null, sessionId: null })
     const blank = { ...cold, localDraftId: '22222222-2222-4222-8222-222222222222' }
     const discard = (k: NativeDraftKey, expectedRevision: number) => f.service.execute('drafts.discardLocal', raw({ key: k, expectedRevision }))
-    const seed = (cas: number) => store.save(raw({ key: cold, expectedRevision: cas, text: 'saved', attachmentIds: [], referenceIds: [] }),
+    const seed = (cas: number) => store.save({ key: cold, expectedRevision: cas, text: 'saved', attachmentIds: [], referenceIds: [] },
       () => ({ attachments: [], references: [] }), () => {})
     try {
       await expect(discard(blank, 0)).resolves.toEqual({ key: blank, revision: 0, present: false })
@@ -130,7 +143,7 @@ describe('native draft owner-bound composition', () => {
 
   it('pages full long-path metadata and admits discard only after that page has returned', async () => {
     const f = fixture()
-    const rows: NativeDraftWriteReceipt[] = Array.from({ length: 90 }, (_, i) => ({
+    const rows: NativeDraftWriteReceipt[] = Array.from({ length: 160 }, (_, i) => ({
       key: { ...key(), cwd: `/${'界'.repeat(1300)}/${i}`, sessionPath: `/${'路'.repeat(1300)}/${i}` }, revision: i, present: true
     }))
     rows[rows.length - 1].key = key({ ...a, sessionPath: null, sessionId: null })
@@ -160,12 +173,12 @@ describe('native draft owner-bound composition', () => {
     await expect(f.service.execute('drafts.discardLocal', discard)).resolves.toEqual({ key: cold.key, revision: cold.revision + 1, present: false })
   })
 
-  it('requires exact cursor syntax and retires old cursors on a fresh list or owner', async () => {
-    for (const params of [{}, { cursor: null }, { cursor: '1' }, { cursor: 'draft-list-11111111-1111-4111-8111-111111111111', offset: 1 }]) {
+  it('uses only the cursor token and retires old cursors on a fresh list or owner', async () => {
+    for (const params of [{}, { cursor: null }, { cursor: '1' }]) {
       expect(() => parseNativeDraftListParams(raw(params))).toThrow()
     }
     const f = fixture()
-    const rows: NativeDraftWriteReceipt[] = Array.from({ length: 50 }, (_, i) => ({
+    const rows: NativeDraftWriteReceipt[] = Array.from({ length: 300 }, (_, i) => ({
       key: { ...key(), cwd: `/${'x'.repeat(3900)}/${i}` }, revision: 0, present: true
     }))
     vi.mocked(f.store.list).mockResolvedValue(rows)
@@ -265,8 +278,7 @@ describe('native draft owner-bound composition', () => {
     await f.service.execute('drafts.load', raw({ target: a, key: key() }))
     const fresh = { ...a, selectionRevision: 3 }
     vi.mocked(f.store.save).mockImplementation(async (p, resolve, guard) => {
-      const params = JSON.parse(p as string)
-      resolve(params, guard)
+      resolve(p, guard)
       // Model the positive rename followed by the original source guard retiring.
       f.choose(b); f.choose(fresh)
       vi.mocked(f.store.load).mockImplementation(async (k, g) => {
@@ -372,7 +384,7 @@ describe('native draft owner-bound composition', () => {
     const gate = new Promise<void>(resolve => { release = resolve })
     vi.mocked(f.store.clear).mockImplementationOnce(async (params, guard) => {
       guard()
-      expect(JSON.parse(params as string)).toEqual({ key: originalKey, expectedRevision: 7 })
+      expect(params).toEqual({ key: originalKey, expectedRevision: 7 })
       await gate
       guard()
       return { key: originalKey, revision: 8, present: false }
@@ -437,7 +449,7 @@ describe('native draft owner-bound composition', () => {
     const gate = new Promise<void>(resolve => { release = resolve })
     vi.mocked(f.store.clear).mockImplementation(async (p, guard) => {
       await gate; guard()
-      return { key: JSON.parse(p as string).key, revision: 1, present: false }
+      return { key: p.key, revision: 1, present: false }
     })
     const clearing = f.service.execute('drafts.clear', raw({ target: fresh, key: key(), expectedRevision: 0 }))
     await f.service.execute('drafts.load', raw({ target: fresh, key: key() }))
@@ -477,7 +489,7 @@ describe('native draft owner-bound composition', () => {
     vi.spyOn(f.textReferences, 'restore').mockImplementation(() => { throw new Error('reference restore') })
     await expect(f.service.execute('drafts.load', raw({ target: a, key: key() }))).rejects.toThrow('reference restore')
     expect(release).toHaveBeenCalledOnce()
-    const released = JSON.parse(release.mock.calls[0][1] as string).ids
+    const { ids: released } = release.mock.calls[0][1] as { ids: string[] }
     expect(() => f.attachments.snapshot(f.owner, released, a, () => {})).toThrow()
     const large = fixture({ ...snapshot, text: 'x'.repeat(64 * 1024 + 1) })
     large.choose(a)

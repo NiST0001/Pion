@@ -53,7 +53,7 @@ it('waits for an explicit choice and returns the original answer', async () => {
 
 it.each([
   { name: 'custom text', answer: '  macOS\nwith Linux  ', expected: 'macOS\nwith Linux', truncated: false },
-  { name: 'long custom text', answer: 'a'.repeat(9000), expected: 'a'.repeat(8000), truncated: true }
+  { name: 'long custom text', answer: 'a'.repeat(9000), expected: 'a'.repeat(9000), truncated: false }
 ])('decodes $name from the original select without opening another dialog', async ({ answer, expected, truncated }) => {
   const { ui, ctx } = context()
   const encoded = encodeQuestionCustomAnswer(answer)
@@ -99,15 +99,17 @@ it('never treats cancellation, headless execution or abort as consent', async ()
   expect((await askUserTool.execute('q', { question }, controller.signal, undefined, ctx)).details).toMatchObject({ status: 'aborted' })
 })
 
-it('checks abort between dialogs and marks long answers as truncated', async () => {
+it('checks abort between dialogs and preserves the full Unicode answer in the tool result', async () => {
   const { ui, ctx } = context()
   const controller = new AbortController()
   ui.select.mockImplementation(async () => { controller.abort(); return '自定义回答…' })
   await askUserTool.execute('q', { question, options: ['A', 'B'] }, controller.signal, undefined, ctx)
   expect(ui.input).not.toHaveBeenCalled()
-  ui.input.mockResolvedValue('a'.repeat(9000))
+  const answer = 'a'.repeat(7999) + '🙂尾部'
+  ui.input.mockResolvedValue(answer)
   const result = await askUserTool.execute('q2', { question }, undefined, undefined, ctx)
-  expect(result.details).toMatchObject({ truncated: true, answer: 'a'.repeat(8000) })
+  expect(result.details).toMatchObject({ truncated: false, answer })
+  expect(result.content).toEqual([{ type: 'text', text: JSON.stringify({ question, answer, truncated: false }) }])
 })
 
 it('captures settings once and preserves the question deadline across custom-answer dialogs', async () => {

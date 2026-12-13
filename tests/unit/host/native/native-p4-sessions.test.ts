@@ -184,7 +184,7 @@ describe('native P4 source session leases', () => {
       store: { checkRewindEmpty, commitRewind, rewindStatus: async () => ({ phase: 'none' }),
         recoverRewind: async () => { throw new Error('unexpected recovery') } },
       assertOwner: ctx.assertCurrent, selection: () => selection, captureDraft,
-      assertMedia: (_target, _snapshot, guard) => guard() })
+      assertMedia: ctx.assertCurrent })
     const f = sourceFixture(rewind)
     const business = createNativeBusinessService({ domains: [f.domain], ownerId: ctx.ownerId,
       assertCurrent: ctx.assertCurrent, assertTarget: conversation.assertSelected })

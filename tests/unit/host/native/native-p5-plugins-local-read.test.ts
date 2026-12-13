@@ -16,7 +16,7 @@ function fixture(cached = false) {
   const domain = createNativeP5PluginsDomain({ manager, scope: { kind: 'agent-user', id: 'fixture', label: 'Fixture' }, mutationAvailable: true, ownerGuard() {} })
   const call = (operation: string, input: unknown) => {
     const context: NativeBusinessContext = { target: null, ownerId: 1, intentRevision: ++intent, assertCurrent() {} }
-    return domain.execute(operation, domain.parse(operation, input), context) as Promise<any>
+    return domain.execute(operation, input, context) as Promise<any>
   }
   return { manager, call }
 }
@@ -64,8 +64,7 @@ describe('plugin local page admission', () => {
     const { manager, call } = fixture(true)
     await call('installed', { offset: 0, limit: 8, snapshotId: null })
     manager.getInstalled.mockRejectedValueOnce(new Error('private local read failure'))
-    const confirmation = await call('prepare', { action: 'install', source: row.source })
-    expect((await call('apply', { ticket: confirmation.ticket, confirmed: true })).state).toBe('succeeded')
+    expect(await call('prepare', { action: 'install', source: row.source })).toMatchObject({ kind: 'mutation', state: 'succeeded' })
     expect((await call('snapshot', {})).installedState).toMatchObject({ state: 'error', total: 1 })
     expect(manager.install).toHaveBeenCalledOnce()
     expect(manager.getInstalled).toHaveBeenCalledTimes(2)

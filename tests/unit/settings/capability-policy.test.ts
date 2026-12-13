@@ -433,7 +433,7 @@ it('keeps real SDK MCP active through genuine command-context getters and duplic
   const ctx = runner.createCommandContext()
   expect(Object.getOwnPropertyDescriptor(ctx, 'mode')?.get).toEqual(expect.any(Function))
   expect(Object.getOwnPropertyDescriptor(ctx, 'ui')?.get).toEqual(expect.any(Function))
-  const observer = createMcpStatusObserver({ createContext: () => ctx, slot: { busy: false } })
+  const observer = createMcpStatusObserver({ createContext: () => ctx })
   const barrier = createPionNativeMcpCloseBarrier()
   const entry = createPionNativeExtensions(observer, { loadConfig, registrations, closeBarrier: barrier })[2]
   const pi = { on: (name: string, handler: (...args: unknown[]) => unknown) => {

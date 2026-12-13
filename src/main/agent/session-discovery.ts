@@ -150,6 +150,14 @@ export class SessionDiscovery {
   }
 }
 
+/** Same header identity for discovery and single-row favorites. */
+export function sessionDiscoveryHeader(entry: RecordValue) {
+  if (entry.type !== 'session' || !text(entry.id) || !text(entry.cwd) || !text(entry.timestamp)) throw new SessionDiscoveryError()
+  const time = Date.parse(entry.timestamp)
+  if (!validTime(time)) throw new SessionDiscoveryError()
+  return { id: entry.id, projectCwd: resolve(entry.cwd), time }
+}
+
 /** Retain only the current physical line and the bounded sidebar preview. */
 async function readMetadata(handle: FileHandle, path: string, yieldRead: () => Promise<void>): Promise<SessionMeta> {
   let meta: SessionMeta | undefined
@@ -160,10 +168,9 @@ async function readMetadata(handle: FileHandle, path: string, yieldRead: () => P
     const entry = new MetadataLine(line).project(preview === undefined)
     tokens.consume(entry)
     if (!meta) {
-      if (entry.type !== 'session' || !text(entry.id) || !text(entry.cwd) || !text(entry.timestamp)) throw new SessionDiscoveryError()
-      headerTime = Date.parse(entry.timestamp)
-      if (!validTime(headerTime)) throw new SessionDiscoveryError()
-      meta = { projectCwd: resolve(entry.cwd), path, id: entry.id, timestamp: new Date(headerTime).toISOString(),
+      const header = sessionDiscoveryHeader(entry)
+      headerTime = header.time
+      meta = { projectCwd: header.projectCwd, path, id: header.id, timestamp: new Date(headerTime).toISOString(),
         mtime: headerTime, preview: '(no messages)', messageCount: 0 }
       return
     }

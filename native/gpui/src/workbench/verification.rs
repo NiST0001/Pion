@@ -37,8 +37,8 @@ pub struct VerificationPanel {
     display_dirty: bool,
 }
 impl EventEmitter<BusinessRequest> for VerificationPanel {}
-fn bounded(value: &Value, max: usize) -> Option<String> {
-    value.as_str().filter(|s| s.len() <= max && !s.contains('\0')).map(str::to_owned)
+fn text(value: &Value) -> Option<String> {
+    value.as_str().filter(|s| !s.contains('\0')).map(str::to_owned)
 }
 fn belongs(value: &Value, target: &ConversationTarget) -> bool {
     value["cwd"].as_str() == Some(target.cwd.as_str()) && target.session_path.as_deref()
@@ -46,29 +46,26 @@ fn belongs(value: &Value, target: &ConversationTarget) -> bool {
 }
 fn row(value: &Value, target: &ConversationTarget) -> Option<Row> {
     if !belongs(value, target) { return None; }
-    let id = bounded(&value["id"], 256).filter(|s| !s.trim().is_empty())?;
+    let id = text(&value["id"]).filter(|s| !s.trim().is_empty())?;
     let revision = value["revision"].as_u64().filter(|n| *n <= 9_007_199_254_740_991)?;
-    let state = bounded(&value["state"], 64)?;
+    let state = text(&value["state"])?;
     if !matches!(state.as_str(), "queued" | "running" | "passed" | "failed" | "cancelled" | "interrupted" | "infrastructure-error") { return None; }
-    let entries = value["steps"].as_array().filter(|entries| entries.len() <= 256)?;
+    let entries = value["steps"].as_array()?;
     let mut stages = Vec::new();
     let mut output = Vec::new();
     for entry in entries {
-        let label = bounded(&entry["label"], 4096)?;
-        let phase = bounded(&entry["state"], 64)?;
+        let label = text(&entry["label"])?;
+        let phase = text(&entry["state"])?;
         stages.push(format!("{label} · {phase}"));
         if let Some(code) = entry["exitCode"].as_i64() { stages.push(format!("退出码 · {code}")); }
-        if let Some(error) = entry.get("error") { stages.push(bounded(error, 65536)?); }
+        if let Some(error) = entry.get("error") { stages.push(text(error)?); }
         if let Some(tail) = entry["outputTail"].as_str() {
-            // Service retains 16,000 UTF-16 units. Keep a separate UTF-8 bound.
-            let mut end = tail.len().min(64_000);
-            while !tail.is_char_boundary(end) { end -= 1; }
-            output.push(Output { label, tail: tail[..end].chars().filter(|c| !c.is_control() || matches!(*c, '\n' | '\t')).collect(),
-                truncated: end < tail.len() || entry["outputTruncated"].as_bool() == Some(true) });
+            output.push(Output { label, tail: tail.chars().filter(|c| !c.is_control() || matches!(*c, '\n' | '\t')).collect(),
+                truncated: entry["outputTruncated"].as_bool() == Some(true) });
         }
     }
-    let error = match value.get("error") { Some(error) => Some(bounded(error, 65536)?), None => None };
-    let repair_prompt = value["repairPrompt"].as_str().filter(|s| s.len() <= 65_536 && !s.is_empty())
+    let error = match value.get("error") { Some(error) => Some(text(error)?), None => None };
+    let repair_prompt = value["repairPrompt"].as_str().filter(|s| !s.is_empty())
         .map(|s| s.chars().filter(|c| !c.is_control() || matches!(*c, '\n' | '\t')).collect());
     Some(Row { id, revision, created_at: value["createdAt"].as_u64(), state, stages, error, output, repair_prompt })
 }
@@ -171,7 +168,7 @@ impl VerificationPanel {
                 self.policy = Some(policy); true
             } else { false },
             "verification.repair" => {
-                if let Some(id) = bounded(&payload["repairRunId"], 256).filter(|id| !id.trim().is_empty()) {
+                if let Some(id) = text(&payload["repairRunId"]).filter(|id| !id.trim().is_empty()) {
                     self.notice = format!("已提交修复请求 · {id}；会话保留实际运行状态，可在对话中停止");
                     cx.notify(); return;
                 }
@@ -209,18 +206,16 @@ impl VerificationPanel {
 
 fn project_plan(plan: &Value, cwd: &str) -> Option<Vec<String>> {
     if plan["cwd"].as_str() != Some(cwd) { return None; }
-    let steps = plan["steps"].as_array().filter(|steps| steps.len() <= 256)?;
-    let mut lines: Vec<_> = steps.iter().map(|step| bounded(&step["label"], 4096)).collect::<Option<_>>()?;
+    let steps = plan["steps"].as_array()?;
+    let mut lines: Vec<_> = steps.iter().map(|step| text(&step["label"])).collect::<Option<_>>()?;
     if let Some(warnings) = plan.get("warnings") {
-        let warnings = warnings.as_array().filter(|warnings| warnings.len() <= 256)?;
-        for warning in warnings { lines.push(format!("提示 · {}", bounded(warning, 4096)?)); }
+        let warnings = warnings.as_array()?;
+        for warning in warnings { lines.push(format!("提示 · {}", text(warning)?)); }
     }
     Some(lines)
 }
 
-const MAX_ROWS: usize = 1024;
 fn adopt_rows(dest: &mut Vec<Row>, entries: &[Value], target: &ConversationTarget, broadcast: bool) -> bool {
-    if entries.len() > MAX_ROWS { return false; }
     let mut ids = std::collections::HashSet::new();
     let mut incoming = Vec::new();
     for entry in entries {
@@ -231,15 +226,17 @@ fn adopt_rows(dest: &mut Vec<Row>, entries: &[Value], target: &ConversationTarge
         incoming.push(row);
     }
     // Preserve other known history and never roll back a newer snapshot.
+    let positions: std::collections::HashMap<_, _> = dest.iter().enumerate()
+        .map(|(index, row)| (row.id.clone(), index)).collect();
     for entry in incoming {
-        if let Some(old) = dest.iter_mut().find(|old| old.id == entry.id) {
+        if let Some(&index) = positions.get(&entry.id) {
+            let old = &mut dest[index];
             if old.revision < entry.revision || (!broadcast && old.revision == entry.revision) { *old = entry; }
         } else {
             dest.push(entry);
         }
     }
     dest.sort_by_key(|row| std::cmp::Reverse(row.created_at));
-    dest.truncate(MAX_ROWS);
     true
 }
 
@@ -327,8 +324,8 @@ impl Render for VerificationPanel {
             kinds = kinds.child(glass_button(("p4-verify-kind", index), label, self.palette).disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| this.stage("verification.start", json!({"kinds":[kind]}), label, cx))));
         }
-        panel = panel.child(kinds).child(format!("验证记录 · {} 条（显示前 64 条）", self.runs.len()));
-        for r in self.runs.iter().take(64) {
+        panel = panel.child(kinds).child(format!("验证记录 · {} 条", self.runs.len()));
+        for r in &self.runs {
             let args = json!({"id":r.id,"expectedRevision":r.revision});
             let detail_args = args.clone();
             let repair_args = args.clone();
@@ -418,6 +415,17 @@ mod tests {
         assert_eq!(rows[0].state, "cancelled");
         assert!(!rows[0].cancellable());
         assert!(rows[1].cancellable());
+    }
+
+    #[test]
+    fn long_run_metadata_and_service_tail_survive_projection() {
+        let target = ConversationTarget::new_session("/project".into());
+        let tail = "界".repeat(24_000);
+        let snapshot = json!({"id":"run", "cwd":"/project", "revision":1, "state":"failed",
+            "steps":[{"label":"x".repeat(4097), "state":"failed", "outputTail":tail, "outputTruncated":true}]});
+        let result = row(&snapshot, &target).unwrap();
+        assert_eq!(result.output[0].tail, tail);
+        assert!(result.output[0].truncated);
     }
 
     #[test]

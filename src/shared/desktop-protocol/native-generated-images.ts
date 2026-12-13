@@ -1,5 +1,5 @@
 import { parseDesktopJson } from './handshake'
-import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
+import { nativeConversationTarget, type NativeConversationTarget } from './native-conversation'
 import type { NativeGeneratedImageBinding } from '../native-generated-images'
 
 export interface NativeGeneratedImageParameters {
@@ -24,12 +24,15 @@ export function parseNativeGeneratedImageBinding(value: unknown): NativeGenerate
 
 export function parseNativeGeneratedImageParams<M extends keyof NativeGeneratedImageParameters>(method: M, raw: unknown): NativeGeneratedImageParameters[M] {
   const parsed = parseDesktopJson(raw)
-  if (!parsed.ok || !parsed.value || Object.getPrototypeOf(parsed.value) !== Object.prototype) fail()
-  const v = parsed.value as Record<string, unknown>
+  return validateNativeGeneratedImageParams(method, parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeGeneratedImageParams<M extends keyof NativeGeneratedImageParameters>(method: M, p: unknown): NativeGeneratedImageParameters[M] {
+  if (!p || Object.getPrototypeOf(p) !== Object.prototype) fail()
+  const v = p as Record<string, unknown>
   const withId = method !== 'generated.list', bound = Object.hasOwn(v, 'binding')
   if (!Object.hasOwn(v, 'target') || Object.keys(v).length !== 1 + Number(withId) + Number(bound)
     || (withId && (!Object.hasOwn(v, 'id') || !validId(v.id))) || (bound && method === 'generated.reference')) fail()
-  const { target } = parseNativeConversationParams('conversation.select', JSON.stringify({ target: v.target }))
+  const target = nativeConversationTarget(v.target)
   const binding = bound ? parseNativeGeneratedImageBinding(v.binding) : undefined
   return { target, ...(withId ? { id: v.id as string } : {}), ...(binding ? { binding } : {}) } as NativeGeneratedImageParameters[M]
 }

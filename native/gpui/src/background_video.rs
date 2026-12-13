@@ -82,7 +82,9 @@ impl Drop for VideoSource {
     fn drop(&mut self) {
         if let Err(error) = self.finish_blocking() {
             eprintln!("[pion-native] {error}; video owner retained");
-            loop { thread::park(); }
+            // The worker has joined. Keep its actual process/pipe holder
+            // alive on an unknown close without blocking the dropping thread.
+            std::mem::forget(self.shared.clone());
         }
     }
 }
@@ -91,9 +93,10 @@ impl Drop for VideoSource {
 struct VideoInfo { width: u32, height: u32 }
 impl VideoInfo {
     fn frame_bytes(self) -> Result<usize, String> {
-        if self.width == 0 || self.height == 0 || self.width > 8192 || self.height > 8192
-            || u64::from(self.width) * u64::from(self.height) > 16_000_000 { return Err("video dimensions exceed limits".into()); }
-        usize::try_from(u64::from(self.width) * u64::from(self.height) * 4).map_err(|_| "video frame size overflow".into())
+        if self.width == 0 || self.height == 0 { return Err("empty video frame".into()); }
+        (self.width as usize).checked_mul(self.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4)).filter(|&size| size <= isize::MAX as usize)
+            .ok_or_else(|| "video frame size overflow".into())
     }
 }
 fn probe_info(bytes: &[u8]) -> Result<VideoInfo, String> {
@@ -181,17 +184,14 @@ fn wait_pipes(process: &Process, read_stdout: bool, read_stderr: bool) -> Result
 fn probe(state: &Shared) -> Result<Vec<u8>, String> {
     let mut slot = state.process.lock().map_err(|_| "video process owner poisoned")?;
     let process = slot.as_mut().ok_or("video probe owner unavailable")?;
-    let mut output = Vec::new(); let mut scratch = [0; 8192]; let mut failure = None;
+    let mut output = Vec::new(); let mut scratch = [0; 8192];
     loop {
-        let stop = state.stop.load(Ordering::Acquire) || failure.is_some();
+        let stop = state.stop.load(Ordering::Acquire);
         poll_process(process, stop)?;
         if !process.out_end {
             if let Some(n) = read_pipe(process.stdout.as_mut().unwrap(), &mut scratch)? {
                 if n == 0 { process.out_end = true; }
-                else if !stop {
-                    if output.len() + n > 65536 { failure = Some("video probe exceeds metadata budget".into()); }
-                    else { output.extend_from_slice(&scratch[..n]); }
-                }
+                else if !stop { output.extend_from_slice(&scratch[..n]); }
             }
         }
         if !process.err_end {
@@ -201,7 +201,6 @@ fn probe(state: &Shared) -> Result<Vec<u8>, String> {
         wait_pipes(process, true, true)?;
     }
     let status = process.status.unwrap(); *slot = None;
-    if let Some(error) = failure { return Err(error); }
     if state.stop.load(Ordering::Acquire) { return Ok(Vec::new()); }
     if !status.success() { return Err("video metadata helper failed".into()); }
     Ok(output)
@@ -210,16 +209,21 @@ fn probe(state: &Shared) -> Result<Vec<u8>, String> {
 #[derive(Clone, Copy, Debug)]
 struct Stamp { sequence: u64, seconds: f64 }
 #[derive(Default)]
-struct Stamps { timebase: Option<(u64, u64)>, queue: VecDeque<Stamp>, next: u64, last_seconds: Option<f64> }
+struct Stamps { scanned: usize, timebase: Option<(u64, u64)>, queue: VecDeque<Stamp>, next: u64, last_seconds: Option<f64> }
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.split_once(key)?.1.split_whitespace().next()
 }
 impl Stamps {
     fn consume_lines(&mut self, lines: &mut Vec<u8>, info: VideoInfo) -> Result<(), String> {
         while self.queue.len() < 8 {
-            let Some(end) = lines.iter().position(|b| *b == b'\n') else { break; };
-            let line = lines.drain(..=end).collect::<Vec<_>>();
-            self.line(std::str::from_utf8(&line).map_err(|_| "invalid video diagnostic encoding")?, info)?;
+            let Some(delta) = lines[self.scanned..].iter().position(|b| *b == b'\n') else {
+                self.scanned = lines.len();
+                break;
+            };
+            let end = self.scanned + delta;
+            self.line(std::str::from_utf8(&lines[..=end]).map_err(|_| "invalid video diagnostic encoding")?, info)?;
+            lines.drain(..=end);
+            self.scanned = 0;
         }
         Ok(())
     }
@@ -282,9 +286,7 @@ fn decode(state: &Shared, source: u64, info: VideoInfo, tx: SyncSender<VideoFram
         }
         let read_stderr = stop || (failure.is_none() && stamps.queue.len() < 8);
         if !process.err_end && read_stderr {
-            let capacity = if stop { scratch.len() } else { (32768_usize.saturating_sub(lines.len())).min(scratch.len()) };
-            if capacity == 0 { failure = Some("video diagnostic line exceeds budget".into()); }
-            else if let Some(n) = read_pipe(process.stderr.as_mut().unwrap(), &mut scratch[..capacity])? {
+            if let Some(n) = read_pipe(process.stderr.as_mut().unwrap(), &mut scratch)? {
                 if n == 0 { process.err_end = true; }
                 else if !stop { lines.extend_from_slice(&scratch[..n]); }
             }
@@ -341,6 +343,12 @@ fn run_worker(config: &VideoConfig, source: u64, state: &Shared, tx: SyncSender<
 mod tests {
     use super::*;
     #[test]
+    fn frame_layout_uses_real_byte_capacity() {
+        assert_eq!(VideoInfo { width: 9000, height: 2000 }.frame_bytes().unwrap(), 72_000_000);
+        assert!(VideoInfo { width: u32::MAX, height: u32::MAX }.frame_bytes().is_err());
+    }
+
+    #[test]
     #[ignore = "requires an explicitly supplied local SDR fixture and system helpers"]
     fn local_ffmpeg_pts_and_close_receipt() {
         use std::time::Instant;
@@ -391,7 +399,12 @@ mod tests {
         assert!(stamps.line("[Parsed_showinfo_2 @ 0x1] n: 2 pts: 100 fmt:rgba s:16x8", info).is_err());
         let metadata = br#"{"streams":[{"width":16,"height":8,"color_primaries":"bt709","color_transfer":"bt709","color_space":"bt709"}]}"#;
         assert_eq!(probe_info(metadata).unwrap().frame_bytes().unwrap(), 512);
-        let mut burst = Stamps::default(); burst.timebase = Some((1, 1000));
+        let mut burst = Stamps::default();
+        let mut diagnostic = vec![b'x'; 70_000];
+        burst.consume_lines(&mut diagnostic, info).unwrap();
+        diagnostic.extend_from_slice(b"\n[Parsed_showinfo_2 @ 0x1] config in time_base: 1/1000\n");
+        burst.consume_lines(&mut diagnostic, info).unwrap();
+        assert!(diagnostic.is_empty());
         let mut lines: Vec<u8> = (0..20).flat_map(|n| format!("[Parsed_showinfo_2 @ 0x1] n: {n} pts: {n} fmt:rgba s:16x8\n").into_bytes()).collect();
         burst.consume_lines(&mut lines, info).unwrap();
         assert_eq!(burst.queue.len(), 8);

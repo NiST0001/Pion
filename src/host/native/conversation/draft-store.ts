@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, type BigIntStats } from 'node:fs'
+import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -7,7 +7,7 @@ import { AtomicJsonPrecommitError } from '../../../main/atomic-json-file'
 import { isNativeAttachmentMimeType, type NativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
 import { isNativeReferencePath } from '../../../shared/desktop-protocol/native-references'
 import {
-  nativeDraftKeyId, parseNativeDraftParams, validateNativeDraftKey,
+  nativeDraftKeyId, sameDraftKey, validateNativeDraftKey,
   type NativeDraftKey, type NativeDraftParameters, type NativeDraftWriteReceipt
 } from '../../../shared/desktop-protocol/native-drafts'
 import { isNativeP4RevertTicket, type NativeP4RevertReceipt } from '../../../shared/desktop-protocol/native-p4-sessions'
@@ -43,18 +43,15 @@ function fields(value: unknown, keys: string[]): value is Record<string, unknown
   return !!value && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k))
 }
-function label(value: unknown): value is string { return typeof value === 'string' && value.length > 0 && value.length <= 512 && !value.includes('\0') }
-function stamp(stat: BigIntStats): string {
-  if (!stat.isFile() || stat.size < 0n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) fail()
-  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':')
-}
+function label(value: unknown): value is string { return typeof value === 'string' && value.length > 0 && !value.includes('\0') }
 function blob(value: unknown): asserts value is BlobReceipt {
   if (!fields(value, ['file', 'bytes', 'sha256']) || typeof value.file !== 'string' || !blobName.test(value.file)
     || !Number.isSafeInteger(value.bytes) || (value.bytes as number) < 0
     || typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) fail()
 }
+export const isDraftText = (text: unknown): text is string => typeof text === 'string' && !text.includes('\0')
 export function validateNativeDraftSnapshot(value: NativeDraftSnapshot): void {
-  if (!value || typeof value.text !== 'string' || value.text.includes('\0')
+  if (!value || !isDraftText(value.text)
     || !Array.isArray(value.attachments) || !Array.isArray(value.references)) fail()
   for (const image of value.attachments) {
     if (!label(image.name) || !(image.bytes instanceof Uint8Array) || image.bytes.length < 1
@@ -114,58 +111,27 @@ export class NativeDraftStore {
       throw error
     }
   }
-  private async parents(current: NativeDraftGuard, allowMissing = false): Promise<string> {
-    const paths: string[] = []
-    for (let path = this.directory; ; path = dirname(path)) {
-      paths.unshift(path)
-      if (dirname(path) === path) break
-    }
-    const identities: string[] = []
-    for (const path of paths) {
-      let stat
-      try { stat = await this.files.lstat(path) } catch (error) {
-        current()
-        if (allowMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') return identities.join('/')
-        throw error
-      }
-      current()
-      if (!stat.isDirectory() || stat.isSymbolicLink()) fail()
-      identities.push(`${stat.dev}:${stat.ino}`)
-    }
-    return identities.join('/')
-  }
   private async ensureDirectory(current: NativeDraftGuard): Promise<void> {
-    await this.parents(current, true)
-    await this.files.mkdir(this.directory, { recursive: true, mode: 0o700 }); current()
-    await this.parents(current)
+    await this.files.mkdir(this.directory, { recursive: true, mode: 0o700 })
+    current()
   }
-  private async read(path: string, current: NativeDraftGuard, expected?: BlobReceipt, observed?: string): Promise<Buffer> {
-    const parents = await this.parents(current)
-    let handle: FileHandle | undefined
+  private async read(path: string, current: NativeDraftGuard, expected?: BlobReceipt): Promise<Buffer> {
+    const handle = await this.files.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {
-      handle = await this.files.open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
       current()
-      const before = await handle.stat({ bigint: true }); current()
-      const identity = stamp(before)
-      if ((observed !== undefined && identity !== observed) || (expected && before.size !== BigInt(expected.bytes))) fail()
-      const bytes = await handle.readFile(); current()
-      const after = await handle.stat({ bigint: true }); current()
-      const atPath = await this.files.lstat(path, { bigint: true }); current()
-      if (await this.parents(current) !== parents || stamp(after) !== identity || stamp(atPath) !== identity || BigInt(bytes.length) !== before.size
-        || (expected && hash(bytes) !== expected.sha256)) fail()
+      const bytes = await handle.readFile()
+      current()
+      if (expected && (bytes.length !== expected.bytes || hash(bytes) !== expected.sha256)) fail()
       return bytes
-    } finally { if (handle) await this.close(handle) }
+    } finally { await this.close(handle) }
   }
   private parse(bytes: Buffer): Journal {
     const source = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     const value: unknown = JSON.parse(source)
-    // Writer-owned canonical JSON also rejects duplicate keys and lossy numeric
-    // spellings without imposing a whole-profile record/byte-count ceiling.
-    if (`${JSON.stringify(value, null, 2)}\n` !== source) fail()
     if ((!fields(value, ['version', 'records']) && !fields(value, ['version', 'records', 'rewinds']))
       || value.version !== 1 || !Array.isArray(value.records)) fail()
     const snapshot = (s: unknown): void => {
-      if (!fields(s, ['text', 'attachments', 'references']) || typeof s.text !== 'string' || s.text.includes('\0')
+      if (!fields(s, ['text', 'attachments', 'references']) || !isDraftText(s.text)
         || !Array.isArray(s.attachments) || !Array.isArray(s.references)) fail()
       for (const a of s.attachments) {
         if (!fields(a, ['name', 'mimeType', 'blob']) || !label(a.name) || !isNativeAttachmentMimeType(a.mimeType)) fail()
@@ -201,7 +167,7 @@ export class NativeDraftStore {
         } else {
           const accepted = r.phase === 'accepted'
           if ((!accepted && r.phase !== 'recovered') || !fields(r, ['key', 'ticket', 'phase', 'revision', ...(accepted ? ['leafId'] : [])])
-            || !Number.isSafeInteger(r.revision) || (r.revision as number) < 1 || (accepted && (!label(r.leafId) || r.leafId.length > 200))) fail()
+            || !Number.isSafeInteger(r.revision) || (r.revision as number) < 1 || (accepted && !label(r.leafId))) fail()
           const draft = records.get(id), revision = r.revision as number
           if (!draft || draft.revision < revision || (draft.revision === revision && draft.snapshot === null)) fail()
         }
@@ -211,34 +177,31 @@ export class NativeDraftStore {
   }
   private async journal(current: NativeDraftGuard): Promise<Journal> {
     if (this.document) return this.document
-    const parents = await this.parents(current, true)
-    let observed: BigIntStats
-    try { observed = await this.files.lstat(this.metadata, { bigint: true }) } catch (error) {
+    let bytes: Buffer
+    try { bytes = await this.read(this.metadata, current) }
+    catch (error) {
       current()
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || await this.parents(current, true) !== parents) throw error
-      current()
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      // Distinguish an absent journal from an existing but unreadable target.
+      const existing = await this.files.lstat(this.metadata).catch(cause => {
+        if (cause.code !== 'ENOENT') throw cause
+        return undefined
+      })
+      if (existing) throw error
       return this.document = { version: 1, records: [] }
     }
-    // Every operation reads until a valid journal is admitted. A corrupt source
-    // stays untouched; a settled read failure can recover on the next request.
-    // ENOENT after observing a manifest remains a failed read.
-    const bytes = await this.read(this.metadata, current, undefined, stamp(observed))
-    if (await this.parents(current) !== parents) fail()
     const data = this.parse(bytes)
     current()
     return this.document = data
   }
   private record(data: Journal, key: NativeDraftKey): RecordEntry | undefined {
-    const id = nativeDraftKeyId(key)
-    return data.records.find(r => nativeDraftKeyId(r.key) === id)
+    return data.records.find(r => sameDraftKey(r.key, key))
   }
   private async writeClosed(path: string, bytes: Uint8Array, current: NativeDraftGuard): Promise<void> {
     current()
-    const parents = await this.parents(current)
     const handle = await this.files.open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
     try {
       current(); await handle.writeFile(bytes); current(); await handle.sync(); current()
-      if (await this.parents(current) !== parents) fail()
     }
     finally { await this.close(handle) }
   }
@@ -249,37 +212,34 @@ export class NativeDraftStore {
     return { file, bytes: bytes.length, sha256: hash(bytes) }
   }
   private async publish(candidate: Journal, current: NativeDraftGuard, durability?: 'stage' | 'rewind'): Promise<void> {
-    const parents = await this.parents(current)
     const temporary = join(this.directory, `.journal-${randomUUID()}.tmp`)
     // Same staged closed-file transaction as atomic-json-file, retaining the
     // actual FileHandle/close Promise on failure for the profile exit barrier.
     await this.writeClosed(temporary, Buffer.from(`${JSON.stringify(candidate, null, 2)}\n`), current)
-    if (await this.parents(current) !== parents) fail()
     try { current() } catch (error) {
       await this.files.unlink(temporary)
       throw new AtomicJsonPrecommitError(error)
     }
-    try {
-      await this.files.rename(temporary, this.metadata)
-      if (durability) {
-        // Settle the already-issued rename even if the display/owner retires.
-        // Only a completed directory sync is a positive rewind publication.
-        const checkParents = async () => { if (await this.parents(() => {}) !== parents) fail() }
-        await checkParents()
+    try { await this.files.rename(temporary, this.metadata) }
+    catch (error) {
+      // Re-read the published revision on the next explicit operation, including
+      // when the filesystem changed the name before reporting an error.
+      this.document = undefined
+      throw error
+    }
+    if (durability) {
+      try {
         await this.syncDirectory(this.directory)
         if (durability === 'stage') await this.syncDirectory(dirname(this.directory))
-        await checkParents()
+      } catch (error) {
+        this.uncertainPublication = { error }; this.blocked = { error }; throw error
       }
-    } catch (error) {
-      this.uncertainPublication = { error }; this.blocked = { error }; throw error
     }
-    // Cache the positive fact BEFORE any late owner check.
     this.document = candidate
     current()
   }
   private rewind(data: Journal, key: NativeDraftKey): RewindRecord | undefined {
-    const id = nativeDraftKeyId(key)
-    return data.rewinds?.find(r => nativeDraftKeyId(r.key) === id)
+    return data.rewinds?.find(r => sameDraftKey(r.key, key))
   }
   private withRewind(data: Journal, key: NativeDraftKey, entry: RewindRecord): Journal {
     const previous = this.rewind(data, key)
@@ -387,7 +347,7 @@ export class NativeDraftStore {
             invoked = true
           })
         } finally { inFlight = false }
-        if (!invoked || !label(leafId) || leafId.length > 200) fail()
+        if (!invoked || !label(leafId)) fail()
         current()
         return await this.promoteRewind(staged, record, expected, current, leafId)
       } catch {
@@ -429,13 +389,13 @@ export class NativeDraftStore {
       return { key, revision: record?.revision ?? 0, present: snapshot !== null, snapshot }
     })
   }
-  save(raw: unknown, snapshot: NativeDraftSnapshotProvider, guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
-    const params = parseNativeDraftParams('drafts.save', raw)
+  save(params: NativeDraftParameters['drafts.save'], snapshot: NativeDraftSnapshotProvider, guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
     return this.enqueue(guard, async current => {
       const data = await this.journal(current); current()
       const previous = this.record(data, params.key)
       if ((previous?.revision ?? 0) !== params.expectedRevision || params.expectedRevision >= Number.MAX_SAFE_INTEGER) fail()
-      if (this.unreadSnapshots.has(nativeDraftKeyId(params.key))) throw this.unreadSnapshots.get(nativeDraftKeyId(params.key))
+      const id = nativeDraftKeyId(params.key)
+      if (this.unreadSnapshots.has(id)) throw this.unreadSnapshots.get(id)
       // Synchronous owner-checked private Store callbacks resolve IDs only.
       const inputs = snapshot(params, current); current()
       const payload: NativeDraftSnapshot = { text: params.text,
@@ -453,12 +413,12 @@ export class NativeDraftStore {
       return { key: params.key, revision, present: true }
     })
   }
-  clear(raw: unknown, guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
-    return this.clearRecord(parseNativeDraftParams('drafts.clear', raw), guard, false)
+  clear(params: NativeDraftParameters['drafts.clear'], guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
+    return this.clearRecord(params, guard, false)
   }
   /** Explicit, selection-free removal. An absent draft needs no disk write. */
-  discardLocal(raw: unknown, guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
-    return this.clearRecord(parseNativeDraftParams('drafts.discardLocal', raw), guard, true)
+  discardLocal(params: NativeDraftParameters['drafts.discardLocal'], guard: NativeDraftGuard): Promise<NativeDraftWriteReceipt> {
+    return this.clearRecord(params, guard, true)
   }
   private clearRecord(params: { key: NativeDraftKey; expectedRevision: number }, guard: NativeDraftGuard, absentNoop: boolean): Promise<NativeDraftWriteReceipt> {
     return this.enqueue(guard, async current => {
@@ -468,7 +428,8 @@ export class NativeDraftStore {
       if (revisionBefore !== params.expectedRevision) fail()
       if (absentNoop && !previous?.snapshot) return { key: params.key, revision: revisionBefore, present: false }
       if (revisionBefore >= Number.MAX_SAFE_INTEGER) fail()
-      if (this.unreadSnapshots.has(nativeDraftKeyId(params.key))) throw this.unreadSnapshots.get(nativeDraftKeyId(params.key))
+      const id = nativeDraftKeyId(params.key)
+      if (this.unreadSnapshots.has(id)) throw this.unreadSnapshots.get(id)
       await this.ensureDirectory(current)
       const revision = params.expectedRevision + 1
       await this.publish({ ...data, records: [...data.records.filter(r => r !== previous), { key: params.key, revision, snapshot: null }] }, current)

@@ -5,7 +5,7 @@ import { createNativeP4DesktopCommandExecutor, type NativeP4CommandsPorts } from
 
 export interface NativeP4CommandSourceDependencies {
   connection: object
-  bridge: Pick<AgentBridge, 'captureNativeCommandLease' | 'prepareNativeCommandLease' | 'withSessionOperation'
+  bridge: Partial<Pick<AgentBridge, 'importDesktopSession'>> & Pick<AgentBridge, 'captureNativeCommandLease' | 'prepareNativeCommandLease' | 'withSessionOperation'
     | 'getSessionCommandInfo' | 'copyLastAssistantText' | 'exportSessionForCommand' | 'getPiChangelog' | 'renameSession'>
   currentSelection(): NativeP4SessionSelectionReceipt | null
   /** Explicit composition fact; false keeps copy unsupported before any query. */
@@ -57,6 +57,11 @@ export function createNativeP4CommandSource(ports: NativeP4CommandSourceDependen
       const scope = capture(context)
       if (!scope) return Promise.resolve(null)
       return track(ports.bridge.prepareNativeCommandLease(scope.target, scope.stableCheck))
+    },
+    async importSession(path, context) {
+      const scope = capture(context)
+      if (!scope || !ports.bridge.importDesktopSession) throw new Error('Session selection unavailable')
+      return track(ports.bridge.importDesktopSession(scope.target.cwd, path, scope.check))
     },
     async readChangelog(context) {
       const scope = capture(context)

@@ -37,8 +37,6 @@ interface BridgeInternals {
   activeCwd?: string
   activeSessionPath?: string
   stopping: boolean
-  providerReloading: boolean
-  quarantinedSessionPaths?: Set<string>
   backendPool: Pick<Map<string, BackendRecord>, 'get'>
   win: { webContents: { id: number; send: ReturnType<typeof vi.fn> } } | null
 }
@@ -58,7 +56,7 @@ function setup() {
   const ensureActiveBackend = vi.fn(() => { throw new Error('Must not create an MCP backend') })
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
     activeKey: backend.key, activeCwd: cwd, activeSessionPath: sessionPath,
-    stopping: false, providerReloading: false, backendPool: pool,
+    stopping: false, backendPool: pool,
     win: { webContents: { id: ownerId, send } }, trackBackendEvent, handleExtensionUiRequest,
     desiredModes: new Map(), ensureActiveBackend, dispatchLifecycles: new WeakMap(),
     getSessionInfo: vi.fn(() => { throw new Error('Must not query session state') }),
@@ -115,6 +113,15 @@ describe('MCP main reader', () => {
     expectNoSdk(h)
   })
 
+  it('keeps the current producer observable independently of retired global flags', () => {
+    const h = setup()
+    h.rpc.emit(widget())
+    Object.assign(h.internals, { providerReloading: true, quarantinedSessionPaths: new Set([sessionPath]) })
+    h.rpc.emit(widget(notice({ revision: 2, servers: [] })))
+    expect(h.read()).toMatchObject({ phase: 'ready', revision: 2, servers: [] })
+    expectNoSdk(h)
+  })
+
   it('does not equate a workspace without a retained backend with a successful empty configuration', () => {
     const h = setup()
     h.pool.clear()
@@ -133,17 +140,15 @@ describe('MCP main reader', () => {
   })
 
   it.each([
-    ['stopping', 'backend-stopped', 'unavailable'], ['providerReloading', 'backend-stopped', 'unavailable'],
+    ['stopping', 'backend-stopped', 'unavailable'],
     ['historyMutation', 'backend-stopped', 'unavailable'], ['historyStopFailed', 'backend-stopped', 'unavailable'],
-    ['error', 'backend-stopped', 'unavailable'], ['starting', 'waiting-status', 'waiting'],
-    ['quarantined', 'backend-stopped', 'unavailable']
+    ['error', 'backend-stopped', 'unavailable'], ['starting', 'waiting-status', 'waiting']
   ])('returns safe unknown rows for %s without SDK access', (condition, reason, phase) => {
     const h = setup()
     h.rpc.emit(widget())
-    if (condition === 'stopping' || condition === 'providerReloading') h.internals[condition] = true
+    if (condition === 'stopping') h.internals.stopping = true
     if (condition === 'historyMutation' || condition === 'historyStopFailed') h.backend[condition] = true
     if (condition === 'error' || condition === 'starting') h.backend.phase = condition
-    if (condition === 'quarantined') h.internals.quarantinedSessionPaths = new Set([sessionPath])
     h.rpc.emit(widget(notice({ revision: 2 })))
     expectUnknown(h.read(), reason, phase)
     expect(h.send).toHaveBeenCalledTimes(1)
@@ -151,7 +156,7 @@ describe('MCP main reader', () => {
   })
 
   it.each([
-    { cwd: '/foreign/worktree' }, { sessionPath: '/sessions/foreign.jsonl' }, { backendId: 'foreign-backend' }
+    { cwd: '/foreign/worktree' }, { sessionPath: '/sessions/foreign.jsonl' }, { backendId: 'foreign-backend' }, { backendId: 'a'.repeat(129) }
   ])('uses target %s only as a fence, not to read another backend', (target) => {
     const h = setup()
     h.rpc.emit(widget())
@@ -162,7 +167,7 @@ describe('MCP main reader', () => {
     expectNoSdk(h)
   })
 
-  it.each([null, { cwd: '' }, { sessionPath: 'secret\npath' }, { backendId: 'a'.repeat(129) }])('rejects malformed target %s without preserving its raw content', (target) => {
+  it.each([null, { cwd: '' }, { sessionPath: 'secret\npath' }, { backendId: 'bad\0id' }])('rejects malformed target %s without preserving its raw content', (target) => {
     const h = setup()
     h.rpc.emit(widget())
     const snapshot = h.bridge.getMcpStatus(target as McpStatusTarget, ownerId)
@@ -315,14 +320,14 @@ describe('private MCP notifications', () => {
     h.rpc.emit(widget(notice({ runtimeId: 'runtime-b', revision: 1, servers: [] })))
     const second = h.read()
     expect(second).toMatchObject({ runtimeId: 'runtime-b', revision: 2, servers: [] })
-    expect(h.backend.mcpStatus?.retiredRuntimeIds).toEqual(['runtime-a'])
     h.rpc.emit(widget(notice({ revision: 901 })))
     expect(h.read()).toEqual(second)
     for (let index = 0; index < 10; index++) h.rpc.emit(widget(notice({ runtimeId: `next-${index}`, revision: 1 })))
     expect(h.read()).toMatchObject({ runtimeId: 'next-9', revision: 12 })
-    expect(h.backend.mcpStatus?.retiredRuntimeIds).toEqual(Array.from({ length: 8 }, (_, index) => `next-${index + 1}`))
-    h.rpc.emit(widget(notice({ runtimeId: 'next-1', revision: 1000 })))
-    expect(h.read()).toMatchObject({ runtimeId: 'next-9', revision: 12 })
+    for (const runtimeId of ['runtime-a', 'runtime-b', 'next-0', 'next-8']) {
+      h.rpc.emit(widget(notice({ runtimeId, revision: 1000 })))
+      expect(h.read()).toMatchObject({ runtimeId: 'next-9', revision: 12 })
+    }
   })
 
   it('ignores wrong cwd/path until periodic notifications match the bridge path without burning their SDK revision', () => {

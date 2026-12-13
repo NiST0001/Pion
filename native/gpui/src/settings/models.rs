@@ -439,13 +439,13 @@ impl Render for ModelsPanel {
         let topbar_inset = self.topbar_inset;
         let finish = |body| scroller.child(panel_style::scroll_body(topbar_inset, body));
         let title = match self.page { ModelsPage::Models => "模型", ModelsPage::Providers => "提供商", ModelsPage::Subagents => "子代理" };
-        let mut body = div().p_4().flex().flex_col().gap_4()
-            .child(panel_style::settings_header(title, "本机配置与模型目录", self.palette))
-            .children(self.header.as_ref().filter(|_| self.page == ModelsPage::Providers).map(|header| div().flex_shrink_0().child(header())))
-            .child(controls::button("p4-models-refresh", "刷新目录", self.palette).disabled(!active)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if Rc::ptr_eq(&this.stamp, &stamp) { this.request("snapshot", json!({}), cx); }
-                })));
+        let refresh = controls::button("p4-models-refresh", "刷新目录", self.palette).disabled(!active)
+            .text_size(px(14.)).on_click(cx.listener(move |this, _, _, cx| {
+                if Rc::ptr_eq(&this.stamp, &stamp) { this.request("snapshot", json!({}), cx); }
+            }));
+        let mut body = panel_style::settings_page(self.palette)
+            .child(panel_style::settings_header(title, "本机配置与模型目录", self.palette).child(refresh))
+            .children(self.header.as_ref().filter(|_| self.page == ModelsPage::Providers).map(|header| div().flex_shrink_0().child(header())));
         if let Some(error) = self.error {
             body = body.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(error));
         }

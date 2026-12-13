@@ -204,15 +204,17 @@ describe('connection-scoped native conversation', () => {
     expect(parseNativeConversationParams('conversation.send', raw({ ...params, message: 'a\0b' })).message).toBe('a\0b')
   })
 
-  it('requires an existing resume target and preserves forward-compatible fields', () => {
+  it('accepts resume extensions but forwards only the selected identity and leaf', () => {
     const wire = (params: unknown) => raw({ kind: 'request', id: 1, method: 'conversation.resume', params })
     expect(AGENT_METHODS).toContain('conversation.resume')
     expect(isAgentReadOnlyMethod('conversation.resume')).toBe(false)
     expect(parseAgentRequest(wire({ target: target() })).params).toEqual({ target: target() })
     expect(() => parseAgentRequest(wire({ target: { ...target(), sessionPath: null, sessionId: null } }))).toThrow()
     for (const params of [{ target: target(), mode: 'build' }, { target: target(), message: '' }, { target: target(), viewEpoch: 1 }]) {
-      expect(parseAgentRequest(wire(params)).params).toEqual(params)
+      expect(parseAgentRequest(wire(params)).params).toEqual({ target: target() })
     }
+    const leaf = { target: target(), expectedLeafId: 'latest' }
+    expect(parseAgentRequest(wire(leaf)).params).toEqual(leaf)
   })
 
   it('leaves a settled resume failure retryable and ignores a legacy history leaf', async () => {
@@ -266,7 +268,7 @@ describe('connection-scoped native conversation', () => {
     await h.select()
     h.service.setBackendYoloApproval('real-backend', true)
     expect(await h.send()).toMatchObject({ phase: 'accepted' })
-    expect(h.invoke).toHaveBeenCalledWith('agent.yolo.set', { enabled: true })
+    expect(h.invoke.mock.calls.some(([method]) => method === 'agent.yolo.set')).toBe(false)
     h.invoke.mockClear()
     h.service.setBackendYoloApproval('real-backend', false)
     expect(await h.send()).toMatchObject({ phase: 'accepted' })
@@ -362,11 +364,13 @@ describe('connection-scoped native conversation', () => {
     expect(rebindReferences).not.toHaveBeenCalled(); expect(consumeReferences).not.toHaveBeenCalled()
   })
 
-  it('checks combined UTF-8 reference/image budget before startup and again at dispatch', async () => {
+  it('checks private membership before startup and materializes only the final dispatch scope', async () => {
     const h = harness(), order: string[] = []
-    const resolveReferences = vi.fn(() => { order.push('resolve'); return '原文\n参考' })
-    const resolveAttachments = vi.fn<NonNullable<NativeConversationDependencies['resolveAttachments']>>((_ids, _logical, _actual, guard, bytes) => {
-      guard(); expect(bytes).toBe(Buffer.byteLength('原文\n参考', 'utf8')); order.push('images'); return []
+    const resolveReferences = vi.fn<NonNullable<NativeConversationDependencies['resolveReferences']>>((_ids, _logical, _actual, guard, message, checkOnly) => {
+      guard(); order.push(checkOnly ? 'check reference' : 'resolve'); return checkOnly ? message : '原文\n参考'
+    })
+    const resolveAttachments = vi.fn<NonNullable<NativeConversationDependencies['resolveAttachments']>>((_ids, _logical, _actual, guard, checkOnly) => {
+      guard(); order.push(checkOnly ? 'check image' : 'images'); return []
     })
     const rebindReferences = vi.fn(() => { order.push('rebind') })
     const consumeReferences = vi.fn((ids: string[]) => { expect(ids).toEqual([referenceId]); order.push('consume'); throw new Error('cleanup retired') })
@@ -376,23 +380,21 @@ describe('connection-scoped native conversation', () => {
       assertCurrent: () => {}, resolveReferences, resolveAttachments, rebindReferences, consumeReferences })
     await service.request('conversation.select', raw({ target: target() }))
     expect(await service.request('conversation.send', raw({ target: target(), message: '', kind: 'queue', mode: 'build',
-      referenceIds: [referenceId] }))).toMatchObject({ phase: 'accepted' })
-    expect(order.slice(0, 3)).toEqual(['resolve', 'images', 'project.trust.get'])
+      attachmentIds: ['attachment-00000000-0000-4000-8000-000000000001'], referenceIds: [referenceId] }))).toMatchObject({ phase: 'accepted' })
+    expect(order.slice(0, 3)).toEqual(['check reference', 'check image', 'project.trust.get'])
     expect(order.slice(-5)).toEqual(['resolve', 'images', 'rebind', 'agent.queue', 'consume'])
     expect(h.invoke).toHaveBeenCalledWith('agent.queue', { message: '原文\n参考' }, expect.any(Function), expect.any(Function))
     expect(resolveReferences).toHaveBeenCalledTimes(2)
   })
 
-  it('rejects a combined reference/image budget before all SDK preparation', async () => {
-    const h = harness(), rebindReferences = vi.fn()
+  it('skips unselected images on reference-only sends', async () => {
+    const h = harness(), resolveAttachments = vi.fn(() => { throw new Error('no image selected') })
     const service = createNativeConversationService({ invoke: h.invoke, prepare: h.prepare, validateTarget: h.validateTarget,
-      assertCurrent: () => {}, resolveReferences: () => 'private text',
-      resolveAttachments: () => { throw new Error('combined budget exceeded') }, rebindReferences })
+      assertCurrent: () => {}, resolveReferences: () => 'private text', resolveAttachments })
     await service.request('conversation.select', raw({ target: target() }))
     expect(await service.request('conversation.send', raw({ target: target(), message: 'draft', kind: 'send', mode: 'build',
-      referenceIds: [referenceId] }))).toMatchObject({ phase: 'not-sent' })
-    expect(h.invoke).not.toHaveBeenCalled(); expect(h.prepare).not.toHaveBeenCalled()
-    expect(rebindReferences).not.toHaveBeenCalled()
+      referenceIds: [referenceId] }))).toMatchObject({ phase: 'accepted' })
+    expect(resolveAttachments).not.toHaveBeenCalled()
   })
 
   it('holds the original reference queue promise and retains snapshots on unknown dispatch', async () => {

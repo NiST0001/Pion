@@ -73,8 +73,8 @@ export interface BackendMcpStatusCache {
   client: RpcClient
   runtimeId?: string
   runtimeRevision?: number
-  /** Bounded SDK owner replacement fence, independent of the main revision. */
-  retiredRuntimeIds: string[]
+  /** Keep retired SDK identities for this backend’s lifetime. */
+  retiredRuntimeIds: Set<string>
   /** Private monotonic receipt time; wall-clock changes cannot renew cache TTL. */
   observedAt: number
   expired?: boolean

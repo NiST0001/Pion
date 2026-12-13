@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { closeSync, constants, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, statSync, type BigIntStats } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { CURRENT_SESSION_VERSION, SessionManager } from '@earendil-works/pi-coding-agent'
 import { messageImages, messageText, type ImageContent, type WireMessage } from '../../shared/types'
 
@@ -139,6 +139,20 @@ function entryShape(entry: Record<string, unknown>, prior: Map<string, Record<st
   }
 }
 
+function sessionRecord(line: string) {
+  let entry: unknown
+  try {
+    entry = JSON.parse(line)
+  } catch {
+    throw new Error('会话文件包含损坏的记录，无法安全回退')
+  }
+  if (!isRecord(entry) || !nonemptyString(entry.id)
+    || !nonemptyString(entry.timestamp) || !Number.isFinite(Date.parse(entry.timestamp))) {
+    throw new Error('会话记录格式无效，无法安全回退')
+  }
+  return entry as Record<string, unknown> & { id: string }
+}
+
 /**
  * SDK open() can migrate/rewrite legacy files, initialize empty files, skip bad
  * JSON, and repair a missing final LF. Reject all of those before giving it the
@@ -152,18 +166,10 @@ function validateSessionFile(sessionPath: string, nativeBytes?: Buffer) {
   }
   let header: Record<string, unknown> | undefined
   const prior = new Map<string, Record<string, unknown>>()
+  let leafId: string | null = null
   for (const line of bytes.toString('utf8').split('\n')) {
     if (!line.trim()) continue
-    let entry: unknown
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      throw new Error('会话文件包含损坏的记录，无法安全回退')
-    }
-    if (!isRecord(entry) || !nonemptyString(entry.id)
-      || !nonemptyString(entry.timestamp) || !Number.isFinite(Date.parse(entry.timestamp))) {
-      throw new Error('会话记录格式无效，无法安全回退')
-    }
+    const entry = sessionRecord(line)
     if (!header) {
       if (entry.type !== 'session' || entry.version !== CURRENT_SESSION_VERSION || !nonemptyString(entry.cwd)) {
         throw new Error('会话格式无效或需要升级，无法安全回退')
@@ -180,25 +186,30 @@ function validateSessionFile(sessionPath: string, nativeBytes?: Buffer) {
       throw new Error('会话树记录无效，无法安全回退')
     }
     prior.set(entry.id, entry)
+    leafId = entry.id
   }
   if (!header) throw new Error('会话文件为空，无法安全回退')
-  return { header, entries: prior, leafId: [...prior.keys()].at(-1) ?? null, bytes }
+  return { header, entries: prior, leafId }
 }
 
-function restoreContent(message: WireMessage): Pick<PreparedMessageRevert, 'text' | 'images'> {
+function restoreContent(message: WireMessage, native = false): Pick<PreparedMessageRevert, 'text' | 'images'> {
   const unsupported = () => new Error('该消息包含无法完整恢复的内容，未回退消息')
   // Unknown attachment-bearing fields/blocks must not disappear through the
   // permissive shared projection helpers. References already in text stay exact.
   if (Object.keys(message).some((key) => !['role', 'content', 'timestamp'].includes(key))) throw unsupported()
   if (typeof message.content !== 'string') {
     if (!Array.isArray(message.content)) throw unsupported()
+    let seenImage = false
     for (const part of message.content) {
       if (!isRecord(part)) throw unsupported()
       if (part.type === 'text') {
+        // Adjacent text parts join exactly; an image followed by text would move in the native composer.
+        if (native && seenImage) throw new Error('Rewind content ordering unsupported')
         if (typeof part.text !== 'string' || Object.keys(part).some((key) => !['type', 'text'].includes(key))) {
           throw unsupported()
         }
       } else if (part.type === 'image') {
+        seenImage = true
         if (!nonemptyString(part.data) || !nonemptyString(part.mimeType) || !/^image\/\S+$/.test(part.mimeType)
           || Object.keys(part).some((key) => !['type', 'data', 'mimeType'].includes(key))) {
           throw unsupported()
@@ -214,7 +225,9 @@ function restoreContent(message: WireMessage): Pick<PreparedMessageRevert, 'text
 /** Native preflight reads the persisted source WITHOUT opening an SDK manager
  * while its writer is alive. The live RPC must identify the same raw entry. */
 export function readNativeMessageRevert(target: MessageRevertTarget & { cwd: string }, live: { parentId: string | null; message: unknown }) {
-  const source = readExactNativeSource(target)
+  const bytes = readExactNativeBytes(target.sessionPath)
+  const source = validateSessionFile(target.sessionPath, bytes)
+  if (source.header.id !== target.sessionId || source.header.cwd !== target.cwd) throw new Error('Rewind source header changed')
   if (source.leafId !== target.expectedLeafId) throw new Error('Persisted rewind leaf mismatch')
   const entry = source.entries.get(target.entryId)
   if (!entry || entry.parentId !== live.parentId || !isDeepStrictEqual(entry.message, live.message)
@@ -227,15 +240,8 @@ export function readNativeMessageRevert(target: MessageRevertTarget & { cwd: str
     id = ancestor.parentId as string | null
   }
   if (id === null) throw new Error('Rewind entry is outside the current branch')
-  const content = entry.message.content
-  if (Array.isArray(content)) {
-    // The native composer can round-trip one leading text block, then images.
-    if (content.some((part, index) => !isRecord(part) || (part.type !== 'image' && (index !== 0 || part.type !== 'text')))) {
-      throw new Error('Rewind content ordering unsupported')
-    }
-  }
-  return { ...restoreContent(entry.message as unknown as WireMessage),
-    digest: createHash('sha256').update(source.bytes).digest('hex'), parentId: live.parentId }
+  return { ...restoreContent(entry.message as unknown as WireMessage, true),
+    digest: sourceDigest(bytes), parentId: live.parentId }
 }
 export type NativePreparedMessageRevert = ReturnType<typeof readNativeMessageRevert>
 export interface NativeMessageRevertProof {
@@ -244,8 +250,8 @@ export interface NativeMessageRevertProof {
   beforeAppend(): void
 }
 const stamp = (s: BigIntStats) => [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':')
-function readExactNativeSource(target: { cwd: string; sessionPath: string; sessionId: string }, sync = false) {
-  const path = target.sessionPath
+const sourceDigest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+function readExactNativeBytes(path: string, sync = false) {
   if (!constants.O_NOFOLLOW || !constants.O_NONBLOCK || realpathSync(path) !== path) throw new Error('Rewind source path changed')
   const fd = openSync(path, (sync ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -255,9 +261,7 @@ function readExactNativeSource(target: { cwd: string; sessionPath: string; sessi
     const bytes = readFileSync(fd)
     if (BigInt(bytes.length) !== before.size || stamp(fstatSync(fd, { bigint: true })) !== stamp(before)
       || realpathSync(path) !== path || stamp(statSync(path, { bigint: true })) !== stamp(before)) throw new Error('Rewind source changed during read')
-    const source = validateSessionFile(path, bytes)
-    if (source.header.id !== target.sessionId || source.header.cwd !== target.cwd) throw new Error('Rewind source header changed')
-    return source
+    return bytes
   } finally { closeSync(fd) }
 }
 
@@ -272,12 +276,11 @@ function prepare(target: MessageRevertTarget, proof?: NativeMessageRevertProof):
   }
   const sessionPath = resolve(target.sessionPath)
   if (proof) {
-    const source = readExactNativeSource({ ...target, cwd: proof.cwd })
-    if (source.leafId !== target.expectedLeafId || createHash('sha256').update(source.bytes).digest('hex') !== proof.prepared.digest) {
-      throw new Error('Prepared rewind source changed')
-    }
+    // The preview validated the entire append-only tree. Recheck its exact bytes after writer exit.
+    if (sourceDigest(readExactNativeBytes(sessionPath)) !== proof.prepared.digest) throw new Error('Prepared rewind source changed')
   } else validateSessionFile(sessionPath)
-  const manager = SessionManager.open(sessionPath)
+  const manager = SessionManager.open(sessionPath, dirname(sessionPath))
+  if (proof && manager.getHeader()?.cwd !== proof.cwd) throw new Error('Rewind source header changed')
   if (manager.getSessionId() !== target.sessionId) throw new Error('会话已变化，请刷新后重试')
   const previousLeafId = manager.getLeafId()
   if (previousLeafId !== target.expectedLeafId) throw new Error('会话分支已变化，请刷新后重试')
@@ -324,11 +327,14 @@ export function revertSessionMessage(target: MessageRevertTarget, proof?: Native
     previousLeafId: prepared.previousLeafId
   })
   if (proof) {
-    const persisted = readExactNativeSource({ ...target, cwd: proof.cwd }, true)
-    const marker = persisted.entries.get(leafId)
-    const markerStart = persisted.bytes.lastIndexOf(10, persisted.bytes.length - 2) + 1
-    if (!markerStart || createHash('sha256').update(persisted.bytes.subarray(0, markerStart)).digest('hex') !== proof.prepared.digest
-      || persisted.leafId !== leafId || !marker || marker.parentId !== parentId || marker.type !== 'custom' || marker.customType !== 'pion-message-revert'
+    const persisted = readExactNativeBytes(prepared.sessionPath, true)
+    const markerStart = persisted.lastIndexOf(10, persisted.length - 2) + 1
+    const suffix = persisted.subarray(markerStart)
+    // Verify the original prefix and parse only the one new SDK record.
+    if (!markerStart || sourceDigest(persisted.subarray(0, markerStart)) !== proof.prepared.digest
+      || suffix.at(-1) !== 10 || !isUtf8(suffix)) throw new Error('Rewind marker persistence unconfirmed')
+    const marker = sessionRecord(suffix.toString('utf8'))
+    if (marker.id !== leafId || marker.parentId !== parentId || marker.type !== 'custom' || marker.customType !== 'pion-message-revert'
       || !isDeepStrictEqual(marker.data, { version: 1, entryId: prepared.entryId, previousLeafId: prepared.previousLeafId })) {
       throw new Error('Rewind marker persistence unconfirmed')
     }

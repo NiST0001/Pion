@@ -26,6 +26,7 @@ function bindRunner(loader: DefaultResourceLoader, manager: SessionManager, cwd:
     getActiveTools: () => active.slice(), setActiveTools,
     getAllTools: () => ['read', 'write'].map(name => ({ name, description: name, exposure: 'direct' as const,
       parameters: Type.Object({}), sourceInfo: createSyntheticSourceInfo(`builtin:${name}`, { source: 'builtin' }) })),
+    appendUsage: () => {},
     appendEntry: (type, data) => { manager.appendCustomEntry(type, data) },
     getSettings: () => ({}), getSessionName: () => undefined,
     setSessionName: () => {}, setLabel: () => {}, refreshTools: async () => {},
@@ -59,7 +60,7 @@ function resourceLoader(cwd: string, agentDir: string, extra: Partial<Constructo
 }
 
 it('SDK 1.4 loads exactly one compiled Plan source and restores/tree/reloads through the actual manager', async () => {
-  expect(VERSION).toBe('1.4.0')
+  expect(VERSION).toBe('1.10.0')
   await isolatedResources(async (cwd, agentDir) => {
     const manager = SessionManager.inMemory(cwd)
     const rawEntries = vi.spyOn(manager, 'getEntries').mockImplementation(() => { throw new Error('unexpected raw get_entries') })

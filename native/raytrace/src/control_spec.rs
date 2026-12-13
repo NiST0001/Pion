@@ -1,10 +1,10 @@
-//! Numeric ranges for active F12 sliders and their authored values.
+//! Numeric ranges for graphics sliders and their authored values.
 use crate::panel::Control;
 use pion_ui::ValueRange;
 
 pub(crate) const GLASS_DISPERSION: ValueRange = ValueRange { min: 0.0, max: 1.0, step: 0.01 };
 
-pub(crate) fn slider_range(control: Control) -> Option<ValueRange> {
+pub fn slider_range(control: Control) -> Option<ValueRange> {
     use Control::*;
     let (min, max, step) = match control {
         UiBrightness | GlassBrightness => (0.0, 4.0, 0.05),

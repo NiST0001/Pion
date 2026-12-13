@@ -1,10 +1,10 @@
 //! Root workspace projection, including prepaint and paint order and input capture.
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc};
 use gpui::{Context, DispatchPhase, KeyDownEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
-    Render, ScrollEvent, Window, canvas, div, prelude::*, px, rgb};
+    Render, Window, canvas, div, prelude::*, px, rgb};
 use pion_raytrace_lab::{glass_surface::GlassSurface, renderer::Renderer};
 use crate::{business_workbench::Destination, controls::content_glass, dock_view, topbar::{TabId, WindowControl}};
-use super::{RootView, WORKSPACE_KEYS, frame_clock::{schedule_tick, scroll_viewport}, position,
+use super::{RootView, WORKSPACE_KEYS, frame_clock::schedule_tick,
     replay_layout::{ReplayBody, popup_replay_barrier}, shutdown};
 
 fn media_sidebar(sidebar: impl IntoElement, glass: Rc<Cell<Option<GlassSurface>>>) -> gpui::Div {
@@ -66,9 +66,9 @@ impl Render for RootView {
         if self.divider_grab.is_some() && (!self.dock.resizing() || !self.divider_current(window)) {
             self.cancel_divider();
         }
-        let (reduced, open, eligible, sidebar, ui_lights, lights_need_prepaint) = {
+        let (reduced, eligible, sidebar, ui_lights, lights_need_prepaint) = {
             let mut g = self.graphics.borrow_mut();
-            // Consume the confirmed drop once, independently of F12 readiness or edits.
+            // Consume each confirmed drop once.
             let order = g.topbar.borrow_mut().pending_committed_order.take();
             if let Some(order) = order {
                 if let Err(error) = g.ui_store.save_topbar_order(order) {
@@ -78,7 +78,7 @@ impl Render for RootView {
             if let Some(layout)=self.dock.take_commit() {
                 if let Err(error)=g.ui_store.save_dock_layout(&layout) { eprintln!("[pion-native] dock layout save failed; retaining local layout: {error}"); }
             }
-            (g.preferences.reduced_motion, g.panel.is_open(), g.active && !g.closing, g.sidebar.clone(),
+            (g.preferences.reduced_motion, g.active && !g.closing, g.sidebar.clone(),
                 g.options.ui_lights, g.lights_need_prepaint)
         };
         let media_open = self.media_dialog_open(cx);
@@ -112,7 +112,7 @@ impl Render for RootView {
         let (dialog_blocked, project_glass) = {
             let g = self.graphics.borrow();
             let picker = g.picker.borrow();
-            (self.settings_open || self.context_page.is_some() || open || media_open || project_picker_open || g.closing || picker.is_busy() || picker.closing(), g.project_glass.clone())
+            (self.settings_open || self.context_page.is_some() || media_open || project_picker_open || g.closing || picker.is_busy() || picker.closing(), g.project_glass.clone())
         };
         sidebar.borrow_mut().project_dialog_blocked = dialog_blocked;
         let marks_blocked = dialog_blocked || gpui_base::active_focus_trap(window, cx).is_some()
@@ -121,13 +121,13 @@ impl Render for RootView {
         let dialog = self.sidebar.update(cx, |view, cx| {
             view.set_shell_style(oneiron, if oneiron { crate::topbar::TOPBAR_HEIGHT } else { 0. }, cx);
             view.set_ui_lights_enabled(ui_lights, cx);
-            view.advance(window, reduced, open, marks_blocked, cx);
+            view.advance(window, reduced, false, marks_blocked, cx);
             project_glass.set(None);
             view.project_dialog(&project_glass, window, cx)
         });
         let picker_overlay = self.project_picker_overlay(window, cx);
         if dialog.is_some() || picker_overlay.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
-        let blocked = open || media_open || project_picker_open || self.tab_input_blocked(window, cx, false);
+        let blocked = media_open || project_picker_open || self.tab_input_blocked(window, cx, false);
         self.dock.enabled(!blocked && !self.settings_open);
         let sidebar_structural_blocked = dialog_blocked || self.workbench_child_open(cx) || self.dock.resizing()
             || self.sidebar.read(cx).project_dialog_open()
@@ -147,10 +147,10 @@ impl Render for RootView {
             view.set_ui_lights_enabled(ui_lights, cx);
             view.set_input_guard(blocked, window, cx);
             if (chat_requested && sidebar_exposed) || footer_selecting { view.select(TabId::Chat,window,cx); }
-            view.advance(window, reduced, open, self.settings_open, cx);
+            view.advance(window, reduced, false, self.settings_open, cx);
         });
         let tab_keys = !self.sidebar.read(cx).row_menu_open()
-            && (open || self.owns_tab_keys(window, cx) && self.workspace_tab_scope(window, cx));
+            && self.owns_tab_keys(window, cx) && self.workspace_tab_scope(window, cx);
         let title = crate::sidebar::section_title(sidebar.borrow().section);
         let bot_target = self.sidebar.read(cx).bot_target();
         if !self.settings_open && self.topbar.read(cx).selected_tab() != TabId::Chat {
@@ -197,7 +197,7 @@ impl Render for RootView {
         // publish into the same measured optical popup slot.
         // A row menu owns its own focus and captured target. Tab/editor gates
         // stay with navigation; structural overlays still retire the menu.
-        let menu_blocked = open || media_open || project_picker_open || marks_blocked || !backend_visible
+        let menu_blocked = media_open || project_picker_open || marks_blocked || !backend_visible
             || self.context_page.is_some() || self.graphics.borrow().closing || chat_requested || footer_selecting;
         let history_preview_glass = self.graphics.borrow().history_preview_glass.clone();
         history_preview_glass.set(None);
@@ -233,8 +233,9 @@ impl Render for RootView {
             if !media_visible { view.retire(window, cx); }
             view.render_overlay(window, cx)
         }));
-        self.content.read(cx).history_preview_allowed().set(!marks_blocked && row_menu.is_none()
-            && dialog.is_none() && picker_overlay.is_none() && media_overlay.is_none());
+        let history_overlays_allowed = !marks_blocked && row_menu.is_none()
+            && dialog.is_none() && picker_overlay.is_none() && media_overlay.is_none();
+        self.content.read(cx).history_preview_allowed().set(history_overlays_allowed);
         let terminal_input = !blocked && window.is_window_active() && !cx.has_active_drag()
             && gpui_base::active_focus_trap(window, cx).is_none();
         self.sync_terminal_surface(terminal_input, window, cx);
@@ -263,7 +264,7 @@ impl Render for RootView {
             } else { super::page_motion::Page::Tab(self.topbar.read(cx).selected_tab()) };
         let viewport = window.viewport_size();
         let geometry = (viewport.width.as_f32().to_bits(), viewport.height.as_f32().to_bits(), window.scale_factor().to_bits());
-        let motion_admitted = eligible && window.is_visible() && !reduced && !forced && !open
+        let motion_admitted = eligible && window.is_visible() && !reduced && !forced
             && !cx.has_active_drag() && !self.dock.resizing()
             && (self.settings_open || self.context_page.is_some() || self.dock.projection().dividers().is_empty());
         let page_order = match page {
@@ -272,13 +273,26 @@ impl Render for RootView {
         };
         let (page_offset, workspace_moving) = self.page_motion.advance_in_order(page, page_order,
             self.graphics.borrow().started.elapsed().as_secs_f64(), motion_admitted, geometry);
+        let appearance = self.settings_destination() == Some(Destination::Appearance);
+        let palette = if forced { crate::theme::NativePalette::Contrast } else {
+            self.settings_metadata.as_ref().and_then(|m| m.palette()).unwrap_or_default()
+        };
+        let tuning = appearance && settings_allowed && !self.workbench_child_open(cx);
+        let mut graphics = self.graphics.borrow_mut();
+        if !tuning && graphics.slider.is_some() { graphics.cancel_panel(); }
+        self.graphics_settings.update(cx, |view, cx| {
+            view.sync(appearance.then(|| graphics.appearance_values()).flatten(), graphics.settings_notice(),
+                palette, tuning, content_inset, cx);
+        });
+        drop(graphics);
         let (hidden, page_moving, status_moving) = self.content.update(cx, |view, cx| {
+            if appearance { view.set_wallpaper_palette(palette, cx); }
             view.set_hosted_page_motion();
             view.set_topbar_inset(content_inset, cx);
             view.set_composer_corner_blocked(corner_blocked, cx);
             // High contrast already substitutes its own non-optical status cues.
             view.set_ui_lights_enabled(ui_lights || forced);
-            view.advance_page(self.settings_open, title, settings_body, window, reduced, open, cx)
+            view.advance_page(self.settings_open, title, settings_body, window, reduced, false, cx)
         });
         {
             let mut g = self.graphics.borrow_mut();
@@ -292,10 +306,11 @@ impl Render for RootView {
         if self.settings_open && eligible && (window.focused(cx).is_none()
             || entered && !self.topbar.read(cx).settings_button_focused(window)) {
             window.focus(&self.panel_focus, cx);
-        } else if eligible && !open { self.route_unfocused_workspace(window, cx); }
+        } else if eligible { self.route_unfocused_workspace(window, cx); }
         schedule_tick(window, &self.graphics, cx.entity_id());
         let graphics = self.graphics.clone();
         let down = cx.listener(Self::down);
+        let slider_move = cx.listener(Self::mouse_move);
         let divider_move = cx.listener(Self::divider_move);
         let divider_up = cx.listener(Self::divider_up);
         let exit = cx.listener(|this, event: &MouseExitEvent, window, cx| {
@@ -331,6 +346,7 @@ impl Render for RootView {
                 .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().children(workbench))
         } else {
             let surfaces = dock_view::PaneSurfaces {
+                metrics: self.backend.as_ref().filter(|_| self.dock.pane_visible(TabId::Status)).map(|b| b.run_summary(palette)).unwrap_or_default(),
                 terminal: Some(self.terminal_pane()),
                 git: workbench.as_ref().map(|view| view.read(cx).git()),
             };
@@ -364,8 +380,11 @@ impl Render for RootView {
                 .children((!oneiron).then(|| self.topbar.clone()))
                 .child(row));
         let bottom_owner = cx.weak_entity();
-        if self.backend.is_none() || home { self.graphics.borrow().history_bottom_glass.set(None); }
-        let bottom = (self.backend.is_some() && !home).then(|| canvas(move |_, window, cx| {
+        let bottom_glass = graphics.borrow().history_bottom_glass.clone();
+        bottom_glass.set(None);
+        let show_bottom = self.backend.is_some() && !home && history_overlays_allowed;
+        if !show_bottom { self.history_bottom_hover = None; }
+        let bottom = show_bottom.then(|| canvas(move |_, window, cx| {
             let owner = bottom_owner.clone();
             let root = bottom_owner.upgrade()?;
             // Canvas prepaint follows the conversation subtree, so a resize,
@@ -374,8 +393,8 @@ impl Render for RootView {
         }, |_, control, window, cx| {
             if let Some(mut control) = control { control.paint(window, cx); }
         }).absolute().inset_0().size_full());
-        let capture_popup = Renderer::FOREGROUND_TRANSCRIPT_OPTICS && oneiron && !forced && eligible && !open;
-        let popup_bounds = [&project_glass, &media_glass, &session_menu_glass, &history_preview_glass];
+        let capture_popup = Renderer::FOREGROUND_TRANSCRIPT_OPTICS && oneiron && !forced && eligible;
+        let popup_bounds = [&project_glass, &media_glass, &session_menu_glass, &history_preview_glass, &bottom_glass];
         let popup_start = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar.clone(), false));
         let popup_end = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar, true));
         let nav = oneiron.then(|| div().absolute().left(px(0.)).right(px(0.)).top(px(0.)).child(self.topbar.clone()));
@@ -401,11 +420,7 @@ impl Render for RootView {
                 this.up(event, window, cx);
                 if this.backend.is_some() { cx.defer_in(window, |this, window, cx| this.sync_inline_references(true, window, cx)); }
             }))
-            .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| { this.graphics.borrow_mut().cancel_panel(); cx.notify(); }))
-            // GPUI runs capture listeners in paint order. Register F12 first:
-            // the underlay has no hitbox, and an open panel owns the whole
-            // window's wheel stream, including packets outside the panel.
             .child(canvas(move |_, _, _| {
                 // The underlay runs after the retained producers in this tree
                 // have measured and painted with the new switch value.
@@ -417,9 +432,12 @@ impl Render for RootView {
                     if phase == DispatchPhase::Capture { down(event, window, cx); }
                 });
                 // Like the topbar gesture, a divider grab owns these packets
-                // across hitboxes. Leave the existing panel handlers intact.
+                // across hitboxes.
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && move_dock.resizing() { divider_move(event, window, cx); }
+                    if phase == DispatchPhase::Capture {
+                        if move_dock.resizing() { divider_move(event, window, cx); }
+                        else if graphics.borrow().slider.is_some() { slider_move(event, window, cx); }
+                    }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && up_dock.resizing() { divider_up(event, window, cx); }
@@ -427,35 +445,12 @@ impl Render for RootView {
                 window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture { exit(event, window, cx); }
                 });
-                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Capture { return; }
-                    let mut g = graphics.borrow_mut();
-                    if !g.panel.is_open() { return; }
-                    cx.stop_propagation();
-                    if !window.is_visible() || !window.is_window_active() || g.closing { return; }
-                    // A configure can arrive before the next layout. Discard
-                    // input aimed at the old panel geometry; reflow owns the
-                    // next frame and retires its old target.
-                    if scroll_viewport(window) != (g.logical_size, g.scale) {
-                        g.panel.cancel_scrolling();
-                        g.scroll_last = None;
-                        window.refresh();
-                        return;
-                    }
-                    let precise = crate::controls::precise_scroll(event) || g.preferences.reduced_motion || g.preferences.forced_colors;
-                    let delta = -f32::from(event.delta.pixel_delta(px(20.)).y);
-                    let size = g.logical_size;
-                    if g.panel.scroll_smooth_at(delta, position(event.position), size, precise) {
-                        if g.panel.motion_animating() { g.scroll_last.get_or_insert_with(Instant::now); }
-                        else { g.scroll_last = None; }
-                        window.refresh();
-                    }
-                });
             }).absolute().inset_0().size_full())
             .children(popup_start)
             .child(surface)
-            .children(bottom)
             .children(popup_end)
+            // The button receives the transcript; its own glyph stays sharp.
+            .children(bottom)
             .children(nav)
             .children(ghost)
             .children(row_menu)
@@ -473,7 +468,7 @@ mod tests {
     fn topbar_chrome_and_drag_ghost_paint_after_replay_and_below_popups() {
         let root = include_str!("root_render.rs");
         let stack = root.split_once(".children(popup_start)").unwrap().1.split_once(".children(media_overlay)").unwrap().0;
-        let order = [".children(popup_end)", ".children(nav)", ".children(ghost)", ".children(row_menu)", ".children(dialog)"];
+        let order = [".children(popup_end)", ".children(bottom)", ".children(nav)", ".children(ghost)", ".children(row_menu)", ".children(dialog)"];
         assert!(order.map(|entry| stack.find(entry).unwrap()).windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

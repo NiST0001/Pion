@@ -41,7 +41,7 @@ impl GitPanel {
         if !self.history_visible() { return; }
         if failed || !self.publish_history(value, args) {
             self.history_stale = self.history.page.is_some();
-            self.history_notice = Some("提交图读取失败；请显式刷新。");
+            self.history_notice = Some("提交图读取失败，可手动刷新。");
         }
     }
 
@@ -55,7 +55,12 @@ impl GitPanel {
         });
         let Some(publication) = self.history.publish(page, cursor.as_ref()) else { return false; };
         self.history_stale = false;
+        self.history_notice = None;
         if publication == Publication::Replace {
+            if self.history.selected().is_none() {
+                let head = self.history.page.as_ref().and_then(|p| p.head.as_deref()).and_then(|h| self.history.index(h));
+                self.history.select(head.unwrap_or(0));
+            }
             self.history.scroll.0.borrow_mut().deferred_scroll_to_item = None;
             let y = anchor.and_then(|(hash, within)| self.history.index(&hash).map(|i| i as f32 * ROW + within)).unwrap_or(0.);
             self.history_scroll.set_offset(point(px(0.), px(-y)));
@@ -101,6 +106,7 @@ impl GitPanel {
         let frame = frame.admit(self.history_interactive());
         let page = self.history.page.as_ref();
         let status = self.history_notice
+            .or_else(|| self.selected_root().is_none().then_some("选择项目中的会话以查看提交历史。"))
             .or_else(|| self.history_stale.then_some("提交图需刷新 · 已保留当前页"))
             .or_else(|| page.map(|p| if p.commits.is_empty() { "此仓库暂无提交" }
                 else { "↑↓ / Home / End 浏览 · Enter 查看详情" }));
@@ -117,7 +123,8 @@ impl GitPanel {
             None => "本地可达提交".into(),
         };
         let mut toolbar = div().flex().items_center().gap(px(5.)).h(px(28.)).flex_none()
-            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).flex_1().min_w_0().truncate().child(heading))
+            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).flex_none().child("提交图"))
+            .child(div().text_size(px(14.)).text_color(rgb(c.warm)).flex_1().min_w_0().truncate().child(heading))
             .child(ink("history-refresh-ink", refresh, self.palette, frame.admit(self.ready())));
         if let Some(head) = page.and_then(|p| p.head.as_ref()).filter(|h| self.history.index(h).is_some()) {
             let head = head.clone();
@@ -211,7 +218,7 @@ impl GitPanel {
                     if commit.parents.len() > 1 { " · 合并" } else { "" })))
                 .when(head || ref_count != 0, |d| d.child(badges)));
         let confirmed = |hash: &str| self.history.index(hash).is_some();
-        let canvas = draw_lanes(graph, confirmed, head, self.palette);
+        let canvas = draw_lanes(graph, self.history.graph.last_lane, confirmed, head, self.palette);
         Some(div().flex().items_center().h(px(ROW)).w_full().min_w_0().overflow_hidden()
             .child(canvas).child(div().flex_1().min_w_0().child(ink(
                 ElementId::NamedInteger(format!("history-row-ink-{}", commit.hash).into(), 0),
@@ -382,7 +389,7 @@ impl RenderOnce for HistoryInk {
 #[derive(Clone, Copy)]
 enum PaintEdge { Through(usize, usize), Incoming(usize, usize), Parent(usize, usize, usize) }
 
-fn draw_lanes(row: GraphRow, confirmed: impl Fn(&str) -> bool, head: bool, palette: NativePalette) -> impl IntoElement {
+fn draw_lanes(row: GraphRow, last_lane: usize, confirmed: impl Fn(&str) -> bool, head: bool, palette: NativePalette) -> impl IntoElement {
     let c = palette.colors();
     let mut boundary = false;
     let paths: Vec<_> = row.edges.iter().filter_map(|e| match e {
@@ -429,5 +436,5 @@ fn draw_lanes(row: GraphRow, confirmed: impl Fn(&str) -> bool, head: bool, palet
         };
         if head { dot(6.4, true, c.warm); }
         dot(3.25, row.clipped, colors[row.color]);
-    }).w(px(2. * INSET + 8. * PITCH)).h(px(ROW)).flex_none()
+    }).w(px(2. * INSET + last_lane as f32 * PITCH)).h(px(ROW)).flex_none()
 }

@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { LiveSessionState, WireEventInput, WireMessage } from '../../shared/types'
-import { collectToolImages } from '../../shared/tool-images'
+import { jsonStringEnd } from '../../shared/json-string'
+import { toolImageAt } from '../../shared/tool-images'
 import { generatedImageModelInfo, generatedImageSettingsInfo } from '../../shared/image-generation'
 import { plannedSubagentBatch, projectSubagentBatchResult, type SubagentBatch } from '../../shared/subagent-batches'
-import { PION_TURN_TIMING_TYPE, parseTurnTiming, turnTimingFromEntry, type TurnTiming } from '../../shared/conversation-timing'
+import { PION_TURN_TIMING_TYPE, turnTimingFromEntry, type TurnTiming } from '../../shared/conversation-timing'
 import { PION_MESSAGE_IDENTITY_TYPE, parseMessageIdentity } from '../../shared/message-identities'
 import { NATIVE_USER_APPEND_ENTRY } from '../../host/native/conversation/history-live-evidence'
 
@@ -17,14 +18,10 @@ export const LIVE_MAX_ROWS = 256
 export const LIVE_MAX_BYTES = 4 * 1024 * 1024
 const VALUE_BYTES = 32 * 1024
 const RESULT_BYTES = 768 * 1024
-// Only large native batches need more than the ordinary 32 KiB update budget:
-// 100 escaped names + the unchanged 16 KiB summary budget (JSON may expand 6x).
-const LARGE_BATCH_UPDATE_BYTES = 192 * 1024
 const ROW_OVERHEAD = 1024
-// Reserve wrappers, bounded identities/errors and snapshot scope metadata as well as text.
+// Reserve space for wrappers and snapshot metadata. Charge actual identities with the row.
 const MESSAGE_OVERHEAD = 16 * 1024
 const STREAM_RESERVE = 32 * 1024
-const NATIVE_USER_RECEIPTS = 4096
 
 type TruncatedField = 'text' | 'thinking' | 'error' | 'diff' | 'outputText' | 'subagentBatch'
 type Row = {
@@ -59,11 +56,16 @@ type Row = {
 const object = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? value as Record<string, unknown> : {}
 const encodedBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value) ?? '')
+const partBytes = {
+  text: encodedBytes({ type: 'text', text: '' }) - 2,
+  thinking: encodedBytes({ type: 'thinking', thinking: '' }) - 2,
+  omitted: encodedBytes({ type: '_pion_omitted' })
+}
 const timingInputId = (value: unknown): string | undefined => typeof value === 'string'
-  && value.trim().length > 0 && value.length <= 512 && !value.includes('\0') ? value : undefined
+  && value.trim().length > 0 && !value.includes('\0') ? value : undefined
 const safeTimestamp = (value: unknown): number | string | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value
-    : typeof value === 'string' && value.length <= 128 ? value : undefined
+    : typeof value === 'string' ? value : undefined
 const timestampKey = (value: unknown): number | undefined => {
   const raw = safeTimestamp(value)
   const parsed = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim()
@@ -71,20 +73,20 @@ const timestampKey = (value: unknown): number | undefined => {
   return parsed !== undefined && Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 // Proof only, never output identity. Retain no original image bytes or SDK objects.
-const contentFingerprint = (message: Record<string, unknown>): string | undefined => {
+const contentFingerprint = (message: Record<string, unknown>, timestamp = message.timestamp): string | undefined => {
+  const clock = timestampKey(timestamp)
+  if (clock === undefined || (message.role !== 'user' && message.role !== 'assistant')) return
   const parts = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content
-  if (!Array.isArray(parts) || parts.length > 256) return undefined
-  const hash = createHash('sha256'); let bytes = 0
+  if (!Array.isArray(parts)) return undefined
+  const hash = createHash('sha256').update(`${message.role}:${clock}:`)
   for (const part of parts) {
     const p = object(part)
     const value = p.type === 'text' ? p.text : p.type === 'thinking' ? p.thinking : p.type === 'image' ? p.data : undefined
-    if (typeof value !== 'string' || value.length > 24 * 1024 * 1024) return undefined
-    bytes += Buffer.byteLength(value)
-    if (bytes > 24 * 1024 * 1024) return undefined
+    if (typeof value !== 'string') return undefined
     hash.update(String(p.type)); hash.update(String(value.length)); hash.update(':'); hash.update(value)
     if (p.type === 'image') {
-      if (typeof p.mimeType !== 'string' || p.mimeType.length > 128) return undefined
-      hash.update(p.mimeType)
+      if (typeof p.mimeType !== 'string') return undefined
+      hash.update(String(p.mimeType.length)); hash.update(':'); hash.update(p.mimeType)
     }
   }
   return hash.digest('hex')
@@ -102,16 +104,17 @@ export class LiveSessionProjection {
   private user?: Row
   private rowSequence = 0
   private entryOwners = new Map<string, string>()
-  private previousProofs: { role: string; timestamp?: unknown; fingerprint?: string; timingInputId?: string }[] = []
+  private retiredFingerprints = new Set<string>()
+  private retiredTimingInputs = new Set<string>()
   private messageRows = new WeakMap<object, string>()
   private eventRows = new WeakMap<object, string>()
   // Keep real ownership across row eviction without imposing an instance lifetime cap.
   private sourceOwners = new Map<string, string | null>()
-  private identityEntryOwners = new Map<string, string>()
-  // Recent proven pairs outlive the replay rows. Keep them separate from
-  // provisional lifecycle tokens and settled custom receipts.
-  private nativeUserEntries = new Map<string, string>()
-  private nativeUserInputs = new Set<string>()
+
+  private retireProof(row: Row): void {
+    if (row.fingerprint) this.retiredFingerprints.add(row.fingerprint)
+    if (row.timingInputId) this.retiredTimingInputs.add(row.timingInputId)
+  }
 
   private nativeIdentity(row: Row): Record<string, string> {
     if (row.nativeUserInputId && row.receiptEntryId) {
@@ -239,8 +242,7 @@ export class LiveSessionProjection {
       // new user message. Only final SDK settlement opens the next run boundary.
       if (this.runActive) return
       this.runActive = true
-      this.previousProofs = [...this.previousProofs, ...this.rows.filter((row) => row.liveMessageId)
-        .map(({ role, timestamp, fingerprint, timingInputId }) => ({ role, timestamp, fingerprint, timingInputId }))].slice(-64)
+      for (const row of this.rows) this.retireProof(row)
       this.rows = []; this.bytes = 0; this.assistant = undefined; this.user = undefined; this.truncated = false
       this.messageRows = new WeakMap(); this.eventRows = new WeakMap()
       return
@@ -267,7 +269,8 @@ export class LiveSessionProjection {
       const field = sub.type === 'text_delta' ? 'text' : 'thinking'
       if (row.truncatedFields?.has(field)) return
       if (sub.delta.length > LIVE_MAX_BYTES - ROW_OVERHEAD) { this.markRow(row, field); return }
-      const size = encodedBytes(sub.delta)
+      // The replay stores one joined string per field, not one JSON string per token.
+      const size = encodedBytes(sub.delta) - 2
       // Serialize only the incoming delta, never the accumulated turn on the token hot path.
       if (row.bytes + size > LIVE_MAX_BYTES - STREAM_RESERVE) { this.markRow(row, field); return }
       if (sub.type === 'text_delta') row.text += sub.delta
@@ -289,7 +292,7 @@ export class LiveSessionProjection {
         this.bind(event, message, row)
         this.captureIdentitySource(message, row, identityScope)
         row.ended = true
-        row.fingerprint = contentFingerprint(message)
+        row.fingerprint = row.entryInputIds?.size ? undefined : contentFingerprint(message, message.timestamp ?? row.timestamp)
         const displayMessage = nativeDisplay && message.role === 'assistant' && Array.isArray(message.content)
           ? { ...message, content: message.content.filter(part => object(part).type !== 'thinking') } : message
         const safe = this.message(displayMessage, message.role === 'assistant' ? LIVE_MAX_BYTES - STREAM_RESERVE : VALUE_BYTES)
@@ -325,8 +328,8 @@ export class LiveSessionProjection {
         const matches = this.rows.filter((r) => r.role === 'tool' && r.id === message.toolCallId)
         const row = matches.length === 1 ? matches[0] : undefined
         if (!row) {
-          if (matches.length || message.toolName !== 'pion_subagents' || message.toolCallId.length > 512) return
-          const safe = this.message(message, RESULT_BYTES, true)
+          if (matches.length || message.toolName !== 'pion_subagents') return
+          const safe = this.message(message, LIVE_MAX_BYTES - STREAM_RESERVE, true)
           const toolRow: Row = { role: 'tool', id: message.toolCallId, toolName: 'pion_subagents', finalResult: true,
             liveMessageId: `${this.backendId}:${++this.rowSequence}`,
             events: [{ type: 'message_end', message: safe }], text: '', thinking: '', textBytes: 0,
@@ -339,7 +342,7 @@ export class LiveSessionProjection {
         }
         this.bind(event, message, row)
         this.captureIdentitySource(message, row, identityScope)
-        const safe = this.message(message, RESULT_BYTES, true, row.toolName, row.batch)
+        const safe = this.toolMessage(message, row, true, nativeDisplay)
         safe._pionLiveMessageId = row.liveMessageId
         if (row.entryId) safe._pionLiveEntryId = row.entryId
         row.batch = object(safe.details).subagentBatch as SubagentBatch | undefined
@@ -349,12 +352,11 @@ export class LiveSessionProjection {
       return
     }
     if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string') {
-      if (event.toolCallId.length > 512) { this.truncated = true; return }
       if (this.rows.some((r) => r.role === 'tool' && r.id === event.toolCallId)) return
-      const toolName = String(event.toolName ?? '').slice(0, 512)
+      const toolName = String(event.toolName ?? '')
       const batch = toolName === 'pion_subagents' ? plannedSubagentBatch(event.args) : undefined
-      const safe = { type: 'tool_execution_start', toolCallId: event.toolCallId.slice(0, 512), toolName,
-        args: toolName === 'pion_subagents' ? this.batchArgs(batch) : this.boundedValue(event.args, VALUE_BYTES) } as WireEventInput
+      const safe = { type: 'tool_execution_start', toolCallId: event.toolCallId, toolName,
+        args: toolName === 'pion_subagents' ? this.batchArgs(batch) : nativeDisplay ? undefined : this.boundedValue(event.args, VALUE_BYTES) } as WireEventInput
       this.add({ role: 'tool', id: event.toolCallId, liveMessageId: `${this.backendId}:${++this.rowSequence}`, toolName, batch, events: [safe], text: '', thinking: '', textBytes: 0, bytes: ROW_OVERHEAD + encodedBytes(safe) })
       return
     }
@@ -362,9 +364,7 @@ export class LiveSessionProjection {
       const row = this.rows.find((r) => r.role === 'tool' && r.id === event.toolCallId)
       if (!row || row.finalResult) return
       const end = event.type === 'tool_execution_end'
-      const updateBudget = row.toolName === 'pion_subagents' && (row.batch?.tasks.length ?? 0) > 8
-        ? LARGE_BATCH_UPDATE_BYTES : VALUE_BYTES
-      const payload = this.message({ ...object(end ? event.result : event.partialResult), role: 'toolResult' }, end ? RESULT_BYTES : updateBudget, end, row.toolName, row.batch)
+      const payload = this.toolMessage(object(end ? event.result : event.partialResult), row, end, nativeDisplay)
       row.batch = object(payload.details).subagentBatch as SubagentBatch | undefined
       this.replace(row, [row.events[0], { type: event.type, toolCallId: row.id!, toolName: row.toolName ?? '', ...(end ? { result: payload, isError: Boolean(event.isError) } : { partialResult: payload }) } as WireEventInput])
       if (end) row.finalResult = true
@@ -389,60 +389,59 @@ export class LiveSessionProjection {
         if (row.timingRejected) return
         if (row.timingStartedAt !== record.startedAt || row.timestamp !== record.startedAt
           || (row.entryId && row.entryId !== record.userEntryId)
-          || (this.nativeUserEntries.has(record.userEntryId) && this.nativeUserEntries.get(record.userEntryId) !== row.nativeUserInputId)
-          || this.rows.some((candidate) => candidate !== row && candidate.entryId === record.userEntryId)
-          || (this.entryOwners.has(record.userEntryId) && this.entryOwners.get(record.userEntryId) !== row.liveMessageId)
-          || (this.identityEntryOwners.has(record.userEntryId) && this.identityEntryOwners.get(record.userEntryId) !== row.liveMessageId)) {
+          || (this.entryOwners.has(record.userEntryId) && this.entryOwners.get(record.userEntryId) !== row.liveMessageId)) {
           this.rejectTiming(row)
           return
         }
-        const timing = parseTurnTiming(record)!
+        const { version: _version, inputId: _inputId, userEntryId: _entryId, ...timing } = record
         if (row.timing && JSON.stringify(row.timing) !== JSON.stringify(timing)) { this.rejectTiming(row); return }
         row.entryId = record.userEntryId
         row.timing = timing
         this.entryOwners.set(record.userEntryId, row.liveMessageId!)
-        if (this.entryOwners.size > 64) this.entryOwners.delete(this.entryOwners.keys().next().value!)
         this.replace(row, row.events.map((item) => item.type === 'message_start' || item.type === 'message_end'
           ? { ...item, message: { ...object(item.message), _pionLiveEntryId: row.entryId, _pionTurnTiming: timing } } as WireEventInput : item))
         return
       }
-      if (entry.type !== 'message' || typeof entry.id !== 'string') return
-      if (!entry.id || entry.id.length > 512 || this.nativeUserEntries.has(entry.id)) return
-      const key = timestampKey(message.timestamp)
-      const fingerprint = contentFingerprint(message)
-      const candidates = this.rows.filter((r) => !r.identityRejected && !r.entryInputIds?.size && (message.role === 'toolResult'
-        ? r.role === 'tool' && r.id === message.toolCallId
-        : r.role === message.role && key !== undefined && key === timestampKey(r.timestamp)
-          && fingerprint !== undefined && fingerprint === r.fingerprint))
-      // Do not pick the last role or exclude already-associated rows: collisions stay unknown.
-      const previousCollision = key !== undefined && fingerprint !== undefined && this.previousProofs.some((proof) =>
-        proof.role === message.role && timestampKey(proof.timestamp) === key && proof.fingerprint === fingerprint)
+      if (entry.type !== 'message' || typeof entry.id !== 'string' || !entry.id) return
       const explicitSource = message._pionEntryInputId !== undefined
-      const sourceOwner = explicitSource && timingInputId(message._pionEntryInputId)
-        ? this.sourceOwners.get(message._pionEntryInputId as string) : undefined
-      const row = explicitSource ? this.rows.find((candidate) => candidate.liveMessageId === sourceOwner)
-        : this.knownRow(message) ?? (!previousCollision && candidates.length === 1 ? candidates[0] : undefined)
-      if (!row || row.identityRejected || row.role !== (message.role === 'toolResult' ? 'tool' : message.role)
+      const row = this.appendedRow(message)
+      if (!row || row.nativeUserInputId || row.identityRejected || row.role !== (message.role === 'toolResult' ? 'tool' : message.role)
         || ((explicitSource || row.entryInputIds?.size) && row.receiptEntryId !== entry.id)
-        || (this.identityEntryOwners.has(entry.id) && this.identityEntryOwners.get(entry.id) !== row.liveMessageId)
         || (row.entryId && row.entryId !== entry.id)
         || (this.entryOwners.has(entry.id) && this.entryOwners.get(entry.id) !== (row.liveMessageId ?? row.id))) return
       this.bind(event, message, row)
       if (row.events.some((e) => e.type === 'entry_appended')) return
       row.entryId = entry.id
       this.entryOwners.set(entry.id, row.liveMessageId ?? row.id!)
-      if (this.entryOwners.size > 64) this.entryOwners.delete(this.entryOwners.keys().next().value!)
       const timestamp = safeTimestamp(message.timestamp) ?? row.timestamp
       const identity = { role: String(message.role), ...(timestamp !== undefined ? { timestamp } : {}),
         ...(row.liveMessageId ? { _pionLiveMessageId: row.liveMessageId, _pionLiveEntryId: row.entryId } : {}),
         ...(row.role === 'tool' ? { toolCallId: row.id } : {}) } as WireMessage
       const attached = { type: 'entry_appended', entry: { type: 'message', id: entry.id,
-        ...(entry.parentId === null || (typeof entry.parentId === 'string' && entry.parentId.length <= 512) ? { parentId: entry.parentId } : {}),
-        ...(typeof entry.timestamp === 'string' && entry.timestamp.length <= 128 ? { timestamp: entry.timestamp } : {}), message: identity } } as WireEventInput
+        ...(entry.parentId === null || typeof entry.parentId === 'string' ? { parentId: entry.parentId } : {}),
+        ...(typeof entry.timestamp === 'string' ? { timestamp: entry.timestamp } : {}), message: identity } } as WireEventInput
       const events = row.events.map((e) => e.type === 'message_start' || e.type === 'message_end'
         ? { ...e, message: { ...object(e.message), _pionLiveEntryId: row.entryId } } as WireEventInput : e)
       this.replace(row, [...events, attached])
     }
+  }
+
+  private appendedRow(message: Record<string, unknown>): Row | undefined {
+    if (message._pionEntryInputId !== undefined) {
+      const token = timingInputId(message._pionEntryInputId)
+      const owner = token && this.sourceOwners.get(token)
+      return owner ? this.rows.find(row => row.liveMessageId === owner) : undefined
+    }
+    const known = this.knownRow(message)
+    if (known) return known
+    // Tool results use their call ID. Only legacy messages without an exact
+    // object or SDK identity need to hash content, never a tool's output.
+    const tool = message.role === 'toolResult'
+    const proof = tool ? undefined : contentFingerprint(message)
+    if (!tool && (!proof || this.retiredFingerprints.has(proof))) return
+    const matches = this.rows.filter(row => !row.identityRejected && !row.entryInputIds?.size
+      && (tool ? row.role === 'tool' && row.id === message.toolCallId : row.fingerprint === proof))
+    return matches.length === 1 ? matches[0] : undefined
   }
 
   private recordNativeUserAppend(event: Record<string, unknown>, entry: unknown): void {
@@ -450,15 +449,7 @@ export class LiveSessionProjection {
     const entryId = timingInputId(entry)
     const inputId = timingInputId(message._pionEntryInputId)
     if (message.role !== 'user' || !entryId || !inputId
-      || this.nativeUserInputs.has(inputId) || this.nativeUserEntries.has(entryId)
-      || this.sourceOwners.has(inputId) || this.identityEntryOwners.has(entryId) || this.entryOwners.has(entryId)) return
-    this.nativeUserEntries.set(entryId, inputId)
-    this.nativeUserInputs.add(inputId)
-    if (this.nativeUserEntries.size > NATIVE_USER_RECEIPTS) {
-      const oldest = this.nativeUserEntries.keys().next().value!
-      this.nativeUserInputs.delete(this.nativeUserEntries.get(oldest)!)
-      this.nativeUserEntries.delete(oldest)
-    }
+      || this.sourceOwners.has(inputId) || this.entryOwners.has(entryId)) return
     this.revision++
     this.startMessage(event, message, undefined, { entryId, inputId })
   }
@@ -469,19 +460,26 @@ export class LiveSessionProjection {
     // Keep the proof-based identity bounded just like the ordinary row key.
     const liveMessageId = append ? `${this.backendId}:user:${createHash('sha256').update(append.inputId).digest('hex')}`
       : `${this.backendId}:${++this.rowSequence}`
+    if (append) {
+      // Already proven by the SDK append: reserve both IDs for this producer.
+      // No subsequent lifecycle or custom receipt may claim this input.
+      this.sourceOwners.set(append.inputId, null)
+      this.entryOwners.set(append.entryId, liveMessageId)
+    }
     const safe = message.role === 'assistant'
-      ? { role: 'assistant', timestamp, content: [] } as WireMessage : this.message(message, VALUE_BYTES)
+      ? { role: 'assistant', timestamp, content: [] } as WireMessage
+      : this.message(message, append ? LIVE_MAX_BYTES - STREAM_RESERVE : VALUE_BYTES)
     if (timestamp !== undefined) safe.timestamp = timestamp
     safe._pionLiveMessageId = liveMessageId
     const source = message.role === 'user' ? timingInputId(message._pionTurnInputId) : undefined
     const collisions = source ? this.rows.filter((row) => row.timingInputId === source) : []
-    const retired = source !== undefined && this.previousProofs.some((proof) => proof.timingInputId === source)
+    const retired = source !== undefined && this.retiredTimingInputs.has(source)
     for (const collision of collisions) this.rejectTiming(collision)
     if (retired || collisions.length > 0) safe._pionTurnTiming = null
     const events: WireEventInput[] = [{ type: 'message_start', message: safe }]
     const row: Row = { role: String(message.role), liveMessageId, timestamp,
       ...(append ? { nativeUserInputId: append.inputId, entryId: append.entryId, receiptEntryId: append.entryId, ended: true }
-        : { fingerprint: contentFingerprint(message) }),
+        : { fingerprint: message._pionEntryInputId === undefined ? contentFingerprint(message) : undefined }),
       ...(source ? { timingInputId: source, timingStartedAt: typeof message.timestamp === 'number' ? message.timestamp : undefined,
         timingRejected: retired || collisions.length > 0 } : {}),
       events, text: '', thinking: '', textBytes: 0, bytes: ROW_OVERHEAD + encodedBytes(events), streaming: message.role === 'assistant' }
@@ -509,7 +507,7 @@ export class LiveSessionProjection {
 
   private captureIdentitySource(message: Record<string, unknown>, row: Row, scope?: LiveMessageIdentityScope): void {
     const token = timingInputId(message._pionEntryInputId)
-    if (!token || this.nativeUserInputs.has(token)) {
+    if (!token) {
       if (message._pionEntryInputId !== undefined) this.rejectIdentity(row)
       return
     }
@@ -541,17 +539,14 @@ export class LiveSessionProjection {
     if (candidates.length !== 1) return
     const row = candidates[0]
     if (row.identityRejected || owner !== row.liveMessageId || !this.sameIdentityScope(row.identityScope, scope)) return
-    const entryOwner = this.identityEntryOwners.get(receipt.entryId) ?? this.entryOwners.get(receipt.entryId)
+    const entryOwner = this.entryOwners.get(receipt.entryId)
     if (row.role !== (receipt.role === 'toolResult' ? 'tool' : receipt.role)
       || (row.entryId && row.entryId !== receipt.entryId)
-      || (entryOwner && entryOwner !== row.liveMessageId) || this.nativeUserEntries.has(receipt.entryId)
-      || this.rows.some((candidate) => candidate !== row && candidate.entryId === receipt.entryId)) {
+      || (entryOwner && entryOwner !== row.liveMessageId)) {
       this.rejectIdentity(row)
       return
     }
-    this.identityEntryOwners.set(receipt.entryId, row.liveMessageId!)
     this.entryOwners.set(receipt.entryId, row.liveMessageId!)
-    if (this.entryOwners.size > 64) this.entryOwners.delete(this.entryOwners.keys().next().value!)
     if (row.receiptEntryId === receipt.entryId) return
     row.receiptEntryId = receipt.entryId
     row.entryId = receipt.entryId
@@ -598,26 +593,25 @@ export class LiveSessionProjection {
           const [event] = row.events.splice(attachment, 1)
           const size = encodedBytes(event) + 1
           row.bytes -= size; this.bytes -= size
-        } else if (row.streaming) {
+        } else if (row.streaming && (row.thinking || row.text)) {
           // A bounded provisional error may arrive after a nearly full stream.
           const excess = this.bytes - (LIVE_MAX_BYTES - STREAM_RESERVE)
           const oldSize = row.textBytes
           const keep = (value: string): string => value.slice(0, Math.max(0, value.length - Math.max(1, excess))).replace(/[\uD800-\uDBFF]$/, '')
           if (row.thinking) { row.thinking = keep(row.thinking); this.markRow(row, 'thinking') }
           else { row.text = keep(row.text); this.markRow(row, 'text') }
-          row.textBytes = encodedBytes(row.text) + encodedBytes(row.thinking)
+          row.textBytes = encodedBytes(row.text) + encodedBytes(row.thinking) - 4
           const reclaimed = oldSize - row.textBytes
           row.bytes -= reclaimed; this.bytes -= reclaimed
         } else {
-          // Admission reserves enough space for every non-streaming row.
+          // The remaining replay identity is indivisible.
           break
         }
         this.truncated = true
         continue
       }
       const [removed] = this.rows.splice(index, 1); this.bytes -= removed.bytes; this.truncated = true
-      if (removed.timingInputId) this.previousProofs = [...this.previousProofs,
-        { role: removed.role, timingInputId: removed.timingInputId }].slice(-64)
+      this.retireProof(removed)
     }
   }
 
@@ -627,12 +621,27 @@ export class LiveSessionProjection {
     // Annotation bytes are covered by ROW_OVERHEAD, never by the delta budget.
   }
 
+  private toolMessage(raw: Record<string, unknown>, row: Row, final: boolean, native: boolean): WireMessage {
+    // Native STATE replays tool identity and lifecycle. Output belongs to the
+    // original live receipt or history row; no cached argument/image replay.
+    if (native && row.toolName !== 'pion_subagents') {
+      return { role: 'toolResult', timestamp: safeTimestamp(raw.timestamp),
+        toolName: typeof raw.toolName === 'string' ? raw.toolName : undefined,
+        toolCallId: typeof raw.toolCallId === 'string' ? raw.toolCallId : undefined,
+        isError: typeof raw.isError === 'boolean' ? raw.isError : undefined,
+        content: typeof raw.content === 'string' || Array.isArray(raw.content) ? [] : undefined }
+    }
+    const budget = row.toolName === 'pion_subagents' ? LIVE_MAX_BYTES - STREAM_RESERVE - encodedBytes(row.events[0])
+      : final ? RESULT_BYTES : VALUE_BYTES
+    return this.message({ ...raw, role: 'toolResult' }, budget, final, row.toolName, row.batch)
+  }
+
   private batchArgs(batch: SubagentBatch | undefined): unknown {
     return batch ? { tasks: batch.tasks.map(({ name }) => ({ name })) } : {}
   }
 
   private message(raw: Record<string, unknown>, budget: number, images = false, knownToolName?: string, knownBatch?: SubagentBatch): WireMessage {
-    const result: WireMessage = { role: String(raw.role ?? '').slice(0, 128), ...(safeTimestamp(raw.timestamp) !== undefined ? { timestamp: safeTimestamp(raw.timestamp) } : {}), ...(typeof raw.toolCallId === 'string' ? { toolCallId: raw.toolCallId.slice(0, 512) } : {}), ...(typeof raw.isError === 'boolean' ? { isError: raw.isError } : {}) }
+    const result: WireMessage = { role: String(raw.role ?? ''), ...(safeTimestamp(raw.timestamp) !== undefined ? { timestamp: safeTimestamp(raw.timestamp) } : {}), ...(typeof raw.toolCallId === 'string' ? { toolCallId: raw.toolCallId } : {}), ...(typeof raw.isError === 'boolean' ? { isError: raw.isError } : {}) }
     let remaining = budget - MESSAGE_OVERHEAD
     const total = object(object(raw.usage).cost).total
     if (raw.role === 'assistant' && typeof total === 'number' && Number.isFinite(total) && total >= 0) {
@@ -646,17 +655,19 @@ export class LiveSessionProjection {
     if (raw.role === 'toolResult' && toolName === 'pion_subagents'
       && (raw.toolName === undefined || raw.toolName === toolName)) {
       let batch = projectSubagentBatchResult(raw.details, knownBatch, images)
-      if (batch && encodedBytes({ subagentBatch: batch }) > remaining) {
+      let size = batch ? encodedBytes({ subagentBatch: batch }) : 0
+      if (batch && size > remaining) {
         this.truncated = true
         // Only actual snapshot budget loss, never missing/invalid native metadata.
         if (batch.tasks.some((task) => task.summary !== undefined)) fields.add('subagentBatch')
         batch = { version: 1, tasks: batch.tasks.map(({ index, name, status, summary, summaryTruncated }) => ({
           index, name, status, ...(summary !== undefined || summaryTruncated ? { summaryTruncated: true } : {})
         })) }
+        size = encodedBytes({ subagentBatch: batch })
       }
-      if (batch && encodedBytes({ subagentBatch: batch }) <= remaining) {
+      if (batch && size <= remaining) {
         result.details = { subagentBatch: batch }
-        remaining -= encodedBytes(result.details)
+        remaining = Math.min(remaining - size, (images ? RESULT_BYTES : VALUE_BYTES) - MESSAGE_OVERHEAD)
       } else if (batch) {
         this.truncated = true
         fields.add('subagentBatch')
@@ -669,39 +680,45 @@ export class LiveSessionProjection {
       if (size <= remaining) { remaining -= size; return value }
       this.truncated = true
       fields.add(field)
-      // UTF-16 escape worst case is six bytes/code unit; never split a surrogate pair.
-      const shortened = value.slice(0, Math.max(0, Math.floor(remaining / 6))).replace(/[\uD800-\uDBFF]$/, '')
+      const shortened = value.slice(0, jsonStringEnd(value, 0, remaining - 2))
       remaining -= encodedBytes(shortened); return shortened
     }
     if (typeof raw.content === 'string') result.content = text(raw.content)
     else if (Array.isArray(raw.content)) {
       result.content = []
-      if (raw.content.length > 128) {
-        this.truncated = true
-        for (let index = 128; index < raw.content.length; index++) {
-          const p = object(raw.content[index])
-          if (p.type === 'text' && typeof p.text === 'string' && p.text) fields.add(contentField)
-          if (p.type === 'thinking' && typeof p.thinking === 'string' && p.thinking) fields.add('thinking')
-          if (fields.has(contentField) && fields.has('thinking')) break
-        }
-      }
-      // Keep validated preview positions stable, so renderer can reuse an
-      // already projected image when only final output/settings changed.
-      const previews = images ? collectToolImages(raw.content).images : []
-      for (let index = 0; index < Math.min(raw.content.length, 128); index++) {
+      // Pay for the actual part shells, including empty fields and omitted image slots.
+      // Ordinary wrappers fit in the existing message reserve.
+      let reserve = MESSAGE_OVERHEAD - ROW_OVERHEAD
+      const showImages = images && toolName !== 'pion_subagents'
+      for (let index = 0; index < raw.content.length; index++) {
         const p = object(raw.content[index])
+        const wrapper = p.type === 'text' ? partBytes.text + (p.text ? 0 : 2)
+          : p.type === 'thinking' ? partBytes.thinking + (p.thinking ? 0 : 2)
+          : showImages ? partBytes.omitted : 0
+        if (wrapper) {
+          const charge = wrapper + Number(result.content.length > 0)
+          const extra = Math.max(0, charge - reserve)
+          reserve = Math.max(0, reserve - charge)
+          if (extra > Math.max(0, remaining)) {
+            this.truncated = true
+            if (p.type === 'text' && typeof p.text === 'string' && p.text) fields.add(contentField)
+            if (p.type === 'thinking' && typeof p.thinking === 'string' && p.thinking) fields.add('thinking')
+            continue
+          }
+          remaining -= extra
+        }
         if (p.type === 'text') result.content.push({ type: 'text', text: text(p.text) })
         else if (p.type === 'thinking') result.content.push({ type: 'thinking', thinking: text(p.thinking, 'thinking') })
         else if (raw.role === 'assistant' && p.type === 'toolCall' && p.name === 'pion_subagents'
-          && typeof p.id === 'string' && p.id.length <= 512) {
+          && typeof p.id === 'string') {
           const call = { type: 'toolCall', id: p.id, name: 'pion_subagents', arguments: this.batchArgs(plannedSubagentBatch(p.arguments)) }
-          const size = encodedBytes(call)
+          const size = encodedBytes(call) + Number(result.content.length > 0)
           if (size <= remaining) { remaining -= size; result.content.push(call) }
           else this.truncated = true
         }
-        else if (images && toolName !== 'pion_subagents') {
-          const image = previews.find((preview) => preview.partIndex === index)
-          const size = image ? encodedBytes(image) : 0
+        else if (showImages) {
+          const image = p.type === 'image' ? toolImageAt(p, index) : undefined
+          const size = image ? encodedBytes(image) - partBytes.omitted : 0
           if (image && size <= remaining) {
             remaining -= size
             result.content.push(image as unknown as Record<string, unknown> & { type: string })
@@ -715,8 +732,8 @@ export class LiveSessionProjection {
       }
     }
     if (typeof raw.errorMessage === 'string') result.errorMessage = text(raw.errorMessage, 'error')
-    if (typeof raw.stopReason === 'string') result.stopReason = raw.stopReason.slice(0, 128)
-    if (typeof raw.toolName === 'string') result.toolName = raw.toolName.slice(0, 512)
+    if (typeof raw.stopReason === 'string') result.stopReason = raw.stopReason
+    if (typeof raw.toolName === 'string') result.toolName = raw.toolName
     if (images && toolName !== 'pion_subagents') {
       const generated = object(object(raw.details).imageGeneration)
       const model = generatedImageModelInfo(generated)
@@ -737,7 +754,7 @@ export class LiveSessionProjection {
         if (settings.savedByteLength !== undefined) metadata.byteLength = settings.savedByteLength
       }
       // Existing tool-result output path only; never references or input metadata.
-      if (typeof generated.path === 'string' && generated.path.length <= 512) metadata.path = generated.path
+      if (typeof generated.path === 'string') metadata.path = generated.path
       const details: Record<string, unknown> = {}
       if (typeof object(raw.details).diff === 'string') details.diff = text(object(raw.details).diff, 'diff')
       if (Object.keys(metadata).length) details.imageGeneration = metadata
@@ -748,31 +765,45 @@ export class LiveSessionProjection {
   }
 
   private boundedValue(value: unknown, budget: number): unknown {
-    let nodes = 0; let remaining = budget
+    let nodes = 0, remaining = budget
+    const charge = (bytes: number) => {
+      if (bytes > remaining) { this.truncated = true; return false }
+      remaining -= bytes
+      return true
+    }
     const visit = (input: unknown, depth: number): unknown => {
-      if (++nodes > 256 || depth > 5 || remaining < 64) { this.truncated = true; return undefined }
-      if (typeof input === 'string') {
-        if (input.length > remaining / 6) { this.truncated = true; return undefined }
-        remaining -= encodedBytes(input); return input
+      if (++nodes > 256 || depth > 5) { this.truncated = true; return }
+      if (input === null || typeof input === 'boolean' || typeof input === 'number' || typeof input === 'string') {
+        const bytes = typeof input === 'string' && input.length > remaining ? input.length : encodedBytes(input)
+        return charge(bytes) ? input : undefined
       }
-      if (input === null || typeof input === 'boolean' || typeof input === 'number') { remaining -= 32; return input }
-      if (Array.isArray(input)) { if (input.length > 32) this.truncated = true; return input.slice(0, 32).map((v) => visit(v, depth + 1)) }
-      if (input && typeof input === 'object') {
-        const output: Record<string, unknown> = {}; let count = 0
-        for (const key in input) {
-          if (!Object.prototype.hasOwnProperty.call(input, key)) continue
-          if (++count > 32 || key.length > 128) { this.truncated = true; break }
-          if (/^(?:data|base64|image|images|image_url|referenced_image_paths|mask|apiKey|api_key|authorization|access_token|refresh_token)$/i.test(key)) {
-            // Expected redaction, not loss from the live byte budget.
-            continue
-          }
-          remaining -= encodedBytes(key) + 4
-          const next = visit(object(input)[key], depth + 1)
-          if (next !== undefined) Object.defineProperty(output, key, { value: next, enumerable: true })
+      if (!input || typeof input !== 'object' || !charge(2)) return
+      if (Array.isArray(input)) {
+        const output: unknown[] = []
+        for (const item of input) {
+          if (nodes >= 256) { this.truncated = true; break }
+          if (output.length && !charge(1)) break
+          const next = visit(item, depth + 1)
+          if (next === undefined && !charge(4)) break
+          output.push(next ?? null)
         }
         return output
       }
-      return undefined
+      const output: Record<string, unknown> = {}
+      let comma = 0
+      for (const key in input) {
+        if (!Object.hasOwn(input, key)) continue
+        // Intentional redaction is independent of the replay budget.
+        if (/^(?:data|base64|image|images|image_url|referenced_image_paths|mask|apiKey|api_key|authorization|access_token|refresh_token)$/i.test(key)) continue
+        if (nodes >= 256) { this.truncated = true; break }
+        const before = remaining
+        if (!charge(encodedBytes(key) + 1 + comma)) continue
+        const next = visit(object(input)[key], depth + 1)
+        if (next === undefined) { remaining = before; continue }
+        Object.defineProperty(output, key, { value: next, enumerable: true })
+        comma = 1
+      }
+      return output
     }
     return visit(value, 0)
   }

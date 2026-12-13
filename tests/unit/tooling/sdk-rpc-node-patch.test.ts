@@ -12,7 +12,7 @@ it('applies the candidate to the locked SDK and passes the chosen executable dir
   const root = await mkdtemp(join(tmpdir(), 'pion-sdk-node-patch-'))
   try {
     const { target, version } = await preparePatchedRpcFixture(root)
-    expect(version).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: expect.stringMatching(/^(1\.4\.0|1\.5\.2)$/u) })
+    expect(version).toMatchObject({ name: '@earendil-works/pi-coding-agent', version: expect.stringMatching(/^(1\.4\.0|1\.5\.2|1\.10\.0)$/u) })
 
     const source = await readFile(join(target, 'rpc-client.js'), 'utf8')
     const declaration = await readFile(join(target, 'rpc-client.d.ts'), 'utf8')

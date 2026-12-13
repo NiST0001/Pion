@@ -191,7 +191,8 @@ describe('PluginManager lifecycle', () => {
     const home = resolve('fixture-home')
     const getHome = vi.fn(() => home)
     const getRoot = vi.fn(() => root)
-    const getNode = vi.fn(() => process.execPath)
+    const executable = resolve(root, 'mock-node') // Only execFile resolves the injected executable.
+    const getNode = vi.fn(() => executable)
     const createSettingsManager = vi.fn(() => settings())
     mocks.execFile.mockImplementation((_command, _args, _options, callback) => {
       const child = new EventEmitter()
@@ -218,7 +219,7 @@ describe('PluginManager lifecycle', () => {
     expect(getNode).toHaveBeenCalledOnce()
     expect(createSettingsManager.mock.calls).toEqual([[home, root], [home, root], [home, root]])
     for (const [node, args, options] of mocks.execFile.mock.calls) {
-      expect(node).toBe(process.execPath)
+      expect(node).toBe(executable)
       expect(args[2]).toBe(source)
       expect(options.cwd).toBe(home)
       expect(options.env.HOME).toBe(home)
@@ -275,16 +276,10 @@ describe('PluginManager lifecycle', () => {
     const call = (operation: string, args: unknown) => domain.execute(operation, args, {
       target: null, ownerId: 1, intentRevision: ++intentRevision, assertCurrent() {}
     }) as Promise<NativePluginResponse>
-    const prepare = async (action: 'install' | 'uninstall') => {
-      const result = await call('prepare', { action, source })
-      if (result.kind !== 'confirmation') throw new Error('Missing confirmation')
-      return { ticket: result.ticket, confirmed: true }
-    }
-
+    const prepare = (action: 'install' | 'uninstall') => call('prepare', { action, source })
     const installedPage = { offset: 0, limit: 8 }
     await call('installed', installedPage)
-    const confirmation = await prepare('install')
-    const pending = call('apply', confirmation)
+    const pending = prepare('install')
     const callback = await started.promise
     callback(new Error('SECRET package log'), '', '')
     const snapshot = await call('snapshot', {})
@@ -302,12 +297,10 @@ describe('PluginManager lifecycle', () => {
     expect(resourcesChanged).not.toHaveBeenCalled()
     expect(await call('installed', installedPage)).toMatchObject({ kind: 'page', items: [{ source }] })
     expect(readPackages).toHaveBeenCalledTimes(2)
-    await expect(call('apply', confirmation)).rejects.toThrow('invalid-ticket')
+    await expect(call('apply', { ticket: 'retired', confirmed: true })).rejects.toThrow('invalid-ticket')
     expect(mocks.execFile).toHaveBeenCalledOnce()
 
-    const remove = await prepare('uninstall')
-    expect(mocks.execFile).toHaveBeenCalledOnce()
-    expect(await call('apply', remove)).toMatchObject({ state: 'succeeded', action: 'uninstall' })
+    expect(await prepare('uninstall')).toMatchObject({ state: 'succeeded', action: 'uninstall' })
     expect(mocks.execFile.mock.calls.map(([, args]) => args.slice(1))).toEqual([['install', source], ['remove', source]])
     expect(await call('operation', { operationId: failed.operationId })).toEqual(failed)
     expect(resourcesChanged).toHaveBeenCalledOnce()

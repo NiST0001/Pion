@@ -14,6 +14,7 @@ export interface NativeP4ModeSnapshot {
   backendId: string
   mode: 'plan' | 'build' | null
   yolo: boolean
+  subagents?: boolean
   active: boolean
 }
 /** Reads are pure memory; mutations stay on this exact retained client. */
@@ -24,6 +25,7 @@ export interface NativeP4ModeLease {
   read(): NativeP4ModeSnapshot
   setPlan(enabled: boolean): Promise<void>
   setYolo(enabled: boolean): Promise<void>
+  setSubagents?(enabled: boolean): Promise<void>
 }
 export interface NativeP4CapabilitiesPorts {
   captureModeControl?(context: NativeBusinessContext): NativeP4ModeLease | null
@@ -59,16 +61,14 @@ export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPort
   }
   return {
     domain: 'capabilities', operations: [...NATIVE_P4_CAPABILITY_OPERATIONS, 'trust.get', 'trust.set'],
-    parse: parseArgs,
     execute(operation, raw, ctx) {
-      // Defense in depth for direct composition callers; capture immutable data.
       const args = parseArgs(operation, raw)
       guard(ctx)
       const target = ctx.target
       const global = ['question.get', 'question.set', 'snapshot', 'update'].includes(operation)
       if (!target && !global) throw new Error('exact-target-required')
       const cwd = target?.cwd as string
-      const writing = ['update', 'policy.set', 'policy.reset', 'question.set', 'trust.set', 'yolo.set', 'plan.set'].includes(operation)
+      const writing = ['update', 'policy.set', 'policy.reset', 'question.set', 'trust.set', 'yolo.set', 'plan.set', 'subagents.set'].includes(operation)
       const lane = nativeBusinessLane('capabilities', operation, target)
       if (writing && mutations.has(lane)) throw new Error('operation-pending')
       const run = async () => {
@@ -76,6 +76,7 @@ export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPort
         let result: unknown
         switch (operation) {
           case 'mode.get':
+          case 'subagents.set':
           case 'yolo.set':
           case 'plan.set': {
             const lease = ports.captureModeControl?.(ctx)
@@ -94,6 +95,10 @@ export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPort
               // gates at the actual call boundary; this receipt never grants authority.
               if (operation === 'yolo.set') await lease.setYolo(mutationArgs.enabled)
               if (operation === 'plan.set') await lease.setPlan(mutationArgs.enabled)
+              if (operation === 'subagents.set') {
+                if (!lease.setSubagents) throw new Error('subagents-unavailable')
+                await lease.setSubagents(mutationArgs.enabled)
+              }
             }
             return mutationArgs ? publishNativeBusinessWrite(readCurrent) : readCurrent()
           }

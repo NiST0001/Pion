@@ -35,6 +35,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
         cx.set_global(ModelLayouts::default());
         const COUNT: usize = 4096;
         const JUMP: usize = 1024;
+        const JUMP_ROW: usize = JUMP / 2;
         const TOKEN: u64 = 92;
         const REVISION: u64 = 7;
         let action = |position: usize| WorkspaceAction::Model(TOKEN, ModelAction::Choose(10_000 - 2 * position));
@@ -77,14 +78,19 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
                 std::mem::take(&mut *cx.global::<ModelLayouts>().0.borrow_mut())
             };
             let initial = draw(window, cx);
-            assert!((1..=3).contains(&initial.len()), "the 124px aperture lays out only a few of {COUNT} cards");
+            assert_eq!(initial.len(), 2, "only the first pair of {COUNT} cards");
             assert_eq!(initial[0].0, action(0));
-            let mut first = initial[0].1.center();
+            let mut first = initial[0].1.intersect(&picker.bounds()).center();
             let scale = window.scale_factor();
             let snap = |n: f32| (n * scale - 0.5).ceil() / scale;
-            let stride = snap(50.) + snap(6.);
+            let left = initial[0].1;
+            assert_eq!(left.size.width, left.size.height);
+            assert_eq!(initial[1].0, action(1));
+            assert_eq!(initial[1].1.top(), left.top());
+            assert!(initial[1].1.left() > left.right());
+            let stride = left.size.height.as_f32() + snap(8.);
             let height = picker.max_offset().y + picker.bounds().size.height;
-            let expected = px(COUNT as f32 * stride - snap(6.) + snap(28.) + snap(6.) + 2. * snap(8.));
+            let expected = px((COUNT / 2) as f32 * stride - snap(8.) + snap(28.) + snap(6.) + 2. * snap(8.));
             assert!((height - expected).abs() <= px(1.));
 
             let first_id = initial[0].0.model_row_index().unwrap();
@@ -124,7 +130,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             window.dispatch_event(key_up(), cx);
 
             window.dispatch_event(down(first), cx);
-            picker.set_offset(point(px(0.), px(-stride * JUMP as f32)));
+            picker.set_offset(point(px(0.), px(-stride * JUMP_ROW as f32)));
             let scrolled = draw(window, cx);
             assert!(scrolled.len() <= 4);
             assert!(panel.read(cx).model_row_focus[&first_id].is_focused(window));
@@ -141,11 +147,11 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             // press that lost its hitbox. Its focus handle can still be reused.
             picker.set_offset(point(px(0.), px(0.)));
             let returned = draw(window, cx);
-            first = returned[0].1.center();
+            first = returned[0].1.intersect(&picker.bounds()).center();
             assert!(panel.read(cx).model_row_focus[&first_id].is_focused(window));
             window.dispatch_event(up(first), cx);
 
-            picker.set_offset(point(px(0.), px(-stride * JUMP as f32)));
+            picker.set_offset(point(px(0.), px(-stride * JUMP_ROW as f32)));
             draw(window, cx);
             window.dispatch_event(down(first), cx);
             window.dispatch_event(up(first), cx);
@@ -172,7 +178,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
                 panel.advance_picker(Some("catalog"), true, true, 2., true);
             });
             let filtered = draw(window, cx);
-            assert_eq!(picker.offset().y, px(0.), "the native viewport clamps the restored offset in this frame");
+            assert_eq!(picker.offset().y, px(0.), "a new search starts on the first row, even when a single card overflows");
             assert_eq!(filtered.len(), 1);
             assert_eq!(filtered[0].0, action(COUNT - 1));
         }).unwrap();

@@ -48,7 +48,7 @@ describe('native display-only reading profile', () => {
     await restored.shutdown()
   })
 
-  it.each(['{broken', '{"version":1,"records":[],"records":[]}', '{"version":1,"records":[],"extra":0}'])(
+  it.each(['{broken', '{"version":1,"records":[],"records":[]}', '{"version":1,"records":{}}'])(
     'retains failed initial source and blocks writes: %s', async raw => {
       await writeFile(file, raw)
       const store = new NativeReadingStore(file)
@@ -131,7 +131,22 @@ describe('native display-only reading profile', () => {
     await store.shutdown()
   })
 
-  it('rejects unknown/duplicate/unsafe wire input and requires an anchor away from follow', () => {
+  it('preserves local extensions and excludes foreign wire data when updating an anchor', async () => {
+    const saved = { ...position, reference: 'legacy-user-anchor-v1', local: 2 }
+    await writeFile(file, JSON.stringify({ version: 1, extension: true, records: [
+      { cwd: target.cwd, sessionPath: target.sessionPath, local: 1, position: saved }
+    ] }))
+    const store = new NativeReadingStore(file)
+    expect((await store.get(get(), current)).position).toEqual({ ...position, reference: saved.reference })
+    const next = { entryId: null, offset: 0, follow: true }
+    expect(await store.set(JSON.stringify({ target, position: { ...next, body: 'excluded' } }), current)).toEqual({ target, position: next })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ version: 1, extension: true, records: [
+      { cwd: target.cwd, sessionPath: target.sessionPath, local: 1, position: { ...next, local: 2 } }
+    ] })
+    await store.shutdown()
+  })
+
+  it('rejects duplicate/unsafe wire input and requires an anchor away from follow', () => {
     for (const raw of [
       '{"target":{},"target":{}}',
       JSON.stringify({ target, extra: true }),
@@ -139,7 +154,7 @@ describe('native display-only reading profile', () => {
       set().replace('12.5', '1e999'),
       set().replace('12.5', '-0'),
       JSON.stringify({ target, position: { entryId: null, offset: 0, follow: false } }),
-      JSON.stringify({ target, position: { ...position, body: 'excluded' } })
+      set().replace('12.5', '12.50000000000000001')
     ]) expect(() => parseNativeReadingParams('reading.set', raw)).toThrow()
     expect(parseNativeReadingParams('reading.set', set({ ...position, offset: Number.MAX_SAFE_INTEGER })).position.offset)
       .toBe(Number.MAX_SAFE_INTEGER)

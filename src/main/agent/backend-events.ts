@@ -2,11 +2,9 @@ import type { AgentMode } from '../../shared/types'
 import type { BackendRecord } from './types'
 
 // Inspect only content discriminants, never tool arguments, text or media.
-// Oversized/malformed content cannot supply positive completion evidence.
-const MAX_COMPLETION_CONTENT_PARTS = 4096
 function hasNoTrailingToolCall(content: unknown): boolean {
   if (content === undefined || typeof content === 'string') return true
-  if (!Array.isArray(content) || content.length > MAX_COMPLETION_CONTENT_PARTS) return false
+  if (!Array.isArray(content)) return false
   for (const part of content) {
     if (!part || typeof part !== 'object' || !['text', 'thinking', 'image'].includes(part.type)) return false
   }
@@ -52,8 +50,7 @@ export function applyBackendEvent(
     else {
       // A newly consumed user/steering message must not borrow the stop
       // evidence of an earlier assistant response in this SDK run.
-      const tail = [...(endEvent.messages ?? [])].reverse()
-        .find((message) => message.role === 'assistant' || message.role === 'user')
+      const tail = endEvent.messages?.findLast(message => message.role === 'assistant' || message.role === 'user')
       const assistant = tail?.role === 'assistant' ? tail : undefined
       // A tool-call assistant is not a final response, even if stopReason is
       // mislabeled "stop" or tool results follow it; require a later normal final.

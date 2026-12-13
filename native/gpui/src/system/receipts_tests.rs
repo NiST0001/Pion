@@ -78,20 +78,18 @@ fn generation_and_shared_ticket_exhaustion_fail_closed() {
     assert!(g.begin(&tickets).is_none()); assert!(g.exhausted);
 }
 #[test]
-fn text_budget_counts_full_utf8_without_truncating() {
-    assert_eq!(bounded_text(["a".into(), "中".into()]).as_deref(), Some("a中"));
-    assert_eq!(bounded_text(["a".repeat(TEXT_BYTES)]).unwrap().len(), TEXT_BYTES);
-    assert!(bounded_text(["中".repeat(TEXT_BYTES / 3 + 1)]).is_none());
-    assert!(bounded_text(["a".repeat(TEXT_BYTES), "b".into()]).is_none());
-    assert!(bounded_text([String::new()]).is_none());
-    assert!(bounded_text(["a\0b".into()]).is_none());
+fn clipboard_keeps_full_utf8_across_parts() {
+    let body = "中".repeat(32 * 1024);
+    assert_eq!(clipboard_text([body.clone(), "!".into()]), Some(format!("{body}!")));
+    assert!(clipboard_text([String::new()]).is_none());
+    assert!(clipboard_text(["a\0b".into()]).is_none());
 }
 #[test]
 fn picker_returns_only_one_untrusted_absolute_candidate() {
     assert!(selected_paths(vec![], FilePurpose::ImageAttachment).is_none());
     assert!(selected_paths(vec!["a.png".into()], FilePurpose::ImageAttachment).is_none());
     let root = if cfg!(windows) { "C:\\" } else { "/" };
-    let path = PathBuf::from(format!("{root}demo.PNG"));
+    let path = PathBuf::from(format!("{root}{}demo.PNG", "dir/".repeat(1024)));
     assert!(selected_paths(vec![path.clone()], FilePurpose::ImageAttachment).is_some());
     assert!(selected_paths(vec![path.clone(), path], FilePurpose::ImageAttachment).is_none());
     for (extension, _) in crate::image_attachment::IMAGE_ATTACHMENT_TYPES {

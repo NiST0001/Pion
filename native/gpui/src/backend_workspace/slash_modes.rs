@@ -11,29 +11,33 @@ use pion_native_dev::{
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind { Plan, Yolo }
+enum Kind { Plan, Yolo, Subagents }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Command { kind: Kind, enabled: Option<bool> }
 impl Command {
     fn parse(verb: &str, arg: &str) -> Option<Self> {
         let kind = match verb { "plan" => Kind::Plan, "yolo" => Kind::Yolo, _ => return None };
-        let enabled = match (kind, arg.to_ascii_lowercase().as_str()) {
-            (Kind::Yolo, "") => Some(true),
-            (Kind::Plan, "") => None,
-            (_, "start" | "on") => Some(true),
-            (_, "exit" | "off") => Some(false),
+        let enabled = match arg.to_ascii_lowercase().as_str() {
+            "" => None,
+            "start" | "on" => Some(true),
+            "exit" | "off" => Some(false),
             _ => return None,
         };
         Some(Self { kind, enabled })
     }
-    fn operation(self) -> &'static str { match self.kind { Kind::Plan => "plan.set", Kind::Yolo => "yolo.set" } }
-    fn direct_yolo_target(self) -> Option<bool> {
-        if self.kind == Kind::Yolo { self.enabled } else { None }
+    fn operation(self) -> &'static str { match self.kind { Kind::Plan => "plan.set", Kind::Yolo => "yolo.set", Kind::Subagents => "subagents.set" } }
+    fn direct_switch_target(self) -> Option<bool> {
+        if self.kind != Kind::Plan { self.enabled } else { None }
+    }
+    fn read_target(self, snapshot: &ModeSnapshot) -> (bool, bool) {
+        let current = if self.kind == Kind::Yolo { snapshot.yolo }
+            else { snapshot.conversation_mode() == Some(ConversationMode::Plan) };
+        (current, self.enabled.unwrap_or(!current))
     }
     fn confirms_plan_exit(self, enabled: bool) -> bool { self.kind == Kind::Plan && !enabled }
     fn args(self, backend_id: &str, enabled: bool) -> serde_json::Value {
         match self.kind {
-            Kind::Plan => json!({"expectedBackendId":backend_id,"enabled":enabled}),
+            Kind::Plan | Kind::Subagents => json!({"expectedBackendId":backend_id,"enabled":enabled}),
             Kind::Yolo => yolo_set_args(backend_id, enabled),
         }
     }
@@ -102,9 +106,9 @@ impl SlashModes {
 }
 
 impl Workspace {
-    fn slash_mode_ready(&self, selection: &Selection, origin: &Origin, _cx: &App) -> bool {
+    fn slash_mode_ready(&self, selection: &Selection, origin: &Origin) -> bool {
         self.chat.selection() == Some(selection) && selection.target.session_path.is_some()
-            && self.chat.status_can_mode() && !self.models.pending_at(selection.revision)
+            && self.can_change_mode(selection)
             && match origin {
                 Origin::Draft { .. } => true,
                 Origin::Status { mode } => self.chat.current_mode() == Some(*mode),
@@ -144,26 +148,26 @@ impl Workspace {
         self.start_live_mode(command, selection, Origin::Status { mode: current }, content, window, cx);
     }
 
-    pub(super) fn status_yolo_target(&mut self, selection: Selection, mode: ConversationMode, enabled: bool,
+    pub(super) fn status_switch_target(&mut self, subagents: bool, selection: Selection, mode: ConversationMode, enabled: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App,
     ) {
-        let command = Command { kind: Kind::Yolo, enabled: Some(enabled) };
+        let command = Command { kind: if subagents { Kind::Subagents } else { Kind::Yolo }, enabled: Some(enabled) };
         self.start_live_mode(command, selection, Origin::Status { mode }, content, window, cx);
     }
 
     fn start_live_mode(&mut self, command: Command, selection: Selection, origin: Origin,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App,
     ) {
-        if !self.slash_modes.busy() && self.slash_mode_ready(&selection, &origin, cx)
+        if !self.slash_modes.busy() && self.slash_mode_ready(&selection, &origin)
             && let Some((backend, revision)) = self.chat.slash_mode_backend()
         {
             let intent = Intent { command, selection, origin, view: CommandView::capture(content, window),
                 scope: self.workbench_scope(true), backend: (backend.to_owned(), revision) };
             if self.mode_source_current(&intent, false, content, window, cx) {
-                if let Some(enabled) = command.direct_yolo_target() {
+                if let Some(enabled) = command.direct_switch_target() {
                     // The existing setter rechecks the exact active backend at dispatch.
                     self.mode_set(intent, enabled);
-                } else if command.kind == Kind::Plan { self.mode_read(intent, None); }
+                } else { self.mode_read(intent, None); }
                 return;
             }
         }
@@ -237,7 +241,7 @@ impl Workspace {
             // The initiating status button may disable itself during the read.
             Origin::Status { .. } => true,
         };
-        let ready_to_set = || self.slash_mode_ready(&op.intent.selection, &op.intent.origin, cx);
+        let ready_to_set = || self.slash_mode_ready(&op.intent.selection, &op.intent.origin);
         let phase_current = match &op.phase {
             Phase::Read(_) | Phase::ReadReady { .. } => focus_current && ready_to_set(),
             Phase::ConfirmPlanExit(..) => ready_to_set(),
@@ -349,8 +353,7 @@ impl Workspace {
             self.slash_modes.fail(intent, "模式来源已变化");
             return;
         }
-        let current = snapshot.conversation_mode() == Some(ConversationMode::Plan);
-        let enabled = command.enabled.unwrap_or(!current);
+        let (current, enabled) = command.read_target(&snapshot);
         if enabled == current {
             self.chat.adopt_mode_snapshot(&snapshot);
             self.finish_slash_mode(intent, content, window, cx);
@@ -404,9 +407,16 @@ mod tests {
 
     #[test]
     fn yolo_enables_directly_without_a_confirmation_action() {
-        for arg in ["", "on"] {
+        let toggle = Command::parse("yolo", "").unwrap();
+        assert_eq!(toggle.direct_switch_target(), None);
+        for current in [false, true] {
+            let snapshot = ModeSnapshot::parse(&json!({"backendId":"live","mode":"plan","yolo":current,"active":true})).unwrap();
+            assert_eq!(toggle.read_target(&snapshot), (current, !current));
+            assert_eq!(toggle.args("live", !current), yolo_set_args("live", !current));
+        }
+        for arg in ["start", "on"] {
             let command = Command::parse("yolo", arg).unwrap();
-            let enabled = command.direct_yolo_target().unwrap();
+            let enabled = command.direct_switch_target().unwrap();
             assert!(enabled);
             assert!(!command.confirms_plan_exit(enabled));
             assert_eq!(command.operation(), "yolo.set");
@@ -434,7 +444,7 @@ mod tests {
             for arg in ["off", "EXIT"] { assert_eq!(Command::parse(verb, arg).unwrap().enabled, Some(false)); }
             for arg in ["start\n", "on off", "confirm"] { assert!(Command::parse(verb, arg).is_none()); }
         }
-        assert_eq!(Command::parse("plan", "off").unwrap().direct_yolo_target(), None);
+        assert_eq!(Command::parse("plan", "off").unwrap().direct_switch_target(), None);
         assert!(Command::parse("plan", "").unwrap().confirms_plan_exit(false));
         assert!(!Command::parse("plan", "").unwrap().confirms_plan_exit(true));
         assert!(!Command::parse("yolo", "off").unwrap().confirms_plan_exit(false));

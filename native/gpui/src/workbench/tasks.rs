@@ -62,9 +62,9 @@ pub struct Detail {
     pub revision: u64,
     pub rows: Vec<ChildRow>,
 }
-fn string(v: &Value, max: usize) -> Option<String> {
+fn string(v: &Value) -> Option<String> {
     v.as_str()
-        .filter(|s| s.len() <= max && !s.contains('\0'))
+        .filter(|s| !s.contains('\0'))
         .map(str::to_owned)
 }
 fn number(v: &Value) -> Option<u64> {
@@ -72,13 +72,10 @@ fn number(v: &Value) -> Option<u64> {
 }
 pub fn tasks(v: &Value) -> Option<Vec<Task>> {
     let values = v.as_array()?;
-    if values.len() > 4096 {
-        return None;
-    } // shared task-history limit
     values
         .iter()
         .map(|t| {
-            let state = string(&t["status"], 32)?;
+            let state = string(&t["status"])?;
             if !matches!(
                 state.as_str(),
                 "pending" | "in_progress" | "completed" | "deleted"
@@ -86,36 +83,30 @@ pub fn tasks(v: &Value) -> Option<Vec<Task>> {
                 return None;
             }
             Some(Task {
-                title: string(&t["title"], 2048)?,
+                title: string(&t["title"])?,
                 state,
-                active_form: string(&t["activeForm"], 2048),
-                description: string(&t["description"], 16 * 1024),
+                active_form: string(&t["activeForm"]),
+                description: string(&t["description"]),
             })
         })
         .collect()
 }
 pub fn runs(v: &Value) -> Option<Vec<Run>> {
     let values = v.as_array()?;
-    if values.len() > 50 {
-        return None;
-    }
     values
         .iter()
         .map(|r| {
             let tools = r["tools"].as_array()?;
-            if tools.len() > 200 {
-                return None;
-            }
             Some(Run {
-                id: string(&r["id"], 512)?,
-                state: string(&r["state"], 32)?,
+                id: string(&r["id"])?,
+                state: string(&r["state"])?,
                 total: number(&r["usage"]["total"]),
                 tools: tools
                     .iter()
                     .map(|t| {
                         Some(Tool {
-                            name: string(&t["name"], 1024)?,
-                            state: string(&t["state"], 32)?,
+                            name: string(&t["name"])?,
+                            state: string(&t["state"])?,
                         })
                     })
                     .collect::<Option<Vec<_>>>()?,
@@ -186,7 +177,7 @@ impl TaskState {
         v["cwd"].as_str() == Some(t.cwd.as_str())
             && v["sessionPath"].as_str() == t.session_path.as_deref()
             && v["sessionId"].as_str() == t.session_id.as_deref()
-            && string(&v["backendId"], 512).is_some_and(|s| !s.is_empty())
+            && string(&v["backendId"]).is_some_and(|s| !s.is_empty())
             && number(&v["revision"]).is_some()
     }
     pub fn persisted_display(&mut self, scope: &BusinessScope, v: &Value) -> bool {
@@ -204,7 +195,7 @@ impl TaskState {
         {
             return false;
         }
-        let Some(revision) = string(&v["sourceRevision"], 68).filter(|s| {
+        let Some(revision) = string(&v["sourceRevision"]).filter(|s| {
             s.len() == 68
                 && s.starts_with("nh1:")
                 && s[4..]
@@ -216,7 +207,7 @@ impl TaskState {
         let leaf = if v["leafId"].is_null() {
             None
         } else {
-            let Some(id) = string(&v["leafId"], 2048).filter(|s| !s.is_empty()) else {
+            let Some(id) = string(&v["leafId"]).filter(|s| !s.is_empty()) else {
                 return false;
             };
             Some(id)
@@ -365,9 +356,6 @@ impl TaskState {
         let Some(values) = v["sessions"].as_array() else {
             return false;
         };
-        if values.len() > 256 {
-            return false;
-        }
         let mut parsed = Vec::new();
         let mut deadlines = self.deadlines.clone();
         for s in values {
@@ -379,16 +367,16 @@ impl TaskState {
                 return false;
             }
             let (Some(id), Some(name), Some(state), Some(revision), Some(runtime)) = (
-                string(&s["id"], 512),
-                string(&s["name"], 1024),
-                string(&s["status"], 32),
+                string(&s["id"]),
+                string(&s["name"]),
+                string(&s["status"]),
                 number(&s["revision"]),
-                string(&s["runtimeId"], 512),
+                string(&s["runtimeId"]),
             ) else {
                 return false;
             };
             let Some(parent_tool_call) =
-                string(&s["parentToolCallId"], 512).filter(|s| !s.is_empty())
+                string(&s["parentToolCallId"]).filter(|s| !s.is_empty())
             else {
                 return false;
             };
@@ -483,32 +471,24 @@ impl TaskState {
             return None;
         }
         let values = s["rows"].as_array()?;
-        if values.len() > 200 {
-            return None;
-        }
-        let mut bytes = 0usize;
         let mut rows = Vec::new();
         for row in values {
-            let (kind, body) = (string(&row["kind"], 16)?, string(&row["text"], 256 * 1024)?);
+            let (kind, body) = (string(&row["kind"])?, string(&row["text"])?);
             if !matches!(kind.as_str(), "assistant" | "thinking" | "tool") {
                 return None;
             }
-            bytes = bytes.saturating_add(body.len());
-            if bytes > 256 * 1024 {
-                return None;
-            }
-            let id = string(&row["id"], 2048).filter(|id| !id.is_empty())?;
+            let id = string(&row["id"]).filter(|id| !id.is_empty())?;
             if rows.iter().any(|old: &ChildRow| old.id == id) {
                 return None;
             }
             let tool_name = if row.get("toolName").is_some() {
-                Some(string(&row["toolName"], 1024)?)
+                Some(string(&row["toolName"])?)
             } else {
                 None
             };
             let state = if row.get("state").is_some() {
                 Some(
-                    string(&row["state"], 32)
+                    string(&row["state"])
                         .filter(|s| matches!(s.as_str(), "running" | "completed" | "failed"))?,
                 )
             } else {

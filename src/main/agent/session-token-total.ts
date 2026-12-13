@@ -12,8 +12,8 @@ const ENTRY_TYPES = new Set([
 type RecordValue = Record<string, unknown>
 const record = (value: unknown): value is RecordValue => !!value && typeof value === 'object' && !Array.isArray(value)
 const text = (value: unknown): value is string => typeof value === 'string' && value.length > 0
-const boundedText = (value: unknown, max: number): value is string => text(value) && value.length <= max && !value.includes('\0')
-const identity = (value: unknown): value is string => text(value) && value.length <= 256 && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$(?![\s\S])/.test(value)
+const field = (value: unknown): value is string => text(value) && !value.includes('\0')
+const identity = (value: unknown): value is string => text(value) && /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$(?![\s\S])/.test(value)
 const timestamp = (value: unknown): boolean => text(value) && Number.isFinite(Date.parse(value))
 const tokens = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -155,32 +155,23 @@ export async function readSessionUsageSnapshot(
 ): Promise<SessionUsageSnapshot> {
   const owner = expected === undefined ? undefined : snapshotSessionTokenOwner(expected)
   if (owner && !identity(owner.id)) throw new SessionUsageReadError()
-  return readSessionUsage(path, owner, true, options)
-}
-
-async function readSessionUsage(
-  path: string, owner: SessionTokenOwner | undefined, collectReceipts: boolean,
-  options?: { yield?: () => Promise<void> }
-): Promise<SessionUsageSnapshot> {
   if (!text(path) || path.includes('\0')) throw new SessionUsageReadError()
   const filesystem = localFilesystem
   const unknown = unknownReads.get(filesystem)?.get(resolve(path))
   if (unknown) throw unknown[0].error
-  return readStableFile(path, collectReceipts, async (handle, before) => {
+  return readStableFile(path, true, async (handle, before) => {
     const fileHash = createHash('sha256')
     const receipts: SessionUsageReceipt[] = []
     let header: SessionUsageHeader | undefined
     const entries = new Map<string, string>()
     const events = new Map<string, string>()
     const decoder = new TextDecoder('utf-8', { fatal: true })
-    let hasHeader = false
     let total = 0
     const consume = (line: Buffer): void => {
       const value: unknown = JSON.parse(decoder.decode(line))
       if (!record(value)) throw new Error('record')
-      if (!hasHeader) {
+      if (!header) {
         header = parseSessionHeader(value, owner)
-        hasHeader = true
         return
       }
       if (!text(value.type) || !ENTRY_TYPES.has(value.type)
@@ -209,8 +200,8 @@ async function readSessionUsage(
         if (message.role === 'assistant' || message.role === 'toolResult') {
           if (!Array.isArray(message.content) || !tokens(message.timestamp)) throw new Error('message shape')
           if (message.role === 'assistant') {
-            if (!boundedText(message.provider, 256) || !boundedText(message.model, 256) || !text(message.api)
-              || (message.responseModel !== undefined && !boundedText(message.responseModel, 256))
+            if (!field(message.provider) || !field(message.model) || !text(message.api)
+              || (message.responseModel !== undefined && !field(message.responseModel))
               || !['stop', 'length', 'toolUse', 'error', 'aborted', 'deferred'].includes(message.stopReason as string)) throw new Error('assistant')
             if (message.responseId !== undefined) {
               if (!text(message.responseId)) throw new Error('response identity')
@@ -236,7 +227,7 @@ async function readSessionUsage(
           }
         } else if (message.usage !== undefined) throw new Error('unrecognized message usage')
       } else if (value.type === 'usage' || value.type === 'compaction' || value.type === 'branch_summary') {
-        if (value.type === 'usage' && (!text(value.kind) || !boundedText(value.provider, 256) || !boundedText(value.model, 256))) throw new Error('usage attribution')
+        if (value.type === 'usage' && (!text(value.kind) || !field(value.provider) || !field(value.model))) throw new Error('usage attribution')
         if (value.type === 'compaction' && (typeof value.summary !== 'string' || !identity(value.firstKeptEntryId) || !tokens(value.tokensBefore))) throw new Error('compaction shape')
         if (value.type === 'branch_summary' && (typeof value.summary !== 'string' || !identity(value.fromId))) throw new Error('summary shape')
         if (value.type === 'usage' || value.usage !== undefined) {
@@ -252,10 +243,7 @@ async function readSessionUsage(
         }
       } else {
         if (value.usage !== undefined) throw new Error('unknown usage source')
-        // Sidebar totals do not depend on display-only metadata payloads. Keep
-        // entry identity/deduplication and reject unknown types/usage sources;
-        // ledger coverage validation retains the complete existing schema.
-        if (collectReceipts) switch (value.type) {
+        switch (value.type) {
           case 'thinking_level_change':
             if (!text(value.thinkingLevel)) throw new Error('thinking level')
             break
@@ -280,7 +268,7 @@ async function readSessionUsage(
             break
         }
       }
-      if (rawUsage && collectReceipts) {
+      if (rawUsage) {
         if (Math.abs(at) > 8_640_000_000_000_000) throw new Error('usage date')
         const cost = rawUsage.cost as RecordValue
         const usage: TokenUsage = {
@@ -339,7 +327,7 @@ async function readSessionUsage(
       await options?.yield?.()
     }
     // An incomplete final line may be an in-flight append, never a partial total.
-    if (pendingBytes !== 0 || !hasHeader || BigInt(bytes) !== before.size) throw new Error('incomplete file')
+    if (pendingBytes !== 0 || BigInt(bytes) !== before.size) throw new Error('incomplete file')
     if (!header) throw new Error('header')
     return { ...header, receipt: fileHash.digest('hex'),
       stamp: sessionUsageFileStamp(before), bytes, total, receipts }
@@ -382,8 +370,8 @@ type SessionUsageHeader = Pick<SessionUsageSnapshot, 'id' | 'cwd' | 'createdAt' 
 
 function parseSessionHeader(value: RecordValue, owner?: SessionTokenOwner): SessionUsageHeader {
   if (value.type !== 'session' || (value.version !== 2 && value.version !== 3)
-    || !identity(value.id) || !timestamp(value.timestamp) || !boundedText(value.cwd, 4096)
-    || (value.parentSession !== undefined && (!boundedText(value.parentSession, 4096) || !isAbsolute(value.parentSession)))) throw new Error('header')
+    || !identity(value.id) || !timestamp(value.timestamp) || !field(value.cwd)
+    || (value.parentSession !== undefined && (!field(value.parentSession) || !isAbsolute(value.parentSession)))) throw new Error('header')
   if (owner && (value.id !== owner.id || resolve(value.cwd) !== resolve(owner.cwd))) throw new Error('changed owner')
   return { id: value.id, cwd: value.cwd, createdAt: Date.parse(value.timestamp as string),
     ...(value.parentSession !== undefined ? { parentSession: value.parentSession as string } : {}) }

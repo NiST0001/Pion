@@ -32,7 +32,7 @@ describe('native display-only projection', () => {
     }
     for (const invalid of [{ ...response, ok: false }, { ...response, value: { ...response.value, data: thumbnail.data } },
       { ...response, value: { ...response.value, id: 'forged' } },
-      { ...response, value: { ...response.value, target: { ...response.value.target, owner: true } } }]) {
+      { ...response, value: { ...response.value, target: { ...response.value.target, selectionRevision: -1 } } }]) {
       expect(() => nativeDisplayPayload(invalid, 'attachments.preview')).toThrow()
     }
     // Projection validates the shape; the codec service validates the bytes.

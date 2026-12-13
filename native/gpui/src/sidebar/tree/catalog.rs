@@ -204,6 +204,7 @@ impl Tree {
         (!details.is_empty()).then(|| details.join(" · "))
     }
 
+    #[cfg(test)]
     pub(in crate::sidebar) fn set_project_catalog(&mut self, catalog: &ProjectCatalog,
         organizations: &BTreeMap<String, SidebarOrganizerProjection>,
     ) -> bool {

@@ -250,7 +250,7 @@ describe('ordinary SDK history source', () => {
     const a = join(cwd, 'a.jsonl'), b = join(cwd, 'b.jsonl')
     const bridge = makeBridge()
     Object.assign(bridge, {
-      backendPool: Object.assign(new Map(), { pendingStartCount: 0 }), backendKeysBySessionPath: new Map(),
+      backendPool: new Map(), backendKeysBySessionPath: new Map(),
       unreadSessionPaths: new Set(), pushSubagentSessions: vi.fn(), pushSessionInfo: vi.fn(), refreshSidebarSessions: vi.fn()
     })
     const caches = bridge as unknown as {

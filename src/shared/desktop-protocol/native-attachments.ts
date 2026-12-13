@@ -1,5 +1,5 @@
 import { parseDesktopJson } from './handshake'
-import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
+import { nativeConversationTarget, type NativeConversationTarget } from './native-conversation'
 
 /** Same extension/MIME pairs as the desktop composer's image file inputs. */
 export const NATIVE_ATTACHMENT_IMAGE_TYPES = Object.freeze({
@@ -56,7 +56,9 @@ export function validateNativeAttachmentIds(value: unknown): string[] {
 export function parseNativeAttachmentParams<M extends NativeAttachmentMethod>(method: M, raw: unknown): NativeAttachmentParameters[M] {
   // The enclosing G1 transport enforces its actual 1 MiB encoded frame.
   const parsed = parseDesktopJson(raw, 1024 * 1024)
-  const p = parsed.ok ? parsed.value : undefined
+  return validateNativeAttachmentParams(method, parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeAttachmentParams<M extends NativeAttachmentMethod>(method: M, p: unknown): NativeAttachmentParameters[M] {
   const key = method === 'attachments.prepare' ? 'path' : method === 'attachments.importClipboard' ? 'transfer'
     : method === 'attachments.release' ? 'ids' : null
   if (!key || !p || typeof p !== 'object' || Array.isArray(p)
@@ -64,7 +66,7 @@ export function parseNativeAttachmentParams<M extends NativeAttachmentMethod>(me
     throw new Error('Invalid native attachment parameters')
   }
   const record = p as Record<string, unknown>
-  const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: record.target })).target
+  const target = nativeConversationTarget(record.target)
   if (key === 'path') {
     if (typeof record.path !== 'string' || record.path.length < 1
       || record.path.includes('\0') || !nativeAttachmentMimeType(record.path)) throw new Error('Invalid native attachment path')
@@ -76,6 +78,8 @@ export function parseNativeAttachmentParams<M extends NativeAttachmentMethod>(me
       || (transfer.mimeType !== 'image/png' && transfer.mimeType !== 'image/jpeg')
       || typeof transfer.identity !== 'string' || !/^[0-9]{1,20}:[0-9]{1,20}$/.test(transfer.identity)
       || /\s/.test(transfer.identity)) throw new Error('Invalid native clipboard transfer')
-  } else validateNativeAttachmentIds(record.ids)
-  return { ...record, target } as unknown as NativeAttachmentParameters[M]
+    const { nonce, sequence, mimeType, byteLength, identity } = transfer
+    return { target, transfer: { nonce, sequence, mimeType, byteLength, identity } } as NativeAttachmentParameters[M]
+  } else return { target, ids: validateNativeAttachmentIds(record.ids) } as NativeAttachmentParameters[M]
+  return { target, path: record.path } as NativeAttachmentParameters[M]
 }

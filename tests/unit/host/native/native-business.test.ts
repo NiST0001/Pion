@@ -12,7 +12,7 @@ function deferred<T>() {
   return { promise, resolve }
 }
 function domain(name: NativeBusinessDomain['domain'] = 'git'): NativeBusinessDomain {
-  return { domain: name, operations: ['read'], parse: vi.fn((_operation, args) => args),
+  return { domain: name, operations: ['read'],
     execute: vi.fn(() => ({ value: 'existing adapter' })), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
 }
 const compose = (domains: NativeBusinessDomain[], assertTarget = (_target: typeof target): void => {}) =>
@@ -23,9 +23,13 @@ describe('native business strict composition router', () => {
     expect(nativeBusinessLane('git', 'diff', target)).not.toBe(nativeBusinessLane('git', 'stage', target))
     expect(nativeBusinessLane('git', 'stage', target)).toBe(nativeBusinessLane('git', 'commit', target))
     expect(nativeBusinessLane('capabilities', 'policy.get', target)).not.toBe(nativeBusinessLane('capabilities', 'policy.set', target))
+    const lane = (rawSlash: string) => nativeBusinessLane('commands', 'execute', target, { rawSlash })
+    expect(lane('/tree')).not.toBe(lane('/tree entry'))
+    expect(lane('/scoped-models')).not.toBe(lane('/scoped-models next'))
+    expect(lane('/scoped-models next')).toBe(lane('/tree entry'))
     const held = deferred<unknown>()
     const adapter: NativeBusinessDomain = { domain: 'git', operations: ['diff', 'stage', 'commit'],
-      parse: (_op, args) => args, execute: op => op === 'stage' ? held.promise : { op } }
+      execute: op => op === 'stage' ? held.promise : { op } }
     const service = compose([adapter])
     const request = (operation: string, intentRevision: number) => JSON.stringify({ domain: 'git', operation, target, args: {}, intentRevision })
     const write = service.request(request('stage', 1))
@@ -39,16 +43,23 @@ describe('native business strict composition router', () => {
       raw().replace('"intentRevision":1', '"intentRevision":1.0'),
       raw().replace('"selectionRevision":1', '"selectionRevision":0'),
       raw().replace('"args":{}', '"args":{},"channel":"agent.send"'),
-      raw(1, 'git', { nested: { callback: 'invoke' } }), raw(1, 'git', Array(4096).fill(null)),
-      raw(1, 'git', { a: { b: { c: { d: { e: { f: { g: {} } } } } } } }),
-      raw(1, 'git', '界'.repeat(33000))]
+      raw(1, 'git', { nested: { callback: 'invoke' } }), raw(1, 'git', '界'.repeat(350000))]
+    for (const args of [Array(4096).fill(null), { a: { b: { c: { d: { e: { f: { g: {} } } } } } } }, '界'.repeat(33000)]) {
+      expect(parseNativeBusinessRequest(raw(1, 'git', args)).args).toEqual(args)
+    }
     for (const input of invalid) expect(() => parseNativeBusinessRequest(input)).toThrow()
+  })
+
+  it('checks routing at arbitrary JSON depth without recursive descent', () => {
+    const deep = (item: string) => raw().replace('"args":{}', '"args":' + '['.repeat(12000) + item + ']'.repeat(12000))
+    expect(parseNativeBusinessRequest(deep('{}')).domain).toBe('git')
+    expect(() => parseNativeBusinessRequest(deep('{"callback":"invoke"}'))).toThrow('Invalid native business')
   })
 
   it('uses only registered operations and preserves original target and owner context', async () => {
     const git = domain()
     const service = compose([git])
-    expect(git.parse).not.toHaveBeenCalled()
+    expect(git.execute).not.toHaveBeenCalled()
     expect(() => service.request(raw().replace('"read"', '"invoke"'))).toThrow()
     expect(() => service.request(raw(1, 'models'))).toThrow()
     expect(await service.request(raw())).toMatchObject({ domain: 'git', target, intentRevision: 1,
@@ -77,7 +88,6 @@ describe('native business strict composition router', () => {
     const held = deferred<unknown>()
     const known = new Set(['owned-a', 'owned-b'])
     const adapter: NativeBusinessDomain = { domain: 'terminal', operations: ['close', 'write'],
-      parse: (_op, args) => args,
       captureLane(operation, args) {
         const id = (args as { terminalId: string }).terminalId
         if (!known.has(id)) throw new Error('not owned')
@@ -99,7 +109,6 @@ describe('native business strict composition router', () => {
     const catalog = deferred<unknown>(), mutation = deferred<unknown>()
     const adapter: NativeBusinessDomain = { domain: 'plugins',
       operations: ['snapshot', 'catalog', 'installed', 'prepare', 'apply', 'operation', 'open'],
-      parse: (_operation, args) => args,
       execute: vi.fn(operation => operation === 'catalog' ? catalog.promise
         : operation === 'apply' ? mutation.promise : Promise.resolve({ operation })) }
     const assertTarget = vi.fn(() => { throw new Error('global operation must not capture a session') })
@@ -153,7 +162,7 @@ describe('native business strict composition router', () => {
     let current = true
     const service = createNativeBusinessService({ ownerId: 1, assertCurrent() {},
       assertTarget() { return () => { if (!current) throw new Error('selection changed') } },
-      domains: [{ domain: 'git', operations: ['diff'], parse: (_op, args) => args, execute: () => work.promise }] })
+      domains: [{ domain: 'git', operations: ['diff'], execute: () => work.promise }] })
     const read = service.request(JSON.stringify({ domain: 'git', operation: 'diff', target, args: {}, intentRevision: 1 }))
     await Promise.resolve(); current = false; work.resolve({ old: true })
     await expect(read).rejects.toBeInstanceOf(NativeBusinessPublicationRetiredError)

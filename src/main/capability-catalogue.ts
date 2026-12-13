@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
   DefaultPackageManager, getAgentDir, loadSkills, SettingsManager, VERSION,
@@ -14,8 +14,6 @@ import { capabilityResourceId } from './capability-ids'
 import { CAPABILITY_LEGACY_MCP_NOTICE, loadCapabilityMcpConfiguration } from './agent/capability-mcp'
 import { expandCapabilityDefaultTools } from './agent/capability-policy'
 
-const MAX_ITEMS = 4096
-const MAX_SETTINGS_BYTES = 1024 * 1024
 const RESOURCE_TYPES = ['extensions', 'skills', 'prompts', 'themes'] as const
 const BUILTINS = ['codemode', 'tool-search', 'mcp']
 const DYNAMIC_NOTICE = '未执行扩展工厂或连接 MCP；动态工具和扩展登记的服务器仅由所属现有运行时补充，未登记项保持未知。'
@@ -45,28 +43,14 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /** No locks or writes (SettingsManager.create acquires filesystem locks).
- * Bound reads and report fixed notices, never JSON/parser/FS diagnostic text.
+ * Report fixed notices, never JSON/parser/FS diagnostic text.
  */
 function readJson(path: string): unknown {
-  let fd: number
-  try { fd = openSync(path, 'r') }
+  try { return JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
     throw error
   }
-  try {
-    const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) throw new Error(READ_NOTICE)
-    const buffer = Buffer.alloc(MAX_SETTINGS_BYTES + 1)
-    let length = 0
-    while (length < buffer.length) {
-      const bytes = readSync(fd, buffer, length, buffer.length - length, length)
-      if (!bytes) break
-      length += bytes
-    }
-    if (length > MAX_SETTINGS_BYTES) throw new Error(READ_NOTICE)
-    return JSON.parse(buffer.subarray(0, length).toString('utf8').replace(/^\uFEFF/, ''))
-  } finally { closeSync(fd) }
 }
 
 function settingsSnapshot(path: string): string | undefined {
@@ -95,7 +79,7 @@ function extensionItem(resource: ResolvedResource): CapabilityItem {
   const name = builtin ? resource.path.slice('builtin:'.length)
     : /^index\.(?:ts|js)$/.test(basename(resource.path)) ? basename(dirname(resource.path)) : basename(resource.path)
   return {
-    id: extensionId(resource), kind: 'extension', name: name.slice(0, 128), label: name.slice(0, 128),
+    id: extensionId(resource), kind: 'extension', name: name, label: name,
     description: builtin ? 'Pi 内置扩展入口' : '扩展入口；扫描不执行工厂，动态能力可能尚未登记。',
     origin: builtin ? 'pi' : resource.metadata.scope === 'project' ? 'project' : 'user',
     enabled: resource.enabled, available: true
@@ -155,7 +139,7 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
     settingsIdentity = [settings.getGlobalSettings(), settings.getProjectSettings()]
     defaultTools = settings.getDefaultTools()
   } catch { throw new Error(READ_NOTICE) }
-  // Audited SDK 1.4.0 resolve: npm version/range/tag checking reads installed
+  // Audited SDK 1.10.0 resolve: npm version/range/tag checking reads installed
   // package.json only; missing installs/repairs go exclusively through onMissing.
   // BUT global legacy lookup calls npm/pnpm/bun through getNpmCommand even with
   // skip. Block that public getter on this scan-only manager BEFORE resolve.
@@ -166,7 +150,7 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
     throw new Error('Capability catalogue cannot execute package-manager commands')
   }
   let resources: ResolvedPaths = { extensions: [], skills: [], prompts: [], themes: [] }
-  if (VERSION === '1.4.0') {
+  if (VERSION === '1.10.0') {
     try {
       resources = await new DefaultPackageManager({ cwd, agentDir, settingsManager: settings, builtinExtensions: BUILTINS }).resolve(async () => {
         notices.add('部分包未安装或版本不匹配（unknown）；目录已跳过，不安装或修复。')
@@ -184,11 +168,6 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
     const existing = projected.get(item.id)
     if (existing) return existing
     const desired = { ...item, enabled: capabilityEnabled(preferences, item.id, item.kind, item.enabled) }
-    // Display capacity never truncates the private loader selection.
-    if (raw.size >= MAX_ITEMS) {
-      notices.add('能力目录已达到显示上限，后续条目已省略；资源加载仍按完整集合筛选。')
-      return desired
-    }
     raw.set(item.id, item)
     projected.set(item.id, desired)
     return desired
@@ -213,8 +192,8 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
       if (result.diagnostics.length) notices.add('部分 Skill 元数据存在警告或无法读取；未透传原始诊断。')
       for (const skill of result.skills) {
         const item = add({
-          id: capabilityResourceId('skill', skill.filePath), kind: 'skill', name: skill.name.slice(0, 128), label: skill.name.slice(0, 128),
-          description: skill.description.slice(0, 1024), origin: resource.metadata.scope === 'project' ? 'project' : 'user',
+          id: capabilityResourceId('skill', skill.filePath), kind: 'skill', name: skill.name, label: skill.name,
+          description: skill.description, origin: resource.metadata.scope === 'project' ? 'project' : 'user',
           enabled: resource.enabled, available: true
         })
         if (!item.enabled) continue

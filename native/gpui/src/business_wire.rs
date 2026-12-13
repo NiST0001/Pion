@@ -53,7 +53,7 @@ impl BusinessReply {
         !self.error && self.payload["operationCompleted"] == true && matches!(self.operation.as_str(),
             "setModel" | "setThinking" | "setProviderVisible" | "setSubagentSettings" | "setSubagentDefaults" | "addProvider"
             | "theme.set" | "display.set" | "session.set" | "update" | "policy.set" | "policy.reset"
-            | "trust.set" | "question.set" | "plan.set" | "yolo.set"
+            | "trust.set" | "question.set" | "plan.set" | "yolo.set" | "subagents.set"
             | "verification.start" | "verification.cancel" | "verification.policy.set" | "verification.repair")
     }
 }

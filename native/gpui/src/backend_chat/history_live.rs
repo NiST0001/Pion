@@ -9,7 +9,7 @@ use std::{
 
 use gpui::RenderImage;
 use pion_native_dev::{
-    agent_wire::{ReadMethod, Response},
+    agent_wire::{ReadMethod, Response, request_headroom},
     chat_state::{ChatScope, ChatState, Entry, EntryId, Frozen, Role, ThinkingSummary},
     conversation_time::MessageTime,
     history_browser::{EarlyHistoryIndex, HistoryAction, HistoryBrowser, HistoryRequest, HistoryTarget},
@@ -212,14 +212,13 @@ impl HistoryLive {
         let mut request = self.disk.begin(action, ticket)?;
         if !continuing { self.transfer_evidence.clear(); }
         if request.method == ReadMethod::HistoryPage {
-            let (probes, scope) = self.probe_keys(ticket);
-            request.params["liveProbes"] = json!(probes);
-            self.pending_probes = Some(scope);
+            request.params["liveProbes"] = json!([]);
+            self.pending_probes = Some(self.probe_keys(&mut request));
         }
         Ok(request)
     }
     /// Pump after an accepted nonterminal chunk, using the parent's next ticket.
-    /// Goes through begin so each continuation carries current exact live probes.
+    /// A frozen transfer reuses the previous probes until the live source changes.
     pub fn load_continuation(&mut self, ticket: u64) -> Result<HistoryRequest, &'static str> {
         self.begin(HistoryAction::Continue, ticket)
     }
@@ -788,30 +787,42 @@ impl HistoryLive {
                 Some(LiveRow { key, sdk, entry })
             })
     }
-    fn probe_keys(&self, ticket: u64) -> (Vec<String>, PageProbes) {
-        let mut scope = PageProbes { ticket, sdk: BTreeSet::new(), inputs: BTreeSet::new() };
-        let mut probes = Vec::new();
-        let mut bytes = 0;
+    fn probe_keys(&self, request: &mut HistoryRequest) -> PageProbes {
+        let mut scope = PageProbes { ticket: request.ticket, sdk: BTreeSet::new(), inputs: BTreeSet::new(),
+            progress: ProbeProgress { stamp: self.live_stamp, next: None } };
+        let start = match self.transfer_evidence.last().map(|page| &page.progress) {
+            Some(progress) if progress.stamp == self.live_stamp => match progress.next {
+                Some(index) => index,
+                None => return scope,
+            },
+            _ => 0,
+        };
         let Some((projection, chat)) = self.live.as_ref().filter(|(projection, _)|
             projection.scope() == &self.scope && self.source_backend.as_deref() == Some(projection.backend_id()))
-        else { return (probes, scope); };
-        // Prioritize the current turn. Bound the encoded request as well as count.
-        for row in Self::live_rows(chat, &self.bindings).rev() {
+        else { return scope; };
+        let inputs = projection.entry_inputs();
+        let mut remaining = request_headroom(request.method, &request.params);
+        let probes = request.params["liveProbes"].as_array_mut().unwrap();
+        // Newest first. A single oversized ID need not displace older exact matches.
+        for (index, row) in Self::live_rows(chat, &self.bindings).rev().enumerate().skip(start) {
             let (prefix, id, seen) = if let Some(id) = row.sdk {
                 ("sdk", id, &mut scope.sdk)
-            } else if let Some(input) = projection.entry_input_id(&row.entry.id) {
+            } else if let Some(&input) = inputs.get(&row.entry.id) {
                 ("input", input, &mut scope.inputs)
             } else { continue; };
+            if seen.contains(id) { continue; }
             let probe = format!("{prefix}:{id}");
-            let cost = serde_json::to_vec(&probe).map_or(30_001, |value| value.len() + 1);
-            if probes.len() >= 256 || bytes + cost > 30_000 { break; }
-            if !seen.contains(id) {
-                seen.insert(id.to_owned());
-                probes.push(probe);
-                bytes += cost;
+            let cost = serde_json::to_vec(&probe).unwrap().len() + usize::from(!probes.is_empty());
+            if cost > remaining {
+                if probes.is_empty() { continue; }
+                scope.progress.next = Some(index);
+                break;
             }
+            remaining -= cost;
+            seen.insert(id.to_owned());
+            probes.push(Value::String(probe));
         }
-        (probes, scope)
+        scope
     }
     fn admit_evidence(&mut self, pages: &[PageEvidence], new_revision: bool) -> bool {
         // A stationary zero commonly has only repeat SDK probes (or none).
@@ -844,11 +855,12 @@ impl HistoryLive {
         else { return false; };
         // Index current IDs once at commit, after any live events between chunks.
         let need_inputs = pages.iter().any(|page| page.matches.values().any(|(_, input)| input.is_some()));
+        let tokens = need_inputs.then(|| projection.entry_inputs());
         let mut inputs = BTreeMap::<&str, Option<u64>>::new();
         let mut bound_keys = BTreeSet::new();
         let mut claimed_sdks = BTreeSet::new();
         for row in Self::live_rows(chat, &self.bindings) {
-            if need_inputs && let Some(input) = projection.entry_input_id(&row.entry.id) {
+            if let Some(&input) = tokens.as_ref().and_then(|ids| ids.get(&row.entry.id)) {
                 inputs.entry(input).and_modify(|slot| *slot = None).or_insert(Some(row.key));
             }
             if let Some(sdk) = row.sdk {
@@ -1173,13 +1185,21 @@ struct LiveRow<'a> {
 
 // The browser authenticates epoch, selection and disk snapshot. This slot
 // records the actual probes for that page ticket and retires with its producer.
+#[derive(Clone, Copy)]
+struct ProbeProgress {
+    stamp: u64,
+    next: Option<usize>,
+}
+
 struct PageProbes {
     ticket: u64,
+    progress: ProbeProgress,
     sdk: BTreeSet<String>,
     inputs: BTreeSet<String>,
 }
 
 struct PageEvidence {
+    progress: ProbeProgress,
     start: u64,
     end: u64,
     matches: BTreeMap<String, (Option<u64>, Option<String>)>,
@@ -1193,16 +1213,13 @@ impl PageEvidence {
         let start = value["page"]["start"].as_u64().unwrap_or(0);
         let end = value["page"]["end"].as_u64().unwrap_or(0);
         let total = value["page"]["total"].as_u64().unwrap_or(0);
-        let entries = value["page"]["entries"].as_array().filter(|entries| complete || entries.len() <= 200);
+        let entries = value["page"]["entries"].as_array();
         let mut matches = BTreeMap::new();
         let mut dup_entries = BTreeSet::new();
         let mut seen_inputs = BTreeSet::new();
         let mut dup_inputs = BTreeSet::new();
         // At most one receipt per admitted row plus the exact request probes.
-        // Full chunks are G1 byte-packeted, so the legacy 200-row bound is inapplicable.
-        let receipt_limit = if complete {
-            entries.map_or(0, Vec::len).saturating_add(probes.sdk.len() + probes.inputs.len())
-        } else { 456 };
+        let receipt_limit = entries.map_or(0, Vec::len) + probes.sdk.len() + probes.inputs.len();
         if let Some(receipts) = value["liveMatches"]
             .as_array()
             .filter(|items| items.len() <= receipt_limit)
@@ -1248,7 +1265,7 @@ impl PageEvidence {
         let legacy_physical = if complete { Vec::new() } else {
             entries.into_iter().flatten().map(|entry| id(&entry["id"]).map(str::to_owned)).collect()
         };
-        Self { start, end: if complete { end } else { start }, matches, legacy_physical }
+        Self { progress: probes.progress, start, end: if complete { end } else { start }, matches, legacy_physical }
     }
 }
 

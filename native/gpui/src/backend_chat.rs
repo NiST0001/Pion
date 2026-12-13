@@ -257,7 +257,6 @@ pub struct BackendChat {
     listed: bool,
     list_failed: bool,
     list_revision: Option<u64>,
-    list_push: Option<(u64, Vec<SessionRow>)>,
     running_paths: Option<BTreeSet<String>>,
     drafts: BTreeMap<String, ConversationTarget>,
     draft_modes: BTreeMap<String, ConversationMode>,
@@ -284,6 +283,7 @@ pub struct BackendChat {
     queue_edit: queue_edit::QueueEdits,
     early_lifecycle: Option<(String, LiveSource, bool)>,
     state_ticket: Option<u64>,
+    status_dirty: bool,
     display_dirty_again: bool,
     display_history_dirty: bool,
     display_state_ticket: Option<u64>,
@@ -292,6 +292,7 @@ pub struct BackendChat {
     mode_ticket: Option<(u64, String)>,
     runtime_mode: Option<ConversationMode>,
     runtime_status: Option<RuntimeStatus>,
+    metrics: Option<Value>,
     runtime_yolo: Option<bool>,
     workbench_plan: BTreeMap<u64, PlanMutation>,
     idle_confirmed: bool,
@@ -316,14 +317,14 @@ impl BackendChat {
             active: true, startup_project: false, explicit_open: None, catalog_open: None, catalog_only: None,
             closing: false, visibility: 0, revision: 0, selected: None,
             hold_host_selection: false, deferred_host_selection: false, route_catalog_revision: 0,
-            rows: Vec::new(), listed: false, list_failed: false, list_revision: None, list_push: None,
+            rows: Vec::new(), listed: false, list_failed: false, list_revision: None,
             running_paths: None, drafts: BTreeMap::new(),
             draft_modes: BTreeMap::new(), draft_starts: BTreeMap::new(), undiscovered: BTreeSet::new(), history: BTreeMap::new(), history_executor: None, history_async_executor: None, history_work: BTreeMap::new(), live_history_work: None, tool_images: ToolImages::default(),
             pending: BTreeMap::new(), history_roots: BTreeMap::new(),
             history_continuations: BTreeMap::new(), admission: Admission::default(), sending_route: None, parked_sends: BTreeMap::new(),
             trust: TrustStatus::Unavailable, live: None, queue: QueueProjection::default(), queue_remove: QueueMutation::default(), queue_edit: queue_edit::QueueEdits::default(),
-            early_lifecycle: None, state_ticket: None, display_dirty_again: false, display_history_dirty: false, display_state_ticket: None, runtime_absent: false, expected_resume_backend: None,
-            mode_ticket: None, runtime_mode: None, runtime_status: None, runtime_yolo: None,
+            early_lifecycle: None, state_ticket: None, status_dirty: false, display_dirty_again: false, display_history_dirty: false, display_state_ticket: None, runtime_absent: false, expected_resume_backend: None,
+            mode_ticket: None, runtime_mode: None, runtime_status: None, metrics: None, runtime_yolo: None,
             workbench_plan: BTreeMap::new(),
             idle_confirmed: false, turn_history_refresh: TurnHistoryRefresh::Current, streaming: None, error: None })
     }
@@ -650,7 +651,6 @@ impl BackendChat {
             self.listed = false;
             self.list_failed = false;
             self.list_revision = None;
-            self.list_push = None;
             self.drafts.insert(next.route.clone(), next.target.clone());
             self.seed_draft_mode(&next.route, &next.target);
         } else {
@@ -673,6 +673,7 @@ impl BackendChat {
     fn request(&mut self, method: Method, params: Value, scope: Option<Selection>) -> Result<u64, &'static str> {
         let ticket = self.next_ticket()?;
         Self::dispatch(&self.owner, #[cfg(test)] &self.history_test_wire, method, params, ticket)?;
+        if method == Method::State { self.status_dirty = false; }
         self.pending.insert(ticket, Pending { method, scope, visibility: self.visibility, anchor: None,
             explicit_history: false, history_retired: false, runtime_changed: false });
         Ok(ticket)
@@ -704,7 +705,6 @@ impl BackendChat {
             return result;
         }
         if self.has_current_list_request() { return Err("session list pending"); }
-        self.list_push = None;
         let result = self.request(Method::Sessions, json!({"cwd": self.cwd}), None);
         self.list_failed = result.is_err();
         result
@@ -893,6 +893,7 @@ impl BackendChat {
         self.admission.policy_ready = false;
         self.live = None;
         self.runtime_status = None;
+        self.status_dirty = false;
         self.queue = QueueProjection::default();
         self.queue_remove.notice = None;
         self.early_lifecycle = None;
@@ -1015,7 +1016,6 @@ impl BackendChat {
     pub fn set_active(&mut self, active: bool) -> Result<(), &'static str> {
         if self.closing || active == self.active { return Ok(()); }
         self.visibility = self.visibility.checked_add(1).ok_or("visibility space exhausted")?;
-        self.list_push = None;
         self.active = active;
         if !active {
             self.retire_display();
@@ -1302,7 +1302,7 @@ impl BackendChat {
     pub(crate) fn workbench_request_admitted(&mut self, request: &BusinessRequest) -> bool {
         let params = &request.params;
         if request.method != Method::BusinessRequest || params["domain"] != "capabilities"
-            || !matches!(params["operation"].as_str(), Some("plan.set" | "yolo.set")) { return false; }
+            || !matches!(params["operation"].as_str(), Some("plan.set" | "yolo.set" | "subagents.set")) { return false; }
         let Some(scope) = self.selected.as_ref().filter(|s| s.target.session_path.is_some()
             && params["target"] == s.target.wire(s.revision)) else { return false; };
         let Some(backend) = params["args"]["expectedBackendId"].as_str().filter(|id| !id.is_empty()) else { return false; };
@@ -1465,6 +1465,7 @@ impl BackendChat {
                         }
                         None
                     }
+                    "pion:agent-run-telemetry" => self.accept_metrics(&value).then_some(BackendEvent::Changed),
                     "pion:agent-state" => {
                         // A push may be legacy/cached. Use only an exact target's
                         // metadata changes as a hint for a current scoped State GET.
@@ -1485,9 +1486,10 @@ impl BackendChat {
                             return Some(BackendEvent::Changed);
                         }
                         if !self.hydrate(&value, true) { return None; }
-                        let status_changed = value.get("nativeControls").is_some()
-                            && self.runtime_status != RuntimeStatus::parse(&value);
-                        let had_status = status_changed && self.runtime_status.take().is_some();
+                        let status = RuntimeStatus::parse(&value);
+                        let status_changed = value.get("nativeControls").is_some() && self.runtime_status != status;
+                        let switches_changed = status_changed && self.runtime_status.as_ref().is_some_and(|old|
+                            status.as_ref().is_none_or(|new| !old.same_switches(new)));
                         // A legacy push can revoke idle; only the scoped read
                         // can grant it, especially after send acceptance.
                         let idle = positive_idle(&value) && self.streaming != Some(true);
@@ -1495,9 +1497,13 @@ impl BackendChat {
                             self.idle_confirmed = false;
                             self.mark_runtime_changed();
                         }
-                        if !self.waiting_send() && (had_status || ((status_changed || (!self.idle_confirmed && idle))
-                            && self.state_ticket.is_none())) {
-                            self.refresh_state_now();
+                        if switches_changed { self.runtime_status = None; }
+                        if !self.waiting_send() {
+                            if switches_changed || (!self.idle_confirmed && idle && self.state_ticket.is_none()) {
+                                self.refresh_state_now();
+                            } else if status_changed {
+                                self.request_status_sample();
+                            }
                         }
                         Some(BackendEvent::Changed)
                     }
@@ -1513,33 +1519,17 @@ impl BackendChat {
                             (Path::new(path).is_absolute() && !path.contains('\0')).then(|| path.to_owned())
                         }).collect::<Option<BTreeSet<_>>>()?;
                         if self.running_paths.as_ref() == Some(&paths) { return None; }
-                        let retired = self.session_path().is_some_and(|path| !paths.contains(path)
+                        // This list tracks busy paths, not backend lifetime. Only the
+                        // scoped State result can retire the producer and its metrics.
+                        let stopped_running = self.session_path().is_some_and(|path| !paths.contains(path)
                             && self.running_paths.as_ref().is_some_and(|old| old.contains(path)));
                         self.running_paths = Some(paths);
-                        if retired && self.selected_on_host() && !self.waiting_send() {
-                            self.runtime_status = None;
-                            self.live = None;
-                            self.refresh_state_now();
-                        }
+                        if stopped_running && !self.waiting_send() { self.refresh_state_now(); }
                         Some(BackendEvent::Changed)
                     }
                     "pion:agent-sessions" => {
                         // An unsolicited bare empty list has no workspace identity.
-                        if !self.ready() { return None; }
-                        if let Some(revision) = sidebar_revision(&value) && self.listed && self.list_revision == Some(revision) {
-                            let rows = session_rows(&value, &self.cwd)?;
-                            return merge_sidebar_tokens(&mut self.rows, &rows).then_some(BackendEvent::Changed);
-                        }
-                        if !self.available() || !self.listed || self.has_current_list_request() {
-                            let revision = sidebar_revision(&value)?;
-                            let rows = session_rows(&value, &self.cwd)?;
-                            // A fast enrichment may arrive before the initial reply.
-                            // Buffer at most one source, and only for the current list request.
-                            if self.has_current_list_request() && self.list_push.as_ref().is_none_or(|(old, _)| revision >= *old) {
-                                self.list_push = Some((revision, rows));
-                            }
-                            return None;
-                        }
+                        if !self.ready() || !self.available() || !self.listed || self.has_current_list_request() { return None; }
                         if value.as_array().is_some_and(Vec::is_empty) { return None; }
                         self.accept_list_inner(&value, sidebar_open_waiting).ok().map(|_| BackendEvent::Changed)
                     }
@@ -1918,7 +1908,6 @@ impl BackendChat {
                 self.error = Some("startup project lookup failed");
             }
             Method::Sessions if self.active && pending.visibility == self.visibility => {
-                self.list_push = None;
                 self.list_failed = true;
                 self.error = Some("session list rejected");
             },
@@ -1998,11 +1987,8 @@ impl BackendChat {
             let old = self.live.as_mut().unwrap();
             if source.revision <= old.revision { return false; }
             old.revision = source.revision;
-            let had_status = self.runtime_status.take().is_some();
-            self.invalidate_idle();
-            if !self.waiting_send() && (had_status || self.state_ticket.is_none()) {
-                self.refresh_state_now();
-            }
+            // A model/level append leaves the same producer, mode and run intact.
+            if !self.waiting_send() { self.request_status_sample(); }
             return true;
         }
         // Runtime compaction start/end and SDK boundary append packets are
@@ -2130,15 +2116,8 @@ impl BackendChat {
 
     fn accept_list_inner(&mut self, value: &Value, sidebar_open_waiting: bool) -> Result<(), &'static str> {
         let mut rows = session_rows(value, &self.cwd).ok_or("invalid session list")?;
-        let buffered = self.list_push.take();
         if let Some(revision) = sidebar_revision(value) {
             if self.list_revision.is_some_and(|previous| revision < previous) { return Ok(()); }
-            if self.list_revision == Some(revision) {
-                merge_sidebar_tokens(&mut rows, &self.rows);
-            }
-            if let Some((_, enriched)) = buffered.filter(|(source, _)| *source == revision) {
-                merge_sidebar_tokens(&mut rows, &enriched);
-            }
             self.list_revision = Some(revision);
         }
         for row in &mut rows {
@@ -2209,20 +2188,6 @@ fn sidebar_revision(value: &Value) -> Option<u64> {
     let list = value.as_array().or_else(|| value["sessions"].as_array())?;
     let revision = list.first()?["sidebarRevision"].as_u64()?;
     list.iter().all(|row| row["sidebarRevision"].as_u64() == Some(revision)).then_some(revision)
-}
-
-fn merge_sidebar_tokens(rows: &mut [SessionRow], source: &[SessionRow]) -> bool {
-    let totals: BTreeMap<_, _> = source.iter().filter(|row| row.registered)
-        .filter_map(|row| Some((row.target.session_path.as_deref()?, row))).collect();
-    let mut changed = false;
-    for row in rows.iter_mut().filter(|row| row.registered && row.total_tokens.is_none()) {
-        let Some(other) = row.target.session_path.as_deref().and_then(|path| totals.get(path)) else { continue; };
-        if row.target == other.target && row.mtime == other.mtime && other.total_tokens.is_some() {
-            row.total_tokens = other.total_tokens;
-            changed = true;
-        }
-    }
-    changed
 }
 
 // Adapted from the previous P3 workspace's exact session-list projection.

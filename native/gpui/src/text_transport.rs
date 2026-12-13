@@ -17,7 +17,7 @@ pub fn valid_params(method:AgentMethod,p:&Value)->bool {
     let keys:&[&str]=match method {AgentMethod::TextAppend=>&["target","id","sequence","text"],AgentMethod::TextRead|AgentMethod::TextFinish=>&["target","id","sequence"],AgentMethod::TextRelease=>&["target","id"],_=>return false};
     exact(p,keys)&&crate::agent_wire::conversation_target(&p["target"],true)&&p["id"].as_str().is_some_and(valid_id)
         && (method==AgentMethod::TextRelease||p["sequence"].as_u64().is_some_and(|v|v<=9_007_199_254_740_991))
-        && (method!=AgentMethod::TextAppend||p["text"].as_str().is_some_and(|s|!s.is_empty()&&!s.contains('\0')))
+        && (method!=AgentMethod::TextAppend||p["text"].as_str().is_some_and(|s|!s.is_empty()))
 }
 pub fn original_admission(method:AgentMethod,p:&Value)->Result<(),&'static str> {
     if matches!(method,AgentMethod::TextBegin|AgentMethod::TextAppend|AgentMethod::TextFinish|AgentMethod::TextRead|AgentMethod::TextRelease) {
@@ -48,20 +48,28 @@ pub enum Action {Frame(Vec<u8>),Response(Response)}
 impl Transport {
     pub fn retire_response(&mut self,response:Response)->Response {
         if let Some(transfer)=self.pending.remove(&response.id) {
-            if matches!(transfer.phase,Phase::Operation) {return response;}
             if let Some(mut original)=transfer.download {original.result=Err("operation-stopping".into());return original;}
             return Response {method:transfer.method,ticket:transfer.ticket,result:Err("operation-stopping".into()),..response};
         }
         response
     }
-    pub fn start(&mut self,wire:&mut Session,method:AgentMethod,params:&Value,ticket:u64)->Result<Option<Vec<u8>>,&'static str> {
-        let Some(field)=field(method) else {return Ok(None)};
-        let Some(text)=params[field].as_str() else {return Ok(None)};
-        if wire.request_fits(method,params) {return Ok(None);}
-        let mut original=params.clone();original[field]=json!("");
-        let (request,frame)=wire.read(AgentMethod::TextBegin,json!({"operation":method.name(),"params":original}),ticket)?;
-        self.pending.insert(request,Transfer {download_path:"/text",method,params:original,ticket,id:String::new(),text:text.into(),offset:0,sequence:0,phase:Phase::Begin,download:None,failure:None});
-        Ok(Some(frame))
+    pub fn request(&mut self, wire: &mut Session, method: AgentMethod, mut params: Value, ticket: u64)
+        -> Result<(u64, Vec<u8>), &'static str> {
+        let Some(field) = field(method) else { return wire.read(method, params, ticket); };
+        let text = params[field].as_str().ok_or("original text payload required")?;
+        // A fitting request is already encoded and registered. A frame budget error
+        // leaves the ID unused, so only oversized text needs a private upload.
+        if text.len() <= CHUNK {
+            match wire.request_ref(method, &params, ticket) {
+                Err("frame budget") => {}
+                result => return result,
+            }
+        }
+        let Value::String(text) = std::mem::replace(&mut params[field], Value::String(String::new())) else { unreachable!() };
+        let (request, frame) = wire.read(AgentMethod::TextBegin, json!({"operation":method.name(),"params":params}), ticket)?;
+        self.pending.insert(request, Transfer {download_path:"/text",method,params,ticket,id:String::new(),
+            text,offset:0,sequence:0,phase:Phase::Begin,download:None,failure:None});
+        Ok((request,frame))
     }
     pub fn receive(&mut self,wire:&mut Session,response:Response)->Action {
         let (transfer,response)=if let Some(transfer)=self.pending.remove(&response.id) {(transfer,Some(response))}
@@ -86,7 +94,7 @@ impl Transport {
         if transfer.download.is_none() {
             let value=match response.result {Ok(v)=>v,Err(code)=>{
                 let original=Response {method:transfer.method,ticket:transfer.ticket,result:Err(code),..response};
-                if transfer.id.is_empty() || matches!(transfer.phase,Phase::Operation) {return Ok(Action::Response(original));}
+                if transfer.id.is_empty() {return Ok(Action::Response(original));}
                 let (id,frame)=wire.read(AgentMethod::TextRelease,json!({"target":transfer.params["target"],"id":transfer.id}),transfer.ticket)?;
                 transfer.failure=Some(original);transfer.phase=Phase::Release;self.pending.insert(id,transfer);return Ok(Action::Frame(frame));
             }};
@@ -94,7 +102,6 @@ impl Transport {
                 Phase::Begin=>{transfer.id=value["id"].as_str().filter(|s|valid_id(s)).ok_or("text begin receipt")?.into();transfer.phase=Phase::Append;},
                 Phase::Append=>{transfer.sequence+=1;if value["sequence"].as_u64()!=Some(transfer.sequence){return Err("text append receipt");}},
                 Phase::Finish=>{if value["id"]!=transfer.id{return Err("text finish receipt");}transfer.phase=Phase::Operation;},
-                Phase::Operation=>return Ok(Action::Response(Response {method:transfer.method,ticket:transfer.ticket,result:Ok(value),..response})),
                 _=>return Err("text upload order"),
             }
         } else if response.method==AgentMethod::TextRead {
@@ -104,35 +111,36 @@ impl Transport {
                 transfer.failure=Some(original);transfer.phase=Phase::Release;self.pending.insert(id,transfer);return Ok(Action::Frame(frame));
             }};
             if value["id"]!=transfer.id || value["sequence"].as_u64()!=Some(transfer.sequence+1){return Err("text read receipt");}
-            let text=value["text"].as_str().filter(|s|!s.contains('\0')).ok_or("text read chunk")?;
+            let text=value["text"].as_str().ok_or("text read chunk")?;
             let done=value["done"].as_bool().ok_or("text read completion")?;
             if !done&&text.is_empty(){return Err("text read progress");}
             transfer.text.push_str(text);transfer.sequence+=1;
             if done {transfer.phase=Phase::Release;}
         } else if response.method==AgentMethod::TextRelease {
             if !response.result.as_ref().is_ok_and(|v|v["released"]==true){return Err("text release receipt");}
-            let mut original=transfer.download.take().unwrap();if let Ok(value)=&mut original.result {*value.pointer_mut(transfer.download_path).ok_or("text download field")?=json!(transfer.text);}
+            let mut original=transfer.download.take().unwrap();if let Ok(value)=&mut original.result {*value.pointer_mut(transfer.download_path).ok_or("text download field")?=Value::String(transfer.text);}
             return Ok(Action::Response(original));
         }
         }
         let (method,params)=match transfer.phase {
             Phase::Append if transfer.offset<transfer.text.len()=>{
-                // Measure the encoded G1 envelope, including escaping and target.
-                let params=|end|json!({"target":transfer.params["target"],"id":transfer.id,"sequence":transfer.sequence,"text":&transfer.text[transfer.offset..end]});
-                let mut low=transfer.offset;
-                let mut high=(transfer.offset+CHUNK).min(transfer.text.len());
-                while low<high {
-                    let mut end=low+(high-low).div_ceil(2);
-                    while !transfer.text.is_char_boundary(end){end+=1;}
-                    if wire.request_fits(AgentMethod::TextAppend,&params(end)){low=end;}
-                    else {high=end-1;while !transfer.text.is_char_boundary(high){high-=1;}}
-                }
-                if low==transfer.offset {return Err("text frame budget");}
-                let params=params(low);transfer.offset=low;
+                let mut params=json!({"target":transfer.params["target"],"id":transfer.id,"sequence":transfer.sequence,"text":""});
+                let available = wire.next_request_headroom(AgentMethod::TextAppend, &params);
+                let rest = &transfer.text[transfer.offset..];
+                let size = crate::agent_wire::json_string_prefix(rest, available);
+                if size == 0 { return Err("text frame budget"); }
+                params["text"] = Value::String(rest[..size].to_owned());
+                transfer.offset += size;
                 (AgentMethod::TextAppend,params)
             },
             Phase::Append=>{transfer.phase=Phase::Finish;(AgentMethod::TextFinish,json!({"target":transfer.params["target"],"id":transfer.id,"sequence":transfer.sequence}))},
-            Phase::Operation=>{let mut params=transfer.params.clone();params[field(transfer.method).unwrap()]=json!({"textReceipt":transfer.id});(transfer.method,params)},
+            Phase::Operation=>{
+                // The receipt now owns the upload. The operation reply carries
+                // the original method and ticket, so it needs no transfer entry.
+                transfer.params[field(transfer.method).unwrap()]=json!({"textReceipt":transfer.id});
+                let (_,frame)=wire.read(transfer.method,transfer.params,transfer.ticket)?;
+                return Ok(Action::Frame(frame));
+            },
             Phase::Read=>(AgentMethod::TextRead,json!({"target":transfer.params["target"],"id":transfer.id,"sequence":transfer.sequence})),
             Phase::Release=>(AgentMethod::TextRelease,json!({"target":transfer.params["target"],"id":transfer.id})),
             _=>return Err("text transfer order"),
@@ -240,13 +248,13 @@ impl Transport {
         let response=respond(&mut wire,read["id"].as_u64().unwrap(),Ok(json!({"id":TEXT_ID,"sequence":1,"text":"first","done":false})));
         let read=frame_action(transport.receive(&mut wire,response));
         assert_eq!(read["params"]["sequence"],1);
-        let response=respond(&mut wire,read["id"].as_u64().unwrap(),Ok(json!({"id":TEXT_ID,"sequence":2,"text":"界","done":true})));
+        let response=respond(&mut wire,read["id"].as_u64().unwrap(),Ok(json!({"id":TEXT_ID,"sequence":2,"text":"\0界","done":true})));
         let release=frame_action(transport.receive(&mut wire,response));
         assert_eq!(release["method"],AgentMethod::TextRelease.name());assert_eq!(wire.pending_len(),1);
         let response=respond(&mut wire,release["id"].as_u64().unwrap(),Ok(json!({"released":true})));
         let response=response_action(transport.receive(&mut wire,response));
         assert_eq!((response.connection_epoch,response.id,response.ticket,response.method),(7,original_id,91,AgentMethod::DraftsLoad));
-        let value=response.result.unwrap();assert_eq!(value["text"],"first界");
+        let value=response.result.unwrap();assert_eq!(value["text"],"first\0界");
         assert_eq!(value["metadata"].as_str().unwrap().as_ptr() as usize,metadata);
         assert!(transport.pending.is_empty());assert_eq!(wire.pending_len(),0);
     }
@@ -284,7 +292,7 @@ impl Transport {
         for fail_append in [false,true] {
             let mut wire=ready();let mut transport=Transport::default();
             let params=json!({"target":target(),"message":"x".repeat(CHUNK+1),"kind":"send","mode":"build"});
-            let frame=transport.start(&mut wire,AgentMethod::ConversationSend,&params,73).unwrap().unwrap();
+            let (_,frame)=transport.request(&mut wire,AgentMethod::ConversationSend,params,73).unwrap();
             let mut request=frame_value(&frame);
             loop {
                 let method=request["method"].as_str().unwrap();
@@ -300,7 +308,11 @@ impl Transport {
                 if method!=AgentMethod::TextBegin.name() {assert_eq!(request["params"]["target"],target());}
                 let response=respond(&mut wire,request["id"].as_u64().unwrap(),result);
                 match transport.receive(&mut wire,response) {
-                    Action::Frame(frame)=>{request=frame_value(&frame);assert_eq!(wire.pending_len(),1);assert_eq!(transport.pending.len(),1);},
+                    Action::Frame(frame)=>{
+                        request=frame_value(&frame);
+                        assert_eq!(wire.pending_len(),1);
+                        assert_eq!(transport.pending.is_empty(),request["method"]=="conversation.send");
+                    },
                     Action::Response(response)=>{
                         assert_eq!((response.connection_epoch,response.ticket,response.method),(7,73,AgentMethod::ConversationSend));
                         if fail_append {assert_eq!(response.result.unwrap_err(),"append-failed");} else {assert_eq!(response.result.unwrap()["sent"],true);}
@@ -322,10 +334,15 @@ impl Transport {
     #[test] fn transfer_threshold_and_chunks_follow_actual_encoded_frame() {
         let mut wire=ready();let mut transport=Transport::default();
         let mut params=json!({"target":target(),"message":"界".repeat(30_000),"kind":"send","mode":"build"});
-        assert!(transport.start(&mut wire,AgentMethod::ConversationSend,&params,9).unwrap().is_none());
-        params["message"]=json!("\"界".repeat(CHUNK));
-        let begin=transport.start(&mut wire,AgentMethod::ConversationSend,&params,9).unwrap().unwrap();
-        let id=crate::agent_wire::parse_json(&begin[4..]).unwrap()["id"].as_u64().unwrap();
+        let (direct,frame)=transport.request(&mut wire,AgentMethod::ConversationSend,params.clone(),9).unwrap();
+        assert_eq!(frame_value(&frame)["method"],"conversation.send");
+        assert!(transport.pending.is_empty());
+        respond(&mut wire,direct,Ok(json!({})));
+        let text = "\"界\0".repeat(CHUNK / 6); // Raw text fits; escaped payload needs a transfer.
+        params["message"]=json!(text);
+        let (id,begin)=transport.request(&mut wire,AgentMethod::ConversationSend,params,9).unwrap();
+        assert_eq!(frame_value(&begin)["method"],"session.text.begin");
+        assert_eq!(id,direct+1);
         let response=Response {connection_epoch:7,ticket:9,id,method:AgentMethod::TextBegin,
             result:Ok(json!({"id":"text-11111111-1111-4111-8111-111111111111","extension":true}))};
         let Action::Frame(frame)=transport.receive(&mut wire,response) else {panic!("append missing")};
@@ -333,12 +350,13 @@ impl Transport {
         let append=crate::agent_wire::parse_json(&frame[4..]).unwrap();
         assert!(append["params"]["text"].as_str().unwrap().len()>32*1024);
         assert_eq!(append["params"]["sequence"],0);
-        assert!(params["message"].as_str().unwrap().starts_with(append["params"]["text"].as_str().unwrap()));
+        assert!(text.starts_with(append["params"]["text"].as_str().unwrap()));
+        assert!(frame.len() > CHUNK + 4 - 6);
     }
     #[test] fn malformed_transfer_receipt_fails_original_ticket_only() {
         let mut wire=ready();let mut transport=Transport::default();
         let params=json!({"target":target(),"message":"x".repeat(CHUNK+1),"kind":"send","mode":"build"});
-        let frame=transport.start(&mut wire,AgentMethod::ConversationSend,&params,9).unwrap().unwrap();
+        let (_,frame)=transport.request(&mut wire,AgentMethod::ConversationSend,params,9).unwrap();
         let id=crate::agent_wire::parse_json(&frame[4..]).unwrap()["id"].as_u64().unwrap();
         let response=Response {connection_epoch:7,ticket:9,id,method:AgentMethod::TextBegin,result:Ok(json!({"id":null}))};
         let Action::Response(response)=transport.receive(&mut wire,response) else {panic!("original failure missing")};

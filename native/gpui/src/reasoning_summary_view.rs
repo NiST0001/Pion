@@ -49,6 +49,23 @@ mod summary_tests {
     use pion_native_dev::chat_state::ThinkingSummarySource;
 
     #[test]
+    fn expanded_thinking_shares_the_drawer_foreground() {
+        let scope = Rc::new(Scope { epoch: 1, selection: 2, source: None, leaf: None });
+        let summary = Summary::new(scope.clone(), &ThinkingSummary {
+            source: ThinkingSummarySource::CodexResponses, text: "Summary".into(), partial: false,
+        }).unwrap();
+        for forced in [false, true] {
+            let controls = Controls { owner: gpui::WeakEntity::new_invalid(), states: States::default(),
+                generation: 1, enabled: true, immediate: true, forced };
+            let fold = LocalFold::default();
+            fold.borrow_mut().pose.set_open(true, true);
+            controls.states.borrow_mut().insert(1, (scope.clone(), fold));
+            let mut row = render(1, &summary, controls);
+            assert_eq!(row.text_style().color, Some(ink(forced, FOREGROUND).into()));
+        }
+    }
+
+    #[test]
     fn admitted_summary_keeps_long_text_and_original_provider() {
         let scope = Rc::new(Scope { epoch: 1, selection: 2, source: None, leaf: None });
         let text = format!("\t{}\u{0085}\u{2028}\u{0001}", "long line\n".repeat(2000));
@@ -115,6 +132,29 @@ pub(super) struct Controls {
     pub forced: bool,
 }
 
+const HEADER_HEIGHT: f32 = 28.;
+
+impl Controls {
+    pub(super) fn is_open(&self, key: u64) -> bool {
+        self.states.borrow().get(&key).is_some_and(|(_, fold)| fold.borrow().pose.open)
+    }
+
+    // Consecutive closed headers share a pitch. Open text and tool groups
+    // split the run and retain their natural height and interaction state.
+    pub(super) fn flush(&self, body: Div, rows: &Rc<[BackendRow]>, pending: &mut Vec<(usize, u64)>, gap: f32) -> Div {
+        if pending.is_empty() { return body; }
+        let headers = std::mem::take(pending);
+        let controls = self.clone();
+        let rows = rows.clone();
+        body.child(crate::controls::RowBand::new(headers.len(), HEADER_HEIGHT, gap, move |visible, _, _, _| {
+            headers[visible].iter().map(|&(index, key)| {
+                let summary = rows[index].reasoning_summary.as_ref().unwrap();
+                render(key, summary, controls.clone()).into_any_element()
+            }).collect()
+        }))
+    }
+}
+
 pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
     let fold = controls.states.borrow_mut().entry(key)
         .or_insert_with(|| (summary.scope.clone(), Rc::default())).1.clone();
@@ -128,11 +168,12 @@ pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
     let clipped = if summary.partial { "，已截断" } else { "" };
     let action = if open { "收起" } else { "展开" };
     let button = Button::new(SharedString::from(format!("reasoning-summary-{key}")))
-        .accessibility_label(format!("{action} {provider} 提供的公开摘要{clipped}"))
+        .accessibility_label(format!("{action} {provider} 提供的思考{clipped}"))
         .aria_expanded(open).disabled(!controls.enabled).tab_stop(controls.enabled)
-        .min_w_0().h_auto().min_h(px(28.)).px_2().gap_2().justify_start().border_0().rounded(px(5.))
+        .min_w_0().h_auto().min_h(px(HEADER_HEIGHT)).px_2().gap_2().justify_start().border_0().rounded(px(5.))
+        .when(!open, |button| button.h(px(HEADER_HEIGHT)).whitespace_nowrap().overflow_hidden())
         .when(forced, |button| button.border_1().border_color(rgb(0xffffff)))
-        .text_color(ink(forced, FOREGROUND)).focus_visible(|style| style.underline())
+        .focus_visible(|style| style.underline())
         .when(controls.enabled, |button| button.cursor_pointer().capture_any_mouse_down(move |event, window, cx| {
             // Leave mouse focus with the editor, particularly during IME composition.
             window.prevent_default();
@@ -162,15 +203,15 @@ pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
                 window.refresh();
             });
         })
-        .child(if open { "▾" } else { "▸" }).child("公开思考摘要").child(provider);
+        .child(if open { "▾" } else { "▸" }).child("思考").child(provider);
 
     div().min_w_0().flex().flex_col().items_start().gap(px(5.)).text_size(px(13.)).line_height(px(19.))
-        .child(button)
+        .text_color(ink(forced, FOREGROUND)).child(button)
         .when(open, |body| body.child(div().w_full().min_w_0().flex().flex_col().opacity(amount)
             .children(summary.lines.iter().map(|line| match line {
                 Some(text) => div().w_full().min_w_0().whitespace_normal().child(text.clone()),
                 None => div().h(px(8.)),
             }))
             .when(summary.partial, |body| body.child(div().mt_1().text_color(ink(forced, MUTED))
-                .child("摘要已达显示上限，仅显示开头。")))))
+                .child("思考内容已截断，仅显示开头。")))))
 }

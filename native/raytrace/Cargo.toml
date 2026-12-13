@@ -4,20 +4,13 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 license = "MIT"
-description = "Pion GPU shader ray-tracing renderer and local F12 controls"
+description = "Pion GPU shader ray-tracing renderer for GPUI"
 
 [dependencies]
 pion-ui = { path = "../ui" }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 pollster = "=0.4.0"
-# Reuse the existing locked GPUI text stack; runtime system fonts only.
-cosmic-text = "=0.19.0"
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "vulkan", "wgsl", "parking_lot"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-wayland-client = { version = "=0.31.15", features = ["system"] }
-wayland-protocols = { version = "=0.32.13", features = ["client"] }
-raw-window-handle = "=0.6.2"
 
 [dev-dependencies]
 naga = { version = "=30.0.1", features = ["wgsl-in", "spv-out"] }

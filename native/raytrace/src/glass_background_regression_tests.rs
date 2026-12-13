@@ -3,7 +3,7 @@
 use super::{edit, lane, media_at, readback, Frame, Probe, FORMAT};
 use crate::{
     glass_surface::{ChatGlassSurface, GlassSurface},
-    panel::{Control, PanelDraw, PanelEdit},
+    panel::{Control, PanelEdit},
     renderer::{Renderer, RenderOptions, tests::{finish_hardware_fixture, lens_hardware_fixture_with_options}},
 };
 
@@ -101,7 +101,7 @@ fn background_survives_high_frost_replay_retirement_with_full_card_budget() {
         reflections(&mut r, on);
         let expected = probe.draw(&mut r, "background: current reflection wallpaper");
         let mut calls = 0;
-        r.render_into_with_local_replays(false, &PanelDraw::default(), 1., false,
+        r.render_into_with_local_replays(false, false,
             &probe.target, &probe.view, Some(([79, 38, 43, 24], 0)), None, |encoder, source| {
                 calls += 1;
                 let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

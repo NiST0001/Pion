@@ -3,7 +3,7 @@ use std::{collections::HashSet, sync::{Arc, Mutex}};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 use crate::{antialias::AntiAliasing, dot_matrix::{DotAnimation, DotMatrix}, gpu_types::{GpuPrimitive, GpuUniforms},
-    interaction::{Interaction, world_from_uv}, scene::{Scene, SceneParameters},
+    scene::{Scene, SceneParameters},
     ui_material::{GpuUiLight, GpuUiMaterial, UiLightSpans}, ui_style::GpuUiStyle};
 
 #[path = "renderer_settings.rs"]
@@ -129,7 +129,7 @@ pub struct Optics {
 }
 
 /// Passive fault breadcrumbs for the ordinary material command buffers on the
-/// original device. Excludes GPUI, overlay, present, capture waits and forced colors.
+/// original device. Excludes GPUI, present and forced colors.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaterialProgress {
     pub submit_calls: u64,
@@ -144,7 +144,6 @@ impl MaterialProgress {
 }
 
 pub struct Renderer {
-    surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -201,27 +200,17 @@ pub struct Renderer {
     glass_opacity: f32,
     sharpen: f32,
     geometry_dirty: bool,
-    panel_gpu: Option<crate::panel_gpu::PanelGpu>,
     image_background: Option<crate::image_background::ImageBackground>,
     media_revision: Option<(u64, u64)>,
     dot_matrix: Option<DotMatrix>,
     materials_dirty: bool,
-    interaction: Interaction,
     scene_seconds: f64,
-    submitted_scene_seconds: f64,
     source_seconds: f64,
     aa: AntiAliasing,
-    scene_dirty: bool,
     was_moving: bool,
-    capture_supported: bool,
-    capture_pending: Option<crate::capture::CaptureOptions>,
-    capture_buffer: Option<wgpu::Buffer>,
-    capture_unknown: Option<String>,
-    capture_requested: bool,
     accepted_render_sequence: u64,
     material_progress: MaterialProgress,
     last_accepted_optics_dispatch: Option<bool>,
-    cpu_timings: Option<crate::cpu_timings::CpuTimings>,
     gpu_timings: Option<crate::gpu_timings::GpuTimings>,
     #[cfg(test)]
     last_optical_passes: [bool; 3],
@@ -240,44 +229,6 @@ impl std::ops::DerefMut for Renderer {
 }
 
 impl Renderer {
-    pub async fn new(instance: wgpu::Instance, surface: wgpu::Surface<'static>, width: u32, height: u32, options: RenderOptions) -> Result<Self, String> {
-        Self::new_with_diagnostics(instance, surface, width, height, options, false).await
-    }
-    pub(crate) async fn new_with_diagnostics(instance: wgpu::Instance, surface: wgpu::Surface<'static>, width: u32, height: u32, options: RenderOptions, diagnostics: bool) -> Result<Self, String> {
-        options.validate()?;
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }).await.map_err(|e| format!("Vulkan adapter: {e}"))?;
-        let info = adapter.get_info();
-        Self::validate_adapter(&adapter)?;
-        let limits = wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits());
-        let features = crate::gpu_timings::GpuTimings::required_features(adapter.features(), diagnostics);
-        if diagnostics && !features.contains(wgpu::Features::TIMESTAMP_QUERY) { eprintln!("[pion-raytrace] GPU timestamps unavailable; CPU diagnostics remain enabled"); }
-        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor { label: Some("pion-raytrace-only"), required_features: features, required_limits: limits, ..Default::default() }).await.map_err(|e| format!("GPU device: {e}"))?;
-        let errors = Arc::new(Mutex::new(None));
-        let report = errors.clone();
-        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| record_error(&report, format!("GPU error: {error}"))));
-        let device_loss = Arc::new(std::sync::OnceLock::new());
-        let loss = device_loss.clone();
-        device.set_device_lost_callback(move |reason, message| {
-            if reason != wgpu::DeviceLostReason::Destroyed {
-                let _ = loss.set(format!("{reason:?}: {message}"));
-            }
-        });
-        let caps = surface.get_capabilities(&adapter);
-        let format = [wgpu::TextureFormat::Bgra8UnormSrgb, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm].into_iter().find(|format| caps.formats.contains(format)).ok_or("surface has no supported SDR 8-bit color format")?;
-        if !caps.present_modes.contains(&wgpu::PresentMode::Fifo) { return Err("FIFO presentation unavailable".into()); }
-        let mut config = surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or("surface configuration unavailable")?;
-        config.format = format;
-        config.present_mode = wgpu::PresentMode::Fifo;
-        config.desired_maximum_frame_latency = 2;
-        config.alpha_mode = if caps.alpha_modes.contains(&wgpu::CompositeAlphaMode::Opaque) { wgpu::CompositeAlphaMode::Opaque } else { *caps.alpha_modes.first().ok_or("surface alpha mode unavailable")? };
-        let capture_supported = caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
-        Self::initialize(Some(surface), device, queue, config, options, diagnostics, errors, device_loss, capture_supported, info, false).await
-    }
     fn validate_adapter(adapter: &wgpu::Adapter) -> Result<(), String> {
         let info = adapter.get_info();
         if info.device_type == wgpu::DeviceType::Cpu { return Err("software Vulkan adapter unavailable for this GPU experiment".into()); }
@@ -310,9 +261,8 @@ impl Renderer {
         diagnostics: bool, loss: Arc<std::sync::OnceLock<String>>) -> Result<Self, String> {
         Self::initialize_shared(adapter, device, queue, (width, height), format, options, diagnostics, loss, false).await
     }
-    /// Lifetime opt-in for a shared target. Draws the existing black underlay and
-    /// PanelGpu overlay, while F12 edits and snapshots still use the real scene
-    /// and appearance settings. Ordinary optics require a new renderer.
+    /// A forced-colors target clears to black. GPUI draws the foreground;
+    /// appearance edits and snapshots still use the real scene settings.
     pub async fn new_shared_forced_colors(adapter: &wgpu::Adapter, device: wgpu::Device, queue: wgpu::Queue,
         size: (u32, u32), format: wgpu::TextureFormat, options: RenderOptions,
         loss: Arc<std::sync::OnceLock<String>>) -> Result<Self, String> {
@@ -331,16 +281,15 @@ impl Renderer {
         }
         if !adapter.get_texture_format_features(format).allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT) { return Err("target format unavailable for rendering".into()); }
         let config = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format, color_space: wgpu::SurfaceColorSpace::Auto, width, height, present_mode: wgpu::PresentMode::Fifo, desired_maximum_frame_latency: 2, alpha_mode: wgpu::CompositeAlphaMode::Auto, view_formats: vec![] };
-        Self::initialize(None, device, queue, config, options, diagnostics, Arc::new(Mutex::new(None)), loss, false, info, forced_colors_only).await
+        Self::initialize( device, queue, config, options, diagnostics, Arc::new(Mutex::new(None)), loss, info, forced_colors_only).await
     }
-    async fn initialize(surface: Option<wgpu::Surface<'static>>, device: wgpu::Device, queue: wgpu::Queue, config: wgpu::SurfaceConfiguration, options: RenderOptions, diagnostics: bool, errors: Arc<Mutex<Option<String>>>, device_loss: Arc<std::sync::OnceLock<String>>, capture_supported: bool, info: wgpu::AdapterInfo, forced_colors_only: bool) -> Result<Self, String> {
+    async fn initialize(device: wgpu::Device, queue: wgpu::Queue, config: wgpu::SurfaceConfiguration, options: RenderOptions, diagnostics: bool, errors: Arc<Mutex<Option<String>>>, device_loss: Arc<std::sync::OnceLock<String>>, info: wgpu::AdapterInfo, forced_colors_only: bool) -> Result<Self, String> {
         if let Some(reason) = device_loss.get() { return Err(format!("GPU initialization: device lost ({reason})")); }
         let limits = device.limits();
         let optical_size = startup_optical_size((config.width, config.height), &options, &limits, forced_colors_only)?;
         let scene = Scene::reference(true);
         scene.validate()?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        if let Some(surface) = &surface { surface.configure(&device, &config); }
         let optics = optical_size.map(|size| Optics::new(&device, &scene, config.format, options, size));
         let gpu_timings = (diagnostics && optical_size.is_some() && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
             .then(|| crate::gpu_timings::GpuTimings::new(&device, &queue));
@@ -351,7 +300,7 @@ impl Renderer {
         eprintln!("[pion-raytrace] {:?} {:?}; {mode}", info.backend, info.device_type);
         let defaults = crate::panel::PanelValues::default();
         Ok(Self {
-            surface, device, queue, config, optics,
+            device, queue, config, optics,
             sidebar_glass: None, topbar_glass: None, chat_glass: Default::default(), chat_dirty: false,
             accepted_chat_coating: [0; 4], ui_material_snapshot: Default::default(),
             ui_material_input: Default::default(), ui_material_color: [1.0;3], ui_lights_input: Vec::new(), ui_light_gains: None,
@@ -370,32 +319,16 @@ impl Renderer {
             glass_dispersion: defaults.glass_dispersion, global_appearance_mask: 0,
             glass_edge_width: defaults.glass_edge_width, glass_surface: None, composer_visible: true, composer_clip: None, oneiron_ui: false, glass_color: defaults.glass_color,
             glass_opacity: defaults.glass_opacity, sharpen: defaults.sharpen, geometry_dirty: false,
-            panel_gpu: None, image_background: None, media_revision: None, dot_matrix: None,
-            materials_dirty: false, interaction: Interaction::default(),
-            scene_seconds: 0.0, submitted_scene_seconds: 0.0, source_seconds: 0.0,
-            aa: AntiAliasing::default(), scene_dirty: false, was_moving: false,
-            capture_supported, capture_pending: None, capture_buffer: None, capture_unknown: None,
-            capture_requested: false, accepted_render_sequence: 0, material_progress: MaterialProgress::default(),
+            image_background: None, media_revision: None, dot_matrix: None,
+            materials_dirty: false,
+            scene_seconds: 0.0, source_seconds: 0.0,
+            aa: AntiAliasing::default(), was_moving: false,
+            accepted_render_sequence: 0, material_progress: MaterialProgress::default(),
             last_accepted_optics_dispatch: None,
-            cpu_timings: diagnostics.then(crate::cpu_timings::CpuTimings::default), gpu_timings,
+            gpu_timings,
             #[cfg(test)]
             last_optical_passes: [false; 3],
         })
-    }
-    pub(crate) fn request_capture(&mut self, options: crate::capture::CaptureOptions) -> Result<(), String> {
-        if self.surface.is_none() { return Err("capture unavailable for shared targets".into()); }
-        if self.capture_requested { return Err("capture already requested".into()); }
-        if !self.capture_supported { return Err("surface COPY_SRC unavailable".into()); }
-        if let Some((w, h)) = options.expected_size { crate::capture::layout(w, h)?; }
-        options.validate_path()?;
-        self.check_error()?;
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        self.config.usage |= wgpu::TextureUsages::COPY_SRC;
-        self.surface.as_ref().expect("standalone surface").configure(&self.device, &self.config);
-        if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!("capture surface configuration: {error}")); }
-        self.capture_requested = true;
-        self.capture_pending = Some(options);
-        Ok(())
     }
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
         let Some(optics) = &self.optics else {
@@ -416,13 +349,9 @@ impl Renderer {
         let frame = FrameResources::new(&self.device, &optics.pipelines, &optics.uniform, &optics.lens_input_uniform, &optics.ui_material_buffer, &optics.ui_lights_buffer, &optics.ui_style_buffer, &optics.buffers, size, self.image_background.as_ref().map(|image|image.view()));
         let mut config = self.config.clone();
         config.width = width; config.height = height;
-        if self.device_loss.get().is_none() {
-            if let Some(surface) = &self.surface { surface.configure(&self.device, &config); }
-        }
         let validation = pollster::block_on(scope.pop());
         if let Some(error) = validation { return Err(format!("resize validation: {error}")); }
         self.check_error()?;
-        self.end_drag(false);
         self.config = config;
         self.optics.as_mut().expect("optical resize").frame = frame;
         // The next host prepaint supplies the new logical viewport measurements.
@@ -439,12 +368,11 @@ impl Renderer {
     }
     pub fn needs_frame(&self, moving: bool) -> bool {
         let Some(Optics { frame, .. }) = &self.optics else { return false; };
-        moving || self.was_moving || self.capture_pending.as_ref().is_some_and(|request|
-            request.expected_size.is_none_or(|size| size == (self.config.width, self.config.height)))
+        moving || self.was_moving
             || self.display_dirty || !frame.lens_valid || !frame.frost_valid
             || self.ui_dirty || self.geometry_dirty
             || self.ui_lights_upload.is_some() || self.ui_light_gains.is_none()
-            || self.scene_dirty || self.materials_dirty || (self.glass && self.chat_dirty)
+            || self.materials_dirty || (self.glass && self.chat_dirty)
             || self.chat_coating() != self.accepted_chat_coating
             || background_dirty(frame, self.image_background.is_some(), self.dot_matrix.as_ref(), self.scene_seconds)
     }
@@ -645,37 +573,8 @@ impl Renderer {
         }
         let next = phase_step(self.scene_seconds, seconds-self.source_seconds, self.scene.parameters.motion_speed);
         self.source_seconds = seconds;
-        if !self.is_dragging() { self.scene_seconds = next; }
+        self.scene_seconds = next;
     }
-    pub fn begin_drag(&mut self, uv: [f32; 2], grab_radius: f32) -> bool {
-        let Some(Optics { frame, .. }) = &self.optics else { return false; };
-        let aspect = frame.size.0 as f32/frame.size.1 as f32;
-        let ready = if self.image_background.is_some() {
-            frame.frost_valid
-        } else { frame.background_valid };
-        let began = ready && world_from_uv(uv, aspect)
-            .is_some_and(|point| {let enabled=self.enabled_glasses();self.interaction.begin_filtered(&self.scene,point,grab_radius,enabled)});
-        if began {
-            // Freeze the pose used by picking: pending active time belongs to
-            // an unsubmitted frame. Carry its bias through release/resume.
-            self.scene_seconds = self.submitted_scene_seconds;
-            self.scene_dirty = true;
-        }
-        began
-    }
-    pub fn drag_to(&mut self, uv: [f32; 2]) -> bool {
-        let Some(Optics { frame, .. }) = &self.optics else { return false; };
-        let aspect = frame.size.0 as f32/frame.size.1 as f32;
-        let changed = world_from_uv(uv, aspect).is_some_and(|point| self.interaction.move_to(point));
-        self.scene_dirty |= changed;
-        changed
-    }
-    pub fn end_drag(&mut self, commit: bool) -> bool {
-        let ended = self.interaction.finish(commit);
-        self.scene_dirty |= ended;
-        ended
-    }
-    pub fn is_dragging(&self) -> bool { self.interaction.is_dragging() }
     pub fn motion_running(&self) -> bool {
         self.optics.is_some() && self.scene.parameters.motion_speed > 0.0
             && self.dot_matrix.as_ref().is_some_and(DotMatrix::is_dawn_procedural)
@@ -901,8 +800,17 @@ impl Renderer {
         foreground: &[(crate::glass_surface::ChatGlassSurface, f32, bool)],
         session_cards: &[crate::glass_surface::ChatGlassSurface],
         transcript: &[(crate::glass_surface::ChatGlassSurface, f32, bool)]) -> Result<bool, String> {
-        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_body_scopes(surfaces, foreground, session_cards, transcript)?,
-            surfaces.first().or(session_cards.first()).or_else(|| foreground.first().map(|s| &s.0))
+        self.set_workspace_layout_glass(surfaces, &[], foreground, session_cards, transcript)
+    }
+
+    /// Dock strips share the base front plane, with thickness set by the short side.
+    pub fn set_workspace_layout_glass(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
+        dividers: &[crate::glass_surface::ChatGlassSurface],
+        foreground: &[(crate::glass_surface::ChatGlassSurface, f32, bool)],
+        session_cards: &[crate::glass_surface::ChatGlassSurface],
+        transcript: &[(crate::glass_surface::ChatGlassSurface, f32, bool)]) -> Result<bool, String> {
+        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_body_scopes(surfaces, dividers, foreground, session_cards, transcript)?,
+            surfaces.first().or(dividers.first()).or(session_cards.first()).or_else(|| foreground.first().map(|s| &s.0))
                 .or_else(|| transcript.first().map(|s| &s.0)).map(|s| s.surface.viewport_height)))
     }
 
@@ -995,87 +903,19 @@ impl Renderer {
         self.glass_surface = Some(surface);
         Ok(())
     }
-    pub fn toggle_glass(&mut self) -> Result<(), String> {
-        self.end_drag(false);
-        self.glass = !self.glass;
-        self.sync_appearances()?;
-        self.ui_dirty = true;
-        Ok(())
-    }
-    pub fn status(&self) -> String {
-        let selected = self.interaction.selected().map(|id| self.scene.object_label(id)).unwrap_or_else(|| "none".into());
-        let Some(optics) = &self.optics else {
-            return format!("强制色彩 | {}×{}", self.config.width, self.config.height);
-        };
-        format!("确定性玻璃 | {}×{} ({:.2}×) · EV {:+.2} | {}: {selected}", optics.frame.size.0,
-            optics.frame.size.1, self.options.render_scale, self.exposure_ev,
-            if self.is_dragging() { "drag" } else { "selected" })
-    }
-    pub fn render(&mut self, moving: bool, panel: &crate::panel::PanelDraw, scale: f32, forced_colors: bool) -> Result<(), String> {
-        let timing = (self.cpu_timings.is_some() && !forced_colors).then(crate::cpu_timings::FrameTiming::start);
-        self.check_error()?;
-        let surface = self.surface.as_ref().ok_or("standalone render requires a surface")?;
-        // Acquisition has submitted no new work. An explicitly stale/lost
-        // swapchain can be reconfigured once without replaying a submission.
-        let mut attempt = 0;
-        let target = loop {
-            match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => break frame,
-                status if may_reconfigure(&status, attempt) => {
-                    self.check_error()?;
-                    eprintln!("[pion-raytrace] stale surface; reconfigure once before new submission");
-                    surface.configure(&self.device, &self.config);
-                    attempt += 1;
-                }
-                status => return Err(format!("surface acquisition stopped: {status:?}")),
-            }
-        };
-        let texture = target.texture.clone();
-        let view = texture.create_view(&Default::default());
-        let queue = self.queue.clone();
-        self.render_target(moving, panel, scale, forced_colors, &texture, &view, Some(Box::new(move || queue.present(target))), timing, None)
-    }
     /// Device identity is shared by cloned wgpu handles.
     pub fn uses_device(&self, device: &wgpu::Device) -> bool { self.device == *device }
-    /// Draw the panel over a caller-owned, already rendered target.
-    pub fn render_overlay(&mut self, view: &wgpu::TextureView, panel: &crate::panel::PanelDraw, scale: f32) -> Result<(), String> {
-        if panel.commands.is_empty() { return Ok(()); }
-        self.check_error()?;
-        if self.config.width == 0 || self.config.height == 0 || !scale.is_finite() || scale <= 0.0 {
-            return Err("panel invalid size or scale".into());
-        }
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let gpu = self.panel_gpu.get_or_insert_with(|| crate::panel_gpu::PanelGpu::new(&self.device, self.config.format));
-        let prepared = gpu.prepare(&self.device, &self.queue, panel, (self.config.width, self.config.height), scale);
-        if prepared.is_ok() {
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("panel-overlay") });
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("panel-overlay"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
-                    ..Default::default()
-                });
-                gpu.paint(&mut pass);
-            }
-            self.queue.submit(Some(encoder.finish()));
-        }
-        let validation = pollster::block_on(scope.pop());
-        self.poll_device(wgpu::PollType::Poll, "panel overlay poll")?;
-        if let Some(error) = validation { return Err(format!("panel validation: {error}")); }
-        self.check_error()?;
-        prepared
-    }
     /// Snapshot only; never poll or wait on a failed device to construct a diagnostic.
     pub fn material_progress(&self) -> MaterialProgress { self.material_progress }
     /// Successful render_into work: true for optics + resolve, false for resolve alone.
     /// Forced colors has no optical receipt. On a render error the caller must discard it.
     pub fn last_accepted_optics_dispatch(&self) -> Option<bool> { self.last_accepted_optics_dispatch }
 
-    /// Acquisition and presentation belong to the caller; CPU present statistics are omitted.
-    pub fn render_into(&mut self, moving: bool, panel: &crate::panel::PanelDraw, scale: f32, forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView) -> Result<(), String> {
-        self.render_target(moving, panel, scale, forced_colors, target, view, None, None, None)
+    /// The host owns the frame, target view and presentation.
+    pub fn render_into(&mut self, moving: bool, forced_colors: bool, view: &wgpu::TextureView) -> Result<(), String> {
+        self.render_target(moving, forced_colors, view, None)
     }
-    fn render_target(&mut self, moving: bool, panel: &crate::panel::PanelDraw, scale: f32, forced_colors: bool, target: &wgpu::Texture, view: &wgpu::TextureView, mut present: Option<Box<dyn FnOnce()>>, mut timing: Option<crate::cpu_timings::FrameTiming>, transcript: Option<TranscriptPaint<'_>>) -> Result<(), String> {
+    fn render_target(&mut self, moving: bool, forced_colors: bool, view: &wgpu::TextureView, transcript: Option<TranscriptPaint<'_>>) -> Result<(), String> {
         self.check_error()?;
         // Layout can insert glass with the global bevel; reapply per-object appearance
         // when its optical inputs are dirty. A settled display edit does not touch them.
@@ -1088,35 +928,24 @@ impl Renderer {
         } else if !forced_colors {
             return Err("forced-colors renderer requires a forced-colors target".into());
         }
-        if let Some(timing) = &mut timing { timing.mark(0); }
         self.check_error()?;
-        if forced_colors && self.capture_pending.is_some() { return Err("capture disabled in forced colors".into()); }
         // A per-renderer ordinal for validated target renders, independent of diagnostics and media revisions.
         let render_sequence = self.accepted_render_sequence + 1;
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        if !panel.commands.is_empty() {
-            let gpu = self.panel_gpu.get_or_insert_with(|| crate::panel_gpu::PanelGpu::new(&self.device, self.config.format));
-            if let Err(error) = gpu.prepare(&self.device, &self.queue, panel, (self.config.width, self.config.height), scale) {
-                let validation = pollster::block_on(scope.pop());
-                return Err(validation.map_or(error.clone(), |gpu| format!("{error}; GPU validation: {gpu}")));
-            }
-        }
         if forced_colors {
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("panel-forced-colors") });
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("forced-colors") });
             {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("panel-forced-colors"),
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("forced-colors"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
                     ..Default::default()
                 });
-                if !panel.commands.is_empty() { if let Some(gpu) = &self.panel_gpu { gpu.paint(&mut pass); } }
             }
             if let Some(optics) = &mut self.optics {
                 optics.frame.lens_valid = false;
                 optics.frame.transcript = None;
             }
             self.queue.submit(Some(encoder.finish()));
-            if let Some(present) = present.take() { present(); }
             if let Some(error) = pollster::block_on(scope.pop()) { return Err(format!("frame validation: {error}")); }
             self.poll_device(wgpu::PollType::Poll, "forced-colors frame poll")?;
             self.check_error()?;
@@ -1139,21 +968,18 @@ impl Renderer {
         if layered_frame {
             let size = self.optics.as_ref().expect("optical frame").frame.size;
             let popup = if crops.foreground[2] == 0 { Some(0) } else { Self::composited_source_temporary_bytes(crops.foreground) };
-            let replay_bytes = crops.atlas().map_or(Some(0), |a| Some(a.bytes));
-            let extra = layered::image_bytes(size).and_then(|b| b.checked_add(popup?)?.checked_add(replay_bytes?)?.checked_add(transcript_frost.byte_size(size)?));
+            let replay_bytes = crops.atlas().map_or(0, |a| a.drawer_capacity(size.1).bytes);
+            let extra = layered::image_bytes(size).and_then(|b| b.checked_add(popup?)?.checked_add(replay_bytes)?.checked_add(transcript_frost.byte_size(size)?));
             if extra.is_none() {
                 let _ = pollster::block_on(scope.pop());
                 return Err("layered Screen image size overflow".into());
             }
         }
-        if self.scene_dirty || self.geometry_dirty {
-            self.geometry_dirty |= self.scene.set_pose(self.scene_seconds, self.interaction.offsets());
-        }
         let optics = self.optics.as_mut().expect("optical target passed mode check");
         let lens_slots = if let Some(accepted) = optics.buffers.accepted_lens_slots.filter(|_| !self.geometry_dirty) {
             accepted
         } else {
-            // Derive after appearance sync and pose: layout registration can reorder
+            // Derive after appearance sync: layout registration can reorder
             // even the slots that did not change geometry themselves.
             let slots = LensPrimitiveSlots::from_primitives(&self.scene.primitives);
             // Queued writes may land even when the frame fails. Until acceptance,
@@ -1193,15 +1019,11 @@ impl Renderer {
         let lens_dirty = optical_invalid || self.ui_lights_upload.is_some() || (layered_frame && self.display_dirty);
         let optics = self.optics.as_mut().expect("optical target");
 
-        if let Some(timing) = &mut timing { timing.mark(1); }
         use crate::gpu_timings::Stage;
-        let capture_pending = self.capture_pending.is_some();
-        let mut gpu_frame = if !capture_pending {
-            self.gpu_timings.as_mut().and_then(|timings| timings.begin(crate::gpu_timings::FrameInfo {
-                viewport: optics.frame.size, sequence: render_sequence, moving,
-                recipe: u32::from(self.options.glass_reflections) * 2 + u32::from(self.options.ui_lights),
-            }))
-        } else { None };
+        let mut gpu_frame = self.gpu_timings.as_mut().and_then(|timings| timings.begin(crate::gpu_timings::FrameInfo {
+            viewport: optics.frame.size, sequence: render_sequence, moving,
+            recipe: u32::from(self.options.glass_reflections) * 2 + u32::from(self.options.ui_lights),
+        }));
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("raytrace-frame") });
         if background_dirty {
             if let Some(dots) = &self.dot_matrix {
@@ -1274,32 +1096,11 @@ impl Renderer {
             pass.set_pipeline(if layered_frame { &optics.pipelines.lens.layered_resolve } else { &optics.pipelines.lens.resolve });
             pass.set_bind_group(0, &optics.frame.lens_resolve, &[]);
             pass.draw(0..3, 0..1);
-            if !panel.commands.is_empty() { if let Some(gpu) = &self.panel_gpu { gpu.paint(&mut pass); } }
-        }
-        let capture_now = !moving && self.capture_pending.as_ref().is_some_and(|request|
-            request.expected_size.is_none_or(|size| size == (self.config.width, self.config.height)));
-        if capture_now {
-            let (row, size) = match crate::capture::layout(self.config.width, self.config.height) {
-                Ok(layout) => layout,
-                Err(error) => { let _ = pollster::block_on(scope.pop()); return Err(error); }
-            };
-            if size > self.device.limits().max_buffer_size {
-                let _ = pollster::block_on(scope.pop());
-                return Err("capture exceeds GPU buffer limit".into());
-            }
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("surface-capture-readback"), size, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-            encoder.copy_texture_to_buffer(
-                wgpu::TexelCopyTextureInfo { texture: target, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-                wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(self.config.height) } },
-                wgpu::Extent3d { width: self.config.width, height: self.config.height, depth_or_array_layers: 1 },
-            );
-            self.capture_buffer = Some(buffer);
         }
         if let (Some(timings), Some(frame)) = (&self.gpu_timings, &gpu_frame) {
             timings.resolve(&mut encoder, frame);
         }
         let commands = encoder.finish();
-        if let Some(timing) = &mut timing { timing.mark(2); }
         // From this point an error can leave any of the encoded textures changed.
         // Only acceptance below re-arms reuse; a retry overwrites the whole raster.
         optics.frame.lens_valid = false;
@@ -1310,57 +1111,15 @@ impl Renderer {
         self.material_progress.submit_returns = self.material_progress.submit_calls;
         // Retain submitted query/readback resources even if later validation fails.
         let gpu_submission = gpu_frame.and_then(|frame| self.gpu_timings.as_mut().map(|timings| timings.submitted(frame)));
-        let capture_rx = if capture_now {
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.capture_buffer.as_ref().expect("capture buffer retained").slice(..).map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
-            Some(rx)
-        } else { None };
-        if let Some(timing) = &mut timing { timing.mark(3); }
-        if let Some(present) = present.take() { present(); }
-        if let Some(timing) = &mut timing { timing.mark(4); }
         let validation = pollster::block_on(scope.pop());
-        if let Some(rx) = capture_rx {
-            if let Err(error) = self.poll_device(wgpu::PollType::wait_indefinitely(), "capture") {
-                self.capture_unknown = Some(error.clone());
-                return Err(error);
-            }
-            let mapped = match rx.try_recv() {
-                Ok(result) => result,
-                Err(error) => {
-                    let error = format!("capture map completion unknown: {error}");
-                    self.capture_unknown = Some(error.clone());
-                    return Err(error);
-                }
-            };
-            let request = self.capture_pending.take().expect("capture request retained");
-            let buffer = self.capture_buffer.take().expect("capture buffer retained");
-            mapped.map_err(|e| format!("capture map: {e}"))?;
-            if let Some(error) = validation { buffer.unmap(); return Err(format!("frame validation: {error}")); }
-            if let Err(error) = self.check_error() { buffer.unmap(); return Err(error); }
-            let data = match buffer.slice(..).get_mapped_range() {
-                Ok(data) => data,
-                Err(error) => { buffer.unmap(); return Err(format!("capture mapped range: {error}")); }
-            };
-            let bgra = matches!(self.config.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-            let pixels = crate::capture::rgb(&data, self.config.width, self.config.height, bgra);
-            drop(data);
-            buffer.unmap();
-            let pixels = pixels?;
-            // The validated render keeps its ordinal even if writing the capture fails.
-            self.accepted_render_sequence = render_sequence;
-            crate::capture::write_ppm(&request.path, self.config.width, self.config.height, &pixels, self.config.format, render_sequence)?;
-            eprintln!("[pion-raytrace] capture path={} size={}x{} format={:?} sequence={render_sequence}", request.path.display(), self.config.width, self.config.height, self.config.format);
-        } else {
-            if let Some(error) = validation { return Err(format!("frame validation: {error}")); }
-            self.check_error()?;
-            let status = self.poll_device(wgpu::PollType::Poll, "material frame poll")?;
-            self.check_error()?;
-            self.material_progress.observed_poll(status);
-            self.accepted_render_sequence = render_sequence;
-            if let Some(submission) = gpu_submission { submission.accept(); }
-            if let Some(timing) = &mut timing { timing.mark(5); }
-            if let Some(timings) = &mut self.gpu_timings { timings.poll(); }
-        }
+        if let Some(error) = validation { return Err(format!("frame validation: {error}")); }
+        self.check_error()?;
+        let status = self.poll_device(wgpu::PollType::Poll, "material frame poll")?;
+        self.check_error()?;
+        self.material_progress.observed_poll(status);
+        self.accepted_render_sequence = render_sequence;
+        if let Some(submission) = gpu_submission { submission.accept(); }
+        if let Some(timings) = &mut self.gpu_timings { timings.poll(); }
         // Publish only work accepted after validation and the existing device poll.
         let optics = self.optics.as_mut().expect("optical target");
         optics.buffers.accepted_lens_slots = Some(lens_slots);
@@ -1377,21 +1136,13 @@ impl Renderer {
         }
         self.display_dirty = false;
         self.ui_dirty = false;
-        self.scene_dirty = false;
         self.geometry_dirty = false;
         self.materials_dirty = false;
         self.ui_lights_upload = None;
         if chat_upload { self.chat_dirty = false; }
         self.accepted_chat_coating = self.chat_coating();
-        self.submitted_scene_seconds = self.scene_seconds;
         self.was_moving = moving;
-        if !capture_pending {
-            if let (Some(stats), Some(timing)) = (&mut self.cpu_timings, timing) {
-                stats.record(timing, lens_dirty, moving, (self.config.width, self.config.height));
-                if !moving { stats.flush_idle(); }
-            }
-            if !moving { if let Some(timings) = &mut self.gpu_timings { timings.flush_idle(); } }
-        }
+        if !moving { if let Some(timings) = &mut self.gpu_timings { timings.flush_idle(); } }
         Ok(())
     }
 
@@ -1481,7 +1232,6 @@ impl Renderer {
     /// reported separately. Err means completion is unknown and the owner must
     /// retain this device, surface and native handles.
     pub fn finish(&self) -> Result<Option<String>, String> {
-        if let Some(error) = &self.capture_unknown { return Err(error.clone()); }
         self.poll_device(wgpu::PollType::wait_indefinitely(), "renderer finish")?;
         let error = self.check_error().err();
         if let Some(reason) = self.device_loss.get() {
@@ -1528,9 +1278,6 @@ fn accept_media_revision(current: Option<(u64, u64)>, source: u64, sequence: u64
         Some((_, last)) => Ok(sequence > last),
         None => Ok(true),
     }
-}
-fn may_reconfigure(status: &wgpu::CurrentSurfaceTexture, attempt: u32) -> bool {
-    attempt == 0 && matches!(status, wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost)
 }
 fn record_error(errors: &Mutex<Option<String>>, message: String) {
     if let Ok(mut error) = errors.lock() { if error.is_none() { *error = Some(message.chars().take(1024).collect()); } }
@@ -1913,7 +1660,7 @@ mod tests {
             for (sequence, color) in [(1, [32u8, 128, 224, 255]), (2, [224, 96, 48, 255])] {
                 assert!(r.update_media_background(1, sequence, 2, 1, &color.repeat(2)).unwrap());
                 assert!(r.needs_frame(false));
-                if let Err(error) = r.render_into(false, &crate::panel::PanelDraw::default(), 1.0, false, &target, &view) {
+                if let Err(error) = r.render_into(false, false, &view) {
                     finish_hardware_fixture(&r, &errors);
                     panic!("media display: {error}");
                 }
@@ -1952,7 +1699,7 @@ mod tests {
     #[test]
     #[ignore = "requires an explicitly authorized non-CPU Vulkan GPU"]
     fn real_gpu_display_edits_reuse_lens_cache() {
-        use crate::panel::{Control::*, PanelDraw, PanelEdit};
+        use crate::panel::{Control::*, PanelEdit};
         let format = wgpu::TextureFormat::Rgba8UnormSrgb;
         let options = RenderOptions::default();
         let (_, mut r, errors) = lens_hardware_fixture_with_options(format, options);
@@ -1960,7 +1707,7 @@ mod tests {
             wgpu::TextureUsages::RENDER_ATTACHMENT);
         let view = target.create_view(&Default::default());
         let render = |r: &mut Renderer, forced| {
-            let result = r.render_into(false, &PanelDraw::default(), 1.0, forced, &target, &view);
+            let result = r.render_into(false, forced, &view);
             finish_hardware_fixture(r, &errors);
             result.unwrap();
         };
@@ -2042,18 +1789,6 @@ mod tests {
         let frozen = phase_step(phase, 12.0, 0.0);
         assert_eq!(frozen, phase);
         assert_eq!(phase_step(frozen, 1.0, 0.5), 2.5);
-        let source = include_str!("window.rs");
-        let apply = source.split("fn apply_edit").nth(1).unwrap().split("fn cancel_panel").next().unwrap();
-        assert!(apply.find("self.settle_clock()").unwrap() < apply.find("r.apply_panel_edit").unwrap());
-    }
-    #[test]
-    fn stale_surface_recovery_is_bounded() {
-        assert!(may_reconfigure(&wgpu::CurrentSurfaceTexture::Outdated, 0));
-        assert!(may_reconfigure(&wgpu::CurrentSurfaceTexture::Lost, 0));
-        assert!(!may_reconfigure(&wgpu::CurrentSurfaceTexture::Outdated, 1));
-        assert!(!may_reconfigure(&wgpu::CurrentSurfaceTexture::Timeout, 0));
-        assert!(!may_reconfigure(&wgpu::CurrentSurfaceTexture::Occluded, 0));
-        assert!(!may_reconfigure(&wgpu::CurrentSurfaceTexture::Validation, 0));
     }
     #[test]
     fn backdrop_and_frost_precede_optics_and_commit_after_validation() {

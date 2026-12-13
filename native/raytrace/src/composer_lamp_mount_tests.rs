@@ -98,20 +98,20 @@ fn mounted_segment_shader_shares_actual_plane_and_uniform_profile() {
         source.lines().flat_map(|line| line.split("//").next().unwrap().split_ascii_whitespace()).collect()
     };
     let mount = compact(include_str!("shaders/lens_mount.wgsl"));
-    assert!(mount.contains("fndirect_light_plane(light:UiLight)->f32{if(light.shape.x==2.5){return-light.shape.y;}"));
+    assert!(mount.contains("fndirect_light_plane(mount:LensMount)->f32{letlight=mount.light;if(light.shape.x==2.5){return-light.shape.y;}"));
     assert!(mount.contains("returnUI_EMITTER_PLANE_Z;"));
     let support = compact(include_str!("shaders/light_support.wgsl"));
     assert!(support.contains("returnfloor(light.shape.x);"));
     assert!(support.contains("if(fract(light.shape.x)!=0.25){returntrue;}"));
     assert!(compact(include_str!("shaders/lens_area.wgsl")).contains("light.shape.y<=0.0){return1.0;}"));
     let core = compact(include_str!("shaders/lens_core.wgsl"));
-    assert!(core.contains("direct_light_plane(light),candidates,coverage);"));
-    assert!(core.contains("letplane=direct_light_plane(light);"));
-    assert!(compact(include_str!("shaders/lens_screen.wgsl")).contains("letplane=direct_light_plane(light);"));
+    assert!(core.contains("direct_light_plane(mount),candidates,coverage);"));
+    assert!(core.contains("letplane=direct_light_plane(mount);"));
+    assert!(compact(include_str!("shaders/lens_screen.wgsl")).contains("letplane=direct_light_plane(mount);"));
 }
 
 #[test]
-fn upward_topbar_segment_shares_measured_bevel_mount_with_direct_source() {
+fn upward_topbar_segment_shares_corner_standoff_and_measured_lip_with_direct_source() {
     let compact = |source: &str| -> String {
         source.lines().flat_map(|line| line.split("//").next().unwrap().split_ascii_whitespace()).collect()
     };
@@ -119,12 +119,17 @@ fn upward_topbar_segment_shares_measured_bevel_mount_with_direct_source() {
     assert!(mount.contains("if(light.shape.x==2.25){"));
     assert!(mount.contains("letbar=lens_panel(index,3u);"));
     assert!(mount.contains("letshape=lens_shape(bar);"));
-    assert!(mount.contains("returnbar.a.z+shape.half_size.z+0.25*light.shape.w;"));
+    assert!(mount.contains("returnlens_light_mount_plane(bar.a.z+shape.half_size.z,UI_LIGHT_MAX_STANDOFF_PX*light.shape.w);"));
+    let direct_plane = mount.split("fndirect_light_plane").nth(1).unwrap();
+    let upward_mount = direct_plane.split("if(light.shape.x==2.25){").nth(1).unwrap();
+    assert!(upward_mount.find("joined=lens_join(").unwrap()
+        < upward_mount.find("letbar=lens_panel(index,3u);").unwrap());
+    assert!(mount.contains(&format!("constUI_LIGHT_MAX_STANDOFF_PX:f32={UI_LIGHT_MAX_STANDOFF_PX:.1};")));
     assert!(mount.contains("mounted.position+=vec4f(0.0,rise,0.0,rise);"));
     assert!(mount.contains("mounted.params+=vec4f(0.0,rise,0.0,rise);"));
-    assert!(compact(include_str!("shaders/lens_screen.wgsl")).contains("letlight=lens_mounted_light(ui_lights[id]);"));
+    assert!(compact(include_str!("shaders/lens_screen.wgsl")).contains("letmount=lens_mounted_light(ui_lights[id]);"));
     let core = compact(include_str!("shaders/lens_core.wgsl"));
-    assert!(core.contains("letlight=lens_mounted_light(ui_lights[i]);"));
+    assert!(core.contains("letmount=lens_mounted_light(ui_lights[i]);"));
     assert!(core.contains("vec2f(margin)+mount_reach"));
     // No extra ABI lane or second source: the existing quarter-kind preserves
     // upward direction, profile, power and clipping through the shared mount.
@@ -139,16 +144,48 @@ fn upward_topbar_segment_shares_measured_bevel_mount_with_direct_source() {
 }
 
 #[test]
+fn topbar_mount_keeps_nonflush_sources_on_the_legacy_plane() {
+    let mount = include_str!("shaders/lens_mount.wgsl");
+    assert!(mount.contains("if (abs(light.params.y - bottom) > tie) { return LensMount(light,false); }"));
+    assert!(mount.contains("LensMount(mounted,ui_style.appearances[0].extra.z == 1.0)"));
+    assert!(mount.contains("if (!mount.tab_surface) { return bar.a.z + shape.half_size.z + 0.25 * light.shape.w; }"));
+}
+
+#[test]
+fn topbar_standoff_matches_corners_for_real_joined_front_and_logical_scale() {
+    // Joined 3003 seats below the rail's lower lip, as in lens_join.
+    let nominal_seat = 0.22_f32;
+    let half_depth = 0.075_f32;
+    for rail_edge in [0.005_f32, 0.02, 0.07] {
+        let joined_seat = nominal_seat.min(GLASS_FRONT_Z - rail_edge - half_depth - 2.0e-7);
+        for seat in [nominal_seat, joined_seat] {
+            let front = seat + half_depth;
+            for height in [160.0_f32, 720., 1080., 1440., 2160.] {
+                let lamp = UiLight::graded_segment(9044, [140., 90.], [188., 90.],
+                    [2560., height], [1., 0.23, 0.025], 2., [1.65; 2]).unwrap().upward().gpu().unwrap();
+                let rise = (UI_LIGHT_MAX_STANDOFF_PX * lamp.shape[3])
+                    .min(0.5 * (UI_EMITTER_PLANE_Z - front).max(0.));
+                let topbar_plane = UI_EMITTER_PLANE_Z.min(front + rise);
+                assert!((topbar_plane - corner_light_plane(front, height)).abs() < 1.0e-7);
+                assert!((topbar_plane - front) * height <= UI_LIGHT_MAX_STANDOFF_PX + 0.001);
+                assert!(topbar_plane > front + 0.25 * lamp.shape[3]);
+            }
+        }
+    }
+}
+
+#[test]
 fn composer_mount_shader_uses_owner_front_and_uniform_profile() {
     let compact = |source: &str| -> String {
         source.lines().flat_map(|line| line.split("//").next().unwrap().split_ascii_whitespace()).collect()
     };
     let mount = compact(include_str!("shaders/lens_mount.wgsl"));
     assert!(mount.contains("if(lens_registered(p,0u)){returnlens_corner_mount_plane(light,p.a.z+p.b.z);}"));
-    assert!(mount.contains("letrise=min(-light.shape.y,0.5*max(UI_EMITTER_PLANE_Z-front,0.0));"));
+    assert!(mount.contains("returnlens_light_mount_plane(front,-light.shape.y);"));
+    assert!(mount.contains("letrise=min(max_rise,0.5*max(UI_EMITTER_PLANE_Z-front,0.0));"));
     let screen = compact(include_str!("shaders/lens_screen.wgsl"));
-    assert!(screen.contains("letplane=direct_light_plane(light);if(!(plane>hit.z)){continue;}"));
-    assert!(screen.contains("letincident=vec3f(nearest-xy,plane-hit.z);"));
+    assert!(screen.contains("letplane=direct_light_plane(mount);if(!(plane>hit.z)){continue;}"));
+    assert!(screen.contains("letgap=plane-hit.z;") && screen.contains("letincident=vec3f(nearest-xy,gap);"));
     assert!(screen.contains("dot(normal,incident)<=0.0"));
     assert!(compact(include_str!("shaders/lens_area.wgsl")).contains("light.shape.y<=0.0){return1.0;}"));
     assert!(compact(include_str!("shaders/ui_material.wgsl")).contains(&format!("constUI_EMITTER_PLANE_Z:f32={UI_EMITTER_PLANE_Z};")));

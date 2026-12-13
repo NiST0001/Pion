@@ -18,7 +18,6 @@ interface RunStoreFile {
   usageReplayFloor?: number
 }
 
-export const MAX_USAGE_RECEIPTS = 2048
 const WRITE_DEBOUNCE_MS = 300
 const ACTIVE_STATES = new Set<RunOperationState>(['dispatching', 'running', 'ending'])
 
@@ -89,6 +88,7 @@ export class RunStore {
   private readonly listeners = new Set<(run: RunOperation) => void>()
   readonly filePath: string
   private readonly usageReceipts = new Map<string, number>()
+  // Older ledgers discarded IDs through this timestamp. Never advance it for new receipts.
   private usageReplayFloor = 0
   private loaded = false
   private loadPromise: Promise<void> | null = null
@@ -107,6 +107,11 @@ export class RunStore {
     if (this.loadPromise) return this.loadPromise
     this.loadPromise = this.loadFile().catch((error: unknown) => {
       this.loadPromise = null
+      // A repaired file replaces the failed read, including any decoded prefix.
+      this.runs.clear()
+      this.usageReceipts.clear()
+      this.usageReplayFloor = 0
+      this.dirty = false
       throw error
     })
     return this.loadPromise
@@ -134,15 +139,13 @@ export class RunStore {
       const parsed: unknown = JSON.parse(text)
       if (!parsed || typeof parsed !== 'object' || (parsed as RunStoreFile).version !== 1
         || !Array.isArray((parsed as RunStoreFile).runs)) throw new Error('无效的运行记录文件')
-      const values = (parsed as RunStoreFile).runs
-      const ledger = parsed && typeof parsed === 'object' ? parsed as Partial<RunStoreFile> : {}
+      const ledger = parsed as RunStoreFile
       const floor = ledger.usageReplayFloor
       this.usageReplayFloor = typeof floor === 'number' && Number.isFinite(floor) && floor >= 0 ? floor : 0
       for (const receipt of Array.isArray(ledger.usageReceipts) ? ledger.usageReceipts : []) {
         if (receipt && typeof receipt.key === 'string' && Number.isFinite(receipt.at)) this.usageReceipts.set(receipt.key, receipt.at)
       }
-      this.trimUsageReceipts()
-      for (const value of values) {
+      for (const value of ledger.runs) {
         const run = normalizeRun(value)
         if (!run) throw new Error('无效的运行记录文件')
         if (ACTIVE_STATES.has(run.state)) {
@@ -157,8 +160,6 @@ export class RunStore {
           run.revision += 1
           recovered = true
         }
-        // Queued prompts never ran a tool: they stay queued and are restored
-        // into the live queue when their session activates again.
         this.runs.set(run.id, run)
       }
     }
@@ -218,6 +219,25 @@ export class RunStore {
     return run ? cloneRun(run) : null
   }
 
+  bindSession(id: string, path: string, sessionId?: string): void {
+    const run = this.runs.get(id)
+    if (!run || (run.sessionPath === path && (!sessionId || run.sessionId === sessionId))) return
+    this.update(id, current => {
+      current.sessionPath = path
+      if (sessionId) current.sessionId = sessionId
+    })
+  }
+
+  queuedRuns(cwd: string, sessionPath?: string): RunOperation[] {
+    const target = resolve(cwd)
+    const path = sessionPath && resolve(sessionPath)
+    const queued: RunOperation[] = []
+    for (const run of this.runs.values()) {
+      if (run.state === 'queued' && run.cwd === target && run.sessionPath === path) queued.push(cloneRun(run))
+    }
+    return queued.sort((a, b) => a.createdAt - b.createdAt)
+  }
+
   list(query: RunTelemetryQuery = {}): RunOperation[] {
     const sessionPath = query.sessionPath ? resolve(query.sessionPath) : undefined
     const cwd = query.cwd ? resolve(query.cwd) : undefined
@@ -229,6 +249,27 @@ export class RunStore {
       .sort(query.metricsOnly ? compareMetricsRuns : (left, right) => right.createdAt - left.createdAt)
       .slice(0, limit)
       .map(cloneRun)
+  }
+
+  /** Narrow display sample. Never clone prompts, images, or tool payloads for the meter. */
+  metrics(cwd: string, path: string, sessionId: string, backendId?: string) {
+    const runs = [...this.runs.values()].filter(run => run.cwd === cwd && run.sessionPath === path
+      && run.sessionId === sessionId && isRunMetricsCandidate(run)).sort(compareMetricsRuns)
+    const current = runs[0]
+    if (!current) return undefined
+    const usage = (r: RunOperation) => r.liveUsage && ACTIVE_STATES.has(r.state)
+      ? addTokenUsage(r.usage, r.liveUsage) : r.usage
+    const context = backendId && runs.find(r => r.usageBackendId === backendId
+      && (r.contextUsagePending || r.contextTokens !== undefined))
+    const end = current.agentEndedAt ?? current.settledAt ?? current.interruptedAt
+    const start = current.agentStartedAt ?? current.dispatchedAt
+    return {
+      state: current.state, count: runs.length, current: usage(current),
+      total: runs.reduce((sum, run) => addTokenUsage(sum, usage(run)), EMPTY_TOKEN_USAGE),
+      durationMs: start && end ? Math.max(0, end - start) : undefined,
+      tools: current.tools.length, compactions: current.compactions.length,
+      ...(context && { pending: context.contextUsagePending, used: context.contextTokens, capacity: context.contextWindow })
+    }
   }
 
   /** Pending checks examine the entire ledger. */
@@ -280,32 +321,25 @@ export class RunStore {
     if (this.usageReceipts.has(key)) return null
     // Timestamp is the entry's persistence time, not delivery time. In particular
     // an old entry must not be charged to a newer dispatched/queued prompt.
-    const target = [...this.runs.values()]
-      .filter((run) => run.cwd === resolve(source.cwd) && run.sessionPath === sessionPath
-        && run.usageBackendId === source.backendId && run.provider === entry.provider
-        // cache_warm records the server's responseModel, which may be a dated
-        // alias/fallback rather than the configured model ID. The SDK validates
-        // the warming request against its current context before emitting it.
-        && (entry.kind === 'cache_warm' || run.modelId === entry.model)
-        && run.state !== 'queued' && (run.dispatchedAt ?? run.agentStartedAt) !== undefined
-        && (run.dispatchedAt ?? run.agentStartedAt)! <= at)
-      .sort((a, b) => (b.dispatchedAt ?? b.agentStartedAt)! - (a.dispatchedAt ?? a.agentStartedAt)!)[0]
-    // Remember even out-of-window entries so later queue dispatch cannot adopt them.
+    const cwd = resolve(source.cwd)
+    let target: RunOperation | undefined
+    let latest = -Infinity
+    for (const run of this.runs.values()) {
+      // cache_warm can report a dated response model rather than the configured ID.
+      if (run.cwd !== cwd || run.sessionPath !== sessionPath || run.usageBackendId !== source.backendId
+        || run.provider !== entry.provider || (entry.kind !== 'cache_warm' && run.modelId !== entry.model)
+        || run.state === 'queued') continue
+      const start = run.dispatchedAt ?? run.agentStartedAt
+      if (start !== undefined && start <= at && start > latest) {
+        target = run
+        latest = start
+      }
+    }
+    // Remember unmatched entries too, so a future dispatch cannot adopt them.
     this.usageReceipts.set(key, at)
-    this.trimUsageReceipts()
+    if (target) return this.update(target.id, run => { run.usage = addTokenUsage(run.usage, usage) })
     this.scheduleWrite()
-    return target ? this.update(target.id, (run) => { run.usage = addTokenUsage(run.usage, usage) }) : null
-  }
-
-  private trimUsageReceipts(): void {
-    if (this.usageReceipts.size <= MAX_USAGE_RECEIPTS) return
-    const sorted = [...this.usageReceipts.entries()].sort((a, b) => a[1] - b[1])
-    this.usageReplayFloor = Math.max(this.usageReplayFloor, sorted[sorted.length - MAX_USAGE_RECEIPTS - 1][1])
-    // Conservative replay policy: reject ALL entries at/below the discarded
-    // timestamp, including previously unseen late entries and equal-time ties.
-    // Unlike FIFO this never re-bills an evicted receipt; it can undercount late
-    // usage across sessions. Full billing history remains in SDK session JSONL.
-    for (const [key, at] of this.usageReceipts) if (at <= this.usageReplayFloor) this.usageReceipts.delete(key)
+    return null
   }
 
   async markInterrupted(id: string, message?: string): Promise<RunOperation | null> {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { NativeTextTransport } from '../../../../src/host/native/conversation/text-transport'
+import { NativeTextTransport, needsTextDownload } from '../../../../src/host/native/conversation/text-transport'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { AGENT_FRAME_BYTES } from '../../../../src/host/agent-pipe'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
@@ -23,12 +23,18 @@ describe('connection-private segmented text', () => {
     }
     transport.request('session.text.finish', raw({ target, id, sequence: count }))
     const opaque = { ...params, message: { textReceipt: id } }
-    expect(() => parseAgentRequest(raw({ kind: 'request', id: 99, method: 'conversation.send', params: opaque }))).not.toThrow()
-    const prepared = transport.resolve('conversation.send', opaque)!
-    expect(prepared.params.message).toBe(chunk.repeat(count))
-    expect(() => transport.resolve('conversation.send', opaque)).toThrow()
-    prepared.settle(true)
-    expect(() => transport.resolve('conversation.send', opaque)).toThrow()
+    const request = parseAgentRequest(raw({ kind: 'request', id: 99, method: 'conversation.send',
+      params: { ...opaque, target: { ...target, backendId: 'foreign' }, bytes: 'private' } }))
+    expect(request.params).toEqual(opaque)
+    if (request.method !== 'conversation.send') throw new Error('expected send')
+    const changed = parseAgentRequest(raw({ ...request, params: { ...opaque, mode: 'plan' } }))
+    if (changed.method !== 'conversation.send') throw new Error('expected send')
+    expect(() => transport.resolve(changed)).toThrow('Text receipt retired')
+    const prepared = transport.resolve(request)!
+    expect(prepared.request.params).toEqual({ ...params, message: chunk.repeat(count) })
+    expect(() => transport.resolve(request)).toThrow()
+    prepared.settle()
+    expect(() => transport.resolve(request)).toThrow()
   })
   it('accepts extension fields and frame-sized text while rejecting target and sequence changes', () => {
     const { transport } = fixture()
@@ -39,6 +45,16 @@ describe('connection-private segmented text', () => {
     expect(() => parseAgentRequest(raw({ kind: 'request', id: 1, method: 'session.text.append', params: append }))).not.toThrow()
     expect(transport.request('session.text.append', raw(append))).toEqual({ sequence: 1 })
     expect(() => transport.request('session.text.release', raw({ target: { ...target, selectionRevision: 2 }, id }))).toThrow()
+  })
+  it('uses the encoded reply instead of a text-only threshold for downloads', () => {
+    const reply = { target, revision: 3, text: '界'.repeat(30_000) }
+    expect(needsTextDownload(reply, reply.text)).toBe(false)
+    const bytes = Buffer.byteLength(raw({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: reply }))
+    reply.text += 'x'.repeat(AGENT_FRAME_BYTES - bytes)
+    expect(needsTextDownload(reply, reply.text)).toBe(false)
+    expect(needsTextDownload({ ...reply, text: reply.text + '"' }, reply.text + '"')).toBe(true)
+    const text = '\n'.repeat(AGENT_FRAME_BYTES / 2)
+    expect(needsTextDownload({ payload: { target, text } }, text)).toBe(true)
   })
   it('downloads losslessly through the unchanged G1 display budget and retires ownership', () => {
     const f = fixture(), text = '\n界🙂\0'.repeat(170_000)

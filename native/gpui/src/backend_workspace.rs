@@ -136,7 +136,7 @@ impl Startup {
             auth, auth_panel, auth_revision: 0, auth_notice: None, auth_surface: false, displayed_auth_text: None,
             media, rich_paste: None, references, reference_scope: None, reference_media: None, reference_generation: 0, reference_surface: false,
             reference_cancelled: false, reference_request: None, reference_notice: None,
-            media_dialog, preview: None, removed: None, models, model_scope: None, model_recovery: None, model_command: None, draft_authority_renewal: None, commands, command_draft: None, command_intents: BTreeMap::new(), slash_modes,
+            media_dialog, preview: None, removed: None, models, model_scope: None, model_recovery: None, model_command: None, draft_authority_renewal: None, commands, command_draft: None, command_intents: BTreeMap::new(), desktop_review: None, slash_modes,
             resume_picker: Default::default(),
             command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), discarded_drafts: BTreeMap::new(), draft_debounce: BTreeMap::new(),
             snapshots: BTreeMap::new(), interaction_recovery: InteractionRecovery::default(), cached_display_dirty: 0, pending_jump: None, unread: Default::default(), unread_selection: None, favorites: Default::default(), favorites_published: None, panel_scope: None, queue_page: None, queue_actions: QueueActions::default(),
@@ -229,6 +229,7 @@ pub struct Workspace {
     commands: BackendCommands,
     command_draft: Option<u64>,
     command_intents: BTreeMap<u64, CommandIntent>,
+    desktop_review: Option<(u64, &'static str, CommandIntent)>,
     command_notice: Option<String>,
     slash_modes: slash_modes::SlashModes,
     resume_picker: resume::Picker,
@@ -275,6 +276,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn run_summary(&self, palette: crate::theme::NativePalette) -> crate::run_metrics::Summary {
+        crate::run_metrics::Summary { sample: self.chat.metrics().cloned(), context: self.chat.occupancy(),
+            cost: self.show_cost, duration: self.show_duration, palette }
+    }
+
     pub(crate) fn chat_route(&self) -> Option<&str> { self.chat.route() }
 
     pub(crate) fn attach_history_wake(&self) -> Option<pion_native_dev::agent_client::HistoryWakeReceiver> {
@@ -430,6 +436,7 @@ impl Workspace {
     }
 
     fn retire_other_command_display(&mut self) {
+        self.desktop_review = None;
         self.retire_resume_drawer();
         self.retire_slash_mode_display();
         if let Some(ticket) = self.command_draft.take() {
@@ -456,6 +463,7 @@ impl Workspace {
         let body = draft.text.trim_start_matches(space).strip_prefix('/').unwrap_or_default();
         let argument = body.trim_end_matches(space).find(space).map_or("", |i| body[i..].trim_matches(space));
         self.retire_resume_drawer();
+        self.desktop_review = None;
         if verb == "resume" {
             self.command_notice = if !argument.is_empty() || !draft.attachment_ids.is_empty() || !draft.reference_ids.is_empty() {
                 Some("用法：/resume（无需参数或附件）。草稿已保留。".into())
@@ -478,9 +486,18 @@ impl Workspace {
             }
             "new" => Err("此命令无需参数，草稿已保留。"),
             _ => {
+                if let Some((token, warning)) = self.commands.review(&draft.text) {
+                    self.desktop_review = Some((token, warning, CommandIntent {
+                        selection: context.selection, draft: draft.clone(), view: CommandView::capture(content, window),
+                        origin: slash_business::CommandOrigin::Composer,
+                    }));
+                    content.update(cx, |view, cx| view.open_command_drawer(route, cx));
+                    self.dirty = true;
+                    return;
+                }
                 match self.submit_slash_business(&draft.text, context.selection,
                     CommandView::capture(content, window), draft.clone(), cx) {
-                    CommandSubmission::Pending(_) if matches!(verb, "changelog" | "debug" | "session" | "hotkeys") => {
+                    CommandSubmission::Pending(_) if matches!(verb, "changelog" | "debug" | "session" | "hotkeys" | "tree" | "scoped-models") => {
                         self.command_reading_visibility = Some(self.media_dialog.read(cx).reading_generation());
                     }
                     CommandSubmission::Pending(_) => {}
@@ -523,11 +540,21 @@ impl Workspace {
         }
         let reading_current = self.command_reading_visibility.take() == Some(self.media_dialog.read(cx).reading_generation());
         let outcome = match outcome {
-            outcome @ (CommandOutcome::Debug(_) | CommandOutcome::Hotkeys | CommandOutcome::Session(_)) => {
+            outcome @ (CommandOutcome::Desktop(..) | CommandOutcome::Debug(_) | CommandOutcome::Hotkeys | CommandOutcome::Session(_)) => {
                 self.command_notice = None;
                 if let Some(intent) = original.filter(|_| reading_current) {
                     let clear = !matches!(&outcome, CommandOutcome::Debug(None));
                     let (title, text) = match outcome {
+                        CommandOutcome::Desktop(verb, text) => {
+                            if verb == "import" {
+                                self.refresh_project_catalog();
+                                let _ = self.chat.refresh_list();
+                            }
+                            if verb == "tree" && intent.draft.text.split_whitespace().nth(1).is_some() {
+                                let _ = self.page_history(WorkspaceAction::RetryHistory, content, cx);
+                            }
+                            (verb, text)
+                        }
                         CommandOutcome::Debug(report) => ("Pion 诊断", self.command_diagnostics(&intent.selection, report.as_deref())),
                         CommandOutcome::Hotkeys => ("Pion 快捷键", command_reading::HOTKEYS.to_owned()),
                         CommandOutcome::Session(stats) => ("Pi 会话信息", command_reading::session_text(&intent.selection, &stats)),
@@ -815,6 +842,10 @@ impl Workspace {
             self.queue_action(request, content, window, cx);
             return;
         }
+        if let WorkspaceAction::DesktopDecision(token, accept, _) = request.action {
+            self.desktop_decision(token, accept, content, window, cx);
+            return;
+        }
         if request.action.is_slash_mode() {
             self.slash_mode_action(request.action, content, window, cx);
             return;
@@ -836,7 +867,7 @@ impl Workspace {
                     .and_then(|(s, editor)| self.drafts.retry(s, &editor)).map(|_| 0)
             }
             WorkspaceAction::ApproveTrust => self.chat.approve_trust(),
-            WorkspaceAction::ConfirmSlashMode(..) | WorkspaceAction::CancelSlashMode(..)
+            WorkspaceAction::DesktopDecision(..) | WorkspaceAction::ConfirmSlashMode(..) | WorkspaceAction::CancelSlashMode(..)
             | WorkspaceAction::DraftMedia | WorkspaceAction::CloneSession(..) => return, // Root owns surface input gates.
             WorkspaceAction::Resume(..) => return,
             WorkspaceAction::QueuePrevious(..) | WorkspaceAction::QueueNext(..)

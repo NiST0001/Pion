@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
-import { generatedImageBridgeReceipt } from '../../../src/main/agent/generated-image-bridge-receipt'
+import { generatedImageBridgeReceipt, isGeneratedImageOnBranch } from '../../../src/main/agent/generated-image-bridge-receipt'
 import { IMAGE_GENERATION_TOOL_NAME as toolName } from '../../../src/shared/image-generation'
 
 const scope = { cwd: '/work', sessionPath: '/sessions/one.jsonl', sessionId: 'session' }
@@ -15,7 +15,7 @@ const entries = [
 const current = () => {}
 
 it('binds only after the exact retained FD3 generation and accepts the append once', async () => {
-  const read = vi.fn(async () => ({ entries, leafId: 'result', assertCurrent: current }))
+  const read = vi.fn(async () => ({ present: true, assertCurrent: current }))
   const receipt = generatedImageBridgeReceipt(scope, 'runtime', 'call', current, read)
   expect(() => receipt.append(proof)).toThrow()
   receipt.retained(8)
@@ -33,9 +33,9 @@ it('binds only after the exact retained FD3 generation and accepts the append on
 it('rechecks current ancestry for a retained image and retires stale publication guards', async () => {
   let leaf = 'result'
   let revision = 0
-  const receipt = generatedImageBridgeReceipt(scope, 'runtime', 'call', current, async () => {
+  const receipt = generatedImageBridgeReceipt(scope, 'runtime', 'call', current, async (_target, _check, bound) => {
     const captured = revision
-    return { entries, leafId: leaf, assertCurrent() { if (revision !== captured) throw new Error('branch changed') } }
+    return { present: isGeneratedImageOnBranch([entries[0], entries[leaf === 'result' ? 1 : 2]], bound), assertCurrent() { if (revision !== captured) throw new Error('branch changed') } }
   })
   receipt.retained(8)
   receipt.append(proof)

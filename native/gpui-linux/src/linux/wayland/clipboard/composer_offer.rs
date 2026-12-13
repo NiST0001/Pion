@@ -1,15 +1,11 @@
 //! Pion modification: asynchronous selection reads for Composer Ctrl+V.
 use super::*;
 use gpui::KeyDownEvent;
-use std::{cell::RefCell, future::Future, os::fd::AsFd, path::PathBuf, pin::Pin, rc::Weak, time::Instant};
+use std::{cell::RefCell, future::Future, os::fd::AsFd, path::PathBuf, pin::Pin};
 use wayland_client::Proxy;
 
 const COPIED_FILES: &str = "x-special/gnome-copied-files";
 const MATE_COPIED_FILES: &str = "x-special/mate-copied-files";
-const FILE_BYTES: usize = 128 * 1024;
-const IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const TEXT_BYTES: usize = 1024 * 1024;
-const FILE_COUNT: usize = 32;
 
 pub enum ComposerPaste {
     Files(Vec<PathBuf>),
@@ -55,64 +51,70 @@ impl Clipboard {
         let offer = self.current_offer.clone();
         let local_text = offer.as_ref().filter(|offer| offer.has_mime_type(&self.self_mime))
             .map(|_| self.contents.as_ref().and_then(|item| item.text()));
-        let epoch = Rc::downgrade(&self.composer_offer_epoch);
-        let deadline = Instant::now() + PIPE_READ_TIMEOUT;
+        let retired = self.composer_offer_epoch.1.clone();
         Box::pin(async move {
             let offer = offer?;
-            if Instant::now() >= deadline || epoch.strong_count() == 0 || !offer.inner.is_alive() {
+            if retired.is_closed() || !offer.inner.is_alive() {
                 return None;
             }
             if let Some(text) = local_text {
-                return bounded_text(text?);
+                return plain_text(text?);
             }
-            let receive = |mime: &'static str, limit| read_bounded(&offer, &epoch, mime, limit, deadline);
+            let receive = |mime: &'static str| read_offer(&offer, &retired, mime);
             if rich {
                 if let Some(mime) = [COPIED_FILES, MATE_COPIED_FILES, FILE_LIST_MIME_TYPE]
                     .into_iter().find(|mime| offer.has_mime_type(mime))
-                    && let Some(bytes) = receive(mime, FILE_BYTES).await
+                    && let Some(bytes) = receive(mime).await
                     && let Some(paths) = local_file_list(&bytes, mime != FILE_LIST_MIME_TYPE)
                 {
                     return Some(ComposerPaste::Files(paths));
                 }
                 if let Some(mime) = ["image/png", "image/jpeg"].into_iter().find(|mime| offer.has_mime_type(mime))
-                    && let Some(bytes) = receive(mime, IMAGE_BYTES).await.filter(|bytes| !bytes.is_empty())
+                    && let Some(bytes) = receive(mime).await.filter(|bytes| !bytes.is_empty())
                 {
                     return Some(ComposerPaste::Image { mime, bytes });
                 }
             }
             // One plain-text negotiation on the same offer, with no stock reread.
             let mime = TEXT_MIME_TYPES.into_iter().find(|mime| offer.has_mime_type(mime))?;
-            bounded_text(String::from_utf8(receive(mime, TEXT_BYTES).await?).ok()?)
+            plain_text(String::from_utf8(receive(mime).await?).ok()?)
         })
     }
 }
 
-fn bounded_text(text: String) -> Option<ComposerPaste> {
-    (!text.is_empty() && text.len() <= TEXT_BYTES && !text.contains('\0'))
+fn plain_text(text: String) -> Option<ComposerPaste> {
+    (!text.is_empty() && !text.contains('\0'))
         .then(|| ComposerPaste::Text(text.replace("\r\n", "\n")))
 }
 
-async fn read_bounded(offer: &DataOffer<WlDataOffer>, epoch: &Weak<()>, mime: &str, limit: usize, deadline: Instant) -> Option<Vec<u8>> {
-    if Instant::now() >= deadline || epoch.strong_count() == 0 || !offer.inner.is_alive() { return None; }
+async fn read_offer(offer: &DataOffer<WlDataOffer>, retired: &smol::channel::Receiver<()>, mime: &str) -> Option<Vec<u8>> {
+    if retired.is_closed() || !offer.inner.is_alive() { return None; }
     let (read, write) = std::io::pipe().ok()?;
     let read = smol::Async::new(File::from(OwnedFd::from(read))).ok()?;
     offer.inner.receive_data(mime.into(), write.as_fd());
     drop(write);
+    read_pipe(read, retired, || offer.inner.is_alive()).await
+}
+
+async fn read_pipe(
+    read: smol::Async<File>,
+    retired: &smol::channel::Receiver<()>,
+    alive: impl Fn() -> bool,
+) -> Option<Vec<u8>> {
     // Yield on readiness so WaylandSource can flush the receive and dispatch
-    // the sender. A timeout bounds transfer lifetime, not event-loop latency.
+    // the sender. Selection replacement or keyboard leave retires the read.
     smol::future::race(async {
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 8192];
         loop {
             let n = read.read_with(|mut file| file.read(&mut chunk)).await.ok()?;
-            if Instant::now() >= deadline || epoch.strong_count() == 0 || !offer.inner.is_alive() { return None; }
+            if retired.is_closed() || !alive() { return None; }
             if n == 0 { return Some(buffer); }
-            if n > limit - buffer.len() { return None; }
             buffer.extend_from_slice(&chunk[..n]);
             if buffer.len() % (128 * 1024) < n { smol::future::yield_now().await; }
         }
     }, async {
-        smol::Timer::at(deadline).await;
+        let _ = retired.recv().await;
         None
     }).await
 }
@@ -124,7 +126,6 @@ fn local_file_list(bytes: &[u8], copied_files: bool) -> Option<Vec<PathBuf>> {
     let mut paths = Vec::new();
     for line in lines {
         if line.is_empty() || (!copied_files && line.starts_with('#')) { continue; }
-        if paths.len() == FILE_COUNT { return None; }
         paths.push(local_file_uri(line)?);
     }
     (!paths.is_empty()).then_some(paths)
@@ -133,7 +134,6 @@ fn local_file_list(bytes: &[u8], copied_files: bool) -> Option<Vec<PathBuf>> {
 fn local_file_uri(uri: &str) -> Option<PathBuf> {
     // Parse literally: reject alternate authorities and dot segments before any
     // path is passed to the workspace/host for independent admission.
-    if uri.len() > 3 * 4096 + 16 { return None; }
     let raw = uri.strip_prefix("file://")?;
     let (host, encoded) = raw.split_once('/')?;
     if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") { return None; }
@@ -151,7 +151,7 @@ fn local_file_uri(uri: &str) -> Option<PathBuf> {
             b'?' | b'#' | b' ' => return None,
             _ => byte,
         };
-        if decoded < 0x20 || decoded == 0x7f || decoded == b'\\' || path.len() == 4096 { return None; }
+        if decoded < 0x20 || decoded == 0x7f || decoded == b'\\' { return None; }
         path.push(decoded);
     }
     let path = String::from_utf8(path).ok()?;
@@ -192,7 +192,32 @@ mod tests {
     }
 
     #[test]
-    fn bounded_file_mimes_decode_only_local_uris() {
+    fn retiring_an_offer_wakes_stalled_readers_and_leaves_the_next_offer_live() {
+        use std::io::Write;
+        let pipe = || {
+            let (read, write) = std::io::pipe().unwrap();
+            (smol::Async::new(File::from(OwnedFd::from(read))).unwrap(), write)
+        };
+        smol::block_on(async {
+            let (owner, retired) = smol::channel::bounded(1);
+            let (read, mut stalled) = pipe();
+            stalled.write_all(b"partial").unwrap();
+            let mut pending = std::pin::pin!(read_pipe(read, &retired, || true));
+            assert_eq!(smol::future::poll_once(&mut pending).await, None);
+            drop(owner);
+            assert_eq!(smol::future::poll_once(&mut pending).await, Some(None));
+            drop(stalled);
+
+            let (_next_owner, next) = smol::channel::bounded(1);
+            let (read, mut write) = pipe();
+            write.write_all(b"complete").unwrap();
+            drop(write);
+            assert_eq!(read_pipe(read, &next, || true).await.unwrap(), b"complete");
+        });
+    }
+
+    #[test]
+    fn file_mimes_decode_only_local_uris() {
         let files = local_file_list(b"copy\r\nfile:///proj/a%20b.png\r\nfile://localhost/proj/%23.md\r\n", true).unwrap();
         assert_eq!(files.as_slice(), &[PathBuf::from("/proj/a b.png"), PathBuf::from("/proj/#.md")]);
         assert!(local_file_list(b"# comment\nfile:///proj/a.md\n", false).is_some());
@@ -200,6 +225,8 @@ mod tests {
             assert!(local_file_uri(uri).is_none(), "{uri}");
         }
         assert!(local_file_list(b"file:///proj/a\nhttps://example.org/a\n", false).is_none());
-        assert!(local_file_list(b"file:///proj/a\n".repeat(FILE_COUNT + 1).as_slice(), false).is_none());
+        assert_eq!(local_file_list(&b"file:///proj/a\n".repeat(40), false).unwrap().len(), 40);
+        assert!(local_file_uri(&format!("file:///{}a", "path/".repeat(1024))).is_some());
+        assert!(matches!(plain_text("界".repeat(400_000)), Some(ComposerPaste::Text(text)) if text.len() == 1_200_000));
     }
 }

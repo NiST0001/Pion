@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { assertNativeTextUnicode, parseNativeTextParams, receiptPayload, textField,
+import { AGENT_FRAME_BYTES, agentResponseBytes, jsonChunkEnd } from '../../frame-codec'
+import type { ParsedAgentRequest } from '../../../shared/desktop-protocol/agent'
+import { assertNativeTextUnicode, parseNativeTextParams, textField,
   type NativeTextMethod, type NativeTextOperation, type NativeTextTarget } from '../../../shared/desktop-protocol/native-text-transport'
+
+/** A long draft can stay inline whenever the complete reply fits, including JSON escapes. */
+export function needsTextDownload(value: unknown, text: string): boolean {
+  return text.length > AGENT_FRAME_BYTES || agentResponseBytes(value) > AGENT_FRAME_BYTES
+}
 
 interface Entry { target: NativeTextTarget; guard(): void; operation?: NativeTextOperation; params?: Record<string, unknown>;
   chunks: string[]; text?: string; sequence: number; offset: number; busy: boolean }
@@ -18,8 +25,10 @@ export class NativeTextTransport {
     return e
   }
   request(method: NativeTextMethod, raw: string): unknown {
+    return this.requestParsed(method, parseNativeTextParams(method, raw))
+  }
+  requestParsed(method: NativeTextMethod, p: Record<string, unknown>): unknown {
     this.assertCurrent()
-    const p = parseNativeTextParams(method, raw)
     if (method === 'session.text.begin') {
       const operation = p.operation as NativeTextOperation, params = p.params as Record<string, unknown>
       const guard = this.capture(operation, params); guard()
@@ -43,28 +52,26 @@ export class NativeTextTransport {
       return { id }
     }
     if (e.operation || e.text === undefined) throw new Error('Text download unavailable')
-    let end = e.offset, low = e.offset + 1, high = Math.min(e.text.length, e.offset + 1024 * 1024)
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2)
-      const bytes = Buffer.byteLength(JSON.stringify({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true,
-        value: { id, sequence: e.sequence + 1, text: e.text.slice(e.offset, mid), done: mid === e.text.length } }))
-      if (bytes <= 1024 * 1024) { end = mid; low = mid + 1 } else high = mid - 1
-    }
-    if (end < e.text.length && /[\uD800-\uDBFF]/u.test(e.text[end - 1]!)) end--
+    const overhead = agentResponseBytes({ id, sequence: e.sequence + 1, text: '', done: false })
+    const end = jsonChunkEnd(e.text, e.offset, AGENT_FRAME_BYTES - overhead)
     const text = e.text.slice(e.offset, end); e.offset = end; e.sequence++
     return { id, sequence: e.sequence, text, done: end === e.text.length }
   }
-  resolve(method: NativeTextOperation, params: unknown): { params: Record<string, unknown>; settle(accepted: boolean): void } | undefined {
-    const ref = receiptPayload(method, params)
-    if (!ref) return
-    const e = this.get(ref.id, ref.original.target)
-    if (e.busy || e.operation !== method || e.text === undefined || !isDeepStrictEqual(e.params, ref.original)) throw new Error('Text receipt retired')
+  resolve(request: Extract<ParsedAgentRequest, { method: NativeTextOperation }>) {
+    const ref = request.method === 'conversation.send' ? request.params.message : request.params.text
+    if (typeof ref === 'string') return
+    const id = ref.textReceipt
+    const e = this.get(id, request.params.target)
+    // G1 already projected the non-text fields. Compare those exact fields with the upload.
+    if (e.busy || e.operation !== request.method || e.text === undefined
+      || !isDeepStrictEqual(e.params, { ...request.params, [textField(request.method)]: '' })) {
+      throw new Error('Text receipt retired')
+    }
     e.busy = true
-    return { params: { ...ref.original, [textField(method)]: e.text }, settle: (_accepted) => {
-      // Actual operation settlement retires this one-shot preparation. Its accepted
-      // fact belongs to the existing operation; failures leave the caller's draft intact.
-      this.entries.delete(ref.id)
-    } }
+    const resolved = request.method === 'conversation.send'
+      ? { ...request, params: { ...request.params, message: e.text } }
+      : { ...request, params: { ...request.params, text: e.text } }
+    return { request: resolved, settle: () => { this.entries.delete(id) } }
   }
   download(params: Record<string, unknown>, text: string, operation: 'drafts.load' | 'queue.edit' = 'drafts.load'): { textReceipt: string } {
     this.assertCurrent()

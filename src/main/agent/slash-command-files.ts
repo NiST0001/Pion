@@ -7,12 +7,6 @@ import { SessionManager, VERSION, type SessionEntry } from '@earendil-works/pi-c
 import { piPackageDir } from '../pi-runtime'
 import type { PiChangelog } from '../../shared/slash-command-protocol'
 
-/** Compatibility for command callers; text has no artificial byte ceiling. */
-export const SESSION_COMMAND_TEXT_MAX_BYTES = Infinity
-
-/** Legacy caller compatibility; ordinary file failures use their original error. */
-export class SessionCommandFileStateUnknownError extends Error {}
-
 type AssertOwned = () => void
 
 /** Flush the completed SDK scratch through its actual descriptor. */

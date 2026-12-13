@@ -68,7 +68,7 @@ impl CollectionState {
     pub fn accept_page(&mut self, receipt: RestoreReceipt, current: RestoreReceipt, v: &Value) -> Result<(), &'static str> {
         if self.receipt != Some(receipt) || receipt != current { return Err("stale display page"); }
         let (kind, offset) = self.pending.ok_or("unexpected display page")?;
-        if serde_json::to_vec(v).map_or(true, |b| b.len() > 32 * 1024) || !exact(v, &["version", "kind", "snapshotId", "offset", "total", "items", "nextOffset"])
+        if !exact(v, &["version", "kind", "snapshotId", "offset", "total", "items", "nextOffset"])
             || v["version"] != 1 || v["kind"] != if kind == 0 { "favorites" } else { "sort" }
             || v["snapshotId"].as_str() != self.snapshot.as_deref() || v["offset"].as_u64() != Some(offset as u64)
             || v["total"].as_u64() != Some(self.totals[kind] as u64) { return Err("display page schema"); }

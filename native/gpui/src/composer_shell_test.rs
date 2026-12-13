@@ -101,6 +101,35 @@ fn with_backend_composer(test: impl FnOnce(&Entity<MainView>, &mut Window, &mut 
 }
 
 #[test]
+fn input_history_restores_multiline_draft_in_the_original_editor() {
+    with_backend_composer(|main, window, cx| {
+        const ROUTE: &str = "session:history";
+        main.update(cx, |view, cx| view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx));
+        let composer = main.read(cx).composer.clone();
+        let input = composer.read(cx).editor.input.clone();
+        let rows = [(1, "早一条"), (2, "最近一条")].map(|(key, text)| crate::chat_view::BackendRow {
+            render_key: Some(key), user: true, text: text.into(), latest_page: true, sdk_id: None,
+            message_time: None, turn_time: None, turn_files: None, user_images: None, tool_group: None, reasoning_summary: None,
+        });
+        let draft = "保留\n草稿";
+        input.update(cx, |editor, cx| {
+            editor.set_value(draft, window, cx);
+            editor.set_selected_range(0..3, cx);
+        });
+        let step = |up, window: &mut Window, cx: &mut App| composer.update(cx, |v, cx| v.step_input_history(&rows, up, window, cx));
+        assert!(!step(true, window, cx));
+        input.update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
+        for (up, want) in [(true, "最近一条"), (true, "早一条"), (false, "最近一条"), (false, draft)] {
+            assert!(step(up, window, cx));
+            assert_eq!(input.read(cx).value().as_ref(), want);
+            assert_eq!(input.read(cx).selected_range(), want.len()..want.len());
+        }
+        assert!(!step(false, window, cx));
+        assert_eq!(input, composer.read(cx).editor.input);
+    });
+}
+
+#[test]
 fn composer_freeze_follows_its_editor_and_late_release_leaves_the_current_editor_alone() {
     with_backend_composer(|main, window, cx| {
         const A: &str = "session:a";
@@ -396,7 +425,7 @@ fn model_search_edits_never_change_the_original_composer_receipt_or_selection() 
                 let caret = draft.read(cx).cursor();
                 let opening = ModelSearch { opening: 1, kind: ModelSearchKind::Model };
                 panel.update(cx, |panel, cx| panel.set_model_search("mock-route", Some(opening), cx));
-                editor.start_model_search(opening, &panel, gpui::ScrollHandle::new(), true, window, cx);
+                editor.start_model_search(opening, &panel, true, window, cx);
                 let search = editor.visible_input().clone();
                 assert_ne!(search, draft);
                 search.update(cx, |input, cx| input.replace_text_in_range(None, "/model demo/high", window, cx));
@@ -557,6 +586,7 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
 
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
+        cx.bind_keys(crate::glass_window::workspace_tab_bindings());
         cx.set_global(ModelLayouts::default());
         const ROUTE: &str = "session:picker-room";
         const PANE: f32 = 170.; // Oneiron search row and a clipped first card, without a full activity row.
@@ -711,8 +741,12 @@ fn measured_multiline_draft_allows_immediate_picker_escape_and_drains_ime_on_res
                 } else {
                     let result = escape(window, cx);
                     assert!(!result.propagate && !result.default_prevented, "live mark owns Escape");
-                    // The original Textarea consumes Escape as IME cancellation.
-                    search.update(cx, |input, cx| assert!(input.marked_text_range(window, cx).is_none()));
+                    // The headless platform needs an explicit IME cancellation callback.
+                    search.update(cx, |input, cx| {
+                        assert!(input.marked_text_range(window, cx).is_some());
+                        input.replace_text_in_range(None, "", window, cx);
+                        assert!(input.marked_text_range(window, cx).is_none());
+                    });
                     assert_eq!(composer.read(cx).editor.receipt(cx), receipt);
                 }
                 draw(window, cx);
@@ -891,9 +925,9 @@ fn pending_thinking_projection_keeps_the_drawer_and_parked_draft_through_blur_an
 }
 
 #[test]
-fn model_search_owns_the_first_escape_or_tab_after_ime_ends() {
-    use crate::{backend_interactions::{InteractionPanel, MODEL_KEYS}, backend_models::{ModelSearch, ModelSearchKind}};
-    use gpui::{KeyBinding, KeyDownEvent, Keystroke, NoAction, PlatformInput};
+fn model_search_keeps_ime_keys_local_and_admits_navigation_after_unmark() {
+    use crate::{backend_interactions::InteractionPanel, backend_models::{ModelSearch, ModelSearchKind}};
+    use gpui::{KeyDownEvent, Keystroke, PlatformInput};
 
     struct SearchKeys {
         main: Entity<MainView>,
@@ -918,9 +952,7 @@ fn model_search_owns_the_first_escape_or_tab_after_ime_ends() {
 
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
-        cx.bind_keys(["escape", "tab", "shift-tab"].into_iter().flat_map(|key| {
-            [MODEL_KEYS, "PionModelDrawer > Input"].map(|context| KeyBinding::new(key, NoAction, Some(context)))
-        }));
+        cx.bind_keys(crate::glass_window::workspace_tab_bindings());
         let fallback = Rc::new(Cell::new(0));
         let mut editor = None;
         let win = cx.open_window(WindowOptions::default(), |window, cx| {
@@ -929,7 +961,7 @@ fn model_search_owns_the_first_escape_or_tab_after_ime_ends() {
             let panel = cx.new(|cx| InteractionPanel::new(window, cx));
             main.update(cx, |main, cx| main.set_backend_panel(panel.clone(), cx));
             composer.update(cx, |composer, cx| composer.start_model_search(
-                ModelSearch { opening: 1, kind: ModelSearchKind::Model }, &panel, gpui::ScrollHandle::new(), true, window, cx,
+                ModelSearch { opening: 1, kind: ModelSearchKind::Model }, &panel, true, window, cx,
             ));
             editor = Some(composer.clone());
             let root = cx.new(|cx| SearchKeys { main, editor: composer, next: cx.focus_handle(), fallback: fallback.clone() });
@@ -948,7 +980,6 @@ fn model_search_owns_the_first_escape_or_tab_after_ime_ends() {
                 let input = editor.read(cx).visible_input().clone();
                 input.update(cx, |input, cx| {
                     assert!(input.marked_text_range(window, cx).is_some());
-                    input.unmark_text(window, cx);
                 });
                 window.refresh();
                 window.draw(cx).clear(cx);
@@ -961,7 +992,11 @@ fn model_search_owns_the_first_escape_or_tab_after_ime_ends() {
                 assert!(!blocked.propagate && !blocked.default_prevented, "{key}");
                 assert_eq!(fallback.get(), 0, "{key} must not reach workspace navigation");
                 assert!(input.read(cx).focus_handle(cx).is_focused(window));
-                assert!(dispatch(window, cx).default_prevented, "the next deliberate {key} is admitted");
+                input.update(cx, |input, cx| input.unmark_text(window, cx));
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert!(dispatch(window, cx).default_prevented, "the first {key} after unmark is admitted");
+                assert_eq!(fallback.get(), 0);
             }).unwrap();
         }
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();

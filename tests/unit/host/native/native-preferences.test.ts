@@ -47,7 +47,7 @@ describe('native preferences', () => {
     expect(await readFile(file, 'utf8')).toBe('{bad')
     await writeFile(file, JSON.stringify(document))
     await store.patchPreferences({ showDuration: true }, () => {})
-    expect(await store.read('{}', () => {})).toMatchObject({ preferences: { showDuration: true } })
+    expect(await store.read({}, () => {})).toMatchObject({ preferences: { showDuration: true } })
     await expect(store.patchPreferences({ historyNavGap: 17 }, () => {})).rejects.toThrow()
     await store.shutdown()
   })
@@ -55,14 +55,14 @@ describe('native preferences', () => {
     const directory = await mkdtemp(join(tmpdir(), 'pion-preferences-')); temporary.push(directory)
     const file = join(directory, 'display.json')
     const store = new NativeDisplaySettingsStore(file)
-    expect(await store.read('{}', () => {})).toEqual(nativeDisplayResponse())
+    expect(await store.read({}, () => {})).toEqual(nativeDisplayResponse())
     const first = store.patchPreferences({ showCost: false }, () => {})
     const second = store.patchPreferences({ showDuration: true }, () => {})
     await Promise.all([first, second])
     const parsed = parseNativeDisplayDocument(await readFile(file, 'utf8'))
     expect(parsed.preferences).toEqual({})
     expect(parsed.nativePreferencesV1).toEqual({ showCost: false, showDuration: true })
-    expect(await store.read('{}', () => {})).toMatchObject({ preferences: { showCost: false, showDuration: true } })
+    expect(await store.read({}, () => {})).toMatchObject({ preferences: { showCost: false, showDuration: true } })
     await store.shutdown()
   })
   it('keeps a source changed after the read intact at the atomic publication boundary', async () => {
@@ -70,17 +70,16 @@ describe('native preferences', () => {
     const file = join(directory, 'display.json')
     const document = projectRendererDisplay({ version: 1, origin: 'imported', entries: [] }).display
     await writeFile(file, JSON.stringify(document))
-    let reads = 0
-    const lstat = vi.fn(async (...args: Parameters<typeof fs.lstat>) => {
-      const result = await fs.lstat(...args)
-      if (++reads === 2) await writeFile(file, JSON.stringify({ ...document, external: true }))
+    const read = vi.fn(async () => {
+      const result = await readFile(file, 'utf8')
+      if (read.mock.calls.length === 1) await writeFile(file, JSON.stringify({ ...document, external: true }))
       return result
     })
-    const store = new NativeDisplaySettingsStore(file, { ...fs, lstat } as typeof fs)
+    const store = new NativeDisplaySettingsStore(file, { ...fs, readFile: read } as unknown as typeof fs)
     await expect(store.patchPreferences({ showCost: false }, () => {})).rejects.toThrow('retired before commit')
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...document, external: true })
     await store.patchPreferences({ showDuration: false }, () => {})
-    expect(await store.read('{}', () => {})).toMatchObject({ preferences: { showDuration: false } })
+    expect(await store.read({}, () => {})).toMatchObject({ preferences: { showDuration: false } })
     await store.shutdown()
   })
   it('uses existing leases and exact backend ownership, rejecting multi-field writes', async () => {
@@ -106,7 +105,7 @@ describe('native preferences', () => {
     await f.service.shutdown()
   })
   it('pages all shipped notes and large complete notes within the page budget', async () => {
-    for (const source of [RELEASE_NOTES, Array.from({ length: 10 }, (_, i) => ({ version: String(i), changes: ['界'.repeat(6000)] }))]) {
+    for (const source of [RELEASE_NOTES, Array.from({ length: 10 }, (_, i) => ({ version: String(i), changes: ['界'.repeat(60_000)] }))]) {
       const f = fixture(false, source)
       const notes: { version: string; date: string; changes: string[] }[] = []
       let offset: number | null = 0
@@ -114,6 +113,7 @@ describe('native preferences', () => {
         const response = await f.request(offset === 0 ? 'about' : 'about.page', offset === 0 ? {} : { offset })
         const payload = response.payload as { releaseNotes: typeof notes; nextOffset: number | null }
         expect(payload.releaseNotes.length).toBeGreaterThan(0)
+        expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThanOrEqual(1024 * 1024)
         notes.push(...payload.releaseNotes); offset = payload.nextOffset
       }
       expect(notes).toEqual(source.map(note => ({ ...note, date: 'date' in note ? note.date : '', changes: [...note.changes] })))
@@ -157,7 +157,8 @@ describe('native preferences', () => {
     f.setTheme.mockImplementation(() => new Promise<void>(done => { resolve = done }))
     const request = f.request('theme.set', { themeId: 'plain-dark' })
     await Promise.resolve(); await Promise.resolve()
-    expect(() => f.request('read')).toThrow('pending')
+    expect(() => f.request('theme.set', { themeId: 'plain-light' })).toThrow('pending')
+    await expect(f.request('read')).resolves.toMatchObject({ payload: { display: { themeId: 'plain-dark' } } })
     resolve(); await request
     await f.service.shutdown()
     const readonly = fixture(true)

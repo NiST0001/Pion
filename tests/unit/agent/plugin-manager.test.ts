@@ -149,33 +149,18 @@ describe('PluginManager catalog', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['declared', 'streamed'])('bounds %s response bytes and cancels the body', async (kind) => {
-    const cancel = vi.fn()
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        if (kind === 'streamed') {
-          controller.enqueue(new Uint8Array(4 * 1024 * 1024))
-          controller.enqueue(new Uint8Array(1))
-        }
-      },
-      cancel
-    })
-    const fetchMock = vi.fn().mockResolvedValue(new Response(body, {
-      // A small declared length must still be checked against actual bytes.
-      headers: { 'content-length': kind === 'declared' ? String(4 * 1024 * 1024 + 1) : '1' }
-    }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(new PluginManager().getCatalog()).rejects.toThrow('插件目录响应超过 4 MiB')
-    expect(cancel).toHaveBeenCalledTimes(1)
-    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+  it('retains a large catalog and complete descriptions', async () => {
+    const description = 'x'.repeat(8193)
+    const html = catalogHtml.replace('Example &amp; tools', description) + catalogHtml.repeat(2000)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(' '.repeat(4 * 1024 * 1024) + html)))
+    const items = await new PluginManager().getCatalog()
+    expect(items).toHaveLength(2001)
+    expect(items[0].description).toBe(description)
   })
 
   it.each([
     catalogHtml.replace('/packages/pi-example', 'javascript:alert(1)'),
-    catalogHtml.replace('data-package-name="pi-example"', 'data-package-name=""'),
-    catalogHtml.replace('Example &amp; tools', 'x'.repeat(8_193))
+    catalogHtml.replace('data-package-name="pi-example"', 'data-package-name=""')
   ])('preserves the previous catalog on invalid cards and permits a later retry', async (invalidHtml) => {
     vi.useFakeTimers()
     const fetchMock = vi.fn()
@@ -194,7 +179,7 @@ describe('PluginManager catalog', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
-  it('aborts a stalled body at 20 seconds, retaining pending until the read settles', async () => {
+  it('keeps the original body read after 20 seconds until it settles', async () => {
     vi.useFakeTimers()
     let finish!: () => void
     const body = new ReadableStream<Uint8Array>({
@@ -206,11 +191,10 @@ describe('PluginManager catalog', () => {
     vi.stubGlobal('fetch', fetchMock)
     const manager = new PluginManager()
     const pending = manager.getCatalog()
-    const rejected = expect(pending).rejects.toThrow('插件目录请求超时（20 秒）')
+    const rejected = expect(pending).rejects.toThrow('body closed')
 
     await vi.advanceTimersByTimeAsync(20_000)
-    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
-    // This source has not acknowledged cancellation yet.
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false)
     expect(manager.getCatalog()).toBe(pending)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     finish()

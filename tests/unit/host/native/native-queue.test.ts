@@ -82,9 +82,9 @@ describe('native queue identity adapter', () => {
       raw().replace('"revision":3', '"revision":-0'),
       raw().replace('"revision":3', '"revision":3,"revis\\u0069on":3'),
       raw().replace('"runId":"run-1"', '"runId":""'),
-      raw().replace('"selectionRevision":1', '"selectionRevision":0'),
-      raw().replace('"runId":"run-1"', '"runId":"run-1","index":0'),
-      JSON.stringify({ ...params(), body: 'guess' })]
+      raw().replace('"selectionRevision":1', '"selectionRevision":0')]
+    expect(parseNativeQueueParams('queue.edit', raw().replace('"runId":"run-1"', '"runId":"run-1","index":0'))).toEqual(params())
+    expect(parseNativeQueueParams('queue.edit', JSON.stringify({ ...params(), body: 'guess' }))).toEqual(params())
     for (const input of invalid) expect(() => parseNativeQueueParams('queue.edit', input)).toThrow()
   })
 
@@ -186,7 +186,9 @@ describe('native queue identity adapter', () => {
     h.retainEdit.mockImplementation(() => retained.promise)
     const first = h.service.request('queue.edit', raw())
     await Promise.resolve()
-    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ errorCode: 'operation-pending' })
+    expect(await h.service.request('queue.remove', raw())).toMatchObject({ errorCode: 'operation-pending' })
+    h.invoke.mockResolvedValueOnce(undefined)
+    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
     h.service.retire()
     let drained = false
     const drain = h.service.drain().then(() => { drained = true })
@@ -226,22 +228,19 @@ describe('native queue identity adapter', () => {
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
   })
 
-  it('keeps original unknown isolation through negative recovery and refuses revision substitution', async () => {
+  it('leaves a settled take unknown and lets the Bridge check the next explicit revision', async () => {
     const h = harness()
     h.invoke.mockRejectedValueOnce(new Error('response lost after take'))
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'unknown' })
+    expect(h.invoke).toHaveBeenCalledOnce()
     const changed = params(); changed.queue.revision = 4
-    expect(await h.service.request('queue.edit', JSON.stringify(changed))).toMatchObject({ errorCode: 'edit-recovery-pending' })
     h.invoke.mockRejectedValueOnce(new QueuedMessageTargetError('run already dispatched or missing'))
-    expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'rejected' })
-    expect(await h.service.request('queue.send', raw())).toMatchObject({ errorCode: 'edit-recovery-pending' })
-    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
-    expect(h.invoke).toHaveBeenCalledTimes(3)
+    expect(await h.service.request('queue.edit', JSON.stringify(changed))).toMatchObject({ phase: 'rejected', errorCode: 'scope-unverified' })
+    expect(h.invoke).toHaveBeenLastCalledWith('queue.edit', expect.objectContaining({ queueRevision: 4, runId: 'run-1' }))
     h.invoke.mockResolvedValueOnce({ runId: 'run-1', text: 'original', images: [] })
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
     expect(h.invoke).toHaveBeenLastCalledWith('queue.edit', expect.objectContaining({
       backendId: 'backend-1', queueRevision: 3, runId: 'run-1' }))
-    expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
   })
 
   it('preserves initial identity across repeated unknown recovery and asynchronous opaque retention', async () => {
@@ -252,9 +251,6 @@ describe('native queue identity adapter', () => {
       .mockRejectedValueOnce(new Error('third retention unknown'))
     for (let attempt = 0; attempt < 3; attempt++) {
       expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'unknown', runId: 'run-1' })
-      const future = params(); future.queue.revision = 4
-      expect(await h.service.request('queue.edit', JSON.stringify(future))).toMatchObject({ errorCode: 'edit-recovery-pending' })
-      expect(await h.service.request('queue.send', raw())).toMatchObject({ errorCode: 'edit-recovery-pending' })
       expect(h.invoke).toHaveBeenCalledTimes(attempt + 1)
     }
     const retention = deferred<{ text: string; attachments: [] }>()
@@ -285,13 +281,12 @@ describe('native queue identity adapter', () => {
     expect(await first).toMatchObject({ phase: 'edited' })
   })
 
-  it('reports throws as unknown without retry; unknown edits allow only exact-run recovery', async () => {
+  it('reports throws as unknown without automatic retry or permanent send lock', async () => {
     const h = harness()
     h.invoke.mockResolvedValue({ runId: 'run-1', text: 'original', images: [] })
     h.retainEdit.mockRejectedValueOnce(new Error('retired after take'))
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'unknown' })
     expect(await h.service.request('queue.remove', raw('other'))).toMatchObject({ phase: 'removed' })
-    expect(await h.service.request('queue.send', raw())).toMatchObject({ errorCode: 'edit-recovery-pending' })
     expect(h.invoke).toHaveBeenCalledTimes(2)
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
     h.invoke.mockRejectedValueOnce(new Error('RPC failure after dispatch'))
@@ -307,7 +302,7 @@ describe('native queue identity adapter', () => {
     other.target = { ...other.target, sessionId: 'session-2', sessionPath: '/project/other.jsonl' }
     other.queue.backendId = 'backend-2'
     expect(await h.service.request('queue.send', JSON.stringify(other))).toMatchObject({ phase: 'accepted' })
-    expect(await h.service.request('queue.remove', raw())).toMatchObject({ errorCode: 'edit-recovery-pending' })
+    expect(await h.service.request('queue.remove', raw())).toMatchObject({ phase: 'removed' })
     h.invoke.mockResolvedValueOnce({ runId: 'run-1', text: 'original', images: [] })
     expect(await h.service.request('queue.edit', raw())).toMatchObject({ phase: 'edited' })
   })

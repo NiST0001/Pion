@@ -1,6 +1,84 @@
 // Finite direct-light/pane shared-footprint AA, independent of Screen optics.
 #[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn mounted_oneiron_tab_keeps_orange_surface_over_black_and_white() {
+    use super::{lens_hardware_fixture_with_options, RenderOptions};
+    use crate::glass_surface::ChatGlassSurface;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: true, ..Default::default() });
+    let viewport = [W as f32,H as f32];
+    let bounds = |x,y,width,height| GlassSurface { x,y,width,height,corner_radius: 0.,
+        viewport_width: viewport[0],viewport_height: viewport[1] };
+    r.set_oneiron_ui(true).unwrap();
+    r.set_glass_surface(bounds(8.,40.,112.,20.)).unwrap();
+    r.set_glass_panels(None,Some(bounds(8.,0.,112.,24.))).unwrap();
+    for (control,value) in [(Control::Glass,1.),(Control::GlassBrightness,1.),
+        (Control::Opacity,0.7),(Control::BackgroundBlur,0.),(Control::ReflectionStrength,0.),
+        (Control::Exposure,0.),(Control::AntiAlias,1.),(Control::Sharpen,2.)] { edit(&mut r,control,value); }
+    let tab = UiLight::graded_segment(9044,[32.,23.],[80.,23.],viewport,
+        [1.,0.23,0.025],2.,[2.;2]).unwrap().upward();
+    let mut endpoints = Vec::new();
+    let mut frame = 0;
+    for single in [true,false] {
+        let _single = single.then(super::super::layered::SingleApproximation::enter);
+        // The overlapping popup engages the real multilayer/direct interval
+        // path, while leaving the sampled center of the source unobstructed.
+        r.set_oneiron_layout_glass(&[],&[(ChatGlassSurface {
+            surface: bounds(100.,4.,16.,28.),clip: [0.,0.,viewport[0],viewport[1]],
+        },0.62)],&[]).unwrap();
+        let probe = Probe::new(&r);
+        for background in [0,255] {
+            frame += 1;
+            r.update_media_background(733,frame,W,H,
+                &media(|_,_| [background,background,background,255])).unwrap();
+            r.set_ui_lights(&[]).unwrap();
+            let off = probe.draw(&mut r,"mounted tab: background endpoint");
+            r.set_ui_lights(&[tab]).unwrap();
+            let on = probe.draw(&mut r,"mounted tab: opaque orange endpoint");
+            // Find the actual mounted lip instead of duplicating mount math.
+            let y = (8..26).max_by_key(|&y| {
+                let c = linear_pixel(&on,W,56,y);
+                ((c[0]-c[2])*10000.) as i32
+            }).unwrap();
+            let color = linear_pixel(&on,W,56,y);
+            assert!(color[0] > 0.9 && color[1] < 0.30 && color[2] < 0.08,
+                "single={single} background={background} y={y}: {color:?}");
+            endpoints.push(color);
+            let mut zero = tab; zero.power = 0.;
+            r.set_ui_lights(&[zero]).unwrap();
+            let zero = probe.draw(&mut r,"mounted tab: exact zero bypass");
+            assert_eq!(zero.rgba,off.rgba);
+            let mut faint = tab; faint.power *= 0.125;
+            r.set_ui_lights(&[faint]).unwrap();
+            let faint = probe.draw(&mut r,"mounted tab: continuous power fade");
+            let a = linear_pixel(&off,W,56,y);
+            let b = linear_pixel(&faint,W,56,y);
+            for channel in 0..3 {
+                assert!(b[channel] >= a[channel].min(color[channel])-0.012 &&
+                    b[channel] <= a[channel].max(color[channel])+0.012);
+            }
+        }
+        let detached = UiLight::graded_segment(9045,[32.,32.],[80.,32.],viewport,
+            [1.,0.23,0.025],2.,[2.;2]).unwrap();
+        r.set_ui_lights(&[detached]).unwrap();
+        let detached_plain = probe.draw(&mut r,"unmounted ordinary segment");
+        r.set_ui_lights(&[detached.upward()]).unwrap();
+        let detached_up = probe.draw(&mut r,"unmounted upward segment keeps additive endpoint");
+        assert_eq!(detached_plain.rgba,detached_up.rgba);
+    }
+    for channel in 0..3 { assert!((endpoints[0][channel]-endpoints[1][channel]).abs() < 0.012,
+        "single black/white surface endpoints: {endpoints:?}"); }
+    // Layered final AA still filters its already composited HDR endpoint.
+    // Both routes retain the authored RGB ratio through that existing filter.
+    for color in &endpoints {
+        assert!((color[1]/color[0]-0.23).abs() < 0.01);
+        assert!((color[2]/color[0]-0.025).abs() < 0.01);
+    }
+    finish_hardware_fixture(&r,&errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
 fn single_approximation_menu_masks_shared_footprint_without_transmission() {
     // Historical nearest-face baseline only. Current transparent multilayer
     // transmission is checked by layered_screen_direct_lamp_is_composed_once_and_transmitted_by_popup.
@@ -22,7 +100,7 @@ fn single_approximation_menu_masks_shared_footprint_without_transmission() {
         (Control::BackgroundBlur, 0.0), (Control::Exposure, 0.0)] { edit(&mut r, c, v); }
     r.update_media_background(345, 1, W, H, &media(|_, _| [32, 32, 32, 255])).unwrap();
     let probe = Probe::with_target(&r, TW, TH);
-    let draw = |r: &mut Renderer, label| probe.draw_with(r, label, 1.25, false);
+    let draw = |r: &mut Renderer, label| probe.draw(r, label);
     let rgb = |f: &Frame, x, y| linear_pixel(f, TW, x, y);
     let red = |off: &Frame, on: &Frame, x, y| rgb(on,x,y)[0] - rgb(off,x,y)[0];
     let card = ChatGlassSurface { surface: bounds(25.0, 22.0, 76.0, 34.0, 0.0),

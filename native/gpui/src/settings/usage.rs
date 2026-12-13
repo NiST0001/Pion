@@ -180,7 +180,7 @@ impl UsagePanel {
             list = list.child(div().id(gpui::SharedString::from(identity)).child(format!("{label} · {} · Token {} · 输入 {} / 输出 {} / 缓存读 {} / 缓存写 {} / 推理 {}（输出子集）",
                 amount(&u["costUsd"]), count(&u["total"]), count(&u["input"]), count(&u["output"]), count(&u["cacheRead"]), count(&u["cacheWrite"]), count(&u["reasoning"]))));
         }
-        div().flex().flex_col().gap(px(4.)).child(format!("{title} · {}项 · 第{}/{}页", row_count, page + 1, pages))
+        panel_style::settings_card(title, &format!("{row_count} 项 · 第 {}/{pages} 页", page + 1), self.palette, cx)
             .child(div().flex().gap(px(6.)).child(panel_button((key, 0usize), "上一页", self.palette).disabled(page == 0)
                 .on_click(cx.listener(move |this, _, _, cx| { this.pages[index] = this.pages[index].saturating_sub(1); cx.notify(); })))
                 .child(panel_button((key, 1usize), "下一页", self.palette).disabled(page + 1 >= pages)
@@ -249,9 +249,9 @@ impl Render for UsagePanel {
         let scroller = div().id("p4-usage").size_full().flex().flex_col().overflow_y_scroll()
             .rounded(px(CARD_RADIUS)).when(self.palette == NativePalette::Contrast, |d| d.bg(rgb(c.panel)))
             .text_color(rgb(c.text));
-        let mut root = div().flex().flex_col().gap(px(8.)).p(px(12.))
-            .child("使用总览 · 全局本地账本 · SDK美元估算")
-            .child("覆盖已可靠去重的落盘用量，可能包含共用 SDK 目录的历史。提供商账单、生图额度及未报告的外部用量另计。")
+        let mut root = panel_style::settings_page(self.palette).gap_3()
+            .child(panel_style::settings_header("使用总览", "全局本地账本 · SDK 美元估算", self.palette))
+            .child(panel_style::settings_hint("覆盖已可靠去重的落盘用量，可能包含共用 SDK 目录的历史。提供商账单、生图额度及未报告的外部用量另计。", self.palette))
             .child(div().flex().flex_wrap().gap(px(6.))
                 .child(panel_button("usage-refresh", "采集并刷新", self.palette).disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))

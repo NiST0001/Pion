@@ -20,6 +20,7 @@ use slash_panel::SlashState;
 mod oneiron;
 mod model_search;
 mod sender_button;
+mod input_history;
 use crate::inline_trigger::{self, InlineTrigger};
 use pion_native_dev::image_reference::{self, ImageReferenceInsertion, ImageReferenceTokens};
 
@@ -200,6 +201,7 @@ struct EditorSlot {
     revision: Rc<Cell<u64>>,
     inline_changes: Rc<Cell<usize>>,
     image_tokens: Rc<RefCell<ImageReferenceTokens>>,
+    recalled: Option<input_history::Recall>,
     clipboard_revision: u64,
     paste_focus_revision: u64,
     clipboard_selection: (std::ops::Range<usize>, usize),
@@ -265,6 +267,7 @@ impl EditorSlot {
         });
         if !replaced { return false; }
         self.media = media.clone();
+        self.recalled = None;
         self.image_tokens.borrow_mut().clear();
         // Base's set_value emits no Change; advance the revision for the whole draft.
         self.revision.set(next_revision(clock));
@@ -400,6 +403,7 @@ impl ComposerView {
                 if this.slash.dismiss() { cx.notify(); }
             }
             if matches!(event, InputEvent::Change) {
+                this.editor.recalled = None;
                 this.sync_slash(true, window, cx);
                 if this.backend.is_some() { cx.notify(); }
             }
@@ -410,7 +414,7 @@ impl ComposerView {
                 if !composing { eprintln!("[pion-native] send disabled; local draft retained"); }
             }
         });
-        EditorSlot { input, media: DraftMedia::default(), revision, inline_changes, image_tokens, scroll, saw_preedit: false,
+        EditorSlot { input, recalled: None, media: DraftMedia::default(), revision, inline_changes, image_tokens, scroll, saw_preedit: false,
             frozen: false, clipboard_revision: 0, paste_focus_revision: 0, clipboard_selection: (0..0, 0),
             _composition: composition, _events: events }
     }
@@ -1100,6 +1104,7 @@ pub struct MainView {
     settings_body: Option<Entity<crate::business_workbench::BusinessWorkbench>>,
     settings_preview: Option<Entity<pion_native_dev::p4_preferences::PreferencesPanel>>,
     wallpaper_editor: Entity<crate::dot_background::ui::WallpaperEditor>,
+    pub(crate) appearance: pion_native_dev::p4_preferences::AppearanceExtras,
     forced_colors: bool,
     settings: bool,
     panel_open: bool,
@@ -1211,7 +1216,9 @@ impl MainView {
             _picker_activity: picker_activity, _backend_composer_event: backend_composer_event,
             _backend_picker_completion: backend_picker_completion,
             _slash_observer: slash_observer, slide: ScalarTransition::default(), hosted_page_motion: false, clock: MotionClock::default(),
-            started: Instant::now(), progress: 0.0, section: None, settings_body: None, settings_preview: None, wallpaper_editor, forced_colors,
+            started: Instant::now(), progress: 0.0, section: None, settings_body: None, settings_preview: None,
+            appearance: pion_native_dev::p4_preferences::AppearanceExtras { wallpaper: wallpaper_editor.clone().into(), graphics: None, scroll: gpui::ScrollHandle::new() },
+            wallpaper_editor, forced_colors,
             settings: false, panel_open: false, restore_focus: false,
             chat: ChatView::default(), backend_panel: None, chat_frame, chat_scratch: ChatFrameState::default(),
             chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_picker_room: false, had_header: false,
@@ -1281,9 +1288,6 @@ impl MainView {
         cx.notify();
     }
 
-    pub(crate) fn wallpaper_editor(&self) -> Entity<crate::dot_background::ui::WallpaperEditor> {
-        self.wallpaper_editor.clone()
-    }
 
     /// Only local diagnostic settings create this panel; its transport stays inactive at epoch zero.
     fn prepare_settings_preview(&mut self, section: &str, inset: Pixels, window: &mut Window, cx: &mut Context<Self>) {
@@ -1296,11 +1300,11 @@ impl MainView {
         };
         let created = self.settings_preview.is_none();
         if created {
-            let wallpaper = self.wallpaper_editor.clone();
+            let editors = self.appearance.clone();
             let palette = if self.forced_colors { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::Tidal };
             self.settings_preview = Some(cx.new(|cx| {
                 let mut panel = PreferencesPanel::new(Rc::new(Cell::new(0)), palette, window, cx);
-                panel.set_appearance_extra(Some(Rc::new(move || wallpaper.clone().into_any_element())), cx);
+                panel.set_appearance_extra(editors, cx);
                 // Compile-time repository metadata, with no profile, SDK or authentication reads.
                 let package: serde_json::Value = serde_json::from_str(include_str!("../../../package.json"))
                     .expect("compile-time package metadata");
@@ -1321,6 +1325,10 @@ impl MainView {
     /// Adopt confirmed wallpaper settings; drafting alone has no renderer or I/O side effects.
     pub(crate) fn set_wallpaper(&mut self, settings: &crate::dot_background::WallpaperSettings, window: &mut Window, cx: &mut Context<Self>) {
         self.wallpaper_editor.update(cx, |editor, cx| editor.set_settings(settings, window, cx));
+    }
+
+    pub(crate) fn set_wallpaper_palette(&self, palette: crate::theme::NativePalette, cx: &mut gpui::App) {
+        self.wallpaper_editor.update(cx, |editor, cx| editor.set_palette(palette, cx));
     }
 
     pub(crate) fn set_wallpaper_status(&mut self, status: Option<String>, cx: &mut Context<Self>) {
@@ -2304,7 +2312,8 @@ impl MainView {
 
     fn update_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chat_tab = self.chat_tab == CHAT_TAB;
-        let leaving_chat = !self.chat_visible();
+        // A height-only collapse drains the mounted search IME in sync_model_search.
+        let leaving_chat = !chat_tab || self.settings || self.progress >= 1.;
         let blocked = leaving_chat || self.panel_open || self.pane_too_short();
         if blocked { self.retire_corner_focus(); }
         let hidden = self.composer_hidden();

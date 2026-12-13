@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { parseDesktopJson } from '../../../shared/desktop-protocol/handshake'
-import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import { nativeDraftKeyId, parseNativeDraftListParams, parseNativeDraftParams, type NativeDraftListPage, type NativeDraftMethod, type NativeDraftKey, type NativeDraftWriteReceipt } from '../../../shared/desktop-protocol/native-drafts'
+import { AGENT_FRAME_BYTES, agentResponseBytes } from '../../frame-codec'
+import { parseDesktopDocument, parseDesktopJson } from '../../../shared/desktop-protocol/handshake'
+import { nativeConversationTarget as target, sameScope, sameTarget, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import type { AgentDomainParameters } from '../../../shared/desktop-protocol/agent'
+import { nativeDraftKeyId, sameDraftKey, selectedDraftParams, validateNativeDraftListParams, validateNativeDraftParams, type NativeDraftListPage, type NativeDraftMethod, type NativeDraftKey, type NativeDraftWriteReceipt } from '../../../shared/desktop-protocol/native-drafts'
 import type { NativeAttachmentReceipt } from '../../../shared/desktop-protocol/native-attachments'
 import type { NativeTextReferenceReceipt } from '../../../shared/desktop-protocol/native-text-references'
 import type { NativeDraftSnapshot, NativeDraftStore } from './draft-store'
 import type { NativeAttachmentStore } from '../media/attachments'
 import type { NativeTextReferenceStore } from '../media/text-references'
-import { nativeDisplayPayload } from './display-payload'
 
 export interface NativeDraftServicePorts {
   store: Pick<NativeDraftStore, 'load' | 'save' | 'clear' | 'discardLocal' | 'list' | 'hasPending'>
@@ -40,14 +41,8 @@ function fail(): never { throw new Error('Native draft source rejected') }
 function sameSnapshot(a: NativeDraftSnapshot | undefined, b: NativeDraftSnapshot | null): boolean {
   return !!a && !!b && a.text === b.text && a.attachments.length === b.attachments.length && a.references.length === b.references.length
     && a.attachments.every((v, i) => { const other = b.attachments[i]; return v.name === other.name && v.mimeType === other.mimeType
-      && Buffer.from(v.bytes).equals(Buffer.from(other.bytes)) })
+      && Buffer.compare(v.bytes, other.bytes) === 0 })
     && a.references.every((v, i) => { const other = b.references[i]; return v.name === other.name && v.path === other.path && v.content === other.content })
-}
-const sameScope = (a: NativeConversationTarget | NativeDraftKey, b: NativeConversationTarget | NativeDraftKey): boolean =>
-  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
-const sameTarget = (a: NativeConversationTarget, b: NativeConversationTarget): boolean => sameScope(a, b) && a.selectionRevision === b.selectionRevision
-function target(value: unknown): NativeConversationTarget {
-  return parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
 }
 
 /** Host-only admission. selected/acceptedSend are composition callbacks, never RPC methods.
@@ -59,6 +54,9 @@ function target(value: unknown): NativeConversationTarget {
  * The injected Store owns all FS
  * pending, shutdown and profile participation. This adapter acquires no lock.
  */
+type DraftMethod = NativeDraftMethod | 'drafts.list'
+type DraftRequest = { [M in DraftMethod]: { method: M; params: AgentDomainParameters[M] } }[DraftMethod]
+
 export function createNativeDraftService(ports: NativeDraftServicePorts) {
   let retired = false
   let selected: SelectionReceipt | undefined
@@ -68,7 +66,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
   // The peer supplies a stable key, never an old source receipt.
   const loadedKeys = new Map<string, SelectionReceipt>()
   const uncertainWrites = new Map<string, { revision: number; clear: boolean; snapshot?: NativeDraftSnapshot }>()
-  const pending = new Set<Promise<unknown>>()
+  const pending = new Map<Promise<unknown>, NativeDraftKey | undefined>()
   const clearingAllocations = new Set<string>()
   const discarding = new Set<string>()
   const discarded = new Set<string>()
@@ -115,10 +113,9 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
     selected = { target: intent, scope, live: true, writable: true, loadGeneration: 0 }
     receipts.add(selected)
   }
-  async function execute(method: NativeDraftMethod | 'drafts.list', raw: unknown): Promise<NativeDraftServiceResult> {
+  async function execute({ method, params }: DraftRequest): Promise<NativeDraftServiceResult> {
     owner()
     if (method === 'drafts.list') {
-      const params = parseNativeDraftListParams(raw)
       let snapshot = listing
       if (params === null) {
         snapshot = { rows: [], position: 0, cursor: null }
@@ -127,24 +124,23 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
         const guard = () => { owner(); if (listing !== captured) fail() }
         const rows = await ports.store.list(guard)
         guard()
-        captured.rows = rows.map(row => ({ key: { ...row.key }, revision: row.revision, present: row.present }))
+        captured.rows = rows.map(row => ({ ...row, key: { ...row.key } }))
       } else if (!snapshot || params.cursor !== snapshot.cursor) fail()
       if (!snapshot) fail()
       owner()
       const rows: NativeDraftWriteReceipt[] = []
       const cursor = `draft-list-${randomUUID()}`
       let position = snapshot.position
+      // Charge each receipt once. G1 can split a single oversized logical response.
+      let bytes = agentResponseBytes({ drafts: [], nextCursor: cursor })
       while (position < snapshot.rows.length) {
-        if (discarded.has(nativeDraftKeyId(snapshot.rows[position].key))) { position++; continue }
-        const candidate = [...rows, snapshot.rows[position]]
-        // Charge the real display projector, including full response envelope.
-        // Reserve a cursor even for a final page; no path/identity clipping.
-        try { nativeDisplayPayload({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true,
-          value: { drafts: candidate, nextCursor: cursor } }) } catch (error) {
-          if (!rows.length) throw error
-          break
-        }
-        rows.push(snapshot.rows[position++])
+        const row = snapshot.rows[position]
+        if (discarded.has(nativeDraftKeyId(row.key))) { position++; continue }
+        const cost = Buffer.byteLength(JSON.stringify(row)) + Number(rows.length > 0)
+        if (rows.length && bytes + cost > AGENT_FRAME_BYTES) break
+        bytes += cost
+        rows.push(row)
+        position++
       }
       const nextCursor = position < snapshot.rows.length ? cursor : null
       for (const row of rows) {
@@ -154,7 +150,6 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       return { drafts: rows, nextCursor }
     }
     if (method === 'drafts.discardLocal') {
-      const params = parseNativeDraftParams(method, raw)
       const id = nativeDraftKeyId(params.key)
       if (discarding.has(id) || discarded.has(id) || clearingAllocations.has(id) || uncertainWrites.has(id)) fail()
       const { expectedRevision } = params
@@ -165,7 +160,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       discarding.add(id)
       const guard = () => { owner(); if (keys.get(id)?.acceptedClear || uncertainWrites.has(id)) fail() }
       try {
-        const result = await ports.store.discardLocal(raw, guard)
+        const result = await ports.store.discardLocal(params, guard)
         discarded.add(id)
         const receipt = keys.get(id)
         if (receipt) { receipt.live = false; receipts.delete(receipt); keys.delete(id) }
@@ -173,11 +168,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
         return result
       } finally { discarding.delete(id) }
     }
-    const parsed = parseDesktopJson(raw, method === 'drafts.save' && typeof raw === 'string' ? Math.max(192 * 1024, raw.length) : 192 * 1024)
-    if (!parsed.ok || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) fail()
-    const { target: targetValue, ...rest } = parsed.value as Record<string, unknown>
-    const intent = target(targetValue)
-    const params = parseNativeDraftParams(method, JSON.stringify(rest))
+    const intent = params.target
     const id = nativeDraftKeyId(params.key)
     const available = () => { if (discarding.has(id) || discarded.has(id)) fail() }
     available()
@@ -219,18 +210,6 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
         // IDs already owned in the same conversation remain valid by Store scope.
         return { key: loaded.key, revision: loaded.revision, present: loaded.present, target: intent }
       }
-      // Charge the exact G1 display shape before either Store publishes fresh IDs.
-      // Keep its shared transport budgets; draft text has no separate character cap.
-      // All generated IDs have the same fixed ASCII length; numeric receipt
-      // fields have the display projector's constant scalar cost.
-      const placeholder = '00000000-0000-4000-8000-000000000000'
-      nativeDisplayPayload({ key: loaded.key, revision: loaded.revision, present: loaded.present, target: intent,
-        text: { textReceipt: `text-${placeholder}` },
-        attachments: loaded.snapshot?.attachments.map(a => ({ id: `attachment-${placeholder}`, name: a.name,
-          mimeType: a.mimeType, width: 1, height: 1, byteLength: a.bytes.length })) ?? [],
-        references: loaded.snapshot?.references.map(r => ({ id: `reference-${placeholder}`, name: r.name,
-          path: r.path, mimeType: 'text/plain', byteLength: Buffer.byteLength(r.content, 'utf8') })) ?? [] })
-      // Editable text is delivered separately through the private segmented lane.
       let attachments: NativeAttachmentReceipt[] = []
       let references: NativeTextReferenceReceipt[] = []
       try {
@@ -242,8 +221,8 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       } catch (error) {
         // Synchronous admission has no external work. Roll back fresh IDs using
         // the original owner/scope even if its publication guard just retired.
-        if (references.length) ports.textReferences.release(ports.owner, JSON.stringify({ target: scope, ids: references.map(r => r.id) }), () => {})
-        if (attachments.length) ports.attachments.release(ports.owner, JSON.stringify({ target: scope, ids: attachments.map(a => a.id) }), () => {})
+        if (references.length) ports.textReferences.release(ports.owner, { target: scope, ids: references.map(r => r.id) }, () => {})
+        if (attachments.length) ports.attachments.release(ports.owner, { target: scope, ids: attachments.map(a => a.id) }, () => {})
         throw error
       }
       const previous = keys.get(id)
@@ -284,18 +263,17 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       revision: expectedRevision, clear: method === 'drafts.clear'
     }
     try {
-      if (method === 'drafts.save') {
-        result = await ports.store.save(JSON.stringify(rest), (p, g) => {
+      if ('text' in params) {
+        result = await ports.store.save(params, (p, g) => {
           const inputs = {
             attachments: ports.attachments.snapshot(ports.owner, p.attachmentIds, receipt.scope, g),
             references: ports.textReferences.snapshot(ports.owner, p.referenceIds, receipt.scope, g)
           }
-          attempt.snapshot = { text: p.text,
-            attachments: inputs.attachments.map(a => ({ ...a, bytes: Uint8Array.from(a.bytes) })),
-            references: inputs.references.map(r => ({ ...r })) }
+          // Both private stores already returned detached snapshots.
+          attempt.snapshot = { text: p.text, ...inputs }
           return inputs
         }, guard)
-      } else result = await ports.store.clear(JSON.stringify(rest), guard)
+      } else result = await ports.store.clear({ key: params.key, expectedRevision }, guard)
     } catch (error) {
       uncertainWrites.set(id, attempt)
       throw error
@@ -330,7 +308,8 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       const guard = current(receipt)
       const check = () => {
         guard()
-        if (pending.size || !receipt.writable || receipt.acceptedClear || receipt.loadGeneration !== generation
+        for (const active of pending.values()) if (active && sameDraftKey(active, key)) fail()
+        if (!receipt.writable || receipt.acceptedClear || receipt.loadGeneration !== generation
           || !receipt.key || nativeDraftKeyId(receipt.key) !== id || receipt.revision !== expectedRevision || uncertainWrites.has(id)) fail()
       }
       check()
@@ -348,9 +327,17 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
       receipt.writable = false
       receipt.acceptedClear = { target: actual }
     },
-    execute(method: NativeDraftMethod | 'drafts.list', raw: unknown): Promise<NativeDraftServiceResult> {
-      const actual = execute(method, raw)
-      pending.add(actual)
+    async execute(method: NativeDraftMethod | 'drafts.list', raw: unknown): Promise<NativeDraftServiceResult> {
+      const parsed = method === 'drafts.save' ? parseDesktopDocument(raw) : parseDesktopJson(raw)
+      if (!parsed.ok) fail()
+      const params = method === 'drafts.list' ? validateNativeDraftListParams(parsed.value)
+        : method === 'drafts.discardLocal' ? validateNativeDraftParams(method, parsed.value)
+        : selectedDraftParams(method, parsed.value)
+      return this.executeParsed({ method, params } as DraftRequest)
+    },
+    executeParsed(request: DraftRequest): Promise<NativeDraftServiceResult> {
+      const actual = execute(request)
+      pending.set(actual, request.method === 'drafts.list' ? undefined : request.params.key)
       void actual.then(() => pending.delete(actual), () => pending.delete(actual))
       return actual
     },
@@ -358,7 +345,7 @@ export function createNativeDraftService(ports: NativeDraftServicePorts) {
     hasPending(): boolean { return pending.size > 0 || ports.store.hasPending() },
     async shutdown(): Promise<void> {
       retired = true; listing = undefined
-      while (pending.size) await Promise.allSettled([...pending])
+      while (pending.size) await Promise.allSettled(pending.keys())
       // AgentService separately awaits the injected Store.shutdown().
     }
   }

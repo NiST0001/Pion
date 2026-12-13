@@ -46,7 +46,7 @@ describe('Node-private native attachment receipts', () => {
     const selectedPath = join(cwd, `original.${extension.toUpperCase()}`)
     const owner = {}
     const store = new NativeAttachmentStore(owner, filesystem({ path: selectedPath, bytes: original }).files)
-    const prepared = await store.prepare(owner, raw({ target, path: selectedPath }), guard)
+    const prepared = await store.prepare(owner, { target, path: selectedPath }, guard)
     expect(prepared.attachment).toMatchObject({ mimeType, width: 0, height: 0 })
     const snapshots = store.snapshot(owner, [prepared.attachment.id], target, guard)
     expect(snapshots[0].bytes).toEqual(Uint8Array.from(original))
@@ -57,9 +57,9 @@ describe('Node-private native attachment receipts', () => {
     expect(store.resolve(owner, imported.map(r => r.id), [target], guard)).toEqual([image])
     await store.shutdown()
   })
-  it('strictly parses raw schemas and rejects duplicate keys, extra fields, malformed IDs and NUL paths', () => {
+  it('projects only request fields and rejects duplicate keys, malformed IDs and NUL paths', () => {
     expect(() => parseNativeAttachmentParams('attachments.prepare', `{"target":${raw(target)},"path":"a.png","path":"b.png"}`)).toThrow()
-    expect(() => parseNativeAttachmentParams('attachments.prepare', raw({ target, path, bytes: 'private' }))).toThrow()
+    expect(parseNativeAttachmentParams('attachments.prepare', raw({ target, path, bytes: 'private' }))).toEqual({ target, path })
     expect(() => parseNativeAttachmentParams('attachments.prepare', raw({ target, path: `${path}\0` }))).toThrow()
     expect(() => parseNativeAttachmentParams('attachments.release', raw({ target, ids: ['../unsafe'] }))).toThrow()
     expect(() => parseNativeAttachmentParams('attachments.prepare', { target, path })).toThrow()
@@ -68,24 +68,26 @@ describe('Node-private native attachment receipts', () => {
     const owner = {}
     const { files, close } = filesystem()
     const store = new NativeAttachmentStore(owner, files)
-    const a = await store.prepare(owner, raw({ target, path }), guard)
-    const b = await store.prepare(owner, raw({ target, path }), guard)
+    const a = await store.prepare(owner, { target, path }, guard)
+    const b = await store.prepare(owner, { target, path }, guard)
     expect(a.attachment).toMatchObject({ name: 'image.png', byteLength: png.length, mimeType: 'image/png' })
     expect(a.attachment.id).not.toBe(b.attachment.id)
     expect(a.attachment).not.toHaveProperty('data')
     expect(a.attachment).not.toHaveProperty('bytes')
     expect(close).toHaveBeenCalledTimes(2)
     const revised = { ...target, selectionRevision: 50 }
+    expect(store.resolve(owner, [a.attachment.id], [revised], guard, true)).toEqual([])
     expect(store.resolve(owner, [b.attachment.id, a.attachment.id], [revised], guard)).toEqual([
       { type: 'image', mimeType: 'image/png', data: png.toString('base64') },
       { type: 'image', mimeType: 'image/png', data: png.toString('base64') }
     ])
     expect(() => store.resolve({}, [a.attachment.id], [target], guard)).toThrow()
     const actual = { ...target, sessionPath: join(cwd, 'session.jsonl'), sessionId: 'actual' }
+    expect(() => store.resolve(owner, [a.attachment.id], [actual], guard, true)).toThrow()
     expect(() => store.resolve(owner, [a.attachment.id], [actual], guard)).toThrow()
     expect(store.resolve(owner, [a.attachment.id], [target, actual], guard)).toHaveLength(1)
-    expect(() => store.release(owner, raw({ target: actual, ids: [a.attachment.id] }), guard)).toThrow()
-    store.release(owner, raw({ target: revised, ids: [a.attachment.id] }), guard)
+    expect(() => store.release(owner, { target: actual, ids: [a.attachment.id] }, guard)).toThrow()
+    store.release(owner, { target: revised, ids: [a.attachment.id] }, guard)
     expect(() => store.resolve(owner, [a.attachment.id], [target], guard)).toThrow()
     await store.shutdown()
   })
@@ -104,7 +106,7 @@ describe('Node-private native attachment receipts', () => {
     const original = Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)])
     const owner = {}
     const store = new NativeAttachmentStore(owner, filesystem({ bytes: original }).files)
-    const prepared = await store.prepare(owner, raw({ target, path }), guard)
+    const prepared = await store.prepare(owner, { target, path }, guard)
     expect(JSON.stringify(prepared)).not.toContain('PRIVATE_FULL_METADATA')
     expect(Buffer.from(store.resolve(owner, [prepared.attachment.id], [target], guard)[0].data, 'base64')).toEqual(original)
     await store.shutdown()
@@ -120,7 +122,7 @@ describe('Node-private native attachment receipts', () => {
       return stat
     }
     const store = new NativeAttachmentStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('attachment')
+    await expect(store.prepare(owner, { target, path }, guard)).resolves.toHaveProperty('attachment')
     expect(fileStats).toBe(0)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
@@ -131,10 +133,10 @@ describe('Node-private native attachment receipts', () => {
     const owner = {}
     const { files } = filesystem({ close: async () => { entered.resolve(); await gate.promise } })
     const store = new NativeAttachmentStore(owner, files)
-    const preparing = store.prepare(owner, raw({ target, path }), guard)
+    const preparing = store.prepare(owner, { target, path }, guard)
     const failed = expect(preparing).rejects.toThrow()
     await entered.promise
-    const second = store.prepare(owner, raw({ target, path }), guard)
+    const second = store.prepare(owner, { target, path }, guard)
     const secondFailed = expect(second).rejects.toThrow()
     let stopped = false
     const stopping = store.shutdown().then(() => { stopped = true })
@@ -144,16 +146,16 @@ describe('Node-private native attachment receipts', () => {
     await failed
     await secondFailed
     await stopping
-    expect(() => store.prepare(owner, raw({ target, path }), guard)).toThrow()
+    expect(() => store.prepare(owner, { target, path }, guard)).toThrow()
     expect(() => store.resolve(owner, [], [target], guard)).toThrow()
   })
   it('ends a returned close error locally and allows a later explicit preparation', async () => {
     const owner = {}
     const { files, close } = filesystem({ close: async () => { throw new Error('private path') } })
     const store = new NativeAttachmentStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path }), guard)).rejects.toThrow('preparation rejected')
+    await expect(store.prepare(owner, { target, path }, guard)).rejects.toThrow('preparation rejected')
     close.mockResolvedValueOnce(undefined)
-    await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('attachment')
+    await expect(store.prepare(owner, { target, path }, guard)).resolves.toHaveProperty('attachment')
     await expect(store.shutdown()).resolves.toBeUndefined()
     expect(close).toHaveBeenCalledTimes(2)
   })
@@ -162,7 +164,7 @@ describe('Node-private native attachment receipts', () => {
     const { files, close } = filesystem({ path: source })
     files.realpath = vi.fn(async name => name === selectedPath ? source : name)
     const store = new NativeAttachmentStore(owner, files)
-    const { attachment } = await store.prepare(owner, raw({ target, path: selectedPath }), guard)
+    const { attachment } = await store.prepare(owner, { target, path: selectedPath }, guard)
     expect(attachment.name).toBe('selected.png')
     expect(attachment.mimeType).toBe('image/png')
     expect(vi.mocked(files.open).mock.calls[0][0]).toBe(source)
@@ -175,7 +177,7 @@ describe('Node-private native attachment receipts', () => {
     let resolutions = 0
     files.realpath = vi.fn(async () => ++resolutions > 2 ? join(cwd, 'other.png') : source)
     const store = new NativeAttachmentStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('attachment')
+    await expect(store.prepare(owner, { target, path }, guard)).resolves.toHaveProperty('attachment')
     expect(resolutions).toBe(1)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
@@ -185,7 +187,7 @@ describe('Node-private native attachment receipts', () => {
     let current = true
     const other = filesystem({ close: async () => { current = false } })
     const second = new NativeAttachmentStore(owner, other.files)
-    await expect(second.prepare(owner, raw({ target, path }), () => { if (!current) throw new Error('stale') })).rejects.toThrow()
+    await expect(second.prepare(owner, { target, path }, () => { if (!current) throw new Error('stale') })).rejects.toThrow()
     expect(other.close).toHaveBeenCalledOnce()
     await second.shutdown()
   })
@@ -204,7 +206,7 @@ describe('Node-private native attachment receipts', () => {
   it('rebinds captured originals only from the prepared local scope to its actual allocation', async () => {
     const owner = {}
     const store = new NativeAttachmentStore(owner, filesystem().files)
-    const prepared = await store.prepare(owner, raw({ target, path }), guard)
+    const prepared = await store.prepare(owner, { target, path }, guard)
     const actual = { ...target, sessionPath: join(cwd, 'actual.jsonl'), sessionId: 'actual' }
     store.rebind(owner, target, actual, guard)
     expect(() => store.resolve(owner, [prepared.attachment.id], [target], guard)).toThrow()
@@ -222,7 +224,7 @@ describe('Node-private native attachment receipts', () => {
     expect(files.open).not.toHaveBeenCalled()
     expect(store.resolve(owner, receipts.map(r => r.id), [target], guard)).toEqual(images)
     expect(store.importImages(owner, target, 'run-2', Array(33).fill(images[0]), guard)).toHaveLength(33)
-    expect(store.importImages(owner, target, 'run-3', images, guard)).toHaveLength(1)
+    expect(store.importImages(owner, target, 'run-' + '3'.repeat(513), images, guard)).toHaveLength(1)
     expect(store.resolve(owner, receipts.map(r => r.id), [target], guard)).toEqual(images)
     for (let i = 0; i < 9; i++) expect(store.importImages(owner, target, `extra-${i}`, images, guard)).toHaveLength(1)
     expect(store.importImages(owner, target, 'run-1', images, guard)).toEqual(receipts)

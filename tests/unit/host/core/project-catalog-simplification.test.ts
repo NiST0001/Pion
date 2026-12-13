@@ -5,7 +5,7 @@ import type { SessionMeta } from '../../../../src/shared/types'
 import type { NativeProjectCatalogItem } from '../../../../src/shared/desktop-protocol/native-workspace'
 
 const guard = () => {}
-const params = (generation: number, offset: number) => JSON.stringify({ generation, offset })
+const params = (generation: number, offset: number) => ({ generation, offset })
 const project = (cwd: string) => ({ cwd, name: cwd, addedAt: 1, lastUsedAt: 1 })
 const session = (cwd: string, id = cwd.slice(1), mtime = 1): SessionMeta => ({
   projectCwd: cwd, path: `${cwd}/${id}.jsonl`, id, name: id, preview: '', mtime,

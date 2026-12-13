@@ -2,6 +2,22 @@ use super::*;
 use crate::conversation_state::ConversationTarget;
 use serde_json::json;
 
+#[test]
+fn complete_snapshots_keep_all_tasks_runs_and_tools() {
+    let title = "任务".repeat(4097);
+    let mut items = vec![json!({"status":"pending", "title":"x"}); 4097];
+    items[4096]["title"] = json!(title);
+    let projected = tasks(&Value::Array(items)).unwrap();
+    assert_eq!(projected.len(), 4097);
+    assert_eq!(projected[4096].title, title);
+
+    let tool = json!({"name":"read", "state":"completed"});
+    let run = json!({"id":"run", "state":"completed", "tools":vec![tool; 201]});
+    let projected = runs(&Value::Array(vec![run; 51])).unwrap();
+    assert_eq!(projected.len(), 51);
+    assert_eq!(projected[50].tools.len(), 201);
+}
+
 // These regressions drive the retained data without opening a GPUI window.
 #[test]
 fn snapshot_and_child_list_reject_foreign_owner_and_preserve_deadline() {

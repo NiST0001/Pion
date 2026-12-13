@@ -11,7 +11,7 @@ import {
 } from '../../../../src/shared/desktop-protocol/native-remote-resources'
 
 const target = { cwd: '/project', sessionPath: null, sessionId: null, selectionRevision: 1 }
-const raw = (url = 'https://images.example.org/picture.png') => JSON.stringify({ target, url })
+const params = (url = 'https://images.example.org/picture.png') => ({ target, url })
 const guard = () => {}
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -45,13 +45,14 @@ const png = () => encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array
 
 describe('native remote resource admission', () => {
   it('accepts HTTP(S) syntax with complete metadata and rejects other protocols', () => {
-    expect(parseNativeRemoteResourceParams(raw())).toEqual({ target, url: 'https://images.example.org/picture.png' })
+    expect(parseNativeRemoteResourceParams(JSON.stringify(params()))).toEqual({ target, url: 'https://images.example.org/picture.png' })
     for (const url of ['http://localhost/a', 'https://user:secret@example.org/a#section', 'https://example.org/' + 'x'.repeat(5000)]) {
       expect(parseNativeRemoteResourceUrl(url)).toBeInstanceOf(URL)
     }
     for (const url of ['file:///secret.png', 'data:image/png,x', 'blob:https://example.org/a', 'javascript:alert(1)', 'x'.repeat(4097)]) expect(() => parseNativeRemoteResourceUrl(url)).toThrow()
-    for (const input of [{ target, url: 'https://example.org' }, raw().replace('"url":', '"url":"x","url":'),
-      JSON.stringify({ target, url: 'https://example.org', path: '/secret' })]) {
+    const url = 'https://example.org'
+    expect(parseNativeRemoteResourceParams(JSON.stringify({ target, url, path: '/secret' }))).toEqual({ target, url })
+    for (const input of [{ target, url }, JSON.stringify(params()).replace('"url":', '"url":"x","url":')]) {
       expect(() => parseNativeRemoteResourceParams(input)).toThrow()
     }
   })
@@ -63,7 +64,7 @@ describe('native remote private pipe (fake only)', () => {
     const service = new NativeRemoteResourceService(owner, pipe)
     expect(service.actualPending).toBe(false)
     expect(pipe.resolve).not.toHaveBeenCalled()
-    const pending = service.preview(owner, raw(), guard)
+    const pending = service.preview(owner, params(), guard)
     await pipe.ready()
     expect(pipe.options.agent).toBe(false)
     expect(pipe.options.headers).toEqual({ Accept: 'image/png, image/jpeg', 'Accept-Encoding': 'gzip, deflate, br', Connection: 'close' })
@@ -84,7 +85,7 @@ describe('native remote private pipe (fake only)', () => {
     const opener = { openExternal: vi.fn((_url: string, _guard: () => void) => helper.promise), retire: vi.fn(), shutdown: vi.fn(async () => { await helper.promise }) }
     const service = new NativeRemoteResourceService(owner, { ...pipe, externalOpener: opener })
     const url = 'https://files.example.org/a?download=1'
-    const pending = service.openLink(owner, raw(url), guard).catch(error => error)
+    const pending = service.openLink(owner, params(url), guard).catch(error => error)
     await vi.waitFor(() => expect(opener.openExternal).toHaveBeenCalledTimes(1))
     expect(opener.openExternal.mock.calls[0][0]).toBe(url)
     expect(pipe.resolve).not.toHaveBeenCalled()
@@ -105,10 +106,10 @@ describe('native remote private pipe (fake only)', () => {
     const service = new NativeRemoteResourceService(owner, { ...pipe, externalOpener: opener })
     const url = 'HTTPS://example.org/' + '中'.repeat(2000) + '#section'
     for (const unsafe of ['file:///tmp/a', 'data:image/png,x']) {
-      expect(() => service.openLink(owner, raw(unsafe), guard)).toThrow()
+      expect(() => service.openLink(owner, params(unsafe), guard)).toThrow()
     }
     expect(opener.openExternal).not.toHaveBeenCalled()
-    await expect(service.openLink(owner, raw(url), guard)).resolves.toMatchObject({ sourceUrl: url, opened: true })
+    await expect(service.openLink(owner, params(url), guard)).resolves.toMatchObject({ sourceUrl: url, opened: true })
     expect(opener.openExternal).toHaveBeenCalledTimes(1)
     expect(pipe.resolve).not.toHaveBeenCalled()
     expect(pipe.request).not.toHaveBeenCalled()
@@ -118,7 +119,7 @@ describe('native remote private pipe (fake only)', () => {
     vi.useFakeTimers()
     try {
       const pipe = fakePipe(), owner = {}, service = new NativeRemoteResourceService(owner, pipe)
-      const result = service.preview(owner, raw(), guard).catch(error => error)
+      const result = service.preview(owner, params(), guard).catch(error => error)
       for (let i = 0; i < 8; i++) await Promise.resolve()
       expect(pipe.request).toHaveBeenCalledTimes(1)
       pipe.start()
@@ -135,7 +136,7 @@ describe('native remote private pipe (fake only)', () => {
   })
   it('rejects a wrong owner before invoking transport', () => {
     const pipe = fakePipe(), service = new NativeRemoteResourceService({}, pipe)
-    expect(() => service.preview({}, raw(), guard)).toThrow()
+    expect(() => service.preview({}, params(), guard)).toThrow()
     expect(pipe.request).not.toHaveBeenCalled()
   })
   it('rejects unsupported response content types while waiting for actual transport close', async () => {
@@ -144,7 +145,7 @@ describe('native remote private pipe (fake only)', () => {
       (p: ReturnType<typeof fakePipe>) => { p.res.statusCode = 404 }
     ]) {
       const pipe = fakePipe(), owner = {}, encoder = vi.fn(), service = new NativeRemoteResourceService(owner, { ...pipe, encoder })
-      const result = service.preview(owner, raw(), guard).catch(error => error)
+      const result = service.preview(owner, params(), guard).catch(error => error)
       await pipe.ready(); change(pipe); pipe.start()
       expect(pipe.req.destroy).toHaveBeenCalled()
       expect(service.actualPending).toBe(true)
@@ -156,7 +157,7 @@ describe('native remote private pipe (fake only)', () => {
   })
   it('retains errored partial bytes until request, response AND socket close', async () => {
     const pipe = fakePipe(), owner = {}, service = new NativeRemoteResourceService(owner, pipe)
-    const result = service.preview(owner, raw(), guard).catch(error => error)
+    const result = service.preview(owner, params(), guard).catch(error => error)
     await pipe.ready(); pipe.start(); pipe.data(Uint8Array.from([1, 2, 3])); pipe.req.emit('error', new Error('secret'))
     const stopped = vi.fn(), shutdown = service.shutdown().then(stopped)
     pipe.res.emit('close'); pipe.req.emit('close')
@@ -170,7 +171,7 @@ describe('native remote private pipe (fake only)', () => {
   it('accepts ordinary socket addresses and cookie headers without exposing headers', async () => {
     const pipe = fakePipe(), owner = {}, source = await png()
     const service = new NativeRemoteResourceService(owner, pipe)
-    const result = service.preview(owner, raw('http://localhost/a'), guard)
+    const result = service.preview(owner, params('http://localhost/a'), guard)
     await pipe.ready()
     pipe.socket.remoteAddress = '127.0.0.1'
     pipe.res.headers['set-cookie'] = 'fixture=value'
@@ -182,7 +183,7 @@ describe('native remote private pipe (fake only)', () => {
     const pipe = fakePipe(), owner = {}, source = new Uint8Array(8 * 1024 * 1024 + 1), output = await png()
     const jpegEncoder = { encode: vi.fn(async () => output), retire: vi.fn(), shutdown: vi.fn(async () => {}) }
     const service = new NativeRemoteResourceService(owner, { ...pipe, jpegEncoder })
-    const pending = service.preview(owner, raw(), guard)
+    const pending = service.preview(owner, params(), guard)
     await pipe.ready()
     pipe.res.headers['content-type'] = 'image/jpeg'
     pipe.res.headers['content-length'] = String(source.length)
@@ -199,7 +200,7 @@ describe('native remote private pipe (fake only)', () => {
   it('keeps the actual decoder/encoder pending after retirement, rejecting late selection publication', async () => {
     const pipe = fakePipe(), owner = {}, encoded = deferred<Uint8Array>(), encoder = vi.fn(() => encoded.promise)
     const service = new NativeRemoteResourceService(owner, { ...pipe, encoder })
-    const result = service.preview(owner, raw(), guard).catch(error => error)
+    const result = service.preview(owner, params(), guard).catch(error => error)
     const source = await png()
     await pipe.ready(); pipe.start(); pipe.data(source); pipe.end(); pipe.close()
     await vi.waitFor(() => expect(encoder).toHaveBeenCalledTimes(1))
@@ -216,10 +217,10 @@ describe('native remote private pipe (fake only)', () => {
     let live = true
     const check = () => { if (!live) throw new Error('selection retired') }
     const service = new NativeRemoteResourceService(owner, pipe as NativeRemoteResourcePorts)
-    const result = service.preview(owner, raw(), check).catch(error => error)
+    const result = service.preview(owner, params(), check).catch(error => error)
     await pipe.ready(); live = false; pipe.start(); pipe.close()
     expect(await result).toBeInstanceOf(Error)
     expect(pipe.request).toHaveBeenCalledTimes(1)
-    expect(() => service.preview(owner, raw(), check)).toThrow()
+    expect(() => service.preview(owner, params(), check)).toThrow()
   })
 })

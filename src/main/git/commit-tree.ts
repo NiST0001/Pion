@@ -21,9 +21,6 @@ export class GitMetadataCloseUnknown extends Error {
 }
 
 const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-const MAX_OUTPUT = 4 * 1024 * 1024
-// Tips are derived from the bounded ref listing; keep stdin within the same budget.
-const MAX_INPUT = MAX_OUTPUT
 // Git's --skip is signed-int bounded; leave room for the next page.
 const MAX_OFFSET = 0x7fff_ffff - GIT_COMMIT_TREE_PAGE_SIZE
 const REF_FORMAT = '%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00'
@@ -33,11 +30,9 @@ const OBJECT_TYPES = new Set(['commit', 'tag', 'tree', 'blob'])
 
 function fail(message: string): never { throw new Error(message) }
 function git(cwd: string, args: string[], input?: string): Promise<string> {
-  if (input !== undefined && Buffer.byteLength(input, 'utf8') > MAX_INPUT) fail('Git 提交输入超出范围')
   // Required global option: older Git must fail, never retry without the no-fetch guarantee.
   return runGit(cwd, ['--no-lazy-fetch', ...args], {
     trim: false,
-    timeout: 30_000,
     input,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0' }
   })
@@ -55,7 +50,7 @@ function exitOne(error: unknown): boolean {
     && (result.stdout === undefined || result.stdout === '') && (result.stderr === undefined || result.stderr === '')
 }
 function refKind(fullName: string): GitCommitTreeRef['kind'] {
-  if (fullName.length > 4096 || /[\x00-\x20\x7f~^:?*\[\\]/.test(fullName)
+  if (/[\x00-\x20\x7f~^:?*\[\\]/.test(fullName)
     || fullName.includes('..') || fullName.includes('@{') || fullName.endsWith('.')
     || fullName.split('/').some((part) => !part || part.startsWith('.') || part.endsWith('.lock'))) fail('Git 引用名称无效')
   if (fullName.startsWith('refs/heads/') && fullName.length > 11) return 'branch'
@@ -76,7 +71,7 @@ interface TreeRef {
 /** for-each-ref adds LF after each NUL-terminated format, never split metadata on LF. */
 export function parseGitCommitTreeRefs(output: string): TreeRef[] {
   if (output === '') return []
-  if (output.length > MAX_OUTPUT || !output.endsWith('\0\n')) fail('Git 引用输出格式无效')
+  if (!output.endsWith('\0\n')) fail('Git 引用输出格式无效')
   const seen = new Set<string>()
   const refs = output.slice(0, -2).split('\0\n').map((record): TreeRef => {
     const fields = record.split('\0')
@@ -98,7 +93,7 @@ export function parseGitCommitTreeRefs(output: string): TreeRef[] {
 /** log -z terminates every record; all five fields are separated by NUL. */
 export function parseGitCommitTreeCommits(output: string): GitCommitTreeCommit[] {
   if (output === '') return []
-  if (output.length > MAX_OUTPUT || !output.endsWith('\0')) fail('Git 提交输出格式无效')
+  if (!output.endsWith('\0')) fail('Git 提交输出格式无效')
   const fields = output.slice(0, -1).split('\0')
   if (fields.length % 5 || fields.length > (GIT_COMMIT_TREE_PAGE_SIZE + 1) * 5) fail('Git 提交字段无效')
   const commits: GitCommitTreeCommit[] = []
@@ -134,7 +129,7 @@ async function commitTarget(cwd: string, ref: TreeRef): Promise<string | null> {
 async function shallowBoundary(cwd: string, hashLength?: number): Promise<string[]> {
   // Resolve the shared Git path; linked worktrees do not keep this under cwd/.git.
   const path = await line(cwd, ['rev-parse', '--path-format=absolute', '--git-path', 'shallow'])
-  if (!path || path.length > 4096 || !isAbsolute(path)) fail('Git 浅克隆边界路径无效')
+  if (!path || !isAbsolute(path)) fail('Git 浅克隆边界路径无效')
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch((error: unknown) => {
     if (typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
@@ -143,7 +138,7 @@ async function shallowBoundary(cwd: string, hashLength?: number): Promise<string
   if (!file) return []
   try {
     const before = await file.stat()
-    if (!before.isFile() || before.size > MAX_OUTPUT) fail('Git 浅克隆边界文件无效或超出范围')
+    if (!before.isFile()) fail('Git 浅克隆边界文件无效')
     const buffer = Buffer.alloc(before.size + 1)
     let size = 0
     while (size < buffer.length) {
@@ -164,9 +159,9 @@ async function shallowBoundary(cwd: string, hashLength?: number): Promise<string
   }
 }
 
-async function snapshot(cwd: string): Promise<Omit<GitCommitTreePage, 'commits' | 'nextCursor'>> {
+export async function getGitCommitTreeSnapshot(cwd: string): Promise<Omit<GitCommitTreePage, 'commits' | 'nextCursor'>> {
   const rootLine = await line(cwd, ['rev-parse', '--show-toplevel'])
-  if (!rootLine || rootLine.length > 4096 || !isAbsolute(rootLine)) fail('Git 仓库根目录无效')
+  if (!rootLine || !isAbsolute(rootLine)) fail('Git 仓库根目录无效')
   const root = resolve(rootLine)
   let branchRef = ''
   try {
@@ -207,13 +202,13 @@ async function snapshot(cwd: string): Promise<Omit<GitCommitTreePage, 'commits' 
 
 /** Read only: no Agent backend, fetch, authentication, index refresh or repository writes. */
 export async function getGitCommitTree(cwd: string, cursor?: GitCommitTreeCursor): Promise<GitCommitTreePage> {
-  if (typeof cwd !== 'string' || !cwd || cwd.length > 4096 || cwd.includes('\0')) fail('Git 项目目录无效')
+  if (typeof cwd !== 'string' || !cwd || cwd.includes('\0')) fail('Git 项目目录无效')
   if (cursor !== undefined && (!cursor || typeof cursor !== 'object'
     || Object.keys(cursor).length !== 2 || Object.keys(cursor).some((key) => key !== 'revision' && key !== 'offset')
     || typeof cursor.revision !== 'string' || !/^[0-9a-f]{64}$/.test(cursor.revision)
     || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0 || cursor.offset > MAX_OFFSET)) fail('Git 提交树分页游标无效，请刷新后重试')
   const requestedCwd = resolve(cwd)
-  const before = await snapshot(requestedCwd)
+  const before = await getGitCommitTreeSnapshot(requestedCwd)
   if (cursor && cursor.revision !== before.revision) fail(REFRESH)
   const offset = cursor?.offset ?? 0
   // Pin the exact commit tips, excluding internal checkpoint refs and non-commit tags.
@@ -228,9 +223,9 @@ export async function getGitCommitTree(cwd: string, cursor?: GitCommitTreeCursor
       if ((!commits.length && offset === 0) || commits.some((commit) => commit.hash.length !== tips[0].length)) fail('Git 提交输出与仓库身份不一致')
     }
   } finally {
-    let after: Awaited<ReturnType<typeof snapshot>>
+    let after: Awaited<ReturnType<typeof getGitCommitTreeSnapshot>>
     try {
-      after = await snapshot(requestedCwd)
+      after = await getGitCommitTreeSnapshot(requestedCwd)
     } catch (cause) {
       throw new Error('无法确认 Git 仓库修订，请刷新提交树后重试', { cause })
     }

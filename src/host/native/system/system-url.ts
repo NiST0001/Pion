@@ -31,7 +31,7 @@ export class NativeSystemUrlOpener {
       this.check(preDispatch)
       if (this.cancelled.has(id)) throw new Error('External opener cancelled before dispatch')
       const result = await this.runner.run(id, { executable: this.executable, args: [url.href], cwd: '/',
-        timeoutMs: 0, inheritEnv: false, captureOutput: false, env: this.env }, () => {})
+        inheritEnv: false, captureOutput: false, env: this.env }, () => {})
       this.check(preDispatch)
       if (result.closeReceipt?.version !== 1 || result.closeReceipt.boundary !== 'child-and-stdio-closed' || result.spawnError || result.cancelled || result.timedOut || result.exitCode !== 0) {
         throw new Error('External opener helper request failed')

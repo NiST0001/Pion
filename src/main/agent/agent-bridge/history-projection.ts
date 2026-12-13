@@ -5,6 +5,7 @@ import { messageText, messageThinking, messageTimestamp, messageToolCalls } from
 import type { ForkMessageOption, SessionEntriesPage, SessionHistoryIndex, SessionTaskRun, WireEntry, WireMessage } from '../../../shared/types'
 import { filterToolResults, sessionBranch, sessionMode, sessionTasks, sessionTurnTimings, toWireEntry, toolCallIds } from '../wire'
 import { projectAgentDisplay } from './display-projection'
+import { promptPreview } from '../utils'
 
 export interface HistoryEntries {
   entries: SessionEntry[]
@@ -26,10 +27,7 @@ export function projectHistoryIndex(target: string, entries: readonly SessionEnt
     if (entry.type !== 'message') return
     if (entry.message.role === 'user') {
       ordinal += 1
-      const snippet = messageText(entry.message as unknown as WireMessage)
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 180)
+      const snippet = promptPreview(messageText(entry.message as unknown as WireMessage), 180, false)
       landmarks.push({
         entryId: entry.id,
         entryIndex,
@@ -42,10 +40,7 @@ export function projectHistoryIndex(target: string, entries: readonly SessionEnt
       return
     }
     if (entry.message.role !== 'assistant' || pendingResponse < 0) return
-    const responseSnippet = messageText(entry.message as unknown as WireMessage)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 220)
+    const responseSnippet = promptPreview(messageText(entry.message as unknown as WireMessage), 220, false)
     if (!responseSnippet) return
     landmarks[pendingResponse] = { ...landmarks[pendingResponse], responseSnippet }
     pendingResponse = -1

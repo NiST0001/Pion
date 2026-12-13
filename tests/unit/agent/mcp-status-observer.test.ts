@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMcpExtension, type ExtensionAPI, type ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
-import { createMcpStatusObserver, type McpStatusReadSlot } from '../../../src/main/agent/mcp-status-observer'
+import { createMcpStatusObserver } from '../../../src/main/agent/mcp-status-observer'
 import {
   MCP_STATUS_INTERVAL_MS, MCP_STATUS_WIDGET_KEY, readMcpStatusNotice
 } from '../../../src/shared/mcp'
@@ -51,9 +51,7 @@ function setup(options: {
   mode?: string
   cwd?: string
   sdkVersion?: string
-  slot?: McpStatusReadSlot
 } = {}) {
-  const slot = options.slot ?? { busy: false }
   let currentSessionPath: string | undefined = sessionPath
   const nativeStart = vi.fn(options.start ?? (() => {}))
   const nativeClose = vi.fn(options.close ?? (() => {}))
@@ -69,7 +67,7 @@ function setup(options: {
   const getCommands = vi.fn(() => options.commands ?? [nativeCommand()])
   const pi = { on, getCommands, registerCommand: vi.fn() }
   const api = pi as unknown as ExtensionAPI
-  const observer = createMcpStatusObserver({ createContext, slot,
+  const observer = createMcpStatusObserver({ createContext,
     ...(options.sdkVersion !== undefined ? { sdkVersion: options.sdkVersion } : {}) })
   observer.wrapNative((pi) => {
     pi.registerCommand('mcp', { description: 'MCP', handler: nativeHandler })
@@ -92,7 +90,7 @@ function setup(options: {
   })
   const latest = () => notices().at(-1)!
   return { pi, context, createContext, nativeStart, nativeClose, nativeHandler, getCommands, getSessionFile,
-    notify, setWidget, slot, start, startNative, startObserver, cleanup, notices, latest,
+    notify, setWidget, start, startNative, startObserver, cleanup, notices, latest,
     shutdownNative: () => Promise.resolve(nativeShutdownHook({}, context)),
     setSessionPath: (path: string | undefined) => { currentSessionPath = path } }
 }
@@ -207,7 +205,7 @@ describe('audited native status path and bounded publication', () => {
     const h = setup({ handler })
     await h.start()
     expect(h.latest()).toMatchObject({ phase: 'unavailable', reason: 'unsupported-format', servers: [] })
-    expect(h.slot.busy).toBe(false)
+    expect(h.setWidget).toHaveBeenCalledOnce()
   })
 
   it('publishes safe failure after a handler rejection and retries only on the next tick', async () => {
@@ -268,17 +266,16 @@ describe('pending handler ownership and retired notification windows', () => {
     expect(h.nativeHandler.mock.calls.length).toBeGreaterThan(2)
     pending.resolve()
     await flush()
-    expect(h.slot.busy).toBe(false)
+    expect(h.setWidget.mock.calls.length).toBeGreaterThan(count)
     expect(h.latest()).toMatchObject(ready)
   })
 
   it('reads replacement status while retaining the retired handler promise', async () => {
-    const slot: McpStatusReadSlot = { busy: false }
     const pending = deferred()
-    const old = setup({ slot, handler: async (_args, ctx) => { await pending.promise; ctx.ui.notify(statusText, 'info') } })
+    const old = setup({ handler: async (_args, ctx) => { await pending.promise; ctx.ui.notify(statusText, 'info') } })
     await old.start()
     old.cleanup()
-    const next = setup({ slot })
+    const next = setup()
     await next.start()
     expect(next.latest()).toMatchObject(ready)
     await vi.advanceTimersByTimeAsync(6_000)
@@ -287,7 +284,6 @@ describe('pending handler ownership and retired notification windows', () => {
     pending.resolve()
     await flush()
     expect(old.setWidget).not.toHaveBeenCalled()
-    expect(slot.busy).toBe(false)
     await vi.advanceTimersByTimeAsync(MCP_STATUS_INTERVAL_MS)
     expect(next.latest()).toMatchObject(ready)
   })
@@ -304,7 +300,6 @@ describe('pending handler ownership and retired notification windows', () => {
     expect(closed).toBe(false)
     pending.resolve()
     await flush()
-    expect(h.slot.busy).toBe(false)
     expect(h.setWidget).not.toHaveBeenCalled()
     expect(closed).toBe(false)
     close.resolve()

@@ -252,7 +252,7 @@ it('waits for the actual final output callback before finishing stop', async () 
 
 it('keeps identity, real enum validation and unknown-method rejection', () => {
   const base = { kind: 'request', id: 1, method: 'agent.send', params: { message: 'hello', extension: true } }
-  expect(parseAgentRequest(JSON.stringify(base))).toEqual(base)
+  expect(parseAgentRequest(JSON.stringify(base))).toEqual({ ...base, params: { message: 'hello' } })
   expect(() => parseAgentRequest(JSON.stringify({ ...base, method: 'unknown' }))).toThrow()
   expect(() => parseAgentRequest('{"kind":"request","id":1,"id":2,"method":"control.status","params":null}')).toThrow()
   expect(() => parseAgentRequest(JSON.stringify({ kind: 'request', id: 1, method: 'permission.resolve', params: { requestId: 'r', resolution: 'allow-everything' } }))).toThrow()

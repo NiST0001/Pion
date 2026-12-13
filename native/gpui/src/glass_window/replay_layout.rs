@@ -7,6 +7,7 @@ use crate::{chat_view::OverlayGlass, controls::content_glass::{self, SurfaceLeve
 
 pub(super) struct LayoutGlass {
     ordinary: Vec<ChatGlassSurface>,
+    divider_count: usize,
     normal_front: Vec<(ChatGlassSurface, f32, bool)>,
     cards: Vec<ChatGlassSurface>,
     transcript: Vec<(ChatGlassSurface, f32, bool)>,
@@ -26,19 +27,20 @@ impl LayoutGlass {
         cards: impl Iterator<Item = ChatGlassSurface> + Clone,
         publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32)], &[ChatGlassSurface]) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        Self::sync_scoped(previous, ordinary, front.map(|(face, z)| (face, z, false)), cards, std::iter::empty(), |ordinary, front, cards, _| {
+        Self::sync_scoped(previous, ordinary, 0, front.map(|(face, z)| (face, z, false)), cards, std::iter::empty(), |ordinary, front, cards, _| {
             let front: Vec<_> = front.iter().map(|&(face, z, _)| (face, z)).collect();
             publish(ordinary, &front, cards)
         })
     }
 
     pub(super) fn sync_scoped(previous: &mut Option<Self>, ordinary: impl Iterator<Item = ChatGlassSurface> + Clone,
-        normal_front: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
+        divider_count: usize, normal_front: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
         cards: impl Iterator<Item = ChatGlassSurface> + Clone,
         transcript: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
         publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32, bool)], &[ChatGlassSurface], &[(ChatGlassSurface, f32, bool)]) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        if previous.as_ref().is_some_and(|old| ordinary.clone().eq(old.ordinary.iter().copied())
+        if previous.as_ref().is_some_and(|old| divider_count == old.divider_count
+            && ordinary.clone().eq(old.ordinary.iter().copied())
             && normal_front.clone().eq(old.normal_front.iter().copied()) && cards.clone().eq(old.cards.iter().copied())
             && transcript.clone().eq(old.transcript.iter().copied())) { return Ok(false); }
         let ordinary = ordinary.collect::<Vec<_>>();
@@ -46,7 +48,7 @@ impl LayoutGlass {
         let cards = cards.collect::<Vec<_>>();
         let transcript = transcript.collect::<Vec<_>>();
         let changed = publish(&ordinary, &normal_front, &cards, &transcript)?;
-        *previous = Some(Self { ordinary, normal_front, cards, transcript });
+        *previous = Some(Self { ordinary, divider_count, normal_front, cards, transcript });
         Ok(changed)
     }
 }
@@ -89,9 +91,9 @@ pub(super) fn single_popup<const N: usize>(patches: [Option<ChatGlassSurface>; N
     measured.next().is_none().then_some(patch)
 }
 
-pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 4]) -> [(Option<ChatGlassSurface>, f32); 5] {
-    let [project, media, menu, preview] = popups;
-    [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62)]
+pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 5]) -> [(Option<ChatGlassSurface>, f32); 6] {
+    let [project, media, menu, preview, bottom] = popups;
+    [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62), (bottom, 0.62)]
 }
 
 pub(super) fn popup_replay_bounds(patch: ChatGlassSurface) -> Option<Bounds<Pixels>> {
@@ -234,6 +236,11 @@ mod tests {
         assert_eq!(admitted, [vec![], vec![patch], vec![moved], vec![clipped], vec![patch, clipped], vec![clipped, patch]]);
         assert!(LayoutGlass::sync(&mut accepted, std::iter::empty(), |_| Err("rejected".into())).is_err());
         assert_eq!(accepted.as_ref().unwrap().ordinary, [clipped, patch]);
+        // A strip replacing an identically sized ordinary patch changes its optics.
+        for (count, changed) in [(1, true), (1, false), (0, true)] {
+            assert_eq!(LayoutGlass::sync_scoped(&mut accepted, [clipped, patch].into_iter(), count,
+                std::iter::empty(), std::iter::empty(), std::iter::empty(), |_, _, _, _| Ok(true)).unwrap(), changed);
+        }
         // Effective renderer inputs may match even when the host snapshot changes.
         assert!(!LayoutGlass::sync(&mut accepted, std::iter::empty(), |items| {
             assert!(items.is_empty());
@@ -243,11 +250,27 @@ mod tests {
     }
 
     #[test]
+    fn return_button_owns_a_round_popup_above_body_glass() {
+        let button = ChatGlassSurface { surface: GlassSurface {
+            x: 738., y: 490., width: 44., height: 44., corner_radius: 22., viewport_width: 900., viewport_height: 680.,
+        }, clip: [0., 91., 900., 620.] };
+        let overlays = [None, None, None, None, Some(button)];
+        assert_eq!(single_popup(overlays), Some(button));
+        let layers = [(button, SurfaceLevel::BodyRaised)];
+        let (normal, _) = layout_foreground(&layers, 1, foreground_faces(None, overlays));
+        let faces = normal.collect::<Vec<_>>();
+        assert_eq!(faces.len(), 2);
+        assert!(faces[0].1 < faces[1].1);
+        assert_eq!(faces[1], (button, 0.62, false));
+        assert_eq!(popup_replay_bounds(button).unwrap().size, size(px(44.), px(44.)));
+    }
+
+    #[test]
     fn history_preview_is_the_sole_popup_at_foreground_depth() {
         let preview = ChatGlassSurface { surface: GlassSurface {
             x: 66., y: 120., width: 280., height: 112., corner_radius: 6., viewport_width: 900., viewport_height: 680.,
         }, clip: [0., 91., 900., 620.] };
-        let overlays = [None, None, None, Some(preview)];
+        let overlays = [None, None, None, Some(preview), None];
         assert_eq!(single_popup(overlays), Some(preview));
         let front = foreground_faces(None, overlays);
         assert_eq!(front[4], (Some(preview), 0.62));
@@ -265,7 +288,7 @@ mod tests {
             x: 20., y: 20., width: 120., height: 78., corner_radius: 16., viewport_width: 256., viewport_height: 160.,
         }, clip: [32.25, 24.5, 160., 110.] };
         let menu = ChatGlassSurface { clip: [0., 0., 128., 160.], ..slash };
-        let overlays = [Some(slash), None, None, None];
+        let overlays = [Some(slash), None, None, None, None];
         assert_eq!(single_popup(overlays), Some(slash));
         let front = foreground_faces(None, overlays);
         assert_eq!(front.iter().filter(|(face, _)| face.is_some()).count(), 1);
@@ -274,7 +297,7 @@ mod tests {
         assert_eq!((crop.left(), crop.top(), crop.right(), crop.bottom()), (px(32.25), px(24.5), px(140.), px(98.)));
         assert!(popup_replay_bounds(ChatGlassSurface { clip: [140., 0., 256., 160.], ..slash }).is_none());
 
-        let conflict = [Some(slash), None, Some(menu), None];
+        let conflict = [Some(slash), None, Some(menu), None, None];
         assert_eq!(single_popup(conflict), None);
         let front = foreground_faces(Some(slash), conflict);
         assert_eq!(front[0], (Some(slash), 0.36));
@@ -344,7 +367,7 @@ mod tests {
         let card = ChatGlassSurface { clip: [20., 20., 132., 83.], ..base };
         let layers = [(fragment, SurfaceLevel::TranscriptRaised), (base, SurfaceLevel::Base),
             (panel, SurfaceLevel::BodyRaised), (card, SurfaceLevel::BodyTranscriptRaised)];
-        let legacy = foreground_faces(Some(fragment), [None, Some(base), None, None]);
+        let legacy = foreground_faces(Some(fragment), [None, Some(base), None, None, None]);
         let fixed = legacy.iter().filter(|(face, _)| face.is_some()).count();
         let budget = glass_budget(fixed, content_glass::MAX_LAYERS - 5, 0, 0, 1, 3);
         assert_eq!(budget.raised, 2);
@@ -358,7 +381,7 @@ mod tests {
             (&[][..], 0, &[(fragment, 0.36, false), (base, 0.62, false)][..], &[][..]),
         ] {
             let (normal, transcript) = layout_foreground(layers, limit, legacy);
-            assert!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), normal, std::iter::empty(), transcript,
+            assert!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), 0, normal, std::iter::empty(), transcript,
                 |_, normal, _, transcript| {
                     assert_eq!(normal.len() + transcript.len(), fixed + limit);
                     assert_eq!(normal, expected_normal);
@@ -383,7 +406,7 @@ mod tests {
             (&[][..], &item[..], false), (&[][..], &[][..], true), (&[][..], &[][..], false),
         ] {
             let mut published = false;
-            assert_eq!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), normal.iter().copied(), std::iter::empty(),
+            assert_eq!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), 0, normal.iter().copied(), std::iter::empty(),
                 transcript.iter().copied(), |_, n, _, t| {
                     assert_eq!((n, t), (normal, transcript));
                     published = true;

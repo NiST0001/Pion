@@ -47,6 +47,20 @@ afterEach(async () => {
 })
 
 describe('persisted whole-file session token projection', () => {
+  it('preserves long session, entry, provider and model identities across ledger and sidebar reads', async () => {
+    const owner = { id: 's'.repeat(257), cwd: '/segment'.repeat(520) }
+    const prefix = 'e'.repeat(256)
+    const row = assistant(prefix + '1')
+    const provider = 'p'.repeat(257), model = 'm'.repeat(257)
+    const path = await file([{ ...header, ...owner, parentSession: owner.cwd + '/parent.jsonl' },
+      { ...row, message: { ...row.message, provider, model } }, independent(prefix + '2', 20, row.id)])
+    const snapshot = await readSessionUsageSnapshot(path, owner)
+    expect(snapshot).toMatchObject({ ...owner, total: 30, receipts: [
+      { entryId: row.id, provider, modelId: model }, { entryId: prefix + '2' }
+    ] })
+    expect(await readSessionTokenTotal(path, owner)).toBe(snapshot.total)
+  })
+
   it('counts assistant/cache-warm/child tool usage plus SDK summary usage across every branch', async () => {
     const path = await file([
       header, assistant('root', 10), assistant('old-branch', 20, 'root'), assistant('new-branch', 30, 'root'),

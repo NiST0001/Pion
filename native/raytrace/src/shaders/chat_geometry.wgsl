@@ -41,6 +41,7 @@ const CHAT_FOREGROUND: f32 = 3.0;
 const CHAT_TRANSCRIPT_RAISED: f32 = 4.0;
 const CHAT_BODY_RAISED: f32 = 5.0;
 const CHAT_BODY_TRANSCRIPT_RAISED: f32 = 6.0;
+const CHAT_DIVIDER: f32 = 7.0;
 const CHAT_SCOPE_COUNT: u32 = 2u;
 struct ChatPatch { center: vec4f, half: vec4f, clip: vec4f }
 
@@ -140,5 +141,8 @@ fn chat_shape(slab: ChatPatch) -> LensShape {
     let roll = min(min(edge, cap), min(slab.half.x, min(slab.half.y, slab.half.z)));
     let corner = select(slab.center.w, slab.half.x, mounted);
     let chamfered = slab.half.w == CHAT_SESSION_CARD;
-    return LensShape(slab.half.xyz, vec2f(1.0), corner, roll, -slab.half.x, chamfered);
+    // Inverse-scale the outline so only the L4 roll widens in screen XY.
+    let scale = select(1.0, 2.0, slab.half.w == CHAT_DIVIDER);
+    let half_size = vec3f(slab.half.xy / scale, slab.half.z);
+    return LensShape(half_size, vec2f(scale), corner / scale, roll, -half_size.x, chamfered);
 }

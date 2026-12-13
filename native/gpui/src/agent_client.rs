@@ -555,12 +555,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,
                     },
                 }
             }else{command.params};
-            match text_transfers.start(&mut wire,command.method,&params,command.ticket) {
-                Ok(Some(frame))=>{if !queue_write(&writer_tx,frame,false){bad=true;}continue;},
-                Ok(None)=>{},
-                Err(_)=>{if !reply(command.method,ClientEvent::Rejected {ticket:command.ticket}){bad=true;}continue;},
-            }
-            match wire.read(command.method,params,command.ticket) {
+            match text_transfers.request(&mut wire,command.method,params,command.ticket) {
                 Ok((_,frame))=>if !queue_write(&writer_tx,frame,ack){
                     // The write queue refused admission: no writer can have this frame.
                     if command.method==AgentMethod::AttachmentsImportClipboard {

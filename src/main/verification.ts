@@ -52,10 +52,6 @@ function cleanOutput(text: string): string {
   return text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\r/g, '')
 }
 
-function stepTimeout(kind: VerificationKind): number {
-  return kind === 'test' || kind === 'build' ? 10 * 60_000 : 5 * 60_000
-}
-
 async function exists(path: string): Promise<boolean> {
   try {
     await access(path)
@@ -312,8 +308,7 @@ export class VerificationService {
               executable,
               args: ['run', kind],
               cwd: root,
-              source: `package.json#scripts.${kind}`,
-              timeoutMs: stepTimeout(kind)
+              source: `package.json#scripts.${kind}`
             })
           }
         } else {
@@ -329,15 +324,15 @@ export class VerificationService {
       if (go) {
         if (!steps.some((step) => step.kind === 'lint')) steps.push({
           id: 'go:vet', kind: 'lint', label: 'go vet', executable: go,
-          args: ['vet', './...'], cwd: root, source: 'go.mod', timeoutMs: stepTimeout('lint')
+          args: ['vet', './...'], cwd: root, source: 'go.mod'
         })
         if (!steps.some((step) => step.kind === 'test')) steps.push({
           id: 'go:test', kind: 'test', label: 'go test', executable: go,
-          args: ['test', './...'], cwd: root, source: 'go.mod', timeoutMs: stepTimeout('test')
+          args: ['test', './...'], cwd: root, source: 'go.mod'
         })
         if (!steps.some((step) => step.kind === 'build')) steps.push({
           id: 'go:build', kind: 'build', label: 'go build', executable: go,
-          args: ['build', './...'], cwd: root, source: 'go.mod', timeoutMs: stepTimeout('build')
+          args: ['build', './...'], cwd: root, source: 'go.mod'
         })
       }
     }
@@ -347,15 +342,15 @@ export class VerificationService {
       if (cargo) {
         if (!steps.some((step) => step.kind === 'typecheck')) steps.push({
           id: 'cargo:check', kind: 'typecheck', label: 'cargo check', executable: cargo,
-          args: ['check', '--all-targets'], cwd: root, source: 'Cargo.toml', timeoutMs: stepTimeout('typecheck')
+          args: ['check', '--all-targets'], cwd: root, source: 'Cargo.toml'
         })
         if (!steps.some((step) => step.kind === 'test')) steps.push({
           id: 'cargo:test', kind: 'test', label: 'cargo test', executable: cargo,
-          args: ['test'], cwd: root, source: 'Cargo.toml', timeoutMs: stepTimeout('test')
+          args: ['test'], cwd: root, source: 'Cargo.toml'
         })
         if (!steps.some((step) => step.kind === 'build')) steps.push({
           id: 'cargo:build', kind: 'build', label: 'cargo build', executable: cargo,
-          args: ['build'], cwd: root, source: 'Cargo.toml', timeoutMs: stepTimeout('build')
+          args: ['build'], cwd: root, source: 'Cargo.toml'
         })
       }
     }
@@ -395,7 +390,6 @@ export class VerificationService {
       .filter((run) => !root || run.cwd === root)
       .filter((run) => !session || run.sessionPath === session)
       .sort((left, right) => right.createdAt - left.createdAt)
-      .slice(0, 30)
       .map(cloneRun)
   }
 
@@ -694,7 +688,8 @@ export class VerificationService {
       if (result.spawnError || result.timedOut || result.closeConfirmed === false && !closeConfirmed && !result.spawnNotExecuted) {
         step.state = 'infrastructure-error'
         step.error = result.spawnError ?? (result.timedOut
-          ? `超过 ${Math.round(step.timeoutMs / 1000)} 秒超时` : '验证命令实际收尾尚未确认')
+          ? (step.timeoutMs === undefined ? '验证命令超时' : `超过 ${Math.round(step.timeoutMs / 1000)} 秒超时`)
+          : '验证命令实际收尾尚未确认')
         run.state = 'infrastructure-error'
         run.error = step.error
         break

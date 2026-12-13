@@ -8,7 +8,6 @@ pub(crate) mod clipboard_image;
 #[cfg(test)]
 #[path = "receipts_tests.rs"]
 mod tests;
-const TEXT_BYTES: usize = 64 * 1024;
 const MAX_TICKET: u64 = 9_007_199_254_740_991;
 
 /// Rust-local one-shot adoption fence, never a server authorization or wire DTO.
@@ -91,10 +90,10 @@ impl LocalGuard {
         }
     }
 }
-pub fn bounded_text(parts: impl IntoIterator<Item = String>) -> Option<String> {
+pub fn clipboard_text(parts: impl IntoIterator<Item = String>) -> Option<String> {
     let mut text = String::new();
     for part in parts {
-        if part.len() > TEXT_BYTES - text.len() || part.contains('\0') { return None; }
+        if part.contains('\0') { return None; }
         text.push_str(&part);
     }
     (!text.is_empty()).then_some(text)
@@ -102,7 +101,7 @@ pub fn bounded_text(parts: impl IntoIterator<Item = String>) -> Option<String> {
 pub fn selected_paths(paths: Vec<PathBuf>, purpose: FilePurpose) -> Option<Vec<PathBuf>> {
     if paths.len() != 1 { return None; }
     let path = &paths[0]; let value = path.to_str()?;
-    if !path.is_absolute() || value.is_empty() || value.len() > 4096 || value.chars().any(|c|
+    if !path.is_absolute() || value.chars().any(|c|
         c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) { return None; }
     if purpose == FilePurpose::ImageAttachment && crate::image_attachment::image_attachment_mime(value).is_none() { return None; }
     Some(paths)

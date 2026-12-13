@@ -9,7 +9,7 @@ use crate::{
     topbar::TabId,
     workspace_dock::{Axis, CLOSE_ALONG, CLOSE_CROSS, CloseTarget, Divider, Edge, Rect},
 };
-use pion_raytrace_lab::{glass_surface::ChatGlassSurface, ui_material::{UiLight, UiLightShape}};
+use pion_raytrace_lab::{glass_surface::ChatGlassSurface, scene::GLASS_FRONT_Z, ui_material::{UiLight, UiLightShape, corner_light_plane}};
 use pion_ui::animation::ScalarTransition;
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, rc::Rc};
 use gpui::{
@@ -25,7 +25,6 @@ pub(crate) const TERMINAL_PANE_KEYS: &str = "PionDockTerminal";
 const FULL: Rect = Rect { x: 0., y: 0., w: 1., h: 1. };
 const DIVIDER_RADIUS: f32 = 1.5;
 const CLOSE_ARROW_STROKE: f32 = 1.4;
-const CLOSE_ARROW_STANDOFF: f32 = 1.;
 // A small allowance for tessellation keeps the whole optical core in the opening.
 const CLOSE_ARROW_OPENING: f32 = CLOSE_ARROW_STROKE * 0.5 + 0.1;
 const CLOSE_ARROW_OUTLINE: f32 = 1.;
@@ -135,6 +134,7 @@ pub(crate) struct WorkspaceStyle {
 
 #[derive(Default)]
 pub(crate) struct PaneSurfaces {
+    pub metrics: crate::run_metrics::Summary,
     pub git: Option<Entity<GitPanel>>,
     pub terminal: Option<Entity<TerminalPane>>,
 }
@@ -201,7 +201,8 @@ pub(crate) fn workspace(
         if extension == px(0.) { panel = panel.children(header.take()); }
         let element = match tab {
             TabId::Chat => Some(content.clone().into_any_element()),
-            TabId::Memory | TabId::Status => Some(empty_page(tab, split, fg, forced, style.oneiron).into_any_element()),
+            TabId::Status => Some(surfaces.metrics.render(cx)),
+            TabId::Memory => Some(empty_page(tab, split, fg, forced, style.oneiron).into_any_element()),
             TabId::Projects => unreachable!("projects are shell chrome"),
             TabId::Review | TabId::Terminal | TabId::GitTree => surfaces.render(tab, style, cx),
         };
@@ -300,7 +301,6 @@ fn body() -> Div {
 fn empty_page(tab: TabId, split: bool, fg: Rgba, forced: bool, oneiron: bool) -> Div {
     let message = match tab {
         TabId::Memory => "暂无本地记忆。",
-        TabId::Status => "暂无本地状态记录。",
         _ => unreachable!(),
     };
     div().w_full().px(px(24.)).pt(px(if split { 14. } else { 24. })).flex().flex_col()
@@ -383,13 +383,21 @@ fn close_arrow_lights(index: usize, axis: Axis, [a, tip, b]: [Point<Pixels>; 3],
             center: [tip.x.into(), tip.y.into()],
             viewport: [viewport.width.into(), viewport.height.into()],
             color: [1., 0.035, 0.025],
-            power: 1.1,
-            // Seat the source just above the divider's real front. The shared
-            // high UI plane displaces its mirror far across a narrow bevel.
+            power: 0.275,
             shape: UiLightShape::MountedSegment { end: [end.x.into(), end.y.into()], stroke: CLOSE_ARROW_STROKE,
-                plane_z: pion_raytrace_lab::scene::GLASS_FRONT_Z + CLOSE_ARROW_STANDOFF / f32::from(viewport.height), clip: None },
+                plane_z: corner_light_plane(GLASS_FRONT_Z, viewport.height.into()), clip: None },
         }.clipped_to(clips[side])
     })
+}
+
+// Keep the whole stroke visible on the foreground, even with lamps disabled.
+// The optical core adds radiance under it; it never replaces the glyph.
+fn arrow_ink(mix: f32, ui_lights: bool) -> Rgba {
+    let idle = rgba(0xd4d4d484);
+    let mut ink = rgb(0xd4d4d4).blend(rgb(0xe02820).opacity(mix));
+    let peak = if ui_lights { 0.86 } else { 1. };
+    ink.a = idle.a + (peak - idle.a) * mix;
+    ink
 }
 
 fn close_button(axis: Axis, CloseTarget { tab, second, along }: CloseTarget, epoch: u64, style: WorkspaceStyle, dock: &DockHandle, lights: &DockCloseLights, cx: &mut Context<RootView>) -> Div {
@@ -436,14 +444,17 @@ fn close_button(axis: Axis, CloseTarget { tab, second, along }: CloseTarget, epo
             });
             let mix = lights.paint_arrow(index, source, hovered, reduced, now);
             if !forced && let Some(outline) = close_arrow_outline(points) {
-                window.paint_path(outline, rgba(0x000000ee));
+                window.paint_path(outline, rgba(0x000000ee).opacity(1. - 0.65 * mix));
             }
-            if ui_lights && mix == 1. { return; }
-            let radius = if forced && hovered { 1. } else { 0.625 };
-            let mut ink = if forced { rgb(0xffffff) } else { rgba(0xd4d4d484) };
-            // With no emitter to fill the opening, the ordinary glyph keeps its
-            // reversible hover feedback and remains visible at full gain.
-            ink.a = if ui_lights { ink.a * (1. - mix) } else { ink.a + (1. - ink.a) * mix };
+            if mix > 0. {
+                for (radius, gain) in [(3.25, 0.03), (2., 0.08)] {
+                    if let Some(path) = close_arrow_path(points, radius, None) {
+                        window.paint_path(path, rgb(0xff1008).opacity(gain * mix));
+                    }
+                }
+            }
+            let radius = if forced && hovered { 1. } else { 0.625 + 0.4 * mix };
+            let ink = if forced { rgb(0xffffff) } else { arrow_ink(mix, ui_lights) };
             if let Some(path) = close_arrow_path(points, radius, None) { window.paint_path(path, ink); }
         },
     ).absolute().inset_0().size_full())
@@ -560,7 +571,17 @@ mod fade_tests {
     }
 
     #[test]
-    fn arrow_mount_stays_one_logical_pixel_above_the_divider_at_each_scale() {
+    fn arrow_stroke_turns_red_instead_of_fading_into_the_emitter() {
+        for lamps in [false, true] {
+            let [idle, mid, lit] = [0., 0.5, 1.].map(|mix| arrow_ink(mix, lamps));
+            assert!(idle.a < mid.a && mid.a < lit.a && lit.a > 0.8);
+            assert!(idle.g > mid.g && mid.g > lit.g);
+            assert!((0.85..0.90).contains(&lit.r) && lit.g < 0.2 && lit.b < 0.2);
+        }
+    }
+
+    #[test]
+    fn arrow_uses_the_corner_light_plane_at_each_scale() {
         for height in [400., 800., 1600.] {
             let viewport = size(px(height * 1.5), px(height));
             let clip = bounds(point(px(0.), px(0.)), viewport);
@@ -568,8 +589,7 @@ mod fade_tests {
                 let points = close_arrow_points(point(px(100.), px(100.)), axis, false);
                 for light in close_arrow_lights(0, axis, points, viewport, clip).into_iter().flatten() {
                     let UiLightShape::MountedSegment { plane_z, .. } = light.shape else { panic!("mounted arrow"); };
-                    let rise = (plane_z - pion_raytrace_lab::scene::GLASS_FRONT_Z) * height;
-                    assert!((rise - CLOSE_ARROW_STANDOFF).abs() < 0.0001);
+                    assert_eq!(plane_z, corner_light_plane(GLASS_FRONT_Z, height));
                 }
             }
         }
@@ -620,7 +640,7 @@ mod fade_tests {
         let rising = paint(0.08, true);
         assert_eq!(rising, 0.5);
         let [a, b, ..] = lights.get();
-        assert_eq!([a, b].map(|arm| arm.unwrap().power), [0.55; 2]);
+        assert_eq!([a, b].map(|arm| arm.unwrap().power), [0.1375; 2]);
         // A late exit/re-entry uses the last painted mix, even if the old
         // curve would have finished by the time of this frame.
         assert_eq!(paint(1., false), rising);

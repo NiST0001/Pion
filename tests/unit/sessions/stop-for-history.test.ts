@@ -250,7 +250,7 @@ describe.each([
     if (state === 'pending') stopping.resolve()
     await original.settled
     expect(original.rejected).toHaveBeenCalledWith(expect.objectContaining({
-      message: state === 'pending' ? 'Agent process changed during SDK stop' : 'SDK stop failed'
+      closeUnknown: true, message: state === 'pending' ? 'Agent process changed during SDK stop' : 'SDK stop failed'
     }))
     expectClean(child)
     expectClean(nextChild)

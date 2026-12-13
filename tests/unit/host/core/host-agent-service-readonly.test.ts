@@ -19,7 +19,10 @@ it('rejects mutation before handlers and freezes read-only mode across external 
   try {
     service = await openAgentService(paths, () => {})
     paths.readOnly = false
-    expect(AGENT_READ_ONLY_METHODS).toHaveLength(8)
+    expect(AGENT_READ_ONLY_METHODS).toEqual([
+      'display.read', 'display.collections', 'control.status', 'session.list', 'session.state', 'session.entries',
+      'session.history.page', 'session.history.index', 'permission.pending', 'question.pending'
+    ])
     for (const method of AGENT_METHODS.filter(method => !(AGENT_READ_ONLY_METHODS as readonly string[]).includes(method))) {
       await expect(service.request({ kind: 'request', id: 1, method, params: null })).rejects.toThrow('Read-only')
     }

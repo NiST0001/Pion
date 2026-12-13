@@ -171,6 +171,8 @@ pub(super) struct ReviewView {
 }
 
 impl ReviewView {
+    pub(super) fn editing(&self) -> bool { self.editor.is_some() }
+
     pub(super) fn clear(&mut self) {
         self.feedback_incarnation = self.feedback_incarnation.wrapping_add(1);
         self.file = None;
@@ -296,7 +298,7 @@ pub(super) fn review_ink(palette: NativePalette, muted: bool) -> Rgba {
 }
 
 pub(super) fn actions() -> Div {
-    div().flex().flex_wrap().items_center().gap(px(5.)).min_w_0()
+    div().flex().flex_wrap().flex_none().items_center().gap(px(5.)).min_w_0()
 }
 
 pub(super) fn stack() -> Div {
@@ -388,6 +390,26 @@ impl GitPanel {
         panel_style::panel_feedback(b, id, self.review.feedback_incarnation, !disabled, selected, palette, window, cx)
     }
 
+    pub(super) fn publish_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        // A new status replaces the host's review receipts, even for the same path.
+        // Retain the navigation, then acquire that file's new preview.
+        let selected = self.review.file.take().filter(|f|
+            status.files.iter().any(|row| row.path == f.path && f.group.includes(row)));
+        let collapsed = std::mem::take(&mut self.review.collapsed);
+        let offset = self.review.tree_scroll.offset();
+        self.clear_review();
+        self.review.collapsed = collapsed;
+        self.review.tree_scroll.set_offset(offset);
+        self.status = Some(status);
+        self.notice = None;
+        if self.review.worktrees_open {
+            self.refresh.read_worktrees();
+        }
+        if let Some(file) = selected {
+            self.select_review_file(file.group, &file.path, file.side, cx);
+        }
+    }
+
     fn select_review_file(&mut self, group: Group, path: &str, side: Option<&'static str>, cx: &mut Context<Self>) {
         let valid_path = if group == Group::Conflict { git_conflict_path(path) } else { relative(path) };
         if self.confirmation.is_some() || self.switch_proposal.is_some() || !self.review_ready() || !valid_path {
@@ -408,6 +430,8 @@ impl GitPanel {
         self.selected_lines.clear();
         self.review.diff_scroll.set_offset(Default::default());
         self.changed(cx);
+        if side.is_some() { self.read_review_diff(cx); }
+        else { self.read_review_conflict(cx); }
     }
 
     fn read_review_diff(&mut self, cx: &mut Context<Self>) {
@@ -463,6 +487,7 @@ impl GitPanel {
             }
         });
         input.focus_handle(cx).focus(window, cx);
+        self.refresh.invalidate();
         self.review.editor = Some(ConflictEditor { path: path.to_owned(), input, _subscription: subscription });
         self.changed(cx);
     }
@@ -530,7 +555,7 @@ impl GitPanel {
         self.resolve_args(path, strategy, content.as_deref()).as_ref() == Some(args)
     }
 
-    pub(super) fn receive_conflict_write(&mut self, operation: &str, value: &Value, error: bool, cx: &mut Context<Self>) {
+    pub(super) fn receive_conflict_write(&mut self, operation: &str, value: &Value, error: bool) {
         if !error && operation == "resolveConflict"
             && value["outcome"] == "temporary-cleanup-unconfirmed"
             && value.get("changed").is_some_and(Value::is_null) && value["refreshRequired"] == true {
@@ -550,13 +575,12 @@ impl GitPanel {
             (_, Some(false)) => "Git 操作已完成，未观察到状态变化。",
             _ => "Git 操作已完成，请查看刷新后的状态。",
         }.into());
-        if changed.is_some() && !self.request("status", json!({}), cx) { self.notice = Some("请显式刷新 Git 状态。"); }
     }
 
     pub(super) fn review_workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let s = self.status.as_ref()?;
         let muted = review_ink(self.palette, true);
-        let mut body = div().flex().flex_col().gap(px(9.)).min_w_0();
+        let mut body = div().flex().flex_col().flex_none().gap(px(9.)).min_w_0();
         let conflict = s.files.iter().any(|file| file.conflicted);
         let operation = s.operation.as_deref().filter(|op| *op != "none");
         let branch = match (s.branch.as_deref(), s.head.as_deref()) {
@@ -565,11 +589,18 @@ impl GitPanel {
             (None, Some(h)) => format!("游离 HEAD {h} · {} 个变更文件", s.total_files),
             (None, None) => format!("HEAD 尚无提交 · {} 个变更文件", s.total_files),
         };
-        body = body.child(self.review_card(cx).child(title(branch)).child(div().text_color(muted).child(format!("{:?}", s.root))));
+        let mut summary = actions().child(title(branch));
+        if !s.files.is_empty() && let Some((added, deleted)) = s.files.iter().try_fold((0, 0), |(a, d), file|
+            Some((a + file.additions?, d + file.deletions?)))
+        {
+            summary = summary.child(line_totals(self.palette, added, deleted));
+        }
+        body = body.child(self.review_card(cx).child(summary)
+            .child(div().min_w_0().truncate().text_color(muted).child(s.root.clone())));
         if s.truncated {
             body = body.child(format!("文件列表已截断 · 显示 {} / {} · 只读", s.files.len(), s.total_files));
         } else if !s.mutations_enabled && operation.is_none() && !conflict {
-            body = body.child("当前仓库写入门未就绪 · 只读");
+            body = body.child("当前仓库为只读模式。");
         }
         if operation.is_some() || conflict {
             body = body.child(self.review_operation(s, conflict, window, cx));
@@ -598,8 +629,9 @@ impl GitPanel {
             .overflow_y_scroll().track_scroll(&self.review.tree_scroll);
         for group in Group::ALL {
             let mut files: Vec<_> = s.files.iter().filter(|file| group.includes(file)).collect();
+            if files.is_empty() { continue; }
             files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-            list = list.child(div().px_2().py_1().text_color(muted).font_weight(FontWeight::SEMIBOLD)
+            list = list.child(div().flex_none().px_2().py_1().text_color(muted).font_weight(FontWeight::SEMIBOLD)
                 .child(format!("{} · {}", group.label(), files.len())));
             for row in tree_rows(&files, group, &self.review.collapsed) {
                 let (depth, item) = match row {
@@ -624,7 +656,7 @@ impl GitPanel {
                         (depth, b)
                     }
                 };
-                list = list.child(div().pl(px(7. * depth as f32)).min_w_0().w_full()
+                list = list.child(div().pl(px(7. * depth as f32)).min_w_0().w_full().flex_none()
                     .child(item.w_full().justify_start().gap(px(6.)).overflow_hidden()));
             }
         }
@@ -636,7 +668,7 @@ impl GitPanel {
         let choice = self.review.file.as_ref()?;
         let file = s.files.iter().find(|row| row.path == choice.path && choice.group.includes(row))?;
         let mut card = self.review_card(cx).child(title(format!("{} · {}", choice.group.label(), kind_label(&file.kind))))
-            .child(div().text_color(muted).child(format!("{:?}", file.path)));
+            .child(div().text_color(muted).child(file.path.escape_debug().to_string()));
         let mut file_bar = actions();
         if file.conflicted && choice.side.is_some() {
             let path = file.path.clone();
@@ -670,12 +702,16 @@ impl GitPanel {
         let diff = self.diff.as_ref().or_else(|| self.review.retained_diff());
         if choice.side.is_some() {
             file_bar = file_bar.child(self.review_button("review-read-diff",
-                if diff.is_some() { "重新读取差异" } else { "读取差异" }, false, false,
+                "刷新差异", false, false,
                 window, cx, |this, _, cx| this.read_review_diff(cx)));
         }
         card = card.child(file_bar);
         if let Some(d) = diff {
-            card = card.child(self.review_rule()).child(self.review_diff(s, d, window, cx));
+            let added = d.lines.iter().filter(|l| l.kind == "add").count();
+            let deleted = d.lines.iter().filter(|l| l.kind == "delete").count();
+            card = card.child(self.review_rule())
+                .when(!d.binary && !d.truncated, |card| card.child(line_totals(self.palette, added as u64, deleted as u64)))
+                .child(self.review_diff(s, d, window, cx));
         }
         Some(card)
     }
@@ -705,9 +741,8 @@ impl GitPanel {
         let editor = self.review.editor.as_ref().filter(|editor| editor.path == path);
         let mut body = div().min_w_0().flex().flex_col().gap(px(7.));
         if editor.is_none() {
-            body = body.child(actions().child(self.review_button("review-read-conflict", if current.is_some() {
-                "重新读取冲突"
-            } else { "读取冲突各侧" }, false, false, window, cx, |this, _, cx| this.read_review_conflict(cx))));
+            body = body.child(actions().child(self.review_button("review-read-conflict",
+                "刷新冲突", false, false, window, cx, |this, _, cx| this.read_review_conflict(cx))));
         }
         let Some(conflict) = current else { return body; };
         if !conflict.can_choose_side() {
@@ -758,7 +793,7 @@ impl GitPanel {
         let editor_path = editor.path.clone();
         let mut body = div().min_w_0().flex().flex_col().gap(px(5.))
             .child(title("手动解决内容"));
-        body = if self.pending.is_some() {
+        body = if self.pending.as_ref().is_some_and(|r| !super::history_request(r)) {
             body.child(self.conflict_preview("review-waiting-draft", Some(&text), "空文件"))
         } else {
             body.child(panel_style::raised(InputBase::new("review-conflict-editor").w_full().p_2(), self.palette, colors.surface, 8., cx)
@@ -771,7 +806,7 @@ impl GitPanel {
             false, window, cx, move |this, window, cx| this.review_proposal(window, cx,
                 |this, cx| this.propose_resolve(&editor_path, Resolution::Content, cx))))
             .child(self.review_button("review-cancel-content", "放弃本地编辑", false, false, window, cx,
-                |this, _, cx| { this.review.editor = None; this.changed(cx); })))
+                |this, _, cx| { this.review.editor = None; this.refresh.invalidate(); this.changed(cx); })))
     }
 
     fn conflict_preview(&self, id: &'static str, value: Option<&str>, missing: &'static str) -> Div {
@@ -847,12 +882,16 @@ impl GitPanel {
         } else if !d.truncated {
             body = body.child(div().text_color(muted).child("此差异仅供查看；整块和行操作未启用。"));
         }
-        let mut list = div().id("review-diff-rows").max_h(px(360.)).min_w_0().overflow_y_scroll()
+        // Only the viewport is capped. A wrapped change owns its entire measured height.
+        let mut list = div().id("review-diff-rows").w_full().flex_none().max_h(px(360.)).min_w_0().overflow_y_scroll()
             .track_scroll(&self.review.diff_scroll).flex().flex_col().gap(px(1.));
-        list = list.child(div().text_color(muted).text_size(px(11.)).child("旧行 / 新行"));
+        list = list.child(div().flex_none().text_color(muted).text_size(px(11.)).child("旧行 / 新行"));
+        let largest = d.lines.iter().filter_map(|line| line.old_line.max(line.new_line)).max().unwrap_or(0);
+        let gutter_width = px((number(Some(largest)).len() as f32 * 8. + 4.).max(40.));
+        let code = |line| self.review_code(line, gutter_width);
         for (index, line) in d.lines.iter().enumerate() {
             if hunk_header(d, index) {
-                let mut header = div().child(self.review_rule()).child(self.review_code(line));
+                let mut header = div().w_full().flex_none().flex().flex_col().child(self.review_rule()).child(code(line));
                 if pick && d.lines[index + 1..].iter().take_while(|l| l.hunk_id == line.hunk_id).any(change_line) {
                     let mut bar = actions();
                     for &(action, _, whole) in changes {
@@ -871,16 +910,16 @@ impl GitPanel {
                     if line.kind == "add" { "新增" } else { "删除" }, number(line.old_line), number(line.new_line));
                 list = list.child(self.review_control(format!("review-line/{id}"), label, false, selected, window, cx,
                     move |this, _, cx| { if !this.selected_lines.remove(&id) { this.selected_lines.insert(id.clone()); } this.changed(cx); })
-                    .aria_selected(selected).w_full().h_auto().min_h(px(23.)).p(px(0.)).justify_start()
-                    .child(self.review_code(line)));
+                    .aria_selected(selected).w_full().h_auto().flex_none().min_h(px(24.)).p(px(0.)).justify_start().whitespace_normal()
+                    .child(code(line)));
             } else {
-                list = list.child(self.review_code(line));
+                list = list.child(code(line));
             }
         }
         body.child(list)
     }
 
-    fn review_code(&self, line: &DiffLine) -> Div {
+    fn review_code(&self, line: &DiffLine, gutter_width: gpui::Pixels) -> Div {
         let muted = review_ink(self.palette, true);
         let (color, sign) = match line.kind.as_str() {
             "add" => (diff_color(self.palette, true), "+"),
@@ -888,9 +927,9 @@ impl GitPanel {
             "meta" => (muted, ""),
             _ => (review_ink(self.palette, false), " "),
         };
-        let gutter = |n| div().flex_none().w(px(40.)).text_color(muted).child(number(n));
-        div().w_full().min_w_0().flex().items_start().px(px(4.)).py(px(2.))
-            .font_family("monospace").text_size(px(12.)).line_height(px(18.))
+        let gutter = |n| div().flex_none().w(gutter_width).text_right().pr(px(4.)).text_color(muted).child(number(n));
+        div().w_full().min_w_0().flex_none().flex().items_start().px(px(4.)).py(px(2.))
+            .font_family("monospace").text_size(px(13.)).line_height(px(20.))
             .child(gutter(line.old_line)).child(gutter(line.new_line))
             .child(div().w(px(14.)).flex_none().text_color(color).child(sign))
             .child(div().min_w_0().flex_1().whitespace_normal().text_color(color).child(line.text.clone()))
@@ -923,6 +962,12 @@ impl GitPanel {
     }
 }
 
+fn line_totals(palette: NativePalette, added: u64, deleted: u64) -> Div {
+    actions().font_family("monospace").font_weight(FontWeight::SEMIBOLD)
+        .child(div().text_color(diff_color(palette, true)).child(format!("+{added}")))
+        .child(div().text_color(diff_color(palette, false)).child(format!("−{deleted}")))
+}
+
 fn number(value: Option<u64>) -> String { value.map(|n| n.to_string()).unwrap_or_default() }
 
 fn diff_color(palette: NativePalette, added: bool) -> Rgba {
@@ -938,3 +983,6 @@ fn diff_color(palette: NativePalette, added: bool) -> Rgba {
 #[cfg(test)]
 #[path = "review_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "refresh_tests.rs"]
+mod refresh_tests;

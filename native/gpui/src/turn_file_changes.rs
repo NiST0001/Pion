@@ -50,7 +50,7 @@ struct FileChangeReceipt {
 }
 
 fn sdk_id(value: &Value) -> Option<&str> {
-    value.as_str().filter(|id| !id.is_empty() && !id.contains('\0') && id.encode_utf16().count() <= 512)
+    value.as_str().filter(|id| !id.is_empty() && !id.contains('\0'))
 }
 
 fn text_path(path: &str) -> bool {
@@ -74,14 +74,14 @@ fn read_change(message: &Value) -> Option<FileChangeReceipt> {
     if change["version"].as_u64() != Some(1) { return None; }
     let call_id = sdk_id(&message["toolCallId"])?;
     let user = sdk_id(&change["userEntryId"])?;
-    let path = change["path"].as_str().filter(|path| !path.trim().is_empty() && path.len() <= 256
+    let path = change["path"].as_str().filter(|path| !path.trim().is_empty()
         && !path.chars().any(char::is_control) && text_path(path))?;
     let kind = FileChangeKind::parse(change["kind"].as_str()?)?;
     let count = |key: &str| usize::try_from(change[key].as_u64().filter(|n| *n <= 9_007_199_254_740_991)?).ok();
     let additions = count("additions")?;
     let deletions = count("deletions")?;
     let omitted_lines = count("omittedLines")?;
-    let diff = change["diff"].as_str().filter(|diff| diff.len() <= 4096 && !diff.contains('\0'))?;
+    let diff = change["diff"].as_str().filter(|diff| !diff.contains('\0'))?;
     if change["binary"].as_bool() == Some(true) { return None; }
     let preview: Arc<str> = match kind {
         FileChangeKind::Write => {
@@ -114,12 +114,12 @@ fn read_change(message: &Value) -> Option<FileChangeReceipt> {
 
 /// Use physical branch slots in their accepted order. Both ends of the call
 /// must be loaded under the same real user; duplicates poison that call ID.
-fn history_file_changes(entries: &[Value]) -> Vec<FileChangeReceipt> {
+fn history_file_changes<'a>(entries: impl Iterator<Item = &'a Value>) -> Vec<FileChangeReceipt> {
     let mut calls = BTreeMap::new();
     let mut results = BTreeMap::new();
     let mut user = None;
     let mut group = 0usize;
-    for (position, entry) in entries.iter().enumerate() {
+    for (position, entry) in entries.enumerate() {
         if matches!(entry["type"].as_str(), Some("compaction" | "branch_summary")) { group += 1; }
         if entry["type"] != "message" { continue; }
         let message = &entry["message"];
@@ -170,8 +170,8 @@ pub struct HistoryTurnFileChanges {
     pub files: Vec<ChangedFile>,
 }
 
-pub(crate) fn project_history_turns(raw: &[Value], rows: &[Entry], complete_tail: bool) -> Vec<HistoryTurnFileChanges> {
-    let captures = history_file_changes(raw);
+pub(crate) fn project_history_turns<'a>(raw: impl Iterator<Item = &'a Value> + Clone, rows: &[Entry], complete_tail: bool) -> Vec<HistoryTurnFileChanges> {
+    let captures = history_file_changes(raw.clone());
     let mut by_user = BTreeMap::<&str, Vec<_>>::new();
     for change in &captures { by_user.entry(&change.user_entry_id).or_default().push(change); }
     let visible: BTreeMap<_, _> = rows.iter().filter_map(|row| match &row.id {
@@ -253,13 +253,25 @@ mod tests {
     }
 
     #[test]
+    fn complete_change_keeps_long_paths_ids_and_text() {
+        let mut raw = fixture();
+        let message = &mut raw[4]["message"];
+        message["toolCallId"] = json!("c".repeat(513));
+        message["_pionFileChange"]["path"] = json!(format!("{}file.txt", "dir/".repeat(120)));
+        let body = "界 ".repeat(50_000);
+        message["_pionFileChange"]["diff"] = json!(format!("+1 {body}"));
+        let receipt = read_change(message).unwrap();
+        assert_eq!(receipt.operation.preview.as_deref(), Some(body.as_str()));
+    }
+
+    #[test]
     fn tracks_call_order_and_independent_preview_loss() {
         let raw = fixture();
         let rows = [("u", Role::User), ("a", Role::Assistant)].map(|(id, role)| Entry {
             id: EntryId::Sdk(id.into()), role, text: String::new(), final_body: true, truncated: false,
         });
-        assert!(project_history_turns(&raw, &rows, false).is_empty());
-        let turns = project_history_turns(&raw, &rows, true);
+        assert!(project_history_turns(raw.iter(), &rows, false).is_empty());
+        let turns = project_history_turns(raw.iter(), &rows, true);
         assert_eq!(turns.len(), 1);
         assert!(!turns[0].closed_by_user);
         let files = &turns[0].files;
@@ -274,12 +286,12 @@ mod tests {
     #[test]
     fn rejects_orphan_cross_turn_duplicate_and_unconfirmed_results() {
         let mut raw = fixture();
-        assert!(history_file_changes(&raw[1..]).is_empty());
+        assert!(history_file_changes(raw[1..].iter()).is_empty());
         raw[2]["message"]["isError"] = Value::Null;
         let mut duplicate = raw[3].clone();
         duplicate["id"] = json!("duplicate");
         raw.push(duplicate);
         raw[4]["message"]["_pionFileChange"]["userEntryId"] = json!("off-branch");
-        assert!(history_file_changes(&raw).is_empty());
+        assert!(history_file_changes(raw.iter()).is_empty());
     }
 }

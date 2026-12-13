@@ -345,6 +345,48 @@ fn complete_transfer_keeps_live_output_arriving_between_chunks() {
 }
 
 #[test]
+fn live_probes_pack_by_wire_bytes_and_skip_only_the_oversized_id() {
+    let mut h = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    let events = (0..=300).map(|i| {
+        let token = if i == 300 { "\n".repeat(530_000) } else { format!("{i}:{}", "界".repeat(100)) };
+        json!({"type":"message_start","message":{"role":"assistant","content":"live",
+            "_pionLiveMessageId":format!("m{i}"),"_pionEntryInputId":token}})
+    }).collect();
+    h.domain_state(1, 1, &state(1, Value::Array(events))).unwrap();
+    let request = h.begin(HistoryAction::Latest, 1).unwrap();
+    let probes = request.params["liveProbes"].as_array().unwrap();
+    assert_eq!(probes.len(), 300);
+    assert_eq!(probes[0], format!("input:299:{}", "界".repeat(100)));
+    assert_eq!(h.pending_probes.as_ref().unwrap().inputs.len(), 300);
+    assert!(request_headroom(request.method, &request.params) > 0);
+    assert!(!h.receive_preserving(transfer_page(&request, 0, 1, 2, json!([])), None));
+    let next = h.load_continuation(2).unwrap();
+    assert_eq!(next.params["liveProbes"], json!([]));
+}
+
+#[test]
+fn frozen_transfer_packs_remaining_probes_on_the_next_page() {
+    let mut h = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    let events = ["a", "b"].map(|token| json!({"type":"message_start","message":{"role":"assistant",
+        "content":"live","_pionLiveMessageId":token,"_pionEntryInputId":token.repeat(600_000)}}));
+    h.domain_state(1, 1, &state(1, json!(events))).unwrap();
+    let mut request = h.begin(HistoryAction::Latest, 1).unwrap();
+    for (i, token) in ["b", "a"].into_iter().enumerate() {
+        let probes = request.params["liveProbes"].as_array().unwrap();
+        assert_eq!(probes.len(), 1);
+        assert_eq!(probes[0].as_str().unwrap(), format!("input:{}", token.repeat(600_000)));
+        let offset = i as u64;
+        assert!(!h.receive_preserving(transfer_page(&request, offset, offset + 1, 3, json!([])), None));
+        request = h.load_continuation(offset + 2).unwrap();
+    }
+    assert_eq!(request.params["liveProbes"], json!([]));
+}
+
+#[test]
 fn complete_evidence_keeps_each_pages_probes_and_checks_current_claims() {
     let mut h = HistoryLive::new(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),

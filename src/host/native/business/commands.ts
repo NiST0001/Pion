@@ -1,6 +1,6 @@
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 import type { SessionCommandInfo, SessionCommandTarget, PiChangelog } from '../../../shared/slash-command-protocol'
-import { isRetiredSlashCommand, RETIRED_SLASH_COMMAND_NOTICE } from '../../../shared/slash-commands'
+import { isDesktopInspection, isPiRuntimeCommand, requiresDesktopConfirmation, type PiRuntimeCommand, isRetiredSlashCommand, RETIRED_SLASH_COMMAND_NOTICE } from '../../../shared/slash-commands'
 import { NATIVE_P4_COMMAND_NAVIGATION as NAVIGATION, NATIVE_P4_COMMAND_OPERATIONS, nativeP4CommandCatalog, parseNativeP4CommandArgs, parseNativeP4Slash,
   sameNativeP4CommandScope, type NativeCommandChangelog, type NativeP4CommandScope, type NativeP4CommandResult } from '../../../shared/desktop-protocol/native-p4-commands'
 
@@ -10,6 +10,7 @@ import { NATIVE_P4_COMMAND_NAVIGATION as NAVIGATION, NATIVE_P4_COMMAND_OPERATION
 export interface NativeP4CommandLease {
   scope: NativeP4CommandScope
   statusText: string
+  runDesktop?(name: PiRuntimeCommand, argument: string, assertCurrent: () => void): Promise<string>
   assertCurrent(): void
   /** Must check real prompt/steer/abort/completion/checkpoint and queue pending. */
   assertIdle(ownControl?: boolean): void
@@ -22,6 +23,7 @@ export interface NativeP4CommandsPorts {
   /** Explicit existing-client metadata RPCs only; constructors/list stay cache-only. */
   prepareExisting?(context: NativeBusinessContext): Promise<NativeP4CommandLease | null>
   clipboardAvailable?: boolean
+  importSession?(path: string, context: NativeBusinessContext): Promise<string>
   readChangelog?(context: NativeBusinessContext): Promise<PiChangelog>
   executeDesktopCommand(rawSlash: string, lease: NativeP4CommandLease, context: NativeBusinessContext): Promise<string>
 }
@@ -60,6 +62,10 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
     const execute = async () => {
       check()
       let result: string
+      if (isPiRuntimeCommand(name)) {
+        if (!lease.runDesktop) throw new Error('Desktop runtime unavailable')
+        return lease.runDesktop(name, argument, context.assertCurrent)
+      }
       switch (name) {
         case 'session': {
           const info = await bridge.getSessionCommandInfo(target, context.ownerId, check)
@@ -84,7 +90,7 @@ export function createNativeP4DesktopCommandExecutor(bridge: NativeP4CommandBrid
       if (name === 'session' || name === 'name' && !argument) check()
       return result
     }
-    return name === 'session' || name === 'name' && !argument ? execute() : bridge.withSessionOperation(execute)
+    return name === 'session' || name === 'name' && !argument || isDesktopInspection(name, argument) ? execute() : bridge.withSessionOperation(execute)
   }
 }
 
@@ -98,6 +104,7 @@ export async function executeNativeP4ComposerCommand(ports: NativeP4CommandsPort
   const parsed = parseNativeP4Slash(rawSlash)
   if (!parsed) return null
   context.assertCurrent()
+  if (requiresDesktopConfirmation(parsed.name, parsed.argument)) return unavailable()
   let lease = parsed.name === 'changelog' || NAVIGATION[parsed.name] ? null : ports.captureExisting(context)
   // A real Send is the explicit preparation intent. Pure local/status commands
   // remain cache-only; unknown resources never prepare or connect a backend.
@@ -123,7 +130,7 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
   }
   const catalog = () => nativeP4CommandCatalog({ clipboardAvailable: ports.clipboardAvailable })
   return {
-    domain: 'commands', operations: NATIVE_P4_COMMAND_OPERATIONS, parse: parseNativeP4CommandArgs,
+    domain: 'commands', operations: NATIVE_P4_COMMAND_OPERATIONS,
     retire() { retired = true },
     async shutdown() { await Promise.allSettled([...pending]) },
     async execute(operation, raw, context): Promise<NativeP4CommandResult> {
@@ -143,11 +150,35 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
           && target.sessionId === lease.scope.sessionId && target.selectionRevision === lease.scope.selectionRevision ? { ...lease.scope } : undefined
         return { ...display('核心命令由原生消费；资源命令继续交 SDK。', scope), commands: catalog() }
       }
-      if (isRetiredSlashCommand(args.rawSlash!)) return retiredCommand()
-      const parsed = parseNativeP4Slash(args.rawSlash!)!
+      const parsed = args.command
+      if (!parsed) return retiredCommand()
       const entry = catalog().find(c => c.name === parsed.name)!
       if (parsed.name === 'copy' && ports.clipboardAvailable === false) return { status: 'unsupported', text: '当前宿主未提供系统剪贴板端口。' }
       if (entry.availability === 'unsupported') return { status: 'unsupported', text: `/${entry.name} 原生入口待接入；原草稿与附件保留。` }
+      if (/[\r\n\u2028\u2029\0]/.test(args.rawSlash!)) return unavailable()
+      if (isPiRuntimeCommand(parsed.name) || parsed.name === 'import') {
+        const { name, argument } = parsed
+        if (['reload', 'share'].includes(name) && argument) return unavailable()
+        if (requiresDesktopConfirmation(name, argument) && !args.confirmed) return unavailable()
+        const reading = isDesktopInspection(name, argument)
+        if (!reading && mutation) throw new Error('Command still pending')
+        const invoke = async () => {
+          const owner = { ...context, assertCurrent: check }
+          if (name === 'import') {
+            if (!ports.importSession || !argument) return unavailable()
+            return display(await ports.importSession(argument, owner))
+          }
+          const lease = await ports.prepareExisting?.(owner)
+          check()
+          if (!lease || (args.scope && !sameNativeP4CommandScope(args.scope, lease.scope))) return unavailable()
+          lease.assertCurrent()
+          return display(await ports.executeDesktopCommand(args.rawSlash!, lease, owner))
+        }
+        const work = track(invoke())
+        if (reading) return work
+        mutation = work
+        try { return await work } finally { if (mutation === work) mutation = undefined }
+      }
       if (!['name', 'compact', 'export', 'model', 'thinking', 'login', 'logout', 'plan', 'yolo'].includes(parsed.name) && parsed.argument) return display('此命令无需参数；原草稿与附件保留。')
       const navigation = NAVIGATION[parsed.name]
       if (navigation) {

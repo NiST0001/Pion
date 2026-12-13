@@ -75,7 +75,7 @@ describe('native exact existing backend controls with another active backend', (
     expect(h.b.client.getState).not.toHaveBeenCalled()
   })
 
-  it.each(['client', 'owner', 'pool', 'path', 'quarantine'] as const)('rejects late state after %s retirement', async change => {
+  it.each(['client', 'owner', 'pool', 'path', 'producer'] as const)('rejects late state after %s retirement', async change => {
     const h = harness(), wait = deferred<typeof h.a.state>()
     h.a.client.getState.mockReturnValueOnce(wait.promise)
     const pending = h.bridge.getNativeConversationState(h.a.target)
@@ -83,7 +83,7 @@ describe('native exact existing backend controls with another active backend', (
     if (change === 'owner') h.bridge.win = { ...h.bridge.win }
     if (change === 'pool') h.bridge.backendPool = new BackendPool()
     if (change === 'path') h.a.backend.sessionPath = '/fixture/changed.jsonl'
-    if (change === 'quarantine') h.bridge.quarantinedSessionPaths = new Set([h.a.target.sessionPath])
+    if (change === 'producer') h.a.backend.liveState.backendId = 'replacement'
     wait.resolve(h.a.state)
     expect(await pending).toBeNull()
   })
@@ -137,7 +137,6 @@ describe('native exact existing backend controls with another active backend', (
   it('allows explicit Stop without a display pre-read or ordinary failure quarantine', async () => {
     const h = harness()
     h.a.client.getState.mockRejectedValue(new Error('display read failed'))
-    h.bridge.quarantinedSessionPaths = new Set([h.a.target.sessionPath])
     ;(h.a.backend as any).historyStopFailed = true
     await h.bridge.abortNativeConversation(h.a.target)
     expect(h.a.client.abort).toHaveBeenCalledTimes(1)
@@ -196,11 +195,11 @@ describe('native exact existing backend controls with another active backend', (
     wait.resolve()
   })
 
-  it('keeps an unsent item if its runtime becomes quarantined during state admission', async () => {
+  it('keeps an unsent item if its client changes during state admission', async () => {
     const h = harness(), { request, run } = h.queue(), wait = deferred<typeof h.a.state>()
     h.a.client.getState.mockReturnValueOnce(wait.promise)
     const pending = h.bridge.sendQueuedMessage(request, 1)
-    h.bridge.quarantinedSessionPaths = new Set([h.a.target.sessionPath])
+    h.a.backend.client = { ...h.a.client }
     wait.resolve(h.a.state)
     await expect(pending).rejects.toThrow()
     expect(h.a.backend.localFollowUps.map(item => item.runId)).toEqual([run.id])

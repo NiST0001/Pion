@@ -2,7 +2,7 @@ import type { ProjectStore } from '../../../main/projects'
 import { parseGitWorktrees, type ProjectWorktreeRegistry } from '../../../main/git'
 import { runGitBuffer } from '../../../main/git/process'
 import {
-  parseNativeWorkspaceParams,
+  validateNativeWorkspaceParams,
   type NativeWorkspaceMethod,
   type NativeWorkspaceParameters,
   type NativeWorkspaceResponses
@@ -72,10 +72,10 @@ export async function readCatalogWorktrees(
 export function createNativeWorkspaceService({ projects }: NativeWorkspaceDependencies) {
   return {
     async request<M extends WorkspaceLookupMethod>(
-      method: M, rawParams: unknown, assertCurrent: NativeWorkspaceAssertCurrent
+      method: M, input: unknown, assertCurrent: NativeWorkspaceAssertCurrent
     ): Promise<NativeWorkspaceResponses[M]> {
       assertCurrent()
-      const params = parseNativeWorkspaceParams(method, rawParams)
+      const params = validateNativeWorkspaceParams(method, input)
       let response: NativeWorkspaceResponses[WorkspaceLookupMethod]
       if (method === 'project.list') {
         const records = await owned(assertCurrent, () => projects.listGrouped())

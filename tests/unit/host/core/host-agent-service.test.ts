@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import * as gitProcess from '../../../../src/main/git/process'
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { devNull, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { openAgentService } from '../../../../src/host/agent-service'
@@ -10,7 +10,7 @@ import type { CapabilitySettingsSnapshot } from '../../../../src/shared/capabili
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { GitService } from '../../../../src/main/git-service'
 import { VerificationService } from '../../../../src/main/verification'
-import { RunStore } from '../../../../src/main/run-store'
+import { EMPTY_TOKEN_USAGE, RunStore } from '../../../../src/main/run-store'
 import { IPC_EVENTS } from '../../../../src/shared/ipc'
 import type { HostEventSink } from '../../../../src/host/event-sink'
 import { NativeAttachmentPreviewService } from '../../../../src/host/native/media/attachment-preview'
@@ -48,7 +48,7 @@ it('reports cached status without opening SDK or taking a profile-wide lease', a
   } finally { await service.shutdown().catch(() => {}) }
 })
 
-it('keeps SDK events while omitting unused native tree and run push channels', async () => {
+it('keeps SDK events and publishes only the active metric sample on a run push', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pion-native-event-channels-')); roots.push(root)
   const bind = AgentBridge.prototype.bind
   let surface: Parameters<AgentBridge['bind']>[0] | undefined
@@ -66,6 +66,14 @@ it('keeps SDK events while omitting unused native tree and run push channels', a
       surface!.webContents.send(channel, { unused: 'fixture' })
     }
     expect(publish).not.toHaveBeenCalled()
+    const sample = { cwd: root, sessionId: 's', sessionPath: join(root, 's.jsonl'), backendId: '00000000-0000-4000-8000-000000000001', sample: 1,
+      state: 'running', count: 1, current: EMPTY_TOKEN_USAGE, total: EMPTY_TOKEN_USAGE,
+      tools: 0, compactions: 0, durationMs: undefined } as const
+    const metrics = vi.spyOn(AgentBridge.prototype, 'activeNativeMetrics').mockReturnValue(sample)
+    try {
+      surface!.webContents.send(IPC_EVENTS.AgentRunTelemetry, { runs: [{ prompt: 'private' }] })
+      expect(publish.mock.calls).toEqual([[IPC_EVENTS.AgentRunTelemetry, sample]])
+    } finally { metrics.mockRestore() }
     surface!.webContents.send(IPC_EVENTS.AgentEvent, { type: 'agent_start' })
     expect(publish).toHaveBeenCalledWith(IPC_EVENTS.AgentEvent, { type: 'agent_start' })
     await expect(lstat(join(root, 'unopened-sdk'))).rejects.toMatchObject({ code: 'ENOENT' })
@@ -244,8 +252,8 @@ it.each(['send', 'queue'] as const)('preserves resolved %s acceptance during own
   const spies = [
     vi.spyOn(nativeConversation, 'createNativeConversationService').mockImplementation(deps => {
       const conversation = create(deps)
-      return { ...conversation, request: async (...args) => {
-        const value = await conversation.request(...args); receipts.push(value); return value
+      return { ...conversation, requestParsed: async (...args) => {
+        const value = await conversation.requestParsed(...args); receipts.push(value); return value
       } }
     }),
     vi.spyOn(AgentBridge.prototype, 'start').mockResolvedValue(),
@@ -332,6 +340,10 @@ it('routes domain calls and fences all domain event sinks on retirement', async 
   const sinks: HostEventSink[] = []
   const gitBind = GitService.prototype.bind, verificationBind = VerificationService.prototype.bind
   const spies = [
+    vi.spyOn(gitProcess, 'runGitText').mockImplementation(async (cwd, args) =>
+      args[1] === '--show-toplevel' ? cwd : join(cwd, '.git', args[2])),
+    vi.spyOn(gitProcess, 'runGitBuffer').mockImplementation(async (_cwd, args) =>
+      Buffer.from(args[0] === 'status' ? '# branch.oid (initial)\0# branch.head main\0' : '')),
     vi.spyOn(GitService.prototype, 'bind').mockImplementation(function (this: GitService, sink) { sinks.push(sink); gitBind.call(this, sink) }),
     vi.spyOn(VerificationService.prototype, 'bind').mockImplementation(function (this: VerificationService, sink) { sinks.push(sink); verificationBind.call(this, sink) })
   ]
@@ -343,8 +355,7 @@ it('routes domain calls and fences all domain event sinks on retirement', async 
       service.request({ kind: 'request', id: 1, method, params })
     const cwd = join(root, 'repo')
     await mkdir(cwd)
-    execFileSync('git', ['init', '-q'], { cwd, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull } })
-    await request('git.status', { cwd })
+    expect(await request('git.status', { cwd })).toMatchObject({ root: cwd, branch: 'main', files: [] })
     await request('verification.discover', { cwd, force: true })
     expect(await request('verification.list', null)).toEqual([])
     expect(sinks).toHaveLength(2)
@@ -440,10 +451,12 @@ it('completes shutdown after a settled shared-service save failure', async () =>
 })
 
 it.each([
-  ['git.status', { cwd: '/repo', extra: true }],
-  ['verification.start', { cwd: '/repo', options: { command: 'rm' } }]
-])('accepts unknown domain parameter keys (%s)', (method, params) => {
-  expect(parseAgentRequest(JSON.stringify({ kind: 'request', id: 1, method, params })).params).toEqual(params)
+  ['git.status', { cwd: '/repo', extra: true }, { cwd: '/repo' }],
+  ['verification.start', { cwd: '/repo', options: { command: 'rm' } }, { cwd: '/repo', options: {} }],
+  ['question.resolve', { requestId: 'r', response: { value: 'yes', path: '/other' } }, { requestId: 'r', response: { value: 'yes' } }],
+  ['permission.resolve', { requestId: 'r', resolution: 'deny', remember: true }, { requestId: 'r', resolution: 'deny' }]
+])('accepts extensions but forwards only method fields (%s)', (method, params, expected) => {
+  expect(parseAgentRequest(JSON.stringify({ kind: 'request', id: 1, method, params })).params).toEqual(expected)
 })
 
 it('validates known domain values and keeps retired workflows unavailable', () => {

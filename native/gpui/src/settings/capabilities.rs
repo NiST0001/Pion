@@ -37,7 +37,7 @@ const SAFE: u64 = 9_007_199_254_740_991;
 struct Item { id: String, kind: String, label: String, desired: bool, available: bool }
 struct Snapshot { revision: u64, catalogue: String, items: Vec<Item>, application: String }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModeSnapshot { pub backend_id: String, mode: Option<String>, pub yolo: bool, pub active: bool }
+pub struct ModeSnapshot { pub backend_id: String, mode: Option<String>, pub yolo: bool, pub subagents: Option<bool>, pub active: bool }
 impl ModeSnapshot {
     pub fn conversation_mode(&self) -> Option<ConversationMode> {
         match self.mode.as_deref()? {
@@ -48,16 +48,16 @@ impl ModeSnapshot {
     }
     pub fn parse(v: &Value) -> Option<Self> {
         if v.get("supported").is_some() { return None; }
-        let backend_id = text(&v["backendId"], 256)?;
+        let backend_id = text(&v["backendId"])?;
         if backend_id.is_empty() { return None; }
         let mode = match v.get("mode")? {
             Value::Null => None,
             value => Some(value.as_str().filter(|s| matches!(*s, "plan" | "build"))?.to_string()),
         };
-        Some(Self { backend_id, mode, yolo: v["yolo"].as_bool()?, active: v["active"].as_bool()? })
+        Some(Self { backend_id, mode, yolo: v["yolo"].as_bool()?, subagents: v["subagents"].as_bool(), active: v["active"].as_bool()? })
     }
 }
-fn text(v: &Value, _max: usize) -> Option<String> {
+fn text(v: &Value) -> Option<String> {
     v.as_str().map(str::to_owned)
 }
 fn valid_id(id: &str, kind: &str) -> bool {
@@ -71,17 +71,17 @@ fn valid_id(id: &str, kind: &str) -> bool {
 impl Snapshot {
     fn parse(v: &Value) -> Option<Self> {
         let revision = v["revision"].as_u64().filter(|n| *n <= SAFE)?;
-        let catalogue = text(&v["catalogueRevision"], 4096)?;
+        let catalogue = text(&v["catalogueRevision"])?;
         if catalogue.len() != 64 || !catalogue.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { return None; }
         let rows = v["items"].as_array()?;
         let mut items = Vec::new();
         let mut ids = std::collections::BTreeSet::new();
         for row in rows {
-            let id = text(&row["id"], 256)?; let kind = text(&row["kind"], 16)?;
+            let id = text(&row["id"])?; let kind = text(&row["kind"])?;
             if !matches!(kind.as_str(), "tool" | "mcp" | "skill" | "extension" | "subagent") || !ids.insert(id.clone())
                 || !valid_id(&id, &kind)
                 || (kind == "subagent" && id != "tool:pion_subagents") { return None; }
-            items.push(Item { id, kind, label: text(&row["label"], 1024)?, desired: row["enabled"].as_bool()?, available: row["available"].as_bool()? });
+            items.push(Item { id, kind, label: text(&row["label"])?, desired: row["enabled"].as_bool()?, available: row["available"].as_bool()? });
         }
         let state = v["application"]["state"].as_str()?;
         if !matches!(state, "applied" | "pending" | "applying" | "failed" | "no-backend") { return None; }
@@ -99,11 +99,11 @@ struct Policy { cwd: String, policy_root: String, source_cwd: Option<String>, re
 enum PolicySource { Default, Inherited, Local }
 impl Policy {
     fn parse(v: &Value) -> Option<Self> {
-        let path = |key: &str| text(&v[key], 4096).filter(|s| !s.is_empty());
+        let path = |key: &str| text(&v[key]).filter(|s| !s.is_empty());
         let cwd = path("cwd")?;
         let policy_root = path("policyRoot")?;
         let source_cwd = match v.get("sourceCwd")? { Value::Null => None, _ => Some(path("sourceCwd")?) };
-        let revision = text(&v["revision"], 64)?;
+        let revision = text(&v["revision"])?;
         if revision.len() != 64 || !revision.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
         let source = match (v["source"].as_str()?, source_cwd.as_deref()) {
             ("default", None) => PolicySource::Default,
@@ -143,6 +143,7 @@ pub fn confirms_mode(operation: &str, args: &Value, mode: &ModeSnapshot) -> bool
     match (operation, args["enabled"].as_bool()) {
         ("plan.set", Some(want)) => mode.mode.as_deref() == Some(if want { "plan" } else { "build" }),
         ("yolo.set", Some(want)) => want == mode.yolo,
+        ("subagents.set", Some(want)) => mode.subagents == Some(want),
         _ => false,
     }
 }
@@ -401,11 +402,17 @@ impl Render for CapabilitiesPanel {
         let c = self.palette.colors();
         let scroller = div().id("p4-capabilities").size_full().min_h_0().flex().flex_col().overflow_y_scroll()
             .text_color(rgb(c.text)).text_size(px(12.));
-        let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, body));
-        let title = match self.page { CapabilitiesPage::Tools => "工具与能力", CapabilitiesPage::Security => "项目安全", CapabilitiesPage::Questions => "提问设置", CapabilitiesPage::Notifications => "系统通知" };
-        let mut panel = panel_style::settings_card(title, "设置沿原服务保存；读取仅更新当前页面。", self.palette, cx);
-        if !self.state.scope().active { return finish(panel); }
-        if self.page == CapabilitiesPage::Notifications { return finish(div().p_3().child(self.notifications.section(self.palette, cx))); }
+        let (title, detail) = match self.page {
+            CapabilitiesPage::Tools => ("工具与能力", "管理工具、技能和扩展的可用范围。"),
+            CapabilitiesPage::Security => ("项目安全", "查看项目信任状态，调整权限规则。"),
+            CapabilitiesPage::Questions => ("提问设置", "设置 AI 提问的等待时长。"),
+            CapabilitiesPage::Notifications => ("系统通知", "会话完成与权限提醒。"),
+        };
+        let page = panel_style::settings_page(self.palette).child(panel_style::settings_header(title, detail, self.palette));
+        let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, page.child(body)));
+        if !self.state.scope().active { return finish(div()); }
+        if self.page == CapabilitiesPage::Notifications { return finish(self.notifications.section(self.palette, cx)); }
+        let mut panel = panel_style::settings_surface(self.palette, cx);
 
         if let Some(error) = self.error { panel = panel.child(div().text_color(rgb(c.warm)).child(error)); }
         if self.error.is_some() {
@@ -417,14 +424,14 @@ impl Render for CapabilitiesPanel {
         if let Some(s) = &self.snapshot {
             panel = panel.child(format!("{} · catalogue {}", s.application, s.catalogue));
             if self.caps_fresh && !self.state.busy() {
-                let mut presets = div().flex().gap_2();
+                let mut presets = div().flex().flex_wrap().gap_2();
                 for (preset, label) in [("minimal", "极简"), ("standard", "标准"), ("no-skills", "无 Skill")] {
                     presets = presets.child(self.change_action(format!("caps-{preset}"), label, json!({"type":"preset","preset":preset}), cx));
                 }
                 panel = panel.child(presets).child("预设仅本次批量保存；开启仍受信任、权限及计划模式约束");
             }
             for (kind, heading) in [("tool", "编码工具"), ("subagent", "子代理"), ("mcp", "MCP"), ("skill", "Skill"), ("extension", "扩展")] {
-                panel = panel.child(div().pt_3().text_size(px(17.)).child(heading));
+                panel = panel.child(div().pt_3().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(heading));
                 for (i, row) in s.items.iter().enumerate().filter(|(_, r)| r.kind == kind) {
                     let label = format!("{} · {} · {}", row.label, if row.desired { "已开启" } else { "已关闭" }, if row.available { "可用" } else { "当前不可用" });
                     if self.state.busy() || !self.caps_fresh { panel = panel.child(label); }
@@ -439,7 +446,7 @@ impl Render for CapabilitiesPanel {
         if self.page == CapabilitiesPage::Security {
         if let Some(trust) = &self.trust {
             panel = panel.child(format!("项目资源信任：{} · 来源 {} · 需要信任 {}", trust["decision"].as_str().unwrap_or(""), trust["source"].as_str().unwrap_or(""), trust["requiresTrust"].as_bool().unwrap_or(false)));
-            if let Some(path) = text(&trust["decisionPath"], 4096) { panel = panel.child(format!("继承来源：{path}")); }
+            if let Some(path) = text(&trust["decisionPath"]) { panel = panel.child(format!("继承来源：{path}")); }
             panel = panel.child("信任后项目扩展、技能及 MCP 可按原策略加载；权限确认继续独立生效。");
             for (id, label, trusted) in [("trust-on", "信任项目资源", Some(true)), ("trust-off", "拒绝项目资源", Some(false)), ("trust-inherit", "恢复继承", None)] {
                 panel = panel.child(self.action(id, label, "trust.set", json!({"trusted":trusted}), cx));

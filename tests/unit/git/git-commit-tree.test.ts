@@ -130,7 +130,7 @@ describe('read-only GitCommitTree (mock commands)', () => {
       expect(args[0]).toBe('--no-lazy-fetch')
       expect(['rev-parse', 'symbolic-ref', 'show-ref', 'for-each-ref', 'cat-file', 'log']).toContain(args[1])
       expect(args).not.toContain('--all')
-      expect(options).toMatchObject({ trim: false, timeout: 30_000, env: { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0' } })
+      expect(options).toMatchObject({ trim: false, env: { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0' } })
     }
   })
 
@@ -226,7 +226,7 @@ describe('read-only GitCommitTree (mock commands)', () => {
     expect(empty.revision).not.toBe(page.revision)
   })
 
-  it('does not disguise shallow I/O failures, oversized files or malformed boundaries as an empty set', async () => {
+  it('does not disguise shallow I/O failures, changed sizes or malformed boundaries as an empty set', async () => {
     shallow = `${oid(10)}\n`
     for (const stage of ['open', 'read'] as const) {
       failingShallow = stage
@@ -234,7 +234,7 @@ describe('read-only GitCommitTree (mock commands)', () => {
     }
     failingShallow = undefined
     shallowSize = 4 * 1024 * 1024 + 1
-    await expect(getGitCommitTree(project)).rejects.toThrow('超出范围')
+    await expect(getGitCommitTree(project)).rejects.toThrow('刷新')
     shallowSize = undefined
     shallow = 'not-an-oid\n'
     await expect(getGitCommitTree(project)).rejects.toThrow('边界内容无效')

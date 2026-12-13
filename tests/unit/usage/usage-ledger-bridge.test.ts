@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
+import { BackendPool } from '../../../src/main/agent/backend-pool'
 import type { BackendRecord } from '../../../src/main/agent/types'
 import { QUESTION_WAIT_WIDGET_KEY } from '../../../src/shared/question-settings'
 import { SUBAGENT_SESSION_WIDGET_KEY } from '../../../src/shared/subagent-sessions'
@@ -40,7 +41,7 @@ async function fixture() {
     sessionSelectionGeneration: 1,
     stopping: false,
     status: { phase: 'ready', cwd: root },
-    backendPool: new Map<string, BackendRecord>(),
+    backendPool: new BackendPool(),
     backendKeysBySessionPath: new Map(),
     sessionManagers: new Map(),
     sessionManagerSignatures: new Map(),
@@ -114,7 +115,11 @@ describe('AgentBridge usage ledger integration', () => {
     const h = await fixture()
     const archive = deferred()
     h.captureSession.mockReturnValue(archive.promise)
-    Object.defineProperty(h.fields.backendPool, 'pendingStartCount', { value: 1 })
+    const gate = deferred()
+    const starting = h.fields.backendPool.start('other', async () => {
+      await gate.promise
+      return { key: 'other' } as BackendRecord
+    }, join(h.root, 'other'))
     const deletion = h.bridge.deleteSession(h.path).catch((error: unknown) => error)
     await vi.waitFor(() => expect(h.captureSession).toHaveBeenCalledExactlyOnceWith(h.path))
     const guarded = h.bridge as unknown as {
@@ -124,6 +129,9 @@ describe('AgentBridge usage ledger integration', () => {
     await expect(guarded.createBackend(h.path, h.root, h.path)).rejects.toThrow('归档并删除')
     archive.resolve()
     expect(await deletion).toEqual({ activeSessionChanged: false })
+    expect(h.fields.backendPool.pendingStarts()).toEqual([starting])
+    gate.resolve()
+    await starting
     await expect(readFile(h.path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
     expect(() => guarded.assertSessionLoadAllowed(h.path)).not.toThrow()
   })
@@ -240,7 +248,7 @@ describe('AgentBridge usage ledger integration', () => {
       client: { onEvent: (listener: (event: unknown) => void) => { emit = listener } },
       startPromise: Promise.resolve()
     } as unknown as BackendRecord
-    h.fields.backendPool.set(backend.key, backend)
+    h.fields.backendPool.add(backend)
     const trackBackendEvent = vi.fn()
     Object.assign(h.bridge, {
       desiredModes: new Map(),

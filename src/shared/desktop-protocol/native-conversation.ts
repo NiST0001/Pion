@@ -1,4 +1,5 @@
-import { parseDesktopJson } from './handshake'
+import { parseDesktopDocument, parseDesktopJson } from './handshake'
+import { validClipboardDocument } from './native-clipboard'
 import type { SessionInfo } from '../types'
 import type { NativeP4CommandResult } from './native-p4-commands'
 import { validateNativeAttachmentIds } from './native-attachments'
@@ -12,6 +13,12 @@ export interface NativeConversationTarget {
   sessionId: string | null
   selectionRevision: number
 }
+type ConversationScope = Pick<NativeConversationTarget, 'cwd' | 'sessionPath' | 'sessionId'>
+export const sameScope = (a: ConversationScope, b: ConversationScope): boolean =>
+  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
+export const sameTarget = (a: NativeConversationTarget | null | undefined, b: NativeConversationTarget): boolean =>
+  !!a && sameScope(a, b) && a.selectionRevision === b.selectionRevision
+
 export type NativeExistingConversationTarget = NativeConversationTarget & { sessionPath: string; sessionId: string }
 export interface NativeCatalogSource {
   cwd: string
@@ -43,66 +50,74 @@ const record = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v)
 const fields = (v: unknown, keys: string[]): v is Record<string, unknown> =>
   record(v) && keys.every(key => Object.hasOwn(v, key))
-const text = (v: unknown, _max: number): v is string =>
+const text = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0 && !v.includes('\0')
 
 const positive = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0
-const targetFields = (v: unknown): v is NativeConversationTarget =>
-  fields(v, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision']) && text(v.cwd, 4096)
-  && ((v.sessionPath === null && v.sessionId === null) || (text(v.sessionPath, 4096) && text(v.sessionId, 512)))
+export const isNativeConversationTarget = (v: unknown): v is NativeConversationTarget =>
+  fields(v, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision']) && text(v.cwd)
+  && ((v.sessionPath === null && v.sessionId === null) || (text(v.sessionPath) && text(v.sessionId)))
   && positive(v.selectionRevision)
+
+/** Take an owned identity snapshot from parameters already decoded by G1. */
+export function nativeConversationTarget(value: unknown): NativeConversationTarget {
+  if (!isNativeConversationTarget(value)) throw new Error('Invalid native conversation parameters')
+  const { cwd, sessionPath, sessionId, selectionRevision } = value
+  return { cwd, sessionPath, sessionId, selectionRevision }
+}
 
 /** Raw JSON only: retain duplicate-key/numeric-token rejection without evaluating accessors.
  * Actual G1 frames are bounded by transport; privately reassembled message
  * text keeps its complete value without an additional body limit.
  * Path normalization and selection authority belong to the host. */
 export function parseNativeConversationParams<M extends NativeConversationMethod>(method: M, raw: unknown): NativeConversationParameters[M] {
-  const parsed = parseDesktopJson(raw, method === 'conversation.send' && typeof raw === 'string'
-    ? new TextEncoder().encode(raw).byteLength : 1024 * 1024)
-  const p = parsed.ok ? parsed.value : undefined
-  const send = method === 'conversation.send'
-  const start = method === 'conversation.start'
-  if (!record(p) || !NATIVE_CONVERSATION_METHODS.includes(method)) {
-    throw new Error('Invalid native conversation parameters')
-  }
-  if (!(send ? ['target', 'message', 'kind', 'mode'].every(key => Object.hasOwn(p, key))
-      : start ? fields(p, ['target', 'mode'])
-        : method === 'conversation.select' && Object.hasOwn(p, 'catalogSource')
-          ? fields(p, ['target', 'viewEpoch', 'catalogSource']) && positive(p.viewEpoch)
-          : method === 'conversation.select' && Object.hasOwn(p, 'viewEpoch')
-          ? fields(p, ['target', 'viewEpoch']) && positive(p.viewEpoch)
-          : method === 'conversation.resume' && Object.hasOwn(p, 'expectedLeafId')
-            ? fields(p, ['target', 'expectedLeafId']) && (p.expectedLeafId === null || text(p.expectedLeafId, 512))
-            : fields(p, ['target']))) {
-    throw new Error('Invalid native conversation parameters')
-  }
-  if (!targetFields(p.target)
-    || (method === 'conversation.resume' && p.target.sessionPath === null)
-    || (start && p.target.sessionPath !== null)
-    || ((start || send) && p.mode !== 'build' && p.mode !== 'plan')
-    || (send && (typeof p.message !== 'string'
-      || (p.kind !== 'send' && p.kind !== 'queue')))) {
-    throw new Error('Invalid native conversation parameters')
-  }
-  if (method === 'conversation.select' && Object.hasOwn(p, 'catalogSource')) {
-    const source = p.catalogSource
-    if (!fields(source, ['cwd', 'selectionRevision', 'target', 'generation']) || !text(source.cwd, 4096)
-      || !positive(source.generation) || !(positive(source.selectionRevision) || source.selectionRevision === 0)
-      || p.target.sessionPath === null || p.target.selectionRevision <= source.selectionRevision
-      || !(source.target === null || (targetFields(source.target) && source.target.cwd === source.cwd
-        && source.target.selectionRevision === source.selectionRevision))) throw new Error('Invalid native catalog source')
-  }
-  if (send && Object.hasOwn(p, 'clipboard')) {
-    const c = p.clipboard
-    if (p.kind !== 'send' || typeof p.message !== 'string' || p.message.trim() !== '/copy'
-      || !fields(c, ['ownerEpoch', 'documentId', 'requestId'])
-      || typeof c.ownerEpoch !== 'number' || !Number.isSafeInteger(c.ownerEpoch) || c.ownerEpoch <= 0
-      || typeof c.requestId !== 'number' || !Number.isSafeInteger(c.requestId) || c.requestId <= 0
-      || typeof c.documentId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(c.documentId)) {
-      throw new Error('Invalid native clipboard intent')
+  const parsed = method === 'conversation.send' ? parseDesktopDocument(raw) : parseDesktopJson(raw)
+  return validateNativeConversationParams(method, parsed.ok ? parsed.value : undefined)
+}
+
+export function validateNativeConversationParams<M extends NativeConversationMethod>(method: M, p: unknown): NativeConversationParameters[M] {
+  if (!record(p) || !NATIVE_CONVERSATION_METHODS.includes(method)) throw new Error('Invalid native conversation parameters')
+  const target = nativeConversationTarget(p.target)
+  const result: Record<string, unknown> = { target }
+  if (method === 'conversation.select') {
+    if (Object.hasOwn(p, 'viewEpoch') || Object.hasOwn(p, 'catalogSource')) {
+      if (!positive(p.viewEpoch)) throw new Error('Invalid native conversation parameters')
+      result.viewEpoch = p.viewEpoch
+    }
+    if (Object.hasOwn(p, 'catalogSource')) {
+      const source = p.catalogSource
+      if (!fields(source, ['cwd', 'selectionRevision', 'target', 'generation']) || !text(source.cwd)
+        || !positive(source.generation) || !(positive(source.selectionRevision) || source.selectionRevision === 0)
+        || target.sessionPath === null || target.selectionRevision <= source.selectionRevision
+        || !(source.target === null || (isNativeConversationTarget(source.target) && source.target.cwd === source.cwd
+          && source.target.selectionRevision === source.selectionRevision))) throw new Error('Invalid native catalog source')
+      result.catalogSource = { cwd: source.cwd, generation: source.generation, selectionRevision: source.selectionRevision,
+        target: source.target === null ? null : nativeConversationTarget(source.target) }
+    }
+  } else if (method === 'conversation.resume') {
+    if (target.sessionPath === null) throw new Error('Invalid native conversation parameters')
+    if (Object.hasOwn(p, 'expectedLeafId')) {
+      if (p.expectedLeafId !== null && !text(p.expectedLeafId)) throw new Error('Invalid native conversation parameters')
+      result.expectedLeafId = p.expectedLeafId
+    }
+  } else if (method === 'conversation.start' || method === 'conversation.send') {
+    if ((method === 'conversation.start' && target.sessionPath !== null) || (p.mode !== 'build' && p.mode !== 'plan')) {
+      throw new Error('Invalid native conversation parameters')
+    }
+    result.mode = p.mode
+    if (method === 'conversation.send') {
+      if (typeof p.message !== 'string' || (p.kind !== 'send' && p.kind !== 'queue')) throw new Error('Invalid native conversation parameters')
+      result.message = p.message
+      result.kind = p.kind
+      if (Object.hasOwn(p, 'clipboard')) {
+        const c = p.clipboard
+        if (p.kind !== 'send' || p.message.trim() !== '/copy' || !record(c)
+          || !validClipboardDocument(c.ownerEpoch, c.documentId) || !positive(c.requestId)) throw new Error('Invalid native clipboard intent')
+        result.clipboard = { ownerEpoch: c.ownerEpoch, documentId: c.documentId, requestId: c.requestId }
+      }
+      if (Object.hasOwn(p, 'attachmentIds')) result.attachmentIds = validateNativeAttachmentIds(p.attachmentIds)
+      if (Object.hasOwn(p, 'referenceIds')) result.referenceIds = validateNativeTextReferenceIds(p.referenceIds)
     }
   }
-  if (send && Object.hasOwn(p, 'attachmentIds')) validateNativeAttachmentIds(p.attachmentIds)
-  if (send && Object.hasOwn(p, 'referenceIds')) validateNativeTextReferenceIds(p.referenceIds)
-  return p as unknown as NativeConversationParameters[M]
+  return result as unknown as NativeConversationParameters[M]
 }

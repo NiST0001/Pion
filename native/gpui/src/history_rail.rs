@@ -338,6 +338,7 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn preview_allowed(&self) -> Rc<Cell<bool>> { self.preview_allowed.clone() }
+    pub(super) fn preview_visible(&self) -> bool { self.preview.is_some() }
     pub(super) fn bind_preview_glass(&mut self, glass: OverlayGlass) { self.preview_glass = glass; }
 
     fn sample_active(&mut self, ticket: u64, sample: &ActiveEntry, index: &HistoryIndex) -> Option<usize> {

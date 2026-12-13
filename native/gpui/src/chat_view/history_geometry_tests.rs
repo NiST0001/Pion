@@ -260,6 +260,14 @@ fn history_layout_measured_accepts_a_current_blank_viewport_without_a_reading_re
     assert!(!chat.history_layout_measured("route"), "no layout yet");
     publish_blank(&chat, true, true);
     assert!(chat.history_layout_measured("route"));
+    {
+        let mut state = chat.history_viewport.borrow_mut();
+        state.bottom_clip = Some(rect(0., 0., 600., 400.));
+        state.latest_layout = true;
+        state.following = false;
+    }
+    assert!(chat.history_bottom_clip("route", false).is_none());
+    assert!(chat.history_bottom_clip("route", true).is_some());
     assert!(chat.history_anchor("route", HistoryEdge::Top).is_none());
     assert!(chat.history_reading_measurement("route").is_none());
     assert!(chat.history_save_measurement("route", version).is_none());
@@ -363,6 +371,34 @@ fn transcript_input_rearms_follow_only_at_the_verified_tail() {
     let mut state = chat.history_viewport.borrow_mut();
     assert!(!state.following);
     assert!(!state.follow_from_input(true, px(-970.), px(970.)), "a page tail is not the conversation tail");
+}
+
+#[test]
+fn explicit_return_retires_older_navigation_and_hides_during_placement() {
+    let mut chat = ChatView::default();
+    chat.set_route(false, "route");
+    chat.set_backend_chat(false, "route", vec![row(0, true, Some("tail".into()))],
+        BackendHistory::Ready, String::new(), true);
+    {
+        let mut state = chat.history_viewport.borrow_mut();
+        state.measuring_visible = true;
+        state.latest_page = true;
+        state.bottom_clip = Some(rect(0., 0., 600., 400.));
+    }
+    let (_, previous) = chat.history_bottom_clip("route", false).unwrap();
+    assert!(!chat.history_viewport.borrow_mut().request_bottom_follow(true, px(-10.)));
+    assert!(chat.history_bottom_clip("route", false).is_none(), "End already targets the tail");
+    chat.history_viewport.borrow_mut().pending_bottom_input = None;
+    chat.queue_history_placement("route", HistoryPlacement::FollowBottom);
+    let current = chat.history_reading_gesture("route").unwrap();
+    assert_eq!(current.scope, previous.scope);
+    assert_ne!(current.generation, previous.generation);
+    assert!(chat.history_bottom_clip("route", false).is_none());
+    let mut reply = row(1, false, None);
+    reply.text = "live update".into();
+    chat.set_backend_chat(false, "route", vec![row(0, true, Some("tail".into())), reply],
+        BackendHistory::Ready, String::new(), true);
+    assert_eq!(chat.history_viewport.borrow().placement, Some(HistoryPlacement::FollowBottom));
 }
 
 #[test]

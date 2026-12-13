@@ -19,7 +19,6 @@ import type {
   GitSnapshotUpdate,
   GitWorkspaceSnapshot
 } from '../shared/operations'
-import { MAX_CONFLICT_TEXT } from './git/constants'
 import { parseNumstat } from './git/numstat'
 import { runGitBuffer, runGitText } from './git/process'
 import {
@@ -364,13 +363,11 @@ export class GitService {
     if (head !== snapshot.head || !index.equals(objects.index)) throw new Error('HEAD 或暂存区已变化，请刷新后重试')
     const normalized = message.trim()
     if (!normalized) throw new Error('提交说明不能为空')
-    if (normalized.length > 10_000) throw new Error('提交说明过长')
     if (snapshot.conflictCount > 0) throw new Error('存在未解决冲突，无法提交')
     if (snapshot.stagedCount === 0) throw new Error('暂存区没有可提交的修改')
     await nativeGuard?.()
     const output = await runGitText(snapshot.root, ['commit', '--file=-'], {
       input: `${normalized}\n`,
-      timeoutMs: 10 * 60_000,
       env: { GIT_EDITOR: 'true' }
     })
     // Commit already succeeded; a failed follow-up read leaves its hash unknown.
@@ -407,12 +404,10 @@ export class GitService {
     const stat = await lstat(target).catch((error: unknown) => { if (isMissing(error)) return undefined; throw error })
     if (!stat) return {}
     if (!stat.isFile()) return { binary: true }
-    if (stat.size > MAX_CONFLICT_TEXT) return { truncated: true }
     const file = await open(target, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
     try {
       const opened = await file.stat()
       if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error('冲突工作文件已变化，请刷新')
-      if (opened.size > MAX_CONFLICT_TEXT) return { truncated: true }
       return { bytes: await readGitConflictBytes(file, opened.size) }
     } finally { await file.close() }
   }
@@ -471,7 +466,7 @@ export class GitService {
           : snapshot.operation === 'revert' ? ['revert', '--continue']
             : null
     if (!args) throw new Error('当前没有可继续的 Git 操作')
-    await runGitBuffer(snapshot.root, args, { env: { GIT_EDITOR: 'true' }, timeoutMs: 10 * 60_000 })
+    await runGitBuffer(snapshot.root, args, { env: { GIT_EDITOR: 'true' } })
     return this.changedSnapshot(snapshot.root)
   }
 
@@ -526,10 +521,11 @@ export class GitService {
     allowed: (file: GitFileStatus) => boolean
   ): string[] {
     const unique = [...new Set(paths)]
-    if (unique.length === 0 || unique.length > 200) throw new Error('请选择 1–200 个文件')
+    if (!unique.length) throw new Error('请选择文件')
+    const files = new Map(snapshot.files.map(file => [file.path, file]))
     for (const path of unique) {
       safeRepoPath(snapshot.root, path)
-      const file = snapshot.files.find((candidate) => candidate.path === path)
+      const file = files.get(path)
       if (!file || !allowed(file)) throw new Error(`文件状态已变化：${path}`)
     }
     return unique
@@ -564,7 +560,7 @@ export class GitService {
   private async untrackedPatch(root: string, path: string): Promise<string> {
     const target = safeRepoPath(root, path)
     const stat = await lstat(target)
-    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) {
+    if (!stat.isFile()) {
       return `diff --git a/${path} b/${path}\nBinary files /dev/null and b/${path} differ\n`
     }
     const bytes = await readFile(target)
@@ -646,7 +642,6 @@ export class GitService {
     if (mode === '160000' || mode === 'unsupported') return { binary: true }
     const size = await this.conflictStageSize(root, stage, path)
     if (mode === '120000') return { binary: true }
-    if (size > MAX_CONFLICT_TEXT) return { truncated: true }
     const bytes = await runGitBuffer(root, ['show', `:${stage}:${path}`])
     if (bytes.length !== size) throw new Error('Git 冲突对象已变化，请刷新')
     return { bytes }

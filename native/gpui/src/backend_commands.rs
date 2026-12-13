@@ -40,6 +40,7 @@ pub enum CommandNavigation {
 /// UI destinations only; these deliberately bypass the model picker's actions.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CommandPane {
+    Fork(String),
     Settings,
     Trust,
     Auth { provider: Option<String> },
@@ -50,6 +51,7 @@ pub enum CommandPane {
 pub enum CommandOutcome {
     Navigate(CommandNavigation),
     OpenPane(CommandPane),
+    Desktop(&'static str, String),
     Copied,
     NoReply,
     Exported(String),
@@ -77,7 +79,7 @@ impl CommandOutcome {
             Self::Copied => "已向系统剪贴板提交最后一条助手正文。",
             Self::NoReply => NO_REPLY,
             Self::Compacted => COMPACTED,
-            Self::Navigate(_) | Self::OpenPane(_) | Self::Name(_) | Self::Session(_) | Self::Debug(_) | Self::Hotkeys | Self::Changelog(_) | Self::Exported(_) => return None,
+            Self::Desktop(..) | Self::Navigate(_) | Self::OpenPane(_) | Self::Name(_) | Self::Session(_) | Self::Debug(_) | Self::Hotkeys | Self::Changelog(_) | Self::Exported(_) => return None,
         })
     }
 }
@@ -111,6 +113,8 @@ pub struct SessionTokens {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
+    Fork,
+    Desktop(&'static str, Option<String>),
     Model(Option<String>),
     Thinking(Option<String>),
     Name(Option<String>),
@@ -143,6 +147,17 @@ impl Command {
             "model" if arg.is_empty() || (!arg.chars().any(slash_space)
                 && arg.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())) => Self::Model(optional()),
             "thinking" if matches!(arg, "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") => Self::Thinking(optional()),
+            "fork" if arg.is_empty() => Self::Fork,
+            "tree" | "scoped-models" | "llama" | "bug" | "import" | "reload" | "share" => {
+                let verb = pion_native_dev::conversation_state::desktop_command_name(raw).ok_or(invalid)?;
+                match verb {
+                    "reload" | "share" if !arg.is_empty() => return Err(invalid),
+                    "tree" if arg.chars().any(slash_space) => return Err("用法：/tree [条目ID]"),
+                    "import" if arg.is_empty() => return Err("用法：/import 文件.jsonl"),
+                    "bug" if arg.is_empty() => return Err("用法：/bug 问题描述"),
+                    _ => Self::Desktop(verb, optional()),
+                }
+            }
             "name" => Self::Name(optional()),
             "session" if arg.is_empty() => Self::Session,
             "debug" if arg.is_empty() => Self::Debug,
@@ -164,6 +179,8 @@ impl Command {
 
     fn route(&self) -> (&'static str, Option<&str>) {
         match self {
+            Self::Fork => ("fork", None),
+            Self::Desktop(verb, arg) => (verb, arg.as_deref()),
             Self::Model(arg) => ("model", arg.as_deref()),
             Self::Thinking(arg) => ("thinking", arg.as_deref()),
             Self::Name(arg) => ("name", arg.as_deref()),
@@ -182,12 +199,26 @@ impl Command {
         }
     }
 
+    fn review(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Desktop("share", _) => "用 GitHub CLI 将当前分支 JSONL（含消息、附件、工具输出和路径）上传到 GitHub 非公开 Gist。持链接者可读取，内容可能含敏感信息。",
+            Self::Desktop("bug", _) => "向 radius.pi.dev 发送问题描述、系统和终端信息、PI_ 环境变量名、会话 ID、消息计数与思考等级。省去聊天正文与日志。",
+            Self::Desktop("llama", _) => "访问已配置的 llama.cpp 服务，执行输入框中的操作。下载会联网并占用磁盘，加载或卸载会改变服务状态。",
+            Self::Desktop("reload", _) => "重新加载当前会话资源，将运行扩展并可能重新连接服务。",
+            Self::Desktop("import", _) => "将指定 JSONL 复制到当前项目会话目录，保留原会话 ID。",
+            Self::Desktop("tree", Some(_)) => "切换到指定条目。选择用户消息将回到该消息之前，保留原分支。",
+            Self::Desktop("scoped-models", Some(arg)) if arg == "next" => "轮换当前会话的模型，可能访问提供商。",
+            Self::Desktop("scoped-models", Some(_)) => "更新 Pi 全局轮换范围并应用于当前会话，解析模型时可能访问提供商。",
+            _ => return None,
+        })
+    }
+
     fn writer(&self) -> bool {
-        matches!(self, Self::Name(Some(_)) | Self::Export(_) | Self::Compact(_))
+        self.review().is_some() || matches!(self, Self::Name(Some(_)) | Self::Export(_) | Self::Compact(_))
     }
 
     fn needs_idle_saved_session(&self) -> bool {
-        matches!(self, Self::Name(_) | Self::Session | Self::Copy | Self::Export(_) | Self::Compact(_))
+        matches!(self, Self::Fork | Self::Name(_) | Self::Session | Self::Copy | Self::Export(_) | Self::Compact(_))
     }
 }
 
@@ -239,6 +270,7 @@ pub struct CommandAdmission<'a> {
     pub selection: &'a Selection,
     pub idle_saved_session: bool,
     pub trusted: bool,
+    pub confirmed: bool,
     pub view: (gpui::WindowId, gpui::EntityId),
     /// Epoch of the accepted conversation.select view.
     pub view_epoch: u64,
@@ -294,6 +326,11 @@ impl BackendCommands {
     /// Provide admission only for a confirmed selection when conflicting
     /// operations admit this request. All slash outcomes keep the draft and
     /// its attachment/reference IDs. Only `NotCommand` permits chat.
+    pub(super) fn review(&self, text: &str) -> Option<(u64, &'static str)> {
+        let warning = Command::parse(text).ok()??.review()?;
+        Some((next_ticket(&self.tickets)?, warning))
+    }
+
     pub fn submit(&mut self, text: &str, admission: Option<CommandAdmission<'_>>) -> CommandSubmission {
         use CommandSubmission::*;
         let command = match Command::parse(text) {
@@ -303,6 +340,7 @@ impl BackendCommands {
         };
         let unavailable = Blocked("当前会话暂不可执行此命令，草稿已保留。");
         let Some(admission) = admission else { return unavailable; };
+        if command.review().is_some() && !admission.confirmed { return Blocked("请先确认命令。"); }
         let selection = admission.selection;
         if command.writer() && self.writer_pending(selection) {
             return Blocked("此会话的写入仍在处理，草稿已保留。");
@@ -337,6 +375,11 @@ impl BackendCommands {
             // client explicitly; this business read never resumes or starts one.
             (AgentMethod::BusinessRequest, json!({"domain":"commands", "operation":"prepare",
                 "target":target.wire(selection.revision), "intentRevision":ticket, "args":{}}))
+        } else if matches!(command, Command::Desktop(..)) {
+            let mut args = json!({"rawSlash": text});
+            if admission.confirmed { args["confirmed"] = json!(true); }
+            (AgentMethod::BusinessRequest, json!({"domain":"commands", "operation":"execute",
+                "target":target.wire(selection.revision), "intentRevision":ticket, "args":args}))
         } else if command == Command::Debug {
             (AgentMethod::BusinessRequest, json!({"domain":"commands", "operation":"diagnostics",
                 "target":target.wire(selection.revision), "intentRevision":ticket, "args":{}}))
@@ -400,7 +443,21 @@ impl BackendCommands {
         let matches_response = |ticket, method| matches!(event, OwnerEvent::Response(r)
             if r.ticket == ticket && r.method == method && r.connection_epoch == epoch);
         let rejected = |expected| matches!(event, OwnerEvent::Rejected { ticket } if *ticket == expected);
-        if flight.command == Command::Debug {
+        if let Command::Desktop(verb, _) = flight.command {
+            if matches_response(flight.ticket, AgentMethod::BusinessRequest) {
+                let OwnerEvent::Response(r) = event else { unreachable!() };
+                if flight.retired { return None; }
+                let body = r.result.as_ref().ok().filter(|v| v["target"] == flight.selection.target.wire(flight.selection.revision)
+                    && v["domain"] == "commands" && v["operation"] == "execute" && v["intentRevision"] == flight.ticket)
+                    .map(|v| &v["payload"]);
+                return Some(match body {
+                    Some(v) if v["status"] == "display" && v["text"].is_string() =>
+                        CommandOutcome::Desktop(verb, v["text"].as_str().unwrap().to_owned()),
+                    Some(v) if v["status"] == "unavailable" => CommandOutcome::Unavailable,
+                    _ => CommandOutcome::Unknown,
+                });
+            } else if rejected(flight.ticket) { return (!flight.retired).then_some(CommandOutcome::NotSent); }
+        } else if flight.command == Command::Debug {
             if matches_response(flight.ticket, AgentMethod::BusinessRequest) {
                 let OwnerEvent::Response(r) = event else { unreachable!() };
                 return (!flight.retired).then(|| CommandOutcome::Debug(r.result.as_ref().ok()
@@ -578,9 +635,10 @@ fn project(command: &Command, selection: &Selection, value: &Value) -> Option<Co
             Some(CommandOutcome::Navigate(if kind == "models" { CommandNavigation::Model { provider_id: arg.clone() } }
                 else { CommandNavigation::Thinking { level: arg.clone() } }))
         }
-        Command::Settings | Command::Trust | Command::Login(_) | Command::Logout | Command::Stats => {
+        Command::Fork | Command::Settings | Command::Trust | Command::Login(_) | Command::Logout | Command::Stats => {
             if !exact(body, &["status", "text", "navigation"]) || text.is_empty() { return None; }
             let (kind, auth, argument, pane) = match command {
+                Command::Fork => ("fork-session", None, None, CommandPane::Fork(selection.target.session_path.clone()?)),
                 Command::Settings => ("settings", None, None, CommandPane::Settings),
                 Command::Trust => ("trust", None, None, CommandPane::Trust),
                 Command::Login(provider) => ("auth", Some("login"), provider.as_deref(), CommandPane::Auth { provider: provider.clone() }),
@@ -597,7 +655,7 @@ fn project(command: &Command, selection: &Selection, value: &Value) -> Option<Co
                 || nav["authIntent"].as_str() != auth || nav["argument"].as_str() != argument { return None; }
             Some(CommandOutcome::OpenPane(pane))
         }
-        Command::Debug => None, // Dedicated explicit read; never use a send receipt.
+        Command::Desktop(..) | Command::Debug => None, // Dedicated explicit read; never use a send receipt.
         Command::Hotkeys => {
             if !exact(body, &["status", "text", "navigation"]) || text.is_empty() { return None; }
             let nav = &body["navigation"];
@@ -708,6 +766,21 @@ mod tests {
         assert!(commands.ticket_pending(11));
         assert!(Command::parse(&format!("/name {}", "x".repeat(17000))).is_ok());
         assert!(Command::parse(&format!("/export /{}", "x".repeat(5000))).is_ok());
+    }
+    #[test]
+    fn desktop_reviews_cover_external_actions_and_preserve_local_browsing() {
+        for raw in ["/share", "/bug sample", "/llama", "/llama load m", "/import a.jsonl",
+            "/reload", "/tree a", "/scoped-models next", "/scoped-models p/a,p/b"] {
+            let command = Command::parse(raw).unwrap().unwrap();
+            assert!(command.review().is_some() && command.writer(), "{raw}");
+        }
+        for raw in ["/tree", "/scoped-models", "/fork"] {
+            let command = Command::parse(raw).unwrap().unwrap();
+            assert!(command.review().is_none() && !command.writer(), "{raw}");
+        }
+        for raw in ["/bug", "/share other", "/reload extra", "/import", "/tree a b", "/fork other"] {
+            assert!(Command::parse(raw).is_err());
+        }
     }
     #[test]
     fn export_parsing_and_command_wire_have_no_side_effect_options() {

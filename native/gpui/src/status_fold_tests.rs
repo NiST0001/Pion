@@ -275,6 +275,66 @@ fn assert_drawer(
 }
 
 #[test]
+fn long_activity_drawer_preserves_scroll_extent_during_disclosure() {
+    use pion_native_dev::chat_state::{ThinkingSummary, ThinkingSummarySource};
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let mut chat = ChatView::default();
+        chat.set_route(false, "long-drawer");
+        chat.use_backend();
+        chat.set_activity_owner(gpui::WeakEntity::new_invalid());
+        let summary = reasoning_summary_view::Summary::new(Rc::new(reasoning_summary_view::Scope {
+            epoch: 1, selection: 1, source: None, leaf: None,
+        }), &ThinkingSummary { source: ThinkingSummarySource::CodexResponses, text: "summary".into(), partial: false });
+        chat.backend.as_mut().unwrap().activities = (0..512).map(|key| BackendRow {
+            render_key: Some(key), latest_page: true, sdk_id: None, user: false, text: String::new(),
+            message_time: None, turn_time: None, turn_files: None, user_images: None,
+            tool_group: None, reasoning_summary: summary.clone(),
+        }).collect();
+        let handle = cx.open_window(options(1280., 800.), |_, cx| cx.new(|_| FoldLayout {
+            chat, header: HEADER_HEIGHT, editor: 102., frame: ChatFrameState::default(),
+            shell: ComposerBounds::default(), footer: Rc::default(), forced: false, blocked: false,
+            header_effects: true, drawer_effects: true, picker_detail: None,
+        })).unwrap();
+        AnyWindowHandle::from(handle).update(cx, |root, window, cx| {
+            let view = root.downcast::<FoldLayout>().ok().unwrap();
+            let mut full = None;
+            for step in (1..=8).chain((1..8).rev()) {
+                let start = std::time::Instant::now();
+                let scroll = redraw(&view, window, cx, |layout| {
+                    let route = layout.chat.view();
+                    route.disclosure.open = true;
+                    route.disclosure.amount = step as f32 / 8.;
+                    route.detail.clone()
+                });
+                let height = scroll.bounds_for_item(0).unwrap().size.height;
+                assert!(height > px(14000.));
+                assert_eq!(*full.get_or_insert(height), height);
+                eprintln!("drawer {step} height={height:?} elapsed={:?}", start.elapsed());
+            }
+            let scroll = redraw(&view, window, cx, |layout| {
+                let chat = &mut layout.chat;
+                let states = chat.reasoning_summaries.borrow();
+                assert!(states.contains_key(&0) && states.len() < 12, "only the visible headers are built");
+                drop(states);
+                let route = chat.view();
+                route.disclosure.amount = 1.;
+                route.detail.set_offset(point(px(0.), px(-3600.)));
+                route.detail.clone()
+            });
+            assert!(view.read(cx).chat.reasoning_summaries.borrow().contains_key(&100));
+            redraw(&view, window, cx, |layout| {
+                let chat = &mut layout.chat;
+                chat.backend.as_mut().unwrap().status_label = "updated".into();
+            });
+            assert!(scroll.bounds_for_item(0).unwrap().size.height > full.unwrap());
+            assert_eq!(scroll.offset().y, px(-3600.));
+        }).unwrap();
+        quit(cx);
+    });
+}
+
+#[test]
 fn empty_backend_drawer_has_a_focus_target_and_body_when_height_allows() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);

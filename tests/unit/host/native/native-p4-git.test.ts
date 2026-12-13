@@ -59,12 +59,25 @@ describe('native P4 Git owner-bound review domain', () => {
   it('constructs without reads and advertises strict confirmed mutation operations', () => {
     const { ports, domain } = fixture()
     expect(domain.domain).toBe('git')
-    expect(domain.operations).toEqual(['status', 'diff', 'history', 'worktrees', 'stage', 'unstage', 'commit', 'discard',
+    expect(domain.operations).toEqual(['status', 'diff', 'history', 'worktrees', 'changes', 'stage', 'unstage', 'commit', 'discard',
       'createWorktree', 'deleteWorktree', 'renameBranch', 'applySelection', 'readConflict', 'resolveConflict', 'continueOperation', 'abortOperation'])
     expect(ports.captureSource).not.toHaveBeenCalled()
     for (const op of ['commit', 'stage', 'discard', 'worktree.delete', 'fetch']) {
-      expect(() => domain.parse(op, {})).toThrow()
+      expect(() => parseNativeP4GitArgs(op, {})).toThrow()
     }
+  })
+  it('checks each visible Git view without replaying a page or replacing the review', async () => {
+    const { ports, ctx, status, page } = fixture()
+    const historySnapshot = vi.fn(async () => page)
+    const domain = createNativeP4GitDomain({ ...ports, historySnapshot })
+    await expect(domain.execute('changes', { view: 'history' }, ctx)).resolves.toEqual({ root: cwd, revision: page.revision })
+    expect(ports.git.getCommitTree).not.toHaveBeenCalled()
+    expect(ports.git.getStatus).not.toHaveBeenCalled()
+    await expect(domain.execute('changes', { view: 'review' }, ctx)).resolves.toMatchObject({ root: cwd, snapshotId: status.snapshotId })
+    expect(ports.listWorktrees).not.toHaveBeenCalled()
+    await expect(domain.execute('changes', { view: 'worktrees' }, ctx)).resolves.toMatchObject({ worktrees: [{ cwd }] })
+    expect(ports.captureSource).not.toHaveBeenCalled()
+    expect(() => parseNativeP4GitArgs('changes', { view: 'stage' })).toThrow()
   })
   it('requires published review, exact source/paths and explicit side-effect confirmation for mutations', async () => {
     const f = fixture()
@@ -74,8 +87,8 @@ describe('native P4 Git owner-bound review domain', () => {
       confirmed: true, sideEffectsConfirmed: true, paths: ['a.ts'], message: null }
     await expect(domain.execute('stage', args, f.ctx)).rejects.toThrow('review stale')
     await domain.execute('status', {}, f.ctx)
-    expect(() => domain.parse('stage', { ...args, sideEffectsConfirmed: false })).toThrow()
-    expect(() => domain.parse('stage', { ...args, paths: ['../outside'] })).toThrow()
+    expect(() => parseNativeP4GitArgs('stage', { ...args, sideEffectsConfirmed: false })).toThrow()
+    expect(() => parseNativeP4GitArgs('stage', { ...args, paths: ['../outside'] })).toThrow()
     await expect(domain.execute('stage', { ...args, paths: ['missing'] }, f.ctx)).rejects.toThrow('paths stale')
     expect(mutate).not.toHaveBeenCalled()
     await domain.execute('status', {}, f.ctx)
@@ -100,16 +113,17 @@ describe('native P4 Git owner-bound review domain', () => {
     await expect(domain.execute('stage', args, f.ctx)).rejects.toThrow('review stale')
     expect(mutate).toHaveBeenCalledTimes(1)
   })
-  it('rejects unknown fields, traversal, arbitrary cwd and forged history cursor fields', () => {
+  it('rejects traversal and invalid cursors, and drops arbitrary cwd overrides', () => {
     for (const args of [
       { snapshotId: 's', path: '../secret', scope: 'unstaged' },
       { snapshotId: 's', path: '/secret', scope: 'unstaged' },
       { snapshotId: 's', path: 'C:\\secret', scope: 'unstaged' },
-      { snapshotId: 's', path: 'a.ts', scope: 'unstaged', cwd: '/other' }
     ]) expect(() => parseNativeP4GitArgs('diff', { stamp: 'dev:ino', revision: 'source-real', ...args })).toThrow()
     expect(() => parseNativeP4GitArgs('history', { cursor: { revision: 'r', offset: 1, extra: true } })).toThrow()
     expect(() => parseNativeP4GitArgs('history', { cursor: { revision: 'r', offset: -1 } })).toThrow()
-    expect(() => parseNativeP4GitArgs('status', { cwd })).toThrow()
+    expect(parseNativeP4GitArgs('status', { cwd })).toEqual({})
+    const diff = { snapshotId: 's', path: 'a.ts', scope: 'unstaged', stamp: 'dev:ino', revision: 'source-real' }
+    expect(parseNativeP4GitArgs('diff', { ...diff, cwd: '/other' })).toEqual(diff)
   })
   it('parses exact conflict intents without altering UTF-8 content', () => {
     const snap = { root: cwd, snapshotId: 's', stamp: 'stamp', revision: 'r' }
@@ -117,17 +131,17 @@ describe('native P4 Git owner-bound review domain', () => {
     const read = { ...snap, path: 'a.ts' }
     const edit = { ...read, ...flags, strategy: 'content', reviewReceipt: 'current-preview' }
     expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, content: '', reviewReceipt: null })).toThrow()
-    for (const content of ['', '🙂\r\n你好\n', '🙂'.repeat(20000)]) {
+    for (const content of ['', '\0', '🙂\r\n你好\n', '🙂'.repeat(20000)]) {
       expect(parseNativeP4GitArgs('resolveConflict', { ...edit, content })).toEqual({ ...edit, content })
     }
-    for (const content of [null, '\0', '\ud800']) {
+    for (const content of [null, 123]) {
       expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, content })).toThrow()
     }
     expect(() => parseNativeP4GitArgs('resolveConflict', { ...edit, strategy: 'ours', content: '' })).toThrow()
     expect(() => parseNativeP4GitArgs('readConflict', { ...read, path: '../a.ts' })).toThrow()
     for (const op of ['continueOperation', 'abortOperation']) {
       expect(parseNativeP4GitArgs(op, { ...snap, ...flags })).toEqual({ ...snap, ...flags })
-      expect(() => parseNativeP4GitArgs(op, { ...snap, ...flags, path: 'a.ts' })).toThrow()
+      expect(() => parseNativeP4GitArgs(op, { ...snap, ...flags, confirmed: false })).toThrow()
       expect(() => parseNativeP4GitArgs(op, { ...snap, ...flags, sideEffectsConfirmed: false })).toThrow()
     }
   })
@@ -226,13 +240,13 @@ describe('native P4 Git owner-bound review domain', () => {
     expect(ports.captureSource).toHaveBeenCalledTimes(2)
     expect(ports.git.getStatus).toHaveBeenCalledTimes(2)
   })
-  it('bounds status files with explicit total/truncated metadata', async () => {
+  it('publishes every status file with accurate total/truncated metadata', async () => {
     const { domain, ctx, status } = fixture()
     status.files = Array.from({ length: 600 }, (_, i) => ({ ...status.files[0], path: `f-${i}` }))
     const result = await domain.execute('status', {}, ctx) as { files: unknown[]; totalFiles: number; truncated: boolean }
-    expect(result.files.length).toBeLessThanOrEqual(512)
+    expect(result.files).toEqual(status.files)
     expect(result.totalFiles).toBe(600)
-    expect(result.truncated).toBe(true)
+    expect(result.truncated).toBe(false)
   })
   it('requires current snapshot and a real changed path before diff service invocation', async () => {
     const { domain, ctx, ports } = fixture()
@@ -241,14 +255,14 @@ describe('native P4 Git owner-bound review domain', () => {
     await expect(domain.execute('diff', { snapshotId: 'snapshot-real', stamp: 'dev:ino', revision: 'source-real', path: 'secret', scope: 'unstaged' }, ctx)).rejects.toThrow('stale')
     await expect(domain.execute('diff', { snapshotId: 'snapshot-real', stamp: 'replaced-repo', revision: 'source-real', path: 'a.ts', scope: 'unstaged' }, ctx)).rejects.toThrow('stale')
   })
-  it('never publishes raw patch; oversized diff IDs carry no selectable receipt', async () => {
+  it('publishes every diff ID without exposing the raw patch or granting read-only selection', async () => {
     const { domain, ctx, diff } = fixture()
     diff.hunks[0].lines = Array.from({ length: 150 }, (_, i) => ({ id: `line-${i}`, kind: 'add' as const, text: 'x' }))
     const result = await domain.execute('diff', { snapshotId: 'snapshot-real', stamp: 'dev:ino', revision: 'source-real', path: 'a.ts', scope: 'unstaged' }, ctx)
-    expect(result).toMatchObject({ selectable: false, truncated: true, totalLines: 151 })
+    expect(result).toMatchObject({ selectable: false, truncated: false, totalLines: 151 })
     expect(JSON.stringify(result)).not.toContain('PRIVATE FULL PATCH')
     expect(result).toMatchObject({ reviewReceipt: null })
-    expect((result as { lines: unknown[] }).lines).toHaveLength(120)
+    expect((result as { lines: unknown[] }).lines).toHaveLength(151)
   })
   it('binds real hunk and line IDs to single-use complete byte review and owner', async () => {
     const f = fixture()
@@ -260,25 +274,31 @@ describe('native P4 Git owner-bound review domain', () => {
     const args = { root: cwd, snapshotId: f.status.snapshotId, stamp: 'dev:ino', revision: 'source-real',
       path: 'a.ts', action: 'stage', reviewReceipt: d.reviewReceipt, patchDigest: d.patchDigest, patchBytes: d.patchBytes,
       hunkId: null, lineIds: ['l1'], confirmed: true, sideEffectsConfirmed: true }
+    for (const view of ['review', 'history', 'worktrees']) await domain.execute('changes', { view }, f.ctx)
     await expect(domain.execute('applySelection', args, f.ctx)).resolves.toMatchObject({ outcome: 'completed' })
     await expect(domain.execute('applySelection', args, f.ctx)).rejects.toThrow('review stale')
     expect(applySelection).toHaveBeenCalledTimes(1)
     const h = await domain.execute('diff', diffArgs, f.ctx) as Record<string, unknown>
     await expect(domain.execute('applySelection', { ...args, reviewReceipt: h.reviewReceipt, lineIds: ['forged'] }, f.ctx)).rejects.toThrow('review stale')
-    expect(() => domain.parse('applySelection', { ...args, hunkId: 'h1' })).toThrow()
-    expect(() => domain.parse('applySelection', { ...args, rawPatch: 'injected' })).toThrow()
+    expect(() => parseNativeP4GitArgs('applySelection', { ...args, hunkId: 'h1' })).toThrow()
+    const forged = await domain.execute('diff', diffArgs, f.ctx) as Record<string, unknown>
+    await expect(domain.execute('applySelection', { ...args, reviewReceipt: forged.reviewReceipt,
+      patchDigest: '0'.repeat(64), rawPatch: 'injected' }, f.ctx)).rejects.toThrow('review stale')
+    expect(applySelection).toHaveBeenCalledTimes(1)
     const current = await domain.execute('diff', diffArgs, f.ctx) as Record<string, unknown>
     await expect(domain.execute('applySelection', { ...args, reviewReceipt: current.reviewReceipt, action: 'unstage' }, f.ctx)).rejects.toThrow('review stale')
   })
-  it('keeps binary, rename and oversized raw patch review explicitly unselectable', async () => {
+  it('keeps binary and rename unselectable but accepts complete large patches', async () => {
     for (const mode of ['binary', 'rename', 'oversized']) {
       const f = fixture()
       if (mode === 'binary') f.diff.binary = true
       if (mode === 'rename') f.diff.oldPath = 'old.ts'
       if (mode === 'oversized') f.diff.rawPatch = 'x'.repeat(65537)
       const domain = createNativeP4GitDomain({ ...f.ports, mutationsAvailable: () => true, applySelection: vi.fn() })
-      await expect(domain.execute('diff', { snapshotId: f.status.snapshotId, stamp: 'dev:ino', revision: 'source-real', path: 'a.ts', scope: 'unstaged' }, f.ctx))
-        .resolves.toMatchObject({ selectable: false, reviewReceipt: null })
+      const result = await domain.execute('diff', { snapshotId: f.status.snapshotId, stamp: 'dev:ino', revision: 'source-real', path: 'a.ts', scope: 'unstaged' }, f.ctx)
+      expect(result).toMatchObject(mode === 'oversized'
+        ? { selectable: true, reviewReceipt: expect.any(String), patchBytes: 65537 }
+        : { selectable: false, reviewReceipt: null })
     }
   })
   it('rejects dirty/index/branch changes after the read', async () => {
@@ -329,6 +349,9 @@ describe('native P4 Git owner-bound review domain', () => {
     ports.captureSource.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
     const read = domain.execute('status', {}, ctx) as Promise<unknown>
     expect(() => domain.execute('status', {}, ctx)).toThrow('pending')
+    await expect(domain.execute('history', { cursor: null }, ctx)).resolves.toMatchObject({ stamp: 'commit-tree' })
+    await expect(domain.execute('changes', { view: 'history' }, ctx)).resolves.toMatchObject({ root: cwd })
+    expect(ports.captureSource).toHaveBeenCalledOnce()
     domain.retire?.()
     let drained = false
     const drain = domain.shutdown?.().then(() => { drained = true })

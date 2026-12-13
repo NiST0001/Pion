@@ -8,7 +8,7 @@ import { TextDecoder } from 'node:util'
 import type { ToolPermissionStore } from '../main/tool-permissions'
 import type { ToolPermissionCategory } from '../shared/types'
 import { validateQuestionSettings, type QuestionSettings } from '../shared/question-settings'
-import { parseDesktopJson } from '../shared/desktop-protocol/handshake'
+import { parseDesktopDocument } from '../shared/desktop-protocol/handshake'
 import {
   GENERATED_IMAGE_CHUNK_BYTES as IMAGE_CHUNK,
   parseNativeGeneratedImageAppendProof, parseNativeTaskRuntimeSnapshot, parseNativeModeRuntimeFact, type NativeModeRuntimeFact,
@@ -31,6 +31,7 @@ function bounded(value: unknown): value is string {
 }
 function transport(stream: Duplex, receive: (value: Record<string, any>) => void, broken: () => void) {
   const decoder = new FrameDecoder(LIMIT)
+  const fragments: Uint8Array[] = []
   const utf8 = new TextDecoder('utf-8', { fatal: true })
   let failed = false
   let tail = Promise.resolve()
@@ -43,7 +44,16 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
       while (offset < chunk.length) {
         const part = decoder.read(chunk.subarray(offset)); offset += part.bytesRead
         if (part.frame) {
-          const parsed = parseDesktopJson(utf8.decode(part.frame))
+          // Writes are serialized per logical message. A leading NUL (never
+          // present in JSON) marks a non-final binary fragment, including
+          // splits within a UTF-8 character. Normal frames stay unchanged.
+          if (part.frame[0] === 0 && part.frame.length === LIMIT) {
+            fragments.push(part.frame.subarray(1))
+            continue
+          }
+          const body = fragments.length ? Buffer.concat([...fragments, part.frame]) : part.frame
+          fragments.length = 0
+          const parsed = parseDesktopDocument(utf8.decode(body))
           if (!parsed.ok) throw new Error('Invalid policy JSON')
           receive(record(parsed.value))
         }
@@ -54,22 +64,43 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
     fail,
     write(value: unknown, onWritten?: () => void): Promise<void> {
       if (failed) return Promise.reject(new Error('Policy pipe closed'))
-      let frame: Uint8Array
-      try { frame = encodeFrame(Buffer.from(JSON.stringify(value)), LIMIT) } catch { fail(); return Promise.reject(new Error('Policy output budget')) }
-      const written = tail.then(() => new Promise<void>((done, reject) => {
+      let body: Buffer
+      try { body = Buffer.from(JSON.stringify(value)) }
+      catch (error) { return Promise.reject(error) }
+      const writeFrame = (payload: Uint8Array, final: boolean) => new Promise<void>((done, reject) => {
         if (failed) { reject(new Error('Policy pipe closed')); return }
-        stream.write(frame, error => {
+        stream.write(encodeFrame(payload, LIMIT), error => {
           if (error || failed) { reject(error ?? new Error('Policy pipe closed')); return }
-          try { onWritten?.(); done() } catch (cause) { reject(cause) }
+          try { if (final) onWritten?.(); done() } catch (cause) { reject(cause) }
         })
-      }))
-      tail = written
+      })
+      tail = tail.then(async () => {
+        let offset = 0
+        while (body.length - offset > LIMIT) {
+          const fragment = Buffer.allocUnsafe(LIMIT)
+          fragment[0] = 0
+          offset += body.copy(fragment, 1, offset, offset + LIMIT - 1)
+          await writeFrame(fragment, false)
+        }
+        await writeFrame(body.subarray(offset), true)
+      })
       void tail.catch(fail)
       return tail
     },
     drain: () => tail
   }
 }
+
+export interface DesktopRuntimeRequest {
+  name: import('../shared/slash-commands').PiRuntimeCommand | 'session-leaf' | 'image-on-branch'
+    | 'fork-points' | 'rewind-entry' | 'rewind-mode'
+  binding?: import('../shared/native-generated-images').NativeGeneratedImageBinding
+  argument: string
+  sessionId: string
+  sessionPath: string
+  leafId: string | null
+}
+type DesktopHandler = (request: DesktopRuntimeRequest) => Promise<string>
 
 /** Authority is the actual fourth inherited pipe and its captured backend, not a JSON nonce. */
 export function attachPolicyOwnerPipe(stream: Duplex, options: {
@@ -92,9 +123,14 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   let nativeTasks: NativeTaskRuntimeSnapshot | undefined
   let nativeTaskRuntime: string | undefined
   let nativeTaskRevision = 0
+  // Reverse requests have their own IDs, separate from runtime permission calls.
+  let desktopId = 0
+  const desktop = new Map<number, { resolve(text: string): void; reject(error: Error): void }>()
   const retire = () => {
     if (retired) return
     retired = true
+    for (const flight of desktop.values()) flight.reject(new Error('Desktop runtime retired'))
+    desktop.clear()
     nativeTasks = undefined
     nativeMode = undefined
     acknowledgedImages.clear()
@@ -121,6 +157,14 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
       if (message.kind !== 'policy-hello' || message.version !== 1) throw new Error('Policy version')
       assertCurrent(); hello = true
       void io.write({ kind: 'policy-ready', version: 1, ...(generatedImageConsumer ? { generatedImages: true } : {}) }).then(readyResolve, readyReject)
+      return
+    }
+    if (message.kind === 'desktop-result') {
+      const flight = desktop.get(message.id)
+      if (!flight) return
+      desktop.delete(message.id)
+      if (typeof message.text === 'string') flight.resolve(message.text)
+      else flight.reject(new Error('Desktop command failed'))
       return
     }
     exact(message, ['kind', 'id', 'method', 'params'])
@@ -284,6 +328,16 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   return {
     ready,
     retire,
+    async runDesktop(request: DesktopRuntimeRequest): Promise<string> {
+      assertCurrent()
+      const id = ++desktopId
+      const result = new Promise<string>((resolve, reject) => desktop.set(id, { resolve, reject }))
+      void io.write({ kind: 'desktop', id, request }).catch(error => {
+        desktop.get(id)?.reject(error)
+        desktop.delete(id)
+      })
+      return result
+    },
     readNativeMode(): NativeModeRuntimeFact | undefined {
       try { assertCurrent() } catch { return undefined }
       return nativeMode ? { ...nativeMode } : undefined
@@ -306,8 +360,9 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   }
 }
 
-export function connectPermissionRuntimeChannel(stream: Duplex): { channel: PermissionRuntimeChannel; ready: Promise<void> } {
+export function connectPermissionRuntimeChannel(stream: Duplex, runDesktop?: DesktopHandler): { channel: PermissionRuntimeChannel; ready: Promise<void> } {
   let retired = false, id = 0, connected = false, generatedImages = false
+  const desktopWork = new Set<Promise<void>>()
   let imagePending = false
   const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
   let yes!: () => void, no!: (error: Error) => void
@@ -320,6 +375,14 @@ export function connectPermissionRuntimeChannel(stream: Duplex): { channel: Perm
       generatedImages = message.generatedImages === true
       if (message.kind !== 'policy-ready' || message.version !== 1) throw new Error('Policy version')
       connected = true; yes(); return
+    }
+    if (message.kind === 'desktop' && runDesktop) {
+      const reply = { kind: 'desktop-result', id: message.id }
+      if (retired) return
+      const work = runDesktop(message.request).then(text => io.write({ ...reply, text }), () => io.write(reply)).catch(() => {})
+      desktopWork.add(work)
+      void work.then(() => desktopWork.delete(work))
+      return
     }
     if (message.ok === true) exact(message, ['kind', 'id', 'ok', 'value'])
     else exact(message, ['kind', 'id', 'ok'])
@@ -396,15 +459,15 @@ export function connectPermissionRuntimeChannel(stream: Duplex): { channel: Perm
     },
     async publishNativeTasks(snapshot) {
       const reply = await request('nativeTasks.publish', snapshot)
-      if (reply !== null) { io.fail(); throw new Error('Invalid native task acknowledgement') }
+      if (reply !== null) throw new Error('Invalid native task acknowledgement')
     },
     retire() { retired = true },
-    async shutdown() { retired = true; await io.drain(); stream.end() }
+    async shutdown() { retired = true; await Promise.allSettled(desktopWork); await io.drain(); stream.end() }
   } }
 }
 
-export async function openPermissionRuntimeChannel() {
-  const connection = connectPermissionRuntimeChannel(new Socket({ fd: 3, readable: true, writable: true }))
+export async function openPermissionRuntimeChannel(runDesktop?: DesktopHandler) {
+  const connection = connectPermissionRuntimeChannel(new Socket({ fd: 3, readable: true, writable: true }), runDesktop)
   await connection.ready
   return connection.channel
 }

@@ -22,7 +22,7 @@ vi.mock('node:fs/promises', async original => {
 const request = (generation: number, offset: number, id = 1) => ({
   kind: 'request' as const, method: 'project.catalog' as const, id, params: { generation, offset }
 })
-const raw = (generation: number, offset: number) => JSON.stringify(request(generation, offset).params)
+const pageParams = (generation: number, offset: number) => ({ generation, offset })
 const record = (cwd: string, name = '项目') => ({ cwd, name, addedAt: 1, lastUsedAt: 2 })
 const timestamp = '2025-01-01T00:00:00.000Z'
 const open = () => {}
@@ -71,18 +71,18 @@ it('pages exact identities in grouped order, isolating cursors and settled sourc
   const sources = { listProjects, readWorktrees, listSessions }
   const catalog = createNativeProjectCatalog(sources), other = createNativeProjectCatalog(sources)
   try {
-    const heads = await catalog.request(raw(1, 0), open)
+    const heads = await catalog.request(pageParams(1, 0), open)
     expect(heads.items).toEqual([main, fallback, empty].map(cwd => ({ kind: 'project', cwd, name: '项目' })))
     expect(heads.nextOffset).toBe(3)
     expect(readWorktrees).not.toHaveBeenCalled()
     expect(listSessions).not.toHaveBeenCalled()
-    await expect(other.request(raw(1, 3), open)).rejects.toThrow()
-    await expect(catalog.request(raw(9, 2), open)).rejects.toThrow()
-    await expect(catalog.request(raw(1, 0), open)).rejects.toThrow()
+    await expect(other.request(pageParams(1, 3), open)).rejects.toThrow()
+    await expect(catalog.request(pageParams(9, 2), open)).rejects.toThrow()
+    await expect(catalog.request(pageParams(1, 0), open)).rejects.toThrow()
     const items: NativeProjectCatalogItem[] = [...heads.items]
     let offset = heads.nextOffset
     while (offset !== null) {
-      const page = await catalog.request(raw(1, offset), open)
+      const page = await catalog.request(pageParams(1, offset), open)
       const wire = { kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value: page }
       expect(nativeDisplayPayload(wire)).toEqual(wire)
       expect(Buffer.byteLength(JSON.stringify(wire))).toBeLessThanOrEqual(AGENT_FRAME_BYTES)
@@ -112,9 +112,9 @@ it('pages exact identities in grouped order, isolating cursors and settled sourc
     expect(listProjects).toHaveBeenCalledTimes(1)
     expect(listSessions.mock.calls).toEqual(expect.arrayContaining([[main], [linked], [fallback], [empty]]))
     expect(listSessions).toHaveBeenCalledTimes(4)
-    await expect(catalog.request(raw(1, 3), open)).rejects.toThrow()
-    expect((await catalog.request(raw(2, 0), open)).items).toEqual(heads.items)
-    await expect(catalog.request(raw(1, 3), open)).rejects.toThrow()
+    await expect(catalog.request(pageParams(1, 3), open)).rejects.toThrow()
+    expect((await catalog.request(pageParams(2, 0), open)).items).toEqual(heads.items)
+    await expect(catalog.request(pageParams(1, 3), open)).rejects.toThrow()
   } finally { catalog.retire(); other.retire() }
 })
 
@@ -124,9 +124,9 @@ it('observes actual reads through retirement and releases returned source failur
   const listProjects = vi.fn(() => read)
   const readWorktrees = vi.fn(async () => null), listSessions = vi.fn(async () => [])
   const source = createNativeProjectCatalog({ listProjects, readWorktrees, listSessions })
-  const pending = source.request(raw(3, 0), open)
+  const pending = source.request(pageParams(3, 0), open)
   void pending.catch(() => {})
-  await expect(source.request(raw(4, 0), open)).rejects.toThrow('pending')
+  await expect(source.request(pageParams(4, 0), open)).rejects.toThrow('pending')
   source.retire()
   expect(() => source.assertClosed()).toThrow('pending')
   finish([record(resolve('/old'))])
@@ -137,8 +137,8 @@ it('observes actual reads through retirement and releases returned source failur
   expect(listSessions).not.toHaveBeenCalled()
   const unknown = Object.assign(new Error('close unknown'), { closeUnknown: true })
   const failed = createNativeProjectCatalog({ listProjects: vi.fn().mockRejectedValueOnce(unknown).mockResolvedValue([]), readWorktrees, listSessions })
-  await expect(failed.request(raw(1, 0), open)).rejects.toThrow('Project list unavailable')
-  expect((await failed.request(raw(2, 0), open)).items).toEqual([])
+  await expect(failed.request(pageParams(1, 0), open)).rejects.toThrow('Project list unavailable')
+  expect((await failed.request(pageParams(2, 0), open)).items).toEqual([])
   await failed.drain()
   expect(() => failed.assertClosed()).not.toThrow()
 })
@@ -149,25 +149,25 @@ it('waits for page publication before continuing or refreshing and discards unde
   const publish = vi.fn<CatalogPublication>()
   const catalog = createNativeProjectCatalog({ listProjects: async () => [record(cwd)], readWorktrees, listSessions: async () => [] })
   try {
-    const head = await catalog.request(raw(1, 0), open, publish)
+    const head = await catalog.request(pageParams(1, 0), open, publish)
     const deliverHead = publish.mock.calls[0][0]
-    await expect(catalog.request(raw(1, head.nextOffset!), open)).rejects.toThrow('pending')
-    await expect(catalog.request(raw(2, 0), open)).rejects.toThrow('pending')
+    await expect(catalog.request(pageParams(1, head.nextOffset!), open)).rejects.toThrow('pending')
+    await expect(catalog.request(pageParams(2, 0), open)).rejects.toThrow('pending')
     expect(readWorktrees).not.toHaveBeenCalled()
     expect(() => catalog.assertClosed()).toThrow('pending')
 
     deliverHead(true)
-    const last = await catalog.request(raw(1, head.nextOffset!), open, publish)
+    const last = await catalog.request(pageParams(1, head.nextOffset!), open, publish)
     deliverHead(false) // A repeated settlement leaves the current page's slot alone.
-    await expect(catalog.request(raw(2, 0), open)).rejects.toThrow('pending')
+    await expect(catalog.request(pageParams(2, 0), open)).rejects.toThrow('pending')
     publish.mock.calls[1][0](true)
     let offset = last.nextOffset
-    while (offset !== null) offset = (await catalog.request(raw(1, offset), open)).nextOffset
-    await expect(catalog.request(raw(1, head.nextOffset!), open)).rejects.toThrow('cursor retired')
+    while (offset !== null) offset = (await catalog.request(pageParams(1, offset), open)).nextOffset
+    await expect(catalog.request(pageParams(1, head.nextOffset!), open)).rejects.toThrow('cursor retired')
 
-    const refresh = await catalog.request(raw(2, 0), open, publish)
+    const refresh = await catalog.request(pageParams(2, 0), open, publish)
     publish.mock.calls[2][0](false)
-    await expect(catalog.request(raw(2, refresh.nextOffset!), open)).rejects.toThrow('cursor retired')
+    await expect(catalog.request(pageParams(2, refresh.nextOffset!), open)).rejects.toThrow('cursor retired')
     expect(readWorktrees).toHaveBeenCalledExactlyOnceWith(cwd, expect.any(Function))
     expect(() => catalog.assertClosed()).not.toThrow()
   } finally { catalog.retire() }

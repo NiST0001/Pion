@@ -20,24 +20,25 @@ impl Workspace {
     pub(crate) fn history_bottom_offer(&self, view: &MainView) -> Option<BottomOffer> {
         if !self.active { return None; }
         let route = self.chat.route()?;
-        let browser = self.chat.history().filter(|b| b.loaded() && !b.entries().is_empty())?;
+        let browser = self.chat.history().filter(|b| b.loaded() || b.is_context_preview())?;
         let (clip, gesture) = view.history_bottom_clip(route, browser.can_newer())?;
         Some(BottomOffer { route: route.into(), selection: self.chat.selection_revision(), clip, gesture,
-            disabled: browser.pending() || self.placement.is_some() })
+            disabled: browser.navigation_pending() || self.placement.is_some() })
     }
 
     pub(crate) fn return_to_history_bottom(&mut self, offer: &BottomOffer, content: &Entity<MainView>, cx: &mut App) {
         let view = content.read(cx);
         let Some(current) = self.history_bottom_offer(view) else { return; };
         if current.disabled || current != *offer { return; }
-        let Some(viewport) = view.history_viewport(&offer.route) else { return; };
         let needs_latest = self.chat.history().is_some_and(|b| !b.is_complete_mode() && b.can_newer());
-        self.reading.cancel_restore(&mut self.chat);
+        if self.notice == Some(BOTTOM_DISPATCH_FAILED) { self.notice = None; }
         if !needs_latest {
+            self.reading.cancel_restore(&mut self.chat);
             content.update(cx, |view, cx| view.queue_history_placement(&offer.route, HistoryPlacement::FollowBottom, cx));
             return;
         }
-        if self.notice == Some(BOTTOM_DISPATCH_FAILED) { self.notice = None; }
+        let Some(viewport) = view.history_viewport(&offer.route) else { return; };
+        self.reading.cancel_restore(&mut self.chat);
         match self.chat.read_history(HistoryAction::Latest, None) {
             Ok(ticket) => {
                 self.page.insert(ticket, PageFlight { route: offer.route.clone(), selection: offer.selection,

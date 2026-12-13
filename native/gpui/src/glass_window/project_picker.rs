@@ -20,7 +20,6 @@ impl RootView {
     fn project_picker_shell(&self, window: &Window, cx: &App) -> bool {
         self.backend_visible(window, cx) && self.context_page.is_none() && !self.dock.resizing()
             && (self.dock.sidebar_chrome() || self.dock.pane_visible(TabId::Projects))
-            && !self.graphics.borrow().panel.is_open()
     }
 
     pub(super) fn open_project_picker(&mut self, event: &OpenProjectPicker, window: &mut Window, cx: &mut Context<Self>) {

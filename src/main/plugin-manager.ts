@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { accessSync, constants, statSync } from 'node:fs'
+import { accessSync, constants } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve, win32 } from 'node:path'
 import {
@@ -17,10 +17,6 @@ import { piCliPath } from './pi-runtime'
 
 const PI_PLUGIN_STORE_URL = 'https://pi.dev/packages'
 const CATALOG_TTL_MS = 5 * 60 * 1000
-const CATALOG_MAX_BYTES = 4 * 1024 * 1024
-const CATALOG_MAX_ITEMS = 2_000
-const CLI_TIMEOUT_MS = 5 * 60 * 1000
-const MAX_BUFFER = 4 * 1024 * 1024
 
 interface CatalogCache {
   loadedAt: number
@@ -81,30 +77,6 @@ function parseInstallSource(block: string, name: string): string {
   return decodeHtml(command ?? `npm:${name}`)
 }
 
-async function readCatalogHtml(response: Response, signal: AbortSignal): Promise<string> {
-  if (Number(response.headers.get('content-length')) > CATALOG_MAX_BYTES) {
-    throw new Error('插件目录响应超过 4 MiB')
-  }
-  if (!response.body) throw new Error('插件目录返回了空响应')
-  const reader = response.body.getReader()
-  const bytes = Buffer.allocUnsafe(CATALOG_MAX_BYTES)
-  let used = 0
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      signal.throwIfAborted()
-      if (done) return bytes.subarray(0, used).toString('utf8')
-      if (value.byteLength > CATALOG_MAX_BYTES - used) {
-        throw new Error('插件目录响应超过 4 MiB')
-      }
-      bytes.set(value, used)
-      used += value.byteLength
-    }
-  } finally {
-    reader.releaseLock()
-  }
-}
-
 export function parsePackageCatalog(html: string): PluginCatalogItem[] {
   const items: PluginCatalogItem[] = []
   const cards = html.matchAll(/<article\b[^>]*data-package-card="true"[^>]*>[\s\S]*?<\/article>/gi)
@@ -117,16 +89,13 @@ export function parsePackageCatalog(html: string): PluginCatalogItem[] {
     if (!type.split(/[\s,]+/).every(value => ['extension', 'skill', 'theme', 'prompt', 'package'].includes(value))) {
       throw new Error('插件目录包含无效类型')
     }
-    if (!name?.trim() || name.length > 256 || !path || path.length > 2_048
-      || description.length > 8_192 || type.length > 128 || items.length >= CATALOG_MAX_ITEMS) {
-      throw new Error('插件目录包含无效或过大的包信息')
-    }
+    if (!name?.trim() || !path) throw new Error('插件目录包含无效的包信息')
 
     const source = normalizePackageSource(parseInstallSource(block, name))
     const packageUrl = new URL(path, PI_PLUGIN_STORE_URL)
     const npmLink = block.match(/href="(https:\/\/www\.npmjs\.com\/package\/[^"]+)"/i)?.[1]
     const npmUrl = npmLink ? decodeHtml(npmLink) : undefined
-    if (source.length > 2_048 || (npmUrl && !isOfficialPluginUrl(npmUrl, 'npm'))
+    if ((npmUrl && !isOfficialPluginUrl(npmUrl, 'npm'))
       || !isOfficialPluginUrl(packageUrl.toString(), 'package')) {
       throw new Error('插件目录包含无效的包链接或安装源')
     }
@@ -147,7 +116,7 @@ export function parsePackageCatalog(html: string): PluginCatalogItem[] {
 
 export function normalizePackageSource(source: string): string {
   const value = source.trim()
-  if (!value || value.length > 2048 || value.startsWith('-') || /[\s\u0000-\u001f\u007f]/.test(value)
+  if (!value || value.startsWith('-') || /[\s\u0000-\u001f\u007f]/.test(value)
     || /[?]/.test(value) || /(?:token|password|secret|credential|authorization)=/i.test(value)) {
     throw new Error('请输入有效的 npm: 包名、Git 地址或本地路径')
   }
@@ -171,7 +140,7 @@ export function normalizePackageSource(source: string): string {
 
 export function isOfficialPluginUrl(value: string, kind: 'package' | 'npm'): boolean {
   try {
-    if (value.length > 2048 || /[\u0000-\u0020\u007f]/.test(value)) return false
+    if (/[\u0000-\u0020\u007f]/.test(value)) return false
     const url = new URL(value)
     return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash
       && url.origin === (kind === 'package' ? 'https://pi.dev' : 'https://www.npmjs.com')
@@ -296,7 +265,6 @@ export class PluginManager {
     if (this.closing) throw new Error('插件管理器正在关闭')
     const controller = new AbortController()
     this.catalogControllers.add(controller)
-    const timeout = setTimeout(() => controller.abort(new Error('插件目录请求超时（20 秒）')), 20_000)
     let response: Response | undefined
     try {
       let url = PI_PLUGIN_STORE_URL
@@ -315,7 +283,9 @@ export class PluginManager {
         url = next.toString()
       }
       if (!response.ok) throw new Error(`插件目录请求失败（HTTP ${response.status}）`)
-      const items = parsePackageCatalog(await readCatalogHtml(response, controller.signal))
+      const html = await response.text()
+      controller.signal.throwIfAborted()
+      const items = parsePackageCatalog(html)
       this.catalogCache = { loadedAt: Date.now(), items }
       return items
     } catch (error) {
@@ -323,7 +293,6 @@ export class PluginManager {
       await response?.body?.cancel().catch(() => {})
       throw controller.signal.reason
     } finally {
-      clearTimeout(timeout)
       this.catalogControllers.delete(controller)
     }
   }
@@ -450,10 +419,7 @@ export class PluginManager {
   private async runPiCommand(args: string[], agentDir: string, beforeDispatch?: PluginMutationGuard): Promise<void> {
     const cliPath = piCliPath()
     const node = this.node ?? this.dependencies.nodeExecutable?.()
-    if (!node || !isAbsolute(node) || node.includes('\0') || !statSync(node).isFile()) {
-      throw new Error('插件 CLI 需要显式的绝对 Node 可执行文件路径')
-    }
-    accessSync(node, process.platform === 'win32' ? constants.F_OK : constants.X_OK)
+    if (!node || !isAbsolute(node) || node.includes('\0')) throw new Error('插件 CLI 需要显式的绝对 Node 可执行文件路径')
     this.node = node
     const home = this.getHome()
     const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, NO_COLOR: '1', HOME: home }
@@ -482,8 +448,7 @@ export class PluginManager {
           cwd: home,
           env,
           encoding: 'utf8',
-          maxBuffer: MAX_BUFFER,
-          timeout: CLI_TIMEOUT_MS
+          maxBuffer: Infinity
         }, (error) => {
           callbackDone = true
           failure = error

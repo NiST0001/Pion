@@ -77,8 +77,8 @@ pub enum IndexError {
     Budget,
 }
 
-fn text(value: &str, limit: usize, empty: bool) -> bool {
-    (empty || !value.is_empty()) && !value.contains('\0') && value.encode_utf16().count() <= limit
+fn text(value: &str) -> bool {
+    !value.is_empty() && !value.contains('\0')
 }
 fn integer(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| *n <= SAFE_INTEGER)
@@ -115,13 +115,13 @@ fn project_index_part(
     cursor: &HistoryCursor, value: &Value, start: u64,
 ) -> Result<IndexPart, IndexError> {
     if [expected.connection, expected.selection, expected.backend, expected.branch].contains(&0)
-        || !text(&expected.cwd, 4096, false) || !text(&expected.session_path, 4096, false)
-        || !text(session_id, 512, false) || selection == 0 || selection > SAFE_INTEGER
-        || !text(revision, 512, false)
+        || !text(&expected.cwd) || !text(&expected.session_path)
+        || !text(session_id) || selection == 0 || selection > SAFE_INTEGER
+        || !text(revision)
         || cursor.start > cursor.end || cursor.end > cursor.total || cursor.total > SAFE_INTEGER
         || match &cursor.leaf_id {
             None => cursor.total != 0,
-            Some(id) => cursor.total == 0 || !text(id, 512, false),
+            Some(id) => cursor.total == 0 || !text(id),
         }
     {
         return Err(IndexError::InvalidExpectation);
@@ -139,7 +139,7 @@ fn project_index_part(
         return Err(IndexError::TargetMismatch);
     }
     let source_revision = envelope.get("sourceRevision").and_then(Value::as_str)
-        .filter(|s| text(s, 512, false)).ok_or(IndexError::MissingSourceRevision)?;
+        .filter(|s| text(s)).ok_or(IndexError::MissingSourceRevision)?;
     if source_revision != revision { return Err(IndexError::SourceRevisionMismatch); }
     let index = envelope.get("index").and_then(Value::as_object).ok_or(IndexError::InvalidIndex)?;
     if index.get("sessionPath").and_then(Value::as_str) != Some(expected.session_path.as_str()) {
@@ -148,7 +148,7 @@ fn project_index_part(
     let total = index.get("totalEntries").and_then(integer).ok_or(IndexError::InvalidIndex)?;
     let leaf_id = match index.get("leafId") {
         Some(Value::Null) if total == 0 => None,
-        Some(Value::String(id)) if total > 0 && text(id, 512, false) => Some(id.clone()),
+        Some(Value::String(id)) if total > 0 && text(id) => Some(id.clone()),
         _ => return Err(IndexError::InvalidIndex),
     };
     if total != cursor.total || leaf_id != cursor.leaf_id { return Err(IndexError::CursorMismatch); }
@@ -160,7 +160,7 @@ fn project_index_part(
     for (position, item) in raw.iter().enumerate() {
         let item = item.as_object().ok_or(IndexError::InvalidLandmark)?;
         let id = item.get("entryId").and_then(Value::as_str)
-            .filter(|s| text(s, 512, false)).ok_or(IndexError::InvalidLandmark)?;
+            .filter(|s| text(s)).ok_or(IndexError::InvalidLandmark)?;
         if !ids.insert(id) { return Err(IndexError::DuplicateEntryId); }
         let entry_index = item.get("entryIndex").and_then(integer).ok_or(IndexError::InvalidLandmark)?;
         let ordinal = item.get("ordinal").and_then(integer).ok_or(IndexError::InvalidLandmark)?;
@@ -170,7 +170,7 @@ fn project_index_part(
             return Err(IndexError::InvalidLandmark);
         }
         let snippet = item.get("snippet").and_then(Value::as_str)
-            .filter(|s| text(s, SNIPPET_UNITS, true)).ok_or(IndexError::InvalidLandmark)?;
+            .filter(|s| !s.contains('\0') && s.encode_utf16().count() <= SNIPPET_UNITS).ok_or(IndexError::InvalidLandmark)?;
         let message_timestamp = match item.get("messageTimestamp") {
             None => None,
             Some(value) => Some(value.as_f64().filter(|n| n.is_finite() && n.abs() <= DATE_LIMIT)
@@ -374,7 +374,10 @@ mod tests {
         assert_eq!(project(&value).unwrap_err(), IndexError::InvalidLandmark);
         value = response();
         value["sourceRevision"] = json!("😀".repeat(257));
-        assert_eq!(project(&value).unwrap_err(), IndexError::MissingSourceRevision);
+        assert_eq!(project(&value).unwrap_err(), IndexError::SourceRevisionMismatch);
+        value = response();
+        value["index"]["landmarks"][0]["entryId"] = json!("id".repeat(500));
+        assert!(project(&value).is_ok());
         value = response();
         value["ignored"] = json!("x".repeat(1024 * 1024));
         assert!(project(&value).is_ok(), "unknown logical response fields are discarded without re-encoding");

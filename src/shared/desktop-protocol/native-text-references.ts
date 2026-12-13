@@ -1,6 +1,6 @@
 import { parseDesktopJson } from './handshake'
 import { isNativeReferencePath } from './native-references'
-import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
+import { nativeConversationTarget, type NativeConversationTarget } from './native-conversation'
 
 export interface NativeTextReferencePreview { id: string; text: string; truncated: boolean }
 export interface NativeTextReferenceReceipt {
@@ -35,15 +35,22 @@ export function validateNativeTextReferenceIds(value: unknown): string[] {
 export function parseNativeTextReferenceParams<M extends NativeTextReferenceMethod>(method: M, raw: unknown): NativeTextReferenceParameters[M] {
   // The enclosing G1 transport enforces its actual 1 MiB encoded frame.
   const parsed = parseDesktopJson(raw, 1024 * 1024)
-  const p = parsed.ok ? parsed.value : undefined
+  return validateNativeTextReferenceParams(method, parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeTextReferenceParams<M extends NativeTextReferenceMethod>(method: M, p: unknown): NativeTextReferenceParameters[M] {
   const prepare = method === 'references.prepare'
   const preview = method === 'references.preview'
   if ((!prepare && !preview && method !== 'references.release') || !p || typeof p !== 'object' || Array.isArray(p)
     || !Object.hasOwn(p, 'target') || !Object.hasOwn(p, prepare ? 'path' : preview ? 'id' : 'ids')) throw new Error('Invalid native text reference parameters')
   const record = p as Record<string, unknown>
-  const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: record.target })).target
-  if (prepare ? !isNativeTextReferencePath(record.path) : false) throw new Error('Invalid native text reference path')
-  if (preview && !isNativeTextReferenceId(record.id)) throw new Error('Invalid native text reference ID')
-  if (!prepare && !preview) validateNativeTextReferenceIds(record.ids)
-  return { ...record, target } as unknown as NativeTextReferenceParameters[M]
+  const target = nativeConversationTarget(record.target)
+  if (prepare) {
+    if (!isNativeTextReferencePath(record.path)) throw new Error('Invalid native text reference path')
+    return { target, path: record.path } as NativeTextReferenceParameters[M]
+  }
+  if (preview) {
+    if (!isNativeTextReferenceId(record.id)) throw new Error('Invalid native text reference ID')
+    return { target, id: record.id } as NativeTextReferenceParameters[M]
+  }
+  return { target, ids: validateNativeTextReferenceIds(record.ids) } as NativeTextReferenceParameters[M]
 }

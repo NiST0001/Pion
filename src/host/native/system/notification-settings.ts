@@ -10,20 +10,15 @@ export function createNativeNotificationSettingsDomain(settings: Pick<AppSetting
 notifications: Pick<NativeNotificationService, 'snapshot'>): NativeBusinessDomain {
   return {
     domain: 'notifications', operations,
-    parse(operation, args): boolean | undefined {
-      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid native notification settings arguments')
-      const [key, extra] = Object.keys(args)
-      if (operation === 'settings' && key === undefined) return undefined
-      if (operation === 'completion.set' && key === 'enabled' && extra === undefined
-        && 'enabled' in args && typeof args.enabled === 'boolean') return args.enabled
-      throw new Error('Invalid native notification settings operation')
-    },
-    async execute(operation, enabled, context) {
+    async execute(operation, args, context) {
       if (context.target !== null) throw new Error('Notification settings require a global target')
       context.assertCurrent()
-      if (operation === 'completion.set' && typeof enabled === 'boolean') {
-        await settings.setCompletionNotificationsEnabled(enabled, context.assertCurrent)
-      } else if (operation === 'settings') {
+      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid native notification settings arguments')
+      const [key, extra] = Object.keys(args)
+      if (operation === 'completion.set' && key === 'enabled' && extra === undefined
+        && 'enabled' in args && typeof args.enabled === 'boolean') {
+        await settings.setCompletionNotificationsEnabled(args.enabled, context.assertCurrent)
+      } else if (operation === 'settings' && key === undefined) {
         await settings.load()
       } else throw new Error('Invalid native notification settings operation')
       context.assertCurrent()

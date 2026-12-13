@@ -1,7 +1,7 @@
 import { realpath, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import type { ProjectStore } from '../../../main/projects'
-import { parseProjectMutation } from '../../../shared/desktop-protocol/native-project-picker'
+import { validateProjectMutation } from '../../../shared/desktop-protocol/native-project-picker'
 
 export function createNativeProjectPicker(projects: Pick<ProjectStore, 'listGrouped' | 'touchCanonical' | 'removeCanonical'>) {
   const requireListed = async (cwd: string, guard: () => void) => {
@@ -11,13 +11,13 @@ export function createNativeProjectPicker(projects: Pick<ProjectStore, 'listGrou
     if (!records.some(project => project.cwd === cwd)) throw new Error('Project is not registered')
   }
   return {
-    async mutate(method: 'project.add' | 'project.remove', raw: unknown, guard: () => void) {
+    async mutate(method: 'project.add' | 'project.remove', input: unknown, guard: () => void) {
       guard()
-      const { cwd } = parseProjectMutation(raw)
+      const { cwd } = validateProjectMutation(input)
       if (method === 'project.add') {
         if (!isAbsolute(cwd)) throw new Error('Expected a directory picker path')
         const directory = await realpath(cwd)
-        if (!(await stat(directory)).isDirectory() || directory.length > 4096) throw new Error('Expected a project directory')
+        if (!(await stat(directory)).isDirectory()) throw new Error('Expected a project directory')
         guard()
         await projects.touchCanonical(directory)
       } else {

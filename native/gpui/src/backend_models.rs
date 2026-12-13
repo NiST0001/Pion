@@ -85,9 +85,9 @@ impl Hash for Model {
 impl Model {
     fn parse(value: &Value) -> Option<Self> {
         Some(Self {
-            provider: identity(&value["provider"], 128)?.into(),
-            id: identity(&value["id"], 256)?.into(),
-            transport: identity(&value["transport"], 64)?.into(),
+            provider: identity(&value["provider"])?.into(),
+            id: identity(&value["id"])?.into(),
+            transport: identity(&value["transport"])?.into(),
             name: display_name(&value["name"]).map(str::to_owned),
             // Old or malformed UI metadata leaves the identity usable for commands.
             visible: value["visible"].as_bool() == Some(true),
@@ -101,6 +101,11 @@ impl Model {
     fn matches_parameter(&self, parameter: &str) -> bool {
         self.id == parameter || format!("{}/{}", self.provider, self.id) == parameter
     }
+}
+
+/// Compact text only. Selection, search and accessibility keep the full label.
+pub(crate) fn model_identity(label: &str) -> &str {
+    label.split_once(" · ").map_or(label, |(identity, _)| identity)
 }
 
 /// Parse the same exact identity carried by the existing runtime state GET.
@@ -123,7 +128,7 @@ impl Provider {
         let name = display_name(&value["name"])?;
         if !(value["configured"].is_boolean() || value["configured"] == "unknown") { return None; }
         value["visible"].as_bool()?;
-        Some(Self { id: identity(&value["id"], 128)?.into(), name: name.into() })
+        Some(Self { id: identity(&value["id"])?.into(), name: name.into() })
     }
 }
 
@@ -182,7 +187,7 @@ impl Apply {
     fn has_read_value(&self, payload: &Value) -> bool {
         match &self.choice {
             Choice::Model(_) => Model::parse(&payload["selected"]).is_some(),
-            Choice::Thinking(_) => identity(&payload["thinking"], 64).is_some(),
+            Choice::Thinking(_) => identity(&payload["thinking"]).is_some(),
         }
     }
 
@@ -192,7 +197,7 @@ impl Apply {
             || payload["pagination"].get("modelOffset").is_some_and(|v| v.as_u64() != Some(0))
         { return None; }
         let selected = Model::parse(&payload["selected"]);
-        let thinking = identity(&payload["thinking"], 64);
+        let thinking = identity(&payload["thinking"]);
         let levels = thinking_levels(&payload["thinkingLevels"]);
         // A bare null is not a readback. With a verified model or levels,
         // an explicit null can report an unknown current value.
@@ -226,7 +231,7 @@ struct Page {
 impl Page {
     fn parse(value: &Value) -> Option<Self> {
         let p = &value["pagination"];
-        let id = identity(&p["snapshotId"], 256)?.to_owned();
+        let id = identity(&p["snapshotId"])?.to_owned();
         let model_offset = model_count(&p["modelOffset"])?;
         if p["providerOffset"].as_u64()? != 0 { return None; }
         let total = model_count(&p["modelTotal"])?;
@@ -241,7 +246,7 @@ impl Page {
             return None;
         }
         let backend = match (value["availability"].as_str()?, value.get("backendId")?) {
-            ("available", v) => Some(identity(v, 256)?.to_owned()),
+            ("available", v) => Some(identity(v)?.to_owned()),
             ("unavailable", Value::Null) => None,
             _ => return None,
         };
@@ -257,7 +262,7 @@ impl Page {
         if let Some(submodels) = value.get("subagentModels") {
             let rows = submodels.as_array()?;
             if rows.len() != subagent_total.saturating_sub(model_offset).min(stride)
-                || rows.iter().any(|row| identity(&row["provider"], 128).is_none() || identity(&row["id"], 256).is_none()) { return None; }
+                || rows.iter().any(|row| identity(&row["provider"]).is_none() || identity(&row["id"]).is_none()) { return None; }
         } else if subagent_total != 0 { return None; }
         let levels = thinking_levels(&value["thinkingLevels"])?;
         let selected = match value.get("selected")? {
@@ -266,7 +271,7 @@ impl Page {
         };
         let thinking = match value.get("thinking")? {
             Value::Null => None,
-            v => Some(identity(v, 64)?.to_owned()),
+            v => Some(identity(v)?.to_owned()),
         };
         if backend.is_none() && (runtime_total != 0 || !levels.is_empty() || selected.is_some() || thinking.is_some()) {
             return None;
@@ -289,8 +294,8 @@ impl Page {
         let name = model.name.as_deref().unwrap_or(&model.id);
         let provider = self.provider_labels.iter().find(|provider| provider.id == model.provider)
             .map_or("", |provider| provider.name.as_str());
-        // Metadata excludes control characters. Only the first field is
-        // painted; the rest keeps exact identities searchable.
+        // The card shows the name and the identity; transport and provider
+        // metadata stay searchable in the same label.
         format!("{name}\0{} {provider}", model.label())
     }
 }
@@ -313,10 +318,10 @@ fn rows(value: &Value, total: usize, offset: usize, stride: usize) -> Option<Vec
 
 fn thinking_levels(value: &Value) -> Option<Vec<String>> {
     let levels = value.as_array()?;
-    levels.iter().map(|v| identity(v, 64).map(str::to_owned)).collect()
+    levels.iter().map(|v| identity(v).map(str::to_owned)).collect()
 }
 
-fn identity(value: &Value, _limit: usize) -> Option<&str> {
+fn identity(value: &Value) -> Option<&str> {
     value.as_str().filter(|text| !text.is_empty())
 }
 
@@ -635,8 +640,7 @@ impl BackendModels {
             || display.shown.as_ref().is_some_and(|page| page.backend.is_none());
     }
 
-    /// Test probe for a setter in the owner slot, even after its display retires.
-    #[cfg(test)]
+    /// A setter still owns its slot after its display retires. Reads are independent.
     pub(crate) fn apply_pending(&self) -> bool {
         matches!(&self.flight, Some((_, Flight::Apply(_))))
     }
@@ -1112,7 +1116,7 @@ impl BackendModels {
                         if let Some(runtime) = partial {
                             // Only the verified runtime fields advance; the partial
                             // receipt supplies no model rows or pagination cursor.
-                            let snapshot = identity(&reply.payload["pagination"]["snapshotId"], 256).unwrap_or(&runtime.id);
+                            let snapshot = identity(&reply.payload["pagination"]["snapshotId"]).unwrap_or(&runtime.id);
                             display.publish_values(&runtime, snapshot);
                             display.runtime = Some(Rc::new(runtime));
                             display.snapshot_requested |= display.loading.take().is_some();

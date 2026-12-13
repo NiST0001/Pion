@@ -64,6 +64,12 @@ impl Presentation {
         if let Some(scroll) = &self.scroll { scroll.set_animation_enabled(false); }
     }
 
+    pub(super) fn reset_results(&mut self) {
+        self.retire_scroll();
+        self.invalidate_copy();
+        if let Some(scroll) = &self.scroll { scroll.native().set_offset(Default::default()); }
+    }
+
     pub(super) fn invalidate_copy(&mut self) { self.snapshot_dirty = true; }
 
     pub(super) fn change_page(&mut self, page: Option<ModelSearchKind>) {

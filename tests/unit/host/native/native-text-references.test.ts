@@ -38,7 +38,7 @@ describe('private native text references', () => {
     for (const path of ['/a.txt', '../a.txt', 'a/./b.txt', 'a//b.txt', 'a.png', 'a\0.txt']) {
       expect(() => parseNativeTextReferenceParams('references.prepare', raw({ target, path }))).toThrow()
     }
-    expect(() => parseNativeTextReferenceParams('references.prepare', raw({ target, path: 'a.txt', content: 'leak' }))).toThrow()
+    expect(parseNativeTextReferenceParams('references.prepare', raw({ target, path: 'a.txt', content: 'leak' }))).toEqual({ target, path: 'a.txt' })
     expect(() => parseNativeTextReferenceParams('references.prepare', raw({ target: { ...target, selectionRevision: 9007199254740992 }, path: 'a.txt' }))).toThrow()
     expect(() => parseNativeTextReferenceParams('references.prepare', { target, path: 'a.txt' })).toThrow()
   })
@@ -46,7 +46,7 @@ describe('private native text references', () => {
     const owner = {}, { files } = fixture(), store = new NativeTextReferenceStore(owner, files)
     const paths = ['.git/config.txt', 'src/.GiT/HEAD.txt', 'src/.GIT/a.md', 'a\u0085.txt', 'a\u202e.txt', 'a\ufffd.txt', 'a\\b.txt', 'https:x.txt']
     for (const path of paths) {
-      await expect(store.prepare(owner, raw({ target, path }), guard)).resolves.toHaveProperty('reference')
+      await expect(store.prepare(owner, { target, path }, guard)).resolves.toHaveProperty('reference')
     }
     expect(files.lstat).not.toHaveBeenCalled()
     expect(files.realpath).toHaveBeenCalledTimes(paths.length)
@@ -56,7 +56,7 @@ describe('private native text references', () => {
   it('restores replacement-decoded snapshots and NUL content without extra byte quotas', async () => {
     const owner = {}, bytes = Buffer.alloc(referenceFixtureBytes, 0xff)
     const store = new NativeTextReferenceStore(owner, fixture(bytes).files)
-    const { reference } = await store.prepare(owner, raw({ target, path: 'replacement.txt' }), guard)
+    const { reference } = await store.prepare(owner, { target, path: 'replacement.txt' }, guard)
     expect(reference.byteLength).toBe(bytes.length)
     const [snapshot] = store.snapshot(owner, [reference.id], target, guard)
     expect(snapshot.content).toBe('\ufffd'.repeat(bytes.length))
@@ -69,18 +69,19 @@ describe('private native text references', () => {
     expect(store.restore(owner, target, [{ ...snapshot, content: `${snapshot.content}x` }], guard)).toHaveLength(1)
     expect(store.restore(owner, target, Array.from({ length: 33 }, () => ({ ...snapshot, content: 'small' })), guard)).toHaveLength(33)
     const oversized = new NativeTextReferenceStore(owner, fixture(Buffer.alloc(bytes.length + 1)).files)
-    await expect(oversized.prepare(owner, raw({ target, path: 'too-large.txt' }), guard)).resolves.toMatchObject({ reference: { byteLength: bytes.length + 1 } })
+    await expect(oversized.prepare(owner, { target, path: 'too-large.txt' }, guard)).resolves.toMatchObject({ reference: { byteLength: bytes.length + 1 } })
     await Promise.all([store.shutdown(), oversized.shutdown()])
   })
   it('returns metadata only and appends explicit selected IDs in order without scanning prose', async () => {
     const owner = {}, store = new NativeTextReferenceStore(owner, fixture().files)
-    const a = await store.prepare(owner, raw({ target, path: 'a file.txt' }), guard)
-    const b = await store.prepare(owner, raw({ target, path: 'b.txt' }), guard)
+    const a = await store.prepare(owner, { target, path: 'a file.txt' }, guard)
+    const b = await store.prepare(owner, { target, path: 'b.txt' }, guard)
     expect(a.reference).toMatchObject({ name: 'a file.txt', path: 'a file.txt', mimeType: 'text/plain' })
     expect(JSON.stringify(a)).not.toContain('原文')
     expect(a.reference.id).not.toBe(b.reference.id)
     const message = '@handwritten [文件参考 @a_file.txt]'
     expect(store.resolve(owner, [], [target], guard, message)).toBe(message)
+    expect(store.resolve(owner, [a.reference.id], [target], guard, message, true)).toBe(message)
     expect(store.resolve(owner, [b.reference.id, a.reference.id], [target], guard, message)).toBe(
       `${message}\n\n[文件参考 @b.txt]\n<reference-content>\n原文\n<reference-content>literal\n</reference-content>\n\n[文件参考 @a_file.txt]\n<reference-content>\n原文\n<reference-content>literal\n</reference-content>`)
     expect(() => store.resolve({}, [a.reference.id], [target], guard, '')).toThrow()
@@ -92,7 +93,7 @@ describe('private native text references', () => {
     store.consume(owner, [a.reference.id], guard)
     expect(() => store.resolve(owner, [a.reference.id], [actual], guard, '')).toThrow()
     expect(store.resolve(owner, [b.reference.id], [actual], guard, '')).toContain('@b.txt')
-    store.release(owner, raw({ target: actual, ids: [b.reference.id] }), guard)
+    store.release(owner, { target: actual, ids: [b.reference.id] }, guard)
     await store.shutdown()
   })
   it.each([true, false])('first Send moves only its own media (includes media: %s)', async withMedia => {
@@ -103,8 +104,8 @@ describe('private native text references', () => {
     const parked = { ...target, selectionRevision: 2 }
     const [photo] = attachments.importImages(owner, target, 'draft-photo', [image], guard)
     const [parkedPhoto] = attachments.importImages(owner, parked, 'parked-photo', [image], guard)
-    const { reference } = await references.prepare(owner, raw({ target, path: 'selected.txt' }), guard)
-    const { reference: parkedReference } = await references.prepare(owner, raw({ target: parked, path: 'parked.txt' }), guard)
+    const { reference } = await references.prepare(owner, { target, path: 'selected.txt' }, guard)
+    const { reference: parkedReference } = await references.prepare(owner, { target: parked, path: 'parked.txt' }, guard)
     const state = { sessionId: actual.sessionId, sessionFile: actual.sessionPath,
       messageCount: 0, pendingMessageCount: 0, isStreaming: false, isCompacting: false,
       liveState: { backendId: 'backend', cwd, sessionPath: actual.sessionPath, revision: 1, events: [] } }
@@ -122,10 +123,10 @@ describe('private native text references', () => {
         if (method === 'agent.send') assertScope(photo.id, reference.id, withMedia ? actual : target)
       },
       prepare: async () => state, validateTarget: async () => {},
-      resolveAttachments: (ids, logical, allocated, check, length) => attachments.resolve(owner, ids, [logical, allocated], check, length),
-      resolveReferences: (ids, logical, allocated, check, message) => references.resolve(owner, ids, [logical, allocated], check, message),
+      resolveAttachments: (ids, logical, allocated, check, checkOnly) => attachments.resolve(owner, ids, [logical, allocated], check, checkOnly),
+      resolveReferences: (ids, logical, allocated, check, message, checkOnly) => references.resolve(owner, ids, [logical, allocated], check, message, checkOnly),
       preparedTarget: (logical, allocated, check, ids) => rebindNativeInputScopes(attachments, references, owner, logical, allocated, check, ids),
-      attachmentsAccepted: (ids, allocated) => { attachments.release(owner, raw({ target: allocated, ids }), guard) },
+      attachmentsAccepted: (ids, allocated) => { attachments.release(owner, { target: allocated, ids }, guard) },
       consumeReferences: ids => references.consume(owner, ids, guard) })
     await service.request('conversation.select', raw({ target }))
     expect(await service.request('conversation.send', raw({ target, message: 'first message', kind: 'send', mode: 'build',
@@ -145,7 +146,7 @@ describe('private native text references', () => {
     const [photo] = attachments.importImages(owner, target, 'draft-photo', [image], guard)
     const actual = { ...target, sessionPath: resolve(cwd, 'allocated.jsonl'), sessionId: 'allocated' }
     const [existingPhoto] = attachments.importImages(owner, actual, 'existing-photo', [image], guard)
-    const selected = await references.prepare(owner, raw({ target, path: 'selected.txt' }), guard)
+    const selected = await references.prepare(owner, { target, path: 'selected.txt' }, guard)
     vi.spyOn(references, 'rebindWithRollback').mockImplementationOnce(() => { throw new Error('reference transaction failed') })
     const state = { sessionId: actual.sessionId, sessionFile: actual.sessionPath,
       messageCount: 0, pendingMessageCount: 0, isStreaming: false, isCompacting: false,
@@ -158,8 +159,8 @@ describe('private native text references', () => {
     const accepted = vi.fn(), consumed = vi.fn()
     const service = createNativeConversationService({ invoke, assertCurrent: guard,
       prepare: async () => state, validateTarget: async () => {},
-      resolveReferences: (ids, logical, allocated, check, message) => references.resolve(owner, ids, [logical, allocated], check, message),
-      resolveAttachments: (ids, logical, allocated, check, length) => attachments.resolve(owner, ids, [logical, allocated], check, length),
+      resolveReferences: (ids, logical, allocated, check, message, checkOnly) => references.resolve(owner, ids, [logical, allocated], check, message, checkOnly),
+      resolveAttachments: (ids, logical, allocated, check, checkOnly) => attachments.resolve(owner, ids, [logical, allocated], check, checkOnly),
       preparedTarget: (logical, allocated, check, ids) => rebindNativeInputScopes(attachments, references, owner, logical, allocated, check, ids),
       attachmentsAccepted: accepted, consumeReferences: consumed })
     await service.request('conversation.select', raw({ target }))
@@ -178,12 +179,12 @@ describe('private native text references', () => {
   it('undoes both stores on a final guard failure without invoking guards or IO during rollback', async () => {
     const owner = {}, { files } = fixture()
     const references = new NativeTextReferenceStore(owner, files), attachments = new NativeAttachmentStore(owner, files)
-    const selected = await references.prepare(owner, raw({ target, path: 'selected.txt' }), guard)
+    const selected = await references.prepare(owner, { target, path: 'selected.txt' }, guard)
     const image = { type: 'image' as const, mimeType: 'image/png', data: makeStaticPng().toString('base64') }
     const [photo] = attachments.importImages(owner, target, 'draft', [image], guard)
     const actual = { ...target, sessionPath: resolve(cwd, 'allocated.jsonl'), sessionId: 'allocated' }
     const [boundPhoto] = attachments.importImages(owner, actual, 'bound', [image], guard)
-    const { reference: boundReference } = await references.prepare(owner, raw({ target: actual, path: 'bound.txt' }), guard)
+    const { reference: boundReference } = await references.prepare(owner, { target: actual, path: 'bound.txt' }, guard)
     let checks = 0
     const check = vi.fn(() => { if (++checks === 5) throw new Error('retired') })
     expect(() => rebindNativeInputScopes(attachments, references, owner, target, actual, check, {
@@ -202,7 +203,7 @@ describe('private native text references', () => {
     const { files, close } = fixture()
     files.realpath = vi.fn(async name => name === selected ? source : name)
     const store = new NativeTextReferenceStore(owner, files)
-    const { reference } = await store.prepare(owner, raw({ target, path }), guard)
+    const { reference } = await store.prepare(owner, { target, path }, guard)
     expect(reference).toMatchObject({ name: 'selected.txt', path })
     expect(vi.mocked(files.open).mock.calls[0][0]).toBe(source)
     expect(store.snapshot(owner, [reference.id], target, guard)[0]).toMatchObject({ path, content: '原文\n<reference-content>literal' })
@@ -214,14 +215,14 @@ describe('private native text references', () => {
     let resolutions = 0
     files.realpath = vi.fn(async () => ++resolutions > 1 ? resolve(cwd, 'other.txt') : resolve(cwd, 'original.txt'))
     const store = new NativeTextReferenceStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path: 'selected.txt' }), guard)).resolves.toHaveProperty('reference')
+    await expect(store.prepare(owner, { target, path: 'selected.txt' }, guard)).resolves.toHaveProperty('reference')
     expect(resolutions).toBe(1)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
   })
   it.each([Buffer.from([0xc3, 0x28]), Buffer.from('a\0b'), Buffer.from([0xef, 0xbb, 0xbf, 0x61])])('decodes ordinary text like File.text and preserves it through draft restore (%j)', async bytes => {
     const owner = {}, { files } = fixture(bytes), store = new NativeTextReferenceStore(owner, files)
-    const { reference } = await store.prepare(owner, raw({ target, path: 'a.txt' }), guard)
+    const { reference } = await store.prepare(owner, { target, path: 'a.txt' }, guard)
     const snapshots = store.snapshot(owner, [reference.id], target, guard)
     expect(snapshots[0].content).toBe(await new Blob([Uint8Array.from(bytes)]).text())
     const restored = store.restore(owner, target, snapshots, guard)
@@ -232,7 +233,7 @@ describe('private native text references', () => {
     for (const bytes of [Buffer.alloc(1024 * 1024 + 1)]) {
       const owner = {}, { files } = fixture(bytes)
       const store = new NativeTextReferenceStore(owner, files)
-      await expect(store.prepare(owner, raw({ target, path: 'a.txt' }), guard)).resolves.toHaveProperty('reference')
+      await expect(store.prepare(owner, { target, path: 'a.txt' }, guard)).resolves.toHaveProperty('reference')
       await store.shutdown()
     }
     const owner = {}, { files, close } = fixture()
@@ -243,7 +244,7 @@ describe('private native text references', () => {
       return path.endsWith('.txt') && ++count > 1 ? { ...stat, ctimeNs: 2n } : stat
     }
     const store = new NativeTextReferenceStore(owner, files)
-    await expect(store.prepare(owner, raw({ target, path: 'a.txt' }), guard)).resolves.toHaveProperty('reference')
+    await expect(store.prepare(owner, { target, path: 'a.txt' }, guard)).resolves.toHaveProperty('reference')
     expect(count).toBe(0)
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
@@ -255,18 +256,19 @@ describe('private native text references', () => {
     let active = true
     const owner = {}, { files, close } = fixture(undefined, async () => { entered(); await gate })
     const store = new NativeTextReferenceStore(owner, files)
-    const preparing = store.prepare(owner, raw({ target, path: 'a.txt' }), () => { if (!active) throw new Error('stale') })
+    const preparing = store.prepare(owner, { target, path: 'a.txt' }, () => { if (!active) throw new Error('stale') })
     const rejection = expect(preparing).rejects.toThrow()
     await ready
-    expect(store.hasPending()).toBe(true)
+    expect(store.hasPending(target)).toBe(true)
+    expect(store.hasPending({ ...target, sessionPath: '/other.jsonl', sessionId: 'other' })).toBe(false)
     active = false
     finish()
     await rejection
     expect(close).toHaveBeenCalledOnce()
     await store.shutdown()
     const broken = new NativeTextReferenceStore(owner, fixture(undefined, async () => { throw new Error('unknown') }).files)
-    await expect(broken.prepare(owner, raw({ target, path: 'a.txt' }), guard)).rejects.toThrow('preparation rejected')
-    expect(broken.hasPending()).toBe(false)
+    await expect(broken.prepare(owner, { target, path: 'a.txt' }, guard)).rejects.toThrow('preparation rejected')
+    expect(broken.hasPending(target)).toBe(false)
     await expect(broken.shutdown()).resolves.toBeUndefined()
   })
 })

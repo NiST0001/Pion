@@ -40,7 +40,7 @@ it('adopts a migrated tree without writing, then persists explicit hidden leaves
     const original = JSON.stringify({ ...display, custom: { keep: true } })
     await writeFile(file, original)
     const store = new NativeDisplaySettingsStore(file)
-    const source = await store.read('{}', owned)
+    const source = await store.read({}, owned)
     expect(await readFile(file, 'utf8')).toBe(original)
     const root = source.layout!.root
     expect(root.type).toBe('split')
@@ -49,7 +49,7 @@ it('adopts a migrated tree without writing, then persists explicit hidden leaves
     await expect(store.setLayout({ expected: expected(source), next }, owned, live)).resolves.toEqual({ version: 1, ...next })
     await store.shutdown()
     const restarted = new NativeDisplaySettingsStore(file)
-    expect(expected(await restarted.read('{}', owned))).toEqual(next)
+    expect(expected(await restarted.read({}, owned))).toEqual(next)
     const saved = JSON.parse(await readFile(file, 'utf8'))
     expect(saved.sourceSnapshot).toEqual(display.sourceSnapshot)
     expect(saved.layout).toEqual(display.layout)
@@ -63,13 +63,13 @@ it('does not publish defaults on absence or overwrite malformed or replaced sour
   try {
     const file = join(dir, 'pion-native-display.json')
     const store = new NativeDisplaySettingsStore(file)
-    const absent = await store.read('{}', owned)
+    const absent = await store.read({}, owned)
     expect(absent.state).toBe('absent')
     await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
     const params = { expected: expected(absent), next: { layout: defaultDockLayout(), visibility } }
     await writeFile(file, 'bad')
     await expect(store.setLayout(params, owned, live)).rejects.toThrow()
-    await expect(store.read('{}', owned)).rejects.toThrow()
+    await expect(store.read({}, owned)).rejects.toThrow()
     await expect(store.setLayout(params, owned, live)).rejects.toThrow()
     expect(await readFile(file, 'utf8')).toBe('bad')
     await store.shutdown()

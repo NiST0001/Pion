@@ -254,7 +254,7 @@ fn screen_emitter_has_one_energy_budget_and_exact_mirror_plane_intersection() {
     let source = source();
     let module = naga::front::wgsl::parse_str(&source).unwrap();
     for name in ["screen_emitter_lobe", "screen_emitter_site", "screen_emitter_response",
-        "screen_emitter_rough_weight", "screen_emitter_transfer", "screen_light_nearest",
+        "screen_roll_span", "screen_filtered_site", "screen_emitter_rough_weight", "screen_emitter_transfer", "screen_light_nearest",
         "screen_regular_transfer", "screen_cross_edge_offset", "screen_cross_nearest", "screen_cross_transfer"] {
         let (_, function) = module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).unwrap();
         assert!(function.expressions.iter().all(|(_, e)| !matches!(e,

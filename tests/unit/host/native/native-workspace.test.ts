@@ -22,7 +22,7 @@ describe('native workspace read-only adapter', () => {
     const record = { cwd: main, name: 'Project', addedAt: 1, lastUsedAt: 2, secret: 'private' }
     const projects = { listGrouped: vi.fn().mockResolvedValue([record]) }
     const service = createNativeWorkspaceService({ projects })
-    expect(await service.request('project.list', raw(revision), assertCurrent)).toEqual({
+    expect(await service.request('project.list', revision, assertCurrent)).toEqual({
       ...revision, projects: [{ cwd: main, name: 'Project', addedAt: 1, lastUsedAt: 2 }]
     })
     expect(projects.listGrouped).toHaveBeenCalledTimes(1)
@@ -34,7 +34,7 @@ describe('native workspace read-only adapter', () => {
     mocks.runGitBuffer.mockResolvedValueOnce(Buffer.from(registry()))
     const projects = { listGrouped: vi.fn() }
     const value = await createNativeWorkspaceService({ projects })
-      .request('project.worktrees', raw({ ...revision, cwd }), assertCurrent)
+      .request('project.worktrees', { ...revision, cwd }, assertCurrent)
     expect(value).toEqual({ ...revision, cwd, projectCwd: main, worktrees: [
       { cwd: main, projectCwd: main, isMain: true, isCurrent: cwd === main, gitBranch: 'trunk' },
       { cwd: linked, projectCwd: main, isMain: false, isCurrent: cwd === linked, gitBranch: 'topic' },
@@ -52,9 +52,9 @@ describe('native workspace read-only adapter', () => {
     const error = new Error('read failed')
     const projects = { listGrouped: vi.fn().mockRejectedValue(error) }
     const service = createNativeWorkspaceService({ projects })
-    await expect(service.request('project.list', raw(revision), assertCurrent)).rejects.toBe(error)
+    await expect(service.request('project.list', revision, assertCurrent)).rejects.toBe(error)
     mocks.runGitBuffer.mockRejectedValueOnce(error)
-    await expect(service.request('project.worktrees', raw({ ...revision, cwd: linked }), assertCurrent)).rejects.toBe(error)
+    await expect(service.request('project.worktrees', { ...revision, cwd: linked }, assertCurrent)).rejects.toBe(error)
   })
 
   it('keeps the actual Git promise pending after retirement and fences publication on completion', async () => {
@@ -64,7 +64,7 @@ describe('native workspace read-only adapter', () => {
     mocks.runGitBuffer.mockReturnValueOnce(new Promise<Buffer>(resolve => { finish = resolve }))
     const projects = { listGrouped: vi.fn() }
     const service = createNativeWorkspaceService({ projects })
-    const pending = service.request('project.worktrees', raw({ ...revision, cwd: linked }), guard)
+    const pending = service.request('project.worktrees', { ...revision, cwd: linked }, guard)
     let settled = false
     void pending.then(() => { settled = true }, () => { settled = true })
     active = false
@@ -74,7 +74,7 @@ describe('native workspace read-only adapter', () => {
     await expect(pending).rejects.toThrow('retired')
     expect(settled).toBe(true)
     expect(mocks.runGitBuffer).toHaveBeenCalledTimes(1)
-    await expect(service.request('project.list', raw(revision), guard)).rejects.toThrow('retired')
+    await expect(service.request('project.list', revision, guard)).rejects.toThrow('retired')
     expect(projects.listGrouped).not.toHaveBeenCalled()
   })
 
@@ -83,21 +83,21 @@ describe('native workspace read-only adapter', () => {
     for (const output of [Buffer.from(''), Buffer.from('HEAD abc\0\0'),
       Buffer.from(`worktree ${linked}\n`), Buffer.from([0xff, 0])]) {
       mocks.runGitBuffer.mockResolvedValueOnce(output)
-      await expect(service.request('project.worktrees', raw({ ...revision, cwd: linked }), assertCurrent)).rejects.toThrow()
+      await expect(service.request('project.worktrees', { ...revision, cwd: linked }, assertCurrent)).rejects.toThrow()
     }
   })
 
   it.each([linked, resolve(main, 'subdirectory')])('rejects cwd outside the registry: %s', async cwd => {
     const service = createNativeWorkspaceService({ projects: { listGrouped: vi.fn() } })
     mocks.runGitBuffer.mockResolvedValueOnce(Buffer.from(`worktree ${main}\0\0`))
-    await expect(service.request('project.worktrees', raw({ ...revision, cwd }), assertCurrent))
+    await expect(service.request('project.worktrees', { ...revision, cwd }, assertCurrent))
       .rejects.toThrow('Requested worktree is not registered')
   })
 
   it('retains duplicate records along the shared registry parser', async () => {
     const service = createNativeWorkspaceService({ projects: { listGrouped: vi.fn() } })
     mocks.runGitBuffer.mockResolvedValueOnce(Buffer.from(registry() + `worktree ${linked}\0\0`))
-    const value = await service.request('project.worktrees', raw({ ...revision, cwd: linked }), assertCurrent)
+    const value = await service.request('project.worktrees', { ...revision, cwd: linked }, assertCurrent)
     expect(value.worktrees).toHaveLength(4)
     expect(value.worktrees[3]).toEqual({ cwd: linked, projectCwd: main, isMain: false, isCurrent: true })
   })
@@ -119,8 +119,7 @@ describe('native workspace parameters', () => {
   })
 
   it('accepts extension fields while validating the final revision value', () => {
-    expect(parseNativeWorkspaceParams('project.list', raw({ ...revision, cwd: main })))
-      .toEqual({ ...revision, cwd: main })
+    expect(parseNativeWorkspaceParams('project.list', raw({ ...revision, cwd: main }))).toEqual(revision)
     expect(() => parseNativeWorkspaceParams('project.list', '{"selectionRevision":2,"selectionRevision":0}')).toThrow()
   })
 

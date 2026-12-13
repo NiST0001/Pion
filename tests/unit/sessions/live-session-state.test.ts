@@ -75,6 +75,30 @@ describe('bounded backend live projection', () => {
     expect(JSON.stringify(snapshot.events)).toContain('saved image.png')
   })
 
+  it('charges joined deltas once regardless of token boundaries', () => {
+    const state = new LiveSessionProjection(); start(state)
+    delta(state, 'x'.repeat(LIVE_MAX_BYTES - 40 * 1024))
+    for (let i = 0; i < 4000; i++) delta(state, 'a')
+    const snapshot = state.snapshot('/project')
+    expect(snapshot.truncated).toBeUndefined()
+    expect(snapshot.events[1]).toMatchObject({ assistantMessageEvent: { delta: expect.stringMatching(/a{4000}$/) } })
+  })
+
+  it('keeps native tool status without walking arguments or replaying private result bytes', () => {
+    const state = new LiveSessionProjection()
+    const tool = { toolName: 'read', toolCallId: 'actual' }
+    state.record({ type: 'tool_execution_start', ...tool, args: { get path() { throw new Error('unexpected materialization') } } }, undefined, true)
+    const image = { type: 'image', mimeType: 'image/png', get data() { throw new Error('unexpected decode') } }
+    const result = { ...tool, isError: false, content: [image] }
+    const event = { type: 'tool_execution_end', ...tool, result, isError: false }
+    state.record(event, undefined, true)
+    const snapshot = state.snapshot('/project')
+    expect(snapshot.events).toEqual([{ type: 'tool_execution_start', ...tool },
+      { ...event, result: { ...tool, role: 'toolResult', isError: false, content: [] } }])
+    expect(snapshot.truncated).toBeUndefined()
+    expect(state.annotateEvent(event).result).toBe(result)
+  })
+
   it('bounds row count and serialized bytes, preserves current stream and signals every overflow', () => {
     const state = new LiveSessionProjection()
     for (let index = 0; index < LIVE_MAX_ROWS + 10; index++) {
@@ -107,6 +131,40 @@ describe('bounded backend live projection', () => {
     expect(JSON.stringify(snapshot)).toContain('first later')
     expect(JSON.stringify(snapshot)).toContain('question')
     expect(JSON.stringify(snapshot)).not.toMatch(/original|private|source.png/)
+  })
+
+  it('charges escaped tool arguments by their actual size across long keys and lists', () => {
+    const state = new LiveSessionProjection()
+    const args = { ['k'.repeat(200)]: '界'.repeat(8000), list: Array.from({ length: 64 }, (_, i) => i),
+      ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => ['field' + i, i])) }
+    state.record({ type: 'tool_execution_start', toolCallId: 't', toolName: 'read', args })
+    const snapshot = state.snapshot('/project')
+    expect(snapshot.events[0]).toMatchObject({ args })
+    expect(snapshot.truncated).toBeUndefined()
+    state.record({ type: 'tool_execution_start', toolCallId: 'over', toolName: 'read',
+      args: { huge: '\0'.repeat(8000), path: 'actual', apiKey: 'private' } })
+    const over = state.snapshot('/project')
+    expect(over.truncated).toBe(true)
+    expect(over.events[1]).toHaveProperty('args', { path: 'actual' })
+  })
+
+  it('keeps same-prefix long tool calls distinct through result and append', () => {
+    const state = new LiveSessionProjection()
+    const prefix = 'id'.repeat(300)
+    const toolName = 'tool'.repeat(150)
+    for (const toolCallId of [prefix + 'a', prefix + 'b']) {
+      state.record({ type: 'tool_execution_start', toolCallId, toolName, args: {} })
+      const message = { role: 'toolResult', toolCallId, toolName, content: 'done' }
+      state.record({ type: 'message_end', message })
+      state.record({ type: 'entry_appended', entry: { type: 'message', id: toolCallId, parentId: prefix, message } })
+    }
+    const events = state.snapshot('/project').events
+    expect(events).toHaveLength(6)
+    for (const [index, toolCallId] of [prefix + 'a', prefix + 'b'].entries()) {
+      expect(events[index * 3]).toMatchObject({ toolCallId, toolName })
+      expect(messageOf(events[index * 3 + 1])).toMatchObject({ toolCallId, toolName, _pionLiveEntryId: toolCallId })
+      expect(entryOf(events[index * 3 + 2])).toMatchObject({ id: toolCallId, parentId: prefix })
+    }
   })
 
   it('preserves only safe final image metadata and validated previews, including the disk result name and identity', () => {
@@ -289,6 +347,29 @@ describe('bounded backend live projection', () => {
     expect(state.snapshot('/project').events[0]).toMatchObject({ message: { _pionLiveEntryId: 'disk' } })
   })
 
+  it('keeps every small part and associates a legacy append beyond the old part counts', () => {
+    const state = new LiveSessionProjection()
+    const message = { role: 'user', timestamp: 10, content: Array.from({ length: 320 }, (_, i) => ({ type: 'text', text: String(i) })) }
+    state.record({ type: 'message_start', message })
+    state.record({ type: 'entry_appended', entry: { type: 'message', id: 'all-parts', message: { ...message } } })
+    const snapshot = state.snapshot('/project')
+    expect(messageOf(snapshot.events[0])).toMatchObject({ content: message.content, _pionLiveEntryId: 'all-parts' })
+    expect(snapshot.truncated).toBeUndefined()
+  })
+
+  it('retains the owner of an early append after many unrelated entry receipts', () => {
+    const state = new LiveSessionProjection()
+    for (let i = 0; i < 80; i++) {
+      const message = { role: 'user', timestamp: i + 1, content: String(i) }
+      state.record({ type: 'message_start', message })
+      state.record({ type: 'entry_appended', entry: { type: 'message', id: String(i), message } })
+    }
+    const message = { role: 'user', timestamp: 100, content: 'other' }
+    state.record({ type: 'message_start', message })
+    state.record({ type: 'entry_appended', entry: { type: 'message', id: '0', message } })
+    expect(messageOf(state.snapshot('/project').events.at(-1))).not.toHaveProperty('_pionLiveEntryId')
+  })
+
   it('gives identical real starts different identities and never transfers a first entry onto the second', () => {
     const state = new LiveSessionProjection()
     const first = { role: 'user', timestamp: 1, content: 'same' }
@@ -418,7 +499,7 @@ describe('bounded backend live projection', () => {
     expect(unnamed.snapshot('/project').events).toEqual([])
   })
 
-  it('keeps 100 worst-case encoded names and fair summaries within a native-only update budget', () => {
+  it('keeps complete escaped batch summaries within the live snapshot', () => {
     const state = new LiveSessionProjection()
     const tasks = Array.from({ length: 100 }, () => ({ name: '\u0000'.repeat(80), task: 'private task body' }))
     state.record({ type: 'tool_execution_start', toolCallId: 'hundred', toolName: 'pion_subagents', args: { tasks } })
@@ -429,19 +510,19 @@ describe('bounded backend live projection', () => {
     const details = (event.partialResult as WireMessage).details as { subagentBatch: { tasks: { index: number; summary: string }[] } }
     expect(details.subagentBatch.tasks).toHaveLength(100)
     expect(details.subagentBatch.tasks.map((task) => task.index)).toEqual(Array.from({ length: 100 }, (_, i) => i))
-    expect(details.subagentBatch.tasks.every((task) => task.summary.length > 0)).toBe(true)
-    expect(Buffer.byteLength(details.subagentBatch.tasks.map((task) => task.summary).join(''))).toBeLessThanOrEqual(16 * 1024)
+    expect(details.subagentBatch).toEqual(batch)
     expect((event.partialResult as WireMessage)._pionLiveTruncatedFields).toBeUndefined()
-    expect(Buffer.byteLength(JSON.stringify(event.partialResult))).toBeLessThan(192 * 1024)
+    state.record({ type: 'tool_execution_end', toolCallId: 'hundred', result: { details: { subagentBatch: batch } } })
+    expect(state.snapshot('/project').events[1]).toMatchObject({ result: { details: { subagentBatch: batch } } })
     expect(Buffer.byteLength(JSON.stringify(snapshot))).toBeLessThan(LIVE_MAX_BYTES)
     expect(JSON.stringify(snapshot)).not.toContain('private')
   })
 
-  it('charges encoded batch metadata to result budgets and preserves statuses when dropping summaries', () => {
+  it('preserves statuses when escaped summaries exceed the entire live cache', () => {
     const state = new LiveSessionProjection()
     const tasks = Array.from({ length: 8 }, (_, index) => ({ name: `worker-${index}` }))
     state.record({ type: 'tool_execution_start', toolCallId: 'batch', toolName: 'pion_subagents', args: { tasks } })
-    const batch = { version: 1, tasks: tasks.map(({ name }, index) => ({ index, name, status: 'running', summary: '\u0000'.repeat(2048) })) }
+    const batch = { version: 1, tasks: tasks.map(({ name }, index) => ({ index, name, status: 'running', summary: '\u0000'.repeat(100_000) })) }
     state.record({ type: 'tool_execution_update', toolCallId: 'batch', partialResult: { content: [{ type: 'text', text: 'x'.repeat(100000) }], details: { subagentBatch: batch }, usage: { input: 123 } } })
     const event = state.snapshot('/project').events[1] as Extract<WireEvent, { type: 'tool_execution_update' }>
     expect((event.partialResult as WireMessage).details).toEqual({ subagentBatch: { version: 1, tasks: tasks.map(({ name }, index) => ({ index, name, status: 'running', summaryTruncated: true })) } })
@@ -622,8 +703,19 @@ describe('root user timing receipt projection', () => {
     expect(state.annotateEvent({ type: 'unrelated' })).toEqual({ type: 'unrelated' })
   })
 
-  it('rejects empty, oversized and reused live source ids, including already retired sources', () => {
-    for (const source of ['', 'x'.repeat(513), 'duplicate', 'retired']) {
+  it('keeps a long timing source and SDK entry ID intact', () => {
+    const state = new LiveSessionProjection()
+    const source = 'x'.repeat(513)
+    const entry = 'y'.repeat(513)
+    state.record({ type: 'message_start', message: timedUser(source) })
+    state.record(timingReceipt(source, entry))
+    expect(messageOf(state.snapshot('/project').events[0])).toMatchObject({
+      _pionLiveEntryId: entry, _pionTurnTiming: timing
+    })
+  })
+
+  it('rejects empty, NUL and reused live source ids, including already retired sources', () => {
+    for (const source of ['', 'x\0y', 'duplicate', 'retired']) {
       const state = new LiveSessionProjection()
       state.record({ type: 'message_start', message: timedUser(source) })
       if (source === 'retired') state.record({ type: 'agent_start' })

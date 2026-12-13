@@ -41,7 +41,7 @@ function peer(stream: Duplex) {
   })
   return { next: () => values.length ? Promise.resolve(values.shift()) : new Promise<any>(resolve => waiters.push(resolve)) }
 }
-async function fixture() {
+async function fixture(desktop?: Parameters<typeof connectPermissionRuntimeChannel>[1]) {
   const root = await mkdtemp(join(tmpdir(), 'pion-policy-pipe-')); roots.push(root)
   const store = new ToolPermissionStore(() => root)
   const questions = new QuestionSettingsStore(() => join(root, 'questions.json'))
@@ -51,10 +51,56 @@ async function fixture() {
   const authorize = vi.fn(async (_request: PolicyExecutionRequest) => () => { if (!current) throw new Error('stale approval') })
   const owner = attachPolicyOwnerPipe(ownerStream, { cwd: root, store, questions: () => questions.get(), authorize,
     assertCurrent: () => { if (!current) throw new Error('stale owner') } })
-  const client = connectPermissionRuntimeChannel(clientStream)
+  const client = connectPermissionRuntimeChannel(clientStream, desktop)
   await Promise.all([owner.ready, client.ready])
   return { root, store, questions, input, ownerStream, clientStream, owner, client, authorize, retireOwner: () => { current = false } }
 }
+
+it('delivers full task and desktop payloads across FD3 frames without retiring permission requests', async () => {
+  const title = '会话🪴'.repeat(310_000)
+  const h = await fixture(async () => title)
+  const snapshot = { runtimeId: 'rt', revision: 1, cwd: h.root, sessionPath: join(h.root, 's.jsonl'),
+    sessionId: 's', leafId: 'l', tasks: [{ id: 1, title, status: 'pending' as const }] }
+  const request = { name: 'tree' as const, argument: '', sessionId: 's', sessionPath: snapshot.sessionPath, leafId: 'l' }
+  const [, result] = await Promise.all([h.client.channel.publishNativeTasks!(snapshot), h.owner.runDesktop(request)])
+  expect(h.owner.readNativeTasks()).toEqual(snapshot)
+  expect(result).toBe(title)
+  await h.client.channel.getQuestionSettings()
+})
+
+it('keeps a partial desktop response unpublished and rejects its owner on disconnection', async () => {
+  const h = await fixture(async () => '界'.repeat(400_000))
+  const write = h.clientStream.write.bind(h.clientStream)
+  const final = deferred<void>()
+  let count = 0
+  h.clientStream.write = ((chunk: Buffer, callback: (error?: Error | null) => void) => {
+    if (++count === 1) return write(chunk, callback)
+    final.resolve()
+    callback(new Error('final frame write failed'))
+    return false
+  }) as typeof h.clientStream.write
+  const result = h.owner.runDesktop({ name: 'tree', argument: '', sessionId: 's', sessionPath: '/s', leafId: 'leaf' })
+  const rejected = expect(result).rejects.toThrow('retired')
+  await final.promise
+  h.ownerStream.destroy()
+  await rejected
+  expect(count).toBe(2)
+})
+
+it('multiplexes desktop actions with permission requests and retires the captured owner', async () => {
+  const pending = deferred<string>()
+  const handler = vi.fn(() => pending.promise)
+  const h = await fixture(handler)
+  const request = { name: 'reload' as const, argument: '', sessionId: 's', sessionPath: '/s', leafId: 'leaf' }
+  const action = h.owner.runDesktop(request)
+  await h.client.channel.getQuestionSettings()
+  expect(handler).toHaveBeenCalledWith(request)
+  pending.resolve('done')
+  expect(await action).toBe('done')
+  h.retireOwner()
+  await expect(h.owner.runDesktop(request)).rejects.toThrow('stale owner')
+  expect(handler).toHaveBeenCalledOnce()
+})
 
 it('keeps a single mode fact on the captured pipe, updates tree observations and clears replacement/retirement', async () => {
   const h = await fixture()

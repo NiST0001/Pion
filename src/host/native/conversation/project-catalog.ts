@@ -2,9 +2,9 @@ import { basename } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import type { ProjectMeta, SessionMeta } from '../../../shared/types'
 import {
-  parseNativeWorkspaceParams, type NativeProjectCatalogItem, type NativeProjectCatalogPage, type NativeWorkspaceResponses
+  validateNativeWorkspaceParams, type NativeProjectCatalogItem, type NativeProjectCatalogPage, type NativeWorkspaceResponses
 } from '../../../shared/desktop-protocol/native-workspace'
-import { NATIVE_HISTORY_RESPONSE_BYTES } from './history-encoding'
+import { AGENT_FRAME_BYTES, agentResponseBytes } from '../../frame-codec'
 
 type Guard = () => void
 type Worktrees = NativeWorkspaceResponses['project.worktrees']
@@ -188,9 +188,8 @@ export function createNativeProjectCatalog(sources: Sources) {
         continue
       }
       const cost = Buffer.byteLength(JSON.stringify(item)) + Number(items.length > 0)
-      const shell = Buffer.byteLength(JSON.stringify({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true,
-        value: { generation: current.generation, offset, nextOffset: offset + items.length + 1, items: [] } }))
-      if (items.length && shell + wire + cost > NATIVE_HISTORY_RESPONSE_BYTES) {
+      const shell = agentResponseBytes({ generation: current.generation, offset, nextOffset: offset + items.length + 1, items: [] })
+      if (items.length && shell + wire + cost > AGENT_FRAME_BYTES) {
         current.carry = item
         break
       }
@@ -203,9 +202,9 @@ export function createNativeProjectCatalog(sources: Sources) {
   }
 
   return {
-    async request(raw: unknown, guard: Guard, onPublication?: CatalogPublication): Promise<NativeProjectCatalogPage> {
+    async request(input: unknown, guard: Guard, onPublication?: CatalogPublication): Promise<NativeProjectCatalogPage> {
       check(guard)
-      const { generation, offset } = parseNativeWorkspaceParams('project.catalog', raw)
+      const { generation, offset } = validateNativeWorkspaceParams('project.catalog', input)
       if (pending || awaitingPublication) throw new Error('Project catalog read pending')
       if (offset === 0 && generation > highWater) {
         highWater = generation

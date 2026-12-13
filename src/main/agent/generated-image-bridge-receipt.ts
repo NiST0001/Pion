@@ -4,11 +4,11 @@ import type { NativeConversationTarget } from '../../shared/desktop-protocol/nat
 import { IMAGE_GENERATION_TOOL_NAME as TOOL } from '../../shared/image-generation'
 import type { NativeGeneratedImageBinding } from '../../shared/native-generated-images'
 import type { NativeGeneratedImageAppendProof } from '../../shared/desktop-protocol/policy-runtime'
-import { sessionBranch } from './wire'
 
 export type GeneratedImageScope = { cwd: string; sessionPath: string; sessionId: string }
-export type GeneratedImageBranchReader = (target: Readonly<NativeConversationTarget>, check: () => void) => Promise<{
-  entries: SessionEntry[]; leafId: string | null; assertCurrent(): void
+export type GeneratedImageBranchReader = (target: Readonly<NativeConversationTarget>, check: () => void,
+  binding: NativeGeneratedImageBinding) => Promise<{
+  present: boolean; assertCurrent(): void
 }>
 
 /** #102 private handoff: the FD3 owner supplies its admitted transfer ID at byte
@@ -30,10 +30,10 @@ export function generatedImageBridgeReceipt(scope: GeneratedImageScope, runtimeI
       || (selector.assistantEntryId !== undefined && selector.assistantEntryId !== bound.assistantEntryId)) return null
     const check = () => { guard(); assertCurrent() }
     check()
-    const { entries, leafId, assertCurrent: branchCurrent } = await readBranch(target, check)
+    const { present, assertCurrent: branchCurrent } = await readBranch(target, check, bound)
     const current = () => { check(); branchCurrent() }
     current()
-    if (!isGeneratedImageOnBranch(entries, leafId, bound)) return null
+    if (!present) return null
     return { binding: bound, assertCurrent: current }
   }
   return { toolCallId, assertCurrent, verifyBinding,
@@ -55,14 +55,8 @@ export function generatedImageBridgeReceipt(scope: GeneratedImageScope, runtimeI
   }
 }
 
-function isGeneratedImageOnBranch(entries: SessionEntry[], leafId: string | null, binding: NativeGeneratedImageBinding): boolean {
-  if (!leafId) return false
-  const ids = new Set<string>()
-  for (const entry of entries) {
-    if (ids.has(entry.id)) return false
-    ids.add(entry.id)
-  }
-  const branch = sessionBranch(entries, leafId)
+/** The SDK manager supplies its active ancestry in root-to-leaf order. */
+export function isGeneratedImageOnBranch(branch: readonly SessionEntry[], binding: NativeGeneratedImageBinding): boolean {
   let assistant = -1, result = -1
   for (const [index, entry] of branch.entries()) {
     if (entry.type === 'context_edit' && (entry.targetId === binding.assistantEntryId || entry.targetId === binding.resultEntryId)) return false

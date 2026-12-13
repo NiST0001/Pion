@@ -39,8 +39,7 @@ export interface NativeQueueDependencies {
 export function createNativeQueueService(deps: NativeQueueDependencies) {
   let retired = false
   const pending = new Map<string, Promise<NativeQueueResponse>>()
-  const unresolvedEdits = new Map<string, NativeQueueParameters>()
-  const editKey = (p: NativeQueueParameters) => JSON.stringify([
+  const flightKey = (p: NativeQueueParameters) => JSON.stringify([
     p.target.cwd, p.target.sessionPath, p.target.sessionId, p.queue.backendId, p.queue.runId
   ])
   const current = (target: NativeQueueTarget) => {
@@ -64,9 +63,6 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
       backendId: p.queue.backendId, queueRevision: p.queue.revision })
     // No await between the selection guard and the existing atomic Bridge target fence.
     try { if (sendGuard) sendGuard.assertCurrent(); else current(p.target) } catch { return reply('rejected', 'stale-owner') }
-    const key = editKey(p)
-    const recovering = unresolvedEdits.has(key)
-    if (method === 'queue.edit' && !recovering) unresolvedEdits.set(key, p)
     let bridgeCompleted = false
     try {
       const result = await (sendGuard ? deps.invoke(method, request, sendGuard) : deps.invoke(method, request))
@@ -79,12 +75,9 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
       // Always retain a completed take, including after owner/selection retirement.
       // Bridge's queue-edited record also remains the source for exact-run recovery.
       const payload = projectNativeQueueEdit(await deps.retainEdit(edit, p.target, () => current(p.target)))
-      unresolvedEdits.delete(key)
       return reply('edited', undefined, payload)
     } catch (error) {
       if (!bridgeCompleted && error instanceof QueuedMessageTargetError) {
-        // A negative retry is no proof about the original unknown take.
-        if (method === 'queue.edit' && !recovering) unresolvedEdits.delete(key)
         return reply('rejected', 'scope-unverified')
       }
       // Invoked throws (including synchronous ones) may follow a real mutation.
@@ -94,12 +87,14 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
 
   return {
     request(method: NativeQueueMethod, raw: unknown): Promise<NativeQueueResponse> {
-      const p = parseNativeQueueParams(method, raw)
+      return this.requestParsed(method, parseNativeQueueParams(method, raw))
+    },
+    requestParsed(method: NativeQueueMethod, p: NativeQueueParameters): Promise<NativeQueueResponse> {
       if (![p.target.cwd, p.target.sessionPath].every(path => isAbsolute(path) && resolve(path) === path)) {
         return Promise.resolve(response(p, 'rejected', 'scope-unverified'))
       }
       if (!publishable(p.target)) return Promise.resolve(response(p, 'rejected', 'stale-owner'))
-      const key = editKey(p)
+      const key = flightKey(p)
       if (pending.has(key)) return Promise.resolve(response(p, 'rejected', 'operation-pending'))
       let sendGuard: NativeQueueSendGuard | undefined
       if (method === 'queue.send') {

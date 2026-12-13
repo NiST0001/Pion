@@ -239,9 +239,6 @@ impl GpuTimings {
             std::array::from_fn(|i| g.passes[i].sum_ms))).collect()
     }
 
-    pub(crate) fn required_features(available: wgpu::Features, enabled: bool) -> wgpu::Features {
-        if enabled { available & wgpu::Features::TIMESTAMP_QUERY } else { wgpu::Features::empty() }
-    }
     /// Called only when the enabled device has TIMESTAMP_QUERY.
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let period = queue.get_timestamp_period();
@@ -332,9 +329,6 @@ mod tests {
         assert!(!reservation.accepted.load(Ordering::Acquire));
         GpuSubmission(reservation.clone()).accept();
         assert!(reservation.accepted.load(Ordering::Acquire));
-        assert!(GpuTimings::required_features(wgpu::Features::TIMESTAMP_QUERY, false).is_empty());
-        assert!(GpuTimings::required_features(wgpu::Features::empty(), true).is_empty());
-        assert_eq!(GpuTimings::required_features(wgpu::Features::TIMESTAMP_QUERY, true), wgpu::Features::TIMESTAMP_QUERY);
     }
     #[test]
     fn period_and_invalid_timestamps() {

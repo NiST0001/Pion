@@ -1,7 +1,7 @@
 // Shared headless fixture for the active Screen renderer and finite direct-light AA.
 use super::{finish_hardware_fixture, lens_hardware_fixture, Renderer};
 use crate::glass_surface::GlassSurface;
-use crate::panel::{Control, PanelDraw, PanelEdit};
+use crate::panel::{Control, PanelEdit};
 use crate::ui_material::{UiLight, UiLightShape};
 
 const W: u32 = 128;
@@ -129,9 +129,8 @@ impl Probe {
         });
         Self { target, view, unpack, unpacked, inputs }
     }
-    fn draw(&self, r: &mut Renderer, label: &str) -> Frame { self.draw_with(r, label, 1.0, false) }
-    fn draw_with(&self, r: &mut Renderer, label: &str, scale: f32, forced_colors: bool) -> Frame {
-        if let Err(error) = r.render_into(false, &PanelDraw::default(), scale, forced_colors, &self.target, &self.view) {
+    fn draw(&self, r: &mut Renderer, label: &str) -> Frame {
+        if let Err(error) = r.render_into(false, false, &self.view) {
             if r.finish().is_err() { unknown(&error); }
             panic!("{label}: {error}");
         }
@@ -151,7 +150,7 @@ impl Probe {
             }
             encoder.copy_buffer_to_buffer(&self.unpacked, 0, dst, display_end as u64, (48 * n) as u64);
         });
-        if !forced_colors { assert!(!r.needs_frame(false), "{label}: static frame failed to settle"); }
+        assert!(!r.needs_frame(false), "{label}: static frame failed to settle");
         let (display, optics) = raw.split_at(display_end);
         let rgba: Vec<u8> = display.chunks_exact(stride as usize)
             .flat_map(|row| row[..4 * size.width as usize].iter().copied()).collect();

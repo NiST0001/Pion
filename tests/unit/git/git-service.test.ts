@@ -328,8 +328,9 @@ describe('GitService conflict stage safety', () => {
     expect(run.mock.calls.map(([, args]) => args.slice(0, -1))).toEqual([
       ['ls-files', '--unmerged', '-z', '--'], ['cat-file', '-s'], ['cat-file', '-s'], ['show'], ['show']
     ])
-    await writeFile(join(root, path), Buffer.alloc(2 * 1024 * 1024 + 1))
-    expect(await service.readConflict(root, path)).toMatchObject({ binary: false, truncated: true, stages: { ours: false, theirs: true }, theirs: 'text\n' })
+    const working = '界'.repeat(750_000)
+    await writeFile(join(root, path), working)
+    expect(await service.readConflict(root, path)).toMatchObject({ binary: false, truncated: false, working, stages: { ours: false, theirs: true }, theirs: 'text\n' })
     await writeFile(join(root, path), original)
     const failure = new Error('object unavailable')
     run.mockImplementation(async (_cwd, args) => {

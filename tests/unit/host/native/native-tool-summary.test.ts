@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { createLiveToolSummaries, historyToolSummary } from '../../../../src/host/native/conversation/tool-summary'
 import { IPC_EVENTS } from '../../../../src/shared/ipc'
+import { projectAgentDisplay } from '../../../../src/main/agent/agent-bridge/display-projection'
 
 const target = { cwd: '/work', sessionPath: '/sessions/a.jsonl' }
 const selection = { target, assertCurrent() {} }
@@ -15,6 +16,38 @@ const final = (revision: number, fields: Record<string, unknown> = {}) => scoped
 const wire = (value: unknown) => nativeDisplayPayload({ kind: 'event', channel: IPC_EVENTS.AgentEvent, sequence: 1, value })
 
 describe('native live tool summaries', () => {
+  it('skips native tool arguments and image bytes before they can displace the public tail', () => {
+    const id = 'long-'.repeat(210_000)
+    const message = { role: 'assistant', content: [
+      { type: 'toolCall', name: 'read', id, get arguments(): never { throw new Error('private arguments') } },
+      { type: 'image', mimeType: 'image/png', get data(): never { throw new Error('private bytes') } },
+      { type: 'toolCall', id: 'redacted', name: 'read', redacted: true, arguments: {} },
+      { type: 'text', text: 'public tail' }
+    ] }
+    const projected = projectAgentDisplay({ type: 'message_end', message }, true)
+    expect(projected.message).not.toHaveProperty('_pionLiveTruncatedFields')
+    expect(wire(projected)).toMatchObject({ value: { message: { content: [
+      { type: 'toolCall', id, name: 'read' }, { type: 'image', mimeType: 'image/png' },
+      { type: '_pion_omitted' }, { type: 'text', text: 'public tail' }
+    ] } } })
+    const append = projectAgentDisplay({ type: 'entry_appended', entry: { type: 'message', message } }, true)
+    expect(append.entry.message.content).toEqual(projected.message.content)
+  })
+
+  it('marks incomplete native tool evidence without marking complete assistant text', () => {
+    const content = [{ type: 'text', text: 'body' }, ...Array(2100).fill({ type: 'toolCall', name: 'read', id: 'call' })]
+    const event = projectAgentDisplay({ type: 'message_end', message: { role: 'assistant', content } }, true)
+    expect(event.message).toMatchObject({ _pionLiveTruncatedFields: ['toolCalls', 'error', 'diff', 'outputText', 'subagentBatch'] })
+  })
+
+  it('uses one display tree budget for long keys and wide containers', () => {
+    const key = 'field'.repeat(150)
+    const details = { [key]: Array(5000).fill(1), structuredContent: 'private' }
+    const projected = projectAgentDisplay({ type: 'tool_execution_end', result: { details } })
+    expect(projected.result.details).toEqual({ [key]: details[key] })
+    expect(projected.result).not.toHaveProperty('_pionLiveTruncatedFields')
+  })
+
   it('projects a selected, source-correlated final and leaves only bounded display metadata', () => {
     const tracker = createLiveToolSummaries()
     tracker.observe(start(1, { args: { path: 'private-arg' } }), selection)

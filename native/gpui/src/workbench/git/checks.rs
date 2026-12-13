@@ -16,7 +16,7 @@ pub(super) fn is_mutation(op: &str) -> bool {
 }
 
 pub(super) fn valid_branch(branch: &str) -> bool {
-    text(branch, usize::MAX)
+    text(branch)
         && branch.trim() == branch
         && !branch.starts_with('-')
         && !branch
@@ -35,11 +35,11 @@ pub(super) fn valid_status(status: &Status) -> bool {
     let mut seen = BTreeSet::new();
     status.total_files >= n
         && status.truncated == (status.total_files > n)
-        && status.branch.as_deref().is_none_or(|b| text(b, usize::MAX))
+        && status.branch.as_deref().is_none_or(text)
         && status
             .files
             .iter()
-            .all(|f| text(&f.path, usize::MAX) && text(&f.kind, usize::MAX) && seen.insert(&f.path))
+            .all(|f| text(&f.path) && text(&f.kind) && seen.insert(&f.path))
 }
 
 pub(super) fn valid_diff(diff: &Diff, args: &Value, source: &Source) -> bool {
@@ -49,8 +49,8 @@ pub(super) fn valid_diff(diff: &Diff, args: &Value, source: &Source) -> bool {
         && args["stamp"] == source.stamp
         && args["revision"] == source.revision;
     same && diff.lines.iter().all(|l| {
-            text(&l.hunk_id, usize::MAX)
-                && text(&l.id, usize::MAX)
+            text(&l.hunk_id)
+                && text(&l.id)
                 && matches!(l.kind.as_str(), "context" | "add" | "delete" | "meta")
         })
         && (!diff.selectable
@@ -62,7 +62,7 @@ pub(super) fn valid_diff(diff: &Diff, args: &Value, source: &Source) -> bool {
                     .patch_digest
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                && diff.review_receipt.as_deref().is_some_and(|r| text(r, usize::MAX))))
+                && diff.review_receipt.as_deref().is_some_and(text)))
 }
 
 pub(super) fn valid_worktrees(list: &Worktrees, root: &str) -> bool {
@@ -71,9 +71,9 @@ pub(super) fn valid_worktrees(list: &Worktrees, root: &str) -> bool {
         && list.worktrees.iter().filter(|w| w.is_main).count() == 1
         && list.worktrees.iter().any(|w| w.cwd == root)
         && list.worktrees.iter().all(|w| {
-            text(&w.cwd, usize::MAX) && std::path::Path::new(&w.cwd).is_absolute()
-                && text(&w.name, usize::MAX)
-                && w.git_branch.as_deref().is_none_or(|b| text(b, usize::MAX))
+            text(&w.cwd) && std::path::Path::new(&w.cwd).is_absolute()
+                && text(&w.name)
+                && w.git_branch.as_deref().is_none_or(text)
                 && seen.insert(&w.cwd)
         })
 }
@@ -87,7 +87,7 @@ pub(super) fn mutation_receipt(operation: &str, args: &Value, value: &Value) -> 
         let cwd = value["cwd"].as_str()?;
         let old = value["branch"].as_str()?;
         let new = value["newBranch"].as_str()?;
-        if !text(cwd, usize::MAX) || !std::path::Path::new(cwd).is_absolute() || args["cwd"] != cwd || args["root"] != cwd
+        if !text(cwd) || !std::path::Path::new(cwd).is_absolute() || args["cwd"] != cwd || args["root"] != cwd
             || args["branch"] != old || args["newBranch"] != new
             || !valid_branch(old) || !valid_branch(new) || old == new
         {
@@ -104,7 +104,7 @@ pub(super) fn mutation_receipt(operation: &str, args: &Value, value: &Value) -> 
         let branch = value["branch"].as_str()?;
         let cwd = match value.get("cwd")? {
             Value::Null => None,
-            Value::String(path) if text(path, usize::MAX) && std::path::Path::new(path).is_absolute() => Some(path.as_str()),
+            Value::String(path) if text(path) && std::path::Path::new(path).is_absolute() => Some(path.as_str()),
             _ => return None,
         };
         let worktree = value["worktree"].as_str()?;
@@ -146,7 +146,7 @@ pub(super) fn mutation_receipt(operation: &str, args: &Value, value: &Value) -> 
     }
     Some(
         match outcome {
-            "completed" => "写操作已完成；请显式刷新审查。",
+            "completed" => "写操作已完成。",
             "completed-review-unavailable" => {
                 "写入已有成功凭证，后续审查暂不可用；请显式刷新，勿重复操作。"
             }

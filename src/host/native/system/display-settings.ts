@@ -1,19 +1,19 @@
 import * as fs from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { settleJsonQueue, writeAtomicJson } from '../../../main/atomic-json-file'
-import { SessionDiscovery } from '../../../main/agent/session-discovery'
-import { isAbsolute } from 'node:path'
+import { sessionDiscoveryDirectory, sessionDiscoveryHeader } from '../../../main/agent/session-discovery'
+import { dirname, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ThemeId } from '../../../shared/theme'
 import { isDeepStrictEqual } from 'node:util'
 import { parseNativeDockEdit, parseNativeDisplayDocument, projectRendererDisplay, nativeDisplayResponse, type NativeDisplayResponse } from '../../../shared/native-display-settings'
-import { isNativeDisplayPath, parseNativeDisplayReadParams, parseNativeDisplayCollectionsParams, parseNativeDisplayFavoriteSetParams,
+import { isNativeDisplayPath, validateNativeDisplayReadParams, validateNativeDisplayCollectionsParams, validateNativeDisplayFavoriteSetParams,
   type NativeDisplayFavoriteTarget } from '../../../shared/desktop-protocol/native-display-settings'
 import type { NativeDisplayDocument, NativeDisplayPreferences } from '../../../shared/native-display-settings'
 
-export function parseNativeDisplayPreferencesPatch(raw: unknown): NativeDisplayPreferences {
+function parseNativeDisplayPreferencesPatch(raw: unknown): NativeDisplayPreferences {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid display preferences')
-  const patch = raw as Record<string, unknown>
+  const patch = { ...raw } as Record<string, unknown>
   if (!Object.keys(patch).length) throw new Error('Empty display preferences patch')
   for (const [key, value] of Object.entries(patch)) {
     const valid = key === 'showDuration' || key === 'showCost' ? typeof value === 'boolean'
@@ -22,7 +22,7 @@ export function parseNativeDisplayPreferencesPatch(raw: unknown): NativeDisplayP
       : key === 'sessionPreviewDensity' && ['compact', 'comfortable', 'detailed'].includes(value as string)
     if (!valid) throw new Error('Invalid display preference field')
   }
-  return { ...patch } as NativeDisplayPreferences
+  return patch as NativeDisplayPreferences
 }
 const preferenceKeys = ['showDuration', 'showCost', 'historyNavGap', 'historyNavMaxVisible', 'sessionPreviewDensity'] as const
 function storedPreferences(document: NativeDisplayDocument): Record<string, unknown> {
@@ -46,13 +46,21 @@ function assertDisplaySource(file: string, expected: string | undefined): void {
   }
   if (actual !== expected) throw new Error('Display file changed; reload before saving')
 }
-/** Fresh discovery for a mutation: cached sidebar rows and route IDs are display evidence only. */
+/** A favorite changes only this row. Read its header, not every transcript in the bucket. */
 export async function verifyNativeDisplayFavoriteTarget(agentDir: string, { cwd, sessionPath }: NativeDisplayFavoriteTarget): Promise<void> {
-  const sessions = await new SessionDiscovery(() => agentDir).list(cwd)
-  if (!sessions.some(session => session.projectCwd === cwd && session.path === sessionPath)
+  if (dirname(sessionPath) !== sessionDiscoveryDirectory(cwd, agentDir) || !sessionPath.endsWith('.jsonl')
     || await fs.realpath(cwd) !== cwd || await fs.realpath(sessionPath) !== sessionPath) {
     throw new Error('Favorite target is no longer a canonical session')
   }
+  const file = await fs.open(sessionPath, 'r')
+  try {
+    for await (const line of file.readLines({ autoClose: false })) {
+      if (!line.trim()) continue
+      if (sessionDiscoveryHeader(JSON.parse(line)).projectCwd === cwd) return
+      break
+    }
+    throw new Error('Favorite session header changed')
+  } finally { await file.close() }
 }
 
 type FavoriteOverride = NativeDisplayFavoriteTarget & { favorite: boolean }
@@ -92,7 +100,7 @@ export class NativeDisplaySettingsStore {
   }
   read(raw: unknown, assertOwned: () => void | Promise<void>): Promise<NativeDisplayResponse> {
     if (this.retired) return Promise.reject(new Error('Native display store retired'))
-    try { parseNativeDisplayReadParams(raw) } catch (error) { return Promise.reject(error) }
+    try { validateNativeDisplayReadParams(raw) } catch (error) { return Promise.reject(error) }
     const current = async () => { await assertOwned() }
     const decorate = async (response: NativeDisplayResponse): Promise<NativeDisplayResponse> => {
       if (!this.readTheme) return response
@@ -112,7 +120,8 @@ export class NativeDisplaySettingsStore {
         // An admitted read may settle during shutdown. Return its read-only result
         // to its original caller without reviving a retired snapshot or write lease.
         if (this.retired) return display
-        this.snapshot = { id: randomUUID(), display: structuredClone(display), favorites: document?.favorites ?? [], sort: structuredClone(document?.sort ?? []),
+        const prior = this.snapshot?.source === source ? this.snapshot : undefined
+        this.snapshot = { id: prior?.id ?? randomUUID(), scoped: prior?.scoped, display: structuredClone(display), favorites: document?.favorites ?? [], sort: structuredClone(document?.sort ?? []),
           document, source, overrides: favoriteOverrides(document) }
         this.writable = true
         return display
@@ -133,8 +142,8 @@ export class NativeDisplaySettingsStore {
   }
   collections(raw: unknown, assertOwned: () => void | Promise<void>): Promise<unknown> {
     if (this.retired) return Promise.reject(new Error('Native display store retired'))
-    let params: ReturnType<typeof parseNativeDisplayCollectionsParams>
-    try { params = parseNativeDisplayCollectionsParams(raw) } catch (error) { return Promise.reject(error) }
+    let params: ReturnType<typeof validateNativeDisplayCollectionsParams>
+    try { params = validateNativeDisplayCollectionsParams(raw) } catch (error) { return Promise.reject(error) }
     const pending = this.tail.then(async () => {
       await assertOwned()
       const snapshot = this.snapshot
@@ -157,14 +166,13 @@ export class NativeDisplaySettingsStore {
       } else if (params.snapshotId !== snapshot.id) throw new Error('Display snapshot retired')
       const source = params.kind === 'favorite-paths' ? snapshot.scoped!.paths : params.kind === 'favorites' ? snapshot.favorites : snapshot.sort
       if (params.offset > source.length) throw new Error('Invalid display collection offset')
-      const items: unknown[] = []
-      const result = () => ({ version: 1, kind: params.kind, snapshotId: snapshot.id, offset: params.offset,
+      const items = source.slice(params.offset, params.offset + params.limit)
+      const result = { version: 1, kind: params.kind, snapshotId: params.snapshotId, offset: params.offset,
         ...(params.kind === 'favorite-paths' ? { cwd: params.cwd } : {}),
-        total: source.length, items, nextOffset: params.offset + items.length < source.length ? params.offset + items.length : null })
-      for (const item of source.slice(params.offset, params.offset + params.limit)) items.push(item)
+        total: source.length, items, nextOffset: params.offset + items.length < source.length ? params.offset + items.length : null }
       await assertOwned()
       if (this.retired || this.snapshot !== snapshot) throw new Error('Display snapshot retired')
-      return structuredClone(result())
+      return structuredClone(result)
     })
     this.tail = settleJsonQueue(pending)
     return pending
@@ -175,7 +183,7 @@ export class NativeDisplaySettingsStore {
     try { patch = parseNativeDisplayPreferencesPatch(raw) } catch (error) { return Promise.reject(error) }
     // Refresh through the original read lane; a failed read revokes write authority.
     // Queue the write immediately so layout/favorite edits retain their original order.
-    const refreshed = this.read(JSON.stringify({}), assertOwned)
+    const refreshed = this.read({}, assertOwned)
     const pending = this.tail.then(async () => {
       await refreshed
       const snapshot = this.snapshot
@@ -242,8 +250,8 @@ export class NativeDisplaySettingsStore {
   setFavorite(raw: unknown, assertOwned: () => Promise<void>, assertCurrent: () => void,
     verifyTarget: (target: NativeDisplayFavoriteTarget) => Promise<void>): Promise<unknown> {
     if (this.retired) return Promise.reject(new Error('Native display store retired'))
-    let params: ReturnType<typeof parseNativeDisplayFavoriteSetParams>
-    try { params = parseNativeDisplayFavoriteSetParams(raw) } catch (error) { return Promise.reject(error) }
+    let params: ReturnType<typeof validateNativeDisplayFavoriteSetParams>
+    try { params = validateNativeDisplayFavoriteSetParams(raw) } catch (error) { return Promise.reject(error) }
     const pending = this.tail.then(async () => {
       const snapshot = this.snapshot
       const guard = () => {

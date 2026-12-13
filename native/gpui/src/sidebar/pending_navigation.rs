@@ -110,7 +110,7 @@ fn scoped_requests(values: &[Value]) -> BTreeMap<PendingScope, Vec<String>> {
     // request ID are ambiguous; dropping the ID avoids claiming either scope.
     let mut requests = BTreeMap::new();
     for value in values {
-        let Some(id) = identity(&value["id"], 512) else { continue; };
+        let Some(id) = identity(&value["id"]) else { continue; };
         let scope = dir(&value["cwd"]).zip(dir(&value["sessionPath"]))
             .map(|(cwd, path)| PendingScope { cwd: cwd.into(), path: path.into() });
         requests.entry(id).and_modify(|previous| {
@@ -124,11 +124,11 @@ fn scoped_requests(values: &[Value]) -> BTreeMap<PendingScope, Vec<String>> {
     grouped
 }
 
-fn identity(value: &Value, _limit: usize) -> Option<&str> {
+fn identity(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.is_empty())
 }
 fn dir(value: &Value) -> Option<&str> {
-    identity(value, 4096).filter(|s| !s.contains('\0') && Path::new(s).is_absolute())
+    identity(value).filter(|s| !s.contains('\0') && Path::new(s).is_absolute())
 }
 
 #[cfg(test)]

@@ -29,12 +29,13 @@ export class NativeJpegPreviewWorker implements NativeAttachmentJpegPreviewEncod
   encode(owner: object, bytes: Uint8Array, guard: () => void): Promise<Uint8Array> {
     this.check(owner, guard)
     if (!this.executablePath || process.platform !== 'linux') throw new Error('Native attachment preview unsupported: JPEG helper unavailable')
-    if (this.pending) throw new Error('JPEG preview operation pending')
     if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > 0xffffffff) throw new Error('Invalid JPEG preview source budget')
     const source = Buffer.from(bytes)
     const executable = this.executablePath
-    // Hold a real slot before an injected guard or spawn can reenter.
-    const operation = Promise.resolve().then(() => {
+    // History and attachment previews share one helper lane. A previous
+    // operation owns it through child, stdio and input settlement.
+    const ready = this.pending?.catch(() => {}) ?? Promise.resolve()
+    const operation = ready.then(() => {
       this.check(owner, guard)
       return new Promise<Uint8Array>((resolve, reject) => {
         const child = spawn(executable, ['--jpeg-preview-worker'], {
@@ -64,7 +65,7 @@ export class NativeJpegPreviewWorker implements NativeAttachmentJpegPreviewEncod
             if (width < 1 || height < 1 || size === 0 || receipt.length !== size + 20) throw new Error('Invalid JPEG preview receipt')
             const png = receipt.subarray(20)
             // The service's shared decoder reads the PNG once.
-            resolve(Uint8Array.from(png))
+            resolve(png)
           } catch { reject(new Error('Native attachment JPEG preview failed')) }
         }
         const stop = (): void => { fail(); finish() }
@@ -81,7 +82,7 @@ export class NativeJpegPreviewWorker implements NativeAttachmentJpegPreviewEncod
         child.stdout.on('data', (chunk: Buffer) => {
           if (failure) return
           outputBytes += chunk.length
-          output.push(Buffer.from(chunk))
+          output.push(chunk)
         })
         // Never log or retain helper diagnostics (including original bytes).
         child.stderr.on('data', () => {})

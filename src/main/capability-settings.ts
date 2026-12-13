@@ -5,8 +5,6 @@ import {
   type CapabilityChange, type CapabilityItem, type CapabilityPreferences
 } from '../shared/capability-settings'
 
-const MAX_FILE_BYTES = 256 * 1024
-const MAX_ENTRIES = 4096
 const GROUPS = ['tool', 'mcp', 'skill', 'extension'] as const
 
 class CapabilitySettingsError extends Error {
@@ -17,10 +15,10 @@ class CapabilitySettingsError extends Error {
 }
 function invalid(message = '能力开关设置无效', cause?: unknown): never { throw new CapabilitySettingsError(message, cause) }
 
-function record(value: unknown, maxKeys: number, fields?: readonly string[]): Record<string, unknown> {
+function record(value: unknown, fields?: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
   const keys = Object.keys(value)
-  if (keys.length > maxKeys || (fields && (keys.length !== fields.length || fields.some((key) => !Object.hasOwn(value, key))))) invalid()
+  if (fields && (keys.length !== fields.length || fields.some((key) => !Object.hasOwn(value, key)))) invalid()
   return value as Record<string, unknown>
 }
 
@@ -42,13 +40,13 @@ function clone(value: CapabilityPreferences): CapabilityPreferences {
 }
 
 export function validateCapabilityPreferences(value: unknown): CapabilityPreferences {
-  const root = record(value, 4, ['version', 'revision', 'defaults', 'overrides'])
+  const root = record(value, ['version', 'revision', 'defaults', 'overrides'])
   if (root.version !== 1 || !validRevision(root.revision)) invalid()
-  const defaults = record(root.defaults, GROUPS.length, GROUPS)
+  const defaults = record(root.defaults, GROUPS)
   for (const group of GROUPS) {
     if (typeof defaults[group] !== 'boolean' && defaults[group] !== 'inherit') invalid()
   }
-  const source = record(root.overrides, MAX_ENTRIES)
+  const source = record(root.overrides)
   const overrides: Record<string, boolean> = Object.create(null)
   for (const [id, enabled] of Object.entries(source)) {
     if (!validId(id) || typeof enabled !== 'boolean') invalid()
@@ -62,7 +60,6 @@ export function validateCapabilityPreferences(value: unknown): CapabilityPrefere
     },
     overrides
   }
-  if (Buffer.byteLength(`${JSON.stringify(preferences)}\n`, 'utf8') > MAX_FILE_BYTES) invalid('能力开关设置超过 256 KiB')
   return preferences
 }
 
@@ -79,17 +76,7 @@ export async function readCapabilityPreferences(path?: string): Promise<Capabili
   try {
     const stat = await file.stat()
     if (!stat.isFile()) invalid('能力开关设置必须是普通文件')
-    if (stat.size > MAX_FILE_BYTES) invalid('能力开关设置文件超过 256 KiB')
-    // The extra byte also rejects a file that grows after stat, without readFile.
-    const buffer = Buffer.alloc(MAX_FILE_BYTES + 1)
-    let length = 0
-    while (length < buffer.length) {
-      const { bytesRead } = await file.read(buffer, length, buffer.length - length, length)
-      if (!bytesRead) break
-      length += bytesRead
-    }
-    if (length > MAX_FILE_BYTES) invalid('能力开关设置文件超过 256 KiB')
-    return validateCapabilityPreferences(JSON.parse(buffer.subarray(0, length).toString('utf8')))
+    return validateCapabilityPreferences(JSON.parse(await file.readFile('utf8')))
   } catch (error) {
     if (error instanceof CapabilitySettingsError) throw error
     // Neither JSON syntax errors nor filesystem diagnostics may echo file contents.
@@ -100,14 +87,14 @@ export async function readCapabilityPreferences(path?: string): Promise<Capabili
 }
 
 function captureChange(value: CapabilityChange, items: readonly CapabilityItem[]): CapabilityChange {
-  if (!Array.isArray(items) || items.length > MAX_ENTRIES) invalid('能力目录无效或超过上限')
-  const change = record(value, 3)
+  if (!Array.isArray(items)) invalid('能力目录无效')
+  const change = record(value)
   if (change.type === 'preset') {
-    record(value, 2, ['type', 'preset'])
+    record(value, ['type', 'preset'])
     if (change.preset !== 'minimal' && change.preset !== 'standard' && change.preset !== 'no-skills') invalid('能力开关预设无效')
     return { type: 'preset', preset: change.preset }
   }
-  record(value, 3, ['type', 'id', 'enabled'])
+  record(value, ['type', 'id', 'enabled'])
   if (change.type !== 'toggle' || !validId(change.id) || typeof change.enabled !== 'boolean') invalid('能力开关参数无效')
   // Capture exact membership before a queued write; no text/name matching or aliases.
   const id = change.id
@@ -185,7 +172,6 @@ export class CapabilitySettingsStore {
       assertCurrent()
       if (this.preferences!.revision !== expectedRevision) invalid('能力开关设置已变更，请刷新后重试')
       const next = applyChange(this.preferences!, captured)
-      if (Buffer.byteLength(`${JSON.stringify(next, null, 2)}\n`, 'utf8') > MAX_FILE_BYTES) invalid('能力开关设置超过 256 KiB')
       try { await writeAtomicJson(this.filePath, next, assertCurrent) }
       catch (error) { invalid('能力开关设置保存失败', error) }
       try { assertCurrent() }

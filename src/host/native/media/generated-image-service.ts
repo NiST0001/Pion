@@ -1,8 +1,7 @@
-import { parseNativeConversationParams, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
-import { parseNativeGeneratedImageParams } from '../../../shared/desktop-protocol/native-generated-images'
+import { nativeConversationTarget as target, sameScope, sameTarget, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import { validateNativeGeneratedImageParams } from '../../../shared/desktop-protocol/native-generated-images'
 import type { NativeBoundGeneratedImageMetadata, NativeGeneratedImageMetadata, NativeGeneratedImagePreview } from '../../../shared/native-generated-images'
 import { NativeGeneratedImageStore, type NativeGeneratedImageBindingProof, type NativeGeneratedImageClaimer } from './generated-images'
-import { nativeDisplayPayload } from '../conversation/display-payload'
 
 export type NativeGeneratedImageScope = Pick<NativeConversationTarget, 'cwd' | 'sessionPath' | 'sessionId'>
 export interface NativeGeneratedImageServicePorts {
@@ -16,12 +15,6 @@ export interface NativeGeneratedImageServicePorts {
 function fail(): never { throw new Error('Native generated image source rejected') }
 const uuid = (value: unknown): value is string => typeof value === 'string'
   && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
-const sameScope = (a: NativeGeneratedImageScope, b: NativeGeneratedImageScope): boolean =>
-  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
-const sameTarget = (a: NativeConversationTarget, b: NativeConversationTarget): boolean =>
-  sameScope(a, b) && a.selectionRevision === b.selectionRevision
-const target = (value: unknown): NativeConversationTarget =>
-  parseNativeConversationParams('conversation.select', JSON.stringify({ target: value })).target
 function metadata(value: NativeGeneratedImageMetadata): NativeGeneratedImageMetadata {
   if (Object.getPrototypeOf(value) !== Object.prototype || !uuid(value.id)
     || !Number.isSafeInteger(value.width) || value.width < 1 || value.width > 4096
@@ -41,7 +34,6 @@ function metadata(value: NativeGeneratedImageMetadata): NativeGeneratedImageMeta
 export function createNativeGeneratedImageService(ports: NativeGeneratedImageServicePorts) {
   let retired = false
   let closing: Promise<void> | undefined
-  let boundPending = false
   const claims = new WeakMap<object, NativeGeneratedImageClaimer>()
   const scopes = new Map<string, NativeGeneratedImageScope>()
   const pending = new Set<Promise<unknown>>()
@@ -75,8 +67,8 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
     metadata(store.describe(ports.owner, params.id, selected.guard))
     return selected
   }
-  function list(raw: unknown) {
-    const params = parseNativeGeneratedImageParams('generated.list', raw)
+  function list(input: unknown) {
+    const params = validateNativeGeneratedImageParams('generated.list', input)
     if (params.binding) fail()
     const { scope, guard } = selection(params.target)
     const images: NativeGeneratedImageMetadata[] = []
@@ -87,18 +79,14 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
       catch { guard() } // A retired private source is absent; other sources remain readable.
     }
     guard()
-    const result = { target: params.target, images }
-    nativeDisplayPayload(result)
-    return result
+    return { target: params.target, images }
   }
   function projectPreview(params: { target: NativeConversationTarget; id: string }, result: NativeGeneratedImagePreview) {
     const thumbnail = result.thumbnail
-    // The private Store owns the codec result; G1 accounts for the actual frame.
-    nativeDisplayPayload({ target: params.target, id: params.id, thumbnail: { ...thumbnail, data: '' } })
     return { target: params.target, id: params.id, thumbnail: { ...thumbnail } }
   }
-  function preview(raw: unknown) {
-    const params = parseNativeGeneratedImageParams('generated.preview', raw)
+  function preview(input: unknown) {
+    const params = validateNativeGeneratedImageParams('generated.preview', input)
     if (params.binding) fail()
     const { guard } = image(params)
     return track(store.preview(ports.owner, params.id, guard).then(result => {
@@ -106,18 +94,12 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
       return projectPreview(params, result)
     }))
   }
-  // Branch queries have a separate real pending slot: a slow query does not
-  // reserve the gallery decoder or block unbound list/reference operations.
-  function bound<T>(work: () => Promise<T>): Promise<T> {
-    if (boundPending) throw new Error('Generated image branch query pending')
-    boundPending = true
-    return track(work().finally(() => { boundPending = false }))
-  }
-  function listBound(raw: unknown, beforePublish: () => Promise<void>) {
-    const params = parseNativeGeneratedImageParams('generated.list', raw)
+  function listBound(input: unknown, beforePublish: () => Promise<void>) {
+    const params = validateNativeGeneratedImageParams('generated.list', input)
     const binding = params.binding ?? fail()
     const { scope, guard } = selection(params.target)
-    return bound(async () => {
+    return track(Promise.resolve().then(async () => {
+      guard()
       await beforePublish()
       guard()
       let match: { id: string; proof: NativeGeneratedImageBindingProof } | undefined
@@ -136,17 +118,16 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
         match.proof.assertCurrent()
         images.push({ ...metadata(store.describe(ports.owner, match.id, guard)), binding: match.proof.binding })
       }
-      const result = { target: params.target, images }
-      nativeDisplayPayload(result)
       match?.proof.assertCurrent()
-      return result
-    })
+      return { target: params.target, images }
+    }))
   }
-  function previewBound(raw: unknown, beforePublish: () => Promise<void>) {
-    const params = parseNativeGeneratedImageParams('generated.preview', raw)
+  function previewBound(input: unknown, beforePublish: () => Promise<void>) {
+    const params = validateNativeGeneratedImageParams('generated.preview', input)
     const binding = params.binding ?? fail()
     const { scope, guard } = image(params)
-    return bound(async () => {
+    return track(Promise.resolve().then(async () => {
+      guard()
       const verify = async () => {
         try { return await store.verifyBinding(ports.owner, params.id, scope, binding, guard) ?? fail() }
         catch { return fail() }
@@ -162,16 +143,14 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
       const value = projectPreview(params, result)
       before.assertCurrent(); after.assertCurrent()
       return value
-    })
+    }))
   }
-  function selectReference(raw: unknown) {
-    const params = parseNativeGeneratedImageParams('generated.reference', raw)
+  function selectReference(input: unknown) {
+    const params = validateNativeGeneratedImageParams('generated.reference', input)
     const { guard } = image(params)
     const reference = store.selectReference(ports.owner, params.id, guard)
     guard()
-    const result = { target: params.target, id: reference.id, path: reference.path, mimeType: reference.mimeType }
-    nativeDisplayPayload(result)
-    return result
+    return { target: params.target, id: reference.id, path: reference.path, mimeType: reference.mimeType }
   }
   function retain(receipt: object, actualScope: NativeGeneratedImageScope): Promise<void> {
     // This scope is supplied exclusively by the actual FD3 owner. Revision 1 is
@@ -196,7 +175,6 @@ export function createNativeGeneratedImageService(ports: NativeGeneratedImageSer
         const { guard } = selection(intent)
         const projected = metadata(store.describe(ports.owner, retained.id, guard))
         const payload = { target: intent, metadata: projected }
-        nativeDisplayPayload(payload)
         guard()
         await ports.publish('pion:native-generated-image', payload)
       } catch { /* Explicit metadata refresh can recover a retained source. */ }

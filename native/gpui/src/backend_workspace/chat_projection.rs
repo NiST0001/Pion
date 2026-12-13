@@ -560,7 +560,7 @@ impl Workspace {
             .unwrap_or_default().to_owned();
         // Window/composer visibility is checked at activation; the projected
         // freeze state is stable across layout and settings transitions.
-        let (can_mode, can_model, can_think, can_yolo) = self.status_control_admission(route, freeze_draft, cx);
+        let (can_mode, can_model, can_think, can_yolo) = self.status_control_admission(route);
         let model_status = selection.and_then(|s| self.model_runtime_status(s));
         let session_controls = crate::chat_view::SessionControls {
             project,
@@ -573,6 +573,10 @@ impl Workspace {
             can_model,
             can_think,
             can_yolo,
+            subagents: selection.and_then(|_| self.chat.status_subagents()),
+            can_subagents: can_mode && self.chat.can_toggle_subagents() && !self.slash_modes.busy(),
+            context: self.chat.occupancy(),
+            palette: self.display_metadata.as_ref().and_then(|m| m.palette()).unwrap_or_default(),
             yolo: selection.and_then(|_| self.chat.status_yolo()),
             revision: self.chat.selection_revision(),
         };
@@ -588,7 +592,7 @@ impl Workspace {
             view.set_backend_media_scope(media_available, cx);
             view.set_history_input(
                 (self.active && history.is_some() && self.chat.route() == Some(route)).then_some(self.chat.selection_revision()),
-                history.is_some_and(|b| b.pending() && (!b.is_complete_mode() || (!b.loaded() && !b.is_context_preview()))), cx);
+                history.is_some_and(|b| b.navigation_pending()), cx);
             let rail = history.filter(|_| self.active && self.chat.route() == Some(route))
                 .and_then(|browser| self.history_navigation.rail(browser, self.chat.selection_revision()));
             let rail_changed = view.set_history_rail(rail);
@@ -623,6 +627,10 @@ impl Workspace {
         if self.active && owner_state == OwnerState::Ready {
             let mut slash_actions = Vec::new();
             self.slash_modes.actions(&mut slash_actions);
+            if let Some((token, warning, _)) = &self.desktop_review {
+                slash_actions.push((WorkspaceAction::DesktopDecision(*token, true, warning), "确认执行".into()));
+                slash_actions.push((WorkspaceAction::DesktopDecision(*token, false, warning), "取消".into()));
+            }
             actions.extend(slash_actions.into_iter().map(|(action, label)| (action, gpui::SharedString::from(label))));
             if self.chat.can_retry_list() {
                 actions.push((WorkspaceAction::RetrySessions, "重试读取会话列表".into()));

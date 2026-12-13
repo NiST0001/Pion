@@ -112,6 +112,34 @@ describe('native SDK append display lane', () => {
     expect(h.actualAppend).toHaveBeenCalledTimes(1)
   })
 
+  it('retains a multi-frame native append in STATE with its original SDK entry', () => {
+    const state = new LiveSessionProjection()
+    const content = '界🙂'.repeat(180_000)
+    state.record({ type: 'message_start', [NATIVE_USER_APPEND_ENTRY]: 'entry',
+      message: { role: 'user', content, _pionEntryInputId: 'input' } }, undefined, true)
+    const snapshot = state.snapshot('/project')
+    expect(snapshot.truncated).toBeUndefined()
+    expect(snapshot.events).toMatchObject([{ message: { content, _pionNativeEntryId: 'entry', _pionEntryInputId: 'input' } }])
+  })
+
+  it('keeps a retired native append from resurfacing after 4096 subsequent inputs', () => {
+    const state = new LiveSessionProjection()
+    const start = (i: number) => ({ type: 'message_start', [NATIVE_USER_APPEND_ENTRY]: `entry-${i}`,
+      message: { role: 'user', content: 'hello', _pionEntryInputId: `input-${i}` } })
+    for (let i = 0; i <= 4096; i++) {
+      state.record({ type: 'agent_start' })
+      state.record(start(i), undefined, true)
+      state.record({ type: 'agent_settled' })
+    }
+    state.record({ type: 'agent_start' })
+    state.record(start(0), undefined, true)
+    state.record({ ...start(4097), [NATIVE_USER_APPEND_ENTRY]: 'entry-0' }, undefined, true)
+    state.record({ ...start(0), [NATIVE_USER_APPEND_ENTRY]: 'entry-4097' }, undefined, true)
+    expect(state.snapshot('/project').events).toEqual([])
+    state.record(start(4097), undefined, true)
+    expect(state.snapshot('/project').events).toHaveLength(1)
+  })
+
   it('delivers two equal SDK inputs before streaming with real entry IDs, and retains timing through aborted settlement', () => {
     const h = fakeSdk(), d = connectDisplay(h)
     h.emit({ type: 'agent_start' }); h.emit({ type: 'turn_start' })

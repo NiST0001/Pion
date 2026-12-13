@@ -26,9 +26,13 @@ fn svg_image(bytes: &[u8]) -> Result<image::DynamicImage> {
     Ok(image::DynamicImage::ImageRgba8(image))
 }
 
+#[path = "heif_preview.rs"]
+mod heif;
+
 fn thumbnail(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     if bytes.is_empty() || bytes.len() > SOURCE_BYTES { return Err("input budget"); }
     let image = match image::guess_format(bytes) {
+        _ if bytes.get(4..8) == Some(b"ftyp") => heif::decode(bytes)?,
         Ok(format) => decode_raster(bytes, format)?,
         Err(_) => svg_image(bytes)?,
     };

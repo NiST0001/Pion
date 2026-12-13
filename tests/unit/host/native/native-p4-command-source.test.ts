@@ -17,6 +17,11 @@ function harness() {
     liveState: { backendId: 'actual-A', revision: 9 }, pendingRunIds: [], localFollowUps: [] }
   const pool = new BackendPool(); pool.add(backend as unknown as BackendRecord)
   const bridge = Object.assign(Object.create(AgentBridge.prototype), {
+    policyPipes: new WeakMap([[client, { async runDesktop({ name }: { name: string }) {
+      if (name === 'session-leaf') return entries.leafId
+      if (name === 'tree') return '● ' + entries.leafId
+      throw new Error('unexpected desktop command')
+    } }]]),
     backendPool: pool, activeKey: 'A', activeCwd: target.cwd, activeSessionPath: target.sessionPath,
     historyRevision: 3, sessionSelectionGeneration: 1, sessionOperationsInFlight: 0,
     win: { isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, mainFrame: {} } },
@@ -35,16 +40,47 @@ describe('native command exact existing-client receipts (source only)', () => {
     expect(h.bridge.captureNativeCommandLease(h.target, () => {})).toBeNull()
     expect(h.client.getState).not.toHaveBeenCalled()
     const lease = await h.prepare()
+    expect(h.client.getEntries).not.toHaveBeenCalled()
+    expect(h.client.getState).toHaveBeenCalledOnce()
     expect(lease?.scope).toEqual({ ...h.target, backendId: 'actual-A', revision: 9, leafId: 'leaf-A' })
     expect(h.bridge.captureNativeCommandLease(h.target, () => {})?.scope).toEqual(lease?.scope)
     expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
     expect(h.bridge.authService).not.toHaveBeenCalled()
   })
-  it('rejects a foreign SDK header and incomplete branch without publishing a receipt', async () => {
+  it('reads the tree without a writer and holds the real desktop control until its pipe action settles', async () => {
+    const h = harness()
+    const runDesktop = h.bridge.policyPipes.get(h.client).runDesktop
+    let finish!: (value: string) => void
+    const dispatch = vi.fn((req: { name: string }) => req.name === 'reload'
+      ? new Promise<string>(resolve => { finish = resolve }) : runDesktop(req))
+    h.bridge.policyPipes.set(h.client, { runDesktop: dispatch })
+    const lease = (await h.prepare())!
+    expect(await lease.runDesktop('tree', '', () => {})).toContain('leaf-A')
+    expect(h.client.getEntries).not.toHaveBeenCalled()
+    const work = lease.runDesktop('reload', '', () => {})
+    expect(dispatch).toHaveBeenCalledWith({ name: 'reload', argument: '', sessionId: 'A', sessionPath: h.target.sessionPath, leafId: 'leaf-A' })
+    expect(() => lease.assertIdle()).toThrow('idle')
+    finish('reloaded')
+    await expect(work).resolves.toBe('reloaded')
+    expect(() => lease.assertIdle()).not.toThrow()
+  })
+  it('rechecks trust for actual mutations without an extra lookup for every lease check', async () => {
+    const h = harness()
+    const lease = (await h.prepare())!
+    lease.assertCurrent()
+    await lease.runDesktop('tree', '', () => {})
+    expect(h.bridge.getProjectTrust).toHaveBeenCalledOnce()
+    h.bridge.getProjectTrust.mockReturnValue({ decision: 'ask' })
+    expect(await lease.runDesktop('reload', '', () => {})).toContain('项目信任')
+    await expect(lease.compact()).rejects.toThrow('untrusted')
+    expect(h.client.compact).not.toHaveBeenCalled()
+  })
+
+  it('rejects a foreign SDK header and failed leaf read without publishing a receipt', async () => {
     const h = harness(); h.state.sessionId = 'B'
     await expect(h.prepare()).rejects.toThrow('header')
     expect(h.bridge.captureNativeCommandLease(h.target, () => {})).toBeNull()
-    h.state.sessionId = 'A'; h.entries.leafId = 'missing'
+    h.state.sessionId = 'A'; h.bridge.policyPipes.set(h.client, { runDesktop: async () => { throw new Error('retired') } })
     await expect(h.prepare()).rejects.toThrow()
   })
   it.each(['selection', 'revision', 'epoch', 'frame'] as const)('retires cached %s identities', async kind => {
@@ -90,15 +126,13 @@ describe('native command exact existing-client receipts (source only)', () => {
     expect(replacement.has(unknown)).toBe(true)
     expect(h.client.compact).not.toHaveBeenCalled()
   })
-  it('keeps the exact cached fence usable by its own export while preserving other host barriers', async () => {
+  it('keeps the captured lease usable during export and retires it on real shutdown or revision change', async () => {
     const h = harness(), lease = (await h.prepare())!
-    Object.assign(h.bridge, { sessionCommandExportInFlight: true })
-    expect(() => lease.assertCurrent()).toThrow('正在导出')
     Object.assign(h.backend, { sessionExportPending: true })
     expect(() => lease.assertCurrent()).not.toThrow()
-    Object.assign(h.bridge, { sessionMigrationInFlight: true })
-    expect(() => lease.assertCurrent()).toThrow('host mutation pending')
-    Object.assign(h.bridge, { sessionMigrationInFlight: false })
+    Object.assign(h.bridge, { hostServicesClosing: true })
+    expect(() => lease.assertCurrent()).toThrow('宿主正在关闭')
+    Object.assign(h.bridge, { hostServicesClosing: false })
     h.backend.liveState.revision++
     expect(() => lease.assertCurrent()).toThrow('retired')
   })

@@ -13,8 +13,10 @@ export const isNativeDisplayPath = (value: unknown): value is string => typeof v
   && !/[\u0000-\u001f]/.test(value) && isAbsolute(value) && resolve(value) === value
 
 export function parseNativeDisplayFavoriteSetParams(raw: unknown): NativeDisplayFavoriteSetParams {
-  const parsed = parseDesktopJson(raw, 32 * 1024)
-  const v = parsed.ok ? parsed.value : undefined
+  const parsed = parseDesktopJson(raw)
+  return validateNativeDisplayFavoriteSetParams(parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeDisplayFavoriteSetParams(v: unknown): NativeDisplayFavoriteSetParams {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.favorite.set parameters')
   const p = v as Record<string, unknown>
   if (Object.keys(p).length !== 4 || !snapshotId(p.snapshotId) || !isNativeDisplayPath(p.cwd)
@@ -22,9 +24,10 @@ export function parseNativeDisplayFavoriteSetParams(raw: unknown): NativeDisplay
   return { snapshotId: p.snapshotId, cwd: p.cwd, sessionPath: p.sessionPath, favorite: p.favorite }
 }
 export function parseNativeDisplayCollectionsParams(raw: unknown): NativeDisplayCollectionsParams {
-  if (typeof raw !== 'string') throw new Error('Invalid display.collections parameters')
-  const parsed = parseDesktopJson(raw, 32 * 1024)
-  const v = parsed.ok ? parsed.value : undefined
+  const parsed = parseDesktopJson(raw)
+  return validateNativeDisplayCollectionsParams(parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeDisplayCollectionsParams(v: unknown): NativeDisplayCollectionsParams {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.collections parameters')
   const p = v as Record<string, unknown>, keys = Object.keys(p)
   if (p.kind === 'snapshot' && keys.length === 1) return { kind: 'snapshot' }
@@ -37,9 +40,10 @@ export function parseNativeDisplayCollectionsParams(raw: unknown): NativeDisplay
 }
 /** Raw JSON is required so duplicate keys and extra parameters remain observable. */
 export function parseNativeDisplayReadParams(raw: unknown): NativeDisplayReadParams {
-  if (typeof raw !== 'string') throw new Error('Invalid display.read parameters')
-  const parsed = parseDesktopJson(raw, 32 * 1024)
-  const value = parsed.ok ? parsed.value : undefined
+  const parsed = parseDesktopJson(raw)
+  return validateNativeDisplayReadParams(parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeDisplayReadParams(value: unknown): NativeDisplayReadParams {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 0) throw new Error('Invalid display.read parameters')
   return value as NativeDisplayReadParams
 }

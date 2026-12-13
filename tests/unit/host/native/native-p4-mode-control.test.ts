@@ -27,7 +27,7 @@ function harness() {
     desiredModes: new Map(), yoloSessions: new Set(), policyPipes: new Map(),
     win: { isDestroyed: () => false, webContents: { id: 1, isDestroyed: () => false, mainFrame: {} } },
     getProjectTrust: vi.fn(() => ({ decision: 'trusted' })), capabilityHasPendingInteraction: vi.fn(() => false),
-    scheduleCapabilityApplications: vi.fn(), revokeComputerUseAgent: vi.fn(), pushSessionInfo: vi.fn(),
+    scheduleCapabilityApplications: vi.fn(), pushSessionInfo: vi.fn(),
     dispatchNextLocalFollowUp: vi.fn(),
     ensureActiveBackend: vi.fn(() => { throw new Error('unexpected startup') }),
     authService: vi.fn(() => { throw new Error('unexpected authentication') })
@@ -40,7 +40,7 @@ describe('native exact existing mode controls (source only)', () => {
   it('reads background metadata without RPC and refuses inactive setters', () => {
     const h = harness(); h.bridge.activeKey = 'B'
     const lease = h.lease()
-    expect(lease.read()).toEqual({ backendId: 'backend-A', mode: null, yolo: false, active: false })
+    expect(lease.read()).toEqual({ backendId: 'backend-A', mode: null, yolo: false, subagents: false, active: false })
     expect(() => lease.setYolo(true)).toThrow('inactive')
     expect(h.client.getState).not.toHaveBeenCalled()
     expect(h.client.getCommands).not.toHaveBeenCalled()
@@ -51,7 +51,7 @@ describe('native exact existing mode controls (source only)', () => {
     const h = harness()
     await h.lease().setYolo(true)
     expect(h.bridge.yoloSessions.has('A')).toBe(true)
-    expect(h.bridge.revokeComputerUseAgent).toHaveBeenCalledTimes(1)
+    expect(h.lease().read()).toMatchObject({ backendId: 'backend-A', yolo: true })
     expect(h.bridge.pushSessionInfo).not.toHaveBeenCalled()
     expect(h.client.getState).not.toHaveBeenCalled()
   })

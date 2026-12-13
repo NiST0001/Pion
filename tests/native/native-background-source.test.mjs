@@ -26,15 +26,18 @@ test('window controls keep gesture rollback without retired optical selectors or
   for (const path of [
     'native/raytrace/src/panel.rs', 'native/raytrace/src/panel_layout.rs',
     'native/raytrace/src/control_spec.rs', 'native/raytrace/src/appearance.rs',
-    'native/raytrace/src/renderer_settings.rs', 'native/raytrace/src/window.rs',
+    'native/raytrace/src/renderer_settings.rs', 'native/gpui/src/glass_window/graphics_settings.rs',
     'native/gpui/src/glass_window.rs', 'native/gpui/src/glass_window/startup.rs'
   ]) assert.doesNotMatch(source(path), /FrostSampling|frost_sampling|screen_glass|reflection_quality|PostFrostAdmission|preflight_panel_edit|begin_panel_drag|end_panel_drag|后模糊/, path)
-  for (const path of ['native/raytrace/src/window.rs', 'native/gpui/src/glass_window.rs']) {
-    const window = source(path)
-    assert.match(window, /drag_snapshot\.take\(\)/)
-    assert.match(window, /restore_settings\(&before\)/)
-    assert.match(window, /finish_panel_drag\(false\)/)
+  for (const path of ['main.rs', 'window.rs', 'panel_gpu.rs', 'shaders/panel.wgsl']) {
+    assert.equal(exists('native/raytrace/src/' + path), false, path)
   }
+  const window = source('native/gpui/src/glass_window.rs')
+  assert.match(window, /drag_snapshot\.take\(\)/)
+  assert.match(window, /restore_settings\(&before\)/)
+  assert.match(window, /finish_panel_drag\(false\)/)
+  assert.match(window, /destination_section\(Destination::Appearance\)/)
+  assert.doesNotMatch(source('native/raytrace/src/renderer.rs'), /PanelDraw|PanelGpu|render_overlay|wgpu::Surface</)
 })
 
 test('window startup preserves the explicit forced-colors choice for both the editor and material', () => {

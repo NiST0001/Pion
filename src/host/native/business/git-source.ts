@@ -5,6 +5,7 @@ import { dirname, isAbsolute, resolve, sep } from 'node:path'
 import type { CommandRunner } from '../../../main/command-runner'
 import { readGitConflictBytes, type ConflictPreview, type GitService } from '../../../main/git-service'
 import { parseGitWorktrees } from '../../../main/git'
+import { getGitCommitTreeSnapshot } from '../../../main/git/commit-tree'
 import { parsePorcelainV2, parseUnifiedDiff } from '../../../main/git/parsers'
 import { withReadonlyGitRunner, type ReadonlyGitRunner, type GitProcessOptions } from '../../../main/git/process'
 import type { NativeGitConflictIntent, NativeGitConflictWrite, NativeP4GitPorts } from './git'
@@ -35,7 +36,7 @@ function historyArgs(args: string[], input: string | Buffer | undefined): boolea
     && /^refs\/heads\/[^\x00-\x20\x7f]+$/.test(rest[3]) && !rest[3].includes('..')
   if (command === 'cat-file') return rest.length === 2 && rest[0] === '-t' && new RegExp(`^${HASH}$`).test(rest[1])
   if (command === 'for-each-ref') return sameArgs(rest, ['--sort=refname', `--format=${REF_FORMAT}`, 'refs/heads/', 'refs/remotes/', 'refs/tags/'])
-  if (command !== 'log' || typeof input !== 'string' || Buffer.byteLength(input) > 4 * 1024 * 1024
+  if (command !== 'log' || typeof input !== 'string'
     || !new RegExp(`^(?:${HASH}\\n)+$`).test(input)) return false
   const tips = input.slice(0, -1).split('\n')
   if (tips.some(hash => hash.length !== tips[0].length) || new Set(tips).size !== tips.length) return false
@@ -115,25 +116,16 @@ export function createNativeP4GitSource(options: {
   // Reads and explicitly scoped writes share the exact actual-close/stdio pipeline.
   async function executeCommand(cwd: string, argv: string[], processOptions: GitProcessOptions, closed?: (success: boolean) => void,
     output?: 'raw-stage' | 'literal-index'): Promise<Buffer> {
-    let stdout = '', stderr = '', bytes = 0, overflow = false
+    let stdout = '', stderr = ''
     const raw: Buffer[] = []
-    const count = (length: number) => {
-      bytes += length
-      // CommandRunner requests termination on callback failure and joins actual close.
-      if (bytes > 32 * 1024 * 1024) { overflow = true; throw new Error('Git output exceeds shared budget') }
-    }
     const result = await options.runner.run(`native-p4-git-${randomUUID()}`, {
-      executable: 'git', args: argv, cwd, timeoutMs: processOptions.timeoutMs ?? 30_000,
+      executable: 'git', args: argv, cwd, timeoutMs: processOptions.timeoutMs,
       env: { ...processOptions.env, ...ENV, ...(output === 'literal-index' ? { GIT_LITERAL_PATHSPECS: '0' } : {}) },
       ...(processOptions.input !== undefined ? { input: processOptions.input } : {})
     }, chunk => {
-      if (overflow) return
-      count(Buffer.byteLength(chunk.text))
       if (chunk.stream === 'stdout') stdout += chunk.text
       else stderr += chunk.text
     }, output === 'raw-stage' ? chunk => {
-      if (overflow) return
-      count(chunk.byteLength)
       raw.push(chunk)
     } : undefined)
     if (result.closeReceipt?.version !== 1 || result.closeReceipt.boundary !== 'child-and-stdio-closed') {
@@ -141,7 +133,7 @@ export function createNativeP4GitSource(options: {
     }
     closed?.(result.exitCode === 0 && !result.cancelled && !result.timedOut && !result.spawnError && !result.signal)
     live()
-    if (overflow || stdout.includes('\ufffd') || stderr.includes('\ufffd') || (output === 'raw-stage' && stdout)) throw new Error('Unsupported Git output encoding or size')
+    if (stdout.includes('\ufffd') || stderr.includes('\ufffd') || (output === 'raw-stage' && stdout)) throw new Error('Unsupported Git output encoding')
     if (result.cancelled || result.timedOut || result.spawnError || result.signal || !(processOptions.allowExitCodes ?? [0]).includes(result.exitCode ?? -1)) {
       // Preserve the original commit-tree exitOne contract. Nonempty stderr,
       // timeout/cancel/stream failures always remain errors, including exit 1.
@@ -604,7 +596,7 @@ export function createNativeP4GitSource(options: {
         : operation === 'commit' ? ['commit', '--file=-'] : argv[0] === 'restore'
           ? ['restore', '--staged', '--', ...args.paths] : ['rm', '--cached', '-r', '--ignore-unmatch', '--', ...args.paths]
       if (invoked || !sameArgs(argv, expected) || (operation === 'commit'
-        ? typeof processOptions.input !== 'string' || processOptions.input !== `${args.message?.trim()}\n` || Buffer.byteLength(processOptions.input) > 40_001
+        ? typeof processOptions.input !== 'string' || processOptions.input !== `${args.message?.trim()}\n`
         : processOptions.input !== undefined)) throw new Error('Unsupported Git mutation command')
       await guard()
       mutationReady(cwd); assertCaptured()
@@ -669,7 +661,6 @@ export function createNativeP4GitSource(options: {
       const check = sameArgs(argv, checkArgs)
       if ((!check && !sameArgs(argv, applyArgs)) || invoked || (check ? checkedPatch !== undefined : checkedPatch === undefined)
         || (typeof processOptions.input !== 'string' && !Buffer.isBuffer(processOptions.input))
-        || Buffer.byteLength(processOptions.input) > 128 * 1024
         || (!check && !Buffer.from(processOptions.input).equals(Buffer.from(checkedPatch!)))) throw new Error('Unsupported Git selected patch command')
       await guard()
       mutationReady(cwd); assertCaptured()
@@ -777,6 +768,7 @@ export function createNativeP4GitSource(options: {
       return records.map((record, index) => ({ cwd: record.path, name: record.branch ?? '(detached)', isMain: index === 0,
         ...(record.branch ? { gitBranch: record.branch } : {}) }))
     }),
+    historySnapshot: cwd => owned(() => withReadonlyGitRunner(boundCommand(cwd), () => getGitCommitTreeSnapshot(cwd))),
     git: {
       getStatus: cwd => owned(() => withReadonlyGitRunner(boundCommand(cwd), () => options.git.getStatus(cwd))),
       getDiff: (cwd, path, scope) => owned(() => withReadonlyGitRunner(boundCommand(cwd), () => options.git.getDiff(cwd, path, scope))),

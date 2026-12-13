@@ -3,23 +3,23 @@ use crate::agent_wire::{ReadMethod, Response};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Route { Settings, Models, Thinking, Auth, Sessions, NewSession, CloneSession, Trust, Quit, Debug, Plan, Yolo, Verify, Usage }
+pub(crate) enum Route { Settings, Models, Thinking, Auth, Sessions, NewSession, CloneSession, ForkSession, Trust, Quit, Debug, Plan, Yolo, Verify, Usage }
 impl Route {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         Some(match value { "settings" => Self::Settings, "models" => Self::Models, "thinking" => Self::Thinking,
             "auth" => Self::Auth, "sessions" => Self::Sessions, "new-session" => Self::NewSession,
-            "clone-session" => Self::CloneSession, "trust" => Self::Trust, "quit" => Self::Quit,
+            "clone-session" => Self::CloneSession, "fork-session" => Self::ForkSession, "trust" => Self::Trust, "quit" => Self::Quit,
             "debug" => Self::Debug, "plan" => Self::Plan, "yolo" => Self::Yolo, "verify" => Self::Verify,
             "usage" => Self::Usage, _ => return None })
     }
     pub(crate) fn command(raw: &str) -> Option<Self> {
         let name = raw.trim().strip_prefix('/')?.split_whitespace().next()?.to_ascii_lowercase();
         Self::parse(match name.as_str() { "model" => "models", "login" | "logout" => "auth", "new" => "new-session",
-            "resume" => "sessions", "clone" => "clone-session", "stats" => "usage", other => other })
+            "resume" => "sessions", "clone" => "clone-session", "fork" => "fork-session", "stats" => "usage", other => other })
     }
     pub(crate) fn domain(self) -> Option<&'static str> {
         Some(match self { Self::Settings | Self::Trust | Self::Plan | Self::Yolo => "capabilities",
-            Self::Models | Self::Thinking => "models", Self::Sessions | Self::CloneSession => "sessions",
+            Self::Models | Self::Thinking => "models", Self::Sessions | Self::CloneSession | Self::ForkSession => "sessions",
             Self::Verify => crate::p4_verification::DOMAIN, Self::Usage => "usage", _ => return None })
     }
 }
@@ -31,7 +31,7 @@ pub(crate) fn navigation(value: &Value, target: &Value, expected: Route) -> bool
         && value["ownerId"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
         && value["intentRevision"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
         && value.get("authIntent").is_none_or(|v| expected == Route::Auth && matches!(v.as_str(), Some("login" | "logout")))
-        && value.get("argument").is_none_or(|v| v.as_str().is_some_and(|s| s.encode_utf16().count() <= 4096 && !s.chars().any(char::is_control)))
+        && value.get("argument").is_none_or(|v| v.as_str().is_some_and(|s| !s.chars().any(char::is_control)))
 }
 pub(crate) struct Flight {
     pub method: ReadMethod, pub epoch: u64, pub selection: u64, pub visibility: u64, pub ui: u64, pub tab: u64,
@@ -57,10 +57,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test] fn closed_routes_and_metadata_are_exact() {
-        for command in ["/settings", "/model exact-provider/model-ID", "/thinking high", "/login provider", "/logout", "/new", "/resume", "/clone", "/trust", "/quit", "/debug", "/plan off", "/yolo on", "/verify", "/stats"] {
+        for command in ["/settings", "/model exact-provider/model-ID", "/thinking high", "/login provider", "/logout", "/new", "/resume", "/clone", "/fork", "/trust", "/quit", "/debug", "/plan off", "/yolo on", "/verify", "/stats"] {
             assert!(Route::command(command).is_some(), "{command}");
         }
-        for command in ["/tree", "/fork", "/import", "/resource", "/agents", "model"] { assert!(Route::command(command).is_none()); }
+        for command in ["/tree", "/import", "/resource", "/agents", "model"] { assert!(Route::command(command).is_none()); }
         let target = json!({"cwd":"/project","selectionRevision":3});
         let good = json!({"kind":"models","target":target,"ownerId":1,"intentRevision":2,"argument":"ExactProvider/Model-ID"});
         assert!(navigation(&good, &target, Route::Models));
@@ -69,6 +69,8 @@ mod tests {
         assert!(!navigation(&good, &wrong, Route::Models));
         let mut injected = good.clone(); injected["acceptedRunId"] = json!("forged");
         assert!(!navigation(&injected, &target, Route::Models));
+        let mut long = good.clone(); long["argument"] = json!("模型".repeat(3000));
+        assert!(navigation(&long, &target, Route::Models));
         let mut multiline = good; multiline["argument"] = json!("id\nother");
         assert!(!navigation(&multiline, &target, Route::Models));
     }

@@ -36,7 +36,6 @@ export function createConversationTiming(runtimeId: string): { extension: Extens
       const message = event.message
       if (!active || message?.role !== 'user' || inputIds.has(message)) return
       const inputId = `${runtimeId}:${++sequence}`
-      if (inputId.length > 512) return
       inputIds.set(message, inputId)
       pending.set(message, { inputId, manager: ctx.sessionManager, sessionId: ctx.sessionManager.getSessionId(),
         sessionFile: ctx.sessionManager.getSessionFile(), generation })

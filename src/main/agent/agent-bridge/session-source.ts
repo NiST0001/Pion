@@ -6,6 +6,14 @@ import { SessionManager, type SessionEntry } from '@earendil-works/pi-coding-age
 import type { NativeHistorySourceSnapshot } from '../../../host/native/conversation/history-reader'
 import type { AgentMode } from '../../../shared/types'
 
+/** Only the first JSONL record changes during migration. Keep the separator and all later bytes as one view. */
+export function sessionFileParts(content: Buffer) {
+  const newline = content.indexOf(0x0a)
+  const end = newline < 0 ? content.length : newline
+  const header = JSON.parse(content.toString('utf8', 0, end)) as { type?: string; id?: string; cwd?: string }
+  return { header, body: content.subarray(end) }
+}
+
 interface OpenSource {
   manager: SessionManager
   signature: string

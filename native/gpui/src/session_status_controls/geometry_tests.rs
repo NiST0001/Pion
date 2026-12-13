@@ -5,14 +5,15 @@ use gpui::{AnyWindowHandle, App, Bounds, Context, KeyDownEvent, KeyUpEvent, Keys
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
 const GENERATION: u64 = 11;
-const BUTTONS: [SessionControl; 5] = [
-    SessionControl::Build, SessionControl::Plan, SessionControl::Yolo,
+const BUTTONS: [SessionControl; 6] = [
+    SessionControl::Build, SessionControl::Plan, SessionControl::Yolo, SessionControl::Subagents,
     SessionControl::Model, SessionControl::Thinking,
 ];
 
 #[derive(Default)]
 struct Header {
     controls: SessionControls,
+    active_picker: Option<SessionControl>,
     forced: bool,
     project: Rc<Cell<Bounds<Pixels>>>,
     buttons: Rc<Cell<[Option<Bounds<Pixels>>; BUTTONS.len()]>>,
@@ -27,7 +28,7 @@ impl Render for Header {
         let actions = self.actions.clone();
         self.buttons.set([None; BUTTONS.len()]);
         let buttons = self.buttons.clone();
-        let controls = row(&self.controls, &[GENERATION; CONTROL_COUNT], &Feedback::default(), true, self.forced, false,
+        let controls = row(&self.controls, &[GENERATION; CONTROL_COUNT], &Feedback::default(), self.active_picker, true, self.forced, false, None,
             move |id, action, enabled| {
                 let StatusAction::Session(control, GENERATION) = action else {
                     panic!("unexpected session button action: {action:?}");
@@ -81,7 +82,7 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
         let initial = SessionControls {
             project: "Pion".into(), mode: Some(ConversationMode::Build), yolo: Some(false),
             model: "mini".into(), thinking: "medium".into(),
-            can_mode: true, can_yolo: true, can_model: true, can_think: true,
+            can_mode: true, can_yolo: true, can_subagents: true, subagents: Some(true), can_model: true, can_think: true,
             ..SessionControls::default()
         };
         for width in [800., 960., 220.] {
@@ -94,13 +95,13 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
                 let geometry = measure(header.read(cx));
                 if width >= 800. {
                     assert_eq!(geometry.project, (geometry.row.left(), px(124.)));
-                    assert_eq!(geometry.buttons.map(|b| b.size.width), [46., 46., 24., 176., 84.].map(px));
-                    assert_eq!(geometry.buttons.map(|b| b.left() - geometry.row.left()), [129., 177., 228., 254., 432.].map(px));
-                    assert_eq!(geometry.row.size.width, px(516.));
+                    assert_eq!(geometry.buttons.map(|b| b.size.width), [46., 46., 24., 24., 176., 84.].map(px));
+                    assert_eq!(geometry.buttons.map(|b| b.left() - geometry.row.left()), [129., 177., 228., 254., 280., 458.].map(px));
+                    assert_eq!(geometry.row.size.width, px(542.));
                 } else {
                     assert!(geometry.project.1 < px(124.));
-                    assert!(geometry.buttons[3].size.width < px(176.));
-                    assert!(geometry.buttons[4].size.width < px(84.));
+                    assert!(geometry.buttons[4].size.width < px(176.));
+                    assert!(geometry.buttons[5].size.width < px(84.));
                     assert!(geometry.buttons.iter().all(|b| b.size.width >= px(20.)
                         && b.left() >= geometry.row.left() && b.right() <= geometry.row.right()));
                     assert!(geometry.buttons.windows(2).all(|pair| pair[0].right() <= pair[1].left()));
@@ -114,23 +115,24 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
                 assert!(focus.iter().enumerate().all(|(i, f)| !focus[..i].contains(f)));
                 let thinking = focus.last().unwrap();
 
-                for (controls, forced) in [
+                for (controls, forced, active_picker) in [
                     (SessionControls {
                         project: "很长的项目路径/".repeat(20), model: "provider/very-long-model-name-".repeat(12),
                         thinking: "max".into(), mode: Some(ConversationMode::Plan), yolo: Some(true), ..initial.clone()
-                    }, false),
+                    }, false, Some(SessionControl::Model)),
                     (SessionControls {
                         project: String::new(), model: String::new(), thinking: String::new(), mode: None, yolo: None,
                         ..initial.clone()
-                    }, false),
+                    }, false, Some(SessionControl::Thinking)),
                     (SessionControls {
                         can_mode: false, can_yolo: false, can_model: false, can_think: false, ..initial.clone()
-                    }, true),
-                    (initial.clone(), false),
+                    }, true, None),
+                    (initial.clone(), false, None),
                 ] {
                     header.update(cx, |header, cx| {
                         header.controls = controls;
                         header.forced = forced;
+                        header.active_picker = active_picker;
                         cx.notify();
                     });
                     window.refresh();
@@ -145,7 +147,7 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
                         keystroke: enter.clone(), is_held: false, prefer_character_input: false,
                     }), cx);
                     window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
-                    click(geometry.buttons[3], window, cx);
+                    click(geometry.buttons[4], window, cx);
                     assert_eq!(&*actions.borrow(), &[
                         StatusAction::Session(SessionControl::Thinking, GENERATION),
                         StatusAction::Session(SessionControl::Model, GENERATION),

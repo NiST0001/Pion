@@ -109,7 +109,7 @@ export class NativeNotificationService {
     let result: CommandResult
     try {
       result = await this.runner.run(randomUUID(), {
-        executable: this.executable, args, cwd: '/', timeoutMs: 0,
+        executable: this.executable, args, cwd: '/',
         inheritEnv: false, captureOutput: false, env: { ...this.env }
       }, () => {})
     } catch {

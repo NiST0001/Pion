@@ -12,6 +12,9 @@ use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, rc::Rc, sync:
 
 // Capture every top-level node before the framework's normal resource/link
 // renderer sees it. Only our own text and layout elements reach the window.
+#[path = "native_math.rs"]
+mod math;
+
 struct Capture;
 impl MarkdownPlugin for Capture {
     fn name(&self) -> &str { "pion-glass-owned-block-v1" }
@@ -21,8 +24,26 @@ impl MarkdownPlugin for Capture {
     }
 }
 
+struct Math;
+impl MarkdownPlugin for Math {
+    fn name(&self) -> &str { "pion-chat-math" }
+    fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::InlineMath(_) = node else { return None; };
+        math_span(cx.node_source(node)?).map(|_| MarkdownNode::new(self.name(), ()))
+    }
+}
+
+// Leave currency such as "$5 and $10" alone.
+fn math_span(raw: &str) -> Option<&str> {
+    if let Some(value) = raw.strip_prefix("$$").and_then(|s| s.strip_suffix("$$")) {
+        return Some(value.trim());
+    }
+    let value = raw.strip_prefix('$')?.strip_suffix('$')?;
+    (value.trim() == value).then_some(value)
+}
+
 static PIPELINE: LazyLock<Arc<MarkdownExtensions>> =
-    LazyLock::new(|| Arc::new(MarkdownExtensions::default().plugin(Capture)));
+    LazyLock::new(|| Arc::new(MarkdownExtensions::default().plugin(Math).plugin(Capture)));
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 struct LeafKey(usize, usize); // source offset, interior slot (table cells)
@@ -32,6 +53,7 @@ enum TextKind { Prose, Heading(u8), Code }
 
 enum Block {
     Text(TextKind, LeafKey, Inline),
+    Formula(Vec<math::Atom>),
     Quote(Vec<Block>),
     List(Vec<(String, Vec<Block>)>),
     Table(Vec<Vec<Block>>),
@@ -47,7 +69,15 @@ struct Inline {
 }
 
 type LinkSpans = Vec<(Range<usize>, MarkdownUrl)>;
-type Definitions<'a> = HashMap<&'a str, &'a str>;
+struct Definitions<'a> {
+    links: HashMap<&'a str, &'a str>,
+    source: &'a str,
+}
+impl<'a> Definitions<'a> {
+    fn raw(&self, node: &Node) -> &'a str {
+        node.position().and_then(|p| self.source.get(p.start.offset..p.end.offset)).unwrap_or_default()
+    }
+}
 
 const CODE_ACCENT: u32 = 0xffd99d;
 const CODE_RADIUS: f32 = 8.;
@@ -70,7 +100,7 @@ fn inline(node: &Node, definitions: &Definitions<'_>) -> Inline {
     ) {
         let destination = match node {
             Node::Link(link) => Some(link.url.as_str()),
-            Node::LinkReference(link) => definitions.get(link.identifier.as_str()).copied(),
+            Node::LinkReference(link) => definitions.links.get(link.identifier.as_str()).copied(),
             _ => None,
         };
         match node {
@@ -97,6 +127,12 @@ fn inline(node: &Node, definitions: &Definitions<'_>) -> Inline {
         }
         let start = text.len();
         match node {
+            Node::InlineMath(_) | Node::Math(_) => {
+                let raw = definitions.raw(node);
+                if let Some(atoms) = math_span(raw).and_then(math::parse) {
+                    text.push_str(&math::linear(&atoms));
+                } else { text.push_str(raw); }
+            }
             Node::Break(_) => text.push('\n'),
             Node::Image(image) => text.push_str(&format!("[图片：{}]", image.alt)),
             Node::ImageReference(image) => text.push_str(&format!("[图片：{}]", image.alt)),
@@ -146,6 +182,9 @@ fn blocks(nodes: &[Node], definitions: &Definitions<'_>) -> Vec<Block> {
 fn block(node: &Node, definitions: &Definitions<'_>) -> Option<Block> {
     let key = LeafKey(node.position().map_or(0, |p| p.start.offset), 0);
     Some(match node {
+        Node::Math(_) | Node::Paragraph(_) if definitions.raw(node).starts_with("$$")
+            && let Some(formula) = math_span(definitions.raw(node)).filter(|s| !s.contains('$')).and_then(math::parse)
+            => Block::Formula(formula),
         Node::Heading(heading) => Block::Text(TextKind::Heading(heading.depth), key, inline(node, definitions)),
         Node::Code(code) => Block::Text(TextKind::Code, key, fenced(code)),
         Node::Blockquote(quote) => Block::Quote(blocks(&quote.children, definitions)),
@@ -170,7 +209,52 @@ fn block(node: &Node, definitions: &Definitions<'_>) -> Option<Block> {
     })
 }
 
+// Normalize paired TeX delimiters only in Markdown text, never code or URLs.
+fn tex_delimiters(source: &str) -> Option<String> {
+    if !source.contains(r"\(") && !source.contains(r"\[") { return None; }
+    fn collect(node: &Node, source: &str, marks: &mut Vec<(usize, char)>) {
+        if let Node::Text(_) = node && let Some(p) = node.position() {
+            // An escape at the beginning of a text node starts its mdast span
+            // at the escaped glyph, one byte after the backslash.
+            let mut offset = p.start.offset;
+            if source[..offset].ends_with('\\') && source[offset..].starts_with(['(', '[', ')', ']']) { offset -= 1; }
+            let mut chars = source[offset..p.end.offset].char_indices();
+            while let Some((i, c)) = chars.next() {
+                if c == '\\' && let Some((_, sign @ ('(' | ')' | '[' | ']'))) = chars.next() {
+                    marks.push((offset + i, sign));
+                }
+            }
+        } else if let Some(children) = node.children() {
+            for child in children { collect(child, source, marks); }
+        }
+    }
+    let mut marks = Vec::new();
+    for entry in parse_markdown(source, PIPELINE.clone()).ok()? {
+        if let BlockNode::Custom { node, .. } = entry && let Some(node) = node.data::<Node>() {
+            collect(node, source, &mut marks);
+        }
+    }
+    let mut result = String::new();
+    let mut start = 0;
+    for pair in marks.windows(2) {
+        let [(a, open), (b, close)] = pair else { continue; };
+        let delimiter = match (open, close) { ('(', ')') => "$", ('[', ']') => "$$", _ => continue };
+        let inner = &source[a+2..*b];
+        if inner.contains('$') || inner.contains("\n\n") { continue; }
+        result.push_str(&source[start..*a]);
+        result.push_str(delimiter);
+        result.push_str(inner.trim());
+        result.push_str(delimiter);
+        start = b + 2;
+    }
+    if start == 0 { return None; }
+    result.push_str(&source[start..]);
+    Some(result)
+}
+
 fn parse(source: &str) -> Vec<Block> {
+    let normalized = tex_delimiters(source);
+    let source = normalized.as_deref().unwrap_or(source);
     let Ok(parsed) = parse_markdown(source, PIPELINE.clone()) else {
         return vec![Block::Text(TextKind::Prose, LeafKey(0, 0), Inline { text: source.to_owned().into(), ..Default::default() })];
     };
@@ -180,13 +264,13 @@ fn parse(source: &str) -> Vec<Block> {
     }).collect();
     fn collect<'a>(node: &'a Node, definitions: &mut Definitions<'a>) {
         if let Node::Definition(def) = node {
-            definitions.entry(&def.identifier).or_insert(&def.url);
+            definitions.links.entry(&def.identifier).or_insert(&def.url);
         }
         if let Some(children) = node.children() {
             for child in children { collect(child, definitions); }
         }
     }
-    let mut definitions = HashMap::new();
+    let mut definitions = Definitions { links: HashMap::new(), source };
     for node in &nodes { collect(node, &mut definitions); }
     nodes.into_iter().filter_map(|node| block(node, &definitions)).collect()
 }
@@ -331,6 +415,9 @@ impl OwnedBlocks {
                         div().min_w_0().flex_1().p_1().child(self.element(cell, render))
                     }))
             })).into_any_element(),
+            Block::Formula(atoms) => div().min_w_0().flex().justify_center().py_2()
+                .child(math::layout(atoms, 21., if render.forced { 0xffffff } else { FOREGROUND })
+                    .flex_wrap().flex_shrink_1().min_w_0().max_w_full()).into_any_element(),
             Block::Rule => div().h(px(1.)).bg(rule).into_any_element(),
         }
     }
@@ -417,7 +504,7 @@ fn visit_text(blocks: &[Block], visit: &mut impl FnMut(LeafKey, &SharedString)) 
             Block::Quote(children) => visit_text(children, visit),
             Block::List(items) => for (_, children) in items { visit_text(children, visit); },
             Block::Table(rows) => for row in rows { visit_text(row, visit); },
-            Block::Rule => {}
+            Block::Rule | Block::Formula(_) => {}
         }
     }
 }
@@ -433,6 +520,28 @@ mod tests {
             assert!(height - size >= 2. * INK_CLEARANCE + 2.);
         }
         assert_eq!(heading_metrics(1).0, 27.);
+    }
+
+    #[test]
+    fn math_uses_markdown_boundaries_and_leaves_currency_and_code_literal() {
+        let blocks = parse(r"中文 $E=mc^2$ 与 \(\alpha_i\)，$5 and $10。
+
+$$\frac{1}{\sqrt{x}}$$
+
+\[
+\sum_{i=1}^{n} i
+\]
+
+~~~tex
+\(a\) $x$ \[b\]
+~~~");
+        assert!(matches!(&blocks[1], Block::Formula(_)));
+        assert!(matches!(&blocks[2], Block::Formula(_)));
+        let mut text = vec![];
+        visit_text(&blocks, &mut |_, value| text.push(value.to_string()));
+        assert_eq!(text, ["中文 E=mc² 与 αᵢ，$5 and $10。", r"\(a\) $x$ \[b\]"]);
+        assert!(math::parse(r"\frac{1}").is_none());
+        assert!(math::parse(r"\unknown{x}").is_none());
     }
 
     #[test]

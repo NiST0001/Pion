@@ -2,24 +2,32 @@
 use super::{BackendChat, Method, Value};
 
 impl BackendChat {
+    /// Coalesce model hints behind the real State flight. The old reply can
+    /// predate the new level; keep the last confirmed display until adoption.
+    pub(super) fn request_status_sample(&mut self) {
+        self.state_ticket = None;
+        self.status_dirty = true;
+    }
+
     pub(super) fn advance_display_recovery(&mut self) {
         if self.closing {
             self.display_dirty_again = false;
             self.display_history_dirty = false;
             return;
         }
-        if !self.display_dirty_again || !self.selected_on_host()
+        if !(self.display_dirty_again || self.status_dirty) || !self.selected_on_host()
             // state_ticket is only the adoption fence. Older scopes still own
             // real wire requests after that fence has retired.
             || self.pending.values().any(|pending| pending.method == Method::State) { return; }
-        self.display_dirty_again = false;
+        let refresh_history = std::mem::take(&mut self.display_dirty_again);
+        self.status_dirty = false;
         // Reuse the ordinary scoped adoption gate without invalidating pinned
         // runtime/idle/mode or removing the visible transcript and rail.
         match self.request(Method::State, Value::Null, self.selected.clone()) {
             Ok(ticket) => {
                 self.state_ticket = Some(ticket);
                 self.display_state_ticket = Some(ticket);
-                self.display_history_dirty = true;
+                self.display_history_dirty |= refresh_history;
             }
             Err(error) => { self.error.get_or_insert(error); }
         }

@@ -26,7 +26,7 @@ function isHistoricalRoleWorktree(target: string, branch: string): boolean {
 
 /** -z fields are terminated by NUL, and records by an additional NUL. Never split paths on LF. */
 export function parseDeletionWorktrees(output: string): WorktreeRecord[] {
-  if (!output || output.length > 4 * 1024 * 1024 || !output.endsWith('\0\0')) fail('工作树登记格式无效')
+  if (!output || !output.endsWith('\0\0')) fail('工作树登记格式无效')
   const records: WorktreeRecord[] = []
   let fields: string[] = []
   for (const field of output.split('\0').slice(0, -1)) {
@@ -54,21 +54,21 @@ export function parseDeletionWorktrees(output: string): WorktreeRecord[] {
 }
 
 function pathInput(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > 4096 || value.includes('\0') || !isAbsolute(value)
+  if (typeof value !== 'string' || !value || value.includes('\0') || !isAbsolute(value)
     || resolve(value) !== value || value.split(/[\\/]/).some((part) => part.toLowerCase() === '.git')) fail('工作树路径无效')
   return value
 }
 function branchInput(value: unknown): string {
-  if (typeof value !== 'string' || !value || value.length > 512 || value.startsWith('-')
+  if (typeof value !== 'string' || !value || value.startsWith('-')
     || /[\x00-\x20\x7f]/.test(value) || value.startsWith('refs/')) fail('分支名称无效')
   return value
 }
-const git = (cwd: string, args: string[]) => runGit(cwd, args, { trim: false, timeout: 30_000 })
+const git = (cwd: string, args: string[]) => runGit(cwd, args, { trim: false })
 
 /** Non-force Git operations only; the caller owns the actual mutation lane. */
 export async function prepareWorktreeBranchDeletion(
   projectCwd: string, targetCwd: string, branchName: string,
-  assertIdle: () => void | Promise<void>, nativeHooks?: NativeWorktreeHooks
+  assertIdle: (stage?: 'removed') => void | Promise<void>, nativeHooks?: NativeWorktreeHooks
 ): Promise<() => Promise<{ worktreeRemoved: boolean; branchDeleted: boolean; warning?: string }>> {
   const root = pathInput(projectCwd)
   const target = pathInput(targetCwd)
@@ -88,7 +88,7 @@ export async function prepareWorktreeBranchDeletion(
     await git(root, ['worktree', 'remove', '--', target])
 
     try {
-      await assertIdle()
+      await assertIdle('removed')
       await nativeHooks?.beforeEachWrite()
       await git(root, ['branch', '-d', '--', name])
       return { worktreeRemoved: true, branchDeleted: true }

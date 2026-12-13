@@ -758,7 +758,7 @@ fn with_alpha(color: u32, alpha: f32) -> Rgba {
     rgba((color << 8) | (alpha * 255.).round() as u32)
 }
 
-fn circle(window: &mut Window, x: f32, y: f32, radius: f32, body: Rgba, border: Option<Rgba>) {
+pub(super) fn circle(window: &mut Window, x: f32, y: f32, radius: f32, body: Rgba, border: Option<Rgba>) {
     window.paint_quad(quad(rect(x - radius, y - radius, 2. * radius, 2. * radius),
         px(radius), body, px(if border.is_some() { 1. } else { 0. }),
         border.unwrap_or(body), BorderStyle::Solid));

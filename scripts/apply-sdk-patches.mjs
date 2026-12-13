@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url'
 
 // Only the pinned published files are accepted. The script performs no downloads.
 const sdkName = '@earendil-works/pi-coding-agent'
-// The published 1.4.0 and 1.5.2 RPC implementation and declaration are byte-identical.
-export const isSupportedSdkVersion = (version) => version === '1.4.0' || version === '1.5.2'
+// The published 1.4.0, 1.5.2 and 1.10.0 RPC implementation and declaration are byte-identical.
+export const isSupportedSdkVersion = (version) => version === '1.4.0' || version === '1.5.2' || version === '1.10.0'
 const specs = [
   { name: 'rpc-client.js', hash: '6cbb7d183db13468af61af733013a97ee6f5547ccd44edb1f85647f8bd6f218c', edits: [
     ['export class RpcClient {\n', 'export class RpcClient {\n    static pionHostVersion = 1;\n'],

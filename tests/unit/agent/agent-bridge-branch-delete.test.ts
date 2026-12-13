@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import { basename, join, resolve, sep } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -60,13 +59,10 @@ function fixture() {
   const backendPool = new BackendPool()
   backendPool.add(backend)
   const fields = {
-    win: { webContents: { id: 7 } }, activeCwd: request.projectCwd, activeKey: 'main',
+    win: { webContents: { id: 7, send: vi.fn() } }, activeCwd: request.projectCwd, activeKey: 'main',
     status: { cwd: request.projectCwd }, sessionSelectionGeneration: 1,
-    nativeGitMutationScope: new AsyncLocalStorage<object>(),
-    branchDeletionInFlight: false, messageRevertInFlight: false, sessionOperationsInFlight: 0,
-    historyRevision: 0, stopping: false, providerMutationInFlight: false, providerReloading: false,
-    newSessionInFlight: null, unconfirmedStoppedWorktreeCwds: new Set<string>(),
-    quarantinedSessionPaths: new Set<string>(), backendPool,
+    branchDeletionCwd: undefined as string | undefined,
+    historyRevision: 0, stopping: false, backendPool,
     backendKeysBySessionPath: new Map([[backend.sessionPath!, backend.key]]),
     sessionManagers: new Map(), sessionManagerSignatures: new Map(),
     runStore: { list: vi.fn((): Array<{ state: string }> => []), hasUnsettledSessionRuns: vi.fn(() => false), hasUnsettledCwdRuns: vi.fn(() => false) },
@@ -116,21 +112,42 @@ describe('AgentBridge branch deletion lifecycle', () => {
     expect(h.prepare.mock.invocationCallOrder[0]).toBeLessThan(h.client.getState.mock.invocationCallOrder[0])
     expect(h.client.getState).toHaveBeenCalledTimes(1)
     expect(h.client.stop).toHaveBeenCalledTimes(1)
-    expect(h.fields.branchDeletionInFlight).toBe(false)
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
   })
 
-  it('holds the gate across external checks and rejects all synchronous startup/selection entrypoints', async () => {
+  it('reserves only the target cwd while checking external owners', async () => {
     const h = fixture()
     const wait = deferred()
     const deletion = h.bridge.deleteBranch(request, 7, () => wait.promise)
     try {
-      await expect(h.bridge.withSessionOperation(() => undefined)).rejects.toThrow('正在删除分支')
-      await expect(h.bridge.start(resolve('/other'))).rejects.toThrow('正在删除分支')
-      await expect(h.bridge.newSession()).rejects.toThrow('正在删除分支')
-      await expect(h.bridge.switchSession(resolve('/history/other'))).rejects.toThrow('正在删除分支')
-      await expect(h.bridge.startVerificationRepair(undefined, resolve('/other'), 'repair')).rejects.toThrow('正在删除分支')
-      await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('正在删除分支')
+      expect(h.fields.branchDeletionCwd).toBe(request.cwd)
+      await expect(h.bridge.withSessionOperation(() => 'unrelated')).resolves.toBe('unrelated')
+      expect(h.client.stop).not.toHaveBeenCalled()
     } finally { wait.resolve(); await deletion }
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
+  })
+
+  it.each([false, true])('uses the original Git transaction after removal, respecting a later conflict (%s)', async conflict => {
+    const h = fixture()
+    h.prepare.mockRestore()
+    const { withScopedWorktreeRunner } = await import('../../../src/main/git')
+    const writes: string[][] = []
+    let removed = false
+    const receipt = await withScopedWorktreeRunner(async (cwd, args) => {
+      expect(cwd).toBe(request.projectCwd)
+      writes.push(args)
+      if (args[0] === 'worktree') {
+        removed = true
+        h.paths.mockRejectedValue(Object.assign(new Error('removed'), { code: 'ENOENT' }))
+      }
+      return Buffer.alloc(0)
+    }, () => h.bridge.deleteBranch(request, 7, () => {
+      if (removed && conflict) throw new Error('terminal opened')
+    }))
+    expect(receipt).toMatchObject({ worktreeRemoved: true, branchDeleted: !conflict })
+    expect(writes).toEqual([['worktree', 'remove', '--', request.cwd],
+      ...(conflict ? [] : [['branch', '-d', '--', request.name]])])
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
   })
 
   it.each(['busy', 'compacting', 'awaitingRetry', 'runCompletionPromise', 'checkpointCreatePromise'])('refuses %s before stopping', async (field) => {
@@ -141,11 +158,11 @@ describe('AgentBridge branch deletion lifecycle', () => {
     expect(h.git).not.toHaveBeenCalled()
   })
 
-  it('rejects the wrong owner and an in-flight ordinary operation before external checks', async () => {
+  it('rejects the wrong owner and pending target runs before external checks', async () => {
     const h = fixture()
     await expect(h.bridge.deleteBranch(request, 8, h.idle)).rejects.toThrow('窗口或会话已变化')
-    h.fields.sessionOperationsInFlight = 1
-    await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('会话操作')
+    h.backend.pendingRunIds.push('actual-run')
+    await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('排队消息')
     expect(h.idle).not.toHaveBeenCalled()
     expect(h.git).not.toHaveBeenCalled()
   })
@@ -200,11 +217,11 @@ describe('AgentBridge branch deletion lifecycle', () => {
         expect(h.git).not.toHaveBeenCalled()
         expect(h.fields.backendPool.get(h.backend.key)).toBe(h.backend)
         expect(h.fields.backendKeysBySessionPath.get(h.backend.sessionPath!)).toBe(h.backend.key)
-        expect(h.fields.branchDeletionInFlight).toBe(true)
+        expect(h.fields.branchDeletionCwd).toBe(request.cwd)
         expect(h.backend.historyMutation).toBe(true)
         expect(h.client.stop).toHaveBeenCalledTimes(1)
         if (last !== 'SDK stop') expect(h.client.process).toBeNull()
-        await expect(h.bridge.withSessionOperation(() => undefined)).rejects.toThrow('正在删除分支')
+        await expect(h.bridge.withSessionOperation(() => 'unrelated')).resolves.toBe('unrelated')
       } finally {
         stopped.resolve()
         if (last === 'process exit') h.child.exit()
@@ -215,7 +232,7 @@ describe('AgentBridge branch deletion lifecycle', () => {
       expect(h.client.stop).toHaveBeenCalledTimes(1)
       expect(h.fields.backendPool.get(h.backend.key)).toBeUndefined()
       expect(h.fields.backendKeysBySessionPath.size).toBe(0)
-      expect(h.fields.branchDeletionInFlight).toBe(false)
+      expect(h.fields.branchDeletionCwd).toBeUndefined()
       expect(h.child.listenerCount('exit')).toBe(0)
       expect(h.child.listenerCount('close')).toBe(0)
       expect(h.child.listenerCount('error')).toBe(0)
@@ -243,9 +260,7 @@ describe('AgentBridge branch deletion lifecycle', () => {
       expect(h.backend.historyStopFailed).toBe(true)
       expect(h.fields.backendPool.get(h.backend.key)).toBe(h.backend)
       expect(h.fields.backendKeysBySessionPath.get(h.backend.sessionPath!)).toBe(h.backend.key)
-      expect(h.fields.quarantinedSessionPaths.has(h.backend.sessionPath!)).toBe(true)
-      expect(h.fields.unconfirmedStoppedWorktreeCwds.has(request.cwd)).toBe(true)
-      expect(h.fields.branchDeletionInFlight).toBe(false)
+      expect(h.fields.branchDeletionCwd).toBeUndefined()
       await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('旧Agent退出未确认')
       h.child.closePipe(2)
       await h.backend.historyStop!.promise
@@ -253,8 +268,6 @@ describe('AgentBridge branch deletion lifecycle', () => {
       expect(h.git).not.toHaveBeenCalled()
       expect(h.backend.historyStopFailed).toBe(false)
       expect(h.fields.backendPool.get(h.backend.key)).toBeUndefined()
-      expect(h.fields.quarantinedSessionPaths.has(h.backend.sessionPath!)).toBe(false)
-      expect(h.fields.unconfirmedStoppedWorktreeCwds.has(request.cwd)).toBe(false)
       expect(h.child.listenerCount('exit')).toBe(0)
       expect(h.child.listenerCount('close')).toBe(0)
       expect(h.child.listenerCount('error')).toBe(0)
@@ -262,20 +275,38 @@ describe('AgentBridge branch deletion lifecycle', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('quarantines failed shutdown and never retries from a null process', async () => {
+  it('drains a rejected SDK stop through actual exit, stdio and the policy pipe, then allows explicit retry', async () => {
     const h = fixture()
-    h.client.stop.mockImplementation(async () => { h.client.process = null; throw new Error('stop failed') })
-    await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('stop failed')
-    expect(h.backend.historyStopFailed).toBe(true)
-    expect(h.fields.quarantinedSessionPaths.has(h.backend.sessionPath!)).toBe(true)
-    await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('旧Agent退出未确认')
-    expect(h.client.stop).toHaveBeenCalledTimes(1)
+    const stopped = deferred(), pipeClosing = deferred(), pipeDone = deferred()
+    const pipe = { retire: vi.fn(), confirmProcessExit: vi.fn(() => { pipeClosing.resolve(); return pipeDone.promise }) }
+    Object.assign(h.bridge, { policyPipes: new WeakMap([[h.client, pipe]]) })
+    h.client.stop.mockImplementation(async () => {
+      h.client.process = null
+      stopped.resolve()
+      throw new Error('stop failed')
+    })
+    const deletion = h.bridge.deleteBranch(request, 7, h.idle)
+    await stopped.promise
+    expect(h.fields.backendPool.get(h.backend.key)).toBe(h.backend)
+    expect(pipe.confirmProcessExit).not.toHaveBeenCalled()
+    h.child.exit()
+    h.child.close()
+    await pipeClosing.promise
+    expect(h.fields.backendPool.get(h.backend.key)).toBe(h.backend)
+    pipeDone.resolve()
+    await expect(deletion).rejects.toThrow('stop failed')
+    expect(pipe.confirmProcessExit).toHaveBeenCalledOnce()
+    expect(h.fields.backendPool.get(h.backend.key)).toBeUndefined()
+    expect(h.fields.backendKeysBySessionPath.size).toBe(0)
     expect(h.git).not.toHaveBeenCalled()
+    await expect(h.bridge.deleteBranch(request, 7, h.idle)).resolves.toEqual(result)
+    expect(h.client.stop).toHaveBeenCalledOnce()
+    expect(h.git).toHaveBeenCalledOnce()
   })
 
   it('rejects a previously discarded handle before querying or stopping', async () => {
     const h = fixture()
-    h.fields.unconfirmedStoppedWorktreeCwds.add(request.cwd)
+    h.backend.historyStopFailed = true
     await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('旧Agent退出未确认')
     expect(h.client.getState).not.toHaveBeenCalled()
     expect(h.client.stop).not.toHaveBeenCalled()
@@ -288,14 +319,12 @@ describe('AgentBridge branch deletion lifecycle', () => {
     else if (handle === 'missing') Reflect.deleteProperty(h.client, 'process')
     else Object.assign(h.client, { process: undefined })
     await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow(
-      handle === 'null' ? '旧Agent退出未确认' : 'incompatible SDK RpcClient'
+      handle === 'null' ? 'shutdown is unknown' : 'incompatible SDK RpcClient'
     )
     expect(h.backend.historyStopFailed).toBe(true)
     expect(h.fields.backendPool.get(h.backend.key)).toBe(h.backend)
     expect(h.fields.backendKeysBySessionPath.get(h.backend.sessionPath!)).toBe(h.backend.key)
-    expect(h.fields.quarantinedSessionPaths.has(h.backend.sessionPath!)).toBe(true)
-    expect(h.fields.unconfirmedStoppedWorktreeCwds.has(request.cwd)).toBe(true)
-    expect(h.fields.branchDeletionInFlight).toBe(false)
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
     h.child.exit()
     h.child.close()
     await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('旧Agent退出未确认')
@@ -312,7 +341,7 @@ describe('AgentBridge branch deletion lifecycle', () => {
     expect(h.git).not.toHaveBeenCalled()
     expect(h.backend.historyMutation).toBeUndefined()
     expect(h.fields.backendPool.get(h.backend.key)).toBe(h.backend)
-    expect(h.fields.branchDeletionInFlight).toBe(false)
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
   })
 
   it.each([
@@ -328,30 +357,22 @@ describe('AgentBridge branch deletion lifecycle', () => {
     expect(h.prepare).not.toHaveBeenCalled()
   })
 
-  it.each(['backend', 'active', 'quarantined', 'process'])('rejects %s directory aliases before state queries or shutdown', async (source) => {
+  it('checks only the requested worktree for aliases before stopping', async () => {
     const h = fixture()
-    const alias = resolve('/alias')
-    if (source === 'backend') h.backend.cwd = alias
-    if (source === 'active') h.fields.activeCwd = alias
-    if (source === 'quarantined') h.fields.unconfirmedStoppedWorktreeCwds.add(alias)
-    const mapped = source === 'process' ? process.cwd() : alias
-    h.paths.mockImplementation(async (path) => String(path) === mapped ? request.cwd : String(path))
+    h.paths.mockResolvedValue(resolve('/replacement'))
     await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('别名或符号链接')
     expect(h.client.getState).not.toHaveBeenCalled()
     expect(h.client.stop).not.toHaveBeenCalled()
-    expect(h.prepare).not.toHaveBeenCalled()
-    expect(h.fields.branchDeletionInFlight).toBe(false)
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
   })
 
-  it('fails closed for an unrelated missing quarantined cwd', async () => {
+  it('leaves unrelated backend directories and their owners untouched', async () => {
     const h = fixture()
-    const missing = resolve('/missing')
-    h.fields.unconfirmedStoppedWorktreeCwds.add(missing)
-    h.paths.mockImplementation(async (path) => {
-      if (String(path) === missing) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
-      return String(path)
-    })
-    await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('无法确认 Agent 工作目录')
+    h.backend.cwd = resolve('/missing')
+    h.backend.historyStopFailed = true
+    await expect(h.bridge.deleteBranch(request, 7, h.idle)).resolves.toEqual(result)
+    expect(h.paths.mock.calls.every(([path]) => path === request.cwd)).toBe(true)
+    expect(h.fields.backendPool.get(h.backend.key)).toBe(h.backend)
     expect(h.client.getState).not.toHaveBeenCalled()
     expect(h.client.stop).not.toHaveBeenCalled()
   })
@@ -363,7 +384,8 @@ describe('AgentBridge branch deletion lifecycle', () => {
     })).rejects.toThrow('别名或符号链接')
     expect(h.client.getState).not.toHaveBeenCalled()
     expect(h.client.stop).not.toHaveBeenCalled()
-    expect(h.prepare).not.toHaveBeenCalled()
+    expect(h.prepare).toHaveBeenCalledOnce()
+    expect(h.git).not.toHaveBeenCalled()
   })
 
   it('rechecks cwd mappings after SDK callbacks before shutdown', async () => {
@@ -398,7 +420,7 @@ describe('AgentBridge branch deletion lifecycle', () => {
     await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('目录身份已改变')
     expect(h.prepare).toHaveBeenCalledTimes(1)
     expect(h.git).not.toHaveBeenCalled()
-    expect(h.fields.branchDeletionInFlight).toBe(false)
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
   })
 
   it('uses the full cwd ledger instead of a capped list of recent runs', async () => {
@@ -434,6 +456,6 @@ describe('AgentBridge branch deletion lifecycle', () => {
     await expect(h.bridge.deleteBranch(request, 7, h.idle)).resolves.toEqual(partial)
     h.git.mockRejectedValueOnce(new Error('Git check failed'))
     await expect(h.bridge.deleteBranch(request, 7, h.idle)).rejects.toThrow('Git check failed')
-    expect(h.fields.branchDeletionInFlight).toBe(false)
+    expect(h.fields.branchDeletionCwd).toBeUndefined()
   })
 })

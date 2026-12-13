@@ -3,7 +3,7 @@ import { basename, resolve } from 'node:path'
 import { isSessionPublishedEvidence, type SessionPublishedEvidence } from '../../../main/agent/session-publication'
 import type { AgentBridge } from '../../../main/agent/agent-bridge'
 import type { ImageContent } from '../../../shared/types'
-import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
+import { sameTarget as same, type NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import type { NativeP4SessionEffect, NativeP4SessionMutation, NativeP4SessionMutationReceipt, NativeP4SessionTakeoverRequest } from '../../../shared/desktop-protocol/native-p4-sessions'
 import type { NativeBusinessContext } from './types'
 import type { createNativeConversationService } from '../conversation/conversation'
@@ -50,9 +50,6 @@ export interface NativeP4SessionSourceFact {
   readonly publication?: Readonly<SessionPublishedEvidence>
   readonly receipt?: Readonly<NativeP4SessionMutationReceipt>
 }
-const same = (a: Readonly<NativeConversationTarget>, b: Readonly<NativeConversationTarget>): boolean =>
-  a.cwd === b.cwd && a.sessionPath === b.sessionPath && a.sessionId === b.sessionId
-  && a.selectionRevision === b.selectionRevision
 
 /** Owner-retired accepted facts stay in the private journal. takeEffect is a
  * synchronous single-use root transaction, never an unguarded payload getter. */

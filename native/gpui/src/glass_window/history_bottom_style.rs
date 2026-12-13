@@ -112,9 +112,11 @@ mod tests {
         assert!(control.contains("(!forced).then(|| crate::chat_view::overlay_glass_layer(&glass, history_bottom_style::DIAMETER * 0.5))"));
         assert!(control.contains("prepaint_as_root(slot.origin, gpui::size(Definite(slot.size.width), Definite(slot.size.height))"));
         let frame = include_str!("graphics_frame.rs");
-        assert!(frame.contains("let bottom = self.history_bottom_glass.get();"));
-        assert!(frame.contains(".chain(bottom.iter())"));
-        assert!(frame.contains("renderer.set_oneiron_layout_glass_body_scoped(patches, front, cards, transcript)"));
+        assert!(frame.contains("self.history_preview_glass.get(), self.history_bottom_glass.get()"));
+        let root = include_str!("root_render.rs");
+        assert!(root.contains("&history_preview_glass, &bottom_glass]"));
+        assert!(root.find(".children(popup_end)").unwrap() < root.find(".children(bottom)").unwrap());
+        assert!(frame.contains("renderer.set_workspace_layout_glass(ordinary, strips, front, cards, transcript)"));
         let measurement = include_str!("../chat_view/glass_frame.rs").split_once("fn overlay_glass_layer(").unwrap().1;
         let measurement = measurement.split_once("pub(super) fn edges(").unwrap().0;
         assert!(measurement.contains("canvas(move |bounds, window, _|"));

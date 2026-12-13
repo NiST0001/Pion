@@ -1,10 +1,11 @@
+import { isUnicodeText } from '../json-string'
 import { parseDesktopJson } from './handshake'
-import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
-import { parseNativeDraftParams } from './native-drafts'
+import { nativeConversationTarget, validateNativeConversationParams, type NativeConversationTarget } from './native-conversation'
+import { selectedDraftParams } from './native-drafts'
 
 /** Rust strings require Unicode scalar values. Reject explicitly; never normalize source text. */
 export function assertNativeTextUnicode(text: string): void {
-  if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)) {
+  if (!isUnicodeText(text)) {
     throw new Error('Text contains an unpaired UTF-16 surrogate; native text transfer requires valid Unicode. Transfer aborted without text replacement.')
   }
 }
@@ -18,16 +19,7 @@ const sequence = (v: unknown): v is number => typeof v === 'number' && Number.is
 export function textField(method: NativeTextOperation): 'message' | 'text' { return method === 'conversation.send' ? 'message' : 'text' }
 /** Validate every original non-text field before a receipt can replace the text field. */
 export function validateTextPayload(method: NativeTextOperation, params: unknown): Record<string, unknown> {
-  if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid text payload')
-  const p = params as Record<string, unknown>
-  if (method === 'conversation.send') parseNativeConversationParams(method, JSON.stringify(p))
-  else {
-    const { target, ...draft } = p
-    const t = parseNativeConversationParams('conversation.select', JSON.stringify({ target })).target
-    const d = parseNativeDraftParams(method, JSON.stringify(draft))
-    if (t.cwd !== d.key.cwd || t.sessionPath !== d.key.sessionPath || t.sessionId !== d.key.sessionId) throw new Error('Invalid text target')
-  }
-  return p
+  return method === 'conversation.send' ? validateNativeConversationParams(method, params) : selectedDraftParams(method, params)
 }
 export function receiptPayload(method: string, params: unknown): { id: string; original: Record<string, unknown> } | undefined {
   if (method !== 'conversation.send' && method !== 'drafts.save') return
@@ -40,20 +32,23 @@ export function receiptPayload(method: string, params: unknown): { id: string; o
 }
 export function parseNativeTextParams(method: NativeTextMethod, raw: unknown): Record<string, unknown> {
   const parsed = parseDesktopJson(raw)
-  const p = parsed.ok ? parsed.value : undefined
+  return validateNativeTextParams(method, parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeTextParams(method: NativeTextMethod, p: unknown): Record<string, unknown> {
   if (method === 'session.text.begin') {
     if (!exact(p, ['operation', 'params']) || (p.operation !== 'conversation.send' && p.operation !== 'drafts.save')) throw new Error('Invalid text begin')
     const original = validateTextPayload(p.operation, p.params)
     if (original[textField(p.operation)] !== '' || Object.hasOwn(original, 'clipboard')) throw new Error('Invalid text begin')
-    return p
+    return { operation: p.operation, params: original }
   }
   const keys = method === 'session.text.append' ? ['target', 'id', 'sequence', 'text']
     : method === 'session.text.read' || method === 'session.text.finish' ? ['target', 'id', 'sequence'] : ['target', 'id']
   if (!exact(p, keys) || !nativeTextId(p.id)) throw new Error('Invalid text transfer')
-  parseNativeConversationParams('conversation.select', JSON.stringify({ target: p.target }))
+  const target = nativeConversationTarget(p.target)
   if (method !== 'session.text.release' && !sequence(p.sequence)) throw new Error('Invalid text sequence')
   if (method === 'session.text.append' && (typeof p.text !== 'string' || !p.text.length)) throw new Error('Invalid text chunk')
   if (method === 'session.text.append') assertNativeTextUnicode(p.text as string)
-  return p
+  return { target, id: p.id, ...(method !== 'session.text.release' && { sequence: p.sequence }),
+    ...(method === 'session.text.append' && { text: p.text }) }
 }
 export type NativeTextTarget = NativeConversationTarget

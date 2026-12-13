@@ -60,7 +60,19 @@ export function addTokenUsage(left: TokenUsage, right: TokenUsage): TokenUsage {
   }
 }
 
-export function promptPreview(message: string): string {
-  const normalized = message.replace(/\s+/g, ' ').trim()
-  return normalized.length > 160 ? `${normalized.slice(0, 159)}…` : normalized
+/** One-line labels only. Stop at the preview boundary without splitting a scalar
+ * or normalizing the rest of a large message. */
+export function promptPreview(message: string, limit = 160, ellipsis = true): string {
+  let label = '', space = false
+  for (const point of message) {
+    if (/\s/u.test(point)) { space = label.length > 0; continue }
+    if (label.length + Number(space) + point.length > limit) {
+      if (!ellipsis) return label
+      return label.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…'
+    }
+    if (space) label += ' '
+    label += point
+    space = false
+  }
+  return label
 }

@@ -34,7 +34,14 @@ export const REQUIRED_SDK_FILES = Object.freeze([
 ])
 export function requiredSdkFiles(version) {
   if (!isSupportedSdkVersion(version)) fail('Pinned SDK version required')
-  return version === '1.5.2' ? [...REQUIRED_SDK_FILES, `${SDK_ROOT}/dist/core/pi-ai-schemas.js`] : REQUIRED_SDK_FILES
+  if (version === '1.4.0') return REQUIRED_SDK_FILES
+  const files = [...REQUIRED_SDK_FILES, `${SDK_ROOT}/dist/core/pi-ai-schemas.js`]
+  if (version === '1.10.0') {
+    for (const entry of ['core/session-export', 'core/bug-report', 'core/bug-report-upload', 'extensions/llama/client']) {
+      files.push(`${SDK_ROOT}/dist/${entry}.js`)
+    }
+  }
+  return files
 }
 const MANIFEST = 'native-runtime.manifest.json'
 export const RELEASE_BLOCKERS = Object.freeze([
@@ -188,7 +195,7 @@ export async function verifySdkPatch(snapshots, sdk) {
   await checkSdkPatch(SDK_ROOT, sdk.version, readBytes)
   await checkSdkCatalog({ codingRoot: SDK_ROOT, aiRoot: AI_ROOT }, sdk.version, readBytes)
   const typebox = JSON.parse(readBytes(`${TYPEBOX_ROOT}/package.json`).toString('utf8'))
-  if (typebox?.name !== 'typebox' || typebox.version !== '1.3.7') fail('Actual SDK/dependency identity mismatch')
+  if (typebox?.name !== 'typebox' || typebox.version !== (sdk.version === '1.10.0' ? '1.3.27' : '1.3.7')) fail('Actual SDK/dependency identity mismatch')
 }
 
 export function verifyNativeBundle(snapshots) {

@@ -26,7 +26,8 @@ it('keeps full reading documents and extensions without fake file or field quota
   const position = { entryId: 'sdk'.repeat(2000), offset: 12.5, follow: false, extension: true }
   const records = Array.from({ length: 5000 }, (_, i) => ({ cwd: `/work/${i}`, sessionPath: '/sdk/a', position }))
   expect(parseNativeReadingDocument(raw({ version: 1, records, extension: true })).records).toHaveLength(5000)
-  expect(parseNativeReadingParams('reading.set', raw({ target: { cwd: '/work', sessionPath: '/sdk/a', selectionRevision: 1 }, position, extension: true })).position).toEqual(position)
+  const { extension: _, ...coordinates } = position
+  expect(parseNativeReadingParams('reading.set', raw({ target: { cwd: '/work', sessionPath: '/sdk/a', selectionRevision: 1 }, position, extension: true })).position).toEqual(coordinates)
 })
 it('uses actual timer range while retaining explicit concurrency, turns, and result settings', () => {
   const settings = { ...DEFAULT_SUBAGENT_SETTINGS, maxParallel: 200, timeoutMinutes: 35791, maxTurns: 9000, maxResultChars: 900000 }

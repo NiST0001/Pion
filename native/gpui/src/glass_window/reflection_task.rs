@@ -42,7 +42,7 @@ impl GraphicsState {
         Ok(false)
     }
 
-    pub(super) fn f12_values(&self) -> Option<PanelValues> {
+    pub(super) fn appearance_values(&self) -> Option<PanelValues> {
         let renderer = self.renderer.as_ref()?;
         Some(display_values(renderer.panel_values(self.paused), self.pending_reflections.as_ref(), renderer.selected_target() == 0))
     }
@@ -84,7 +84,7 @@ pub(super) fn schedule(cx: &App, graphics: &Graphics) {
     let worker = cx.background_executor().spawn(async move { job.run() });
     let owner = Rc::downgrade(graphics);
     // Keep this observer's real task in GraphicsState. Shutdown awaits it before
-    // GPU finish; closing or hiding F12 never detaches the compilation owner.
+    // GPU finish; leaving Appearance never detaches the compilation owner.
     let task = cx.spawn(async move |cx| {
         let result = worker.await;
         let Some(owner) = owner.upgrade() else { return; };

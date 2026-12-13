@@ -1,28 +1,28 @@
 import { isDeepStrictEqual } from 'node:util'
-import { NATIVE_TEXT_METHODS, parseNativeTextParams, receiptPayload, type NativeTextMethod } from './native-text-transport'
-import { parseDesktopJson, type DesktopJsonTokenRules } from './handshake'
-import { parseNativeClipboardAck, type NativeClipboardAck } from './native-clipboard'
-import { parseNativeBusinessRequest, type NativeBusinessRequest } from './native-business'
-import { parseNativeHistoryParams, type NativeHistoryParameters } from './native-history'
-import { parseNativeWorkspaceParams, type NativeWorkspaceParameters } from './native-workspace'
-import { parseProjectMutation, parseProjectSelection } from './native-project-picker'
-import { parseNativeConversationParams, type NativeConversationParameters } from './native-conversation'
-import { parseNativeReadingParams, type NativeReadingParameters } from './native-reading'
-import { parseNativeDisplayFavoriteSetParams, type NativeDisplayFavoriteSetParams, parseNativeDisplayReadParams, parseNativeDisplayCollectionsParams, type NativeDisplayReadParams, type NativeDisplayCollectionsParams } from './native-display-settings'
-import { parseNativeDraftParams, parseNativeDraftListParams, type NativeDraftParameters, type NativeDraftListParams } from './native-drafts'
-import { parseNativeRemoteResourceParams, type NativeRemoteResourceParams } from './native-remote-resources'
-import { parseNativeGeneratedImageParams, type NativeGeneratedImageParameters } from './native-generated-images'
-import { parseNativeAttachmentParams, type NativeAttachmentParameters } from './native-attachments'
-import { parseNativeQueueParams, type NativeQueueParameters } from './native-queue'
-import { parseNativeReferenceParams, type NativeReferenceParameters } from './native-references'
-import { parseNativeTextReferenceParams, type NativeTextReferenceParameters } from './native-text-references'
-import { parseNativeAttachmentPreviewParams, type NativeAttachmentPreviewParams } from './native-attachment-preview'
+import { NATIVE_TEXT_METHODS, validateNativeTextParams, receiptPayload, textField, type NativeTextMethod, type NativeTextOperation } from './native-text-transport'
+import { canonicalUnsigned, parseDesktopJson } from './handshake'
+import { validateNativeClipboardAck, type NativeClipboardAck } from './native-clipboard'
+import { validateNativeBusinessRequest, type NativeBusinessRequest } from './native-business'
+import { validateNativeHistoryParams, type NativeHistoryParameters } from './native-history'
+import { validateNativeWorkspaceParams, type NativeWorkspaceParameters } from './native-workspace'
+import { validateProjectMutation, validateProjectSelection } from './native-project-picker'
+import { validateNativeConversationParams, type NativeConversationParameters } from './native-conversation'
+import { validateNativeReadingParams, type NativeReadingParameters } from './native-reading'
+import { validateNativeDisplayFavoriteSetParams, type NativeDisplayFavoriteSetParams, validateNativeDisplayReadParams, validateNativeDisplayCollectionsParams, type NativeDisplayReadParams, type NativeDisplayCollectionsParams } from './native-display-settings'
+import { selectedDraftParams, type SelectedDraftParams, validateNativeDraftParams, validateNativeDraftListParams, type NativeDraftParameters, type NativeDraftListParams } from './native-drafts'
+import { validateNativeRemoteResourceParams, type NativeRemoteResourceParams } from './native-remote-resources'
+import { validateNativeGeneratedImageParams, type NativeGeneratedImageParameters } from './native-generated-images'
+import { validateNativeAttachmentParams, type NativeAttachmentParameters } from './native-attachments'
+import { validateNativeQueueParams, type NativeQueueParameters } from './native-queue'
+import { validateNativeReferenceParams, type NativeReferenceParameters } from './native-references'
+import { validateNativeTextReferenceParams, type NativeTextReferenceParameters } from './native-text-references'
+import { validateNativeAttachmentPreviewParams, type NativeAttachmentPreviewParams } from './native-attachment-preview'
 import type { CapabilitySettingsUpdate } from '../capability-settings'
 import type { ExtensionUiResponse, ToolPermissionResolution, ToolPermissionRules } from '../types'
 import { validateQuestionSettings } from '../question-settings'
 import type { StartVerificationOptions } from '../operations'
 import { parseNativeDockEdit, type NativeDisplayResponse, type NativeDockEdit } from '../native-display-settings'
-import { DOCK_PANELS, normalizeDockLayout } from '../native-layout-migration'
+import { normalizeDockLayout } from '../native-layout-migration'
 
 export const AGENT_METHODS = ['display.read', 'display.collections', 'display.favorite.set', 'display.layout.set', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
   'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'references.preview', 'attachments.prepare', 'attachments.importClipboard', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send',
@@ -47,10 +47,10 @@ export interface AgentDomainParameters extends NativeHistoryParameters, NativeWo
   'resources.open': NativeRemoteResourceParams
   'drafts.list': NativeDraftListParams
   'drafts.discardLocal': NativeDraftParameters['drafts.discardLocal']
-  'drafts.bind': NativeDraftParameters['drafts.bind'] & { target: NativeConversationParameters['conversation.select']['target'] }
-  'drafts.load': NativeDraftParameters['drafts.load'] & { target: NativeConversationParameters['conversation.select']['target'] }
-  'drafts.save': NativeDraftParameters['drafts.save'] & { target: NativeConversationParameters['conversation.select']['target'] }
-  'drafts.clear': NativeDraftParameters['drafts.clear'] & { target: NativeConversationParameters['conversation.select']['target'] }
+  'drafts.bind': SelectedDraftParams<'drafts.bind'>
+  'drafts.load': SelectedDraftParams<'drafts.load'>
+  'drafts.save': SelectedDraftParams<'drafts.save'>
+  'drafts.clear': SelectedDraftParams<'drafts.clear'>
   'business.request': NativeBusinessRequest
   'attachments.preview': NativeAttachmentPreviewParams
   'queue.remove': NativeQueueParameters
@@ -66,6 +66,12 @@ export type AgentDomainRequest = { [M in keyof AgentDomainParameters]:
   { kind: 'request'; id: number; method: M; params: AgentDomainParameters[M] }
 }[keyof AgentDomainParameters]
 export interface AgentRequest { kind: 'request'; id: number; method: AgentMethod; params: unknown }
+type TextReceiptRequest<M extends NativeTextOperation, K extends keyof AgentDomainParameters[M]> =
+  { kind: 'request'; id: number; method: M; params: Omit<AgentDomainParameters[M], K> & Record<K, { textReceipt: string }> }
+export type ParsedAgentRequest = AgentDomainRequest
+  | TextReceiptRequest<'conversation.send', 'message'> | TextReceiptRequest<'drafts.save', 'text'>
+  | (AgentRequest & { method: NativeTextMethod; params: Record<string, unknown> })
+  | (AgentRequest & { method: Exclude<AgentMethod, keyof AgentDomainParameters | NativeTextMethod> })
 /** Private G1 continuation of one encoded response; sequence starts at zero. */
 export interface AgentResponseChunk { kind: 'response-chunk'; id: number; sequence: number; done: boolean; data: string }
 /** Negotiated eventChunks continuation; eventSequence is the original event sequence. */
@@ -80,7 +86,7 @@ function displayLayoutEdit(value: unknown): value is AgentDomainParameters['disp
   if (!fields(value, ['expected', 'next'])
     || !fields(value.expected, ['layout', 'visibility'])) return false
   const { layout, visibility } = value.expected
-  if (!optionalFields(visibility, [], DOCK_PANELS)
+  if (!fields(visibility, [])
     || Object.values(visibility).some(visible => typeof visible !== 'boolean') || visibility.chat === false) return false
   try {
     // Reuse the layout validators, but keep both wire values intact for the store's CAS.
@@ -90,14 +96,16 @@ function displayLayoutEdit(value: unknown): value is AgentDomainParameters['disp
 }
 const text = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && !value.includes('\0')
-const optionalCwd = (p: unknown): boolean => p === null || (fields(p, ['cwd']) && text(p.cwd))
 const resolution = (value: unknown): value is ToolPermissionResolution =>
   value === 'deny' || value === 'allow-once' || value === 'allow-session' || value === 'allow-project'
-const response = (value: unknown): value is ExtensionUiResponse =>
-  (fields(value, ['value']) && typeof value.value === 'string')
-  || (fields(value, ['customAnswer']) && text(value.customAnswer) && value.customAnswer.trim().length > 0)
-  || (fields(value, ['confirmed']) && typeof value.confirmed === 'boolean')
-  || (fields(value, ['cancelled']) && value.cancelled === true)
+function answer(value: unknown): ExtensionUiResponse {
+  if (fields(value, ['customAnswer'])) {
+    if (Object.keys(value).length === 1 && text(value.customAnswer) && value.customAnswer.trim()) return { customAnswer: value.customAnswer }
+  } else if (fields(value, ['cancelled']) && value.cancelled === true) return { cancelled: true }
+  else if (fields(value, ['value']) && typeof value.value === 'string') return { value: value.value }
+  else if (fields(value, ['confirmed']) && typeof value.confirmed === 'boolean') return { confirmed: value.confirmed }
+  throw new Error('Invalid question answer')
+}
 const rules = (value: unknown): value is Partial<ToolPermissionRules> | null => {
   if (value === null) return true
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -107,19 +115,18 @@ const rules = (value: unknown): value is Partial<ToolPermissionRules> | null => 
 const capabilityUpdate = (v: unknown): v is CapabilitySettingsUpdate => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false
   const p = v as Record<string, unknown>
-  if (!(fields(p, ['expectedRevision', 'catalogueRevision', 'change']) || fields(p, ['cwd', 'expectedRevision', 'catalogueRevision', 'change']))
+  if (!fields(p, ['expectedRevision', 'catalogueRevision', 'change'])
     || ('cwd' in p && !text(p.cwd)) || typeof p.expectedRevision !== 'number' || !Number.isSafeInteger(p.expectedRevision)
     || p.expectedRevision < 0 || !text(p.catalogueRevision)) return false
   const c = p.change
   return (fields(c, ['type', 'preset']) && c.type === 'preset' && ['minimal', 'standard', 'no-skills'].includes(c.preset as string))
     || (fields(c, ['type', 'id', 'enabled']) && c.type === 'toggle' && text(c.id) && typeof c.enabled === 'boolean')
 }
-const optionalFields = (value: unknown, required: readonly string[], _optional: readonly string[]): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
-  && required.every(key => Object.hasOwn(value, key))
+const pick = (value: object, keys: readonly string[]) =>
+  Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, (value as Record<string, unknown>)[key]]))
 const verificationOptions = (value: unknown): value is StartVerificationOptions => {
-  if (!optionalFields(value, [], ['kinds', 'sessionPath', 'sourceRunId', 'repairAttempt'])) return false
-  return (!('kinds' in value) || (Array.isArray(value.kinds) && value.kinds.length <= 4
+  if (!fields(value, [])) return false
+  return (!('kinds' in value) || (Array.isArray(value.kinds)
     && value.kinds.every(kind => ['typecheck', 'lint', 'test', 'build'].includes(kind))
     && new Set(value.kinds).size === value.kinds.length))
     && (!('sessionPath' in value) || text(value.sessionPath))
@@ -134,21 +141,12 @@ function dockTreeField(path: readonly string[]): boolean {
     && path.slice(4, -1).every(key => key === 'first' || key === 'second')
 }
 
-function agentTokenRules(envelope: unknown): DesktopJsonTokenRules | undefined {
-  if (!fields(envelope, ['kind', 'id', 'method', 'params']) || envelope.kind !== 'request') return
-  if (envelope.method === 'reading.set') return {
-    number(path, value) {
-      if (path.length === 3 && path[0] === 'params' && path[1] === 'position' && path[2] === 'offset') {
-        return Number.isFinite(value) && !Object.is(value, -0)
-      }
-    }
+function parameterNumber(method: unknown, path: readonly string[], value: number, token: string): boolean {
+  if (method === 'reading.set' && path.length === 3 && path[1] === 'position' && path[2] === 'offset') {
+    return Number.isFinite(value) && !Object.is(value, -0)
   }
-  if (envelope.method === 'display.layout.set') return {
-    // Only split ratios in the two CAS trees; the layout validator checks bounds.
-    number: (path, value) => path.at(-1) === 'ratio' && dockTreeField(path) ? Number.isFinite(value) : undefined,
-    // Four nested splits in the five-panel tree put the last leaf fields at depth 9.
-    extraDepth: path => path.length === 9 && (path[8] === 'type' || path[8] === 'panel') && dockTreeField(path)
-  }
+  if (method === 'display.layout.set' && path.at(-1) === 'ratio' && dockTreeField(path)) return Number.isFinite(value)
+  return canonicalUnsigned(value, token)
 }
 
 /** Additional cached-source bits in pion:display-invalidated. Consumers reread
@@ -165,98 +163,137 @@ export class AgentEventNotDispatchedError extends Error {}
 export class AgentRequestParameterError extends Error {
   constructor(readonly requestId: number, options?: ErrorOptions) { super('Invalid agent parameters', options) }
 }
-export function parseAgentRequest(input: string): AgentRequest {
-  const parsed = parseDesktopJson(input, 1024 * 1024, agentTokenRules)
-  if (!parsed.ok) {
-    // Keep canonical envelope identity checks while distinguishing a parameter
-    // numeric rejection from broken JSON/framing. Duplicate keys remain invalid.
-    const envelope = parseDesktopJson(input, 1024 * 1024, () => ({
-      number: path => path[0] === 'params' ? true : undefined
-    }))
-    const value = envelope.ok ? envelope.value : undefined
-    if (fields(value, ['kind', 'id', 'method', 'params']) && value.kind === 'request'
-      && typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
-      && AGENT_METHODS.includes(value.method as AgentMethod)) throw new AgentRequestParameterError(value.id)
-  }
-  const v = parsed.ok ? parsed.value : undefined
+export function parseAgentRequest(input: string): ParsedAgentRequest {
+  // Keep scanning after a bad parameter number: a valid envelope can still
+  // receive a per-request error. A duplicate key or bad ticket remains fatal.
+  let badNumber = false
+  const parsed = parseDesktopJson(input, undefined, envelope => ({
+    number(path, value, token) {
+      if (path[0] !== 'params') return
+      badNumber ||= !parameterNumber((envelope as AgentRequest).method, path, value, token)
+      return true
+    }
+  }))
+  return checkedRequest(parsed.ok ? parsed.value : undefined, badNumber)
+}
+
+export function validateAgentRequest(value: unknown): ParsedAgentRequest {
+  return checkedRequest(value, false)
+}
+
+function checkedRequest(v: unknown, badNumber: boolean): ParsedAgentRequest {
   if (!fields(v, ['kind', 'id', 'method', 'params']) || v.kind !== 'request' || typeof v.id !== 'number'
     || !Number.isSafeInteger(v.id) || v.id < 1 || !AGENT_METHODS.includes(v.method as AgentMethod)) throw new Error('Invalid agent request')
+  const id = v.id, method = v.method as AgentMethod
+  if (badNumber) throw new AgentRequestParameterError(id)
+  const request = (params: unknown) => ({ kind: 'request', id, method, params }) as ParsedAgentRequest
   try {
-  if (NATIVE_TEXT_METHODS.includes(v.method as NativeTextMethod)) {
-    parseNativeTextParams(v.method as NativeTextMethod, JSON.stringify(v.params))
-    return v as unknown as AgentRequest
-  }
-  const receipt = receiptPayload(v.method as string, v.params)
-  const p = receipt?.original ?? v.params
-  let valid = false
-  switch (v.method) {
-    case 'clipboard.ack': parseNativeClipboardAck(JSON.stringify(p)); valid = true; break
-    case 'resources.preview': case 'resources.open': parseNativeRemoteResourceParams(JSON.stringify(p), v.method === 'resources.open'); valid = true; break
+    if (NATIVE_TEXT_METHODS.includes(method as NativeTextMethod)) return request(validateNativeTextParams(method as NativeTextMethod, v.params))
+    const receipt = receiptPayload(method, v.params)
+    if (receipt) return request({ ...receipt.original, [textField(method as NativeTextOperation)]: { textReceipt: receipt.id } })
+    return request(agentParameters(method, v.params))
+  } catch (cause) { throw new AgentRequestParameterError(id, { cause }) }
+}
+
+function agentParameters(method: AgentMethod, p: unknown): unknown {
+  switch (method) {
+    case 'clipboard.ack': return validateNativeClipboardAck(p)
+    case 'resources.preview': case 'resources.open': return validateNativeRemoteResourceParams(p, method === 'resources.open')
     case 'generated.list': case 'generated.preview': case 'generated.reference':
-      parseNativeGeneratedImageParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'drafts.list': parseNativeDraftListParams(JSON.stringify(p)); valid = true; break
-    case 'drafts.discardLocal': parseNativeDraftParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'drafts.load': case 'drafts.bind': case 'drafts.save': case 'drafts.clear': {
-      if (!p || typeof p !== 'object' || Array.isArray(p) || !Object.hasOwn(p, 'target')) break
-      const { target: rawTarget, ...data } = p as Record<string, unknown>
-      const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: rawTarget })).target
-      const draft = parseNativeDraftParams(v.method, JSON.stringify(data))
-      valid = target.cwd === draft.key.cwd && (v.method === 'drafts.clear'
-        || (target.sessionPath === draft.key.sessionPath && target.sessionId === draft.key.sessionId))
+      return validateNativeGeneratedImageParams(method, p)
+    case 'drafts.list': return validateNativeDraftListParams(p)
+    case 'drafts.discardLocal': return validateNativeDraftParams(method, p)
+    case 'drafts.load': case 'drafts.bind': case 'drafts.save': case 'drafts.clear': return selectedDraftParams(method, p)
+    case 'business.request': return validateNativeBusinessRequest(p)
+    case 'control.status':
+      if (fields(p, ['startupProject']) && p.startupProject === true) return { startupProject: true }
+      if (p === null) return null
       break
-    }
-    case 'business.request': parseNativeBusinessRequest(JSON.stringify(p)); valid = true; break
-    case 'control.status': valid = p === null || (fields(p, ['startupProject']) && p.startupProject === true); break
     case 'agent.stop': case 'agent.abort': case 'session.state': case 'session.new':
-    case 'session.entries': case 'permission.pending': case 'question.pending': case 'question.settings.get': valid = p === null; break
-    case 'agent.start': case 'permission.policy.get': case 'project.trust.get': valid = fields(p, ['cwd']) && text(p.cwd); break
-    case 'project.trust.set': valid = fields(p, ['cwd', 'trusted']) && text(p.cwd)
-      && (typeof p.trusted === 'boolean' || p.trusted === null); break
-    case 'session.list': case 'capability.get': valid = optionalCwd(p); break
+    case 'session.entries': case 'permission.pending': case 'question.pending': case 'question.settings.get':
+      if (p === null) return null
+      break
+    case 'session.list': case 'capability.get':
+      if (p === null) return null
+      if (fields(p, ['cwd']) && text(p.cwd)) return { cwd: p.cwd }
+      break
+    case 'agent.start': case 'permission.policy.get': case 'project.trust.get': case 'git.status':
+      if (fields(p, ['cwd']) && text(p.cwd)) return { cwd: p.cwd }
+      break
+    case 'project.trust.set':
+      if (fields(p, ['cwd', 'trusted']) && text(p.cwd) && (typeof p.trusted === 'boolean' || p.trusted === null))
+        return { cwd: p.cwd, trusted: p.trusted }
+      break
     case 'session.history.page': case 'session.history.index':
       // The outer frame parser already rejected duplicate keys and invalid numeric tokens.
-      parseNativeHistoryParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'session.switch': valid = fields(p, ['sessionPath']) && text(p.sessionPath); break
-    case 'agent.send': case 'agent.queue': valid = fields(p, ['message']) && typeof p.message === 'string' && p.message.length > 0 && !p.message.includes('\0'); break
-    case 'agent.mode.set': valid = fields(p, ['mode']) && (p.mode === 'build' || p.mode === 'plan'); break
-    case 'agent.yolo.set': valid = fields(p, ['enabled']) && typeof p.enabled === 'boolean'; break
-    case 'references.list': parseNativeReferenceParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'references.prepare': case 'references.release': case 'references.preview': parseNativeTextReferenceParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'attachments.preview': parseNativeAttachmentPreviewParams(JSON.stringify(p)); valid = true; break
-    case 'attachments.prepare': case 'attachments.importClipboard': case 'attachments.release': parseNativeAttachmentParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'queue.remove': case 'queue.edit': case 'queue.send': parseNativeQueueParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'project.list': case 'project.worktrees': case 'project.catalog': parseNativeWorkspaceParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'project.add': case 'project.remove': parseProjectMutation(JSON.stringify(p)); valid = true; break
-    case 'project.select': parseProjectSelection(JSON.stringify(p)); valid = true; break
-    case 'conversation.select': case 'conversation.start': case 'conversation.resume': case 'conversation.send': case 'conversation.abort':
-      parseNativeConversationParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'display.read': parseNativeDisplayReadParams(JSON.stringify(p)); valid = true; break
-    case 'display.collections': parseNativeDisplayCollectionsParams(JSON.stringify(p)); valid = true; break
-    case 'display.layout.set': valid = displayLayoutEdit(p); break
-    case 'display.favorite.set': parseNativeDisplayFavoriteSetParams(JSON.stringify(p)); valid = true; break
-    case 'reading.get': case 'reading.set': parseNativeReadingParams(v.method, JSON.stringify(p)); valid = true; break
-    case 'pending.target': valid = fields(p, ['kind', 'requestId', 'cwd', 'sessionPath'])
-      && (p.kind === 'permission' || p.kind === 'question') && text(p.requestId)
-      && text(p.cwd) && text(p.sessionPath); break
-    case 'permission.resolve': valid = fields(p, ['requestId', 'resolution']) && text(p.requestId) && resolution(p.resolution); break
-    case 'question.resolve': valid = fields(p, ['requestId', 'response']) && text(p.requestId) && response(p.response); break
-    case 'question.settings.set':
-      try { validateQuestionSettings(p); valid = fields(p, ['timeoutMinutes']) } catch { valid = false }
+      return validateNativeHistoryParams(method, p)
+    case 'session.switch':
+      if (fields(p, ['sessionPath']) && text(p.sessionPath)) return { sessionPath: p.sessionPath }
       break
-    case 'permission.policy.set': valid = fields(p, ['cwd', 'updates']) && text(p.cwd) && rules(p.updates); break
-    case 'capability.update': valid = capabilityUpdate(p); break
-    case 'git.status': valid = fields(p, ['cwd']) && text(p.cwd); break
-    case 'verification.discover': valid = optionalFields(p, ['cwd'], ['force']) && text(p.cwd)
-      && (!('force' in p) || typeof p.force === 'boolean'); break
-    case 'verification.list': valid = p === null || (optionalFields(p, [], ['cwd', 'sessionPath'])
-      && (!('cwd' in p) || text(p.cwd)) && (!('sessionPath' in p) || text(p.sessionPath))); break
-    case 'verification.start': valid = optionalFields(p, ['cwd'], ['options']) && text(p.cwd)
-      && (!('options' in p) || verificationOptions(p.options)); break
-    case 'verification.cancel': valid = fields(p, ['runId']) && text(p.runId); break
+    case 'agent.send': case 'agent.queue':
+      if (fields(p, ['message']) && text(p.message)) return { message: p.message }
+      break
+    case 'agent.mode.set':
+      if (fields(p, ['mode']) && (p.mode === 'build' || p.mode === 'plan')) return { mode: p.mode }
+      break
+    case 'agent.yolo.set':
+      if (fields(p, ['enabled']) && typeof p.enabled === 'boolean') return { enabled: p.enabled }
+      break
+    case 'references.list': return validateNativeReferenceParams(method, p)
+    case 'references.prepare': case 'references.release': case 'references.preview': return validateNativeTextReferenceParams(method, p)
+    case 'attachments.preview': return validateNativeAttachmentPreviewParams(p)
+    case 'attachments.prepare': case 'attachments.importClipboard': case 'attachments.release': return validateNativeAttachmentParams(method, p)
+    case 'queue.remove': case 'queue.edit': case 'queue.send': return validateNativeQueueParams(method, p)
+    case 'project.list': case 'project.worktrees': case 'project.catalog': return validateNativeWorkspaceParams(method, p)
+    case 'project.add': case 'project.remove': return validateProjectMutation(p)
+    case 'project.select': return validateProjectSelection(p)
+    case 'conversation.select': case 'conversation.start': case 'conversation.resume': case 'conversation.send': case 'conversation.abort':
+      return validateNativeConversationParams(method, p)
+    case 'display.read': return validateNativeDisplayReadParams(p)
+    case 'display.collections': return validateNativeDisplayCollectionsParams(p)
+    case 'display.layout.set':
+      if (displayLayoutEdit(p)) return { expected: p.expected, next: p.next }
+      break
+    case 'display.favorite.set': return validateNativeDisplayFavoriteSetParams(p)
+    case 'reading.get': case 'reading.set': return validateNativeReadingParams(method, p)
+    case 'pending.target':
+      if (fields(p, ['kind', 'requestId', 'cwd', 'sessionPath']) && (p.kind === 'permission' || p.kind === 'question')
+        && text(p.requestId) && text(p.cwd) && text(p.sessionPath)) return pick(p, ['kind', 'requestId', 'cwd', 'sessionPath'])
+      break
+    case 'permission.resolve':
+      if (fields(p, ['requestId', 'resolution']) && text(p.requestId) && resolution(p.resolution))
+        return { requestId: p.requestId, resolution: p.resolution }
+      break
+    case 'question.resolve':
+      if (fields(p, ['requestId', 'response']) && text(p.requestId)) return { requestId: p.requestId, response: answer(p.response) }
+      break
+    case 'question.settings.set': return validateQuestionSettings(p)
+    case 'permission.policy.set':
+      if (fields(p, ['cwd', 'updates']) && text(p.cwd) && rules(p.updates)) return { cwd: p.cwd, updates: p.updates }
+      break
+    case 'capability.update':
+      if (capabilityUpdate(p)) return { ...pick(p, ['cwd', 'expectedRevision', 'catalogueRevision']),
+        change: pick(p.change, p.change.type === 'preset' ? ['type', 'preset'] : ['type', 'id', 'enabled']) }
+      break
+    case 'verification.discover':
+      if (fields(p, ['cwd']) && text(p.cwd) && (!('force' in p) || typeof p.force === 'boolean')) return pick(p, ['cwd', 'force'])
+      break
+    case 'verification.list':
+      if (p === null) return null
+      if (fields(p, []) && (!('cwd' in p) || text(p.cwd)) && (!('sessionPath' in p) || text(p.sessionPath)))
+        return pick(p, ['cwd', 'sessionPath'])
+      break
+    case 'verification.start':
+      if (fields(p, ['cwd']) && text(p.cwd)) {
+        if (!('options' in p)) return { cwd: p.cwd }
+        if (verificationOptions(p.options)) return { cwd: p.cwd, options: pick(p.options, ['kinds', 'sessionPath', 'sourceRunId', 'repairAttempt']) }
+      }
+      break
+    case 'verification.cancel':
+      if (fields(p, ['runId']) && text(p.runId)) return { runId: p.runId }
+      break
   }
-  if (!valid) throw new Error('Invalid agent parameters')
-  return v as unknown as AgentRequest
-  } catch (cause) { throw new AgentRequestParameterError(v.id as number, { cause }) }
+  throw new Error('Invalid agent parameters')
 }
 export function isAgentAccept(input: string): boolean {
   const parsed = parseDesktopJson(input)

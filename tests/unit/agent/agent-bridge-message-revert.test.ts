@@ -6,6 +6,8 @@ import { SessionManager, type RpcClient } from '@earendil-works/pi-coding-agent'
 import type { JsonValue } from '@earendil-works/pi-ai'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
+import { runDesktopCommand } from '../../../src/main/agent/desktop-commands'
+import type { DesktopRuntimeRequest } from '../../../src/host/policy-pipe'
 import type { PendingSessionSourceStat } from '../../../src/main/agent/agent-bridge/session-source'
 import { BackendPool } from '../../../src/main/agent/backend-pool'
 import { LiveSessionProjection } from '../../../src/main/agent/live-session-state'
@@ -187,7 +189,10 @@ function runtime(key: string, cwd: string, path: string) {
     pendingRunIds: [], localFollowUps: [], companionRunIds: [], directSteering: [],
     rawQueue: { steering: [], followUp: [] }, startPromise: Promise.resolve()
   }
-  return { backend, client, child, state, stopStarted }
+  const runDesktop = vi.fn((request: DesktopRuntimeRequest) => runDesktopCommand({
+    sessionManager: manager, sessionId: state.sessionId, sessionFile: path
+  } as import('@earendil-works/pi-coding-agent').AgentSession, request))
+  return { backend, client, child, state, stopStarted, runDesktop }
 }
 
 async function fixture(nativeRewind = false) {
@@ -227,6 +232,7 @@ async function fixture(nativeRewind = false) {
     return next.backend
   })
   const fields = {
+    policyPipes: new WeakMap([[original.client, { runDesktop: original.runDesktop, retire() {}, async confirmProcessExit() {} }]]),
     activeKey: original.backend.key as string | null,
     activeCwd: session.cwd as string | undefined,
     activeSessionPath: session.request.sessionPath as string | undefined,
@@ -234,9 +240,7 @@ async function fixture(nativeRewind = false) {
     status: { phase: 'running', cwd: session.cwd } as AgentStatus,
     stopping: false, providerMutationInFlight: false, providerReloading: false,
     providerAuthUi: { cancel: vi.fn() }, providerAuthOperation: null,
-    quarantinedSessionPaths: undefined as Set<string> | undefined,
     newSessionInFlight: null as Promise<void> | null,
-    messageRevertInFlight: false, sessionOperationsInFlight: 0,
     sessionSelectionGeneration: 1, historyRevision: 0,
     backendPool, backendKeysBySessionPath, pendingRequests, runStore, createBackend,
     host: { sdkAgentDirPath: () => agentDir, userDataPath: () => root,
@@ -253,7 +257,6 @@ async function fixture(nativeRewind = false) {
     ensureActiveBackend(): Promise<BackendRecord>
     stopBackend(key: string): Promise<void>
     stopHistoryWriter(backend: BackendRecord): Promise<void>
-    unconfirmedStoppedWorktreeCwds?: Set<string>
   }
   return { ...session, ...original, root, bridge, internals, send, runStore, backendPool,
     pendingRequests, createBackend, recreated }
@@ -367,8 +370,7 @@ describe('AgentBridge conversation-only message revert', () => {
 
   it.each([
     ['missing request', null], ['missing expected leaf', { expectedLeafId: undefined }],
-    ['empty path', { sessionPath: '' }], ['oversize path', { sessionPath: 'x'.repeat(16_001) }],
-    ['empty session id', { sessionId: '' }], ['oversize entry id', { entryId: 'x'.repeat(201) }],
+    ['empty path', { sessionPath: '' }], ['empty session id', { sessionId: '' }], ['empty entry id', { entryId: '' }],
     ['non-string leaf', { expectedLeafId: 7 }]
   ] satisfies [string, Record<string, unknown> | null][])('rejects malformed rewind requests: %s', async (_name, patch) => {
     const h = await fixture()
@@ -407,7 +409,6 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.client.stop).not.toHaveBeenCalled()
     expect(h.backend.busy).toBe(false)
     expect(h.backend.historyMutation).toBe(false)
-    expect(h.internals.messageRevertInFlight).toBe(false)
     unchanged(h, before)
   })
 
@@ -449,21 +450,30 @@ describe('AgentBridge conversation-only message revert', () => {
     unchanged(h, before)
   })
 
-  it.each(['stopping', 'provider mutation', 'new session', 'pending backend start'] as const)(
-    'rejects a conflicting bridge operation: %s', async (kind) => {
+  it('rejects rewind when the host is closing', async () => {
+    const h = await fixture()
+    const before = readFileSync(h.request.sessionPath)
+    h.internals.stopping = true
+    await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('宿主正在关闭')
+    expect(h.client.getState).not.toHaveBeenCalled()
+    expect(h.client.stop).not.toHaveBeenCalled()
+    unchanged(h, before)
+  })
+
+  it.each(['provider mutation', 'new session', 'pending backend start'] as const)(
+    'keeps an unrelated %s outside the selected rewind', async (kind) => {
       const h = await fixture()
-      const before = readFileSync(h.request.sessionPath)
-      if (kind === 'stopping') h.internals.stopping = true
-      else if (kind === 'provider mutation') h.internals.providerMutationInFlight = true
+      if (kind === 'provider mutation') h.internals.providerMutationInFlight = true
       else if (kind === 'new session') h.internals.newSessionInFlight = Promise.resolve()
       else {
         const start = deferred(h.backend)
-        void h.backendPool.startWithLimit('pending-start', () => start.promise, () => false, async () => undefined)
+        void h.backendPool.start('pending-start', () => start.promise, '/other')
       }
-      await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('清空排队消息')
-      expect(h.client.getState).not.toHaveBeenCalled()
-      expect(h.client.stop).not.toHaveBeenCalled()
-      unchanged(h, before)
+      const result = await h.bridge.revertMessage(h.request, OWNER_ID)
+      expect(result.entryId).toBe(h.selected)
+      expect(h.client.stop).toHaveBeenCalledOnce()
+      expect(h.client.prompt).not.toHaveBeenCalled()
+      if (kind === 'pending backend start') expect(h.backendPool.hasPendingStartForCwd('/other')).toBe(true)
     }
   )
 
@@ -577,7 +587,6 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.createBackend).not.toHaveBeenCalled()
     expect(h.backend.historyMutation).toBe(true)
     expect(h.backend.busy).toBe(true)
-    expect(h.internals.messageRevertInFlight).toBe(true)
     unchanged(h, before)
     stopped.resolve()
     h.child.exit()
@@ -586,7 +595,7 @@ describe('AgentBridge conversation-only message revert', () => {
     await finishRestart(h)
   })
 
-  it('keeps normal backend eviction reserved through actual RPC cleanup and leaves no permanent cwd tombstone', async () => {
+  it('holds the stopped backend through actual RPC cleanup, then releases its path', async () => {
     const h = await fixture()
     const rpc = deferred<void>(undefined)
     h.backend.controlDispatchPromises = new Set([rpc.promise])
@@ -600,7 +609,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(await stopping).toMatchObject({ ok: true })
     expect(h.client.stop).toHaveBeenCalledTimes(1)
     expect(h.backendPool.get(h.backend.key)).toBeUndefined()
-    expect(h.internals.unconfirmedStoppedWorktreeCwds?.has(h.cwd)).not.toBe(true)
+    expect(h.internals.backendKeysBySessionPath.has(h.request.sessionPath)).toBe(false)
   })
 
   it('bounds history UI waiting for actual RPC cleanup after the process closes, then releases the original barrier', async () => {
@@ -612,8 +621,8 @@ describe('AgentBridge conversation-only message revert', () => {
     await h.stopStarted.promise
     expect(h.child.exitCode).toBe(0)
     await vi.advanceTimersByTimeAsync(5_001)
-    expect(await waiting).toMatchObject({ ok: false, error: expect.objectContaining({ closeUnknown: true }) })
-    expect(h.backend.historyStopFailed).toBe(true)
+    expect(await waiting).toMatchObject({ ok: false, error: expect.objectContaining({ message: expect.stringContaining('Timed out') }) })
+    expect(h.backend.historyStop!.client).toBe(h.client)
     expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
     const shutdown = observe(h.bridge.stop())
     rpc.resolve()
@@ -621,7 +630,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(await shutdown).toMatchObject({ ok: true })
     expect(h.backend.historyStopFailed).toBe(false)
     expect(h.backendPool.get(h.backend.key)).toBeUndefined()
-    expect(h.internals.quarantinedSessionPaths?.has(h.request.sessionPath)).not.toBe(true)
+    expect(h.internals.backendKeysBySessionPath.size).toBe(0)
     expect(h.client.stop).toHaveBeenCalledTimes(1)
   })
 
@@ -642,17 +651,16 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.client.stop).toHaveBeenCalledTimes(1)
   })
 
-  it('reports a true process-stop rejection with closeUnknown and retains the backend reservation', async () => {
+  it('shares an unknown process-stop result and retains the exact backend and path', async () => {
     const h = await fixture()
-    h.client.stop.mockRejectedValue(new Error('actual stop failure'))
+    h.client.process = null
     const stopping = h.bridge.stop()
     await expect(stopping).rejects.toMatchObject({ closeUnknown: true })
     expect(h.bridge.stop()).toBe(stopping)
-    await expect(h.bridge.stop()).rejects.toMatchObject({ closeUnknown: true })
     expect(h.backend.historyStopFailed).toBe(true)
     expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
-    expect(h.internals.unconfirmedStoppedWorktreeCwds?.has(h.cwd)).toBe(true)
-    expect(h.client.stop).toHaveBeenCalledTimes(1)
+    expect(h.internals.backendKeysBySessionPath.get(h.request.sessionPath)).toBe(h.backend.key)
+    expect(h.client.stop).not.toHaveBeenCalled()
   })
 
   it('aggregates shutdown cleanup/storage failures while preserving the real closeUnknown cause', async () => {
@@ -664,7 +672,7 @@ describe('AgentBridge conversation-only message revert', () => {
     const storage = new Error('run storage failed')
     vi.spyOn(h.bridge as unknown as { interruptBackendRuns(backend: BackendRecord, reason: string): Promise<void> },
       'interruptBackendRuns').mockRejectedValueOnce(interruption)
-    h.client.stop.mockRejectedValueOnce(stop)
+    h.client.stop.mockImplementationOnce(async () => { h.child.exit(); throw stop })
     vi.spyOn(h.internals.runStore, 'flush').mockRejectedValueOnce(storage)
     const result = await observe(h.bridge.stop())
     expect(result).toMatchObject({ ok: false, error: expect.objectContaining({ closeUnknown: true, errors: expect.arrayContaining([application, interruption, storage]) }) })
@@ -672,8 +680,8 @@ describe('AgentBridge conversation-only message revert', () => {
       const errors = (result.error as AggregateError).errors as Error[]
       expect(errors.some(error => error.message === stop.message)).toBe(true)
     }
-    expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
-    expect(h.backend.historyStopFailed).toBe(true)
+    expect(h.backendPool.get(h.backend.key)).toBeUndefined()
+    expect(h.backend.historyStopFailed).toBe(false)
     expect(h.client.stop).toHaveBeenCalledTimes(1)
   })
 
@@ -742,7 +750,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.client.stop).not.toHaveBeenCalled()
     expect(h.backend.historyStopFailed).toBe(true)
     expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
-    expect(h.internals.quarantinedSessionPaths).toEqual(new Set([h.request.sessionPath]))
+    expect(h.internals.backendKeysBySessionPath.get(h.request.sessionPath)).toBe(h.backend.key)
     expect(h.createBackend).not.toHaveBeenCalled()
     unchanged(h, before)
   })
@@ -754,8 +762,8 @@ describe('AgentBridge conversation-only message revert', () => {
     await timeoutWriter(h)
     expect(open).not.toHaveBeenCalled()
     expect(h.backend).toMatchObject({ historyStopFailed: true, phase: 'error', historyMutation: false, busy: false })
-    expect(h.bridge.getStatus()).toMatchObject({ phase: 'error', error: expect.stringContaining('等待退出收尾') })
-    expect(h.internals.messageRevertInFlight).toBe(false)
+    const pendingStatus = h.bridge.getStatus()
+    expect(pendingStatus).toMatchObject({ phase: 'error', error: expect.stringContaining('等待退出收尾') })
     expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
     expect(h.internals.backendKeysBySessionPath.get(h.request.sessionPath)).toBe(h.backend.key)
     await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('就绪')
@@ -766,13 +774,13 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.createBackend).not.toHaveBeenCalled()
     expect(h.child.listenerCount('exit')).toBeGreaterThan(0)
     expect(h.child.listenerCount('close')).toBeGreaterThan(0)
+    expect(h.bridge.getStatus()).toBe(pendingStatus)
     // Late real closure releases this writer's isolation; the failed undo stays failed.
     h.child.exit()
     await h.backend.historyStop!.promise
     expect(h.backend.historyStopFailed).toBe(false)
     expect(h.backendPool.get(h.backend.key)).toBeUndefined()
-    expect(h.internals.quarantinedSessionPaths?.has(h.request.sessionPath)).toBe(false)
-    expect(h.internals.unconfirmedStoppedWorktreeCwds?.has(h.cwd)).toBe(false)
+    expect(h.internals.backendKeysBySessionPath.has(h.request.sessionPath)).toBe(false)
     expect(h.bridge.getStatus()).toMatchObject({ phase: 'ready', cwd: h.cwd, error: undefined })
     expect(h.createBackend).not.toHaveBeenCalled()
     unchanged(h, before)
@@ -788,8 +796,8 @@ describe('AgentBridge conversation-only message revert', () => {
       await timeoutWriter(h)
       if (phase === 'another error') h.internals.status = { phase: 'error', cwd: h.cwd, error: 'independent current error' }
       else if (phase === 'selection round trip') {
-        await expect(h.bridge.withSessionOperation(() => h.bridge.switchSession(h.request.sessionPath))).rejects.toThrow('重启 Pion')
-        h.internals.sessionSelectionGeneration += 1
+        await expect(h.bridge.withSessionOperation(() => h.bridge.switchSession(h.request.sessionPath))).resolves.toEqual({ cancelled: false })
+        expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
       }
       else h.backendPool.add(runtime(h.backend.key, h.cwd, h.request.sessionPath).backend)
       const status = h.bridge.getStatus()
@@ -823,9 +831,9 @@ describe('AgentBridge conversation-only message revert', () => {
     await vi.advanceTimersByTimeAsync(30_000)
     expect(finished).toBe(false)
     expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
-    expect(h.internals.quarantinedSessionPaths).toEqual(new Set([h.request.sessionPath]))
+    expect(h.internals.backendKeysBySessionPath.get(h.request.sessionPath)).toBe(h.backend.key)
     expect(h.client.stop).toHaveBeenCalledTimes(1)
-    await expect(h.bridge.switchSession(h.request.sessionPath)).rejects.toThrow('重启 Pion')
+    await expect(h.bridge.withSessionOperation(() => h.bridge.switchSession(h.request.sessionPath))).rejects.toThrow('宿主正在关闭')
     h.child.exit(false)
     await Promise.resolve()
     expect(finished).toBe(false)
@@ -833,8 +841,6 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(await shutdown).toMatchObject({ ok: true })
     expect(h.backendPool.size).toBe(0)
     expect(h.internals.backendKeysBySessionPath.size).toBe(0)
-    expect(h.internals.quarantinedSessionPaths?.has(h.request.sessionPath)).toBe(false)
-    expect(h.internals.unconfirmedStoppedWorktreeCwds?.has(h.cwd)).toBe(false)
     expect(h.createBackend).not.toHaveBeenCalled()
     unchanged(h, before)
   })
@@ -848,9 +854,11 @@ describe('AgentBridge conversation-only message revert', () => {
     await expect(h.bridge.switchSession(other.request.sessionPath)).resolves.toEqual({ cancelled: false })
     await finishRestart(h)
     expect(h.createBackend).toHaveBeenCalledExactlyOnceWith(other.request.sessionPath, other.cwd, other.request.sessionPath, undefined, false)
-    await expect(h.bridge.switchSession(h.request.sessionPath)).rejects.toThrow('重启 Pion')
-    expect(h.internals.activeSessionPath).toBe(other.request.sessionPath)
-    expect(h.internals.quarantinedSessionPaths).toEqual(new Set([h.request.sessionPath]))
+    await expect(h.bridge.switchSession(h.request.sessionPath)).resolves.toEqual({ cancelled: false })
+    expect(h.internals.activeSessionPath).toBe(h.request.sessionPath)
+    await expect(h.bridge.withSessionOperation(() => h.bridge.send('retained writer'))).rejects.toThrow('重启 Pion')
+    expect(h.backendPool.get(h.backend.key)).toBe(h.backend)
+    expect(h.createBackend).toHaveBeenCalledTimes(1)
     unchanged(h, before)
   })
 
@@ -884,7 +892,7 @@ describe('AgentBridge conversation-only message revert', () => {
     await h.bridge.start(sourceCwd)
     h.internals.activeKey = source
     h.internals.activeSessionPath = source
-    await expect(h.bridge.migrateSessionToProject(h.cwd)).rejects.toThrow('重启 Pion')
+    await expect(h.bridge.migrateSessionToProject(h.cwd)).rejects.toThrow('仍由其他后端占用')
     expect(h.createBackend).not.toHaveBeenCalled()
     expect(readFileSync(source)).toEqual(sourceBefore)
     unchanged(h, before)
@@ -901,9 +909,8 @@ describe('AgentBridge conversation-only message revert', () => {
     if (phase === 'state') h.client.getState.mockImplementationOnce(async () => { entered.resolve(); return state.promise })
     const result = observe(h.bridge.revertMessage(h.request, OWNER_ID))
     await (phase === 'state' ? entered.promise : h.stopStarted.promise)
-    // Direct lifecycle selection simulates an already-entered asynchronous switch;
-    // new session switches are separately rejected by the SessionOperation reservation.
-    await expect(h.bridge.switchSession(other.request.sessionPath)).resolves.toEqual({ cancelled: false })
+    // Navigation retires the old mutation while its original writer still owns cleanup.
+    await expect(h.bridge.withSessionOperation(() => h.bridge.switchSession(other.request.sessionPath))).resolves.toEqual({ cancelled: false })
     state.resolve(h.state)
     stopped.resolve()
     h.child.exit()
@@ -911,8 +918,8 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(h.internals.activeSessionPath).toBe(other.request.sessionPath)
     expect(h.backendPool.get(h.backend.key)).toBe(phase === 'state' ? h.backend : undefined)
     expect(h.client.stop).toHaveBeenCalledTimes(phase === 'state' ? 0 : 1)
-    expect(h.createBackend).not.toHaveBeenCalled()
-    expect(h.internals.messageRevertInFlight).toBe(false)
+    expect(h.createBackend).toHaveBeenCalledOnce()
+    expect(h.createBackend.mock.calls[0][2]).toBe(other.request.sessionPath)
     expect(readFileSync(other.request.sessionPath)).toEqual(otherBefore)
     unchanged(h, before)
   })
@@ -1027,7 +1034,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(result).toMatchObject({ text: h.text, images: h.images, sessionPath: h.request.sessionPath })
     expect(SessionManager.open(h.request.sessionPath).getLeafId()).toBe(result.leafId)
     expect(warn).toHaveBeenCalledWith('[pion] reverted history refresh failed:', error)
-    expect(h.internals.messageRevertInFlight).toBe(false)
+    expect(h.backend.historyMutation).toBe(false)
     expect(h.createBackend).toHaveBeenCalledTimes(1)
     expect(h.recreated[0].client.prompt).not.toHaveBeenCalled()
   })
@@ -1049,7 +1056,7 @@ describe('AgentBridge conversation-only message revert', () => {
       await Promise.all(h.backendPool.pendingStarts().map((start) => start.catch(() => undefined)))
       expect(result).toMatchObject({ text: h.text, images: h.images, sessionPath: h.request.sessionPath })
       expect(SessionManager.open(h.request.sessionPath).getLeafId()).toBe(result.leafId)
-      expect(h.internals.messageRevertInFlight).toBe(false)
+      expect(h.backend.historyMutation).toBe(false)
       expect(h.backend).toMatchObject({ historyMutation: false, busy: false })
       expect(h.backend.historyStopFailed).not.toBe(true)
       if (phase === 'mode metadata') expect(warn).toHaveBeenCalledWith('[pion] reverted history refresh failed:', error)
@@ -1057,28 +1064,31 @@ describe('AgentBridge conversation-only message revert', () => {
     }
   )
 
-  it.each(['backend start', 'state read'] as const)('reserves send before its pre-dispatch %s await', async (phase) => {
+  it.each(['backend start', 'state read'] as const)('retires a pre-dispatch %s when rewind replaces its writer', async phase => {
     const h = await fixture()
-    const before = readFileSync(h.request.sessionPath)
-    const start = deferred<void>(undefined)
+    const start = deferred<void>(undefined), entered = deferred<void>(undefined)
     const state = deferred(h.state)
-    const entered = deferred<void>(undefined)
-    const dispatchError = new Error('fixture dispatch rejected')
     if (phase === 'backend start') h.backend.startPromise = start.promise
     else h.client.getState.mockImplementationOnce(async () => { entered.resolve(); return state.promise })
-    h.client.prompt.mockRejectedValueOnce(dispatchError)
-    const sending = observe(h.bridge.withSessionOperation(() => h.bridge.send('pre-dispatch prompt')))
+    const pending = observe(h.bridge.withSessionOperation(() => h.bridge.send('stale input')))
     if (phase === 'state read') await entered.promise
-    expect(h.internals.sessionOperationsInFlight).toBe(1)
-    expect(h.backend.busy).toBe(false)
-    await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('清空排队消息')
-    expect(h.client.stop).not.toHaveBeenCalled()
-    unchanged(h, before)
+    const result = await h.bridge.revertMessage(h.request, OWNER_ID)
+    expect(result.entryId).toBe(h.selected)
+    await finishRestart(h)
     start.resolve()
     state.resolve(h.state)
-    expect(await sending).toMatchObject({ ok: false, error: dispatchError })
-    expect(h.internals.sessionOperationsInFlight).toBe(0)
-    // The session-operation reservation ends, but an invoked RPC rejection is not evidence
+    expect(await pending).toMatchObject({ ok: false })
+    expect(h.client.prompt).not.toHaveBeenCalled()
+    expect(h.recreated[0].client.prompt).not.toHaveBeenCalled()
+    expect(h.client.stop).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a dispatched run after rejection without creating a queued retry', async () => {
+    const h = await fixture()
+    const before = readFileSync(h.request.sessionPath)
+    const dispatchError = new Error('fixture dispatch rejected')
+    h.client.prompt.mockRejectedValueOnce(dispatchError)
+    await expect(h.bridge.withSessionOperation(() => h.bridge.send('pre-dispatch prompt'))).rejects.toBe(dispatchError)
     // that the backend writer stopped. Keep the unknown run, not a queued retry.
     expect(h.backend.promptDispatch).toBeUndefined()
     expect(h.backend.busy).toBe(true)
@@ -1098,25 +1108,22 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(readFileSync(h.request.sessionPath)).toEqual(before)
   })
 
-  it('counts overlapping reservations until the last resolves and releases synchronous throws', async () => {
+  it('does not block the selected rewind on unrelated session operations', async () => {
     const h = await fixture()
     const first = deferred('first')
     const last = deferred('last')
     const a = h.bridge.withSessionOperation(() => first.promise)
     const b = observe(h.bridge.withSessionOperation(() => last.promise))
-    expect(h.internals.sessionOperationsInFlight).toBe(2)
     first.resolve('first')
     await expect(a).resolves.toBe('first')
-    expect(h.internals.sessionOperationsInFlight).toBe(1)
-    await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('清空排队消息')
+    await expect(h.bridge.revertMessage(h.request, OWNER_ID)).resolves.toMatchObject({ entryId: h.selected })
     last.reject(new Error('last failed'))
     expect(await b).toMatchObject({ ok: false, error: expect.objectContaining({ message: 'last failed' }) })
     await expect(h.bridge.withSessionOperation(() => { throw new Error('synchronous failure') })).rejects.toThrow('synchronous failure')
-    expect(h.internals.sessionOperationsInFlight).toBe(0)
-    expect(h.client.stop).not.toHaveBeenCalled()
+    expect(h.client.stop).toHaveBeenCalledOnce()
   })
 
-  it.each(['state', 'stop'] as const)('rejects new session mutations throughout the undo %s barrier', async (phase) => {
+  it.each(['state', 'stop'] as const)('keeps the selected writer reserved during undo %s', async (phase) => {
     const h = await fixture()
     const before = readFileSync(h.request.sessionPath)
     const state = deferred(h.state)
@@ -1125,17 +1132,9 @@ describe('AgentBridge conversation-only message revert', () => {
     if (phase === 'state') h.client.getState.mockImplementationOnce(async () => { entered.resolve(); return state.promise })
     const result = observe(h.bridge.revertMessage(h.request, OWNER_ID))
     await (phase === 'state' ? entered.promise : h.stopStarted.promise)
-    const mutations = [
-      () => h.bridge.send('new prompt'), () => h.bridge.queue('new follow-up'),
-      () => h.bridge.renameSession('new name'), () => h.bridge.compactNow(), () => h.bridge.setMode('build'),
-      () => h.bridge.newSession(), () => h.bridge.switchSession(h.request.sessionPath),
-      () => h.bridge.deleteSession(h.request.sessionPath), () => h.bridge.copySession(h.request.sessionPath),
-      () => h.bridge.setModel('anthropic', 'other-model'), () => h.bridge.stop()
-    ]
-    for (const mutate of mutations) await expect(h.bridge.withSessionOperation<unknown>(mutate)).rejects.toThrow('正在撤销消息')
-    await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('正在撤销消息')
-    expect(h.internals.sessionOperationsInFlight).toBe(0)
-    expect(h.internals.stopping).toBe(false)
+    expect(h.backend.historyMutation).toBe(true)
+    await expect(h.bridge.withSessionOperation(() => h.bridge.send('new prompt'))).rejects.toThrow('Agent 运行状态已改变')
+    await expect(h.bridge.revertMessage(h.request, OWNER_ID)).rejects.toThrow('清空排队消息')
     expect(h.client.compact).not.toHaveBeenCalled()
     expect(h.client.setSessionName).not.toHaveBeenCalled()
     expect(h.client.setModel).not.toHaveBeenCalled()
@@ -1147,14 +1146,55 @@ describe('AgentBridge conversation-only message revert', () => {
     await finishRestart(h)
     await expect(h.bridge.withSessionOperation(() => h.bridge.setAutoRetry(false))).resolves.toBeUndefined()
     expect(h.recreated[0].client.setAutoRetry).toHaveBeenCalledWith(false)
-    expect(h.internals.sessionOperationsInFlight).toBe(0)
+    expect(h.backend.historyMutation).toBe(false)
+  })
+
+  it('native fork refuses a missing pipe or a response from a retired selection without reading the tree', async () => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    h.runDesktop.mockImplementationOnce(async () => {
+      h.internals.sessionSelectionGeneration++
+      return JSON.stringify({ points: [], leafId: null })
+    })
+    await expect(lease.forkPoints()).rejects.toThrow('retired')
+    const next = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    h.internals.policyPipes.delete(h.client)
+    await expect(next.forkPoints()).rejects.toThrow('unavailable')
+    expect(h.client.getEntries).not.toHaveBeenCalled()
+  })
+
+  it('keeps the native file lease after process exit through publication and source removal', async () => {
+    const h = await fixture(), hooks = nativeHooks(h)
+    const destinationCwd = join(h.root, 'destination')
+    mkdirSync(destinationCwd)
+    const target = join(h.internals.sessionDirFor(destinationCwd), basename(h.request.sessionPath))
+    const captureSession = vi.fn(async () => {
+      expect(h.backendPool.get(h.backend.key)).toBeUndefined()
+      expect(h.internals.backendKeysBySessionPath.has(h.request.sessionPath)).toBe(false)
+      expect(existsSync(h.request.sessionPath)).toBe(true)
+    })
+    Object.assign(h.bridge, { usageLedger: { captureSession } })
+    const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
+    await lease.mutate('migrate', { destinationCwd }, hooks)
+    expect(captureSession).toHaveBeenCalledTimes(2)
+    expect(hooks.warning).not.toHaveBeenCalled()
+    expect(hooks.committed).toHaveBeenCalledWith(target)
+    expect(hooks.completed).toHaveBeenCalledOnce()
+    expect(existsSync(h.request.sessionPath)).toBe(false)
+    expect(existsSync(target)).toBe(true)
+    expect(h.client.stop).toHaveBeenCalledOnce()
+    expect(h.createBackend).not.toHaveBeenCalled()
   })
 
   it.each(['copy', 'fork'] as const)('native %s uses actual child header and retains original selection without SDK activation', async operation => {
     const h = await fixture(), hooks = nativeHooks(h)
     const selection = h.internals.sessionSelectionGeneration
     const lease = h.bridge.captureNativeSessionIntent(hooks.source, OWNER_ID, hooks.assertCurrent)
-    await lease.mutate(operation, { entryId: h.selected, expectedLeafId: h.request.expectedLeafId }, hooks)
+    const { points, leafId } = await lease.forkPoints()
+    expect(points).toContainEqual({ entryId: h.selected, preview: h.text })
+    expect(leafId).toBe(h.request.expectedLeafId)
+    await lease.mutate(operation, { entryId: h.selected, expectedLeafId: leafId }, hooks)
+    expect(h.client.getEntries).not.toHaveBeenCalled()
     expect(hooks.committed).toHaveBeenCalledTimes(1)
     const [actual, text, images] = hooks.realTarget.mock.calls[0]
     const child = SessionManager.open(actual.sessionPath!)
@@ -1241,13 +1281,13 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(fact.usageCapture).toBeInstanceOf(Promise)
     expect(hooks.realTarget).toHaveBeenCalledTimes(1)
     expect(settled).toBe(false)
-    expect(h.internals.sessionOperationsInFlight).toBe(1)
+    expect(captureSession).toHaveBeenCalledTimes(2)
     captured.reject(failure)
     expect(await outcome).toMatchObject({ ok: true })
     await expect(fact.usageCapture).resolves.toEqual(expect.stringContaining('用量归档未完成'))
     expect(hooks.warning).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(path))
     expect(facts.has(fact)).toBe(false)
-    expect(h.internals.sessionOperationsInFlight).toBe(0)
+    expect(settled).toBe(true)
     expect(captureSession).toHaveBeenCalledTimes(2)
     expect(hooks.completed).toHaveBeenCalledTimes(1)
     expect(h.internals.activeSessionPath).toBe(h.request.sessionPath)
@@ -1269,12 +1309,12 @@ describe('AgentBridge conversation-only message revert', () => {
     await Promise.resolve()
     expect(hooks.realTarget).toHaveBeenCalledTimes(1)
     expect(settled).toBe(false)
-    expect(h.internals.sessionOperationsInFlight).toBe(1)
+    expect(captureSession).toHaveBeenCalledTimes(2)
     captured.resolve()
     expect(await outcome).toMatchObject({ ok: false, error: {
       message: expect.stringContaining('分支已创建'), cause: { message: 'Native selection retired' }
     } })
-    expect(h.internals.sessionOperationsInFlight).toBe(0)
+    expect(settled).toBe(true)
     const path = hooks.committed.mock.calls[0][0]!
     expect(hooks.realTarget.mock.calls[0][0].sessionId).toBe(SessionManager.open(path).getHeader()!.id)
     expect(captureSession).toHaveBeenCalledTimes(2)
@@ -1303,6 +1343,8 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(result).toMatchObject({ ok: true, value: { sessionPath: h.request.sessionPath,
       sessionId: h.request.sessionId, entryId: h.selected, text: h.text, images: h.images } })
     if (!result.ok) throw result.error
+    expect(h.client.getEntries).not.toHaveBeenCalled()
+    expect(h.runDesktop.mock.calls.map(([request]) => request.name)).toEqual(['rewind-entry', 'rewind-mode'])
     const after = readFileSync(h.request.sessionPath)
     expect(after.subarray(0, before.length)).toEqual(before)
     expect(after.subarray(before.length).toString('utf8').trim().split('\n')).toHaveLength(1)

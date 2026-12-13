@@ -27,7 +27,7 @@ function safeNativeResult(event: Pick<ToolResultEvent, 'content' | 'details' | '
 
 function projectNativeResult(event: Pick<ToolResultEvent, 'content' | 'details'>): ToolResultEventResult {
   const { images, notice } = collectToolImages(event.content)
-  const accepted = new Map(images.map((image) => [image.partIndex, image]))
+  let nextImage = 0
   const content: NonNullable<ToolResultEventResult['content']> = []
   for (let index = 0; index < event.content.length; index++) {
     const part = event.content[index]
@@ -35,11 +35,14 @@ function projectNativeResult(event: Pick<ToolResultEvent, 'content' | 'details'>
       const text = part.text
       if (text) content.push({ type: 'text', text })
     } else if (part.type === 'image') {
-      const image = accepted.get(index)
-      if (image) content.push({ type: 'image', data: image.data, mimeType: image.mimeType })
+      const image = images[nextImage]
+      if (image?.partIndex === index) {
+        content.push({ type: 'image', data: image.data, mimeType: image.mimeType })
+        nextImage++
+      }
     }
   }
-  if (notice) content.push({ type: 'text', text: '部分输出因安全预览或长度限制已省略；原生脚本图片的 OS 临时原图路径可能在输出文字中。' })
+  if (notice) content.push({ type: 'text', text: '部分图片格式未识别，已省略；原生脚本图片的 OS 临时原图路径可能在输出文字中。' })
   const details: { summary?: string; calls?: Record<string, string | number>[] } = {}
   if (event.details && typeof event.details === 'object') {
     const source = event.details as Record<string, unknown>

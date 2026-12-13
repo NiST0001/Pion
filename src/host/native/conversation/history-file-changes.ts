@@ -15,21 +15,15 @@ const sensitivePath = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.git|\.ssh|\.gnupg|\.a
 // is not a general-purpose secret detector. Never send a clipped unsafe prefix.
 const unsafeText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\uD800-\uDFFF\uFFFD\p{Bidi_Control}]|-----BEGIN[ -]|\b(?:sk[-_][\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[\w-]+|Bearer[\t ]+\S+)|(?:api[_ -]?key|access[_ -]?key|authorization|password|passwd|secret|(?:access|refresh|auth)[_ -]?token|client[_ -]?secret|private[_ -]?key|token)["']?\s*[:=]\s*\S|:\/\/[^\s/@]+:[^\s/@]+@|data:[^\s,]{0,128},|<svg\b|[A-Za-z0-9+/]{96,}={0,2}/iu
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
-const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 512 && !v.includes('\0')
+const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
 const nested = (r: Record<string, unknown>) => r.parentToolCallId != null || r.widgetKey !== undefined || r.widgetLines !== undefined
-const encoded = (value: string) => Buffer.byteLength(JSON.stringify(value), 'utf8')
-const MAX_DIFF_BYTES = 4096 // JSON-encoded per receipt
-const PAGE_DIFF_BYTES = 16 * 1024
-// Up to 200 physical rows; each receipt's metadata, including its enclosing
-// key and JSON punctuation, is < 560 bytes. 200 * 560 + 16 KiB < 128 KiB.
-export const FILE_CHANGE_WIRE_BYTES = 128 * 1024
 const captures = new WeakMap<object, NativeCapturedFileChange>()
 const verifiedPages = new WeakSet<object>()
 
 export const isFileChangeHistoryPage = (value: object) => verifiedPages.has(value)
 export const fileChangeForToolResult = (message: object) => captures.get(message)
 
-function capture(cwd: string, userEntryId: string, call: Record<string, unknown>, result: Record<string, unknown>, limit: number): NativeCapturedFileChange | undefined {
+function capture(cwd: string, userEntryId: string, call: Record<string, unknown>, result: Record<string, unknown>): NativeCapturedFileChange | undefined {
   const kind = call.name
   const args = call.arguments
   const details = result.details
@@ -40,7 +34,7 @@ function capture(cwd: string, userEntryId: string, call: Record<string, unknown>
     || !Array.isArray(result.content) || !result.content.every(part => record(part) && !historyRedacted(part) && !nested(part)
       && part.type === 'text' && typeof part.text === 'string')) return
   const path = args.path
-  if (typeof path !== 'string' || !path.trim() || encoded(path) > 256 || encoded(userEntryId) > 128
+  if (typeof path !== 'string' || !path.trim()
     || /[\\\r\n\t]|:\/\/|^~|(?:^|\/)\.\.(?:\/|$)/.test(path)
     || sensitivePath.test(path) || unsafeText.test(path) || unsafeText.test(userEntryId)) return
   const within = relative(cwd, resolve(cwd, path))
@@ -50,8 +44,8 @@ function capture(cwd: string, userEntryId: string, call: Record<string, unknown>
   const body = kind === 'write' ? args.content : record(details) ? details.diff : undefined
   if (typeof body !== 'string' || (!body && kind === 'edit')
     || (kind === 'write' && Object.keys(args).some(key => key !== 'path' && key !== 'content'))) return
-  let additions = 0, deletions = 0, lines = 0, bytes = 2, clipped = false
-  const preview: string[] = []
+  let additions = 0, deletions = 0, lines = 0
+  const numbered: string[] = []
   for (let start = 0; body;) {
     const boundary = body.indexOf('\n', start)
     const line = body.slice(start, boundary === -1 ? undefined : boundary)
@@ -64,20 +58,11 @@ function capture(cwd: string, userEntryId: string, call: Record<string, unknown>
     if (unsafeText.test(text) || /\r(?!$)/.test(text)) return
     if (kind === 'write' || line.startsWith('+')) additions++
     else if (line.startsWith('-')) deletions++
-    if (!clipped) {
-      // Avoid allocating a preview or JSON string for a line that is already too long.
-      if (line.length > limit) clipped = true
-      else {
-        const display = kind === 'write' ? `+${lines} ${line}` : line
-        const cost = encoded(display) - 2 + (preview.length ? 2 : 0)
-        if (bytes + cost <= limit) { preview.push(display); bytes += cost }
-        else clipped = true
-      }
-    }
+    if (kind === 'write') numbered.push(`+${lines} ${line}`)
     if (boundary === -1) break
     start = boundary + 1
   }
-  return { version: 1, userEntryId, path, kind, additions, deletions, diff: preview.join('\n'), omittedLines: lines - preview.length }
+  return { version: 1, userEntryId, path, kind, additions, deletions, diff: kind === 'edit' ? body : numbered.join('\n'), omittedLines: 0 }
 }
 
 export interface HistoryToolLink {
@@ -153,30 +138,15 @@ export function* scanHistoryTools(branch: readonly SessionEntry[], wanted: Reado
   return links
 }
 
-/** Reuse full-body screening only for the same frozen row and exact diff
- * quota within one forward request. */
-export type HistoryFileChangeTrials = WeakMap<object, { limit: number; cost: number; change?: NativeCapturedFileChange }>
+/** Keep the capture private to the projected result, even when it becomes the
+ * pending row for the next physical page. */
+export function captureHistoryFileChange(cwd: string, link: HistoryToolLink, message: NonNullable<WireEntry['message']>) {
+  if (!link.userEntryId || historyRedacted(link.assistant) || message.role !== 'toolResult' || message.isError !== false) return
+  const change = capture(cwd, link.userEntryId, link.call, link.result)
+  if (change) captures.set(message, Object.freeze(change))
+  return change
+}
 
-/** Weak associations are intentionally absent from raw JSON. Body suppression
- * is decided before capture, regardless of preview eligibility or budget. */
-export function attachHistoryFileChanges(page: object, cwd: string, links: ReadonlyMap<string, HistoryToolLink>,
-  entries: readonly WireEntry[], trials?: HistoryFileChangeTrials): void {
-  let remaining = PAGE_DIFF_BYTES
-  for (const entry of entries) {
-    const message = entry.message
-    if (message?.role !== 'toolResult' || message.isError !== false) continue
-    const link = links.get(entry.id)
-    if (!link?.userEntryId || historyRedacted(link.assistant)) continue
-    const limit = Math.min(remaining, MAX_DIFF_BYTES)
-    let trial = trials?.get(message)
-    if (trial?.limit !== limit) {
-      const change = capture(cwd, link.userEntryId, link.call, link.result, limit)
-      trial = { limit, cost: change ? encoded(change.diff) - 2 : 0, change: change && Object.freeze(change) }
-      trials?.set(message, trial)
-    }
-    if (trial.change) captures.set(message, trial.change)
-    else captures.delete(message)
-    remaining -= trial.cost
-  }
+export function markFileChangeHistoryPage(page: object): void {
   verifiedPages.add(page)
 }

@@ -101,7 +101,7 @@ describe('TerminalService shutdown', () => {
     const openingResult = expect(opening).rejects.toThrow('关闭')
     let done = false
     void shutdown.then(() => { done = true })
-    await Promise.resolve()
+    await new Promise(resolve => setImmediate(resolve))
     expect(done).toBe(false)
     path.resolve('/project')
     await openingResult
@@ -131,7 +131,7 @@ describe('TerminalService shutdown', () => {
     expect(() => service.assertWorktreeDeletionIdle('/project')).not.toThrow()
   })
 
-  it('counts closing PTYs against the live quota until their actual exit', async () => {
+  it('retains the original closing cwd while admitting a ninth independent PTY', async () => {
     const { service, processes } = setup()
     const terminals = []
     // open() reuses a PTY per owner/real cwd; admit eight distinct projects.
@@ -144,12 +144,12 @@ describe('TerminalService shutdown', () => {
     }
     expect(new Set(terminals.map(({ id }) => id)).size).toBe(8)
     service.close(1, terminals[0].id)
-    await expect(service.open(1, '/replacement', 80, 24)).rejects.toThrow('最多运行 8 个')
-    expect(processes).toHaveLength(8)
+    const replacement = await service.open(1, '/replacement', 80, 24)
+    expect(processes).toHaveLength(9)
     expect(() => service.assertWorktreeDeletionIdle('/project-0')).toThrow()
     processes[0].exit?.({ exitCode: 0 })
     expect(() => service.assertWorktreeDeletionIdle('/project-0')).not.toThrow()
-    await expect(service.open(1, '/replacement', 80, 24)).resolves.toMatchObject({ cwd: '/replacement' })
+    await expect(service.open(1, '/replacement', 80, 24)).resolves.toEqual(replacement)
     const shutdown = service.shutdown()
     processes.slice(1).forEach(process => process.exit?.({ exitCode: 0 }))
     await shutdown

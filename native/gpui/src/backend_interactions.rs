@@ -159,7 +159,7 @@ pub enum QueueOperation { Remove, Send, Edit }
 pub enum ResumeAction { Choose(usize), Cancel }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshGates, RetryDraft, ApproveTrust, ConfirmSlashMode(u64), CancelSlashMode(u64), DraftMedia, OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueuePrevious(usize), QueueNext(usize), QueueRow(QueueOperation, u64), RecoverQueueEdit(u64) }
+pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshGates, RetryDraft, ApproveTrust, ConfirmSlashMode(u64), CancelSlashMode(u64), DesktopDecision(u64, bool, &'static str), DraftMedia, OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueuePrevious(usize), QueueNext(usize), QueueRow(QueueOperation, u64), RecoverQueueEdit(u64) }
 impl WorkspaceAction {
     pub fn is_history(self) -> bool {
         matches!(self, Self::RetryHistory | Self::EarlierHistory | Self::LaterHistory)
@@ -170,7 +170,7 @@ impl WorkspaceAction {
     }
 
     pub fn is_slash_mode(self) -> bool {
-        matches!(self, Self::ConfirmSlashMode(..) | Self::CancelSlashMode(..))
+        matches!(self, Self::ConfirmSlashMode(..) | Self::CancelSlashMode(..) | Self::DesktopDecision(..))
     }
 
     pub fn is_resume(self) -> bool { matches!(self, Self::Resume(..)) }
@@ -808,8 +808,7 @@ impl InteractionPanel {
         if self.model_search.as_ref().is_some_and(|(_, active)| *active == search) {
             let query = query.trim().to_lowercase();
             if query != self.model_query {
-                self.picker_presentation.retire_scroll();
-                self.picker_presentation.invalidate_copy();
+                self.picker_presentation.reset_results();
                 self.model_query = query;
                 self.retain_picker_press();
                 cx.notify();
@@ -1243,6 +1242,7 @@ impl InteractionPanel {
                     WorkspaceAction::RetryDraft => "backend-draft-retry",
                     WorkspaceAction::CloneSession(..) => "backend-slash-clone-action",
                     WorkspaceAction::ApproveTrust => "backend-trust",
+                    WorkspaceAction::DesktopDecision(_, yes, _) => if *yes { "desktop-accept" } else { "desktop-cancel" },
                     WorkspaceAction::ConfirmSlashMode(..) => "backend-confirm-slash-mode",
                     WorkspaceAction::CancelSlashMode(..) => "backend-cancel-slash-mode",
                     WorkspaceAction::DraftMedia => "backend-draft-media",
@@ -1268,7 +1268,7 @@ impl InteractionPanel {
                     WorkspaceAction::CloneSession(token, action) => format!("{id}-{token}-{action:?}"),
                     WorkspaceAction::Model(_, action) => model_row_key(id, model_search, action),
                     WorkspaceAction::Auth(token, action) => format!("{id}-{token}-{action:?}"),
-                    WorkspaceAction::RecoverQueueEdit(token)
+                    WorkspaceAction::RecoverQueueEdit(token) | WorkspaceAction::DesktopDecision(token, ..)
                     | WorkspaceAction::ConfirmSlashMode(token) | WorkspaceAction::CancelSlashMode(token) => format!("{id}-{token}"),
                     _ => row_token.map_or_else(|| id.to_owned(), |token| format!("{id}-{token}")),
                 }, ..key.clone() };
@@ -1285,7 +1285,9 @@ impl InteractionPanel {
                 let button = buttons.button(hover_button_key.as_ref().unwrap_or(&button_key), activation, id, 0, label.clone(), disabled)
                     .when_some(focus, |button, focus| button.track_focus(focus))
                     .when(id == "backend-model-option", |button| {
+                        let hint = command_drawer::model_accessibility_label(label);
                         button.child(command_drawer::model_card_content(label, palette, current_model))
+                            .tooltip(move |_, cx| cx.new(|_| crate::controls::StatusHint(hint.clone(), palette == NativePalette::Contrast)).into())
                     })
                     .when(current_model, |button| button.aria_selected(true)
                         .when(palette == NativePalette::Contrast, |button| button.bg(rgb(c.raised)))
@@ -1400,7 +1402,7 @@ impl InteractionPanel {
                     format!("{}-{}", button_key.id, request.revision)
                 };
                 let child = div().id(button_id).when(id == "backend-model-option", |row| {
-                    row.relative().min_w_0().w_full().when(palette != NativePalette::Contrast, |row| {
+                    row.relative().min_w_0().size_full().when(palette != NativePalette::Contrast, |row| {
                         use crate::controls::content_glass::{SurfaceLevel, surface};
                         row.child(surface(SurfaceLevel::Raised, command_drawer::MODEL_CARD_RADIUS))
                     })
@@ -1450,7 +1452,7 @@ impl InteractionPanel {
                     // Offscreen models never sample or retain a hover transition.
                     let mut previous = std::mem::take(&mut buttons.previous);
                     previous.retain(|(_, _, id, _), _| *id == "backend-model-option");
-                    command_drawer::ModelBand::new(cards, move |rows, window, cx| {
+                    command_drawer::model_band(cards, move |rows, window, cx| {
                         panel.update(cx, |panel, cx| {
                             if command_generation != Some(panel.command_generation) { return Vec::new(); }
                             let Some(controls) = &panel.controls else { return Vec::new(); };

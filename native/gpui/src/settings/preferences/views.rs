@@ -20,7 +20,10 @@ impl PreferencesPanel {
     ) -> Button {
         let id = id.into();
         let stamp = self.stamp.clone();
-        let button = controls::button(id.clone(), label, self.palette).disabled(!enabled);
+        let button = controls::button(id.clone(), label, self.palette).disabled(!enabled)
+            .text_size(px(14.)).font_weight(gpui::FontWeight::MEDIUM)
+            .when(selected, |b| b.text_color(rgb(self.palette.selection_ink()))
+                .styles(|s| s.disabled(|d| d.opacity(1.))));
         panel_style::panel_feedback(
             button,
             id,
@@ -451,26 +454,37 @@ impl PreferencesPanel {
     }
     fn appearance_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let mut themes = card(
+        let themes = card(
             "主题",
-            "真实主题偏好保存到本机；玻璃与壁纸沿各自的外观设置。",
+            "选择界面配色。色样依次展示背景、卡片和强调色。",
             p,
             cx,
         );
+        let mut choices = div().w_full().flex().flex_wrap().gap_2();
         for (index, (id, label, detail)) in THEMES.into_iter().enumerate() {
             let selected = self.display.as_ref().and_then(|d| d.theme_id.as_deref()) == Some(id);
-            themes = themes.child(row(label, detail, p).child(self.action(
+            let preview = NativePalette::from_theme_id(id).unwrap().colors();
+            let swatches = div().w_full().h(px(26.)).flex().rounded(px(7.)).overflow_hidden()
+                .children([preview.background, preview.raised, preview.accent].map(|color|
+                    div().flex_1().h_full().bg(rgb(color))));
+            let action = self.action(
                 ("preferences-theme", index),
-                if selected { "已选择" } else { "选用" },
+                if selected { format!("✓  {label}") } else { label.to_owned() },
                 self.enabled() && self.display.is_some() && !selected,
                 selected,
                 move |panel, _, cx| panel.submit("theme.set", json!({"themeId":id}), cx),
                 window,
                 cx,
-            )));
+            );
+            choices = choices.child(action.w(px(148.)).min_w_0().flex_grow(1.).h_auto()
+                .flex_col().items_start().rounded(px(12.)).gap_2().p_3()
+                .accessibility_label(format!("{label}，{detail}{}", if selected { "，已选择" } else { "" }))
+                .when(p != NativePalette::Contrast, |button| button.child(swatches)));
         }
-        div().flex().flex_col().gap_4().child(themes)
-            .when_some(self.appearance_extra.as_ref(), |body, factory| body.child(factory()))
+        div().w_full().min_w_0().flex().flex_col().gap_4().child(themes.child(choices))
+            .when_some(self.appearance_extra.as_ref(), |body, editors|
+                body.child(card("背景", "", p, cx).child(editors.wallpaper.clone()))
+                    .children(editors.graphics.clone()))
     }
     fn about_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
@@ -595,7 +609,7 @@ impl Render for PreferencesPanel {
         let (title, detail) = match self.page {
             PreferencesPage::General => ("通用", "调整显示、列表与日常工作偏好。"),
             PreferencesPage::Session => ("会话", "当前会话的信息、消息行为与工具。"),
-            PreferencesPage::Appearance => ("外观", "选择适合你的主题与工作环境。"),
+            PreferencesPage::Appearance => ("外观", "主题、背景与画面效果。按 F12 快速定位画面参数。"),
             PreferencesPage::About => ("关于 Pion", "本地优先的 Pi coding agent 工作台。"),
             PreferencesPage::Diagnostics => ("诊断", "按需查看当前连接与会话的安全摘要。"),
         };
@@ -615,14 +629,7 @@ impl Render for PreferencesPanel {
             PreferencesPage::About => self.about_view(window, cx),
             PreferencesPage::Diagnostics => self.diagnostics_view(cx),
         };
-        let mut body = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .p_4()
-            .text_size(px(14.))
-            .text_color(rgb(self.palette.colors().text))
+        let mut body = panel_style::settings_page(self.palette)
             .child(header(title, detail, self.palette).child(refresh));
         if self.preview_about.is_some() {
             body = body.child(hint("本地诊断预览；主题与业务偏好仅供查看，背景沿本地预览设置应用。", self.palette));
@@ -634,6 +641,8 @@ impl Render for PreferencesPanel {
         body = body.child(content);
         div()
             .id("preferences-scroll")
+            .when_some(self.appearance_extra.as_ref().filter(|_| self.page == PreferencesPage::Appearance),
+                |view, editors| view.track_scroll(&editors.scroll))
             .size_full()
             .overflow_y_scroll()
             .child(panel_style::scroll_body(self.topbar_inset, body))

@@ -2,7 +2,7 @@ import type { CapabilityChange } from '../capability-settings'
 import type { ToolPermissionRules } from '../types'
 import { validateQuestionSettings, type QuestionSettings } from '../question-settings'
 
-export const NATIVE_P4_CAPABILITY_OPERATIONS = ['snapshot', 'update', 'policy.get', 'policy.set', 'policy.reset', 'question.get', 'question.set', 'mode.get', 'yolo.set', 'plan.set'] as const
+export const NATIVE_P4_CAPABILITY_OPERATIONS = ['snapshot', 'update', 'policy.get', 'policy.set', 'policy.reset', 'question.get', 'question.set', 'mode.get', 'yolo.set', 'plan.set', 'subagents.set'] as const
 export type NativeP4CapabilityOperation = typeof NATIVE_P4_CAPABILITY_OPERATIONS[number]
 export interface NativeP4ModeMutationArgs { expectedBackendId: string; enabled: boolean; confirmed?: true }
 export interface NativeP4PolicySnapshot {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type * as fs from 'node:fs/promises'
 import { NativeDisplaySettingsStore } from '../../../../src/host/native/system/display-settings'
 import { projectRendererDisplay, nativeDisplayResponse, parseNativeDisplayDocument } from '../../../../src/shared/native-display-settings'
-import { parseNativeDisplayReadParams } from '../../../../src/shared/desktop-protocol/native-display-settings'
+import { parseNativeDisplayReadParams, parseNativeDisplayCollectionsParams } from '../../../../src/shared/desktop-protocol/native-display-settings'
 import { parseNativeReadingDocument, parseNativeReadingParams } from '../../../../src/shared/desktop-protocol/native-reading'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { isAgentReadOnlyMethod } from '../../../../src/host/agent-read-only'
@@ -50,45 +50,45 @@ describe('native display metadata (source-only regressions)', () => {
       entry('pion:session-order-v2', 'sort', { '/cwd': ['/session/2', '/session/1'] })
     ])).display))
     const store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
-    await expect(store.collections('{"kind":"snapshot"}', () => {})).rejects.toThrow('read required')
-    const display = await store.read('{}', () => {})
-    const frozen = await store.collections('{"kind":"snapshot"}', () => {}) as any
+    await expect(store.collections({ kind: 'snapshot' }, () => {})).rejects.toThrow('read required')
+    const display = await store.read({}, () => {})
+    const frozen = await store.collections({ kind: 'snapshot' }, () => {}) as any
     expect(frozen.display).toEqual(display)
     const collected: string[] = []
     let offset: number | null = 0
     while (offset !== null) {
-      const page = await store.collections(JSON.stringify({ kind: 'favorites', snapshotId: frozen.snapshotId, offset, limit: 64 }), () => {}) as any
+      const page = await store.collections({ kind: 'favorites', snapshotId: frozen.snapshotId, offset, limit: 64 }, () => {}) as any
       expect(page.items.length).toBeLessThanOrEqual(64)
       collected.push(...page.items); offset = page.nextOffset
     }
     expect(collected).toEqual(favorites)
-    const sort = await store.collections(JSON.stringify({ kind: 'sort', snapshotId: frozen.snapshotId, offset: 0, limit: 1 }), () => {}) as any
+    const sort = await store.collections({ kind: 'sort', snapshotId: frozen.snapshotId, offset: 0, limit: 1 }, () => {}) as any
     expect(sort.items).toEqual([{ key: 'pion:session-order-v2', order: { '/cwd': ['/session/2', '/session/1'] } }])
     f.exists(false)
-    await store.read('{}', () => {})
-    await expect(store.collections(JSON.stringify({ kind: 'sort', snapshotId: frozen.snapshotId, offset: 0, limit: 1 }), () => {})).rejects.toThrow('retired')
-    expect(await store.collections('{"kind":"snapshot"}', () => {})).toMatchObject({ totalFavorites: 0, totalSort: 0 })
+    await store.read({}, () => {})
+    await expect(store.collections({ kind: 'sort', snapshotId: frozen.snapshotId, offset: 0, limit: 1 }, () => {})).rejects.toThrow('retired')
+    expect(await store.collections({ kind: 'snapshot' }, () => {})).toMatchObject({ totalFavorites: 0, totalSort: 0 })
     await store.shutdown()
   })
   it('keeps the last successful frozen snapshot when a subsequent read fails closed', async () => {
     const f = fixture(), store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
-    await store.read('{}', () => {})
-    const before = await store.collections('{"kind":"snapshot"}', () => {})
+    await store.read({}, () => {})
+    const before = await store.collections({ kind: 'snapshot' }, () => {})
     f.readError(new Error('closed read failed'))
-    await expect(store.read('{}', () => {})).rejects.toThrow('closed read failed')
-    expect(await store.collections('{"kind":"snapshot"}', () => {})).toEqual(before)
+    await expect(store.read({}, () => {})).rejects.toThrow('closed read failed')
+    expect(await store.collections({ kind: 'snapshot' }, () => {})).toEqual(before)
     await store.shutdown()
   })
   it('keeps complete same-cwd sort arrays beyond the old fragment and collection budgets', async () => {
     const f = fixture(), paths = Array.from({ length: 300 }, (_, i) => `/session/${i}-${'中'.repeat(100)}`)
     f.raw(JSON.stringify(projectRendererDisplay(snapshot([entry('pion:session-order-v2', 'sort', { '/cwd': paths })])).display))
     const store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
-    await store.read('{}', () => {})
-    const snap = await store.collections('{"kind":"snapshot"}', () => {}) as any
+    await store.read({}, () => {})
+    const snap = await store.collections({ kind: 'snapshot' }, () => {}) as any
     expect(snap.display.preserved.sort).toBe(1); expect(snap.totalSort).toBe(1)
     const restored: string[] = []; let offset: number | null = 0
     while (offset !== null) {
-      const page = await store.collections(JSON.stringify({ kind: 'sort', snapshotId: snap.snapshotId, offset, limit: 64 }), () => {}) as any
+      const page = await store.collections({ kind: 'sort', snapshotId: snap.snapshotId, offset, limit: 64 }, () => {}) as any
       expect(Buffer.byteLength(JSON.stringify(page))).toBeGreaterThan(32768)
       for (const item of page.items) restored.push(...item.order['/cwd'])
       offset = page.nextOffset
@@ -99,11 +99,11 @@ describe('native display metadata (source-only regressions)', () => {
     const f = fixture()
     f.raw(JSON.stringify(projectRendererDisplay(snapshot([entry('pion:session-favorites-v1', 'favorites', ['x'.repeat(33000)])])).display))
     const store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
-    await store.read('{}', () => {})
-    const snap = await store.collections('{"kind":"snapshot"}', () => {}) as any
-    await expect(store.collections(JSON.stringify({ kind: 'favorites', snapshotId: snap.snapshotId, offset: 0, limit: 1 }), () => {})).resolves.toMatchObject({ items: ['x'.repeat(33000)] })
+    await store.read({}, () => {})
+    const snap = await store.collections({ kind: 'snapshot' }, () => {}) as any
+    await expect(store.collections({ kind: 'favorites', snapshotId: snap.snapshotId, offset: 0, limit: 1 }, () => {})).resolves.toMatchObject({ items: ['x'.repeat(33000)] })
     for (const raw of ['{"kind":"snapshot","fileRoot":"/"}', '{"kind":"snapshot","kind":"snapshot"}', JSON.stringify({ kind: 'favorites', snapshotId: snap.snapshotId, offset: 0, limit: 0 })]) {
-      await expect(store.collections(raw, () => {})).rejects.toThrow()
+      expect(() => parseNativeDisplayCollectionsParams(raw)).toThrow()
     }
     await store.shutdown()
   })
@@ -113,11 +113,11 @@ describe('native display metadata (source-only regressions)', () => {
       { key: 'pion:theme', kind: 'display', version: 1, value: 'terracotta-light' }
     ])).display))
     const store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io, async () => 'division-dark')
-    expect(await store.read('{}', () => {})).toMatchObject({ state: 'ready', themeId: 'division-dark' })
+    expect(await store.read({}, () => {})).toMatchObject({ state: 'ready', themeId: 'division-dark' })
     f.exists(false)
-    expect(await store.read('{}', () => {})).toMatchObject({ state: 'ready', themeId: 'division-dark' })
+    expect(await store.read({}, () => {})).toMatchObject({ state: 'ready', themeId: 'division-dark' })
     const broken = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io, async () => { throw new Error('bad theme source') })
-    await expect(broken.read('{}', () => {})).rejects.toThrow('bad theme source')
+    await expect(broken.read({}, () => {})).rejects.toThrow('bad theme source')
     await store.shutdown(); await broken.shutdown()
   })
 
@@ -200,24 +200,24 @@ describe('native display metadata (source-only regressions)', () => {
     expect(f.io.lstat).not.toHaveBeenCalled()
     expect(f.io.open).not.toHaveBeenCalled()
     f.exists(false)
-    expect(await store.read('{}', () => {})).toMatchObject({ state: 'absent' })
+    expect(await store.read({}, () => {})).toMatchObject({ state: 'absent' })
     f.exists(true)
-    expect(await store.read('{}', () => {})).toMatchObject({ state: 'ready' })
+    expect(await store.read({}, () => {})).toMatchObject({ state: 'ready' })
     await store.shutdown()
-    await expect(store.read('{}', () => {})).rejects.toThrow('retired')
+    await expect(store.read({}, () => {})).rejects.toThrow('retired')
   })
 
   it('bad read and foreign versions preserve bytes and permit explicit retry after ordinary closure', async () => {
     const f = fixture(), store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
     f.raw('{bad')
-    await expect(store.read('{}', () => {})).rejects.toThrow()
+    await expect(store.read({}, () => {})).rejects.toThrow()
     f.raw('{"version":9}')
-    await expect(store.read('{}', () => {})).rejects.toThrow()
+    await expect(store.read({}, () => {})).rejects.toThrow()
     f.raw(JSON.stringify(projectRendererDisplay(snapshot()).display))
     f.readError(new Error('ordinary closed failure'))
-    await expect(store.read('{}', () => {})).rejects.toThrow('ordinary closed failure')
+    await expect(store.read({}, () => {})).rejects.toThrow('ordinary closed failure')
     f.readError(undefined)
-    expect(await store.read('{}', () => {})).toMatchObject({ state: 'ready' })
+    expect(await store.read({}, () => {})).toMatchObject({ state: 'ready' })
     expect(f.io.readFile).toHaveBeenCalledTimes(4)
     await store.shutdown()
   })
@@ -225,9 +225,9 @@ describe('native display metadata (source-only regressions)', () => {
   it('releases a settled legacy-tagged read error and permits explicit retry', async () => {
     const f = fixture(), store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
     f.readError(Object.assign(new Error('unknown'), { closeUnknown: true }))
-    await expect(store.read('{}', () => {})).rejects.toThrow('unknown')
+    await expect(store.read({}, () => {})).rejects.toThrow('unknown')
     f.readError(undefined)
-    await expect(store.read('{}', () => {})).resolves.toMatchObject({ state: 'ready' })
+    await expect(store.read({}, () => {})).resolves.toMatchObject({ state: 'ready' })
     await expect(store.shutdown()).resolves.toBeUndefined()
     expect(f.io.readFile).toHaveBeenCalledTimes(2)
   })
@@ -236,12 +236,12 @@ describe('native display metadata (source-only regressions)', () => {
     const f = fixture(), store = new NativeDisplaySettingsStore('/profile/pion-native-display.json', f.io)
     let release!: () => void
     f.gate(new Promise<void>(resolve => { release = resolve }))
-    const work = store.read('{}', () => {})
+    const work = store.read({}, () => {})
     let closed = false
     const close = store.shutdown().then(() => { closed = true })
     await Promise.resolve(); await Promise.resolve()
     expect(closed).toBe(false)
-    await expect(store.read('{}', () => {})).rejects.toThrow('retired')
+    await expect(store.read({}, () => {})).rejects.toThrow('retired')
     release(); await work; await close
     expect(f.io.readFile).toHaveBeenCalledTimes(1)
   })

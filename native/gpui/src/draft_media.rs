@@ -88,7 +88,7 @@ fn parse_items(
         let id = item["id"].as_str()?;
         let name = item["name"].as_str()?;
         if !uuid_v4(id.strip_prefix(prefix)?) || !seen.insert(id)
-            || name.is_empty() || name.contains('\0') || name.encode_utf16().count() > 512
+            || name.is_empty() || name.contains('\0')
         {
             return None;
         }
@@ -103,7 +103,7 @@ fn bounded_int(value: &Value, min: u64, max: u64) -> Option<u64> {
 
 pub(crate) fn reference_path(path: &str) -> bool {
     // Draft restore uses isNativeReferencePath, independently of the prepare extension allowlist.
-    !path.is_empty() && path.encode_utf16().count() <= 1024
+    !path.is_empty()
         && !path.chars().any(|c| c.is_control() || matches!(c,
             '\\' | ':' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{fffd}'
         ))
@@ -182,7 +182,8 @@ mod tests {
         let images = Value::Array((0..40).map(|id| image(id, 32 * 1024 * 1024)).collect());
         let refs = Value::Array((0..40).map(|id| {
             let mut item = reference(id, 32 * 1024 * 1024);
-            item["path"] = json!("界".repeat(1024));
+            item["name"] = json!("界".repeat(513));
+            item["path"] = json!(format!("{}notes.md", "path/".repeat(205)));
             item
         }).collect());
         let mut media = DraftMedia::parse(&images, &refs).unwrap();

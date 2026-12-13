@@ -1,61 +1,5 @@
-//! Explicit, one-shot surface readback. No compositor or clipboard access.
-use std::{fs::{self, OpenOptions}, io::{BufWriter, Write}, path::{Path, PathBuf}};
-
-#[derive(Clone, Debug)]
-pub(crate) struct CaptureOptions {
-    pub path: PathBuf,
-    pub expected_size: Option<(u32, u32)>,
-}
-impl CaptureOptions {
-    pub(crate) fn from_env() -> Result<Option<Self>, String> {
-        let path = std::env::var_os("PION_NATIVE_CAPTURE_PPM");
-        let size = std::env::var_os("PION_NATIVE_CAPTURE_SIZE");
-        let result = Self::parse(path, size).and_then(|result| {
-            if let Some(options) = &result { options.validate_path()?; }
-            Ok(result)
-        });
-        match result {
-            Ok(options) => Ok(options),
-            Err(error) => { eprintln!("[pion-capture] {error}"); Ok(None) }
-        }
-    }
-    fn parse(path: Option<std::ffi::OsString>, size: Option<std::ffi::OsString>) -> Result<Option<Self>, String> {
-        let Some(path) = path else {
-            return if size.is_some() { Err("capture size requires capture path".into()) } else { Ok(None) };
-        };
-        let path = PathBuf::from(path);
-        if !path.is_absolute() || path.extension().and_then(|v| v.to_str()) != Some("ppm") || path.file_name().is_none() {
-            return Err("capture path must be an absolute new .ppm file".into());
-        }
-        let expected_size = size.map(|size| -> Result<(u32, u32), String> {
-            let size = size.to_str().ok_or("capture size must be UTF-8")?;
-            let (w, h) = size.split_once('x').ok_or("capture size must be WIDTHxHEIGHT")?;
-            fn dimension(value: &str) -> Result<u32, String> {
-                if value.is_empty() || !value.bytes().all(|c| c.is_ascii_digit()) { return Err("invalid capture dimension".into()); }
-                let value: u32 = value.parse().map_err(|_| "invalid capture dimension")?;
-                if value == 0 { return Err("capture dimension must be positive".into()); }
-                Ok(value)
-            }
-            let (w, h) = (dimension(w)?, dimension(h)?);
-            layout(w, h)?;
-            Ok((w, h))
-        }).transpose()?;
-        Ok(Some(Self { path, expected_size }))
-    }
-    pub(crate) fn validate_path(&self) -> Result<(), String> {
-        // Repeat validation for callers constructing the public fields directly.
-        if !self.path.is_absolute() || self.path.extension().and_then(|v| v.to_str()) != Some("ppm") || self.path.file_name().is_none() {
-            return Err("capture path must be an absolute new .ppm file".into());
-        }
-        let parent = self.path.parent().ok_or("capture parent missing")?;
-        if !fs::metadata(parent).map_err(|e| format!("capture parent: {e}"))?.is_dir() { return Err("capture parent is not a directory".into()); }
-        match fs::symlink_metadata(&self.path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Ok(_) => Err("capture target already exists".into()),
-            Err(e) => Err(format!("capture target: {e}")),
-        }
-    }
-}
+//! Pixel readback helpers for offscreen renderer tests.
+use std::{fs::OpenOptions, io::{BufWriter, Write}, path::Path};
 
 pub(crate) fn layout(width: u32, height: u32) -> Result<(u32, u64), String> {
     if width == 0 || height == 0 { return Err("capture dimensions must be positive".into()); }
@@ -98,15 +42,6 @@ mod tests {
         assert_eq!(rgb(&input, 1, 2, false).unwrap(), [1, 2, 3, 5, 6, 7]);
         assert_eq!(layout(16384, 16384).unwrap(), (65536, 1_073_741_824));
         assert!(layout(u32::MAX, 1).is_err());
-    }
-    #[test] fn strict_config() {
-        let p = Some("/tmp/capture.ppm".into());
-        assert!(CaptureOptions::parse(None, None).unwrap().is_none());
-        assert!(CaptureOptions::parse(None, Some("1x1".into())).is_err());
-        for size in ["0x1", "1X2", "1x2x3", "+1x2", "1x 2"] { assert!(CaptureOptions::parse(p.clone(), Some(size.into())).is_err()); }
-        assert!(CaptureOptions::parse(Some("relative.ppm".into()), None).is_err());
-        assert_eq!(CaptureOptions::parse(p.clone(), Some("16385x1".into())).unwrap().unwrap().expected_size, Some((16385,1)));
-        assert_eq!(CaptureOptions::parse(p, Some("1600x1000".into())).unwrap().unwrap().expected_size, Some((1600,1000)));
     }
     #[test] fn render_sequence_header_and_no_overwrite() {
         let path = std::env::temp_dir().join(format!("pion-capture-test-{}-{:?}.ppm", std::process::id(), std::thread::current().id()));

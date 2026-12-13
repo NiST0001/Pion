@@ -73,7 +73,7 @@ const historyOnly = (display: NativeP4PersistedTaskDisplay): NativeP4TaskResult 
 export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusinessDomain {
   let retired = false
   return {
-    domain: 'tasks', operations: NATIVE_P4_TASK_OPERATIONS, parse: parseNativeP4TaskArgs,
+    domain: 'tasks', operations: NATIVE_P4_TASK_OPERATIONS,
     retire() { retired = true },
     async execute(operation, raw, context): Promise<NativeP4TaskResult> {
       const args = parseNativeP4TaskArgs(operation, raw)

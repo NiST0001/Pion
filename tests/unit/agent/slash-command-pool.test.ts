@@ -1,45 +1,24 @@
-import { describe, expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import type { BackendRecord } from '../../../src/main/agent/types'
 import { BackendPool } from '../../../src/main/agent/backend-pool'
-import { MAX_RETAINED_BACKENDS } from '../../../src/main/agent/constants'
 
-// Pool bookkeeping only: no backend, filesystem, SDK process or model is started.
-function fill(pool: BackendPool): BackendRecord[] {
-  return Array.from({ length: MAX_RETAINED_BACKENDS }, (_, index) => {
-    const backend = { key: `backend-${index}`, busy: false, phase: 'running',
-      pendingRunIds: [] } as unknown as BackendRecord
+it.each(['export', 'control', 'settled'] as const)('preserves %s command ownership across independent starts', async state => {
+  const pool = new BackendPool()
+  let finish!: () => void
+  const control = new Promise<void>(resolve => { finish = resolve })
+  const retained = Array.from({ length: 12 }, (_, index) => {
+    const backend = { key: `backend-${index}`, phase: 'running', sessionExportPending: state === 'export',
+      controlDispatchPromises: new Set(state === 'control' ? [control] : []) } as BackendRecord
     pool.add(backend)
     return backend
   })
-}
-
-describe('slash-command export pool ownership', () => {
-  it('does not evict the oldest backend while its actual export is pending', async () => {
-    const pool = new BackendPool()
-    const backends = fill(pool)
-    backends[0].sessionExportPending = true
-    const stop = vi.fn(async (key: string) => { pool.delete(key) })
-    await pool.evictOldest(undefined, stop)
-    expect(stop).toHaveBeenCalledExactlyOnceWith('backend-1')
-    expect(pool.get('backend-0')).toBe(backends[0])
-    expect(backends[0].historyMutation).toBeUndefined()
-  })
-
-  it('refuses eviction when every backend has a real pending export', async () => {
-    const pool = new BackendPool()
-    for (const backend of fill(pool)) backend.sessionExportPending = true
-    const stop = vi.fn(async (_key: string) => {})
-    await expect(pool.evictOldest(undefined, stop)).rejects.toThrow('后台运行会话已达上限')
-    expect(stop).not.toHaveBeenCalled()
-  })
-
-  it('makes an idle backend eligible after the public export operation actually settles', async () => {
-    const pool = new BackendPool()
-    const backends = fill(pool)
-    backends[0].sessionExportPending = true
-    backends[0].sessionExportPending = false
-    const stop = vi.fn(async (key: string) => { pool.delete(key) })
-    await pool.evictOldest(undefined, stop)
-    expect(stop).toHaveBeenCalledExactlyOnceWith('backend-0')
-  })
+  const next = { key: 'next' } as BackendRecord
+  await pool.start(next.key, async () => { pool.add(next); return next })
+  expect(pool.size).toBe(retained.length + 1)
+  for (const backend of retained) {
+    expect(pool.get(backend.key)).toBe(backend)
+    expect(backend.sessionExportPending).toBe(state === 'export')
+    expect(backend.controlDispatchPromises?.has(control)).toBe(state === 'control')
+  }
+  finish()
 })

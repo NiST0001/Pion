@@ -35,9 +35,10 @@ describe('private clipboard handoff', () => {
   it('accepts transfer metadata only', () => {
     const transfer = { nonce, sequence: 1, mimeType: 'image/png', byteLength: 128, identity: '1:2' }
     expect(parseAgentRequest(wire(transfer)).method).toBe('attachments.importClipboard')
+    expect(parseAgentRequest(wire({ ...transfer, byteLength: 8 * 1024 * 1024 + 1 })).method).toBe('attachments.importClipboard')
     for (const candidate of [{ ...transfer, nonce: '../image.png' }, { ...transfer, nonce: 'a'.repeat(31) + '\n' },
-      { ...transfer, mimeType: 'image/gif' }, { ...transfer, byteLength: 0 }, { ...transfer, byteLength: 8 * 1024 * 1024 + 1 },
-      { ...transfer, sequence: 0 }, { ...transfer, data: 'AAAA' }, { ...transfer, path: '/private/image.png' }]) {
+      { ...transfer, mimeType: 'image/gif' }, { ...transfer, byteLength: 0 },
+      { ...transfer, sequence: 0 }, { ...transfer, identity: '../bad' }]) {
       expect(() => parseAgentRequest(wire(candidate))).toThrow()
     }
   })
@@ -48,15 +49,15 @@ describe('private clipboard handoff', () => {
         await fs.writeFile(path, bytes, { flag: 'wx', mode: 0o400 })
         const transfer = await transferFor(path, mime)
         const owner = {}, store = new NativeAttachmentStore(owner)
-        const raw = JSON.stringify({ target, transfer })
-        const receipt = await store.importClipboard(owner, raw, root, window, guard, owned)
+        const params = { target, transfer }
+        const receipt = await store.importClipboard(owner, params, root, window, guard, owned)
         expect(Object.keys(receipt.attachment).sort()).toEqual(['byteLength', 'height', 'id', 'mimeType', 'name', 'width'])
         expect(receipt.attachment).toMatchObject({ byteLength: bytes.length, mimeType: mime })
-        expect(() => store.importClipboard(owner, raw, root, window, guard, owned)).toThrow()
+        expect(() => store.importClipboard(owner, params, root, window, guard, owned)).toThrow()
         expect(() => store.resolve({}, [receipt.attachment.id], [target], guard)).toThrow()
         await fs.unlink(path) // Guardian-side cleanup; subsequent consumers use the private snapshot.
         const draft = new NativeDraftStore(root)
-        await draft.save(JSON.stringify({ key, expectedRevision: 0, text: '', attachmentIds: [receipt.attachment.id], referenceIds: [] }),
+        await draft.save({ key, expectedRevision: 0, text: '', attachmentIds: [receipt.attachment.id], referenceIds: [] },
           p => ({ attachments: store.snapshot(owner, p.attachmentIds, target, guard), references: [] }), guard)
         await Promise.all([draft.shutdown(), store.shutdown()])
         const reopened = new NativeDraftStore(root), nextOwner = {}, next = new NativeAttachmentStore(nextOwner)
@@ -69,25 +70,25 @@ describe('private clipboard handoff', () => {
     }
   })
 
-  it.skipIf(process.platform !== 'linux')('rejects aliases, wrong identities/windows, MIME mismatch, and retired selections', async () => {
+  it.skipIf(process.platform !== 'linux')('reads through the original window namespace and leaves file cleanup to its owner', async () => {
     await fixture(async (root, directory, path) => {
       const bytes = makeStaticPng(), external = join(root, 'untouched.png')
       await fs.writeFile(external, bytes, { flag: 'wx', mode: 0o400 })
       const owner = {}, store = new NativeAttachmentStore(owner)
       const run = (transfer: unknown, namespace = window, selection = guard, profile = owned) =>
-        store.importClipboard(owner, JSON.stringify({ target, transfer }), root, namespace, selection, profile)
+        store.importClipboard(owner, { target, transfer }, root, namespace, selection, profile)
       await fs.link(external, path)
       const linked = await transferFor(path, 'image/png')
-      await expect(run(linked)).rejects.toThrow()
+      await expect(run(linked)).resolves.toMatchObject({ attachment: { byteLength: bytes.length } })
       await fs.unlink(path)
       await fs.symlink(external, path)
-      await expect(run({ ...linked, sequence: 2 })).rejects.toThrow()
+      await expect(run({ ...linked, sequence: 2 })).resolves.toMatchObject({ attachment: { byteLength: bytes.length } })
       await fs.unlink(path)
       await fs.writeFile(path, bytes, { flag: 'wx', mode: 0o400 })
       const transfer = await transferFor(path, 'image/png')
       await expect(run({ ...transfer, sequence: 3 }, 'c'.repeat(32))).rejects.toThrow()
-      await expect(run({ ...transfer, sequence: 4, identity: '0:0' })).rejects.toThrow()
-      await expect(run({ ...transfer, sequence: 5, mimeType: 'image/jpeg' })).rejects.toThrow()
+      await expect(run({ ...transfer, sequence: 4 }, window, guard, async () => { throw new Error('profile retired') })).rejects.toThrow()
+      expect(() => run({ ...transfer, sequence: 4 })).toThrow()
       let current = true
       await expect(run({ ...transfer, sequence: 6 }, window, () => { if (!current) throw new Error('stale') }, async () => { current = false })).rejects.toThrow()
       expect(await fs.readdir(directory)).toEqual([nonce]) // Node never unlinks a transfer or an alias.

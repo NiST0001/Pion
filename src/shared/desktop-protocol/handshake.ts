@@ -30,58 +30,66 @@ export type HandshakeNegotiation =
 // Parse JSON grammar, then walk the original tokens to reject duplicate decoded
 // keys and default to canonical safe unsigned integers.
 export interface DesktopJsonTokenRules {
-  number?: (path: readonly string[], value: number) => boolean | undefined
-  extraDepth?: (path: readonly string[]) => boolean
+  number?: (path: readonly string[], value: number, token: string) => boolean | undefined
 }
+export const canonicalUnsigned = (value: number, token: string): boolean =>
+  Number.isSafeInteger(value) && /^(0|[1-9][0-9]*)$/.test(token)
+
 function checkTokens(text: string, rules?: DesktopJsonTokenRules): boolean {
   let i = 0
   const path: string[] = []
   const ws = () => { while (text[i] === ' ' || text[i] === '\n' || text[i] === '\r' || text[i] === '\t') i++ }
-  const string = (): string => {
-    const start = i++
+  // Grammar is already valid. Only keys need decoding, never message bodies.
+  const skipString = () => {
+    i++
     while (text[i] !== '"') {
       if (text[i] === '\\') i++
       i++
     }
     i++
-    return JSON.parse(text.slice(start, i)) as string
   }
-  const value = (depth: number): void => {
+  // One entry per open container: object key set or null for an array.
+  const stack: (Set<string> | null)[] = []
+  do {
     ws()
-    const first = text[i]
-    if (first === '"') { string(); return }
-    if (first === '{') {
-      i++; ws()
-      const keys = new Set<string>()
-      if (text[i] === '}') { i++; return }
-      for (;;) {
-        ws()
-        const key = string()
-        if (keys.has(key)) throw new Error('duplicate')
+    if (stack.length) {
+      const keys = stack.at(-1)
+      if (keys) {
+        const start = i
+        skipString()
+        const key = JSON.parse(text.slice(start, i)) as string
+        if (keys.has(key)) return false
         keys.add(key)
-        ws(); i++ // colon, grammar checked above
-        path.push(key); value(depth + 1); path.pop(); ws()
-        if (text[i++] === '}') return
-      }
+        path.push(key)
+        ws(); i++; ws() // colon
+      } else path.push('[]')
     }
-    if (first === '[') {
+    const first = text[i]
+    if (first === '{' || first === '[') {
       i++; ws()
-      if (text[i] === ']') { i++; return }
-      for (;;) {
-        path.push('[]'); value(depth + 1); path.pop(); ws()
-        if (text[i++] === ']') return
+      if (text[i] !== '}' && text[i] !== ']') {
+        stack.push(first === '{' ? new Set() : null)
+        continue
+      }
+      i++
+    } else if (first === '"') skipString()
+    else {
+      const start = i
+      while (i < text.length && !',]} \n\r\t'.includes(text[i])) i++
+      const token = text.slice(start, i)
+      if (token !== 'true' && token !== 'false' && token !== 'null') {
+        const number = Number(token)
+        if (!(rules?.number?.(path, number, token) ?? canonicalUnsigned(number, token))) return false
       }
     }
-    const start = i
-    while (i < text.length && !',]} \n\r\t'.includes(text[i])) i++
-    const token = text.slice(start, i)
-    if (token === 'true' || token === 'false' || token === 'null') return
-    const number = Number(token)
-    if (!(rules?.number?.(path, number) ?? (/^(0|[1-9][0-9]*)$/.test(token) && Number.isSafeInteger(number)))) {
-      throw new Error('number')
+    while (stack.length) {
+      path.pop()
+      ws()
+      if (text[i++] === ',') break
+      stack.pop()
     }
-  }
-  try { value(0); return true } catch { return false }
+  } while (stack.length)
+  return true
 }
 
 function exactObject(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
@@ -110,8 +118,15 @@ export function parseDesktopJson(input: unknown, maxTextUnits = HANDSHAKE_MAX_TE
   // Small legacy hints never add a second budget below G1. Reassembled text
   // may explicitly supply its full encoded size after the owned frame transfer.
   const bytes = Math.max(HANDSHAKE_MAX_TEXT_UNITS, maxTextUnits)
-  if (!Number.isSafeInteger(bytes) || typeof input !== 'string'
-    || input.length > bytes || new TextEncoder().encode(input).byteLength > bytes) return { ok: false }
+  if (!Number.isSafeInteger(bytes) || typeof input !== 'string' || input.length > bytes
+    || (input.length * 3 > bytes && new TextEncoder().encode(input).byteLength > bytes)) return { ok: false }
+  return parseDesktopDocument(input, tokenRules)
+}
+
+/** Persisted JSON or a complete logical body after physical frame decoding. */
+export function parseDesktopDocument(input: unknown,
+  tokenRules?: (value: unknown) => DesktopJsonTokenRules | undefined): { ok: true; value: unknown } | { ok: false } {
+  if (typeof input !== 'string') return { ok: false }
   try {
     const value: unknown = JSON.parse(input)
     return checkTokens(input, tokenRules?.(value)) ? { ok: true, value } : { ok: false }

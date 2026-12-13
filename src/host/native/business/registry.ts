@@ -1,16 +1,17 @@
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import {
   NATIVE_BUSINESS_DOMAINS, parseNativeBusinessRequest,
-  type NativeBusinessResponse
+  type NativeBusinessRequest, type NativeBusinessResponse
 } from '../../../shared/desktop-protocol/native-business'
 import type { NativeBusinessContext, NativeBusinessDomain, NativeBusinessDomainName } from './types'
+import { isDesktopInspection } from '../../../shared/slash-commands'
 import { NATIVE_P4_COMMAND_NAVIGATION, parseNativeP4Slash } from '../../../shared/desktop-protocol/native-p4-commands'
 
 const readOperations: Partial<Record<NativeBusinessDomainName, readonly string[]>> = {
   models: ['snapshot', 'pageSnapshot', 'authState'],
   capabilities: ['snapshot', 'policy.get', 'question.get', 'mode.get', 'trust.get'],
   tasks: ['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'],
-  git: ['status', 'diff', 'history', 'worktrees', 'readConflict'],
+  git: ['status', 'diff', 'history', 'worktrees', 'readConflict', 'changes'],
   workflows: ['verification.discover', 'verification.list', 'verification.detail', 'verification.policy.get'],
   sessions: ['snapshot', 'forkPoints', 'revert.status'],
   usage: ['overview', 'settings'],
@@ -24,10 +25,10 @@ function commandRead(operation: string, args: unknown): string | undefined {
   if (operation !== 'execute' || !args || typeof args !== 'object' || !('rawSlash' in args) || typeof args.rawSlash !== 'string') return
   const command = parseNativeP4Slash(args.rawSlash)
   if (command && (['status', 'session', 'help', 'credits', 'changelog'].includes(command.name)
-    || command.name === 'name' && !command.argument || NATIVE_P4_COMMAND_NAVIGATION[command.name])) return command.name
+    || isDesktopInspection(command.name, command.argument) || command.name === 'name' && !command.argument || NATIVE_P4_COMMAND_NAVIGATION[command.name])) return command.name
 }
-const isRead = (domain: NativeBusinessDomainName, operation: string, args?: unknown) => readOperations[domain]?.includes(operation) === true
-  || domain === 'commands' && commandRead(operation, args) !== undefined
+const readName = (domain: NativeBusinessDomainName, operation: string, args?: unknown) =>
+  readOperations[domain]?.includes(operation) ? operation : domain === 'commands' ? commandRead(operation, args) : undefined
 
 export interface NativeBusinessDependencies {
   /** Already composed adapters only: this service creates no SDK, store or service. */
@@ -57,7 +58,7 @@ export function registerNativeBusinessDomains(domains: readonly NativeBusinessDo
       || !Array.isArray(adapter.operations) || adapter.operations.length === 0
       || adapter.operations.some(op => typeof op !== 'string' || !op)
       || new Set(adapter.operations).size !== adapter.operations.length
-      || typeof adapter.parse !== 'function' || typeof adapter.execute !== 'function') {
+      || typeof adapter.execute !== 'function') {
       throw new Error('Invalid native business domain registration')
     }
     registry.set(adapter.domain, { adapter, operations: new Set(adapter.operations) })
@@ -82,7 +83,8 @@ export function nativeBusinessLane(domain: NativeBusinessDomainName, operation: 
     if (operation === 'open') return 'plugins:open'
     return 'plugins:mutation'
   }
-  if (isRead(domain, operation, args)) return `${domain}:read:${domain === 'commands' ? commandRead(operation, args) ?? operation : operation}:${JSON.stringify(target)}`
+  const read = readName(domain, operation, args)
+  if (read) return `${domain}:read:${read}:${JSON.stringify(target)}`
   if (domain === 'preferences') {
     if (operation === 'theme.set') return 'preferences:theme'
     if (operation === 'display.set') return 'preferences:display'
@@ -123,7 +125,9 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
   }
   return {
     request(raw: unknown): Promise<NativeBusinessResponse> {
-      const p = parseNativeBusinessRequest(raw)
+      return this.requestParsed(parseNativeBusinessRequest(raw))
+    },
+    requestParsed(p: NativeBusinessRequest): Promise<NativeBusinessResponse> {
       owner()
       const entry = registry.get(p.domain)
       if (!entry || !entry.operations.has(p.operation)) throw new Error('Unsupported native business operation')
@@ -153,16 +157,14 @@ export function createNativeBusinessService(deps: NativeBusinessDependencies) {
         ownerId: deps.ownerId, intentRevision: p.intentRevision, assertCurrent })
       const actual = Promise.resolve().then(async () => {
         assertCurrent()
-        const args = entry.adapter.parse(p.operation, p.args)
-        assertCurrent()
         let payload: unknown
-        try { payload = await entry.adapter.execute(p.operation, args, context) } catch (error) {
+        try { payload = await entry.adapter.execute(p.operation, p.args, context) } catch (error) {
           // Recheck rejected awaits too, retaining the actual operation error.
           try { assertCurrent() } catch { /* publication is retired; mutation outcome remains unknown */ }
           throw error
         }
         try { assertCurrent() } catch {
-          if (isRead(p.domain, p.operation, p.args)) throw new NativeBusinessPublicationRetiredError()
+          if (readName(p.domain, p.operation, p.args)) throw new NativeBusinessPublicationRetiredError()
           // The write completed. Keep its original owner/target/intent envelope;
           // transport and UI retire publication without reporting a failed write.
         }

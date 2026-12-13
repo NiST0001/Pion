@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createNativeP4UsageDomain, type NativeP4UsagePorts } from '../../../../src/host/native/business/usage'
 import type { NativeBusinessContext } from '../../../../src/host/native/business/types'
+import { parseNativeP4UsageArgs } from '../../../../src/shared/desktop-protocol/native-p4-usage'
 import type { UsageOverview } from '../../../../src/shared/usage-overview'
 import { usageDayPeriod, usagePeriod, usageYearPeriod } from '../../../../src/shared/usage-period'
 
@@ -35,7 +36,7 @@ describe('native P4 global usage adapter (mock collection only)', () => {
   it('has no construction/parse collection and rejects paths, combined filters and invalid dates before I/O', async () => {
     const h = harness()
     expect(h.domain.domain).toBe('usage')
-    expect(h.domain.parse('overview', { year: '2024', startDay: 31 })).toEqual({ year: '2024', startDay: 31 })
+    expect(parseNativeP4UsageArgs('overview', { year: '2024', startDay: 31 })).toEqual({ year: '2024', startDay: 31 })
     for (const args of [{ cwd: '/private' }, { path: '/private' }, { year: '2024', month: '2024-02' },
       { date: '2023-02-29' }, { month: '2024-13' }, { startDay: 0 }, { startDay: 32 }, { startDay: 1.5 }, null]) {
       await expect(h.domain.execute('overview', args, h.context)).rejects.toThrow()

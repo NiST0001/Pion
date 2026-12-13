@@ -5,7 +5,7 @@ use crate::{chat_state::{HistoryWindow, ThinkingSummary}, conversation_time::Mes
 
 #[derive(Default)]
 pub(super) struct CompleteCache {
-    raw: Vec<Value>,
+    raw: Vec<Arc<Value>>,
     rows: Vec<Entry>,
     times: BTreeMap<EntryId, MessageTime>,
     summaries: BTreeMap<EntryId, ThinkingSummary>,
@@ -81,12 +81,12 @@ fn association_entry(raw: &Value) -> Value {
     use crate::history_projection::{root_tool, tool_id, tool_path};
     let mut entry = json!({});
     for key in ["type", "id"] {
-        if let Some(value) = raw[key].as_str().filter(|value| text(value, 512)) { entry[key] = json!(value); }
+        if let Some(value) = raw[key].as_str().filter(|value| text(value)) { entry[key] = json!(value); }
     }
     if raw["type"] != "message" { return entry; }
     let source = &raw["message"];
     let mut message = json!({});
-    if let Some(role) = source["role"].as_str().filter(|role| role.len() <= 512) { message["role"] = json!(role); }
+    if let Some(role) = source["role"].as_str() { message["role"] = json!(role); }
     if !root_tool(source) { message["widgetKey"] = Value::Bool(true); }
     match source["role"].as_str() {
         Some("assistant") => {
@@ -104,7 +104,7 @@ fn association_entry(raw: &Value) -> Value {
                 if let Some(id) = tool_id(&source[key]) { message[key] = json!(id); }
             }
             if let Some(error) = source["isError"].as_bool() { message["isError"] = json!(error); }
-            if let Some(summary) = source["_pionToolSummary"].as_str().filter(|text| text.len() <= 512) {
+            if let Some(summary) = source["_pionToolSummary"].as_str() {
                 message["_pionToolSummary"] = json!(summary);
             }
             let output = &source["_pionToolOutput"];
@@ -114,8 +114,7 @@ fn association_entry(raw: &Value) -> Value {
                 message["_pionToolOutput"] = output.clone();
             }
             let change = &source["_pionFileChange"];
-            if change.is_object() && change["diff"].as_str().is_some_and(|text| text.len() <= 4096)
-                && change["path"].as_str().is_some_and(|text| text.len() <= 256)
+            if change["diff"].is_string() && change["path"].is_string()
                 && tool_id(&change["userEntryId"]).is_some() {
                 let mut receipt = json!({});
                 for key in ["version", "userEntryId", "path", "kind", "additions", "deletions", "diff", "omittedLines", "binary"] {
@@ -290,7 +289,7 @@ impl HistoryBrowser {
         let snapshot = receipt["snapshotId"].as_str().filter(|id| crate::agent_wire::history_snapshot_id(id)).ok_or("invalid history snapshot")?;
         let base = match receipt.get("baseRevision") {
             Some(Value::Null) => None,
-            Some(Value::String(id)) if text(id, 512) => Some(id.clone()),
+            Some(Value::String(id)) if text(id) => Some(id.clone()),
             _ => return Err("invalid history base"),
         };
         let number = |field: &str| receipt[field].as_u64().filter(|value| *value <= SAFE_INTEGER).ok_or("invalid history transfer cursor");
@@ -389,7 +388,7 @@ impl HistoryBrowser {
         }
         // Retain only association metadata. Text/times are normalized above;
         // thumbnails and unknown/private fields never enter the raw branch cache.
-        transfer.data.raw.extend(raw.iter().map(association_entry));
+        transfer.data.raw.extend(raw.iter().map(|row| Arc::new(association_entry(row))));
         transfer.data.rows.extend(page.window.entries);
         transfer.data.times.extend(page.times);
         transfer.data.summaries.extend(page.thinking_summaries);
@@ -414,6 +413,7 @@ impl HistoryBrowser {
             data.raw.extend(suffix.raw);
             data.rows.extend(suffix.rows);
             data.times.extend(suffix.times);
+            data.costs.extend(suffix.costs);
             data.summaries.extend(suffix.summaries);
             data.errors.extend(suffix.errors);
             data.positions.extend(suffix.positions);
@@ -424,8 +424,8 @@ impl HistoryBrowser {
         cursor.start = 0;
         cursor.end = total;
         let revision = transfer.revision.unwrap();
-        let (calls, ambiguous) = collect_complete_tool_receipts(&transfer.data.raw).map_err(|_| "invalid complete tool receipts")?;
-        let files = crate::turn_file_changes::project_history_turns(&transfer.data.raw, &transfer.data.rows, true);
+        let (calls, ambiguous) = collect_complete_tool_receipts(transfer.data.raw.iter().map(Arc::as_ref)).map_err(|_| "invalid complete tool receipts")?;
+        let files = crate::turn_file_changes::project_history_turns(transfer.data.raw.iter().map(Arc::as_ref), &transfer.data.rows, true);
         // The index was derived from the same accepted disk baseline as the
         // prefix rows, independent of later live display merges or reticketing.
         let baseline = self.index.as_ref().filter(|index| Some(index.source_revision.as_str()) == transfer.base.as_deref());
@@ -504,8 +504,13 @@ mod tests {
         assert_eq!(receipt.result.as_deref().map(str::len), Some(output.len()));
         assert_eq!(receipt.result.as_deref(), Some(output.as_str()));
         assert!(!receipt.result_truncated);
+        let retained = browser.complete_cache.as_ref().unwrap().raw[2].clone();
         let refresh = browser.begin(HistoryAction::Latest, 20).unwrap();
-        assert!(browser.receive(chunk(&refresh, "r2", 3, 3, 4, vec![user("u1")])));
+        let reply = json!({"type":"message","id":"a1","message":{"role":"assistant",
+            "content":[{"type":"text","text":"done"}],"usage":{"cost":{"total":0.125}}}});
+        assert!(browser.receive(chunk(&refresh, "r2", 3, 3, 5, vec![user("u1"), reply])));
+        assert!(Arc::ptr_eq(&retained, &browser.complete_cache.as_ref().unwrap().raw[2]));
+        assert_eq!(browser.chat.message_cost(&EntryId::Sdk("a1".into())).unwrap().0, 0.125);
         let receipt = &browser.history_tool_calls()[0];
         assert_eq!(receipt.call_id, "call");
         assert_eq!(receipt.result_entry_id.as_deref(), Some("result"));

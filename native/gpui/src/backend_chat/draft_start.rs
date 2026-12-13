@@ -32,7 +32,7 @@ impl PreparedDraft {
             selection: scope.revision,
             target: ConversationTarget { cwd: scope.target.cwd.clone(), session_path: Some(path),
                 session_id: Some(info["sessionId"].as_str()?.to_owned()) },
-            backend: info["liveState"]["backendId"].as_str().filter(|id| id.len() <= 512)?.to_owned(),
+            backend: info["liveState"]["backendId"].as_str()?.to_owned(),
         };
         prepared.matches(info).then_some(prepared)
     }

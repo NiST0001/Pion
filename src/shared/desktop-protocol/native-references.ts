@@ -1,5 +1,5 @@
 import { parseDesktopJson } from './handshake'
-import { parseNativeConversationParams, type NativeConversationTarget } from './native-conversation'
+import { nativeConversationTarget, type NativeConversationTarget } from './native-conversation'
 
 export const NATIVE_REFERENCE_METHODS = ['references.list'] as const
 export interface NativeReferenceParameters {
@@ -19,13 +19,15 @@ export function isNativeReferencePath(value: unknown): value is string {
 }
 export function parseNativeReferenceParams(method: NativeReferenceMethod, raw: unknown): NativeReferenceParameters['references.list'] {
   const parsed = parseDesktopJson(raw)
-  const p = parsed.ok ? parsed.value : undefined
+  return validateNativeReferenceParams(method, parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeReferenceParams(method: NativeReferenceMethod, p: unknown): NativeReferenceParameters['references.list'] {
   if (method !== 'references.list' || !p || typeof p !== 'object' || Array.isArray(p)
     || !['target', 'query', 'limit'].every(key => Object.hasOwn(p, key))) {
     throw new Error('Invalid native reference parameters')
   }
   const record = p as Record<string, unknown>
-  const target = parseNativeConversationParams('conversation.select', JSON.stringify({ target: record.target })).target
+  const target = nativeConversationTarget(record.target)
   if (typeof record.query !== 'string'
     || typeof record.limit !== 'number' || !Number.isSafeInteger(record.limit)
     || record.limit < 1) throw new Error('Invalid native reference parameters')

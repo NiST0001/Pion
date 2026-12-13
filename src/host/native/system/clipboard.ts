@@ -3,7 +3,7 @@ import { ConnectionOwner } from '../../connection-owner'
 import { AgentEventNotDispatchedError } from '../../../shared/desktop-protocol/agent'
 import {
   NATIVE_CLIPBOARD_CHANNEL, nativeClipboardTextBytes, parseNativeClipboardAck,
-  parseNativeClipboardApply, sameNativeClipboardReceipt,
+  validClipboardDocument, sameNativeClipboardReceipt, type NativeClipboardAck,
   type NativeClipboardApply, type NativeClipboardReceipt
 } from '../../../shared/desktop-protocol/native-clipboard'
 
@@ -52,11 +52,8 @@ export class NativeClipboardBroker {
   private readonly options: NativeClipboardOptions
   constructor(private readonly owner: ConnectionOwner, options: NativeClipboardOptions) {
     this.options = Object.freeze({ ...options })
-    // Reuse the strict receipt validator without admitting or publishing work.
-    parseNativeClipboardApply(JSON.stringify({ version: 1, id: randomUUID(), ownerEpoch: options.ownerEpoch,
-      documentId: options.documentId, requestId: 1, contextDigest: '0'.repeat(64), textBytes: 1,
-      textSha256: hash('x'), text: 'x' }))
-    if (!options.document || typeof options.document !== 'object' || typeof options.publish !== 'function') fail()
+    if (!validClipboardDocument(options.ownerEpoch, options.documentId)
+      || !options.document || typeof options.document !== 'object' || typeof options.publish !== 'function') fail()
   }
   get pendingCount(): number { return this.pending.size }
   get outcome(): NativeClipboardOutcome | undefined { return this.lastOutcome }
@@ -76,10 +73,11 @@ export class NativeClipboardBroker {
     // Capture the source fields against caller mutation; keep private identity
     // references alive through the original operation's actual settlement.
     source = Object.freeze({ ...source })
+    const textSha256 = hash(text)
     const receipt: NativeClipboardReceipt = Object.freeze({ version: 1, id: randomUUID(), ownerEpoch: this.options.ownerEpoch,
-      documentId: this.options.documentId, requestId: source.requestId, textBytes: bytes, textSha256: hash(text),
+      documentId: this.options.documentId, requestId: source.requestId, textBytes: bytes, textSha256,
       contextDigest: hash(JSON.stringify([randomUUID(), this.options.ownerEpoch, this.options.documentId,
-        source.requestId, bytes, hash(text)])) })
+        source.requestId, bytes, textSha256])) })
     const event = Object.freeze({ ...receipt, text })
     let resolve!: () => void, reject!: (error: Error) => void
     const promise = new Promise<void>((ok, no) => { resolve = ok; reject = no })
@@ -110,7 +108,9 @@ export class NativeClipboardBroker {
    * Do not assert active selection here: a genuine OS-interface fact survives
    * producer retirement. The exact original receipt still has to match. */
   acknowledge(owner: ConnectionOwner, document: object, raw: unknown): void {
-    const ack = parseNativeClipboardAck(raw)
+    this.acknowledgeParsed(owner, document, parseNativeClipboardAck(raw))
+  }
+  acknowledgeParsed(owner: ConnectionOwner, document: object, ack: NativeClipboardAck): void {
     const pending = this.pending.get(ack.id)
     if (!pending) return fail()
     if (owner !== this.owner || document !== this.options.document

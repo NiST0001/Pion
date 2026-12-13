@@ -13,8 +13,8 @@ export interface MessageIdentity {
 }
 
 const fields = ['version', 'runtimeId', 'inputId', 'entryId', 'role', 'cwd', 'sessionId', 'sessionPath']
-const identity = (value: unknown, max = 512): value is string => typeof value === 'string'
-  && value.length > 0 && value.length <= max && !value.includes('\0')
+const identity = (value: unknown): value is string => typeof value === 'string'
+  && value.length > 0 && !value.includes('\0')
 
 /** Exact payload schema; JSON syntax/duplicate-key validation belongs to the transport. */
 export function parseMessageIdentity(raw: unknown): MessageIdentity | undefined {
@@ -24,7 +24,7 @@ export function parseMessageIdentity(raw: unknown): MessageIdentity | undefined 
   if (keys.length !== fields.length || fields.some(key => !Object.hasOwn(value, key))
     || keys.some(key => typeof key !== 'string' || !fields.includes(key))) return
   if (value.version !== 1 || !identity(value.runtimeId) || !identity(value.inputId) || !identity(value.entryId)
-    || !identity(value.sessionId) || !identity(value.cwd, 32768) || !identity(value.sessionPath, 32768)
+    || !identity(value.sessionId) || !identity(value.cwd) || !identity(value.sessionPath)
     || (value.role !== 'user' && value.role !== 'assistant' && value.role !== 'toolResult')) return
   return { version: 1, runtimeId: value.runtimeId, inputId: value.inputId, entryId: value.entryId,
     role: value.role, cwd: value.cwd, sessionId: value.sessionId, sessionPath: value.sessionPath }

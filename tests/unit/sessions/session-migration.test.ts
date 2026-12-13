@@ -135,7 +135,7 @@ function fixture(options: { backend?: boolean; path?: boolean; persisted?: boole
     activeKey: source.backend.key as string | null,
     activeSessionPath: hasPath ? sourcePath : undefined,
     sessionSelectionGeneration: 1,
-    stopping: false, sessionMigrationInFlight: false,
+    stopping: false, sessionRemovalPaths: new Set<string>(),
     status: { phase: 'running', cwd: sourceCwd } as AgentStatus,
     backendPool, backendKeysBySessionPath: new Map([[sourcePath, source.backend.key]]),
     sessionManagers: new Map(), sessionManagerSignatures: new Map(),
@@ -188,7 +188,8 @@ describe('native persisted delete/migrate core (fixtures only)', () => {
       source: { cwd: h.sourceCwd, sessionPath: h.sourcePath, sessionId: 's-1', selectionRevision: 1 },
       assertCurrent: vi.fn(() => {
         if (h.internals.activeSessionPath !== h.sourcePath) throw new Error('Selection retired')
-      }), beforeMutation: vi.fn(), committed: vi.fn(), realTarget: vi.fn(), newDraft: vi.fn(), completed: vi.fn()
+      }), beforeMutation: vi.fn(), committed: vi.fn(), realTarget: vi.fn(), newDraft: vi.fn(),
+      completed: vi.fn(), warning: vi.fn()
     }
     return { hooks, captureSession }
   }
@@ -213,14 +214,14 @@ describe('native persisted delete/migrate core (fixtures only)', () => {
     expect(n.hooks.completed).toHaveBeenCalledOnce()
     expect(h.internals.ensureActiveBackend).not.toHaveBeenCalled()
   })
-  it('refuses source removal when original usage capture fails and retains the source gate', async () => {
+  it('reports a settled usage capture failure without losing the actual deletion receipt', async () => {
     const h = fixture({ persisted: true }), n = native(h)
     n.captureSession.mockRejectedValueOnce(new Error('ledger unavailable'))
-    await expect(h.bridge.deleteSession(h.sourcePath, n.hooks)).rejects.toThrow('ledger unavailable')
-    expect(existsSync(h.sourcePath)).toBe(true)
-    expect(n.hooks.committed).not.toHaveBeenCalled()
-    expect(h.internals.sessionMigrationInFlight).toBe(true)
-    expect((h.bridge as unknown as { sessionRemovalPaths: Set<string> }).sessionRemovalPaths.has(h.sourcePath)).toBe(true)
+    await expect(h.bridge.deleteSession(h.sourcePath, n.hooks)).resolves.toEqual({ activeSessionChanged: true })
+    expect(existsSync(h.sourcePath)).toBe(false)
+    expect(n.hooks.committed).toHaveBeenCalledOnce()
+    expect(n.hooks.warning).toHaveBeenCalledWith(expect.stringContaining('用量采集失败'))
+    expect(h.internals.sessionRemovalPaths.size).toBe(0)
   })
   it('migrates the exact persisted header with its original SDK ID and no target SDK preparation', async () => {
     const h = fixture({ persisted: true }), n = native(h)
@@ -232,15 +233,16 @@ describe('native persisted delete/migrate core (fixtures only)', () => {
     expect(h.internals.ensureActiveBackend).not.toHaveBeenCalled()
     expect(h.internals.switchSession).not.toHaveBeenCalled()
   })
-  it('retains a published destination and original source when target ledger follow-up fails', async () => {
+  it('reports a target ledger warning and completes the verified migration', async () => {
     const h = fixture({ persisted: true }), n = native(h)
     n.captureSession.mockImplementation(async path => { if (path === h.targetPath) throw new Error('target ledger failed') })
-    await expect(h.bridge.migrateSessionToProject(h.targetCwd, n.hooks)).rejects.toThrow('target ledger failed')
-    expect(existsSync(h.sourcePath)).toBe(true)
+    await expect(h.bridge.migrateSessionToProject(h.targetCwd, n.hooks)).resolves.toBe(h.targetPath)
+    expect(existsSync(h.sourcePath)).toBe(false)
     expect(existsSync(h.targetPath)).toBe(true)
     expect(n.hooks.committed).toHaveBeenCalledWith(h.targetPath)
-    expect(n.hooks.completed).not.toHaveBeenCalled()
-    expect(h.internals.sessionMigrationInFlight).toBe(true)
+    expect(n.hooks.completed).toHaveBeenCalledOnce()
+    expect(n.hooks.warning).toHaveBeenCalledWith(expect.stringContaining('目标用量采集失败'))
+    expect(h.internals.sessionRemovalPaths.size).toBe(0)
   })
   it('never overwrites a same-name destination and rejects a changed source header', async () => {
     const h = fixture({ persisted: true }), n = native(h)
@@ -248,11 +250,21 @@ describe('native persisted delete/migrate core (fixtures only)', () => {
     await expect(h.bridge.migrateSessionToProject(h.targetCwd, n.hooks)).rejects.toThrow()
     expect(readFileSync(h.targetPath, 'utf8')).toBe('foreign existing bytes')
     expect(existsSync(h.sourcePath)).toBe(true)
+    expect(h.internals.backendPool.has(h.source.backend.key)).toBe(false)
+    expect(h.internals.backendKeysBySessionPath.has(h.sourcePath)).toBe(false)
+    expect(h.internals.sessionRemovalPaths.size).toBe(0)
     const changed = fixture({ persisted: true }), c = native(changed)
     writeFileSync(changed.sourcePath, changed.content.replace('s-1', 'other-id'))
     await expect(changed.bridge.deleteSession(changed.sourcePath, c.hooks)).rejects.toThrow('header changed')
     expect(c.captureSession).not.toHaveBeenCalled()
     expect(existsSync(changed.sourcePath)).toBe(true)
+  })
+  it.each(['', '\n', '\n{"entry":"多行🙂"}\r\n\n', '\n{"text":"tail"}'])('keeps the exact JSONL suffix %j', async suffix => {
+    const h = fixture({ persisted: true }), n = native(h)
+    const header = JSON.parse(h.content.split('\n')[0])
+    writeFileSync(h.sourcePath, JSON.stringify(header) + suffix)
+    await h.bridge.migrateSessionToProject(h.targetCwd, n.hooks)
+    expect(readFileSync(h.targetPath)).toEqual(Buffer.from(JSON.stringify({ ...header, cwd: h.targetCwd }) + suffix))
   })
   it('reports committed deletion even when non-atomic preference metadata fails afterwards', async () => {
     const h = fixture({ persisted: true }), n = native(h)
@@ -359,14 +371,25 @@ describe('AgentBridge migration with isolated session buckets and mocked SDK bou
     expect(existsSync(h.sourcePath)).toBe(false)
   })
 
-  it('does not publish or unlink when stop fails and the writer exit is unknown', async () => {
+  it('keeps the original writer through a rejected stop and releases it after actual close', async () => {
     const h = fixture({ persisted: true })
-    h.source.client.stop.mockRejectedValue(new Error('stop failed'))
-    await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('无法确认旧 Agent 已退出')
+    const started = deferred<void>(undefined)
+    h.source.client.stop.mockImplementation(async () => { started.resolve(); throw new Error('stop failed') })
+    vi.useFakeTimers()
+    const attempt = observe(h.bridge.migrateSessionToProject(h.targetCwd))
+    await started.promise
+    await vi.advanceTimersByTimeAsync(5_001)
+    expect(await attempt).toMatchObject({ ok: false, error: expect.objectContaining({ message: expect.stringContaining('Timed out') }) })
     unchanged(h)
     expect(existsSync(h.targetDir)).toBe(false)
     expect(h.source.backend.historyStopFailed).toBe(true)
     await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('重启 Pion')
+    h.source.child.exit()
+    h.source.child.close()
+    await expect(h.source.backend.historyStop!.promise).rejects.toThrow('stop failed')
+    expect(h.internals.backendPool.has(h.source.backend.key)).toBe(false)
+    expect(h.internals.backendKeysBySessionPath.size).toBe(0)
+    unchanged(h)
   })
 
   it.each(['exit', 'stdin', 'stdout', 'stderr'] as const)('times out with SDK stop settled but %s unconfirmed, preserving the source', async (missing) => {
@@ -393,13 +416,16 @@ describe('AgentBridge migration with isolated session buckets and mocked SDK bou
       await vi.advanceTimersByTimeAsync(1)
       const outcome = await result
       expect(outcome.ok).toBe(false)
-      if (!outcome.ok) expect(String(outcome.error)).toContain('无法确认旧 Agent 已退出')
+      if (!outcome.ok) expect(String(outcome.error)).toContain('Timed out')
       unchanged(h)
       expect(existsSync(h.targetDir)).toBe(false)
       expect(h.source.backend.historyStopFailed).toBe(true)
+      await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('重启 Pion')
       child.exit()
       child.close()
-      await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('重启 Pion')
+      await h.source.backend.historyStop!.promise
+      expect(h.internals.backendPool.size).toBe(0)
+      expect(h.internals.backendKeysBySessionPath.size).toBe(0)
       unchanged(h)
       expect(h.source.client.stop).toHaveBeenCalledOnce()
     } finally {
@@ -411,7 +437,7 @@ describe('AgentBridge migration with isolated session buckets and mocked SDK bou
     const h = fixture({ persisted: true })
     if (handle === 'null') h.source.client.process = null
     else Reflect.deleteProperty(h.source.client, 'process')
-    await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('无法确认旧 Agent 已退出')
+    await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toMatchObject({ closeUnknown: true })
     unchanged(h)
     expect(existsSync(h.targetDir)).toBe(false)
     expect(h.source.client.stop).not.toHaveBeenCalled()
@@ -434,7 +460,7 @@ describe('AgentBridge migration with isolated session buckets and mocked SDK bou
     vi.mocked(writeFile).mockRejectedValueOnce(Object.assign(new Error('staging already exists'), { code: 'EEXIST' }))
     await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('迁移未发布目标，源文件仍保留')
     expect(writeFile).toHaveBeenCalledExactlyOnceWith(
-      expect.stringMatching(/\.session-1\.jsonl\..+\.tmp$/), expect.any(String), { encoding: 'utf8', flag: 'wx' }
+      expect.stringMatching(/\.session-1\.jsonl\..+\.tmp$/), [expect.any(String), expect.any(Buffer)], { flag: 'wx' }
     )
     expect(h.source.client.stop).toHaveBeenCalledOnce()
     expect(h.source.child.exitCode).toBe(0)
@@ -480,6 +506,8 @@ describe('AgentBridge migration with isolated session buckets and mocked SDK bou
       child.close()
     })
     await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('会话已切换')
+    expect(h.internals.backendPool.size).toBe(0)
+    expect(h.internals.backendKeysBySessionPath.size).toBe(0)
     unchanged(h)
     expect(existsSync(h.targetDir)).toBe(false)
   })

@@ -37,7 +37,6 @@ struct MutationFence {
     target: QueueRemoveTarget,
     after_ticket: u64,
     method: Method,
-    require_absence: bool,
 }
 
 impl MutationFence {
@@ -49,10 +48,10 @@ impl MutationFence {
             && status.is_some_and(|(revision, present)| {
                 // An ahead-of-state push may predate settlement. For a send
                 // that might have dispatched, require the scoped read itself.
-                if self.method == Method::QueueSend && self.require_absence {
+                if self.method == Method::QueueSend {
                     revision == state_revision && !present
                 } else {
-                    revision >= state_revision && (!present || !self.require_absence)
+                    revision >= state_revision && !present
                 }
             })
     }
@@ -62,10 +61,6 @@ impl MutationFence {
 enum Outcome { Applied, Rejected, Unknown, NotSubmitted }
 
 impl Outcome {
-    fn requires_absence(self, _method: Method) -> bool {
-        self == Self::Applied
-    }
-
     fn notice(self, method: Method) -> &'static str {
         match (method == Method::QueueSend, self) {
             (true, Self::Applied) => "排队消息发送请求已接受",
@@ -90,7 +85,7 @@ fn mutation_receipt(method: Method, target: &QueueRemoveTarget, value: Option<&V
     let outcome = match (value["phase"].as_str(), value.as_object().map(|v| v.len()), value["errorCode"].as_str()) {
         (Some("removed"), Some(4), None) if method == Method::QueueRemove => Outcome::Applied,
         (Some("accepted"), Some(4), None) if method == Method::QueueSend => Outcome::Applied,
-        (Some("rejected"), Some(5), Some("scope-unverified" | "stale-owner" | "operation-pending" | "edit-recovery-pending")) => Outcome::Rejected,
+        (Some("rejected"), Some(5), Some("scope-unverified" | "stale-owner" | "operation-pending")) => Outcome::Rejected,
         (Some("unknown"), Some(5), Some("operation-unknown")) => Outcome::Unknown,
         _ => Outcome::Unknown,
     };
@@ -199,7 +194,7 @@ impl BackendChat {
             // The mutation receipt itself never updates the queue or retries.
             if outcome == Outcome::Applied {
                 self.queue_remove.fences.push(MutationFence { target, after_ticket: self.tickets.get(),
-                    method, require_absence: outcome.requires_absence(method) });
+                    method });
             }
             if refresh { self.refresh_state_now(); }
         }
@@ -207,7 +202,7 @@ impl BackendChat {
 
     pub(super) fn fence_edited_row(&mut self, target: QueueRemoveTarget) {
         self.queue_remove.fences.push(MutationFence { target, after_ticket: self.tickets.get(),
-            method: Method::QueueEdit, require_absence: true });
+            method: Method::QueueEdit });
     }
 
     pub(super) fn reconcile_queue_mutation(&mut self, ticket: u64, state_revision: u64) {
@@ -259,20 +254,15 @@ mod tests {
     fn only_applied_mutations_require_post_settlement_scoped_absence() {
         let target = target();
         let scope = target.scope.target.clone();
-        for (method, outcome, retained_reconciles) in [
-            (Method::QueueRemove, Outcome::Unknown, true), (Method::QueueRemove, Outcome::Applied, false),
-            (Method::QueueSend, Outcome::Rejected, true), (Method::QueueSend, Outcome::Applied, false),
-            (Method::QueueSend, Outcome::Unknown, true),
-        ] {
-            let fence = MutationFence { target: target.clone(), after_ticket: 12,
-                method, require_absence: outcome.requires_absence(method) };
+        for method in [Method::QueueRemove, Method::QueueSend, Method::QueueEdit] {
+            let fence = MutationFence { target: target.clone(), after_ticket: 12, method };
             assert!(!fence.reconciled(&scope, "backend-a", 12, 3, Some((3, false))));
             assert!(!fence.reconciled(&scope, "backend-b", 13, 3, Some((3, false))));
             assert!(!fence.reconciled(&scope, "backend-a", 13, 2, Some((3, false))));
             assert!(!fence.reconciled(&scope, "backend-a", 13, 3, None));
-            assert_eq!(fence.reconciled(&scope, "backend-a", 13, 3, Some((3, true))), retained_reconciles);
+            assert!(!fence.reconciled(&scope, "backend-a", 13, 3, Some((3, true))));
             assert!(fence.reconciled(&scope, "backend-a", 13, 3, Some((3, false))));
-            if method == Method::QueueSend && !retained_reconciles {
+            if method == Method::QueueSend {
                 assert!(!fence.reconciled(&scope, "backend-a", 13, 3, Some((4, false))));
             }
         }

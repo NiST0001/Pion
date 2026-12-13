@@ -133,13 +133,13 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
 
 /** Called with already duplicate-key-checked business args, not a second JSON parser. */
 export function parseNativeP4SessionsArgs(operation: string, args: unknown): NativeP4RevertArgs | NativeP4SessionsPatch | NativeP4SessionMutationArgs {
-  const id = (v: unknown, _max: number): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
+  const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
   const integer = (v: unknown, min: number): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= min
   const nextDraftRevisionFits = (v: unknown): boolean => typeof v === 'number' && integer(v, 0) && v < Number.MAX_SAFE_INTEGER
   if (operation === 'snapshot' || operation === 'forkPoints' || operation === 'revert.status') { object(args, []); return {} }
   if (operation === 'revert.prepare') {
     const p = object(args, ['entryId', 'expectedLeafId', 'selectionEpoch', 'selectionIntent', 'expectedDraftRevision'])
-    if (!id(p.entryId, 200) || !id(p.expectedLeafId, 200) || !integer(p.selectionEpoch, 1) || !integer(p.selectionIntent, 1)
+    if (!id(p.entryId) || !id(p.expectedLeafId) || !integer(p.selectionEpoch, 1) || !integer(p.selectionIntent, 1)
       || !nextDraftRevisionFits(p.expectedDraftRevision)) throw new Error('Invalid rewind prepare intent')
     return p as unknown as NativeP4RevertPrepare
   }
@@ -160,10 +160,10 @@ export function parseNativeP4SessionsArgs(operation: string, args: unknown): Nat
     const value = object(args, keys)
     if (![value.selectionEpoch, value.selectionIntent].every(n => typeof n === 'number' && Number.isSafeInteger(n) && n > 0)
       || value.confirmed !== true
-      || (operation === 'migrate' && (!id(value.destinationCwd, 16_000) || !value.destinationCwd.startsWith('/')))
-      || (operation === 'fork' && !id(value.entryId, 200))
-      || (optionalLeaf && value.expectedLeafId !== null && !id(value.expectedLeafId, 200))
-      || (operation === 'rename' && (!id(value.name, 120) || !value.name.trim() || /[\r\n]/.test(value.name)))) throw new Error('Invalid explicit session mutation intent')
+      || (operation === 'migrate' && (!id(value.destinationCwd) || !value.destinationCwd.startsWith('/')))
+      || (operation === 'fork' && !id(value.entryId))
+      || (optionalLeaf && value.expectedLeafId !== null && !id(value.expectedLeafId))
+      || (operation === 'rename' && (!id(value.name) || !value.name.trim() || /[\r\n]/.test(value.name)))) throw new Error('Invalid explicit session mutation intent')
     return value as unknown as NativeP4SessionMutationArgs
   }
   if (operation !== 'patch') throw new Error('Unsupported native sessions operation')

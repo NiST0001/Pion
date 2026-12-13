@@ -5,7 +5,7 @@
 use super::*;
 use crate::{
     glass_surface::{ChatGlassSurface, GlassSurface},
-    panel::{Control, PanelDraw, PanelEdit},
+    panel::{Control, PanelEdit},
     ui_material::{UiLight, UiLightShape},
 };
 use std::{path::Path, sync::mpsc, time::Duration};
@@ -62,8 +62,8 @@ fn swiftshader_renderer() -> (wgpu::Instance, Renderer) {
         desired_maximum_frame_latency: 2, alpha_mode: wgpu::CompositeAlphaMode::Opaque,
         view_formats: vec![],
     };
-    let renderer = pollster::block_on(Renderer::initialize(None, device, queue, config,
-        RenderOptions { glass_reflections: false, ..Default::default() }, false, errors, loss, false,
+    let renderer = pollster::block_on(Renderer::initialize(device, queue, config,
+        RenderOptions { glass_reflections: false, ..Default::default() }, false, errors, loss,
         info, false)).expect("production transmission renderer");
     (instance, renderer)
 }
@@ -343,9 +343,8 @@ fn composer_callback_matches_pristine_wallpaper_through_path() {
     let target = frame_texture(&device, "composer test target", SIZE, DISPLAY,
         Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING | Usage::COPY_SRC | Usage::COPY_DST);
     let view = target.create_view(&Default::default());
-    let panel = PanelDraw::default();
     let ordinary = |r: &mut Renderer| {
-        r.render_into(false, &panel, 1.0, false, &target, &view).unwrap();
+        r.render_into(false, false, &view).unwrap();
         assert!(r.transcript_planes().is_none(), "ordinary frame retained transcript planes");
         read_frame(r, &target)
     };
@@ -358,7 +357,7 @@ fn composer_callback_matches_pristine_wallpaper_through_path() {
     let strokes = || [(&shadow, None), (&ink, None)];
     let through_callback = |r: &mut Renderer| {
         let mut calls = 0;
-        r.render_into_with_transcript(false, &panel, 1.0, false, &target, &view, RECT, |encoder, source| {
+        r.render_into_with_transcript(false, false, &target, &view, RECT, |encoder, source| {
             calls += 1;
             assert_eq!((source.texture().width(), source.texture().height()), SIZE);
             assert_eq!(source.texture().format(), BACKGROUND_FORMAT);
@@ -478,7 +477,6 @@ fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
         label: None, source: wgpu::ShaderSource::Wgsl(PAINT.into()),
     });
     let ink = pipeline(&r.device, &shader, "fill_atlas_ink", BACKGROUND_FORMAT, Some(wgpu::BlendState::ALPHA_BLENDING));
-    let panel = PanelDraw::default();
     let at = |x, y| x + y * SIZE.0 as usize;
     let under_bar = [at(14, 3), at(14, 10), at(14, 16)];
     let donor = at(14, 22);
@@ -502,7 +500,7 @@ fn topbar_local_crop_full_height_preserves_the_composer_and_popup_slots() {
         assert!(r.admits_topbar_transcript_source(bar, None));
         let draw = |r: &mut Renderer, upper| {
             let mut calls = 0;
-            r.render_into_with_glass_sources(false, &panel, 1., false, &target, &view,
+            r.render_into_with_glass_sources(false, false, &target, &view,
                 (owner==0).then_some(lower),upper,(owner!=0).then_some((lower,owner)),
                 |encoder, source, band| {
                     calls += 1;
@@ -584,15 +582,14 @@ fn topbar_frost_pixels(options: RenderOptions) {
         label: None, source: wgpu::ShaderSource::Wgsl(PAINT.into()),
     });
     let ink = pipeline(&r.device, &shader, "fill_frost_atlas_ink", BACKGROUND_FORMAT, Some(wgpu::BlendState::ALPHA_BLENDING));
-    let panel = PanelDraw::default();
     let ordinary = |r: &mut Renderer| {
-        r.render_into(false, &panel, 1., false, &target, &view).unwrap();
+        r.render_into(false, false, &view).unwrap();
         assert!(!r.had_transcript_source() && r.transcript_planes().is_none());
         read_frame(r, &target)
     };
     let draw = |r: &mut Renderer, lower_source: Option<([u32; 4], u32)>, upper_source: Option<[u32; 4]>| {
         let mut calls = 0;
-        r.render_into_with_glass_sources(false, &panel, 1., false, &target, &view,
+        r.render_into_with_glass_sources(false, false, &target, &view,
             lower_source.filter(|(_,owner)|*owner==0).map(|(rect,_)|rect),upper_source,
             lower_source.filter(|(_,owner)|*owner!=0),|encoder,source,band| {
                 calls += 1;
@@ -717,7 +714,6 @@ fn check_foreground_replay(glass_reflections: bool) {
     });
     let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
     let ink = pipeline(&device, &shader, "fill_ink", BACKGROUND_FORMAT, blend);
-    let panel = PanelDraw::default();
     let at = |x: u32, y: u32| (x + y * SIZE.0) as usize;
     let full = at(54, 37);
     let edge = at(38, 37); // Two of four Screen AA taps own the popup; center stays lower.
@@ -725,7 +721,7 @@ fn check_foreground_replay(glass_reflections: bool) {
     let peer = at(79, 41);
     let spread = at(52, 42);
     let ordinary = |r: &mut Renderer| {
-        r.render_into(false, &panel, 1.0, false, &target, &view).unwrap();
+        r.render_into(false, false, &view).unwrap();
         assert!(r.transcript_planes().is_none());
         read_frame(r, &target)
     };
@@ -734,7 +730,7 @@ fn check_foreground_replay(glass_reflections: bool) {
         size:256,usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::MAP_READ,mapped_at_creation:false});
     let replay_as = |r: &mut Renderer, owner: u32, frost: bool| {
         let mut calls = 0;
-        r.render_into_with_glass_sources(false,&panel,1.,false,&target,&view,
+        r.render_into_with_glass_sources(false,false,&target,&view,
             (owner==0).then_some(RECT),None,(owner!=0).then_some((RECT,owner)),|encoder,source,_band| {
                 calls+=1;
                 encoder.copy_texture_to_buffer(wgpu::TexelCopyTextureInfo {origin:wgpu::Origin3d {x:54,y:37,z:0},
@@ -762,7 +758,7 @@ fn check_foreground_replay(glass_reflections: bool) {
     // A foreground source may cross the Topbar: its independent binding keeps
     // ownership and sampling separate from the other two replay bands.
     let mut overlap_calls = 0;
-    r.render_into_with_glass_replay(false, &panel, 1.0, false, &target, &view,
+    r.render_into_with_glass_replay(false, false, &target, &view,
         [5, 0, RECT[2], RECT[3]], id, |_, _| { overlap_calls += 1; Ok(()) }).unwrap();
     assert_eq!(overlap_calls, 1);
     let background = ordinary(&mut r);
@@ -786,6 +782,19 @@ fn check_foreground_replay(glass_reflections: bool) {
         same_frame("same-source reflection restore",&frosted,&replay(&mut r,true));
     }
     same_frame("retire popup replay", &background, &ordinary(&mut r));
+
+    // The return-to-bottom control floats over transcript ink and raised
+    // content. Only the circle may replace the sharp copy of that ink.
+    let button = patch(surface(32., 15., 44., 44., 22.));
+    r.set_oneiron_layout_glass_body_scoped(&peers, &[(lower, 0.36, true), (button, 0.62, false)], &[], &[]).unwrap();
+    assert_eq!(r.foreground_transcript_owner(2), Some(id));
+    let base = ordinary(&mut r);
+    let round = replay(&mut r, true);
+    assert!(round[spread].rgb()[1] > base[spread].rgb()[1] + 0.01);
+    let corner = at(32, 23); // Diagonal ink inside the box but outside the circle.
+    assert_eq!(round[corner], base[corner]);
+    check_replay_mask(&r, &target, &view, id, &round, [(corner, 0.), (full, 1.), (at(42, 42), 1.), (peer, 0.)]);
+    r.set_oneiron_layout_glass(&peers, &[(lower, 0.36), (upper, 0.62)], &[]).unwrap();
 
     edit(&mut r, Control::BackgroundBlur, 0.0);
     let clear_background=ordinary(&mut r);
@@ -902,7 +911,7 @@ fn raised_transmits_each_clipped_base_optical_seat() {
     let raised = (ChatGlassSurface { surface: pane, clip: [16.0, 12.0, 80.0, 56.0] }, 0.36);
     let mut render = |bases: &[ChatGlassSurface], raised: &[(ChatGlassSurface, f32)]| {
         r.set_oneiron_layout_glass(bases, raised, &[]).unwrap();
-        r.render_into(false, &PanelDraw::default(), 1.0, false, &target, &view).unwrap();
+        r.render_into(false, false, &view).unwrap();
         read_frame(&r, &target)
     };
     let (inside, outside) = ((33 * SIZE.0 + 44) as usize, (33 * SIZE.0 + 68) as usize);
@@ -948,7 +957,7 @@ fn transcript_raised_keeps_optical_donor_under_live_composer_owner() {
         Usage::RENDER_ATTACHMENT | Usage::COPY_SRC);
     let view = target.create_view(&Default::default());
     let draw = |r: &mut Renderer| {
-        r.render_into(false, &PanelDraw::default(), 1.0, false, &target, &view).unwrap();
+        r.render_into(false, false, &view).unwrap();
         read_frame(r, &target)
     };
     let at = |x, y| (y * SIZE.0 + x) as usize;

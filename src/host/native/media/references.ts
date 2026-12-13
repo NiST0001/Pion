@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import type { CommandChunk, CommandResult, CommandSpec } from '../../../main/command-runner'
 import { NativeSystemHelperRunner } from '../system/helper-runner'
 import {
-  isNativeReferencePath, parseNativeReferenceParams,
+  isNativeReferencePath, validateNativeReferenceParams,
   type NativeReferenceResponse
 } from '../../../shared/desktop-protocol/native-references'
 
@@ -49,9 +49,9 @@ export class NativeReferenceService {
       throw error
     }
   }
-  list(owner: object, raw: unknown, guard: () => void): Promise<NativeReferenceResponse> {
+  list(owner: object, input: unknown, guard: () => void): Promise<NativeReferenceResponse> {
     this.check(owner, guard)
-    const params = parseNativeReferenceParams('references.list', raw)
+    const params = validateNativeReferenceParams('references.list', input)
     const { target, query, limit } = params
     if (!isAbsolute(target.cwd) || resolve(target.cwd) !== target.cwd
       || (target.sessionPath !== null && (!isAbsolute(target.sessionPath) || resolve(target.sessionPath) !== target.sessionPath))) rejected()
@@ -65,7 +65,7 @@ export class NativeReferenceService {
         result = await this.runner.run(`native-references-${randomUUID()}`, {
           executable: 'git', args: ['-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
             'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
-          cwd: target.cwd, timeoutMs: 0,
+          cwd: target.cwd,
           env: { GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined, GIT_COMMON_DIR: undefined,
             GIT_CONFIG: undefined, GIT_CONFIG_COUNT: '0', GIT_CONFIG_PARAMETERS: undefined,
             GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',

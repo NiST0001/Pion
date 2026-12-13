@@ -3903,6 +3903,7 @@ dependencies = [
  "gpui-pre-wgpu",
  "image",
  "libc",
+ "libloading",
  "pion-raytrace-lab",
  "pion-ui",
  "pollster",
@@ -3918,12 +3919,8 @@ name = "pion-raytrace-lab"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "cosmic-text",
  "pion-ui",
  "pollster",
- "raw-window-handle",
- "wayland-client",
- "wayland-protocols",
  "wgpu",
 ]
 

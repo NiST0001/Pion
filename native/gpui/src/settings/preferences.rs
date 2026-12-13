@@ -80,6 +80,14 @@ struct Editor {
     _subscription: Subscription,
 }
 
+/// Host-owned editors share the Appearance viewport in both workspace modes.
+#[derive(Clone)]
+pub struct AppearanceExtras {
+    pub wallpaper: gpui::AnyView,
+    pub graphics: Option<gpui::AnyView>,
+    pub scroll: gpui::ScrollHandle,
+}
+
 pub struct PreferencesPanel {
     page: PreferencesPage,
     palette: NativePalette,
@@ -101,7 +109,7 @@ pub struct PreferencesPanel {
     focus: [FocusHandle; 3],
     expanded_releases: Vec<String>,
     compact_confirmation: bool,
-    appearance_extra: Option<Rc<dyn Fn() -> gpui::AnyElement>>,
+    appearance_extra: Option<AppearanceExtras>,
     preview_about: Option<(String, String)>,
 }
 impl EventEmitter<BusinessRequest> for PreferencesPanel {}
@@ -178,13 +186,8 @@ impl PreferencesPanel {
             preview_about: None,
         }
     }
-    /// Compose the existing wallpaper Entity inside this page's single scroller.
-    pub fn set_appearance_extra(
-        &mut self,
-        factory: Option<Rc<dyn Fn() -> gpui::AnyElement>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.appearance_extra = factory;
+    pub fn set_appearance_extra(&mut self, editors: AppearanceExtras, cx: &mut Context<Self>) {
+        self.appearance_extra = Some(editors);
         cx.notify();
     }
     /// Static build metadata only. Preview remains inactive and never emits business reads/writes.

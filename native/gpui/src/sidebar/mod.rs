@@ -243,6 +243,7 @@ impl SidebarView {
 
     /// Publish a stable read-only directory and exact-worktree organizer snapshots.
     /// The active host retains its own list, draft, and mutation authority.
+    #[cfg(test)]
     pub(crate) fn set_project_catalog(&mut self, catalog: &crate::project_catalog::ProjectCatalog,
         organizations: &std::collections::BTreeMap<String, organizer::SidebarOrganizerProjection>,
     ) -> bool {
@@ -761,20 +762,21 @@ impl Render for SidebarView {
             if let Some(group) = group {
                 choices = choices.child(div().relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
                     .w_full().flex_shrink_0().pt(px(if visible_index == 0 { 4. } else { 18. })).pb(px(6.)).pl(px(14.))
-                    .text_size(px(12.)).text_color(rgb(if forced { 0xffffff } else { 0xa69f95 }))
+                    .text_size(px(14.)).font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(if forced { 0xffffff } else { 0xc6baac }))
                     .opacity(pose.opacity).child(group));
             }
             let selected = index == section;
             let enabled = show_settings && self.running && pose.opacity > 0. && !self.panel_open;
-            let ink = rgb(if forced || selected { 0xffffff } else { 0xd7d1c7 });
+            let palette = if forced { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::TerracottaDark };
+            let ink = rgb(if selected { palette.selection_ink() } else { palette.colors().text });
             let id: gpui::ElementId = ("settings-section", index).into();
             let button = Button::new(id.clone()).relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
-                .w_full().min_w(px(0.)).h(px(46.0)).flex_shrink_0().px(px(14.0)).rounded(px(7.))
+                .w_full().min_w(px(0.)).h(px(42.)).flex_shrink_0().px(px(14.)).rounded(px(11.))
                 .border_0().justify_start().text_size(px(17.)).text_color(ink)
                 .opacity(pose.opacity).whitespace_nowrap().overflow_hidden()
                 .when(selected, |b| b.font_weight(gpui::FontWeight::SEMIBOLD))
                 .disabled(!enabled).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)));
-            let palette = if forced { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::TerracottaDark };
             choices = choices.child(crate::p4_models::panel_style::panel_feedback(
                 button, id, u64::from(show_settings), enabled, selected, palette, window, cx,
             )
@@ -783,7 +785,8 @@ impl Render for SidebarView {
                     if this.panel_open || (this.motion.mode() != SidebarMode::Settings && this.motion.destination() != SidebarMode::Settings) { return; }
                     this.shared.borrow_mut().settings_section_request = Some(index);
                     cx.notify(); window.refresh();
-                })).child(title));
+                })).child(div().flex_1().min_w_0().truncate().text_left().child(title))
+                .when(selected, |b| b.child(div().flex_none().text_size(px(18.)).child("›"))));
         }
         let settings = scroll_region("sidebar-settings-scroll", SidebarMode::Settings, &self.settings_scroll, choices);
         let pending = self.render_pending(layout, height, cx);

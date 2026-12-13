@@ -66,20 +66,17 @@ export class ProjectStore {
     }
   }
 
-  /** Native transaction receipt over the actual loaded Store membership. No SDK
-   * or new configuration root; queued changes retire the captured transaction. */
-  async captureNativeMembership(cwd: string, assertCurrent: () => void): Promise<() => void> {
-    await this.list()
-    assertCurrent()
-    const records = this.cache, mutations = this.mutations
-    if (this.closed || !records?.some(project => project.cwd === cwd)) throw new Error('Registered project membership required')
+  /** One committed membership snapshot per operation. Writes replace the array;
+   * even a queued mutation retires the captured transaction. */
+  async captureNativeProjects(assertCurrent: () => void) {
+    const records = await this.read(() => this.readRecords())
+    const mutations = this.mutations
     const guard = () => {
       assertCurrent()
-      if (this.closed || this.cache !== records || this.mutations !== mutations
-        || !records.some(project => project.cwd === cwd)) throw new Error('Native project membership retired')
+      if (this.closed || this.cache !== records || this.mutations !== mutations) throw new Error('Native project membership retired')
     }
     guard()
-    return guard
+    return { projects: copyProjects(records), guard }
   }
 
   list(): Promise<ProjectMeta[]> {

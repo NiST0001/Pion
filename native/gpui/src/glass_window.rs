@@ -5,13 +5,14 @@ use gpui::{prelude::*, div, px, size, App, Bounds, Context, Entity, FocusHandle,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     Size, Window, WindowBounds, WindowOptions, WindowingModes};
 use gpui_wgpu::{DeviceErrorState, wgpu};
-use pion_raytrace_lab::{appearance::SettingsSnapshot, glass_surface::{ChatGlassSurface, GlassSurface}, panel::{Control, Panel, PanelEdit, PanelKey},
+use pion_raytrace_lab::{appearance::SettingsSnapshot, glass_surface::{ChatGlassSurface, GlassSurface}, panel::{Control, PanelEdit},
     preferences::Preferences, renderer::{RenderOptions, Renderer}};
 use pion_ui::effects::motion::MotionClock;
 #[path = "clipboard_attachment.rs"]
 pub(crate) mod clipboard_attachment;
 mod frame_clock;
 mod graphics_frame;
+mod graphics_settings;
 mod history_bottom_style;
 mod oneiron_home;
 mod page_motion;
@@ -101,12 +102,11 @@ struct GraphicsState {
     reported_frame: bool,
     startup_probe: Option<Instant>,
     started: Instant,
-    scroll_last: Option<Instant>,
     clock: MotionClock,
     preferences: Preferences,
     options: RenderOptions,
     lights_need_prepaint: bool,
-    panel: Panel,
+    slider: Option<graphics_settings::Drag>,
     ui_store: Store,
     ui_store_ready: bool,
     ui_save_error: Option<String>,
@@ -198,9 +198,8 @@ impl GraphicsState {
         self.finish_reflections();
     }
     fn cancel_panel(&mut self) {
-        let _ = self.panel.cancel_drag();
+        self.slider = None;
         self.finish_panel_drag(false);
-        self.scroll_last = None;
     }
     fn fail(&mut self, error: String) {
         self.content_glass.borrow_mut().retire();
@@ -265,10 +264,6 @@ fn is_chat_mode_press(event: &KeyDownEvent) -> bool {
     !event.is_held && !event.prefer_character_input && is_chat_mode_chord(&event.keystroke)
 }
 
-fn is_held_panel_activation(event: &KeyDownEvent) -> bool {
-    event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space")
-}
-
 fn init_workspace_keys(cx: &mut App) {
     cx.bind_keys(workspace_tab_bindings());
     // GPUI's no-focus dispatch starts above the workspace. Bridge that
@@ -276,6 +271,19 @@ fn init_workspace_keys(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
         // This legacy bridge has no repeat bit. Never admit a mode switch here.
         if is_chat_mode_chord(&event.keystroke) { return; }
+        // Textarea's vertical movement is bound before raw capture. Consume only
+        // an actual history step; otherwise keep the ordinary cursor movement.
+        let key = &event.keystroke;
+        if matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified() && !key.modifiers.shift
+            && !key.modifiers.function && event.input_preference != gpui::InputPreference::CharacterInput
+            && !event.context_stack.iter().any(|c| c.contains("PionSlashActive"))
+            && let Some(root) = RootView::for_window(window, cx)
+            && root.update(cx, |root, cx| root.history_bottom_allowed(window, cx)
+                && root.content.update(cx, |view, cx| view.recall_input(key.key == "up", window, cx))) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let outside = !event.context_stack.iter().any(|context| context.contains(WORKSPACE_KEYS));
         if !outside || (window.focused(cx).is_some() && event.keystroke.key != "f12") { return; }
         if let Some(root) = RootView::for_window(window, cx) {
@@ -295,6 +303,7 @@ pub(super) struct RootView {
     topbar: Entity<TopbarView>,
     dock: DockHandle,
     graphics: Graphics,
+    graphics_settings: Entity<graphics_settings::GraphicsSettings>,
     panel_focus: FocusHandle,
     panel_search_focus: Option<(ModelSearch, FocusHandle)>,
     divider_focus: BTreeMap<u8, FocusHandle>,
@@ -337,7 +346,6 @@ impl DividerGrab {
     }
 }
 
-fn position(p: Point<gpui::Pixels>) -> [f32; 2] { [p.x.into(), p.y.into()] }
 impl RootView {
     pub(super) fn terminal_pane(&self) -> Entity<crate::terminal_pane::TerminalPane> { self.terminal.clone() }
     fn for_window(window: &Window, cx: &App) -> Option<Entity<Self>> {
@@ -358,7 +366,7 @@ impl RootView {
         {
             let graphics = self.graphics.borrow();
             let picker = graphics.picker.borrow();
-            if graphics.closing || graphics.panel.is_open() || picker.is_busy() || picker.closing() { return false; }
+            if graphics.closing || picker.is_busy() || picker.closing() { return false; }
         }
         !self.dock.resizing() && !cx.has_active_drag() && self.project_modal.is_none()
             && !self.sidebar.read(cx).project_dialog_open()
@@ -378,7 +386,7 @@ impl RootView {
     pub(super) fn project_action_blocked(owner:&Entity<SidebarView>, window:&mut Window, cx:&mut App, admit:bool) -> bool {
         let Some(root)=Self::for_window(window,cx) else { return true; };
         root.update(cx, |root,cx| root.sidebar!=*owner || root.settings_open || root.context_page.is_some() || root.project_modal.is_some() || root.graphics.borrow().closing
-            || root.graphics.borrow().panel.is_open() || root.dock.resizing() || cx.has_active_drag()
+            || root.dock.resizing() || cx.has_active_drag()
             || !window.is_visible() || !window.is_window_active() || gpui_base::active_focus_trap(window,cx).is_some()
             || root.content.update(cx,|view,cx| view.navigation_blocked(window,cx,admit)))
     }
@@ -433,7 +441,8 @@ impl RootView {
         // normal traversal; Tab from Settings enters its page controls.
         let bar = self.topbar.read(cx);
         (window.focused(cx).is_none() || self.panel_focus.is_focused(window) || bar.owns_navigation_focus(window))
-            && (!self.settings_open || !bar.settings_button_focused(window))
+            && (!self.settings_open || !(bar.settings_button_focused(window)
+                || self.panel_focus.is_focused(window) && self.graphics_settings.read(cx).shortcut_open()))
     }
 
     fn tab_input_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
@@ -445,7 +454,7 @@ impl RootView {
     }
 
     fn topbar_navigation_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
-        self.graphics.borrow().panel.is_open() || self.dock.resizing() || self.sidebar.read(cx).row_menu_open()
+        self.dock.resizing() || self.sidebar.read(cx).row_menu_open()
             || self.graphics.borrow().sidebar.borrow().request_chat.is_some()
             || self.tab_input_blocked(window, cx, admit)
             || self.terminal.update(cx, |pane, cx| gpui::EntityInputHandler::marked_text_range(pane, window, cx).is_some())
@@ -484,7 +493,13 @@ impl RootView {
         self.settings_open = settings;
         self.sidebar.update(cx, |view, cx| view.set_settings(settings, window, cx));
         if settings { self.graphics.borrow().sidebar.borrow_mut().section = 0; }
-        else if self.panel_focus.contains_focused(window, cx) && !self.topbar.read(cx).owns_navigation_focus(window) { window.blur(cx); }
+        else {
+            self.graphics.borrow_mut().cancel_panel();
+            let allowed = self.backend_input_allowed(window, cx);
+            restore_f12_search_focus(&self.panel_focus, &mut self.panel_search_focus, window, cx,
+                |window, cx| allowed.then(|| self.content.read(cx).model_search_focus(window, cx)).flatten());
+            if self.panel_focus.contains_focused(window, cx) && !self.topbar.read(cx).owns_navigation_focus(window) { window.blur(cx); }
+        }
         cx.notify();
     }
 
@@ -508,7 +523,7 @@ impl RootView {
     }
 
     fn open_new_draft(&mut self, intent: &NewDraftIntent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open || self.graphics.borrow().panel.is_open() || self.dock.resizing()
+        if self.settings_open || self.dock.resizing()
             || self.tab_input_blocked(window, cx, false)
             || self.sidebar.read(cx).bot_target()
             || self.sidebar.read(cx).active_session().as_deref() != Some(intent.route.as_str())
@@ -533,6 +548,7 @@ impl RootView {
     fn backend_owner_visible(&self, window: &Window, cx: &App) -> bool {
         window.is_visible() && !self.graphics.borrow().closing && !self.sidebar.read(cx).bot_target()
             && (self.chat_pane_visible(window) || self.settings_open
+                || self.dock_page_exposed(TabId::Status, window)
                 || self.dock_page_exposed(TabId::Review, window) || self.dock_page_exposed(TabId::GitTree, window))
     }
 
@@ -547,7 +563,7 @@ impl RootView {
             && gpui_base::active_focus_trap(window, cx).is_none() && {
                 let g = self.graphics.borrow();
                 let picker = g.picker.borrow();
-                !g.closing && !g.panel.is_open() && !picker.is_busy() && !picker.closing()
+                !g.closing && !picker.is_busy() && !picker.closing()
             }
     }
 
@@ -626,12 +642,16 @@ impl RootView {
         let review = self.dock_page_exposed(TabId::Review, window);
         let history = self.dock_page_exposed(TabId::GitTree, window);
         let dock = (review || history).then_some((review, history));
+        let refresh_git = dock.is_some() && allowed && !self.workbench_child_open(cx);
         if let Some(backend) = &mut self.backend {
             if !clone { backend.retire_clone_drawer(cx); }
             backend.set_workbench_destination(destination, cx);
             if let Some(view) = backend.workbench() { view.update(cx, |view, cx| view.set_dock_git(dock, cx)); }
             backend.set_workbench_input_enabled(allowed, cx);
             backend.sync_workbench(presented, cx);
+            if dock.is_some() && let Some(view) = backend.workbench() {
+                view.read(cx).git().update(cx, |pane, cx| pane.refresh_visible(refresh_git, Instant::now(), cx));
+            }
         }
     }
 
@@ -713,6 +733,12 @@ impl RootView {
                 sidebar.settings_section_request = Some(crate::sidebar::destination_section(page));
                 window.refresh();
             }
+            CommandPane::Fork(path) => {
+                if self.set_context_page(Some(Destination::Organizer), window, cx)
+                    && let Some(view) = self.backend.as_ref().and_then(|b| b.workbench()) {
+                    view.update(cx, |view, cx| view.select_organizer_session(&path, cx));
+                }
+            }
             CommandPane::Trust => {
                 // The existing chat panel owns trust display and approval.
                 if let Some(backend) = &mut self.backend { backend.open_slash_trust(); }
@@ -739,7 +765,7 @@ impl RootView {
     }
 
     fn backend_media_visible(&self, window: &Window, cx: &App) -> bool {
-        self.context_page.is_none() && self.backend_visible(window, cx) && !self.graphics.borrow().panel.is_open()
+        self.context_page.is_none() && self.backend_visible(window, cx)
             && !self.dock.resizing() && !cx.has_active_drag() && !self.sidebar.read(cx).project_dialog_open()
             && self.graphics.borrow().sidebar.borrow().request_chat.is_none()
     }
@@ -783,7 +809,6 @@ impl RootView {
     fn history_bottom_control(&mut self, window: &mut Window, cx: &mut App,
         root: gpui::WeakEntity<Self>, palette: crate::theme::NativePalette,
     ) -> Option<gpui::AnyElement> {
-        self.graphics.borrow().history_bottom_glass.set(None);
         if !self.history_bottom_allowed(window, cx) {
             self.history_bottom_hover = None;
             if let Some(backend) = &mut self.backend { backend.retire_history_bottom(false, &self.content, cx); }
@@ -870,7 +895,7 @@ impl RootView {
     }
 
     fn can_dock(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
-        !self.settings_open && !self.graphics.borrow().panel.is_open() && !self.tab_input_blocked(window,cx,admit)
+        !self.settings_open && !self.tab_input_blocked(window,cx,admit)
     }
 
     pub(super) fn start_divider(&mut self, path: u8, focus: &FocusHandle, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -959,7 +984,7 @@ impl RootView {
         // Without a focus target GPUI sends raw down/up to its synthetic root,
         // and the global keystroke observer has no repeat bit. Use the existing
         // unstyled workspace handle only in the genuinely vacant, eligible case.
-        if window.focused(cx).is_none() && !self.graphics.borrow().panel.is_open()
+        if window.focused(cx).is_none()
             && self.content.read(cx).workspace_focus_available() && !self.tab_input_blocked(window, cx, false) {
             window.focus(&self.panel_focus, cx);
         }
@@ -967,7 +992,7 @@ impl RootView {
 
     fn chat_mode_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !is_chat_mode_press(event) { return; }
-        if self.settings_open || self.graphics.borrow().panel.is_open() || self.dock.resizing()
+        if self.settings_open || self.dock.resizing()
             || self.graphics.borrow().sidebar.borrow().settings_request == Some(true)
             || self.tab_input_blocked(window, cx, true) { return; }
         // Sidebar owns the Settings-flight exclusion and flips the latest chat target.
@@ -1024,17 +1049,7 @@ impl RootView {
             || gpui_base::active_focus_trap(window, cx).is_some() { return false; }
         let graphics = self.graphics.borrow();
         let picker = graphics.picker.borrow();
-        !graphics.panel.is_open() && !picker.is_busy() && !picker.closing()
-    }
-
-    fn set_f12_content_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.content.update(cx, |view, cx| view.set_panel_open(open, window, cx));
-        if open { window.focus(&self.panel_focus, cx); }
-        else {
-            let allowed = self.backend_input_allowed(window, cx);
-            restore_f12_search_focus(&self.panel_focus, &mut self.panel_search_focus, window, cx,
-                |window, cx| allowed.then(|| self.content.read(cx).model_search_focus(window, cx)).flatten());
-        }
+        !picker.is_busy() && !picker.closing()
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1054,190 +1069,130 @@ impl RootView {
         }
         if f12 {
             cx.stop_propagation();
-            let opening = {
-                let graphics = self.graphics.borrow();
-                if event.is_held || graphics.closing { return; }
-                !graphics.panel.is_open()
-            };
-            if opening {
+            if event.is_held || self.topbar_navigation_blocked(window, cx, true) { return; }
+            let appearance = crate::sidebar::destination_section(Destination::Appearance);
+            if self.settings_open && self.graphics.borrow().sidebar.borrow().section == appearance && self.graphics_settings.read(cx).shortcut_open() {
+                self.set_settings_page(false, window, cx);
+            } else {
                 self.panel_search_focus = self.content.read(cx).model_search_focus(window, cx)
                     .filter(|(_, focus)| focus.is_focused(window));
+                self.set_settings_page(true, window, cx);
+                self.graphics.borrow().sidebar.borrow_mut().section = appearance;
+                self.graphics_settings.update(cx, |view, cx| view.reveal(cx));
+                window.focus(&self.panel_focus, cx);
             }
-            self.close_press = None;
-            self.cancel_divider();
-            self.topbar.update(cx, |view, cx| { view.cancel_gesture(); cx.notify(); });
-            let open = {
-                let mut g = self.graphics.borrow_mut(); g.cancel_panel();
-                let edit = g.panel.toggle(); g.apply(edit); g.panel.is_open()
-            };
-            if open {
-                if let Some(backend) = &mut self.backend {
-                    backend.set_auth_surface(false, cx);
-                    backend.set_workbench_input_enabled(false, cx);
-                }
-                self.sidebar.update(cx, |view, _| view.suspend_scroll());
-            }
-            self.set_f12_content_open(open, window, cx);
-            cx.stop_propagation(); cx.notify(); return;
+            window.refresh();
+            return;
         }
-        let mut g = self.graphics.borrow_mut();
-        if !g.panel.is_open() {
-            if gpui_base::active_focus_trap(window, cx).is_some() { return; }
-            drop(g);
-            if self.settings_open && key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input {
-                if !self.topbar_navigation_blocked(window, cx, !event.is_held) {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    if !event.is_held { self.set_settings_page(false, window, cx); }
-                }
-                return;
+        if self.graphics.borrow().slider.is_some() {
+            if key == "escape" || key == "tab" {
+                self.graphics.borrow_mut().cancel_panel();
+                window.refresh();
             }
-            if self.context_page.is_some() {
-                if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.is_held && !event.prefer_character_input
-                    && self.set_context_page(None, window, cx)
-                { cx.stop_propagation(); }
-                return;
-            }
-            if self.dock.resizing() {
-                if key=="escape" { self.cancel_divider(); cx.notify(); window.refresh(); }
-                cx.stop_propagation(); return;
-            }
-            if self.content.update(cx, |view, cx| view.model_search_key(event, window, cx)) { return; }
-            if matches!(key, "up" | "down" | "enter" | "tab" | "escape")
-                && self.content.update(cx, |view, cx| view.slash_key(event, window, cx)) { return; }
-            if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input
-                && !event.is_held && self.resume_drawer_allowed(window, cx)
-                && (self.content.read(cx).owns_text_focus(window, cx)
-                    || window.context_stack().iter().any(|context| context.contains(crate::backend_interactions::RESUME_KEYS)))
-                && self.content.read(cx).command_drawer_current(window, cx)
-                && !self.content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
-                && self.backend.as_mut().is_some_and(|backend| backend.cancel_resume_drawer(&self.content, window, cx)) {
+            if key != "tab" { cx.stop_propagation(); return; }
+        }
+        if gpui_base::active_focus_trap(window, cx).is_some() { return; }
+        if key == "escape" && self.graphics_settings.read(cx).picking() { return; }
+        if key == "tab" && !mods.modified() && !mods.shift && !mods.function && self.panel_focus.is_focused(window)
+            && self.settings_open && self.graphics_settings.read(cx).shortcut_open() {
+            let focus = self.graphics_settings.read(cx).target_focus().clone();
+            window.focus(&focus, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
+        if self.settings_open && key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input {
+            if !self.topbar_navigation_blocked(window, cx, !event.is_held) {
                 window.prevent_default();
                 cx.stop_propagation();
-                cx.notify();
-                return;
+                if !event.is_held { self.set_settings_page(false, window, cx); }
             }
-            if is_chat_mode_chord(&event.keystroke) {
-                self.chat_mode_key(event, window, cx);
-                return;
-            }
-            if self.sidebar.read(cx).project_input_focused(window,cx) { return; }
-            if window.focused(cx).is_some() && window.context_stack().iter().any(|c| c.contains(dock_view::DOCK_CONTROL_KEYS)) && key=="tab" {
-                if !mods.modified() && !mods.function { if mods.shift { window.focus_prev(cx); } else { window.focus_next(cx); } cx.stop_propagation(); }
-                return;
-            }
-            if mods.alt && mods.shift && !mods.platform && !mods.control && !mods.function && !event.is_held && !event.prefer_character_input {
-                let edge=match key { "left"=>Some(Edge::Left), "right"=>Some(Edge::Right), "up"=>Some(Edge::Top), "down"=>Some(Edge::Bottom), _=>None };
-                if let Some(edge)=edge && !self.content.read(cx).owns_text_focus(window,cx) && self.can_dock(window,cx,true)
-                    && self.dock.split_selected(edge) {
-                    self.sync_chat_page(window, cx);
-                    cx.stop_propagation(); cx.notify(); window.refresh(); return;
-                }
-            }
-            if event.prefer_character_input || !self.owns_tab_keys(window, cx) { return; }
-            let tab = workspace_tab_press(&event.keystroke, window)
-                && !self.content.read(cx).owns_text_focus(window, cx)
-                && self.workspace_tab_scope(window, cx);
-            let digit = mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
-                && matches!(key.as_bytes(), [b'1'..=b'9']);
-            let escape = key == "escape" && !mods.modified() && !mods.shift && !mods.function;
-            if !(tab || digit || escape) { return; }
-            // Check the live marked range and latched preedit before any
-            // shortcut can cancel a press, switch pages, or move focus.
-            let blocked = self.topbar_navigation_blocked(window, cx, !event.is_held);
-            dispatch_topbar_shortcut(&self.topbar, event, tab, blocked, window, cx);
             return;
         }
-        cx.stop_propagation();
-        if is_held_panel_activation(event) {
+        if self.context_page.is_some() {
+            if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.is_held && !event.prefer_character_input
+                && self.set_context_page(None, window, cx)
+            { cx.stop_propagation(); }
+            return;
+        }
+        if self.dock.resizing() {
+            if key=="escape" { self.cancel_divider(); cx.notify(); window.refresh(); }
+            cx.stop_propagation(); return;
+        }
+        if self.content.update(cx, |view, cx| view.model_search_key(event, window, cx)) { return; }
+        if matches!(key, "up" | "down" | "enter" | "tab" | "escape")
+            && self.content.update(cx, |view, cx| view.slash_key(event, window, cx)) { return; }
+        if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input
+            && !event.is_held && self.resume_drawer_allowed(window, cx)
+            && (self.content.read(cx).owns_text_focus(window, cx)
+                || window.context_stack().iter().any(|context| context.contains(crate::backend_interactions::RESUME_KEYS)))
+            && self.content.read(cx).command_drawer_current(window, cx)
+            && !self.content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
+            && self.backend.as_mut().is_some_and(|backend| backend.cancel_resume_drawer(&self.content, window, cx)) {
             window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
-        if mods.control || mods.alt || mods.platform || mods.function { return; }
-        if key == "escape" {
-            if event.is_held { return; }
-            if g.panel.is_dragging() { g.cancel_panel(); }
-            else {
-                let edit = g.panel.toggle(); g.apply(edit); drop(g);
-                self.set_f12_content_open(false, window, cx);
+        if is_chat_mode_chord(&event.keystroke) {
+            self.chat_mode_key(event, window, cx);
+            return;
+        }
+        if self.sidebar.read(cx).project_input_focused(window,cx) { return; }
+        if window.focused(cx).is_some() && window.context_stack().iter().any(|c| c.contains(dock_view::DOCK_CONTROL_KEYS)) && key=="tab" {
+            if !mods.modified() && !mods.function { if mods.shift { window.focus_prev(cx); } else { window.focus_next(cx); } cx.stop_propagation(); }
+            return;
+        }
+        if mods.alt && mods.shift && !mods.platform && !mods.control && !mods.function && !event.is_held && !event.prefer_character_input {
+            let edge=match key { "left"=>Some(Edge::Left), "right"=>Some(Edge::Right), "up"=>Some(Edge::Top), "down"=>Some(Edge::Bottom), _=>None };
+            if let Some(edge)=edge && !self.content.read(cx).owns_text_focus(window,cx) && self.can_dock(window,cx,true)
+                && self.dock.split_selected(edge) {
+                self.sync_chat_page(window, cx);
+                cx.stop_propagation(); cx.notify(); window.refresh(); return;
             }
-            cx.notify(); return;
         }
-        let action = match key {
-            "tab" => PanelKey::Tab, "left" => PanelKey::Left, "right" => PanelKey::Right,
-            "up" => PanelKey::Up, "down" => PanelKey::Down, "home" => PanelKey::Home,
-            "end" => PanelKey::End, "delete" => PanelKey::Delete,
-            "enter" | "space" => PanelKey::Activate, _ => return,
-        };
-        if key == "tab" { g.cancel_panel(); }
-        if let Some(values) = g.f12_values() {
-            let size = g.logical_size;
-            let before = g.snapshot();
-            let edit = g.panel.key(action, mods.shift, &values, size);
-            let persist = edit.is_some_and(|e| e.control != Control::Target);
-            if g.drag_snapshot.is_some() && !g.panel.is_dragging() { g.finish_panel_drag(false); }
-            else if g.apply(edit) && persist && (before != g.snapshot() || g.ui_save_error.is_some()) { g.save_confirmed(); }
-        }
-        cx.notify();
+        if event.prefer_character_input || !self.owns_tab_keys(window, cx) { return; }
+        let tab = workspace_tab_press(&event.keystroke, window)
+            && !self.content.read(cx).owns_text_focus(window, cx)
+            && self.workspace_tab_scope(window, cx);
+        let digit = mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
+            && matches!(key.as_bytes(), [b'1'..=b'9']);
+        let escape = key == "escape" && !mods.modified() && !mods.shift && !mods.function;
+        if !(tab || digit || escape) { return; }
+        // Check the live marked range and latched preedit before any
+        // shortcut can cancel a press, switch pages, or move focus.
+        let blocked = self.topbar_navigation_blocked(window, cx, !event.is_held);
+        dispatch_topbar_shortcut(&self.topbar, event, tab, blocked, window, cx);
     }
     fn down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.close_press = None;
-        let mut g = self.graphics.borrow_mut();
-        if !g.panel.is_open() {
-            drop(g);
-            if self.cancel_divider() { cx.notify(); window.refresh(); }
-            let hits_tab = self.topbar.read(cx).hits_tab(event.position);
-            let blocked = self.topbar_navigation_blocked(window, cx, hits_tab && event.button == MouseButton::Left);
-            self.topbar.update(cx, |view, cx| {
-                if view.cancel_gesture() { cx.notify(); window.refresh(); }
-                view.set_input_guard(blocked, window, cx);
-            });
-            if hits_tab && blocked && event.button == MouseButton::Left
-                && gpui_base::active_focus_trap(window, cx).is_none() {
-                cx.stop_propagation();
-            }
+        if event.button == MouseButton::Right && self.graphics.borrow().slider.is_some() {
+            self.graphics.borrow_mut().cancel_panel();
+            cx.stop_propagation();
+            window.refresh();
             return;
         }
-        cx.stop_propagation();
-        if event.button == MouseButton::Right { g.cancel_panel(); }
-        else if event.button == MouseButton::Left && !g.panel.is_dragging() && !g.closing && g.error.is_none() {
-            if let Some(values) = g.f12_values() {
-                let size = g.logical_size;
-                let before = g.snapshot();
-                let (_, edit) = g.panel.pointer_down(position(event.position), size, &values);
-                if g.panel.is_dragging() {
-                    g.drag_snapshot = before;
-                    g.apply(edit);
-                } else {
-                    let persist = edit.is_some_and(|e| e.control != Control::Target);
-                    if g.apply(edit) && persist && (before != g.snapshot() || g.ui_save_error.is_some()) { g.save_confirmed(); }
-                }
-            }
-        }
-        cx.notify();
-    }
-    fn up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let mut g = self.graphics.borrow_mut();
-        if !g.panel.is_open() { return; }
-        cx.stop_propagation();
-        if event.button == MouseButton::Left {
-            let size = g.logical_size;
-            let edit = g.panel.pointer_up(position(event.position), size);
-            let committed = g.apply(edit);
-            g.finish_panel_drag(committed);
-        }
-        cx.notify();
-    }
-    fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let mut g = self.graphics.borrow_mut();
-        if g.panel.is_dragging() {
-            let size = g.logical_size; let edit = g.panel.pointer_move(position(event.position), size);
-            if g.panel.is_dragging() { g.apply(edit); }
-            else { g.finish_panel_drag(false); }
-            cx.notify();
+        if self.cancel_divider() { cx.notify(); window.refresh(); }
+        let hits_tab = self.topbar.read(cx).hits_tab(event.position);
+        let blocked = self.topbar_navigation_blocked(window, cx, hits_tab && event.button == MouseButton::Left);
+        self.topbar.update(cx, |view, cx| {
+            if view.cancel_gesture() { cx.notify(); window.refresh(); }
+            view.set_input_guard(blocked, window, cx);
+        });
+        if hits_tab && blocked && event.button == MouseButton::Left
+            && gpui_base::active_focus_trap(window, cx).is_none() {
+            cx.stop_propagation();
         }
     }
-
+    fn up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left && self.graphics.borrow_mut().slide(event.position.x, true) {
+            cx.stop_propagation();
+            window.refresh();
+        }
+    }
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, _: &mut Context<Self>) {
+        if self.graphics.borrow_mut().slide(event.position.x, false) { window.refresh(); }
+    }
 }
 // Measure the actual flex slot occupied by the media sidebar. Its original
 // full-height rail meets the 3003 content-column bar at its right edge.
@@ -1311,14 +1266,13 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         Ok(settings) => (settings, None),
         Err(error) => (WallpaperSettings::default(), Some(format!("背景配置读取失败，原配置保留：{error}"))),
     };
-    let panel = Panel::default();
     let graphics = Rc::new(RefCell::new(GraphicsState {
         status_animating: false, static_wallpaper, underlay: AcceptedUnderlay::default(), layout_inputs: LayoutInputs::default(),
         renderer: None, gpu_watch: None, gpu_paused: None, window: None, background, wallpaper_settings, oneiron, pending_wallpaper: None, svg: None, svg_task_running: false, video, pending_video: None, video_has_frame: false, video_frame_reports: 0, tick_pending: false, gpu_errors: None, gpu_device: None, gpu_identity_changed: false, registration_error: None, error_generation: 0, error: None, format: None,
         bounds: bounds.clone(), chat_frame: chat_frame.clone(), content_glass: Default::default(), divider_glass: Default::default(),
         dock_close_lights: Default::default(), project_glass: OverlayGlass::default(), media_glass: OverlayGlass::default(), history_bottom_glass: Default::default(), selected_session_glass: Default::default(), session_card_glass: Default::default(), session_menu_glass: Default::default(), history_preview_glass: Default::default(), composer_hidden: false, page_animating: false, attachment: attachment.clone(), picker: picker.clone(), sidebar: sidebar_state.clone(), sidebar_glass: Default::default(), topbar: topbar_state.clone(), logical_size: (1280, 800), scale: 1.0, active: true, paused: false,
-        closing: false, finished: false, reported_frame: false, startup_probe, started: Instant::now(), scroll_last: None, clock: MotionClock::default(), preferences, options,
-        lights_need_prepaint: false, panel, ui_store, ui_store_ready: false, ui_save_error: None, panel_edit_notice: None, drag_snapshot: None,
+        closing: false, finished: false, reported_frame: false, startup_probe, started: Instant::now(), clock: MotionClock::default(), preferences, options,
+        lights_need_prepaint: false, slider: None, ui_store, ui_store_ready: false, ui_save_error: None, panel_edit_notice: None, drag_snapshot: None,
         pending_reflections: None, reflection_task: None,
     }));
     let state = graphics.clone();
@@ -1359,6 +1313,11 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             graphics_frame::register(window, cx, &window_state, &app_registration, startup_probe);
             let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame));
             window_state.borrow_mut().history_preview_glass = content.read(cx).history_preview_glass();
+            let graphics_settings = content.update(cx, |view, cx| {
+                let editor = cx.new(|cx| graphics_settings::GraphicsSettings::new(view.appearance.scroll.clone(), cx));
+                view.appearance.graphics = Some(editor.clone().into());
+                editor
+            });
             let settings = window_state.borrow().wallpaper_settings.clone();
             let preparation_error = if oneiron && !preferences.forced_colors {
                 let (mut source, error) = match prepare_background(&settings, || cx.svg_renderer()) {
@@ -1395,8 +1354,8 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                 let mut backend = startup.attach(panel, dialog, auth_panel, terminal.clone(), cx);
                 backend.mount_workbench(window, cx);
                 if let Some(view) = backend.workbench() {
-                    let wallpaper = content.read(cx).wallpaper_editor();
-                    view.update(cx, |view, cx| view.set_appearance_extra(Rc::new(move || wallpaper.clone().into_any_element()), cx));
+                    let editors = content.read(cx).appearance.clone();
+                    view.update(cx, |view, cx| view.set_appearance_extra(editors, cx));
                 }
                 if preferences.forced_colors && let Some(view) = backend.workbench() {
                     view.update(cx, |view, cx| view.set_palette(crate::theme::NativePalette::Contrast, cx));
@@ -1442,9 +1401,10 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             }
             let root_graphics = window_state.clone();
             let root = cx.new(|cx| {
+                cx.subscribe_in(&graphics_settings, window, RootView::graphics_action).detach();
                 cx.subscribe_in(&content, window, |this: &mut RootView, owner, settings: &WallpaperSettings, window, cx| {
                     if owner != &this.content || !this.settings_open || !window.is_window_active()
-                        || this.graphics.borrow().closing || this.graphics.borrow().panel.is_open()
+                        || this.graphics.borrow().closing
                         || crate::sidebar::section_title(this.graphics.borrow().sidebar.borrow().section) != "外观" { return; }
                     let mut settings = settings.clone();
                     let reuse_dawn = {
@@ -1567,7 +1527,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         if this.dock_page_exposed(TabId::GitTree, window) { cx.notify(); }
                     }).detach();
                     cx.subscribe_in(view, window, |this: &mut RootView, view, event: &crate::business_wire::BusinessRequest, window, cx| {
-                        let tab = if event.params["operation"] == "history" { TabId::GitTree } else { TabId::Review };
+                        let tab = if crate::p4_git::history_request(event) { TabId::GitTree } else { TabId::Review };
                         let dock_allowed = this.dock_page_exposed(tab, window) && this.dock_git_allowed(window, cx);
                         let read = crate::business_workbench::settings_read(event);
                         let allowed = if read { this.workbench_presented(window) }
@@ -1807,7 +1767,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                 // Unadmitted sidebar clicks and F12 only pause input.
                                 // The adopted page and backend selection own the picker lifetime.
                                 let model_visible = visible && this.context_page.is_none();
-                                let history_visible = model_visible && !chat_requested && !this.graphics.borrow().panel.is_open();
+                                let history_visible = model_visible && !chat_requested;
                                 let media_visible = this.backend_media_visible(window, cx);
                                 let clipboard_visible = this.clipboard_surface_visible(window, cx) && !this.workbench_child_open(cx);
                                 let references_allowed = this.inline_references_allowed(window, cx);
@@ -1872,7 +1832,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         }
                     }).detach();
                 }
-                RootView { terminal, content, sidebar, topbar, dock, graphics: root_graphics, panel_focus: cx.focus_handle(),
+                RootView { terminal, content, sidebar, topbar, dock, graphics_settings, graphics: root_graphics, panel_focus: cx.focus_handle(),
                     panel_search_focus: None, divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false,
                     oneiron_home: starts_on_oneiron_home(oneiron, configured_workspace), oneiron_recents: Default::default(),
                     page_motion: Default::default(), settings_metadata: None,
@@ -2120,21 +2080,6 @@ mod tests {
             // calloop resets its stop flag when run starts; quit on its first turn.
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
-    }
-
-    #[test]
-    fn panel_consumes_activation_repeats_but_leaves_arrow_repeats() {
-        for (key, consume_repeat) in [("enter", true), ("space", true), ("left", false),
-            ("right", false), ("up", false), ("down", false)] {
-            let mut event = KeyDownEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            };
-            assert!(!is_held_panel_activation(&event), "fresh {key}");
-            event.is_held = true;
-            assert_eq!(is_held_panel_activation(&event), consume_repeat, "held {key}");
-        }
     }
 
     #[test]

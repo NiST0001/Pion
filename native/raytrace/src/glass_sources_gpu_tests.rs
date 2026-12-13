@@ -1,7 +1,7 @@
 // Mounted beneath renderer::tests::lens_preview by the coordinating change.
 // These opt-in fixtures use only local offscreen GPU resources.
 use super::{edit, lane, media_at, readback, Frame, Probe, FORMAT};
-use crate::{glass_surface::{ChatGlassSurface, GlassSurface}, panel::{Control, PanelDraw},
+use crate::{glass_surface::{ChatGlassSurface, GlassSurface}, panel::{Control},
     renderer::{Renderer, RenderOptions, tests::{finish_hardware_fixture, lens_hardware_fixture_with_options}}};
 
 const W: u32 = 128;
@@ -53,7 +53,7 @@ fn source_draw(r: &mut Renderer, probe: &Probe, popup: Option<u32>, inks: &[wgpu
 fn source_draw_crops(r: &mut Renderer, probe: &Probe, popup: Option<u32>, inks: &[wgpu::RenderPipeline; 3],
     [lower, bar, foreground]: [[u32; 4]; 3]) -> Vec<u8> {
     let mut calls = Vec::new();
-    r.render_into_with_glass_sources(false, &PanelDraw::default(), 1., false, &probe.target, &probe.view,
+    r.render_into_with_glass_sources(false, false, &probe.target, &probe.view,
         Some(lower), Some(bar), popup.map(|owner| (foreground, owner)), |encoder, view, band| {
             calls.push(band);
             let (rect, pipeline) = match band { 1 => (lower, &inks[0]), 2 => (bar, &inks[1]),
@@ -379,7 +379,7 @@ fn layered_screen_coats_each_seat_and_replaces_equal_depth_peers() {
     let saved = r.device.create_buffer(&wgpu::BufferDescriptor {label:Some("Popup-entry composed guide"),
         size:u64::from(W*H*16),usage:wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::COPY_SRC,mapped_at_creation:false});
     let mut bands = Vec::new();
-    r.render_into_with_glass_sources(false,&PanelDraw::default(),1.,false,&probe.target,&probe.view,
+    r.render_into_with_glass_sources(false,false,&probe.target,&probe.view,
         Some(LOWER),None,Some(([64,40,40,30],owner)),|encoder,target,band| {
             bands.push(band);
             if band == 1 {
@@ -519,7 +519,7 @@ fn glass_sources_noop_popup_preserves_lower_popup_material_and_reflection() {
             } else { unreflected = Some(plain.hdr.clone()); }
             let owner = r.foreground_transcript_owner(2).unwrap();
             let mut calls = Vec::new();
-            r.render_into_with_glass_sources(false, &PanelDraw::default(), 1., false, &probe.target, &probe.view,
+            r.render_into_with_glass_sources(false, false, &probe.target, &probe.view,
                 None, None, Some(([40, 38, 72, 48], owner)), |_, _, band| { calls.push(band); Ok(()) }).unwrap();
             assert_eq!(calls, vec![4], "foreground source paints exactly once at its owner seat");
             let n = (W * H) as usize;

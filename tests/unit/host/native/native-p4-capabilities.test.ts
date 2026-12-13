@@ -30,15 +30,17 @@ describe('native P4 capabilities domain (source-first)', () => {
       ['snapshot', { cwd: '/override' }], ['policy.get', { target }], ['unknown', {}],
       ['policy.set', { rules: { read: 'allow-once' } }], ['policy.set', { rules: {} }],
       ['policy.set', { rules: { read: 'allow' }, canRemember: false }],
-      ['question.set', { timeoutMinutes: 301 }], ['question.set', { timeoutMinutes: 0 }],
+      ['question.set', { timeoutMinutes: 35_792 }], ['question.set', { timeoutMinutes: 0 }],
       ['yolo.set', { enabled: 1 }], ['plan.set', { mode: 'plan' }],
       ['plan.set', { enabled: true }], ['yolo.set', { enabled: true, confirmed: true }],
       ['plan.set', { expectedBackendId: '', enabled: true }],
-      ['plan.set', { expectedBackendId: 'x'.repeat(257), enabled: true }],
+      ['subagents.set', { expectedBackendId: 'backend-A', enabled: true, confirmed: true }],
       ['plan.set', { expectedBackendId: 'backend\nA', enabled: true }],
       ['update', { expectedRevision: 1, catalogueRevision: 'x', change: { type: 'toggle', id: 'subagent:pion_subagents', enabled: true } }],
       ['update', { expectedRevision: 1, catalogueRevision: 'x', change: { type: 'preset', preset: 'minimal', enabled: true } }]
     ] as [string, unknown][]) expect(() => parse(op, args)).toThrow()
+    expect(parse('question.set', { timeoutMinutes: 301 })).toEqual({ timeoutMinutes: 301 })
+    expect(parse('plan.set', { expectedBackendId: 'x'.repeat(257), enabled: true })).toHaveProperty('enabled', true)
     const getter = vi.fn(() => true)
     expect(() => parse('yolo.set', Object.defineProperty({}, 'enabled', { get: getter, enumerable: true }))).toThrow()
     expect(getter).not.toHaveBeenCalled()
@@ -99,11 +101,11 @@ describe('native P4 capabilities domain (source-first)', () => {
     await expect(pending).resolves.toEqual({ operationCompleted: true })
     expect(lease.setYolo).not.toHaveBeenCalled()
   })
-  it.each(['plan.set', 'yolo.set'])('requires the real current backend for %s, including same-target restarts and fake IDs', async operation => {
+  it.each(['plan.set', 'yolo.set', 'subagents.set'])('requires the real current backend for %s, including same-target restarts and fake IDs', async operation => {
     const h = harness()
     let backendId = 'backend-A'
     const lease = { assertCurrent: vi.fn(), read: vi.fn(() => ({ backendId, mode: 'build' as const, yolo: false, active: true })),
-      setPlan: vi.fn(async () => {}), setYolo: vi.fn(async () => {}) }
+      setPlan: vi.fn(async () => {}), setYolo: vi.fn(async () => {}), setSubagents: vi.fn(async () => {}) }
     const captureModeControl = vi.fn(() => lease)
     const domain = createNativeP4CapabilitiesDomain({ bridge: h.bridge, readPolicy: h.readPolicy, captureModeControl })
     const snapshot = await domain.execute('mode.get', {}, h.ctx) as { backendId: string }
@@ -115,7 +117,7 @@ describe('native P4 capabilities domain (source-first)', () => {
     }
     expect(lease.setPlan).not.toHaveBeenCalled(); expect(lease.setYolo).not.toHaveBeenCalled()
     await expect(domain.execute(operation, { ...args, expectedBackendId: backendId }, h.ctx)).resolves.toMatchObject({ backendId })
-    expect(operation === 'plan.set' ? lease.setPlan : lease.setYolo).toHaveBeenCalledExactlyOnceWith(false)
+    expect(operation === 'plan.set' ? lease.setPlan : operation === 'subagents.set' ? lease.setSubagents : lease.setYolo).toHaveBeenCalledExactlyOnceWith(false)
   })
   it('rejects selection ABA and inactive metadata without invoking mutation', async () => {
     const h = harness()

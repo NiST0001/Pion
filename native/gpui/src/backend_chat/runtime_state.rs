@@ -106,6 +106,7 @@ impl BackendChat {
         if self.error == Some(STATE_READ_FAILED) { self.error = None; }
         self.runtime_absent = false;
         self.runtime_status = RuntimeStatus::parse(info);
+        self.accept_metrics(&info["nativeControls"]["metrics"]);
         if let Some(revision) = self.project_queue_info(info) {
             // In either path use the actual correlation ticket of the request
             // that sampled SessionInfo. The queue fence still checks causality.
@@ -453,6 +454,96 @@ mod tests {
         assert!(chat.workbench_plan.is_empty() && chat.can_send());
         assert_eq!(chat.current_mode(), Some(ConversationMode::Plan));
         assert!(wire.borrow().is_empty());
+    }
+
+    fn with_metrics() -> (BackendChat, Value, history_load_tests::TestWire) {
+        let (mut chat, _, wire) = selected_chat();
+        let mut sample = info();
+        sample["subagentsEnabled"] = json!(false);
+        sample["nativeControls"]["levels"] = json!(["off", "high", "max"]);
+        sample["nativeControls"]["capacity"] = json!(1000);
+        sample["nativeControls"]["metrics"] = json!({"backendId":"backend-1", "cwd":"/work",
+            "sessionPath":"/sdk/a.jsonl", "sessionId":"a", "used":800, "sample":9});
+        assert!(chat.adopt_runtime_info(&sample, 1, true, true));
+        let (method, params, ticket) = wire.borrow_mut().pop_front().unwrap();
+        chat.handle_event(reply(ticket, method, json!({"domain":"capabilities", "operation":"mode.get",
+            "intentRevision":ticket, "target":params["target"],
+            "payload":{"active":true, "backendId":"backend-1", "mode":"build", "yolo":true}})));
+        (chat, sample, wire)
+    }
+
+    fn push(sequence: u64, channel: &str, value: Value) -> OwnerEvent {
+        OwnerEvent::Domain(Incoming::Event { connection_epoch: 1, sequence, channel: channel.into(), value })
+    }
+
+    #[test]
+    fn model_hints_keep_mode_switches_and_metrics_until_the_latest_sample() {
+        let (mut chat, mut sample, wire) = with_metrics();
+        let context = chat.occupancy();
+        let hint = |revision, kind| push(revision, "pion:agent-event", json!({"type":"entry_appended",
+            "entry":{"type":kind}, "_pionLive":{"backendId":"backend-1", "cwd":"/work",
+                "sessionPath":"/sdk/a.jsonl", "revision":revision}}));
+        let check = |chat: &BackendChat| {
+            assert_eq!(chat.status_mode(), Some(ConversationMode::Build));
+            assert_eq!(chat.status_yolo(), Some(true));
+            assert_eq!(chat.status_subagents(), Some(false));
+            assert!(chat.status_can_mode() && chat.can_toggle_subagents() && chat.can_send());
+            assert_eq!(chat.metrics().unwrap()["sample"], 9);
+            assert_eq!(chat.occupancy(), context);
+        };
+        check(&chat);
+        chat.handle_event(hint(3, "thinking_level_change"));
+        check(&chat);
+        let (method, _, first) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::State);
+        chat.handle_event(hint(4, "model_change"));
+        chat.handle_event(hint(5, "thinking_level_change"));
+        assert!(wire.borrow().is_empty(), "coalesce while the first read drains");
+        sample["liveState"]["revision"] = json!(3);
+        sample["nativeControls"]["thinking"] = json!("high");
+        chat.handle_event(reply(first, method, sample.clone()));
+        check(&chat);
+        let (method, _, last) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(chat.status_thinking(), Some("off"));
+        sample["liveState"]["revision"] = json!(5);
+        sample["nativeControls"]["thinking"] = json!("max");
+        chat.handle_event(reply(last, method, sample.clone()));
+        check(&chat);
+        assert_eq!(chat.status_thinking(), Some("max"));
+        chat.handle_event(hint(5, "thinking_level_change"));
+        assert!(wire.borrow().is_empty(), "no duplicate hint or extra mode.get");
+        assert!(!chat.has_display_history_refresh());
+        sample["liveState"]["revision"] = json!(6);
+        sample["nativeControls"]["thinking"] = json!("high");
+        chat.handle_event(push(6, "pion:agent-state", sample));
+        check(&chat);
+        let (method, _, ticket) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::State);
+        chat.handle_event(OwnerEvent::Rejected { ticket });
+        check(&chat);
+        assert!(wire.borrow().is_empty());
+    }
+
+    #[test]
+    fn leaving_the_running_list_keeps_metrics_until_scoped_runtime_retirement() {
+        let (mut chat, mut sample, wire) = with_metrics();
+        let channel = "pion:agent-running-sessions";
+        chat.handle_event(push(1, channel, json!(["/sdk/a.jsonl"])));
+        chat.handle_event(push(2, channel, json!([])));
+        assert_eq!(chat.metrics(), Some(&sample["nativeControls"]["metrics"]));
+        assert_eq!(chat.status_yolo(), Some(true));
+        let (method, _, ticket) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::State);
+        let mut newer = sample["nativeControls"]["metrics"].clone();
+        newer["sample"] = json!(10);
+        chat.handle_event(push(3, "pion:agent-run-telemetry", newer.clone()));
+        chat.handle_event(reply(ticket, method, sample.clone()));
+        assert_eq!(chat.metrics(), Some(&newer));
+        assert!(wire.borrow().is_empty());
+        let next = chat.refresh_state().unwrap();
+        sample["liveState"]["backendId"] = json!("replacement");
+        chat.handle_event(reply(next, Method::State, sample));
+        assert!(chat.metrics().is_none() && chat.status_yolo().is_none());
     }
 
     #[test]

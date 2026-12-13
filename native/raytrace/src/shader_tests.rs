@@ -237,7 +237,6 @@ fn active_shaders_parse_and_validate() {
         (0, 15, "ui_material"), (0, 17, "ui_lights"), (0, 18, "ui_style")]);
     assert_lens_input(&module, 14);
     assert_lens_input(&resolve, 14);
-    validate_shader("panel", include_str!("shaders/panel.wgsl"));
     let frost = validate_shader("lens frost", include_str!("shaders/lens_frost.wgsl"));
     assert_struct_span(&frost, "FrostUniforms", size_of::<GpuUniforms>());
     assert_float_lane(&frost, "FrostUniforms", "glass_optics", offset_of!(GpuUniforms, glass_optics));

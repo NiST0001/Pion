@@ -89,13 +89,12 @@ impl Favorites {
             Step::Snapshot => {
                 if !schema(value, 5, "favorite-snapshot", cwd) { return None; }
                 let id = value["snapshotId"].as_str().filter(|id| id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))?;
-                let total = usize::try_from(value["total"].as_u64()?).ok().filter(|n| *n <= 12 * 1024 * 1024 / 4)?;
+                let total = usize::try_from(value["total"].as_u64()?).ok()?;
                 self.next(owner, tickets, id.into(), total, HashSet::new());
             }
             Step::Page { id, total, mut paths } => {
                 if !schema(value, 8, "favorite-paths", cwd) || value["snapshotId"].as_str() != Some(id.as_str())
-                    || value["total"].as_u64() != Some(total as u64) || value["offset"].as_u64() != Some(paths.len() as u64)
-                    || serde_json::to_vec(value).ok()?.len() > 32 * 1024 { return None; }
+                    || value["total"].as_u64() != Some(total as u64) || value["offset"].as_u64() != Some(paths.len() as u64) { return None; }
                 let items = value["items"].as_array().filter(|items| !items.is_empty() && items.len() <= 64 && paths.len() + items.len() <= total)?;
                 for item in items { if !paths.insert(item.as_str().filter(|p| valid_path(p))?.to_owned()) { return None; } }
                 if if paths.len() == total { value.get("nextOffset") != Some(&Value::Null) }
@@ -131,5 +130,5 @@ fn schema(value: &Value, fields: usize, kind: &str, cwd: &str) -> bool {
 }
 
 pub(crate) fn valid_path(path: &str) -> bool {
-    Path::new(path).is_absolute() && path.encode_utf16().count() <= 4096 && !path.chars().any(|c| c < '\u{20}')
+    Path::new(path).is_absolute() && !path.chars().any(|c| c < '\u{20}')
 }

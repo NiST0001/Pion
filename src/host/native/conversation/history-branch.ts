@@ -32,7 +32,7 @@ export function* scanHistoryBranch(branch: readonly SessionEntry[]): Generator<v
     if (entry.type === 'context_edit') edited.add(entry.targetId)
     if (entry.type === 'message' && entry.message.role === 'toolResult') {
       const id = entry.message.toolCallId
-      if (typeof id === 'string' && id.length > 0 && id.length <= 512 && !id.includes('\0')) wanted.add(id)
+      if (typeof id === 'string' && id.length > 0 && !id.includes('\0')) wanted.add(id)
     }
   }
   const records = new Map<string, TurnTimingRecord>()

@@ -198,7 +198,6 @@ impl BackendChat {
             self.list_revision = None;
         }
         self.list_failed = false;
-        self.list_push = None;
         self.error = None;
         if !self.rows.iter().any(|row| row.route == next.route && row.target == next.target) {
             self.rows.push(SessionRow { route: next.route.clone(), label: flight.label.clone(), target: next.target.clone(),

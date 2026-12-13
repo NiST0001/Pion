@@ -3,7 +3,8 @@ use gpui::{Context, Div, FontWeight, Role, SharedString, Window, div, prelude::*
 use gpui_base::Button;
 use pion_ui::sidebar::{SidebarMode, SidebarPose};
 
-use crate::glass_window::RootView;
+use crate::{glass_window::RootView, theme::{DEEP_BLACK, GRAPHITE, WHITE}};
+use super::project::{Mark, project_icon};
 
 use super::{
     SidebarView,
@@ -165,18 +166,19 @@ impl SidebarView {
         let pose = |i| self.motion.pose(SidebarMode::Sessions, i, count, extent);
         let color = |ink| rgb(if forced { 0xffffff } else { ink });
         let warm = oneiron && !forced;
-        let caption_ink = color(if warm { 0xbdb4a9 } else { 0xb6c8d4 });
+        let caption_ink = color(if warm { WHITE } else { 0xb6c8d4 });
         let insets = Insets::new(width);
         let heading_pose = pose(0);
         self.project.begin_tools();
-        let heading_label = div().flex_none().whitespace_nowrap().child("项目");
+        let heading = if warm { "会话" } else { "项目" };
+        let heading_label = div().flex_none().whitespace_nowrap().child(heading);
         #[cfg(test)]
         let heading_label = tests::measure_label(heading_label, tests::Label::Heading);
         let header_enabled = list_enabled && window.is_visible() && window.is_window_active() && heading_pose.opacity > 0.;
         let tools = self.render_project_tools(insets.gutter, header_enabled, window, cx);
         let header = div()
                 .flex_none()
-                .h(px(HEADER_HEIGHT))
+                .min_h(px(HEADER_HEIGHT)).when(!warm, |d| d.h(px(HEADER_HEIGHT)))
                 .w_full()
                 .pl(px(insets.gutter))
                 .pr(px(insets.gutter))
@@ -184,11 +186,11 @@ impl SidebarView {
                 .items_center()
                 .gap(px(if warm { insets.heading_gap.min(6.) } else { insets.heading_gap }))
                 .id("session-list-heading")
-                .text_size(px(if warm { 17. } else { 20. }))
+                .text_size(px(if warm { 18. } else { 20. }))
                 .line_height(gpui::relative(1.))
-                .font_weight(FontWeight::MEDIUM)
+                .font_weight(if warm { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(caption_ink)
-                .child(heading_label.id("session-project-title").when(heading_pose.opacity > 0., |title| title.role(Role::Heading).aria_label("项目")))
+                .child(heading_label.id("session-project-title").when(heading_pose.opacity > 0., |title| title.role(Role::Heading).aria_label(heading)))
                 .child(div().flex_1())
                 .child(self.project_header_actions(header_enabled, cx));
         self.project.finish_tools();
@@ -232,38 +234,38 @@ impl SidebarView {
         let (oneiron, forced) = (self.oneiron, self.forced_colors);
         let warm = oneiron && !forced;
         let color = |ink| rgb(if forced { 0xffffff } else { ink });
-        let (id, name, depth, size, weight, ink) = match row {
+        let (id, name, depth, size, weight, ink, mark) = match row {
             Row::Group {
                 key, name, depth, ..
             } => {
                 let project = if warm {
-                    (23., FontWeight::SEMIBOLD, 0xe1d8ce)
+                    (21., FontWeight::SEMIBOLD, WHITE)
                 } else {
                     (28., FontWeight::BOLD, 0xf4f9fc)
                 };
                 let branch = if warm {
-                    (18., FontWeight::MEDIUM, 0xc7bcb0)
+                    (17., FontWeight::MEDIUM, 0xdcdcdc)
                 } else {
                     (21., FontWeight::SEMIBOLD, 0xa7d8f9)
                 };
                 let folder = if warm {
-                    (17., FontWeight::NORMAL, 0xbdb4a9)
+                    (16., FontWeight::NORMAL, 0xbdbdbd)
                 } else {
                     (21., FontWeight::NORMAL, 0xc5d0da)
                 };
-                let (id, (size, weight, ink)) = match key {
-                    NodeKey::Project(path) => (format!("project:{path}"), project),
-                    NodeKey::BackendProject(project_id) => (format!("backend-project:{project_id}"), project),
-                    NodeKey::Branch(cwd) => (format!("branch:{cwd}"), branch),
-                    NodeKey::BackendBranch(cwd) => (format!("backend-branch:{cwd}"), branch),
-                    NodeKey::BackendFolder { cwd, id } => (format!("backend-folder:{}:{cwd}{id}", cwd.len()), folder),
-                    NodeKey::Folder { cwd, id } => (format!("folder:{}:{cwd}{id}", cwd.len()), folder),
+                let (id, (size, weight, ink), mark) = match key {
+                    NodeKey::Project(path) => (format!("project:{path}"), project, Mark::Project),
+                    NodeKey::BackendProject(project_id) => (format!("backend-project:{project_id}"), project, Mark::Project),
+                    NodeKey::Branch(cwd) => (format!("branch:{cwd}"), branch, Mark::Branch),
+                    NodeKey::BackendBranch(cwd) => (format!("backend-branch:{cwd}"), branch, Mark::Branch),
+                    NodeKey::BackendFolder { cwd, id } => (format!("backend-folder:{}:{cwd}{id}", cwd.len()), folder, Mark::Folder),
+                    NodeKey::Folder { cwd, id } => (format!("folder:{}:{cwd}{id}", cwd.len()), folder, Mark::Folder),
                 };
                 let name = match name {
                     std::borrow::Cow::Borrowed(text) => SharedString::from(*text),
                     std::borrow::Cow::Owned(text) => SharedString::from(text.clone()),
                 };
-                (id, name, *depth, size, weight, ink)
+                (id, name, *depth, size, weight, ink, warm.then_some(mark))
             },
             Row::Session { key, name, depth, .. } => {
                 let weight = if self.tree.selected() == Some(key) {
@@ -281,6 +283,7 @@ impl SidebarView {
                     21.,
                     weight,
                     0xe7eef4,
+                    None,
                 )
             }
         };
@@ -288,7 +291,7 @@ impl SidebarView {
         let mark_x = insets.mark_x(depth);
         let session = matches!(&row, Row::Session { .. });
         let oneiron_card = oneiron && session;
-        let warm_group = warm && !session;
+        let warm_group = mark.is_some();
         let (session_x, session_width) = session_span(band.width, mark_x);
         let (left_pad, right_pad) = if session {
             let left = mark_x - session_x;
@@ -326,6 +329,16 @@ impl SidebarView {
                 Row::Session { key, .. } => format!("{name}，{}", key.source()).into(),
                 _ => name.clone(),
             });
+        if let Some(kind @ (Mark::Project | Mark::Branch)) = mark {
+            let (tone, strength, inset) = if matches!(kind, Mark::Project) {
+                (GRAPHITE, 0.56, 9.)
+            } else { (DEEP_BLACK, 0.26, 8.) };
+            let shade = rgb(tone).opacity(strength * (0.65 + 0.35 * disclosure.unwrap_or(0.)));
+            button = button.child(div().absolute().left(px((mark_x - 4.).max(0.))).right(px(right_pad))
+                .top(px(inset)).bottom(px(inset)).rounded(px(9.))
+                .bg(gpui::linear_gradient(90., gpui::linear_color_stop(shade, 0.),
+                    gpui::linear_color_stop(shade.opacity(0.), 1.))));
+        }
         if !oneiron {
             for level in 0..depth.min(insets.max_depth) {
                 let x = insets.mark_x(level) + (MARK_BOX - insets.guide) * 0.5;
@@ -412,6 +425,10 @@ impl SidebarView {
                 button.child(super::session_marker::session_card_arrow(forced))
             });
         } else {
+            // Let the title keep the space when a deep or narrow row has room for only one mark.
+            if let Some(mark) = mark.filter(|_| band.width - left_pad - right_pad >= 120.) {
+                button = button.child(project_icon(mark, true));
+            }
             button = button.child(label);
         }
         MeasuredRow {

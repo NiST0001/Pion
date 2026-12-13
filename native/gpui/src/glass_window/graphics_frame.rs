@@ -2,7 +2,7 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 use gpui::{App, Window, px, size};
 use gpui_wgpu::{FramePhase, SenderGlow, TextOutline, TitleGlow, UnderlayFrame, UnderlayRegistration, register_frame_underlay, wgpu};
-use pion_raytrace_lab::{glass_surface::{ChatGlassSurface, GlassSurface}, panel::{DrawCommand, PanelDraw},
+use pion_raytrace_lab::{glass_surface::{ChatGlassSurface, GlassSurface},
     renderer::Renderer, ui_material::{UiEmission, UiLight, UiMaterialSnapshot}};
 use raw_window_handle::HasWindowHandle;
 use crate::topbar::HeldTitle;
@@ -96,7 +96,7 @@ impl LayoutInputs {
     }
 }
 
-// Exact, already resolved colour, before GPUI and F12. No optical history,
+// Exact, already resolved colour, before GPUI. No optical history,
 // reprojection, or sampling of a previously presented surface.
 #[derive(Default)]
 pub(super) struct AcceptedUnderlay {
@@ -189,7 +189,7 @@ impl GraphicsState {
         let renderer = self.renderer.as_mut().expect("initialized material renderer");
         debug_assert!(renderer.uses_device(frame.context.device.as_ref()));
         if frame.phase == FramePhase::Underlay {
-            let glyph_feedback = self.active && !self.closing && !self.panel.is_open();
+            let glyph_feedback = self.active && !self.closing;
             let held_title = if glyph_feedback && !self.oneiron { self.topbar.borrow().held_title } else { None };
             let sender_glow = if glyph_feedback && !self.composer_hidden { self.chat_frame.borrow().sender_glow } else { None };
             *frame.text_outline = native_text_outline(self.scale, self.preferences.forced_colors, held_title, sender_glow);
@@ -265,9 +265,10 @@ impl GraphicsState {
                 // The first empty snapshot still retires any default renderer inputs.
                 let chat = self.chat_frame.borrow();
                 let dividers = self.divider_glass.get();
-                let overlays = [self.project_glass.get(), self.media_glass.get(), self.session_menu_glass.get(), self.history_preview_glass.get()];
+                let overlays = [self.project_glass.get(), self.media_glass.get(), self.session_menu_glass.get(),
+                    self.history_preview_glass.get(), self.history_bottom_glass.get()];
                 let popup = if Renderer::FOREGROUND_TRANSCRIPT_OPTICS && self.oneiron && !self.preferences.forced_colors
-                    && !self.panel.is_open() && self.active && !self.closing {
+                    && self.active && !self.closing {
                     single_popup(overlays)
                 } else { None };
                 // Geometry keeps its foreground depth even when replay has no
@@ -275,13 +276,12 @@ impl GraphicsState {
                 let overlays_front = foreground_faces(self.selected_session_glass.get(), overlays);
                 let legacy_front_count = overlays_front.iter().filter(|(surface, _)| surface.is_some()).count();
                 let cards = self.session_card_glass.borrow();
-                let bottom = self.history_bottom_glass.get();
-                let controls = dividers.iter().flatten().count() + usize::from(bottom.is_some());
+                let divider_count = dividers.iter().flatten().count();
                 let content = self.content_glass.borrow();
                 let layers = if self.preferences.forced_colors { &[][..] } else { content.surfaces.as_slice() };
                 let bases = layers.iter().filter_map(|&(face, level)| level.depth().is_none().then_some(face));
                 let base_count = bases.clone().count();
-                let budget = glass_budget(legacy_front_count + controls, chat.history_marks.len(),
+                let budget = glass_budget(legacy_front_count + divider_count, chat.history_marks.len(),
                     if self.oneiron { cards.len() } else { 0 }, chat.glass.len(), base_count, layers.len() - base_count);
                 let normalize_patch = |p: ChatGlassSurface| ChatGlassSurface { surface: normalize(p.surface), ..p };
                 let (normal_front, transcript) = layout_foreground(layers, budget.raised, overlays_front);
@@ -290,15 +290,18 @@ impl GraphicsState {
                 let normalize_front = |(face, z, body)| (normalize_patch(face), z, body);
                 LayoutGlass::sync_scoped(&mut inputs.chat, bases.take(budget.bases)
                     .chain(chat.glass.iter().take(budget.bubbles).copied())
-                    .chain(chat.history_marks.iter().take(budget.marks).chain(dividers.iter().flatten()).chain(bottom.iter()).copied())
-                    .map(normalize_patch), normal_front.map(normalize_front),
+                    .chain(chat.history_marks.iter().take(budget.marks).chain(dividers.iter().flatten()).copied())
+                    .map(normalize_patch), divider_count, normal_front.map(normalize_front),
                     cards.iter().take(budget.cards).copied().map(normalize_patch), transcript.map(normalize_front),
-                    |patches, front, cards, transcript| renderer.set_oneiron_layout_glass_body_scoped(patches, front, cards, transcript))?;
+                    |patches, front, cards, transcript| {
+                        let (ordinary, strips) = patches.split_at(patches.len() - divider_count);
+                        renderer.set_workspace_layout_glass(ordinary, strips, front, cards, transcript)
+                    })?;
                 // One ordered replacement per viewport, from all admitted hosts.
                 let forced = self.preferences.forced_colors;
                 let composer_active = renderer.oneiron_composer_active();
                 let lamps_changed = inputs.sync_lights(ui_lights, || {
-                    let corners = measured.filter(|m| m.corner_gain > 0. && composer_active && !forced && self.active && !self.panel.is_open())
+                    let corners = measured.filter(|m| m.corner_gain > 0. && composer_active && !forced && self.active)
                         .into_iter().flat_map(move |m| crate::controls::orange_corner_lights(m.bounds, px(m.corner_radius), m.clip,
                             size(px(viewport[0]), px(viewport[1])), 12_640, m.corner_gain));
                     topbar.lights.iter().chain(&sidebar.lights).chain(&chat.status_lights).chain(&chat.history_mark_lights)
@@ -329,15 +332,14 @@ impl GraphicsState {
                 let dirty = source.is_some() || bar_source.is_some() || foreground_source.is_some() || renderer.had_transcript_source() || renderer.needs_frame(moving);
                 let cacheable = !dirty && !self.lights_need_prepaint && self.static_wallpaper && self.status_animating && !forced
                     && !self.page_animating && !sidebar.animating && !topbar.animating
-                    && !control.needs_frame() && !self.panel.is_open()
+                    && !control.needs_frame()
                     && frame.target.format().block_copy_size(None).is_some_and(|stride|
                         renderer.admits_host_frame_image(u64::from(frame.size.0) * u64::from(frame.size.1) * u64::from(stride)));
-                let scale = self.scale;
                 let composited_guide = renderer.transcript_guide_view();
                 let (context, target, view) = (frame.context, frame.target, frame.view);
                 let reused = self.underlay.draw(&context.device, &context.queue, target, view, cacheable, dirty,
                     |target, view| if source.is_some() || bar_source.is_some() || foreground_source.is_some() {
-                        renderer.render_into_with_glass_sources(moving, &PanelDraw::default(), scale, forced, target, view,
+                        renderer.render_into_with_glass_sources(moving, forced, target, view,
                             source, bar_source, foreground_source, |encoder, source, band| {
                                 if let Some(guide) = &composited_guide {
                                     frame.paint_transcript_source_for_composited(band, encoder, source, guide,
@@ -350,7 +352,7 @@ impl GraphicsState {
                         frame.finish_transcript_glass(hdr, guide, reflected);
                         Ok(())
                     } else {
-                        renderer.render_into(moving, &PanelDraw::default(), scale, forced, target, view)
+                        renderer.render_into(moving, forced, view)
                     })?;
                 if let Some(profile) = frame.profile() {
                     if reused {
@@ -372,20 +374,6 @@ impl GraphicsState {
                 eprintln!("[pion-startup] stage=glass_submit_return elapsed_ms={:.3}", ms(start.elapsed()));
             }
         } else {
-            if self.panel.is_open() {
-                let values = super::reflection_task::display_values(renderer.panel_values(self.paused),
-                    self.pending_reflections.as_ref(), renderer.selected_target() == 0);
-                let mut panel = self.panel.draw(self.logical_size, &values, self.preferences.forced_colors);
-                let status = if self.panel_edit_notice.is_some() { self.panel_edit_notice }
-                    else if self.ui_store.error().is_some() { Some("设置读取失败，可修复后重新保存") }
-                    else if self.ui_store.disabled() { Some("设置保存未启用") }
-                    else if self.ui_save_error.is_some() { Some("设置保存失败，后续修改可重试") }
-                    else { None };
-                if let Some(DrawCommand::Text { text, .. }) = panel.commands.iter_mut().find(|command| matches!(command, DrawCommand::Text { text, .. } if text.starts_with("Delete 恢复继承"))) {
-                    *text = status.unwrap_or("Delete 恢复继承").into();
-                }
-                renderer.render_overlay(frame.view, &panel, self.scale)?;
-            }
             if let Some(svg) = &mut self.svg && svg.uploaded > 0.0 && !svg.reported {
                 svg.reported = true;
                 eprintln!("[pion-native] animated SVG frame submitted for background and glass at {:.3}s", svg.uploaded);
@@ -553,7 +541,7 @@ mod tests {
                 assert_eq!(dirty, matches!(i, 0..=2 | 5), "frame {i}");
                 let reused = cache.draw(&device, &queue, &target, &target.create_view(&Default::default()), reuse, dirty, |texture, view| {
                     assert_eq!(texture == &target, !reuse || dirty || i == 8, "frame {i}");
-                    renderer.render_into(false, &PanelDraw::default(), 1., false, texture, view)?;
+                    renderer.render_into(false, false, view)?;
                     assert_eq!(renderer.last_accepted_optics_dispatch(), Some(matches!(i, 0..=2 | 5)), "frame {i}");
                     resolves += 1;
                     Ok(())

@@ -51,7 +51,7 @@ async function syntheticTempSDKSession() {
   await preferences.setSessionModel(source, preference)
   const captureSession = vi.fn(async (_path: string) => {})
   const backend = { key: 'original-source', cwd, sessionPath: source, historyMutation: false, busy: false }
-  const removals = new Set<string>(), quarantine = new Set<string>(), unknown = new Set<object>()
+  const removals = new Set<string>(), unknown = new Set<object>()
   const stopped = vi.fn(async () => {})
   const host: AgentBridge = Object.create(AgentBridge.prototype)
   Object.assign(host, {
@@ -59,7 +59,7 @@ async function syntheticTempSDKSession() {
     sessionDirFor: (path: string) => path === cwd ? bucket : targetDir,
     stopHistoryWriter: stopped, markSubagentBackendGone: vi.fn(),
     backendPool: new Map([[backend.key, backend]]), backendKeysBySessionPath: new Map([[source, backend.key]]),
-    sessionRemovalPaths: removals, quarantinedSessionPaths: quarantine, nativeSessionFileUnknown: unknown,
+    sessionRemovalPaths: removals, nativeSessionFileUnknown: unknown,
     usageLedger: { captureSession }, sessionModelPreferences: preferences,
     sessionManagers: new Map(), sessionManagerSignatures: new Map(), unreadSessionPaths: new Set(),
     clearBackendToolPermissionRequests: vi.fn(), clearBackendExtensionUiRequests: vi.fn()
@@ -70,7 +70,7 @@ async function syntheticTempSDKSession() {
     realTarget: vi.fn(), completed: vi.fn()
   }
   return { host, root, source, target, destination, cwd, original, preference, preferences,
-    captureSession, backend, removals, quarantine, unknown, stopped, hooks }
+    captureSession, backend, removals, unknown, stopped, hooks }
 }
 
 describe.skipIf(process.platform === 'win32')('native migration publication on real POSIX files', () => {
@@ -126,8 +126,9 @@ describe.skipIf(process.platform === 'win32')('native migration publication on r
     expect(h.captureSession.mock.calls.map(([path]) => path)).toEqual([h.source])
     expect(h.hooks.committed).not.toHaveBeenCalled()
     expect(h.hooks.completed).not.toHaveBeenCalled()
-    expect(h.removals).toEqual(new Set([h.source, h.target]))
-    expect(h.quarantine).toEqual(new Set([h.source, h.target]))
+    expect(h.removals.size).toBe(0)
+    expect(h.unknown.size).toBe(0)
+    expect(h.backend).toMatchObject({ historyMutation: false, busy: false })
   })
 
   it.each(['edit', 'replace', 'symlink'] as const)('retains source and published partial facts after an external destination %s', async kind => {
@@ -150,12 +151,8 @@ describe.skipIf(process.platform === 'win32')('native migration publication on r
     expect(existsSync(h.target)).toBe(true)
     expect(h.hooks.committed).toHaveBeenCalledWith(h.target)
     expect(h.hooks.completed).not.toHaveBeenCalled()
-    expect(h.removals).toEqual(new Set([h.source, h.target]))
-    expect(h.quarantine).toEqual(new Set([h.source, h.target]))
-    expect(h.unknown.size).toBe(1)
-    // The production journal owns the original FD; cleanup here closes it once.
-    const resource = [...h.unknown][0] as { stage: Awaited<ReturnType<typeof files.open>> }
-    cleanupDescriptors.push(() => resource.stage.close())
+    expect(h.removals.size).toBe(0)
+    expect(h.unknown.size).toBe(0)
   })
 
   it('retains the actual destination FD and rejected close Promise without removing source or retrying close', async () => {
@@ -184,9 +181,9 @@ describe.skipIf(process.platform === 'win32')('native migration publication on r
     const resource = [...h.unknown][0] as { stage: unknown; stageClose: Promise<void> }
     expect(resource.stage).toBe(held)
     expect(resource.stageClose).toBe(rejected)
-    expect(h.removals).toEqual(new Set([h.source, h.target]))
-    expect(h.quarantine).toEqual(new Set([h.source, h.target]))
-    await expect(h.host.migrateSessionToProject(h.destination, h.hooks)).rejects.toThrow('Native session file pending')
+    expect(h.removals.size).toBe(0)
+    expect(h.unknown.size).toBe(1)
+    expect(h.backend).toMatchObject({ historyMutation: false, busy: false })
     expect(close).toHaveBeenCalledTimes(1)
   })
 })

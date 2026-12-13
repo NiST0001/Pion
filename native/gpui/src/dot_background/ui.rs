@@ -41,6 +41,10 @@ impl WallpaperEditor {
             started: Instant::now(), hover: std::array::from_fn(|_| ScalarTransition::new(0.)),
         }
     }
+    pub(crate) fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) {
+        if self.palette != palette { self.palette = palette; cx.notify(); }
+    }
+
     pub(crate) fn set_active(&mut self, active: bool) {
         self.active = active;
         if !active { self.hover = std::array::from_fn(|_| ScalarTransition::new(0.)); }
@@ -140,8 +144,9 @@ impl Render for WallpaperEditor {
         let field = |state: &Entity<InputState>| panel_style::input_with(state, self.palette,
             Some(|radius| surface(SurfaceLevel::Raised, radius).into_any_element()));
         let input = field(self.visible_input());
-        let form = div().flex().flex_col().gap_3().pr(px(24.))
-            .child(div().mt(px(12.)).text_size(px(20.)).child("背景"))
+        let form = div().flex().flex_col().gap_3()
+            .when(!self.embedded, |d| d.pr(px(24.))
+                .child(div().mt(px(12.)).text_size(px(20.)).child("背景")))
             .child(choices)
             .when(self.choice == Choice::Dawn, |body| body
                 .child("着色器绘制全窗风景，应用新种子可改变方块排列。")
@@ -151,7 +156,7 @@ impl Render for WallpaperEditor {
                 .child("本机 SVG 完整路径"))
             .child(input)
             .when(self.choice == Choice::Svg, |body| body
-                .child("文件限 1 MiB。动画支持内联 animate 与 animateTransform 的基本用法，脚本和外部资源关闭。"))
+                .child("支持内联 animate 和 animateTransform 的基本用法，脚本和外部资源关闭。"))
             .child(div().flex().gap_2()
                 .child(self.button("wallpaper-apply", "应用", APPLY_BUTTON, window, cx)
                     .on_click(cx.listener(|this, _, window, cx| {

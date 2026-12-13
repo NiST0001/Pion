@@ -110,8 +110,8 @@ it('has no remote header-count quota and joins the original failed HTTP request 
   const owner = {}, service = new NativeRemoteResourceService(owner, {
     request: dispatch
   })
-  const work = service.preview(owner, JSON.stringify({ target: { cwd: '/fixture', sessionPath: null,
-    sessionId: null, selectionRevision: 1 }, url: 'https://example.test/image.png' }), () => {})
+  const work = service.preview(owner, { target: { cwd: '/fixture', sessionPath: null,
+    sessionId: null, selectionRevision: 1 }, url: 'https://example.test/image.png' }, () => {})
   const failed = expect(work).rejects.toThrow('request failed')
   await tick()
   expect(dispatch).toHaveBeenCalledOnce()
@@ -139,7 +139,7 @@ it('allows long HTTP URLs and independent explicitly activated opener requests',
   await tick()
   await opener.openExternal('http://example.test/next', () => {})
   expect(runner.run).toHaveBeenCalledTimes(2)
-  expect(runner.run.mock.calls.every(([, spec]) => spec.timeoutMs === 0)).toBe(true)
+  expect(runner.run.mock.calls.every(([, spec]) => spec.timeoutMs === undefined)).toBe(true)
   first({ exitCode: 0, closeReceipt: { version: 1, boundary: 'child-and-stdio-closed' } })
   await original; await opener.shutdown()
 })

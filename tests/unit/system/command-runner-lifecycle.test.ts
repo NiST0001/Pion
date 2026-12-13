@@ -194,6 +194,22 @@ describe('CommandRunner lifecycle', () => {
     expect(runner.isRunning('stdin')).toBe(false)
   })
 
+  it('uses no host deadline and honors a shorter caller deadline', async () => {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
+    const runner = new CommandRunner()
+    for (const timeoutMs of [undefined, 25]) {
+      const child = new FakeChild()
+      mocks.spawn.mockReturnValue(child)
+      const result = runner.run('deadline', { ...spec, timeoutMs }, () => {})
+      await vi.advanceTimersByTimeAsync(timeoutMs ?? 3_600_000)
+      expect(process.kill).toHaveBeenCalledTimes(timeoutMs ? 1 : 0)
+      expect(runner.isRunning('deadline')).toBe(true)
+      child.emit('exit', 0, null)
+      child.emit('close', 0, null)
+      await expect(result).resolves.toMatchObject({ timedOut: timeoutMs !== undefined, closeConfirmed: true })
+    }
+  })
+
   it('keeps the timeout pending after termination requests until close', async () => {
     Object.defineProperty(process, 'platform', { ...platform, value: 'linux' })
     const child = new FakeChild()

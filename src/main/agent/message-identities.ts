@@ -37,7 +37,7 @@ export function createMessageIdentities(runtimeId: string): {
   type Receipt = Source & { inputId: string; entryId: string; entry: MessageEntry; witness?: () => boolean }
   const pending = new Map<object, Receipt>()
   let expected = new WeakMap<object, () => boolean>()
-  // Private display receipts retain original append objects, never text matches.
+  // SDK appendEntry emits synchronously. Keep only notices being delivered, including nested appends.
   const confirmed = new Map<string, Receipt>()
   const reset = () => { generation++; pending.clear(); confirmed.clear(); tokens = new WeakMap(); attempted = new WeakSet(); retired = new WeakSet(); expected = new WeakMap() }
   const token = (message: { role: string }) => {
@@ -45,7 +45,6 @@ export function createMessageIdentities(runtimeId: string): {
     let id = tokens.get(message)
     if (!id) {
       id = `${runtimeId}:message:${++sequence}`
-      if (id.length > 512) return
       tokens.set(message, id)
     }
     return id
@@ -73,7 +72,11 @@ export function createMessageIdentities(runtimeId: string): {
             || !uniqueEntry(manager.getBranch(), entryId, message, entry)) { retire(message); continue }
           const data = parseMessageIdentity({ version: 1, runtimeId, inputId: receipt.inputId, entryId,
             role: entry.message.role, cwd: receipt.cwd, sessionId: receipt.sessionId, sessionPath: receipt.sessionPath })
-          if (data) pi.appendEntry(PION_MESSAGE_IDENTITY_TYPE, data)
+          if (data) {
+            confirmed.set(receipt.inputId, receipt)
+            try { pi.appendEntry(PION_MESSAGE_IDENTITY_TYPE, data) }
+            finally { confirmed.delete(receipt.inputId) }
+          }
         } catch { /* Unknown evidence/custom append failure is consumed, never retried. */ }
       }
     })
@@ -145,11 +148,8 @@ export function createMessageIdentities(runtimeId: string): {
           const entry = manager.getEntry(id)
           if (entry?.type === 'message' && entry.id === id && entry.message === message
             && uniqueEntry(manager.getBranch(), id, message, entry)) {
-            const receipt = { ...source, inputId, entryId: id, entry }
-            // Keep the private condition out of the long-lived display receipts.
-            pending.set(message, witness ? { ...receipt, witness } : receipt)
-            confirmed.set(inputId, receipt)
-            if (confirmed.size > 2048) confirmed.delete(confirmed.keys().next().value!)
+            const receipt = { ...source, inputId, entryId: id, entry, witness }
+            pending.set(message, receipt)
             publishUserAppend(receipt, message)
           }
           else retire(message)

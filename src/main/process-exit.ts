@@ -27,7 +27,7 @@ function unknownClose(error: unknown): ProcessExitError {
 }
 
 /**
- * Private adapter for pinned pi SDK 1.4.0: start() assigns a ChildProcess with
+ * Private adapter for pinned pi SDK 1.10.0: start() assigns a ChildProcess with
  * three pipes, or four with the reviewed Pion host patch. stop() may clear the
  * handle before SIGKILL's actual exit. Every inherited pipe must actually close.
  * Re-review this layout and Node pipe close semantics on SDK upgrades.
@@ -110,19 +110,16 @@ async function stopCapturedProcess(client: RpcClient, child: ProcessHandle | nul
   let onExit!: () => void
   let onClose!: () => void
   let onError!: (error: Error) => void
+  let result: StopResult
   try {
-    await new Promise<void>((resolve, reject) => {
+    result = await new Promise<StopResult>(resolve => {
       let stopped = false
-      let failure: unknown
-      let failed = false
-      const recordFailure = (error: unknown): void => { if (!failed) failure = error; failed = true }
+      let outcome: StopResult = { ok: true }
+      const recordFailure = (error: unknown): void => { if (outcome.ok) outcome = { ok: false, error } }
       let exited = child === null || child.exitCode !== null || child.signalCode !== null
       let closed = child === null || child.stdio.every((stream) => stream.closed)
       const finish = (): void => {
-        if (stopped && exited && closed) {
-          if (failed) reject(failure)
-          else resolve()
-        }
+        if (stopped && exited && closed) resolve(outcome)
       }
       onExit = () => { exited = true; finish() }
       onClose = () => { closed = child === null || child.stdio.every((stream) => stream.closed); finish() }
@@ -133,26 +130,27 @@ async function stopCapturedProcess(client: RpcClient, child: ProcessHandle | nul
       void Promise.resolve().then(() => {
         if (processHandle(client) !== child) throw new ProcessExitError('Agent process changed before SDK stop')
         return client.stop()
-      }).then(() => {
-        const current = processHandle(client)
-        if (current !== null && current !== child) throw new ProcessExitError('Agent process changed during SDK stop')
+      }).catch(recordFailure).then(() => {
         stopped = true
         exited ||= child === null || child.exitCode !== null || child.signalCode !== null
-        closed ||= child === null || child.stdio.every((stream) => stream.closed)
-        finish()
-      }).catch((error: unknown) => {
-        recordFailure(error)
-        stopped = true
-        exited ||= child === null || child.exitCode !== null || child.signalCode !== null
-        closed ||= child === null || child.stdio.every((stream) => stream.closed)
+        closed ||= child === null || child.stdio.every(stream => stream.closed)
         finish()
       })
     })
+    // The original handle may be cleared, but its receipt belongs only to that child.
+    const current = processHandle(client)
+    if (current !== null && current !== child) {
+      throw result.ok ? new ProcessExitError('Agent process changed during SDK stop') : unknownClose(result.error)
+    }
+  } catch (error) {
+    throw unknownClose(error)
   } finally {
     child?.removeListener('exit', onExit)
     child?.removeListener('close', onClose)
     child?.removeListener('error', onError)
   }
+  // Ordinary SDK/child errors reach the owner only after the captured process and all pipes closed.
+  if (!result.ok) throw result.error
 }
 
 /** Bounded caller wait; a deadline retires only this wait, never the barrier. */

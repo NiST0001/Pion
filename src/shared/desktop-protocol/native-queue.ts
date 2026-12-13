@@ -32,7 +32,7 @@ export interface NativeQueueEditPayload {
   attachments: NativeQueueAttachment[]
 }
 export type NativeQueueErrorCode = 'scope-unverified' | 'stale-owner' | 'operation-pending'
-  | 'edit-recovery-pending' | 'operation-unknown'
+  | 'operation-unknown'
 export interface NativeQueueResponse {
   target: NativeQueueTarget
   runId: string
@@ -45,7 +45,7 @@ export interface NativeQueueResponse {
 const fields = (value: unknown, keys: string[]): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
   && keys.every(key => Object.hasOwn(value, key))
-const text = (value: unknown, _max: number): value is string =>
+const text = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0 && !value.includes('\0')
 const integer = (value: unknown, min: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min
@@ -53,19 +53,22 @@ const integer = (value: unknown, min: number): value is number =>
 /** Raw JSON preserves duplicate decoded keys and canonical safe-integer tokens. */
 export function parseNativeQueueParams(method: NativeQueueMethod, raw: unknown): NativeQueueParameters {
   const parsed = parseDesktopJson(raw, 1024 * 1024)
-  const p = parsed.ok ? parsed.value : undefined
+  return validateNativeQueueParams(method, parsed.ok ? parsed.value : undefined)
+}
+export function validateNativeQueueParams(method: NativeQueueMethod, p: unknown): NativeQueueParameters {
   if (!(NATIVE_QUEUE_METHODS as readonly string[]).includes(method)
     || !fields(p, ['target', 'queue'])
     || !fields(p.target, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision'])
-    || !text(p.target.cwd, 4096) || !text(p.target.sessionPath, 4096)
-    || !text(p.target.sessionId, 512) || !integer(p.target.selectionRevision, 1)
+    || !text(p.target.cwd) || !text(p.target.sessionPath)
+    || !text(p.target.sessionId) || !integer(p.target.selectionRevision, 1)
     || !fields(p.queue, ['backendId', 'revision', 'runId'])
-    || !text(p.queue.backendId, 512) || !integer(p.queue.revision, 0) || !text(p.queue.runId, 256)) {
+    || !text(p.queue.backendId) || !integer(p.queue.revision, 0) || !text(p.queue.runId)) {
     throw new Error('Invalid native queue parameters')
   }
   return Object.freeze({
-    target: Object.freeze({ ...p.target }) as unknown as NativeQueueTarget,
-    queue: Object.freeze({ ...p.queue }) as unknown as NativeQueueIdentity
+    target: Object.freeze({ cwd: p.target.cwd, sessionPath: p.target.sessionPath,
+      sessionId: p.target.sessionId, selectionRevision: p.target.selectionRevision }),
+    queue: Object.freeze({ backendId: p.queue.backendId, revision: p.queue.revision, runId: p.queue.runId })
   })
 }
 
@@ -77,12 +80,12 @@ export function projectNativeQueueEdit(value: NativeQueueEditPayload): NativeQue
   }
   const ids = new Set<string>()
   const attachments = value.attachments.map(item => {
-    if (!item || !text(item.id, 512) || !isNativeAttachmentMimeType(item.mimeType) || !integer(item.byteLength, 0)
+    if (!item || !text(item.id) || !isNativeAttachmentMimeType(item.mimeType) || !integer(item.byteLength, 0)
       || ids.has(item.id)) throw new Error('Invalid retained queue attachment')
     ids.add(item.id)
     // Source dimensions are display metadata, independent of preview admission.
     // Keep an absent pair for older retainers and 0×0 for undecoded originals.
-    if ((item.name !== undefined && !text(item.name, 512))
+    if ((item.name !== undefined && !text(item.name))
       || ((item.width !== undefined || item.height !== undefined)
         && (!integer(item.width, 0) || !integer(item.height, 0) || (item.width === 0) !== (item.height === 0)))) {
       throw new Error('Invalid retained queue attachment metadata')

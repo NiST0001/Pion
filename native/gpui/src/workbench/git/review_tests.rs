@@ -1,7 +1,7 @@
 use super::*;
 
 fn file(path: &str, staged: bool, unstaged: bool, conflicted: bool) -> FileRow {
-    FileRow { path: path.into(), kind: "modified".into(), staged, unstaged, conflicted }
+    FileRow { path: path.into(), kind: "modified".into(), additions: None, deletions: None, staged, unstaged, conflicted }
 }
 
 #[test]

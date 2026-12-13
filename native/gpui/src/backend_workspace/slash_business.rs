@@ -21,7 +21,7 @@ pub(super) struct CommandIntent {
     pub(super) selection: Selection,
     pub(super) draft: DraftReceipt,
     pub(super) origin: CommandOrigin,
-    view: CommandView,
+    pub(super) view: CommandView,
 }
 
 /// Display selection and actual root lifetime are independent. Taking one
@@ -64,12 +64,30 @@ impl Workspace {
     pub(super) fn submit_slash_business(&mut self, text: &str, selection: Selection, view: CommandView,
         draft: DraftReceipt, _cx: &App,
     ) -> CommandSubmission {
+        self.dispatch_command(text, selection, view, draft, false)
+    }
+
+    pub(super) fn desktop_decision(&mut self, token: u64, accept: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+        if self.desktop_review.as_ref().is_none_or(|(id, ..)| *id != token) { return; }
+        let Some((_, _, intent)) = self.desktop_review.take() else { return; };
+        self.dirty = true;
+        if !accept || !self.slash_intent_current(&intent, true, content, window, cx) { return; }
+        match self.dispatch_command(&intent.draft.text, intent.selection, intent.view, intent.draft.clone(), true) {
+            CommandSubmission::Pending(_) => self.command_reading_visibility = Some(self.media_dialog.read(cx).reading_generation()),
+            CommandSubmission::Blocked(notice) => self.command_notice = Some(notice.into()),
+            CommandSubmission::NotCommand => {}
+        }
+    }
+
+    fn dispatch_command(&mut self, text: &str, selection: Selection, view: CommandView,
+        draft: DraftReceipt, confirmed: bool,
+    ) -> CommandSubmission {
         self.pending_command_pane = None;
         let idle_saved_session = self.slash_saved_source_current(&selection);
         // draft_selection_ready is the accepted conversation.select receipt;
         // BackendChat sent its own epoch as that request's viewEpoch.
         let submission = self.commands.submit(text, Some(CommandAdmission {
-            selection: &selection, idle_saved_session, trusted: self.chat.trusted(),
+            selection: &selection, idle_saved_session, confirmed, trusted: self.chat.trusted(),
             view: (view.0, view.1), view_epoch: self.chat.epoch(),
         }));
         if let CommandSubmission::Pending(ticket) = submission {
@@ -105,6 +123,11 @@ impl Workspace {
             (!self.slash_intent_current(intent, composer_input_allowed, content, window, cx)).then_some(*ticket)
         ).collect();
         let mut changed = false;
+        if self.desktop_review.as_ref().is_some_and(|(_, _, intent)|
+            !self.slash_intent_current(intent, composer_input_allowed, content, window, cx)) {
+            self.desktop_review = None;
+            changed = true;
+        }
         for ticket in retired {
             self.commands.retire_display_for(ticket);
             if self.command_draft == Some(ticket) {

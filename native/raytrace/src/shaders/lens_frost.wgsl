@@ -166,7 +166,7 @@ fn frost_seed(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) 
     let foreground = lens_source.foreground_crop;
     let atlas_size = vec2u(max(max(lower.z, bar.z), foreground.z), lower.w + bar.w + foreground.w);
     let use_atlas = FROST_REPLAY_SOURCE && lens_source.base.w != 0u && all(dimensions == src) &&
-        all(textureDimensions(composer_crop) == atlas_size);
+        all(textureDimensions(composer_crop) >= atlas_size);
     // Array layers follow the mask's set bits: Lower=1, Topbar=2, Foreground=4.
     let mask = u32(u.glass_optics.w);
     var remaining = mask;

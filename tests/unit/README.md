@@ -5,7 +5,7 @@
 - `agent/`：Agent 桥接、运行时、能力执行、工具、子代理和本地队列。
 - `host/core/`：宿主组合、私有管道、profile 与连接 owner。
 - `host/native/`：原生业务、对话、媒体、系统及迁移适配。
-- `computer-use/`、`git/`、`media/`、`sessions/`、`settings/`、`system/`、`usage/`、`workflow/`：对应领域。
+- `git/`、`media/`、`sessions/`、`settings/`、`system/`、`usage/`、`verification/`：对应领域。
 - `tooling/`：开发、安装、SDK patch、发布及测试发现工具约束。
 - `shared/`：共享协议与纯显示/布局计算；`support/` 保留测试 helper。
 

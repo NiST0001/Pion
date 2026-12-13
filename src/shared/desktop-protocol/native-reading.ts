@@ -1,3 +1,5 @@
+import { parseDesktopDocument, parseDesktopJson } from './handshake'
+
 /** Display-only metadata. The caller verifies SDK user-entry and selection receipts. */
 export const NATIVE_READING_METHODS = ['reading.get', 'reading.set'] as const
 export type NativeReadingMethod = typeof NATIVE_READING_METHODS[number]
@@ -23,68 +25,40 @@ const target = (v: unknown): v is NativeReadingTarget =>
   fields(v, ['cwd', 'sessionPath', 'selectionRevision']) && path(v.cwd) && path(v.sessionPath)
   && typeof v.selectionRevision === 'number' && Number.isSafeInteger(v.selectionRevision) && v.selectionRevision > 0
 const position = (v: unknown): v is NativeReadingPosition =>
-  (fields(v, ['entryId', 'offset', 'follow']) || fields(v, ['entryId', 'offset', 'follow', 'reference']))
+  fields(v, ['entryId', 'offset', 'follow'])
   && typeof v.follow === 'boolean'
   && (!Object.hasOwn(v, 'reference') || (!v.follow && v.reference === 'legacy-user-anchor-v1'))
   && (text(v.entryId) || (v.follow && v.entryId === null))
-  && typeof v.offset === 'number' && Number.isFinite(v.offset) && !Object.is(v.offset, -0)
+  && typeof v.offset === 'number' && Math.abs(v.offset) <= Number.MAX_SAFE_INTEGER && !Object.is(v.offset, -0)
 
-/** Raw JSON only: preserve duplicate decoded keys and numeric-token evidence.
- * Signed fractional pixels are supported; unsafe/underflowed numeric tokens fail.
- * This grammar is independent of the handshake's unsigned-integer-only grammar. */
+// The stored format uses lossless canonical numbers, including fractional pixels.
+const readingTokens = () => ({
+  number: (_path: readonly string[], value: number, token: string) =>
+    Math.abs(value) <= Number.MAX_SAFE_INTEGER && JSON.stringify(value) === token
+})
+
 export function parseNativeReadingJson(input: unknown): unknown {
-  if (typeof input !== 'string') return fail()
-  let parsed: unknown
-  try { parsed = JSON.parse(input) } catch { return fail() }
-  let i = 0
-  const ws = (): void => { while (' \t\r\n'.includes(input[i] ?? '\0')) i++ }
-  const string = (): string => {
-    const start = i++
-    while (input[i] !== '"') { if (input[i] === '\\') i++; i++ }
-    i++
-    return JSON.parse(input.slice(start, i)) as string
-  }
-  const value = (): void => {
-    ws()
-    if (input[i] === '"') { string(); return }
-    const object = input[i] === '{'
-    if (object || input[i] === '[') {
-      const end = object ? '}' : ']'
-      i++; ws()
-      if (input[i] === end) { i++; return }
-      const keys = new Set<string>()
-      for (;;) {
-        ws()
-        if (object) {
-          const key = string()
-          if (keys.has(key)) return fail()
-          keys.add(key)
-          ws(); i++
-        }
-        value(); ws()
-        if (input[i++] === end) return
-      }
-    }
-    const start = i
-    while (i < input.length && !',]} \t\r\n'.includes(input[i]!)) i++
-    const token = input.slice(start, i)
-    if (['null', 'true', 'false'].includes(token)) return
-    // Require lossless canonical wire numbers, including fractional pixels.
-    const number = Number(token)
-    if (!Number.isFinite(number) || Math.abs(number) > Number.MAX_SAFE_INTEGER
-      || JSON.stringify(number) !== token) return fail()
-  }
-  value()
-  return parsed
+  const parsed = parseDesktopDocument(input, readingTokens)
+  return parsed.ok ? parsed.value : fail()
 }
 
 export function parseNativeReadingParams<M extends NativeReadingMethod>(method: M, raw: unknown): NativeReadingParameters[M] {
-  if (typeof raw !== 'string' || new TextEncoder().encode(raw).byteLength > 1024 * 1024) return fail()
-  const p = parseNativeReadingJson(raw)
+  const parsed = parseDesktopJson(raw, undefined, readingTokens)
+  return validateNativeReadingParams(method, parsed.ok ? parsed.value : undefined)
+}
+
+export function validateNativeReadingParams<M extends NativeReadingMethod>(method: M, p: unknown): NativeReadingParameters[M] {
   if ((method !== 'reading.get' && method !== 'reading.set')
     || !fields(p, method === 'reading.get' ? ['target'] : ['target', 'position'])
     || !target(p.target) || (method === 'reading.set' && !position(p.position))) return fail()
-  return p as unknown as NativeReadingParameters[M]
+  const { cwd, sessionPath, selectionRevision } = p.target
+  return { target: { cwd, sessionPath, selectionRevision },
+    ...(method === 'reading.set' && { position: readingPosition(p.position as NativeReadingPosition) }) } as NativeReadingParameters[M]
+}
+
+/** Persist unknown local fields, but only transfer the actual reading coordinates. */
+export function readingPosition({ entryId, offset, follow, reference }: NativeReadingPosition): NativeReadingPosition {
+  return { entryId, offset, follow, ...(reference && { reference }) }
 }
 
 export function parseNativeReadingDocument(raw: unknown): NativeReadingDocument {

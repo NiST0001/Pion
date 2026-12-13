@@ -22,13 +22,15 @@ export interface TerminalReadResult {
   lostOutput: boolean
   exitCode?: number
 }
+interface Opening { directory?: string; done: Promise<void> }
 const MAX_EXITED_SNAPSHOTS = 8
 interface RecordEntry {
   owner: number
   snapshot: TerminalSnapshot
   pty: IPty
   pending: string
-  journal: TerminalUpdate[]
+  /** Flush n is stored at n-1, including the final exit-only flush. */
+  segments: string[]
   timer?: ReturnType<typeof setTimeout>
   dataSubscription?: { dispose(): void }
   exitSubscription?: { dispose(): void }
@@ -43,12 +45,11 @@ export class TerminalService {
   private readonly entries = new Map<string, RecordEntry>()
   private readonly closing = new Map<string, RecordEntry>()
   private readonly opening = new Map<string, Promise<TerminalSnapshot>>()
-  private readonly ownerOpenings = new Map<number, Set<Promise<TerminalSnapshot>>>()
+  private readonly ownerOpenings = new Map<number, Set<Opening>>()
   private readonly ownerDisposals = new Map<number, Promise<void>>()
   private shutdownPromise?: Promise<void>
   private closed = false
 
-  private openingCount = 0
   private mutationGuard?: () => void
 
   constructor(private readonly loadPty: () => Promise<typeof import('node-pty')> = () => import('node-pty')) {}
@@ -56,11 +57,16 @@ export class TerminalService {
   setMutationGuard(guard: () => void): void { this.mutationGuard = guard }
 
   assertWorktreeDeletionIdle(cwd: string): void {
-    if (this.openingCount || this.opening.size) throw new Error('终端正在打开，不能删除工作树')
     const target = resolve(cwd)
     const related = (directory: string): boolean => {
       const bound = resolve(directory)
       return bound === target || bound.startsWith(`${target}${sep}`) || target.startsWith(`${bound}${sep}`)
+    }
+    for (const openings of this.ownerOpenings.values()) {
+      for (const { directory } of openings) {
+        // Until realpath resolves, the requested path may alias the target.
+        if (!directory || related(directory)) throw new Error('终端正在打开，请稍后删除工作树')
+      }
     }
     if ([...this.entries.values(), ...this.closing.values()].some((entry) => entry.snapshot.exitCode === undefined && related(entry.snapshot.cwd))) {
       throw new Error('相关终端尚未确认退出，请等待终端实际退出后删除工作树')
@@ -73,6 +79,8 @@ export class TerminalService {
     if (!Number.isSafeInteger(owner) || owner < 0 || this.owners.has(owner) || this.ownerDisposals.has(owner)) throw new Error('终端 owner 已绑定或正在关闭')
     this.owners.set(owner, port)
   }
+
+  ownedId(owner: number, id: string): string { return this.get(owner, id).snapshot.id }
 
   /** Pure owner-local replay; flushing pending output never starts a PTY. */
   snapshots(owner: number): TerminalSnapshot[] {
@@ -98,11 +106,8 @@ export class TerminalService {
     if (entry.snapshot.exitCode !== undefined) this.cacheExited(entry)
     if (after === 0) return { sequence, data: output, reset: true, lostOutput: false, exitCode }
     if (after === sequence) return { sequence, data: '', reset: false, lostOutput: false, exitCode }
-    const updates = entry.journal.filter(update => update.sequence > after)
-    if (updates[0]?.sequence !== after + 1 || updates.at(-1)?.sequence !== sequence || updates.some(update => update.reset)) {
-      return { sequence, data: output, reset: true, lostOutput: true, exitCode }
-    }
-    return { sequence, data: updates.map(update => update.data).join(''), reset: false, lostOutput: false, exitCode }
+    const data = after + 1 === sequence ? entry.segments[after]! : entry.segments.slice(after).join('')
+    return { sequence, data, reset: false, lostOutput: false, exitCode }
   }
 
   /** Kill requests retain the original exit listener until onExit. */
@@ -115,23 +120,23 @@ export class TerminalService {
   async open(owner: number, cwd: string, cols: number, rows: number, guard?: TerminalOpenGuard): Promise<TerminalSnapshot> {
     this.assertOwner(owner)
     this.mutationGuard?.()
-    this.openingCount += 1
-    const opening = this.openReserved(owner, cwd, cols, rows, guard)
-    const openings = this.ownerOpenings.get(owner) ?? new Set<Promise<TerminalSnapshot>>()
+    let finish!: () => void
+    const opening: Opening = { done: new Promise<void>(resolve => { finish = resolve }) }
+    const openings = this.ownerOpenings.get(owner) ?? new Set<Opening>()
     openings.add(opening)
     this.ownerOpenings.set(owner, openings)
-    try { return await opening }
-    finally {
-      this.openingCount -= 1
+    try {
+      if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0')) throw new Error('终端需要有效的绝对项目路径')
+      opening.directory = await realpath(cwd)
+      return await this.openReserved(owner, opening.directory, cols, rows, guard)
+    } finally {
       openings.delete(opening)
       if (!openings.size) this.ownerOpenings.delete(owner)
+      finish()
     }
   }
 
-  private async openReserved(owner: number, cwd: string, cols: number, rows: number, guard?: TerminalOpenGuard): Promise<TerminalSnapshot> {
-    this.assertOwner(owner)
-    if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0')) throw new Error('终端需要有效的绝对项目路径')
-    const directory = await realpath(cwd)
+  private async openReserved(owner: number, directory: string, cols: number, rows: number, guard?: TerminalOpenGuard): Promise<TerminalSnapshot> {
     if (!(await stat(directory)).isDirectory()) throw new Error('终端工作目录不存在')
     if (guard) await guard.assertCwd(directory)
     guard?.assertCurrent()
@@ -165,7 +170,7 @@ export class TerminalService {
     const closed = new Promise<void>((done) => { confirmClosed = done })
     const entry: RecordEntry = {
       owner, pty, snapshot: { id: randomUUID(), cwd, shell, output: '', sequence: 0 },
-      pending: '', journal: [], closed, confirmClosed
+      pending: '', segments: [], closed, confirmClosed
     }
     this.entries.set(entry.snapshot.id, entry)
     entry.dataSubscription = pty.onData((data) => {
@@ -193,11 +198,10 @@ export class TerminalService {
     if (!entry.pending && !force) return
     const data = entry.pending
     entry.pending = ''
-    const output = entry.snapshot.output + data
-    entry.snapshot.output = output
+    entry.snapshot.output += data
+    entry.segments.push(data)
     const update: TerminalUpdate = { id: entry.snapshot.id, sequence: ++entry.snapshot.sequence, data,
       exitCode: entry.snapshot.exitCode }
-    entry.journal.push(update)
     const owner = this.owners.get(entry.owner)
     // A disappearing UI sink must leave the PTY lifecycle and exit accounting intact.
     try { if (owner && !owner.isDestroyed()) owner.send(IPC_EVENTS.TerminalData, update) } catch { /* private replay remains available */ }
@@ -244,7 +248,7 @@ export class TerminalService {
     const disposal = (async () => {
       // An open may still be resolving its real cwd or importing node-pty. Owner
       // retirement blocks its spawn, while its original operation stays joined.
-      await Promise.allSettled([...(this.ownerOpenings.get(owner) ?? [])])
+      await Promise.all(Array.from(this.ownerOpenings.get(owner) ?? [], opening => opening.done))
       await Promise.all([...this.closing.values()].filter((entry) => entry.owner === owner).map((entry) => entry.closed))
     })().finally(() => {
       if (this.ownerDisposals.get(owner) === disposal) this.ownerDisposals.delete(owner)

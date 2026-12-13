@@ -1,6 +1,14 @@
+import { jsonStringEnd } from '../shared/json-string'
+
 /** A provisional per-frame ceiling, independent of later message-family budgets. */
 export const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const HEADER_BYTES = 4
+export const AGENT_FRAME_BYTES = 1024 * 1024
+
+/** G1 success payload with room for any request ID. The length prefix is outside the payload. */
+export function agentResponseBytes(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify({ kind: 'response', id: Number.MAX_SAFE_INTEGER, ok: true, value }))
+}
 
 function validateLimit(maxFrameBytes: number): void {
   if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes < 1 || maxFrameBytes > MAX_FRAME_BYTES) {
@@ -27,6 +35,13 @@ function ownedView(bytes: Uint8Array): Uint8Array {
   } catch {
     throw new TypeError('expected non-shared Uint8Array')
   }
+}
+
+/** The caller charges done:false; done:true saves a byte on the last chunk. */
+export function jsonChunkEnd(json: string, offset: number, remaining: number): number {
+  const end = jsonStringEnd(json, offset, remaining, 1)
+  if (end === offset && end < json.length) throw new Error('Message chunk encoding failed')
+  return end
 }
 
 /** Four-byte unsigned big-endian payload length followed by nonempty bytes. */
