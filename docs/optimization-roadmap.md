@@ -23,7 +23,7 @@
 
 ## 已完成工具回执回收
 
-- [自动回收](native-tool-receipt-lifecycle.md)在容量压力下批量释放确认结束且无后续依赖的执行对象；`DatabaseSync('')` 私有临时索引仅存当前进程 scope 的旧 ID，无旧 completed.sqlite 访问/迁移/删除、FULL 同步或重复 schema 巡检。批次事务、rollback/close 未知与未收口祖先继续保留；SDK/协议及旧桌面历史保护/账本各自独立。源码、实际验证与安装版分别验收。
+- [自动回收](native-tool-receipt-lifecycle.md)在容量压力下批量释放确认结束且无后续依赖的执行对象；`DatabaseSync('')` 私有临时索引仅存当前进程 scope 的旧 ID，无旧 completed.sqlite 访问/迁移/删除、FULL 同步或重复 schema 巡检。批次事务、rollback/close 未知及未收口回执所需祖先保护继续保留；SDK 协议、旧桌面历史保护与账本各自独立。源码、实际验证与安装版分别验收。
 
 ## 长内容渲染优化
 

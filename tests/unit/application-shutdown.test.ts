@@ -90,6 +90,21 @@ it('joins the owner PTY cleanup across repeated window close requests', async ()
   expect(h.context.terminals.disposeOwner).toHaveBeenCalledOnce()
 })
 
+it('leaves the window open on rejected PTY cleanup and lets a later close retry', async () => {
+  const h = windowCloseHarness()
+  const error = new UnknownCloseError('PTY close unknown')
+  h.context.terminals.disposeOwner.mockRejectedValueOnce(error)
+  expect(h.close().preventDefault).toHaveBeenCalledOnce()
+  await vi.waitFor(() => {
+    expect(h.context.console.error).toHaveBeenCalledWith('[pion] window resource close unverified:', error)
+    expect(h.state.pending).toBe(false)
+  })
+  expect(h.context.win.close).not.toHaveBeenCalled()
+  h.close()
+  await vi.waitFor(() => expect(h.context.win.close).toHaveBeenCalledOnce())
+  expect(h.context.terminals.disposeOwner).toHaveBeenCalledTimes(2)
+})
+
 it('allows the final application quit to close its already-drained window synchronously', () => {
   const h = windowCloseHarness()
   h.context.quitSettled = true

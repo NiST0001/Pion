@@ -8,12 +8,12 @@
 #   ./dev.sh --debug-port 9333  # 开启 CDP 远程调试端口
 #   ./dev.sh --reset            # 清空 out/ 缓存后启动
 #   ./dev.sh --branch           # 交互选择本地分支后启动
-#   ./dev.sh --branch <name>    # 切到指定本地分支后启动
+#   ./dev.sh --branch <name>    # 启动指定本地分支的现有工作树
 #
 # 分支选择:
-#   - 按最近提交列出本地分支；目标分支已在其他 worktree 检出时，
-#     自动切换到该 worktree 目录启动（不强行 git switch）
-#   - 未提交改动由 git switch 裁决：可携带则携带，冲突则拒绝，不做自动 stash
+#   - 按最近提交列出本地分支；仅启动已检出的工作树，由其 dev.sh 处理启动参数
+#   - 分支未检出时停止；不会切换分支或暂存改动
+#   - --native、--binary <绝对路径>、--probe-only 可转交给原生工作树
 #
 # 环境变量:
 #   ELECTRON_ARGS="..."         # 追加传给 electron 的参数（空格分隔）
@@ -24,131 +24,124 @@
 #     补装，包损坏则重装
 # ============================================================================
 set -euo pipefail
-cd "$(dirname "$0")"
+if [[ "$0" == */* ]]; then CDPATH= cd -- "${0%/*}/"; fi
 
-# --- 1. 环境修正 -------------------------------------------------------------
-export NODE_ENV=development
+die() { printf '[dev] %s\n' "$*" >&2; exit 1; }
 
-# --- 2. 参数解析 -------------------------------------------------------------
+# --- 1. 参数解析 -------------------------------------------------------------
 ELECTRON_EXTRA=()
+NATIVE_OPTION=""
 RESET=0
-DEBUG_PORT=""
 BRANCH=""
 PICK_BRANCH=0
+FORWARD_ARGS=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --x11)        ELECTRON_EXTRA+=("--ozone-platform=x11") ;;
-    --debug-port) DEBUG_PORT="${2:-}"; [ -n "$DEBUG_PORT" ] && ELECTRON_EXTRA+=("--remote-debugging-port=$DEBUG_PORT"); shift ;;
-    --reset)      RESET=1 ;;
-    --branch=*)   PICK_BRANCH=1; BRANCH="${1#*=}" ;;
-    -b|--branch)  PICK_BRANCH=1; case "${2:-}" in ""|-*) ;; *) BRANCH="$2"; shift ;; esac ;;
-    -h|--help)    sed -n '2,24p' "$0" | sed 's/^# \{0,2\}//'; exit 0 ;;
-    *)            echo "[dev] 未知参数: $1（可用: --x11 --debug-port <n> --reset --branch [name]）" >&2; exit 1 ;;
+    -b|--branch|--branch=*)
+      (( PICK_BRANCH == 0 )) || die "只能指定一次 --branch"
+      PICK_BRANCH=1
+      if [[ "$1" == --branch=* ]]; then
+        BRANCH="${1#*=}"
+        [[ -n "$BRANCH" ]] || die "--branch= 需要分支名"
+      elif [[ $# -ge 2 && "$2" != -* ]]; then
+        BRANCH="$2"
+        [[ -n "$BRANCH" ]] || die "--branch 的分支名为空"
+        shift
+      fi ;;
+    --x11) ELECTRON_EXTRA+=("--ozone-platform=x11"); FORWARD_ARGS+=("$1") ;;
+    --debug-port)
+      [[ "${2:-}" =~ ^[0-9]{1,5}$ ]] && (( 10#$2 <= 65535 )) || die "--debug-port 需要 0–65535 的十进制端口"
+      ELECTRON_EXTRA+=("--remote-debugging-port=$2")
+      FORWARD_ARGS+=("$1" "$2"); shift ;;
+    --reset) RESET=1; FORWARD_ARGS+=("$1") ;;
+    --native|--probe-only) NATIVE_OPTION="$1"; FORWARD_ARGS+=("$1") ;;
+    --binary)
+      [[ "${2:-}" == /* ]] || die "--binary 需要绝对路径"
+      NATIVE_OPTION="$1"; FORWARD_ARGS+=("$1" "$2"); shift ;;
+    -h|--help) awk 'NR == 1 {next} /^#/ {sub(/^# ?/, ""); print; next} {exit}' ./dev.sh; exit 0 ;;
+    *) die "未知参数: $1（使用 --help 查看用法）" ;;
   esac
   shift
 done
+
+# --- 2. 分支选择（可选） ------------------------------------------------------
+if (( PICK_BRANCH )); then
+  [[ -n "$BRANCH" || -t 0 ]] || die "非交互终端，请使用: ./dev.sh --branch <分支名>"
+  REPO="$(git rev-parse --path-format=absolute --git-common-dir --is-inside-work-tree)" &&
+    [[ "$REPO" == *$'\ntrue' ]] || die "当前目录不是 Git 工作树，无法使用 --branch"
+
+  # NUL 保留路径原字节；末尾标记验证 Git 成功，mapfile 本身不传递 Git 的退出码。
+  mapfile -d '' -t WORKTREE_FIELDS < <(git worktree list --porcelain -z && printf 'ok\0')
+  declare -A WORKTREES=()
+  field=""
+  wt=""
+  for field in "${WORKTREE_FIELDS[@]}"; do
+    case "$field" in
+      '') wt="" ;;
+      worktree\ *) wt="${field#worktree }" ;;
+      branch\ refs/heads/*)
+        ref="${field#branch }"
+        # 同一分支出现在多个工作树时，不猜测目标。
+        if [[ ${WORKTREES[$ref]+set} ]]; then WORKTREES["$ref"]=""; else WORKTREES["$ref"]="$wt"; fi ;;
+    esac
+  done
+  [[ "$field" == ok ]] || die "读取 Git 工作树列表失败"
+
+  if [[ -z "$BRANCH" ]]; then
+    BRANCH_LIST="$(git for-each-ref --sort=-committerdate --format='%(refname)%09%(committerdate:relative)' refs/heads)" ||
+      die "读取本地分支列表失败"
+    [[ -n "$BRANCH_LIST" ]] || die "没有可选择的本地分支"
+    mapfile -t BRANCH_LINES <<< "$BRANCH_LIST"
+    echo "[dev] 本地分支（按最近提交排序）:"
+    idx=0
+    for line in "${BRANCH_LINES[@]}"; do
+      ref="${line%%$'\t'*}"
+      wt="${WORKTREES[$ref]-}"
+      case "$wt" in
+        '') mark="  （无可用工作树）" ;;
+        *) if [[ "$wt" -ef . ]]; then mark="  ← 当前"; else printf -v mark '  → worktree: %q' "$wt"; fi ;;
+      esac
+      printf '  %2d) %-30s（%s）%s\n' "$((++idx))" "${ref#refs/heads/}" "${line#*$'\t'}" "$mark"
+    done
+    printf '   0) 取消\n[dev] 请输入编号: '
+    read -r CHOICE || { printf '\n'; die "已取消"; }
+    # 先去掉前导零，再检查长度及范围，避免八进制和整数溢出。
+    CHOICE="${CHOICE#"${CHOICE%%[!0]*}"}"
+    case "$CHOICE" in q|Q|'') die "已取消" ;; esac
+    [[ "$CHOICE" =~ ^[1-9][0-9]*$ && ${#CHOICE} -le ${#idx} ]] && (( CHOICE <= idx )) || die "无效编号: $CHOICE"
+    line="${BRANCH_LINES[CHOICE-1]}"
+    ref="${line%%$'\t'*}"
+    BRANCH="${ref#refs/heads/}"
+  fi
+
+  ref="refs/heads/$BRANCH"
+  git show-ref --verify --quiet -- "$ref" || die "本地分支不存在: $BRANCH"
+  WT="${WORKTREES[$ref]-}"
+  [[ -n "$WT" ]] || die "分支 $BRANCH 没有唯一的已检出工作树，请先准备工作树"
+  if [[ "$WT" -ef . ]]; then
+    HANDOFF=0
+  else
+    HANDOFF=1
+    CDPATH= cd -- "$WT" || die "目标工作树不可用: $WT"
+    [[ -e .git && "$(git rev-parse --path-format=absolute --git-common-dir --is-inside-work-tree)" == "$REPO" ]] ||
+      die "目标目录已不属于此仓库: $WT"
+  fi
+  [[ "$(git symbolic-ref --quiet HEAD)" == "$ref" ]] || die "目标工作树已不在分支 $BRANCH: $WT"
+  if (( HANDOFF )); then
+    [[ -f ./dev.sh && -r ./dev.sh && ! -L ./dev.sh ]] || die "目标工作树缺少 dev.sh 或入口不可用: $WT"
+    printf '[dev] %s 已检出于 worktree: %q\n' "$BRANCH" "$WT"
+    # 已验证目标分支；旧版启动器也只接收其本地启动参数。
+    exec "$BASH" ./dev.sh "${FORWARD_ARGS[@]}"
+  fi
+  echo "[dev] 已在分支 $BRANCH"
+fi
+
+# --- 3. 本地启动环境 ---------------------------------------------------------
+[[ -z "$NATIVE_OPTION" ]] || die "$NATIVE_OPTION 仅用于原生工作树，请用 --branch 选择对应工作树"
+export NODE_ENV=development
 if [ -n "${ELECTRON_ARGS:-}" ]; then
   # shellcheck disable=SC2206
   ELECTRON_EXTRA+=($ELECTRON_ARGS)
-fi
-
-# --- 3. 分支选择（可选） ------------------------------------------------------
-if [ "$PICK_BRANCH" -eq 1 ]; then
-  if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    echo "[dev] 当前目录不是 Git 仓库，无法使用 --branch" >&2
-    exit 1
-  fi
-  WORKTREE_LIST="$(git worktree list --porcelain)"
-  CURRENT_BRANCH="$(git branch --show-current)"
-
-  # 查询某分支检出于哪个 worktree；未检出任何 worktree 时返回空
-  worktree_of() {
-    local target="$1" line wt=""
-    while IFS= read -r line; do
-      case "$line" in
-        worktree\ *) wt="${line#worktree }" ;;
-        branch\ *)
-          if [ "${line#branch refs/heads/}" = "$target" ]; then
-            printf '%s\n' "$wt"
-            return 0
-          fi ;;
-      esac
-    done <<< "$WORKTREE_LIST"
-    return 1
-  }
-
-  # 相对主 worktree 的上级目录缩短路径，仅用于展示
-  short_path() {
-    local wt="$1" parent
-    parent="${WORKTREE_LIST%%$'\n'*}"
-    parent="${parent#worktree }"
-    parent="$(dirname "$parent")"
-    case "$wt" in
-      "$parent"/*) printf '%s\n' "${wt#"$parent"/}" ;;
-      *)           printf '%s\n' "$wt" ;;
-    esac
-  }
-
-  if [ -z "$BRANCH" ]; then
-    # 交互选择
-    if [ ! -t 0 ]; then
-      echo "[dev] 非交互终端，请使用: ./dev.sh --branch <分支名>" >&2
-      exit 1
-    fi
-    echo "[dev] 本地分支（按最近提交排序）:"
-    mapfile -t BRANCH_LINES < <(git for-each-ref refs/heads --sort=-committerdate --format='%(refname:short)|%(committerdate:relative)')
-    if [ "${#BRANCH_LINES[@]}" -eq 0 ]; then
-      echo "[dev] 没有可选择的本地分支" >&2
-      exit 1
-    fi
-    idx=0
-    for line in "${BRANCH_LINES[@]}"; do
-      idx=$((idx+1))
-      b="${line%%|*}"
-      mark=""
-      [ "$b" = "$CURRENT_BRANCH" ] && mark="  ← 当前"
-      wt="$(worktree_of "$b" || true)"
-      if [ -n "$wt" ] && [ "$wt" != "$(pwd -P)" ]; then
-        mark="$mark  → worktree: $(short_path "$wt")"
-      fi
-      printf '  %2d) %-30s（%s）%s\n' "$idx" "$b" "${line#*|}" "$mark"
-    done
-    printf '   0) 取消\n'
-    printf '[dev] 请输入编号: '
-    if ! read -r CHOICE; then
-      echo; echo "[dev] 已取消" >&2; exit 1
-    fi
-    case "$CHOICE" in
-      0|q|Q|"") echo "[dev] 已取消" >&2; exit 1 ;;
-    esac
-    if ! [[ "$CHOICE" =~ ^[0-9]+$ ]] || [ "$CHOICE" -lt 1 ] || [ "$CHOICE" -gt "${#BRANCH_LINES[@]}" ]; then
-      echo "[dev] 无效编号: $CHOICE" >&2; exit 1
-    fi
-    BRANCH="${BRANCH_LINES[$((CHOICE-1))]%%|*}"
-  else
-    if ! git show-ref --verify --quiet "refs/heads/$BRANCH"; then
-      echo "[dev] 本地分支不存在: $BRANCH（现有分支:）" >&2
-      git for-each-ref refs/heads --format='  %(refname:short)' >&2
-      exit 1
-    fi
-  fi
-
-  if [ "$BRANCH" = "$CURRENT_BRANCH" ]; then
-    echo "[dev] 已在分支 $BRANCH"
-  else
-    WT="$(worktree_of "$BRANCH" || true)"
-    if [ -n "$WT" ] && [ "$WT" != "$(pwd -P)" ]; then
-      echo "[dev] $BRANCH 已检出于 worktree: $WT"
-      echo "[dev] 切换到该 worktree 启动（依赖体检与 --reset 将在该目录执行）"
-      cd "$WT"
-    else
-      if [ -n "$(git status --porcelain)" ]; then
-        echo "[dev] 提示: 工作区有未提交改动，git switch 可携带则携带，冲突则拒绝"
-      fi
-      echo "[dev] 切换分支: ${CURRENT_BRANCH:-（detached）} → $BRANCH"
-      git switch "$BRANCH"
-    fi
-  fi
 fi
 
 # --- 4. 依赖体检 -------------------------------------------------------------

@@ -5,7 +5,7 @@
 ./dev.sh --x11           # 经 XWayland 运行（规避 wayland+vulkan 告警）
 ./dev.sh --debug-port 9333  # 附带 CDP 调试端口（配 scripts/gui-inspect.mjs）
 ./dev.sh --branch         # 交互选择本地分支后启动；目标分支已在其他 worktree 检出时自动转到该 worktree 启动
-./dev.sh --branch <name>  # 直接切到指定本地分支后启动
+./dev.sh --branch <name>  # 直接选择本地分支，并交给目标工作树自己的 dev.sh 启动
 
 npm run build          # 产物输出到 out/
 npm run start          # 运行构建产物（preview 模式）
