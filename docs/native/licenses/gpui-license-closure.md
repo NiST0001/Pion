@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | P0 的 GPUI Kit / Segoe 派生图 | 当前 manifest/lock 已退出 gpui-component 和 gpui-kit-assets；显式空 AssetSource，无默认/AllAssets 回退。 | [素材选择](gpui-license-current-assets.md) |
 | 无完整权利链的诊断 PNG | ControlsLab 改用项目 MIT 的确定性 RGB 算法及内存 PNG 编码，移除旧 PNG 的活动编译引用；旧文件仅留历史，已知摘要始终拒入候选。 | `controls_lab.rs`、`native/licenses/assets-selection.json` |
-| 字体、logo 与新增静态图 | 默认无随包字体、logo 或独立 asset；使用宿主字体。候选门禁拒绝当前基线的全部独立 asset/font 输入，新素材须另行选定来源并修改受控策略。 | 空 AssetSource、`native-license.mjs` |
+| 字体、logo 与新增静态图 | GPUI 内嵌 Noto Color Emoji 和 [OFL-1.1 原文](../../../native/gpui/fonts/OFL.txt)，其余字体用宿主文件。候选门禁拒绝当前基线的全部独立 asset/font 输入，新素材须另行选定来源并修改受控策略。 | 空 AssetSource、`native-license.mjs` |
 | Rust 许可表达式与原文 | 当前锁的 registry 归档均对照 checksum；保存全文候选、固定上游来源、NOTICE 与版本声明。缺包内全文者另保存明确标注的 SPDX 标准引用，版权不猜测。 | [Rust 记录](gpui-license-current-rust.md)与 `native/licenses/rust-selection.json` |
 | 漏掉 AND 条款 | 修正 libfuzzer-sys 的 `MIT AND NCSA`，保存原声明、vendored 标头及 NCSA 引用；其 NCSA / LLVM 嵌入范围仍待审，当前禁止进入候选依赖。Unicode 复合条款分别保留。 | Rust 账本、候选 SPDX 分支验证 |
 | SDK 1.4.0 根许可缺失 | 七个 pi 包核公开 tarball integrity、版本/仓库和固定 tag；保存 Mario Zechner 的 MIT 根许可与独立 MCP 文本。tag 与包 metadata 的关联范围明示。 | [Node/SDK 记录](gpui-license-current-node.md) |

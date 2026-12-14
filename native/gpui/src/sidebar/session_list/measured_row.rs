@@ -1,18 +1,15 @@
-use std::{cell::RefCell, rc::Rc};
-
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Div, Pixels, Role, Window,
     point, prelude::*, px, size,
 };
 use gpui_base::Button;
-use pion_raytrace_lab::glass_surface::ChatGlassSurface;
-use super::{card::CardFace, selected_glass};
+use super::selected_glass;
 use super::super::{SidebarView, tree::Row};
 
 #[derive(Clone)]
 pub(super) enum RowGlass {
     Selected(crate::chat_view::OverlayGlass),
-    Card(Rc<RefCell<Vec<ChatGlassSurface>>>),
+    Card(crate::glass_window::SessionCards),
 }
 
 /// The scroll layout keeps the full occupied row. The session marker and title
@@ -22,7 +19,7 @@ pub(super) struct MeasuredRow {
     pub presentation: Option<Div>,
     pub button_x: f32,
     pub button_width: Option<f32>,
-    pub glass: Option<RowGlass>,
+    pub glass: Option<crate::chat_view::OverlayGlass>,
     pub action: Option<RowAction>,
     pub height: f32,
     pub offset: [f32; 2],
@@ -137,6 +134,7 @@ mod tests {
 }
 
 pub(super) struct PaintedRow {
+    visible: Bounds<Pixels>,
     presentation: Option<AnyElement>,
     button: AnyElement,
     aperture: Option<ContentMask<Pixels>>,
@@ -153,7 +151,7 @@ impl MeasuredRow {
         let aperture = partial.then_some(ContentMask { bounds });
         let origin = bounds.origin + point(px(self.offset[0]), px(self.offset[1]));
         let button_bounds = action_bounds(bounds, self.height, self.offset, self.button_x, self.button_width);
-        if let Some(RowGlass::Selected(glass)) = &self.glass {
+        if let Some(glass) = &self.glass {
             let mut clip = window.content_mask().bounds;
             if let Some(aperture) = &aperture { clip = clip.intersect(&aperture.bounds); }
             glass.set(selected_glass::measure(button_bounds, clip, window));
@@ -170,6 +168,9 @@ impl MeasuredRow {
             .when(!enabled, |b| b.role(None::<Role>));
         let mut child = button.when(enabled, |button| {
             let Some(RowAction { owner, row, menu }) = self.action else { return button; };
+            let mark = (owner.read(cx).row_drag.is_some() || owner.read(cx).sorting.enabled)
+                && owner.update(cx, |view, _| view.measure_drag_row(&row, visible, window));
+            let button = button.when(mark, |b| b.underline());
             let keyboard_anchor = point(visible.left() + px(12.), visible.bottom());
             let mouse_row = row.clone();
             let click_row = row.clone();
@@ -200,7 +201,7 @@ impl MeasuredRow {
                     cx.stop_propagation();
                 }
             }))
-        }).w(button_bounds.size.width).into_any_element();
+        }).w(button_bounds.size.width).map(crate::p4_models::panel_style::Projected).into_any_element();
         let mut presentation = self.presentation.map(IntoElement::into_any_element);
         window.with_content_mask(aperture.clone(), |window| {
             if let Some(presentation) = presentation.as_mut() {
@@ -211,24 +212,26 @@ impl MeasuredRow {
             }
             let space = size(AvailableSpace::Definite(button_bounds.size.width),
                 AvailableSpace::Definite(px(self.height)));
-            if let Some(RowGlass::Card(cards)) = &self.glass {
-                // Use the same device-snapped size as the button's full-bleed
-                // canvas, keeping the optical edges aligned at fractional DPI.
-                let size = child.layout_as_root(space, window, cx);
-                let face = CardFace::new(Bounds { size, ..button_bounds });
-                if let Some(card) = face.measure(window.content_mask().bounds, window) {
-                    cards.borrow_mut().push(card);
-                }
-                child.prepaint_at(button_bounds.origin, window, cx);
-            } else {
-                child.prepaint_as_root(button_bounds.origin, space, window, cx);
-            }
+            child.prepaint_as_root(button_bounds.origin, space, window, cx);
         });
-        PaintedRow { presentation, button: child, aperture }
+        PaintedRow { visible, presentation, button: child, aperture }
     }
 }
 
 impl PaintedRow {
+    // Glass and markers use the full prepainted row. Keep sharp label ink out
+    // of the floating controls, including when only the lower edge is visible.
+    pub(super) fn behind_footer(&mut self, cover: Bounds<Pixels>) {
+        let row = self.visible;
+        if row.intersect(&cover).is_empty() { return; }
+        let mut bounds = row;
+        let above = (cover.top() - row.top()).max(px(0.));
+        let below = (row.bottom() - cover.bottom()).max(px(0.));
+        if below > above { bounds.origin.y = cover.bottom(); }
+        bounds.size.height = above.max(below);
+        self.aperture = Some(ContentMask { bounds });
+    }
+
     pub(super) fn paint(&mut self, window: &mut Window, cx: &mut App) {
         window.with_content_mask(self.aperture.clone(), |window| {
             if let Some(presentation) = self.presentation.as_mut() { presentation.paint(window, cx); }

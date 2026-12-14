@@ -73,6 +73,11 @@ enum Picker {
     Steering,
     FollowUp,
 }
+const NAVIGATION: [(usize, &str, &str, u64, u64); 2] = [
+    (1, "historyNavGap", "历史导航条间距（px）", 1, 16),
+    (2, "historyNavMaxVisible", "历史导航最大条数", 8, 120),
+];
+
 struct Editor {
     input: Entity<InputState>,
     dirty: bool,
@@ -84,6 +89,7 @@ struct Editor {
 #[derive(Clone)]
 pub struct AppearanceExtras {
     pub wallpaper: gpui::AnyView,
+    pub opening: Option<gpui::AnyView>,
     pub graphics: Option<gpui::AnyView>,
     pub scroll: gpui::ScrollHandle,
 }
@@ -96,6 +102,7 @@ pub struct PreferencesPanel {
     scope: BusinessScope,
     reads: PanelReadQueue,
     pending: Option<BusinessRequest>,
+    navigation_patch: serde_json::Map<String, Value>,
     flight_epoch: u64,
     stamp: Rc<()>,
     selected: bool,
@@ -107,6 +114,7 @@ pub struct PreferencesPanel {
     editors: Vec<Editor>,
     picker: PanelPicker<Picker>,
     focus: [FocusHandle; 3],
+    emoji_license_open: bool,
     expanded_releases: Vec<String>,
     compact_confirmation: bool,
     appearance_extra: Option<AppearanceExtras>,
@@ -123,7 +131,7 @@ impl PreferencesPanel {
     ) -> Self {
         let editors = [
             "会话名称",
-            "历史导航条间距，2 至 16",
+            "历史导航条间距，1 至 16",
             "历史导航最大条数，8 至 120",
         ]
         .into_iter()
@@ -136,16 +144,27 @@ impl PreferencesPanel {
                 );
                 state
             });
-            let subscription = cx.subscribe(
-                &input,
-                move |panel: &mut Self, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        if let Some(editor) = panel.editors.get_mut(index) {
-                            editor.dirty =
-                                editor.input.read(cx).value().as_ref() != editor.baseline;
+            let subscription = cx.subscribe_in(&input, window,
+                move |panel: &mut Self, input, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::Change) { return; }
+                    let value = input.read(cx).value();
+                    let editor = &mut panel.editors[index];
+                    editor.dirty = value.as_ref() != editor.baseline;
+                    if let Some(&(_, key, _, min, max)) = NAVIGATION.iter().find(|item| item.0 == index) {
+                        // A return to the baseline while a different write is in
+                        // flight is a new edit. Keep only the last value per field.
+                        let writing = panel.pending.as_ref().and_then(|p| p.params["args"]["patch"].get(key));
+                        editor.dirty |= writing.is_some();
+                        panel.navigation_patch.remove(key);
+                        if editor.dirty && panel.preview_about.is_none()
+                            && let Some(n) = data::number(value.as_ref(), min, max)
+                            && writing != Some(&json!(n))
+                            && input.update(cx, |input, cx| input.marked_text_range(window, cx).is_none()) {
+                            panel.navigation_patch.insert(key.into(), json!(n));
+                            panel.pump(cx);
                         }
-                        cx.notify();
                     }
+                    cx.notify();
                 },
             );
             Editor {
@@ -169,6 +188,7 @@ impl PreferencesPanel {
             },
             reads: PanelReadQueue::new(),
             pending: None,
+            navigation_patch: Default::default(),
             flight_epoch: 0,
             stamp: Rc::new(()),
             selected: false,
@@ -180,6 +200,7 @@ impl PreferencesPanel {
             editors,
             picker: PanelPicker::default(),
             focus: std::array::from_fn(|_| cx.focus_handle()),
+            emoji_license_open: false,
             expanded_releases: Vec::new(),
             compact_confirmation: false,
             appearance_extra: None,
@@ -238,6 +259,8 @@ impl PreferencesPanel {
             if epoch_changed {
                 self.display = None;
                 self.about = None;
+                self.navigation_patch.clear();
+                for editor in &mut self.editors[1..] { editor.dirty = false; }
             }
             self.stamp = Rc::new(());
             self.picker.retire();
@@ -287,6 +310,11 @@ impl PreferencesPanel {
         }
     }
     fn pump(&mut self, cx: &mut Context<Self>) {
+        if !self.navigation_patch.is_empty() && self.scope.active && self.page.global()
+            && self.display.is_some() && !self.state.busy() {
+            let patch = Value::Object(std::mem::take(&mut self.navigation_patch));
+            self.reads.push_front("display.set", json!({"patch":patch}));
+        }
         if let Some(request) = self.reads.next(&mut self.state) {
             self.flight_epoch = self.state.scope().epoch;
             self.pending = Some(request.clone());
@@ -345,11 +373,12 @@ impl PreferencesPanel {
                 };
                 if operation == "display.set" {
                     if let Some(args) = pending.map(|p| &p.params["args"]["patch"]) {
-                        for (index, key) in [(1, "historyNavGap"), (2, "historyNavMaxVisible")] {
+                        for (index, key, _, _, _) in NAVIGATION {
                             if args.get(key).is_some_and(|v| {
                                 v.to_string() == self.editors[index].input.read(cx).value().as_ref()
                             }) {
                                 self.editors[index].dirty = false;
+                                self.editors[index].baseline = args[key].to_string();
                             }
                         }
                     }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pion:native-runtime:manifest:2",
-  "title": "Pion native candidate manifest (release blocked)",
+  "title": "Oneiron native candidate manifest (release blocked)",
   "type": "object",
   "additionalProperties": false,
   "required": ["schemaVersion", "platform", "arch", "node", "sdk", "pty", "entries", "files", "release", "blockers"],

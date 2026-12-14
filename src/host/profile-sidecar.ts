@@ -15,5 +15,5 @@ void main().catch(() => {
   process.exitCode = 1
   process.stdin.destroy()
   process.stdout.destroy()
-  process.stderr.write('Pion profile sidecar failed.\n')
+  process.stderr.write('Oneiron profile sidecar failed.\n')
 })

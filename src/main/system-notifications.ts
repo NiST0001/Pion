@@ -93,7 +93,7 @@ export function formatSessionCompletionNotification(info: SessionCompletionNotic
   if (info.toolCount !== undefined && Number.isSafeInteger(info.toolCount) && info.toolCount >= 0) {
     lines.push(`本轮工具调用：${info.toolCount}次`)
   }
-  return { title: 'Pion · 输出完成', body: truncate(lines.join('\n'), 600) }
+  return { title: 'Oneiron · 输出完成', body: truncate(lines.join('\n'), 600) }
 }
 
 export function formatToolPermissionNotification(
@@ -118,7 +118,7 @@ export function formatToolPermissionNotification(
   const clock = timeoutClock(request.timeoutAt)
   if (clock) lines.push(`本地到期：${clock}`)
   return {
-    title: 'Pion · 需要批准',
-    body: `${truncate(lines.join('\n'), 600)}\n点击返回 Pion 确认`
+    title: 'Oneiron · 需要批准',
+    body: `${truncate(lines.join('\n'), 600)}\n点击返回 Oneiron 确认`
   }
 }

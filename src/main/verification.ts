@@ -133,7 +133,7 @@ function normalizeRun(value: unknown): VerificationRun | null {
     repairAttempt: typeof run.repairAttempt === 'number' ? run.repairAttempt : 0,
     repairPrompt: run.repairPrompt,
     error: state === 'interrupted'
-      ? 'Pion 在验证完成前退出；可以重新运行验证。'
+      ? 'Oneiron 在验证完成前退出；可以重新运行验证。'
       : run.error,
     revision: typeof run.revision === 'number' ? run.revision + (state === 'interrupted' ? 1 : 0) : 0
   }
@@ -259,7 +259,7 @@ export class VerificationService {
       for (const [id, run] of runs) this.runs.set(id, run)
     } catch {
       this.storageError = new Error('验证存储读取失败，已保留原文件并停止后续写入')
-      console.error('[pion] verification storage unavailable:', this.storageError)
+      console.error('[oneiron] verification storage unavailable:', this.storageError)
       this.loading = undefined
       return
     }
@@ -425,7 +425,7 @@ export class VerificationService {
     let ownedRun: VerificationRun | undefined
     const onAbort = (): void => {
       if (ownedRun) void this.cancel(ownedRun.id).catch((error) => {
-        console.error('[pion] verification cancellation failed:', error)
+        console.error('[oneiron] verification cancellation failed:', error)
       })
     }
     signal?.addEventListener('abort', onAbort, { once: true })
@@ -508,7 +508,7 @@ export class VerificationService {
       })
       this.executions.set(run.id, { cwd: root, controller, settled })
       this.executionResults.set(run.id, settled)
-      void settled.catch((error) => { console.error('[pion] verification cleanup failed:', error) })
+      void settled.catch((error) => { console.error('[oneiron] verification cleanup failed:', error) })
       this.trimRuns()
       this.changed(run)
       return cloneRun(run)
@@ -622,7 +622,7 @@ export class VerificationService {
           if (!this.getPolicy(cwd).autoRun) throw new Error('自动验证已停用或取消')
         })
       } catch (error) {
-        console.error('[pion] automatic verification could not start:', error)
+        console.error('[oneiron] automatic verification could not start:', error)
       }
     })
     this.completionTasks.add(task)
@@ -745,7 +745,7 @@ export class VerificationService {
         // Compatibility with compositions that only return the dispatch receipt.
         if (agentRun && !registered) register(agentRun)
       } catch (error) {
-        console.error('[pion] automatic verification repair could not start:', error)
+        console.error('[oneiron] automatic verification repair could not start:', error)
       }
     }
   }
@@ -791,7 +791,7 @@ export class VerificationService {
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null
       void this.flush().catch((error) => {
-        console.error('[pion] verification storage unavailable:', error)
+        console.error('[oneiron] verification storage unavailable:', error)
       })
     }, 250)
   }
@@ -829,7 +829,7 @@ export class VerificationService {
       throw failure
     })
     this.writeQueue = write.then(() => undefined, (error) => {
-      console.error('[pion] failed to persist verification state:', error)
+      console.error('[oneiron] failed to persist verification state:', error)
     })
     return write
   }

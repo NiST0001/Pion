@@ -19,7 +19,28 @@ use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
     zeno::{Format, Vector},
 };
+use unicode_properties::emoji::{EmojiStatus, UnicodeEmoji};
 use unicode_segmentation::UnicodeSegmentation;
+
+pub const DEFAULT_EMOJI_FAMILY: &str = "Noto Color Emoji";
+const BUNDLED_EMOJI: &str = ".OneironEmoji";
+
+/// A file selection may have the same family as an installed face. Only the
+/// in-memory font database uses this alias; preferences store the original path.
+pub fn font_file_alias(bytes: &[u8]) -> String {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    format!(".OneironFont-{:x}", hasher.finish())
+}
+
+/// Store the preference in the GPUI font key so changing it also invalidates shaped lines.
+pub fn emoji_fallbacks(preferred: &str) -> FontFallbacks {
+    let mut names = Vec::new();
+    if preferred != DEFAULT_EMOJI_FAMILY { names.push(preferred.to_owned()); }
+    names.push(BUNDLED_EMOJI.to_owned());
+    FontFallbacks::from_fonts(names)
+}
 
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 
@@ -89,6 +110,17 @@ impl FontMatchProperties {
             .weight(self.weight)
             .font_features(self.features.clone())
     }
+}
+
+/// Read the same family name used by the platform font database.
+pub fn font_file_family(bytes: Vec<u8>) -> (Vec<u8>, Option<String>) {
+    let bytes = Arc::new(bytes);
+    let family = {
+        let mut db = cosmic_text::fontdb::Database::new();
+        db.load_font_source(cosmic_text::fontdb::Source::Binary(bytes.clone()));
+        db.faces().find_map(|face| face.families.first().map(|family| family.0.clone()))
+    };
+    (Arc::unwrap_or_clone(bytes), family)
 }
 
 impl CosmicTextSystem {
@@ -330,7 +362,25 @@ impl CosmicTextSystemState {
         self.font_ids_by_family_cache.clear();
         let db = self.font_system.db_mut();
         for bytes in fonts {
-            db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
+            let file = matches!(bytes, Cow::Owned(_)).then(|| font_file_alias(&bytes));
+            if let Some(alias) = &file
+                && db.faces().any(|face| face.families.iter().any(|(name, _)| name == alias))
+            {
+                continue;
+            }
+            let ids = db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
+            if let Some(&id) = ids.first() {
+                let mut face = db.face(id).unwrap().clone();
+                let (name, language) = &face.families[0];
+                let alias = match file {
+                    Some(alias) => alias,
+                    None if name == DEFAULT_EMOJI_FAMILY => BUNDLED_EMOJI.to_owned(),
+                    None => continue,
+                };
+                face.families.push((alias, *language));
+                db.remove_face(id);
+                db.push_face_info(face);
+            }
         }
         Ok(())
     }
@@ -354,7 +404,20 @@ impl CosmicTextSystemState {
         let user_fallback_chain: Arc<[(FontId, SharedString)]> = match fallbacks {
             Some(fallbacks) if !fallbacks.fallback_list().is_empty() => {
                 let mut chain: Vec<(FontId, SharedString)> = Vec::new();
+                let emoji = fallbacks.fallback_list().last().is_some_and(|name| name == BUNDLED_EMOJI);
                 for fallback_name in fallbacks.fallback_list() {
+                    if emoji {
+                        // An emoji-only face lacks 'm', so load it as a shaping
+                        // fallback rather than as an editor primary font.
+                        let face = self.font_system.db().query(&cosmic_text::fontdb::Query {
+                            families: &[cosmic_text::fontdb::Family::Name(fallback_name)],
+                            ..Default::default()
+                        });
+                        if let Some(id) = face {
+                            chain.push((self.font_id_for_cosmic_id(id)?, fallback_name.clone().into()));
+                        }
+                        continue;
+                    }
                     let fb_key = FontKey::new(
                         SharedString::from(fallback_name.clone()),
                         features.clone(),
@@ -499,7 +562,11 @@ impl CosmicTextSystemState {
                 Ok((bitmap_size, image.data))
             }
             swash::scale::image::Content::Mask => {
-                if params.subpixel_rendering {
+                if params.is_emoji {
+                    // Mixed color fonts can also contain plain outline glyphs.
+                    let expanded = image.data.iter().flat_map(|&a| [255, 255, 255, a]).collect();
+                    Ok((bitmap_size, expanded))
+                } else if params.subpixel_rendering {
                     // We must always return RGBA data when subpixel rendering is requested.
                     let expanded = image.data.iter().flat_map(|&a| [a, a, a, a]).collect();
                     Ok((bitmap_size, expanded))
@@ -576,17 +643,14 @@ impl CosmicTextSystemState {
                 .font_system
                 .get_font(id, cosmic_text::Weight::NORMAL)
                 .context("failed to get fallback font from cosmic-text font system")?;
-            let face = self
-                .font_system
-                .db()
-                .face(id)
-                .context("fallback font face not found in cosmic-text database")?;
+            let swash = font.as_swash();
+            let color = swash.color_strikes().next().is_some() || swash.color_palettes().next().is_some();
 
             let font_id = FontId(self.loaded_fonts.len());
             self.loaded_fonts.push(LoadedFont {
                 font,
                 features: CosmicFontFeatures::new(),
-                is_known_emoji_font: check_is_known_emoji_font(&face.post_script_name),
+                is_known_emoji_font: color,
                 user_fallback_chain: Arc::from(Vec::new()),
             });
 
@@ -809,8 +873,11 @@ impl CosmicTextSystemState {
             }
             let is_emoji = loaded_font.is_known_emoji_font;
 
-            // HACK: Prevent crash caused by variation selectors.
-            if glyph.glyph_id == 3 && is_emoji {
+            // Noto's blank variation-selector glyph has no color bitmap.
+            if glyph.glyph_id == 3 && is_emoji
+                && self.font_system.db().face(glyph.font_id)
+                    .is_some_and(|face| check_is_known_emoji_font(&face.post_script_name))
+            {
                 continue;
             }
 
@@ -1062,7 +1129,8 @@ fn compute_run_spans(
     if run_end <= run_offset {
         return spans;
     }
-    if fallback_chain.is_empty() {
+    let emoji = fallback_chain.last().is_some_and(|(_, family)| family.as_ref() == BUNDLED_EMOJI);
+    if fallback_chain.is_empty() || (emoji && !text[run_offset..run_end].chars().any(emoji_candidate)) {
         spans.push(RunSpan {
             start: run_offset,
             end: run_end,
@@ -1078,7 +1146,11 @@ fn compute_run_spans(
     for (grapheme_idx, grapheme) in run_text.grapheme_indices(true) {
         let abs = run_offset + grapheme_idx;
         let ch = grapheme.chars().next().unwrap_or('\0');
-        let next_slot = pick_covering_slot(ch, span_slot, primary, fallback_chain, covers);
+        let next_slot = if emoji {
+            emoji_slot(grapheme, ch, fallback_chain, covers)
+        } else {
+            pick_covering_slot(ch, span_slot, primary, fallback_chain, covers)
+        };
         if next_slot == span_slot {
             continue;
         }
@@ -1103,6 +1175,24 @@ fn compute_run_spans(
         });
     }
     spans
+}
+
+fn emoji_candidate(ch: char) -> bool {
+    // Skip grapheme segmentation for ordinary ASCII and CJK runs.
+    matches!(ch, '\u{fe0f}' | '\u{20e3}')
+        || (matches!(ch, '\u{231a}'..='\u{3299}' | '\u{1f000}'..='\u{1faff}') && ch.is_emoji_char())
+}
+
+fn emoji_slot(cluster: &str, first: char, chain: &[(FontId, SharedString)],
+    covers: &impl Fn(FontId, char) -> bool) -> Option<usize> {
+    use EmojiStatus::*;
+    if !first.is_emoji_char() || cluster.contains('\u{fe0e}') { return None; }
+    let pictorial = matches!(first.emoji_status(), EmojiPresentation | EmojiPresentationAndModifierBase
+        | EmojiPresentationAndEmojiComponent | EmojiPresentationAndModifierAndEmojiComponent);
+    if !pictorial && !cluster.contains(['\u{fe0f}', '\u{20e3}', '\u{200d}'])
+        && !cluster.chars().any(|c| matches!(c, '🏻'..='🏿')) { return None; }
+    chain.iter().position(|(id, _)| cluster.chars().all(|ch|
+        matches!(ch, '\u{200d}' | '\u{fe0f}' | '\u{e0020}'..='\u{e007f}') || covers(*id, ch)))
 }
 
 fn slot_font_id(
@@ -1200,7 +1290,6 @@ fn face_info_into_properties(
 }
 
 fn check_is_known_emoji_font(postscript_name: &str) -> bool {
-    // TODO: Include other common emoji fonts
     postscript_name == "NotoColorEmoji"
 }
 
@@ -1221,7 +1310,7 @@ mod tests {
     // Fixture-backed shaping tests require --features test-support and an
     // absolute PION_GPUI_WGPU_FONT_FIXTURE_DIR with the original upstream faces
     // at the paths below. Read the supplied files only when those tests run;
-    // default tests use no font files, and production still uses system fonts.
+    // default backend tests use no font files. The app registers its own emoji face.
     #[cfg(feature = "test-support")]
     const IBM_PLEX: &str = "ibm-plex-sans/IBMPlexSans-Regular.ttf";
     #[cfg(feature = "test-support")]
@@ -1789,6 +1878,17 @@ mod tests {
         assert_eq!(slot_font_id(None, primary, &fb), fid(7));
         assert_eq!(slot_font_id(Some(0), primary, &fb), fid(10));
         assert_eq!(slot_font_id(Some(1), primary, &fb), fid(20));
+    }
+
+    #[test]
+    fn emoji_preference_only_claims_whole_pictorial_clusters() {
+        let primary = FontId(0);
+        let fonts = [(FontId(1), "Custom".into()), (FontId(2), BUNDLED_EMOJI.into())];
+        let text = "中文 1 ♥︎😊👩‍💻❤️x";
+        let spans = compute_run_spans(text, 0, text.len(), primary, &fonts,
+            &|id, ch| id != FontId(1) || ch != '💻');
+        let parts: Vec<_> = spans.iter().map(|s| (&text[s.start..s.end], s.font_id.0)).collect();
+        assert_eq!(parts, [("中文 1 ♥︎", 0), ("😊", 1), ("👩‍💻", 2), ("❤️", 1), ("x", 0)]);
     }
 
     #[test]

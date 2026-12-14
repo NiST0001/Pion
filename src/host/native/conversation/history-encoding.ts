@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { NativeHistoryIndexResponse, NativeHistoryPageResponse } from '../../../shared/desktop-protocol/native-history'
 import { NATIVE_FILE_CHANGE, type NativeCapturedFileChange } from '../../../shared/desktop-protocol/native-file-change'
 import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
@@ -49,17 +50,15 @@ export function historyFrameBudget(seed: NativeHistoryPageResponse) {
   const shellBytes = splitPage(seed).reduce((sum, fragment) => sum + bytes(fragment), envelopeBytes)
   let used = shellBytes + 1 // `done: false` is a byte longer than a terminal seed.
   return (row: EncodedHistoryRow, count: number, liveBytes: number, mediaBytes: number) => {
-    const cost = row.bytes + Number(count !== 0) + liveBytes
-    // Ordinary pages target one frame; a single large row uses response chunks.
-    if (count && used + cost + mediaBytes > frameBytes) return false
-    used += cost
-    return true
+    used += row.bytes + Number(count !== 0) + liveBytes
+    // A required first message may span multiple response chunks.
+    return count === 0 || used + mediaBytes <= frameBytes
   }
 }
 
-export function registerEncodedHistoryPage(response: NativeHistoryPageResponse, rows: readonly EncodedHistoryRow[], checkImages?: () => void): void {
-  const [head, tail] = splitPage(response)
-  const plain = rows.map(row => `${row.slot}${row.message ? `${row.message}}` : ''}}`)
+export function registerEncodedHistoryPage(response: NativeHistoryPageResponse, rows: readonly EncodedHistoryRow[],
+  checkImages?: () => void, windowKeys?: readonly string[]): void {
+  let plain = rows.map(row => `${row.slot}${row.message ? `${row.message}}` : ''}}`)
   for (const [position, { message, contextToolName, output, outputField }] of rows.entries()) {
     if (!message) continue
     let fields = ''
@@ -70,6 +69,18 @@ export function registerEncodedHistoryPage(response: NativeHistoryPageResponse, 
     if (output?.output) fields += outputField ?? member(NATIVE_TOOL_OUTPUT, output.output)
     if (fields) plain[position] = plain[position]!.slice(0, -2) + fields + '}}'
   }
+  // Hash the admitted wire row, including timing, privacy and file receipts.
+  // A media row always travels with its current optional image publication.
+  const held = windowKeys && new Set(windowKeys)
+  if (held) {
+    const keys = response.rowKeys = plain.map((row, i) => rows[i]!.imageField ? null
+      : createHash('sha256').update(row).digest('base64url'))
+    const missing = (_: unknown, i: number) => !keys[i] || !held.has(keys[i]!)
+    response.page.entries = response.page.entries.filter(missing)
+    rows = rows.filter(missing)
+    plain = plain.filter(missing)
+  }
+  const [head, tail] = splitPage(response)
   const json = head + plain.join(',') + tail
   const encoded = { plain: json, last: response.transfer?.done === true }
   if (!checkImages || !rows.some(row => row.imageField)) {

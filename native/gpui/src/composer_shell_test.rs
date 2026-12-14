@@ -82,10 +82,14 @@ fn partially_clipped_composer_slide_keeps_the_full_contour_until_fully_hidden() 
 }
 
 fn with_backend_composer(test: impl FnOnce(&Entity<MainView>, &mut Window, &mut App) + 'static) {
+    with_composer_options(WindowOptions::default(), test)
+}
+
+fn with_composer_options(options: WindowOptions, test: impl FnOnce(&Entity<MainView>, &mut Window, &mut App) + 'static) {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         let mut main = None;
-        let win = cx.open_window(WindowOptions::default(), |window, cx| {
+        let win = cx.open_window(options, |window, cx| {
             let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
             view.update(cx, |view, cx| {
                 view.headless_picker_input = Some(true);
@@ -98,6 +102,123 @@ fn with_backend_composer(test: impl FnOnce(&Entity<MainView>, &mut Window, &mut 
         AnyWindowHandle::from(win).update(cx, |_, window, cx| test(&main.unwrap(), window, cx)).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
+}
+
+#[test]
+fn composer_grows_to_twenty_lines_and_respects_the_applied_limit() {
+    with_composer_options(WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1120.), px(1280.))))),
+        ..Default::default()
+    }, |main, window, cx| {
+        main.update(cx, |view, cx| {
+            view.set_oneiron(true, false, window, cx);
+            view.set_chat_context(false, "long-draft", CHAT_TAB, window, cx);
+        });
+        let input = main.read(cx).composer.read(cx).editor.input.clone();
+        let measure = |window: &mut Window, cx: &mut App| {
+            for _ in 0..3 { window.refresh(); window.draw(cx).clear(cx); }
+            main.read(cx).editor_height.get().as_f32()
+        };
+        let short = measure(window, cx);
+        input.update(cx, |editor, cx| editor.set_value("line\n".repeat(24), window, cx));
+        let tall = measure(window, cx);
+        let line = input.read(cx).line_height().unwrap().as_f32();
+        assert_eq!(main.read(cx).editor_rows, 20);
+        assert!(tall >= 20. * line - 1., "{tall} for 20 × {line}");
+        main.update(cx, |view, cx| view.set_row_limit(8, cx));
+        let limited = measure(window, cx);
+        assert!((tall - limited - 12. * line).abs() <= 1., "{tall} -> {limited}");
+        input.update(cx, |editor, cx| editor.set_value("one", window, cx));
+        assert_eq!(measure(window, cx), short);
+    });
+}
+
+#[test]
+fn draft_strip_inserts_existing_items_without_duplicating_media() {
+    with_backend_composer(|main, window, cx| {
+        let route = "draft-strip";
+        let media = DraftMedia::parse(
+            &serde_json::json!([{"id":"attachment-0a0529ec-99dd-4049-a3ba-bba56991caa1","name":"img.png","mimeType":"image/png","width":1,"height":1,"byteLength":16}]),
+            &serde_json::json!([{"id":"reference-46e327cc-130d-4543-8a29-30ae440f32ac","name":"notes.txt","path":"notes.txt","mimeType":"text/plain","byteLength":16}]),
+        ).unwrap();
+        main.update(cx, |view, cx| {
+            view.set_chat_context(false, route, CHAT_TAB, window, cx);
+            view.set_backend_media_scope(Some(1), cx);
+            let empty = view.backend_draft_receipt(route, cx).unwrap();
+            assert!(view.media_strip(window, cx).is_none());
+            assert!(view.replace_backend_media(route, &empty, &media, window, cx));
+        });
+        window.draw(cx).clear(cx);
+        main.update(cx, |view, cx| {
+            assert!(view.editor_height.get() >= px(COMPOSER_MIN_HEIGHT + media_strip::HEIGHT));
+            let image = view.missing_thumbnail(cx).unwrap();
+            assert_eq!(image, media.attachments[0].id);
+            use crate::backend_media::{DraftPreview, MediaContext, MediaEvent};
+            let selection = crate::backend_chat::Selection {
+                route: route.into(), revision: 1,
+                target: pion_native_dev::conversation_state::ConversationTarget::new_session("/work".into()),
+            };
+            let context = MediaContext { selection, draft: view.backend_draft_receipt(route, cx).unwrap() };
+            view.adopt_thumbnail(MediaEvent::Preview { context, id: image.clone(),
+                result: Ok(DraftPreview::Image(pion_native_dev::private_preview::MediaPreview {
+                    width: 2, height: 2, rgba: vec![255; 16],
+                })),
+            }, cx);
+            assert!(view.thumbnails[&image].is_some());
+            assert_eq!(view.missing_thumbnail(cx), None);
+        });
+        window.draw(cx).clear(cx);
+        main.update(cx, |view, cx| {
+            for item in media.attachments.iter().chain(&media.references) {
+                let draft = view.backend_draft_receipt(route, cx).unwrap();
+                assert!(view.insert_backend_media_reference(route, &draft, &item.id, None, window, cx));
+                assert!(!view.insert_backend_media_reference(route, &draft, &item.id, None, window, cx));
+            }
+            let draft = view.backend_draft_receipt(route, cx).unwrap();
+            assert!(draft.text.contains("@\"图像 1\"") && draft.text.contains("@notes.txt"));
+            assert_eq!(view.backend_media(route, cx), Some(media));
+        });
+    });
+}
+
+#[test]
+fn tab_queues_editor_text_and_enter_still_steers_while_ime_keeps_tab() {
+    use gpui::{KeyDownEvent, Keystroke, PlatformInput};
+    let sends = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = sends.clone();
+    with_backend_composer(move |main, window, cx| {
+        cx.bind_keys(crate::glass_window::workspace_tab_bindings());
+        let route = "session:queue";
+        main.update(cx, |view, cx| {
+            view.set_chat_context(false, route, CHAT_TAB, window, cx);
+            view.set_backend_composer_admission(route, BackendComposerAdmission::StopAndSend, cx);
+        });
+        let composer = main.read(cx).composer.clone();
+        composer.update(cx, |v, _| v.headless_sender = true);
+        cx.subscribe(&composer, move |_, event: &BackendComposerEvent, _| {
+            if let BackendComposerEvent::Send { queue, draft, .. } = event {
+                events.borrow_mut().push((*queue, draft.text.clone()));
+            }
+        }).detach();
+        let input = composer.read(cx).editor.input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value("下一条", window, cx);
+            state.focus(window, cx);
+        });
+        let press = |key, window: &mut Window, cx: &mut App| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse_with_os(key, cx.platform_info().os).unwrap(),
+                is_held: false, prefer_character_input: false,
+            }), cx);
+        };
+        press("tab", window, cx);
+        press("enter", window, cx);
+        input.update(cx, |state, cx| state.replace_and_mark_text_in_range(None, "字", None, window, cx));
+        press("tab", window, cx);
+    });
+    assert_eq!(*sends.borrow(), vec![(true, "下一条".to_owned()), (false, "下一条".to_owned())]);
 }
 
 #[test]
@@ -968,7 +1089,7 @@ fn model_search_keeps_ime_keys_local_and_admits_navigation_after_unmark() {
             cx.new(|cx| gpui_base::Root::new(root, window, cx))
         }).unwrap();
         let editor = editor.unwrap();
-        for key in ["escape", "tab", "shift-tab"] {
+        for key in ["escape", "tab", "shift-tab", "up", "down", "left", "right", "enter"] {
             AnyWindowHandle::from(win).update(cx, |_, window, cx| {
                 let input = editor.read(cx).visible_input().clone();
                 input.update(cx, |input, cx| {
@@ -1143,7 +1264,7 @@ fn main_view_shares_one_measured_glass_with_the_live_editor() {
                     assert!(attachment.borrow().geometry.is_none(), "retire 3001 before layout");
                     assert!(chat.borrow().status_lights.is_empty());
                     assert!(!input.read(cx).focus_handle(cx).is_focused(window));
-                    assert!(page.read(cx).workspace_focus_available());
+                    assert!(!page.read(cx).workspace_focus_available(), "hidden editor releases workspace focus");
                     input.update(cx, |editor, cx| editor.replace_text_in_range(None, "隐藏输入", window, cx));
                 }
                 draw(window, cx);
@@ -1181,7 +1302,7 @@ fn main_view_shares_one_measured_glass_with_the_live_editor() {
             });
             let first_selection = first.read(cx).selected_range();
             composer.update(cx, |view, _| view.editor.saw_preedit = true);
-            assert!(page.update(cx, |main, cx| main.navigation_blocked(window, cx, false)));
+            assert!(!page.update(cx, |main, cx| main.navigation_blocked(window, cx, false)), "stale flag without a live IME mark");
 
             // Adopt a host-supplied route even if it came from outside the UI's admission path.
             route("local-draft:2", window, cx);
@@ -1194,7 +1315,6 @@ fn main_view_shares_one_measured_glass_with_the_live_editor() {
             assert_eq!(page.read(cx).composer, composer);
             assert_eq!(active(cx), first);
             assert_eq!(first.read(cx).selected_range(), first_selection);
-            assert!(page.update(cx, |main, cx| main.navigation_blocked(window, cx, true)));
             assert!(!page.update(cx, |main, cx| main.navigation_blocked(window, cx, true)));
 
             page.update(cx, |main, cx| main.set_pane_height(Some(141.), cx));

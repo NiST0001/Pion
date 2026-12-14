@@ -284,11 +284,18 @@ export interface SessionEntriesPage {
   mode: AgentMode
 }
 
+export const TASK_STATUSES = ['pending', 'in_progress', 'completed', 'deleted', 'blocked', 'waiting', 'cancelled'] as const
+export function isTaskStatus(status: unknown): status is typeof TASK_STATUSES[number] {
+  return TASK_STATUSES.some(value => value === status)
+}
+
 /** One normalized native/legacy task persisted in a session transcript. */
 export interface SessionTask {
   id: number | string
   title: string
-  status: 'pending' | 'in_progress' | 'completed' | 'deleted'
+  status: typeof TASK_STATUSES[number]
+  blockedBy?: number[]
+  reason?: string
   activeForm?: string
   description?: string
 }

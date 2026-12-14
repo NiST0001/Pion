@@ -17,7 +17,7 @@ pub(super) fn after_material_present(owner: Weak<RefCell<GraphicsState>>, app: A
         } else {
             state.reported_frame = true;
             let kind = if state.preferences.forced_colors { "high-contrast GPUI" } else { "shared glass/GPUI" };
-            eprintln!("[pion-native] {kind} frame submitted at {}x{}", size.0, size.1);
+            eprintln!("[oneiron-native] {kind} frame submitted at {}x{}", size.0, size.1);
             if let Some(start) = state.startup_probe {
                 eprintln!("[pion-startup] stage=first_material_present_return elapsed_ms={:.3} size={}x{} present_feedback=none",
                     ms(start.elapsed()), size.0, size.1);
@@ -93,7 +93,7 @@ impl GraphicsState {
         match preferences {
             Some(Ok(paused)) => { self.paused = paused; self.ui_store_ready = true; }
             Some(Err(error)) => {
-                eprintln!("[pion-native] UI preferences restore: {error}");
+                eprintln!("[oneiron-native] UI preferences restore: {error}");
                 self.ui_save_error = Some(format!("restore: {error}"));
             }
             None => {}
@@ -112,7 +112,7 @@ pub(super) fn watch_gpu(errors: &Arc<gpui_wgpu::DeviceErrorState>, owner: Weak<R
             let mut state = owner.borrow_mut();
             if state.finished { return; }
             let stage = if state.reported_frame { "running" } else { "startup" };
-            eprintln!("[pion-native] {stage}: {error}");
+            eprintln!("[oneiron-native] {stage}: {error}");
             state.fail(error);
         }
         shutdown::request(&owner, cx);

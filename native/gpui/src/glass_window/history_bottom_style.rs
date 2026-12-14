@@ -116,7 +116,7 @@ mod tests {
         let root = include_str!("root_render.rs");
         assert!(root.contains("&history_preview_glass, &bottom_glass]"));
         assert!(root.find(".children(popup_end)").unwrap() < root.find(".children(bottom)").unwrap());
-        assert!(frame.contains("renderer.set_workspace_layout_glass(ordinary, strips, front, cards, transcript)"));
+        assert!(frame.contains("renderer.set_posed_layout_glass(ordinary, strips, front, cards, transcript, &poses)"));
         let measurement = include_str!("../chat_view/glass_frame.rs").split_once("fn overlay_glass_layer(").unwrap().1;
         let measurement = measurement.split_once("pub(super) fn edges(").unwrap().0;
         assert!(measurement.contains("canvas(move |bounds, window, _|"));

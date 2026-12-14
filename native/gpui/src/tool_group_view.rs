@@ -6,15 +6,16 @@ use gpui::{App, Div, SharedString, Window, div, prelude::*, px, rgb};
 use gpui_base::Button;
 use pion_native_dev::history_projection::match_tool_groups;
 use super::{BackendRow, FOREGROUND, MUTED, history_image_strip::ToolStrip, ink, status_disclosure::Disclosure};
-use crate::{backend_chat::ToolImageSource, composer_view::MainView, controls::primary_activation};
+use crate::{backend_chat::{ToolImageSource, ToolOutputSource}, composer_view::MainView, controls::primary_activation};
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ImageIntents(Rc<RefCell<Vec<(ToolImageSource, bool)>>>);
+pub(crate) struct ImageIntents(Rc<RefCell<Vec<(ToolImageSource, bool)>>>, Rc<RefCell<Vec<ToolOutputSource>>>);
 impl PartialEq for ImageIntents {
     fn eq(&self, other: &Self) -> bool { Rc::ptr_eq(&self.0, &other.0) }
 }
 impl Eq for ImageIntents {}
 impl ImageIntents {
+    pub(crate) fn take_outputs(&self) -> Vec<ToolOutputSource> { self.1.take() }
     pub(crate) fn take(&self) -> Vec<(ToolImageSource, bool)> { self.0.take() }
     fn queue(&self, source: ToolImageSource, open: bool) {
         let mut intents = self.0.borrow_mut();
@@ -48,7 +49,8 @@ impl Status {
 pub(crate) enum Detail {
     Unavailable,
     ImagePreviewSeparate,
-    Summary(Rc<str>),
+    Summary(std::sync::Arc<str>),
+    Deferred(ToolOutputSource, Box<Detail>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,10 +227,34 @@ pub(super) fn reconcile(old: &[BackendRow], new: &mut [BackendRow], serial: &mut
         if let Some(state) = states.get_mut(&group.key) {
             let admitted: HashSet<_> = group.call_keys().into_iter().filter(|id| matches!(id, CallKey::Real(_) | CallKey::Inline(..))).collect();
             let unchanged = matched.is_some_and(|i| previous[i].same_calls(group));
+            // An already expanded live call may acquire its history result later.
+            if !unchanged && state.group.pose.open && let Some(intents) = &group.image_intents {
+                for (key, call) in group.call_keys().into_iter().zip(&group.calls) {
+                    if state.details.get(&key).is_some_and(|fold| fold.pose.open)
+                        && let Detail::Deferred(source, _) = &call.detail {
+                        intents.1.borrow_mut().push(source.clone());
+                    }
+                }
+            }
             state.details.retain(|id, _| admitted.contains(id) || (unchanged && matches!(id, CallKey::Local(_))));
         }
     }
     states.retain(|key, _| retained.contains(key));
+}
+
+#[test]
+fn detail_reverses_in_place_and_keeps_outgoing_ink_until_closed() {
+    let mut fold = Fold::default();
+    fold.toggle(false);
+    fold.waiting_layout = false;
+    fold.advance(0.07, false);
+    let mid = fold.amount(false);
+    assert!(mid > 0. && mid < 1.);
+    fold.toggle(false);
+    assert!(fold.visible(false) && !fold.pose.open);
+    assert_eq!(fold.amount(false), mid);
+    fold.advance(0.15, false);
+    assert!(!fold.visible(false));
 }
 
 #[derive(Default)]
@@ -241,9 +267,10 @@ struct Fold {
 impl Fold {
     fn toggle(&mut self, immediate: bool) {
         let open = !self.pose.open;
-        self.pose.set_open(open, immediate || !open);
+        self.pose.set_open(open, immediate);
         self.waiting_layout = open && !immediate;
     }
+    fn visible(&self, immediate: bool) -> bool { self.pose.open || !immediate && self.pose.amount > 0. }
     fn amount(&self, immediate: bool) -> f32 { if immediate { 1. } else { self.pose.amount } }
     fn advance(&mut self, dt: f64, immediate: bool) -> (bool, bool) {
         if self.waiting_layout && !immediate { return (false, true); }
@@ -299,7 +326,7 @@ pub(super) struct Controls {
 }
 impl Controls {
     fn button(&self, model: &Group, call: Option<CallKey>, label: String, open: bool,
-        image_sources: Vec<(CallKey, ToolImageSource)>,
+        image_sources: Vec<(CallKey, ToolImageSource)>, output: Option<ToolOutputSource>,
     ) -> Button {
         let group = model.key;
         let user_key = model.user_key();
@@ -312,7 +339,7 @@ impl Controls {
         let generation = self.generation;
         Button::new(SharedString::from(id)).accessibility_label(label).aria_expanded(open)
             .disabled(!self.enabled).tab_stop(self.enabled)
-            .w_full().min_w_0().h_auto().min_h(px(28.)).px_2().gap_2().justify_start().border_0().rounded(px(5.))
+            .w_full().min_w_0().h_auto().min_h(px(34.)).text_size(px(18.)).line_height(px(26.)).px_2().gap_2().justify_start().border_0().rounded(px(5.))
             .when(self.forced, |button| button.border_1().border_color(rgb(0xffffff)))
             .text_color(ink(self.forced, FOREGROUND)).focus_visible(|style| style.underline())
             .when(self.enabled, |button| button.cursor_pointer().capture_any_mouse_down(move |event, window, cx| {
@@ -346,6 +373,10 @@ impl Controls {
                         Some(_) => return,
                     }
                     if let Some(intents) = &image_intents {
+                        if let (Some(source), Some(key)) = (&output, &call)
+                            && state.details.get(key).is_some_and(|fold| fold.pose.open) {
+                            intents.1.borrow_mut().push(source.clone());
+                        }
                         for (key, source) in &image_sources {
                             if call.is_some() {
                                 let visible = state.details.get(key).is_some_and(|f| f.pose.open);
@@ -373,62 +404,93 @@ pub(super) fn render(group: &Group, controls: Controls,
     let verb = if open { "收起" } else { "展开" };
     let forced = controls.forced;
     let heading = if group.badges.is_empty() { group.summary.clone() } else { format!("{} · {}", group.summary, group.badges) };
-    // Only the open group renders calls or dispatches image retirement on close.
-    let keys = if open { group.call_keys() } else { Vec::new() };
+    // Keep outgoing ink for the glide, but release input on the closing click.
+    let visible = state.is_some_and(|s| s.group.visible(controls.immediate));
+    let keys = if visible { group.call_keys() } else { Vec::new() };
     let group_sources = keys.iter().zip(&group.calls).filter_map(|(key, call)| {
         state?.details.get(key).filter(|fold| fold.pose.open)?;
         Some((key.clone(), call.image_source.clone()?))
     }).collect();
     let mut surface = div().w_full().min_w_0().flex().flex_col().gap_2()
-        .text_size(px(13.)).text_color(ink(forced, FOREGROUND))
-        .child(controls.button(group, None, format!("{verb}工具组：{heading}"), open, group_sources)
+        .text_size(px(17.)).line_height(px(25.)).text_color(ink(forced, FOREGROUND))
+        .child(controls.button(group, None, format!("{verb}工具组：{heading}"), open, group_sources, None)
             .child(if open { "▾" } else { "▸" })
             .child(div().flex_1().min_w_0().flex().flex_col().items_start()
                 .child(div().w_full().child(group.summary.clone()))
                 .when(!group.badges.is_empty(), |d| d.child(div().w_full().text_color(ink(forced, MUTED)).child(group.badges.clone())))));
-    if let Some(state) = state.filter(|_| open) {
+    if let Some(state) = state.filter(|_| visible) {
         let amount = state.group.amount(controls.immediate);
         // `states` borrows through `controls.states` until the end of render.
-        let nested = Controls { enabled: controls.enabled && amount == 1., ..controls.clone() };
-        let mut items = div().w_full().flex().flex_col().gap_2().opacity(amount);
-        for (call, key) in group.calls.iter().zip(keys) {
+        let nested = Controls { enabled: controls.enabled && open && amount == 1., ..controls.clone() };
+        let mut items = div().w_full().min_w_0().pl(px(24.)).flex().flex_col().gap_2();
+        for (index, (call, key)) in group.calls.iter().zip(keys).enumerate() {
             let fold = state.details.get(&key);
             let shown = fold.is_some_and(|fold| fold.pose.open);
             let name = if call.name.is_empty() { "未知工具".to_owned() } else { safe_text(&call.name) };
-            let mut title = name;
+            let mut title = format!("{} · {name}", index + 1);
             if let Some(path) = &call.path { title.push_str(&format!(" · {}", safe_text(path))); }
             let badge = call.status.label();
             let verb = if shown { "收起" } else { "展开" };
             let sources = call.image_source.iter().map(|s| (key.clone(), s.clone())).collect();
-            items = items.child(nested.button(group, Some(key.clone()), format!("{verb}工具详情：{title} · {badge}"), shown, sources)
+            let output = if let Detail::Deferred(source, _) = &call.detail { Some(source.clone()) } else { None };
+            items = items.child(nested.button(group, Some(key.clone()), format!("{verb}工具详情：{title} · {badge}"), shown, sources, output)
                 .child(if shown { "▾" } else { "▸" })
                 .child(div().min_w_0().flex_1().flex().flex_col().items_start()
                     .child(div().w_full().truncate().child(title))
                     .child(div().w_full().text_color(ink(forced, MUTED)).child(badge))));
-            if let Some(fold) = fold.filter(|_| shown) {
+            if let Some(fold) = fold.filter(|f| f.visible(nested.immediate)) {
                 let images = call.images.as_ref().filter(|strip| strip.inline_result().is_none() || matches!(&key, CallKey::Inline(..)));
-                let mut detail = detail_body(&call.detail, images.is_some(), forced);
+                let mut detail = detail_body(call, images.is_some(), forced);
                 if let Some(images) = images {
                     let id = SharedString::from(format!("images-for-{}", key.element_id(group.key)));
                     detail = detail.child(images.render(id, ink(forced, MUTED), forced, &mut track_image));
                 }
-                items = items.child(detail.opacity(fold.amount(nested.immediate)));
+                items = items.child(super::status_disclosure::detail(format!("detail-{}", key.element_id(group.key)),
+                    fold.amount(nested.immediate), detail));
             }
         }
-        surface = surface.child(items);
+        surface = surface.child(super::status_disclosure::detail(("group-reveal", group.key), amount, items));
     }
     surface
 }
 
-fn detail_body(detail: &Detail, has_images: bool, forced: bool) -> Div {
+fn operation(name: &str) -> String {
+    match name {
+        "read" => "读取文件", "write" => "写入文件", "edit" => "修改文件",
+        "ls" => "列出目录", "find" => "查找文件", "grep" => "搜索文件内容",
+        "bash" | "powershell" => "执行终端命令", "codemode" => "执行脚本",
+        "tool_search" => "查找工具", "web_search" => "搜索网页", "fetch_content" => "读取网页",
+        "pion_task" => "更新任务记录", "pion_subagents" => "调度子代理",
+        "pion_ask_user" => "向用户提问", "pion_generate_image" => "生成图片",
+        _ => return safe_text(name),
+    }.to_owned()
+}
+
+fn detail_body(call: &Call, has_images: bool, forced: bool) -> Div {
+    let mut detail = &call.detail;
+    while let Detail::Deferred(_, fallback) = detail { detail = fallback; }
     let body = match detail {
-        Detail::Unavailable => Some("工具结果预览不可用".into()),
-        Detail::ImagePreviewSeparate if has_images => None,
-        Detail::ImagePreviewSeparate => Some("此处仅显示生图工具状态".into()),
+        Detail::Unavailable | Detail::ImagePreviewSeparate if has_images => None,
+        Detail::Unavailable | Detail::ImagePreviewSeparate => match call.status {
+            Status::Success | Status::Failed => Some("本次结果未附可展示的文本".into()),
+            _ => None,
+        },
+        Detail::Deferred(..) => unreachable!(),
         Detail::Summary(summary) => Some(safe_text(summary)),
     };
     // Paint admitted text only. No Markdown, terminal parsing, URLs or selection actions.
-    div().w_full().min_w_0().px_2().flex().flex_col().text_color(ink(forced, FOREGROUND))
+    let action = operation(&call.name);
+    let phase = match call.status {
+        Status::Running => format!("正在{action}…"),
+        Status::Success => format!("{action} · 执行成功"),
+        Status::Failed => format!("{action} · 执行失败"),
+        Status::Unknown => format!("{action} · 尚无执行结果"),
+    };
+    div().w_full().min_w_0().pl(px(26.)).pr_2().flex().flex_col().whitespace_normal().text_color(ink(forced, FOREGROUND))
+        .child(div().w_full().font_weight(gpui::FontWeight::SEMIBOLD).child(phase))
+        .when_some(call.path.as_deref(), |d, path| d.child(div().w_full().child(format!("目标 · {}", safe_text(path)))))
+        .when(body.is_some() || has_images, |d| d.child(div().mt_1().text_color(ink(forced, MUTED))
+            .child(if call.status == Status::Running { "执行进度" } else { "输出" })))
         .when_some(body, |detail, body| detail.children(body.split('\n').map(|line| {
             // Keep actual blank lines and wrap text in the existing disclosure.
             div().w_full().min_w_0().child(if line.is_empty() { " ".to_owned() } else { line.to_owned() })

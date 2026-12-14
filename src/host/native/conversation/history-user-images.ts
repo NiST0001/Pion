@@ -39,13 +39,13 @@ async function derivePixels(candidates: Candidate[], check: () => void, jpeg?: H
  * receipt stays with the row even when its pixels need several physical frames. */
 export async function historyImageField(entry: SessionEntry, slot: WireEntry, timing: TurnTiming | null | undefined,
   link: HistoryToolLink | undefined, edited: ReadonlySet<string>, check: () => void, jpeg?: HistoryJpegEncoder,
-  assistantPrivacy?: HistoryAssistantImagePrivacy, checkpoint?: HistoryCheckpoint): Promise<string | undefined> {
+  assistantPrivacy?: HistoryAssistantImagePrivacy, checkpoint?: HistoryCheckpoint, deferToolPixels = false): Promise<string | undefined> {
   if (entry.type !== 'message' || slot.type === '_pion_omitted' || edited.has(entry.id)) return
   if (slot.message?.role === 'toolResult') {
     if (!link || !Object.is(entry.message, link.result) || edited.has(link.assistantEntryId)) return
     const tool = historyToolImageCandidates(link, assistantPrivacy)
     if (!tool) return
-    await derivePixels(tool.candidates, check, jpeg)
+    if (!deferToolPixels) await derivePixels(tool.candidates, check, jpeg)
     return `,"${NATIVE_TOOL_IMAGES}":${JSON.stringify(tool.receipt)}`
   }
   const original: unknown = entry.message

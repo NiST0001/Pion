@@ -26,7 +26,7 @@ export async function restoreSessionModelPreference(
     } catch (error) {
       // An unavailable provider must not make an otherwise readable session
       // fail to open. Keep the preference so it can be restored later.
-      console.warn('[pion] unable to restore session model preference:', error)
+      console.warn('[oneiron] unable to restore session model preference:', error)
       return initialState
     }
   }
@@ -38,7 +38,7 @@ export async function restoreSessionModelPreference(
         modelId: current.id
       })
     } catch (error) {
-      console.warn('[pion] unable to remember session model preference:', error)
+      console.warn('[oneiron] unable to remember session model preference:', error)
     }
   }
   return initialState

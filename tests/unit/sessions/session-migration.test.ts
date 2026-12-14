@@ -383,7 +383,7 @@ describe('AgentBridge migration with isolated session buckets and mocked SDK bou
     unchanged(h)
     expect(existsSync(h.targetDir)).toBe(false)
     expect(h.source.backend.historyStopFailed).toBe(true)
-    await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('重启 Pion')
+    await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('重启 Oneiron')
     h.source.child.exit()
     h.source.child.close()
     await expect(h.source.backend.historyStop!.promise).rejects.toThrow('stop failed')
@@ -420,7 +420,7 @@ describe('AgentBridge migration with isolated session buckets and mocked SDK bou
       unchanged(h)
       expect(existsSync(h.targetDir)).toBe(false)
       expect(h.source.backend.historyStopFailed).toBe(true)
-      await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('重启 Pion')
+      await expect(h.bridge.migrateSessionToProject(h.targetCwd)).rejects.toThrow('重启 Oneiron')
       child.exit()
       child.close()
       await h.source.backend.historyStop!.promise

@@ -109,14 +109,30 @@ describe('task lifecycle projection', () => {
     expect(taskHistorySnapshotFromResult('pion_task', { details: { tasks: details.tasks } })).toEqual({ tasks: [task('pending')] })
   })
 
-  it('bounds task metadata without interpreting oversized snapshots as clear', () => {
-    expect(normalizeSessionTasks(Array.from({ length: 4097 }, () => ({ id: 1, subject: 'Goal' })))).toBeUndefined()
-    expect(normalizeSessionTasks(Array.from({ length: 65 }, (_, id) => ({ id, subject: 'a'.repeat(65536) })))).toBeUndefined()
-    expect(normalizeSessionTasks(Array.from({ length: 17 }, (_, id) => ({ id, subject: 'Goal', blockedBy: Array(4096).fill(1) })))).toBeUndefined()
-    for (const fields of [{ subject: 'a'.repeat(65537) }, { description: 'a'.repeat(65537) },
-      { activeForm: 'a'.repeat(65537) }, { id: 'a'.repeat(513) }, { blockedBy: Array(4097).fill(1) }]) {
+  it('keeps large snapshots and dependency lists intact, rejecting malformed fields', () => {
+    const ids = Array.from({ length: 4097 }, (_, i) => i + 1)
+    const note = 'a'.repeat(65537)
+    const rows = normalizeSessionTasks([...ids.map(id => ({ id, subject: 'Goal' })),
+      { id: 'a'.repeat(513), subject: note, activeForm: note, description: note, blockedBy: ids }])
+    expect(rows).toHaveLength(ids.length + 1)
+    expect(rows?.at(-1)).toMatchObject({ title: note, activeForm: note, description: note, blockedBy: ids })
+    for (const fields of [{ reason: 1 }, { blockedBy: ['bad'] }, { status: null }]) {
       expect(normalizeSessionTasks([{ id: 1, subject: 'Goal', ...fields }])).toBeUndefined()
     }
+  })
+
+  it('preserves paused work and treats only dropped scope as cancelled', () => {
+    const tasks = [
+      { id: 1, subject: 'Activate', status: 'waiting', reason: 'Approval' },
+      { id: 2, subject: 'Deploy', status: 'blocked', blockedBy: [1] },
+      { id: 3, subject: 'Optional', status: 'cancelled', reason: 'Out of scope' }
+    ]
+    const snapshot = taskHistorySnapshotFromEntry({ type: 'custom', customType: 'pion-task-state',
+      data: { native: 'pion', action: 'create_many', tasks, planId: PLAN_A, nextId: 4 } })
+    expect(snapshot?.tasks).toEqual(tasks.map(({ subject, ...rest }) => ({ title: subject, ...rest })))
+    expect(hasIncompleteTasks(tasks.slice(0, 1))).toBe(true)
+    expect(hasIncompleteTasks(tasks.slice(1))).toBe(true)
+    expect(hasIncompleteTasks(tasks.slice(2))).toBe(false)
   })
 
   it('aggregates same-goal follow-ups and authorization waits under the original user anchor', () => {

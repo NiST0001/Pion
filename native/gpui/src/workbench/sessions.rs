@@ -18,7 +18,7 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, 
 }
 
 #[path = "../session_drag.rs"]
-mod session_drag;
+pub(crate) mod session_drag;
 #[path = "../session_takeover.rs"]
 pub mod takeover;
 use session_drag::{DragState, Landing, SessionDrag};
@@ -27,10 +27,16 @@ use crate::{controls::primary_activation, sidebar::organizer::{OrganizerFolder, 
 
 const SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Item { Folder(String), Session(String) }
+pub(crate) enum Item { Folder(String), Session(String) }
 impl Item {
     fn wire(&self) -> Value { match self { Self::Folder(id) => json!({"kind":"folder","id":id}), Self::Session(path) => json!({"kind":"session","path":path}) } }
     fn key(&self) -> String { self.wire().to_string() }
+
+    pub(crate) fn reorder(cwd: &str, parent: Option<&str>, items: &[Item]) -> Value {
+        let mut change = json!({"type":"reorderItems","cwd":cwd,"items":items.iter().map(Item::wire).collect::<Vec<_>>()});
+        if let Some(parent) = parent { change["parentId"] = json!(parent); }
+        change
+    }
 }
 #[derive(Clone)]
 struct Folder { id: String, name: String, parent: Option<String>, collapsed: bool, order: Option<u64> }
@@ -198,6 +204,12 @@ pub struct OrganizerProjection {
 #[derive(Clone, PartialEq, Eq)]
 struct Confirmation { scope: BusinessScope, revision: u64, change: Value, operation: &'static str }
 
+impl OrganizerProjection {
+    pub(crate) fn from_sidebar_reply(value: &Value, cwd: &str, epoch: u64) -> Option<Self> {
+        Some(Snapshot::parse_for_owner(value, cwd, epoch)?.organizer)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloneChoice { Confirm, Open, Dismiss }
 
@@ -247,7 +259,7 @@ impl SessionOperationReceipt {
     /// A positive file result survives retirement or refusal of composer adoption.
     pub fn created_target(&self) -> Option<ConversationTarget> {
         if self.payload["phase"] != "accepted" || self.payload["partial"] == true
-            || !matches!(self.payload["operation"].as_str(), Some("copy" | "fork")) { return None; }
+            || !matches!(self.payload["operation"].as_str(), Some("copy" | "fork" | "migrate")) { return None; }
         let target = &self.payload["effect"]["adoptedTarget"];
         if !target["cwd"].as_str().is_some_and(|s| s.starts_with('/'))
             || !target["sessionPath"].as_str().is_some_and(|s| s.starts_with('/')) { return None; }
@@ -306,6 +318,11 @@ pub(crate) enum RewindClick { Status, Confirm(u64), Cancel(u64) }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RewindDisplay { Pending(&'static str), Notice(&'static str), Confirm(u64) }
 
+enum OrganizerOpen {
+    Row(RowOrganizerIntent),
+    Migrate(String),
+}
+
 pub struct RustSessionsPanel {
     state: BusinessPanelState, palette: NativePalette,
     snapshots: BTreeMap<(u64, String), Snapshot>, input: Entity<TextareaState>,
@@ -319,7 +336,7 @@ pub struct RustSessionsPanel {
     fork_points: Option<ForkPoints>, selected_entry: Option<String>,
     drag: DragState,
     organizer_selection: Option<ConversationTarget>,
-    organizer_row: Option<(u64, RowOrganizerIntent)>,
+    organizer_row: Option<(u64, OrganizerOpen)>,
 }
 impl EventEmitter<BusinessRequest> for RustSessionsPanel {}
 impl EventEmitter<SessionOperationReceipt> for RustSessionsPanel {}
@@ -400,8 +417,17 @@ impl RustSessionsPanel {
         if let Some(ticket) = self.command_snapshot(cx) {
             self.selected = None;
             self.destination = None;
-            self.organizer_row = Some((ticket, intent.clone()));
+            self.organizer_row = Some((ticket, OrganizerOpen::Row(intent.clone())));
             if intent.action == RowOrganizerAction::Rename { self.input.focus_handle(cx).focus(window, cx); }
+        }
+    }
+
+    pub(crate) fn prepare_migration(&mut self, destination: String, cx: &mut Context<Self>) {
+        self.organizer_selection = None;
+        if let Some(ticket) = self.command_snapshot(cx) {
+            self.organizer_row = Some((ticket, OrganizerOpen::Migrate(destination)));
+        } else {
+            self.notice = Some("会话整理正在使用中，请稍后重新选择项目。".into());
         }
     }
 
@@ -632,7 +658,7 @@ impl RustSessionsPanel {
                 if phase != MutationPhase::Rejected { self.fork_points = None; self.selected_entry = None; }
             }
             let receipt = SessionOperationReceipt { payload: reply.payload, current };
-            if creates {
+            if creates || reply.operation == "migrate" {
                 if receipt.created_target().is_some() {
                     self.result = Some(receipt); self.open_pending = false;
                     self.result_scope = current.then(|| self.state.scope().clone());
@@ -667,7 +693,20 @@ impl RustSessionsPanel {
                     if !self.select_organizer_target(&target) { self.notice = Some("当前会话尚未出现在已核验列表中。".into()); }
                 }
                 self.source_scope = Some(self.state.scope().clone());
-                if let Some((_, row)) = row { self.apply_row_organizer(row, cx); }
+                match row {
+                    Some((_, OrganizerOpen::Row(intent))) => self.apply_row_organizer(intent, cx),
+                    Some((_, OrganizerOpen::Migrate(destination))) => {
+                        if let Some(target) = self.state.scope().target.clone()
+                            && self.select_organizer_target(&target) {
+                            self.migration_destination = Some(destination);
+                            self.source_confirm("migrate", None, cx);
+                        }
+                        if self.confirmation.is_none() {
+                            self.notice = Some("当前会话或目标项目暂不可迁移，原会话保留。".into());
+                        }
+                    }
+                    None => {}
+                }
             },
             _ => self.notice = Some("整理回执无效；原列表保留。".into()),
         }
@@ -786,18 +825,30 @@ impl RustSessionsPanel {
         if let Some(parent) = parent { change["parentId"] = json!(parent); }
         self.patch(change, false, cx);
     }
-    fn render_confirmation(&self, confirmation: Confirmation, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_confirmation(&self, confirmation: Confirmation, snapshot: &Snapshot, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prompt = match confirmation.operation {
             "copy" => format!("将当前会话的活动分支复制为新会话？原会话保持不变。\n{}",
                 confirmation.scope.target.as_ref().and_then(|t| t.session_path.as_deref()).unwrap_or_default()),
             "patch" => "确认修改所选显示分类？".to_owned(),
             "delete" => format!("确认永久删除会话历史：{}？项目文件保持原状。",
                 confirmation.scope.target.as_ref().and_then(|t| t.session_path.as_deref()).unwrap_or_default()),
-            "migrate" => format!("确认迁移会话历史？{} → {}。原历史移除，项目文件保持原状。", snapshot.cwd, confirmation.change["destinationCwd"].as_str().unwrap_or("未知")),
+            "migrate" => "确认迁移会话历史？".to_owned(),
             _ => "确认源会话变更？撤销保留旧分支；项目文件保持原状，草稿由根 owner 保护。".to_owned(),
         };
         let copying = confirmation.operation == "copy";
-        let confirm = button("sessions-confirm", if copying { "确认复制" } else { "确认" }, self.palette)
+        let migration = (confirmation.operation == "migrate").then(|| {
+            let p = self.palette;
+            let destination = confirmation.change["destinationCwd"].as_str().unwrap_or("未知");
+            let location = |title: &'static str, path: &str| div().flex().flex_col().gap_1()
+                .child(panel_style::settings_hint(title, p))
+                .child(div().text_size(px(17.)).whitespace_normal().child(path.to_owned()));
+            panel_style::settings_card(&prompt, "", p, cx)
+                .max_w(px(660.)).self_center().gap_4().p(px(24.)).mt(px(24.))
+                .child(location("来源项目", &snapshot.cwd))
+                .child(location("迁移到", destination))
+                .child(div().text_color(rgb(p.colors().warm)).child("迁移后将移除原会话历史，项目文件保持原状。"))
+        });
+        let confirm = button("sessions-confirm", if copying { "确认复制" } else if migration.is_some() { "确认迁移" } else { "确认" }, self.palette)
             .disabled(copying && (self.state.busy() || !self.writable))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.confirmation.as_ref() != Some(&confirmation) || this.state.scope() != &confirmation.scope
@@ -809,6 +860,14 @@ impl RustSessionsPanel {
             }));
         let cancel = button("sessions-cancel", "取消", self.palette)
             .on_click(cx.listener(|this, _, _, cx| { this.confirmation = None; cx.notify(); }));
+        if let Some(card) = migration {
+            let mut action = |button: Button, id: &'static str| panel_style::card_feedback(
+                button.h(px(38.)).px_4().rounded_full().text_size(px(15.)), id.into(),
+                snapshot.revision, true, 19., self.palette, window, cx);
+            return card.child(div().flex().justify_end().gap_3()
+                .child(action(cancel, "sessions-cancel"))
+                .child(action(confirm.text_color(rgb(self.palette.selection_ink())), "sessions-confirm")));
+        }
         confirmation_controls(prompt, confirm, cancel, copying)
     }
 }
@@ -833,6 +892,10 @@ impl Render for RustSessionsPanel {
                 .child(button("sessions-refresh", "刷新", self.palette)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))));
         if let Some(notice) = &self.notice { panel = panel.child(div().text_color(rgb(c.warm)).child(notice.clone())); }
+        if let Some(confirmation) = self.confirmation.clone().filter(|c| c.operation == "migrate")
+            && let Some(snapshot) = self.current() {
+            return div().w_full().flex().flex_col().p_3().child(self.render_confirmation(confirmation, snapshot, window, cx));
+        }
         if let Some(target) = self.state.scope().target.as_ref().filter(|t| self.state.scope().active
             && t.session_path.is_some() && t.session_id.is_some()) {
             panel = panel.child(self.rewind_controls(target, cx));
@@ -841,10 +904,12 @@ impl Render for RustSessionsPanel {
             let scope = self.result_scope.clone();
             let payload = receipt.payload.clone();
             panel = panel.child(div().id("sessions-created-result").flex().flex_col().gap_1()
-                .child(if receipt.payload["operation"] == "copy" { "已创建副本" } else { "已创建分叉" })
+                .child(match receipt.payload["operation"].as_str() {
+                    Some("copy") => "已创建副本", Some("migrate") => "会话已迁移", _ => "已创建分叉",
+                })
                 .child(format!("{} · {}", target.session_id.as_deref().unwrap_or_default(), target.session_path.as_deref().unwrap_or_default()))
                 .when_some(receipt.payload["warning"].as_str(), |row, warning| row.child(warning.to_owned()))
-                .child(button("sessions-created-open", "打开新会话", self.palette)
+                .child(button("sessions-created-open", if receipt.payload["operation"] == "migrate" { "打开迁移后的会话" } else { "打开新会话" }, self.palette)
                     .disabled(scope.is_none() || self.state.busy())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.state.busy() || !this.state.scope().active || scope.as_ref() != Some(this.state.scope())
@@ -1015,7 +1080,7 @@ impl Render for RustSessionsPanel {
             }, None => {},
         }
         if let Some(confirmation) = self.confirmation.clone() {
-            panel = panel.child(self.render_confirmation(confirmation, snapshot, cx));
+            panel = panel.child(self.render_confirmation(confirmation, snapshot, window, cx));
         }
         if self.source_scope.as_ref() == Some(self.state.scope())
             && self.state.scope().target.as_ref().is_some_and(|t| snapshot.active_source(self.selected.as_ref(), t)) {
@@ -1148,6 +1213,7 @@ mod tests {
         event.payload = json!({"operation":"migrate","phase":"accepted","selectionEpoch":9,"selectionIntent":4,
             "effect":{"effectId":"move-1","adoptedTarget":{"cwd":"/registered","sessionPath":"/actual-moved.jsonl","sessionId":"a","selectionRevision":5}}});
         assert!(event.take_candidate(&scope).is_some());
+        assert!(event.is_open_result());
         event.payload["operation"] = json!("copy"); assert!(event.take_candidate(&scope).is_none());
     }
     #[test]
@@ -1178,6 +1244,45 @@ mod tests {
         assert_eq!(snapshot.visible(), vec![(Item::Session("/real-b.jsonl".into()), 0), (Item::Folder("f".into()), 0)]);
         assert!(snapshot.sessions[0].archived);
     }
+    #[test]
+    fn project_picker_migration_waits_for_a_matching_snapshot_then_confirmation() {
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let tickets = Rc::new(Cell::new(0));
+            cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                let pane = cx.new(|cx| RustSessionsPanel::new(tickets.clone(), window, cx));
+                pane.update(cx, |view, cx| {
+                    let scope = BusinessScope { target: Some(ConversationTarget { cwd: "/work".into(),
+                        session_path: Some("/real-b.jsonl".into()), session_id: Some("b".into()) }),
+                        epoch: 9, selection: 4, active: true };
+                    view.set_scope(scope.clone(), cx);
+                    let mut value = payload();
+                    value["sessions"][1]["sessionId"] = json!("b");
+                    value["mutations"] = json!(["migrate"]);
+                    value["unsupported"] = json!(["copy","fork","revert","rename","delete"]);
+                    value["destinations"] = json!([{"cwd":"/registered","title":"Project"}]);
+                    for (destination, offered) in [("/missing", false), ("/registered", true)] {
+                        view.prepare_migration(destination.into(), cx);
+                        let ticket = tickets.get();
+                        assert!(view.confirmation.is_none());
+                        view.receive(&Response { connection_epoch: 9, ticket, id: 1,
+                            method: pion_native_dev::agent_wire::AgentMethod::BusinessRequest,
+                            result: Ok(json!({"payload":value})) }, cx);
+                        assert_eq!(view.confirmation.is_some(), offered);
+                        assert_eq!(tickets.get(), ticket, "selection sends no mutation");
+                    }
+                    let confirmation = view.confirmation.as_ref().unwrap();
+                    assert_eq!(confirmation.operation, "migrate");
+                    assert_eq!(confirmation.change["destinationCwd"], "/registered");
+                    view.set_scope(BusinessScope { selection: 5, ..scope }, cx);
+                    assert!(view.confirmation.is_none());
+                });
+                cx.new(|cx| gpui_base::Root::new(pane, window, cx))
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
     #[test]
     fn source_capabilities_are_explicit_and_delete_remains_unsupported() {
         let mut value = payload();

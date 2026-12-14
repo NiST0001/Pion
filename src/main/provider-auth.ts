@@ -184,7 +184,7 @@ export class ProviderAuthService {
     const auth = authType === 'api_key' ? provider.auth.apiKey : provider.auth.oauth
     if (!auth) throw new Error(`${provider.name} 不支持所选认证方式`)
     if (authType === 'api_key' && typeof provider.auth.apiKey?.login !== 'function') {
-      throw new Error(`${provider.name} 仅支持环境或系统凭据，无法在 Pion 中交互配置`)
+      throw new Error(`${provider.name} 仅支持环境或系统凭据，无法在 Oneiron 中交互配置`)
     }
 
     // Match Pi's interactive login: the SDK decides whether it needs a host ID.

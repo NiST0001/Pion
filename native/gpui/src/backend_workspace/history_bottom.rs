@@ -1,5 +1,5 @@
 //! Explicit return to the conversation tail. Complete caches place locally;
-//! legacy windows retain their actual page slot until its receipt.
+//! interactive windows request Latest only when newer rows are off-page.
 use super::{App, Entity, HistoryAction, HistoryPlacement, MainView, PageFlight, Workspace};
 use super::history::PageGuard;
 use crate::chat_view::HistoryReadingGesture;
@@ -30,20 +30,50 @@ impl Workspace {
         let view = content.read(cx);
         let Some(current) = self.history_bottom_offer(view) else { return; };
         if current.disabled || current != *offer { return; }
+        self.seek_bottom(&offer.route, offer.gesture, content, cx);
+    }
+
+    pub(crate) fn set_footer_jump(&mut self, target: Option<pion_native_dev::conversation_state::ConversationTarget>) {
+        self.footer_latest = target.map(|target| (target, None));
+    }
+
+    pub(super) fn advance_footer_jump(&mut self, visible: bool, content: &Entity<MainView>, cx: &mut App) -> bool {
+        if self.sidebar_open_needs_handoff() { return false; }
+        let Some((target, first)) = self.footer_latest.as_mut() else { return false; };
+        let Some(selected) = self.chat.selection().filter(|s| s.target == *target) else {
+            self.footer_latest = None;
+            return false;
+        };
+        if !visible { return false; }
+        let view = content.read(cx);
+        let Some(gesture) = view.history_reading_gesture(&selected.route) else { return false; };
+        if *first.get_or_insert(gesture) != gesture || self.chat.history().is_some_and(|h| h.error().is_some()) {
+            self.footer_latest = None;
+            return false;
+        }
+        if !self.chat.history().is_some_and(|h| h.loaded() && !h.navigation_pending())
+            || view.history_viewport(&selected.route).is_none() { return false; }
+        self.footer_latest = None;
+        self.placement = None;
+        self.seek_bottom(&selected.route.clone(), gesture, content, cx);
+        true
+    }
+
+    fn seek_bottom(&mut self, route: &str, gesture: HistoryReadingGesture, content: &Entity<MainView>, cx: &mut App) {
         let needs_latest = self.chat.history().is_some_and(|b| !b.is_complete_mode() && b.can_newer());
         if self.notice == Some(BOTTOM_DISPATCH_FAILED) { self.notice = None; }
         if !needs_latest {
             self.reading.cancel_restore(&mut self.chat);
-            content.update(cx, |view, cx| view.queue_history_placement(&offer.route, HistoryPlacement::FollowBottom, cx));
+            content.update(cx, |view, cx| view.queue_history_placement(route, HistoryPlacement::FollowBottom, cx));
             return;
         }
-        let Some(viewport) = view.history_viewport(&offer.route) else { return; };
+        let Some(viewport) = content.read(cx).history_viewport(route) else { return; };
         self.reading.cancel_restore(&mut self.chat);
         match self.chat.read_history(HistoryAction::Latest, None) {
             Ok(ticket) => {
-                self.page.insert(ticket, PageFlight { route: offer.route.clone(), selection: offer.selection,
+                self.page.insert(ticket, PageFlight { route: route.to_owned(), selection: self.chat.selection_revision(),
                     viewport: Some(viewport), placement: HistoryPlacement::FollowBottom,
-                    guard: PageGuard::Bottom(offer.gesture) });
+                    guard: PageGuard::Bottom(gesture) });
             }
             Err(_) => self.notice = Some(BOTTOM_DISPATCH_FAILED),
         }

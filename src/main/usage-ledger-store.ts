@@ -233,7 +233,7 @@ export class UsageLedgerStore {
       }
     }
     if (!result) throw ledgerError(failure)
-    if (failure) console.warn('[pion] usage ledger transaction published; durability/cleanup failed:', failure)
+    if (failure) console.warn('[oneiron] usage ledger transaction published; durability/cleanup failed:', failure)
     return result
   }
 }

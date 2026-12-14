@@ -59,8 +59,9 @@ pub(crate) fn replay_batches<const N: usize>(
         radius
     };
     let crops = Crops::new(scissors);
+    let projections = crate::projected_text::Projections::read(&scene.quads);
     source_batches(scene, barriers).filter_map(move |batch| {
-        let mask = crops.for_batch(scene, &batch, glyph_radius);
+        let mask = crops.for_batch(scene, &batch, glyph_radius, &projections);
         (mask != 0).then_some((batch, mask))
     })
 }
@@ -220,13 +221,13 @@ impl<const N: usize> Crops<N> {
         hits
     }
 
-    fn for_batch(&self, scene: &Scene, batch: &PrimitiveBatch, glyph_radius: f32) -> u8 {
+    fn for_batch(&self, scene: &Scene, batch: &PrimitiveBatch, glyph_radius: f32, projections: &crate::projected_text::Projections) -> u8 {
         // Geometry alone suffices for these proofs. Do not narrow the GPU
         // masks, assume any alpha/atlas contents, or use an optical silhouette:
         // the complete admitted rectangle may provide donors for the lens.
         match batch {
             PrimitiveBatch::Quads(r) => self.any(scene.quads[r.clone()].iter().map(|p| envelope(p.bounds, EDGE, EDGE))),
-            PrimitiveBatch::Underlines(r) => self.any(scene.underlines[r.clone()].iter().map(|p| envelope(p.bounds, EDGE, EDGE))),
+            PrimitiveBatch::Underlines(r) => self.any(scene.underlines[r.clone()].iter().map(|p| envelope(projections.geometry(p.order, p.bounds, p.content_mask.bounds).0, EDGE, EDGE))),
             PrimitiveBatch::PolychromeSprites { range, .. } => self.any(scene.polychrome_sprites[range.clone()].iter().map(|p| envelope(p.bounds, EDGE, EDGE))),
             PrimitiveBatch::Shadows(r) => self.any(scene.shadows[r.clone()].iter().map(|p| {
                 // Match vs_shadow's inset geometry and 3-sigma Gaussian tail.
@@ -240,13 +241,15 @@ impl<const N: usize> Crops<N> {
                 }
             })),
             PrimitiveBatch::MonochromeSprites { range, .. } => self.any(scene.monochrome_sprites[range.clone()].iter().map(|p| {
+                let (bounds, _) = projections.geometry(p.order, p.bounds, p.content_mask.bounds);
                 let radius = if p.tile.padding & MONO_GLYPH_TAG != 0 { glyph_radius } else { 0.0 };
-                glyph_envelope(p.bounds, p.tile, p.transformation, radius)
+                glyph_envelope(bounds, p.tile, p.transformation, radius)
             })),
             PrimitiveBatch::SubpixelSprites { range, .. } => self.any(scene.subpixel_sprites[range.clone()].iter().map(|p| {
+                let (bounds, _) = projections.geometry(p.order, p.bounds, p.content_mask.bounds);
                 // Dedicated LCD stream is glyph-only. The mono fallback can
                 // only occupy a subset of this envelope.
-                glyph_envelope(p.bounds, p.tile, p.transformation, glyph_radius)
+                glyph_envelope(bounds, p.tile, p.transformation, glyph_radius)
             })),
             PrimitiveBatch::Paths(r) => self.paths(&scene.paths[r.clone()]),
             PrimitiveBatch::Surfaces(_) => self.all, // no certified footprint

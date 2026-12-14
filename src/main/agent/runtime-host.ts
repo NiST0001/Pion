@@ -40,10 +40,10 @@ export function parseRuntimeArgs(args: string[], cwd: string) {
     if (arg === '--approve' || arg === '--no-approve') { approved = arg === '--approve'; continue }
     if (arg === '--no-extensions') { noExtensions = true; continue }
     if (arg === '--no-skills') { noSkills = true; continue }
-    if (arg !== '--mode' && arg !== '--extension' && arg !== '--session' && arg !== '--tools') throw new Error(`Unsupported Pion runtime argument: ${arg}`)
+    if (arg !== '--mode' && arg !== '--extension' && arg !== '--session' && arg !== '--tools') throw new Error(`Unsupported Oneiron runtime argument: ${arg}`)
     const value = args[++index]
     if (!value || value.startsWith('--')) throw new Error(`Missing value for ${arg}`)
-    if (arg === '--mode' && value !== 'rpc') throw new Error('Pion runtime only supports RPC')
+    if (arg === '--mode' && value !== 'rpc') throw new Error('Oneiron runtime only supports RPC')
     if (arg === '--extension') extensions.push(resolve(cwd, value))
     if (arg === '--session') sessionPath = resolve(cwd, value)
     if (arg === '--tools') {
@@ -60,7 +60,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
   const options = parseRuntimeArgs(args, root)
   let desktopRuntime: Awaited<ReturnType<typeof createAgentSessionRuntime>> | undefined
   const policy: (PermissionRuntimeChannel & { bindGeneratedImage?(proof: GeneratedImageAppendProof): Promise<void> }) | undefined =
-    process.env.PION_POLICY_OWNER_REQUIRED === '1' ? await openPermissionRuntimeChannel(request => runDesktopCommand(desktopRuntime?.session, request)) : undefined
+    process.env.PION_POLICY_OWNER_REQUIRED === '1' ? await openPermissionRuntimeChannel(request => runDesktopCommand(desktopRuntime?.session, request, previousTasks?.edit)) : undefined
   let policyEpoch: object = {}
   // Select only the exact application-produced module bytes; no user data is
   // evaluated or used as a factory. The compiled inline implementation owns it.
@@ -85,7 +85,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     // Each backend belongs to one project. Cross-project switches must go
     // through AgentBridge, which checks the target project's trust first.
-    if (relative(root, resolve(cwd)) !== '' || relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('跨项目会话切换必须由 Pion 工作台发起')
+    if (relative(root, resolve(cwd)) !== '' || relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('跨项目会话切换必须由 Oneiron 工作台发起')
     const epoch = policyEpoch = {}
     const assertPolicyEpoch = () => { if (policyEpoch !== epoch) throw new Error('Permission runtime retired') }
     previousTasks?.retire()

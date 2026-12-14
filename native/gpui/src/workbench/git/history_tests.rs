@@ -24,11 +24,15 @@ fn first() -> HistoryPage {
 fn append_resolves_exact_parent_targets_and_keeps_old_selection_and_lanes() {
     let mut view = ViewedHistory::default();
     assert_eq!(view.publish(first(), None), Some(Publication::Replace));
+    assert!(view.graph.rows[0].on_branch);
+    assert!(!view.graph.rows[1].on_branch);
+    assert_eq!(view.graph.rows[1].branch_target.as_deref(), Some("b".repeat(40).as_str()));
     assert!(view.select(74));
     let selected = view.selected().unwrap().hash.clone();
     assert_eq!(view.target(&"b".repeat(40)), Target::PendingPage);
     let older = page(vec![commit("b", &["d"]), commit("c", &["d"]), commit("d", &["f"])], None);
     assert_eq!(view.publish(older, Some(&next())), Some(Publication::KeepPosition));
+    assert_eq!(view.graph.rows[PAGE_SIZE..].iter().map(|r| r.on_branch).collect::<Vec<_>>(), [true, false, true]);
     assert_eq!(view.selected_index(), Some(74));
     assert_eq!(view.selected().unwrap().hash, selected);
     assert_eq!(view.target(&"b".repeat(40)), Target::Loaded(PAGE_SIZE));
@@ -38,6 +42,15 @@ fn append_resolves_exact_parent_targets_and_keeps_old_selection_and_lanes() {
     assert!(view.graph.rows[PAGE_SIZE + 2].edges.iter().any(|e| matches!(e, Edge::Boundary)));
     assert_eq!(view.publish(first(), None), Some(Publication::KeepPosition));
     assert_eq!(view.page.as_ref().unwrap().commits.len(), PAGE_SIZE + 3);
+}
+
+#[test]
+fn detached_head_does_not_illuminate_an_unrelated_branch() {
+    let mut view = ViewedHistory::default();
+    let mut data = first();
+    data.current_branch = None;
+    view.publish(data, None).unwrap();
+    assert!(view.graph.rows.iter().all(|row| !row.on_branch && row.branch_target.is_none()));
 }
 
 #[test]

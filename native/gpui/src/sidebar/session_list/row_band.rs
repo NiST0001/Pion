@@ -22,6 +22,7 @@ pub(in crate::sidebar) struct RowPlan {
 }
 
 struct Slot {
+    title: super::title::TitleCache,
     index: usize,
     device_top: f32,
     device_bottom: f32,
@@ -43,6 +44,7 @@ impl RowPlan {
             let device_top = device_y;
             device_y += device_height;
             slots.push(Slot {
+                title: Default::default(),
                 index,
                 device_top,
                 device_bottom: device_y,
@@ -150,11 +152,20 @@ impl Element for RowBand {
         super::tests::record_candidates(candidates.len(), cx);
         let count = self.plan.rows.len() + 1;
         let mut children = Vec::new();
+        let mut floating = None;
+        let sorting = self.owner.read(cx).sorting.enabled;
+        if sorting { self.owner.update(cx, |view, _| view.sorting.begin_frame()); }
         for slot in candidates {
             let row = &self.plan.rows[slot.index];
-            let pose = self
+            let mut pose = self
                 .motion
                 .pose(SidebarMode::Sessions, slot.index + 1, count, self.extent);
+            let mut dragged = false;
+            if sorting {
+                let (dy, source) = self.owner.update(cx, |view, _| view.sort_offset(&row.row, slot.device_top / scale));
+                pose.offset[1] += dy;
+                dragged = source;
+            }
             let height = face_height(&row.row);
             let bounds = projection.bounds(slot, bounds);
             if pose.opacity <= 0.001
@@ -162,11 +173,14 @@ impl Element for RowBand {
             {
                 continue;
             }
-            let child = self.owner.read(cx).render_measured_row(self, row, pose, height);
+            let child = self.owner.update(cx, |view, cx| view.render_measured_row(self, row, &slot.title, pose, height, window, cx));
             #[cfg(test)]
             super::tests::record_row(&row.row, cx);
-            children.push(child.prepaint(bounds, slot.partial, window, cx));
+            if dragged { floating = Some((child, bounds, slot.partial)); }
+            else { children.push(child.prepaint(bounds, slot.partial, window, cx)); }
         }
+        if let Some((child, bounds, partial)) = floating { children.push(child.prepaint(bounds, partial, window, cx)); }
+        self.owner.read(cx).project.finish_tools();
         children
     }
 
@@ -180,7 +194,9 @@ impl Element for RowBand {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let cover = self.owner.read(cx).shared.borrow().footer_cover;
         for child in children {
+            if let Some(cover) = cover { child.behind_footer(cover); }
             child.paint(window, cx);
         }
     }

@@ -57,6 +57,16 @@ impl BackendChat {
         result
     }
 
+    pub(crate) fn prepare_home_selection(&mut self) {
+        let Some(scope) = self.selection().filter(|s| s.revision == self.revision) else { return; };
+        if scope.target.session_path.is_some() {
+            self.arm_row_open();
+        } else if self.draft_start().is_none() {
+            let route = scope.route.clone();
+            if let Err(error) = self.arm_draft_start(route) { self.error = Some(error); }
+        }
+    }
+
     fn draft_start(&self) -> Option<&DraftStart> {
         self.draft_starts.get(self.route()?)
     }

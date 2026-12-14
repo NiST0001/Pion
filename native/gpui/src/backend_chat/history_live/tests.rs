@@ -95,6 +95,24 @@ fn first_live_binding_merges_without_restarting_the_current_history_root() {
 }
 
 #[test]
+fn plan_metadata_keeps_the_current_history_and_publication() {
+    let mut h = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    let root = h.begin(HistoryAction::Latest, 1).unwrap();
+    assert!(h.receive_preserving(transfer_page(&root, 0, 1, 1, json!([])), None));
+    h.domain_state(1, 1, &state(0, json!([]))).unwrap();
+    let stamp = (h.live_stamp, h.display_revision);
+    for revision in 1..=2 {
+        h.domain_event(1, 1, &event(revision, json!({"type":"entry_appended","entry":{
+            "id":"meta","type":"custom","customType":"plan-mode-state"}}))).unwrap();
+        h.project_state(1, 1, &state(revision, json!([])), true).unwrap();
+        assert!(!h.needs_source_refresh());
+        assert_eq!(stamp, (h.live_stamp, h.display_revision));
+    }
+}
+
+#[test]
 fn real_append_and_producer_replacement_still_require_a_history_refresh() {
     let mut h = HistoryLive::new(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
@@ -529,7 +547,7 @@ fn complete_branch_refresh_keeps_live_final_and_verified_render_key() {
 fn tool_groups_follow_the_assistant_through_live_history_and_empty_final() {
     use pion_native_dev::tool_activity::ToolStatus;
 
-    let mut h = HistoryLive::new_legacy(HistoryTarget {
+    let mut h = HistoryLive::new_windowed(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
     }, 1, 1).unwrap();
     h.domain_state(1, 1, &json!({"sessionId":"a","sessionFile":"/sdk/a.jsonl","liveState":{
@@ -578,7 +596,7 @@ fn tool_groups_follow_the_assistant_through_live_history_and_empty_final() {
 
 #[test]
 fn live_tools_leave_an_older_window_untouched() {
-    let mut h = HistoryLive::new_legacy(HistoryTarget {
+    let mut h = HistoryLive::new_windowed(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
     }, 1, 1).unwrap();
     let req = h.begin(HistoryAction::Latest, 1).unwrap();
@@ -601,7 +619,7 @@ fn live_tools_leave_an_older_window_untouched() {
 
 #[test]
 fn settled_file_card_uses_last_visible_row_before_hidden_turn_tail() {
-    let mut h = HistoryLive::new_legacy(HistoryTarget {
+    let mut h = HistoryLive::new_windowed(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
     }, 1, 1).unwrap();
     let req = h.begin(HistoryAction::Latest, 1).unwrap();

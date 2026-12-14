@@ -133,12 +133,19 @@ impl HistoryNavigation {
 
     pub(super) fn rail(&self, browser: &HistoryBrowser, selection: u64) -> Option<history_rail::Projection> {
         if self.selection != Some(selection) || !(browser.loaded() || browser.is_context_preview()) { return None; }
-        let (ticket, index) = browser.navigation_index_ticket().zip(browser.navigation_index())?;
         let mut cache = self.cache.borrow_mut();
+        let Some((ticket, index)) = browser.navigation_index_ticket().zip(browser.navigation_index()) else {
+            // Pages and their index arrive separately. Keep the previous rail
+            // paint-only for this selection until the replacement is available.
+            let old = cache.as_ref()?;
+            return Some(history_rail::Projection { selection, ticket: old.ticket, display_ticket: old.display_ticket,
+                index: old.index.clone(), active: history_rail::ActiveEntry::SourcePending, busy: true, jump: self.jump.clone() });
+        };
         if index.landmarks.len() < 2 { cache.take(); return None; }
         if cache.as_ref().is_none_or(|old| old.ticket != ticket || !Arc::ptr_eq(&old.index.landmarks, &index.landmarks)) {
-            let display_ticket = cache.as_ref().filter(|old| old.ticket == ticket || (browser.last_complete_reused()
-                && Arc::ptr_eq(&old.index.landmarks, &index.landmarks))).map_or(ticket, |old| old.display_ticket);
+            let display_ticket = cache.as_ref().filter(|old| old.ticket == ticket ||
+                Arc::ptr_eq(&old.index.landmarks, &index.landmarks) ||
+                old.index.landmarks.iter().map(|m| &m.entry_id).eq(index.landmarks.iter().map(|m| &m.entry_id))).map_or(ticket, |old| old.display_ticket);
             *cache = Some(RailIndex { ticket, display_ticket, index: Arc::new(index.clone()) });
         }
         let active = self.active.as_ref().filter(|(t, _)| *t == ticket)
@@ -184,13 +191,23 @@ impl Workspace {
 
     pub(super) fn finish_history_completion(&mut self, ticket: u64, index: bool, accepted: bool, current: bool,
         visible: bool, content: &Entity<MainView>, cx: &App) {
+        self.finish_keyword_page(ticket, accepted && current);
         self.reading.history_event(&self.chat, ticket, index, accepted, current);
         if index {
             self.finish_history_index(ticket, accepted && current, content, cx);
-        } else if let Some(flight) = self.page.remove(&ticket)
+        } else if let Some(mut flight) = self.page.remove(&ticket)
             && accepted && current && visible && self.chat.selection_revision() == flight.selection
             && self.chat.route() == Some(flight.route.as_str()) && flight.guard.current(content.read(cx), &flight.route)
             && (!flight.guard.is_bottom() || self.chat.history().is_some_and(|browser| browser.loaded() && !browser.can_newer())) {
+            // A long stroke may have scrolled the original seam offscreen.
+            // Use the last painted SDK row shared by both windows if available.
+            if let PageGuard::Edge(input) = &flight.guard
+                && matches!(flight.placement, HistoryPlacement::Preserve { .. })
+                && let Some((entry_id, relative_y)) = content.read(cx).history_anchor(&flight.route, input.edge)
+                && self.chat.history().is_some_and(|h| h.physical_position(&entry_id).is_some())
+            {
+                flight.placement = HistoryPlacement::Preserve { entry_id, relative_y };
+            }
             self.placement = Some(flight);
         }
     }
@@ -225,7 +242,12 @@ impl Workspace {
         let (Some(gesture), Some(viewport)) = (
             view.history_reading_gesture(&route), view.history_viewport(&route),
         ) else { return false; };
-        let Some((entry_id, relative_y)) = view.history_anchor(&route, HistoryEdge::Top) else {
+        // Following a live tail needs the new *end*, not an old top row
+        // whose 80-entry window may now stop before the appended messages.
+        let following = self.chat.history().is_some_and(|b| !b.is_complete_mode() && !b.can_newer())
+            && view.history_reading_measurement(&route).is_some_and(|sample| sample.following);
+        let anchor = if following { None } else { view.history_anchor(&route, HistoryEdge::Top) };
+        let Some((entry_id, relative_y)) = anchor else {
             // A stale layout/scroll sample is distinct from a measured viewport
             // without an anchor. Wait for measurement when SDK rows exist.
             let has_sdk_rows = self.chat.history().is_some_and(|history| history.entries().iter().any(|entry|
@@ -270,6 +292,8 @@ impl Workspace {
         let viewport = view.history_viewport(&route);
         if !complete && viewport.is_none() { return Err("history viewport missing"); }
         let wait_for_body = complete && !browser.loaded() && !browser.context_user_anchor(&intent.entry_id);
+        let local = !complete && browser.entries().iter().any(|entry| entry.role == Role::User
+            && matches!(&entry.id, EntryId::Sdk(id) if id == &intent.entry_id));
         self.reading.cancel_restore(&mut self.chat);
         self.history_navigation.deferred_jump = None;
         if wait_for_body {
@@ -280,10 +304,11 @@ impl Workspace {
             return Ok(false);
         }
         let entry_id = intent.entry_id;
-        if complete {
+        if complete || local {
+            let guard = if complete { PageGuard::CompleteJump { gesture: intent.gesture, ticket: intent.ticket } }
+                else { PageGuard::Jump(intent.gesture) };
             self.placement = Some(PageFlight { route, selection, viewport,
-                placement: HistoryPlacement::Jump { entry_id },
-                guard: PageGuard::CompleteJump { gesture: intent.gesture, ticket: intent.ticket } });
+                placement: HistoryPlacement::Jump { entry_id }, guard });
             return Ok(true);
         }
         let ticket = self.chat.read_history(HistoryAction::Jump { entry_id: entry_id.clone() }, Some(&entry_id))?;
@@ -326,11 +351,11 @@ impl Workspace {
         if browser.is_complete_mode() { return changed; }
         if !allowed || !self.active || !window.is_window_active() || self.placement.is_some() || input.selection != selection
             || browser.pending() || browser.needs_source_refresh() || browser.error().is_some() || !view.history_edge_current(route, &input) { return changed; }
-        let (overlap, adjacent, boundary) = match input.edge {
+        let (overlap, adjacent) = match input.edge {
             HistoryEdge::Top if browser.can_older() =>
-                (HistoryAction::ScrollOlder, HistoryAction::Older, HistoryPlacement::Bottom),
+                (HistoryAction::ExtendOlder, HistoryAction::Older),
             HistoryEdge::Bottom if browser.can_newer() =>
-                (HistoryAction::ScrollNewer, HistoryAction::Newer, HistoryPlacement::Top),
+                (HistoryAction::ExtendNewer, HistoryAction::Newer),
             _ => return changed,
         };
         // HistoryBrowser certifies the physical cursor and source revision for
@@ -340,8 +365,12 @@ impl Workspace {
             .filter(|(entry, _)| self.chat.can_overlap_history(&overlap, entry)) {
             Some((entry_id, relative_y)) => (overlap,
                 HistoryPlacement::Preserve { entry_id: entry_id.clone(), relative_y: *relative_y }),
-            None => (adjacent, boundary),
+            None => (adjacent, input.unanchored_placement()),
         };
+        if input.prefetch_only() {
+            self.chat.prefetch_history(action);
+            return changed;
+        }
         let anchor = match &placement {
             HistoryPlacement::Preserve { entry_id, .. } => Some(entry_id.as_str()),
             _ => None,
@@ -369,9 +398,12 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_history_index(&mut self, ticket: u64, _accepted: bool, _content: &Entity<MainView>, _cx: &App) {
+    pub(super) fn finish_history_index(&mut self, ticket: u64, accepted: bool, _content: &Entity<MainView>, _cx: &App) {
         if self.history_navigation.index_read.is_some_and(|(t, _, _)| t == ticket) {
             self.history_navigation.index_read = None;
+            // A visibility change may retire a page without changing the
+            // selection. Resume the rail on return; real errors stay latched.
+            if !accepted { self.history_navigation.index_attempt = None; }
         }
         // The next measured frame under the published index supplies its lamp.
     }

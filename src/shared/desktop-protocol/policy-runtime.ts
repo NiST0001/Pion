@@ -1,6 +1,6 @@
 import type { ToolPermissionCategory, ToolPermissionRequest } from '../types'
 import type { QuestionSettings } from '../question-settings'
-import type { SessionTask } from '../types'
+import { isTaskStatus, type SessionTask } from '../types'
 import type { GeneratedImageDetails } from '../image-generation'
 
 /** FD3-only transaction header. Peer fields correlate; captured pipe owns authority.
@@ -64,7 +64,9 @@ export function parseNativeTaskRuntimeSnapshot(input: unknown): NativeTaskRuntim
   for (const task of row.tasks) {
     if (!task || typeof task !== 'object' || Array.isArray(task)
       || !(typeof task.id === 'string' ? text(task.id) : Number.isSafeInteger(task.id))
-      || !text(task.title) || !['pending', 'in_progress', 'completed', 'deleted'].includes(task.status)
+      || !text(task.title) || !isTaskStatus(task.status)
+      || (task.reason !== undefined && typeof task.reason !== 'string')
+      || (task.blockedBy !== undefined && (!Array.isArray(task.blockedBy) || !task.blockedBy.every(Number.isFinite)))
       || (task.activeForm !== undefined && (typeof task.activeForm !== 'string'))
       || (task.description !== undefined && (typeof task.description !== 'string'))
       || ids.has(String(task.id))) throw new Error('Invalid native task row')

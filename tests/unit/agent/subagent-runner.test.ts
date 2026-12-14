@@ -72,7 +72,7 @@ it('uses the parent model, only inherited built-ins and live permission hooks', 
   expect(mocks.loader).toHaveBeenCalledWith(expect.objectContaining({ noExtensions: true, noSkills: true, noPromptTemplates: true }))
   const prompt = mocks.loader.mock.calls[0][0].systemPromptOverride()
   expect(prompt).toMatch(/^Inherited project rules\n/)
-  expect(prompt).toContain('bounded Pion child agent (worker)')
+  expect(prompt).toContain('bounded Oneiron child agent (worker)')
   expect(h.parent.agent.state.systemPrompt).toBe('')
   expect(h.before).toHaveBeenCalledOnce()
   expect(h.after).toHaveBeenCalledOnce()

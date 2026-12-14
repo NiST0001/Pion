@@ -5,6 +5,48 @@ use gpui::{AppContext, Bounds, canvas, point, prelude::*, px, size};
 use std::{rc::Rc, time::Instant};
 
 #[test]
+fn streamed_tail_preserves_index_and_measured_prefix() {
+    use super::super::super::{ChatView, BackendHistory};
+    for count in [160, 1000, 5000, 12000, 30000] {
+        let mut chat = ChatView::default();
+        chat.set_route(false, "stream");
+        let rows = (1..=count).map(|key| BackendRow {
+            user: key % 2 == 1, text: "body".into(), render_key: Some(key),
+            sdk_id: Some(key.to_string()), latest_page: true, message_time: None, turn_time: None,
+            turn_files: None, user_images: None, tool_group: None, reasoning_summary: None,
+        }).collect();
+        chat.set_backend_chat(false, "stream", rows, BackendHistory::Ready, String::new(), false);
+        let first = chat.backend.as_ref().unwrap();
+        let index = first.merge_index.clone();
+        let original = first.rows.clone();
+        let mut ms = HistoryMeasurements::default();
+        ms.sync(&original, &index);
+        ms.set_measured(0, px(81.));
+        let last = count as usize - 1;
+        ms.set_measured(last, px(100.));
+        let before = ms.extent();
+        assert!(!chat.patch_assistant_tail(count - 1, "stale"));
+        let mut samples = Vec::new();
+        for n in 1..=100 {
+            let text = format!("body {n}");
+            let start = Instant::now();
+            assert!(chat.patch_assistant_tail(count, &text));
+            let current = chat.backend.as_ref().unwrap();
+            assert!(Rc::ptr_eq(&index, &current.merge_index));
+            assert!(!ms.sync(&current.rows, &index));
+            assert!(ms.exact[0] && !ms.exact[last]);
+            ms.set_measured(last, px(100. + n as f32));
+            assert_eq!(ms.extent(), before + px(n as f32));
+            samples.push(start.elapsed().as_nanos());
+            assert_eq!(current.rows[last].text, text);
+            assert_eq!(original[last].text, "body");
+        }
+        samples.sort_unstable();
+        eprintln!("tail rows={count} patch_sync_extent_ns p50={} p95={}", samples[49], samples[94]);
+    }
+}
+
+#[test]
 #[ignore = "explicit synthetic headless CPU load timing; no display or GPU"]
 fn synthetic_chat_layout_hotspots() {
     const ROWS: usize = 30_000;
@@ -20,7 +62,7 @@ fn synthetic_chat_layout_hotspots() {
             let rows = self.0.clone();
             canvas(move |_, window, cx| {
                 let start = Instant::now();
-                let index = Rc::new(MergeRowIndex::new(&rows));
+                let index = Rc::new(MergeRowIndex::new(&rows.base));
                 let index_us = start.elapsed().as_micros();
                 let mut ms = HistoryMeasurements::default();
                 let start = Instant::now();

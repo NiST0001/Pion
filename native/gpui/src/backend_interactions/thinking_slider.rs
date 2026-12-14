@@ -56,6 +56,7 @@ pub(super) struct ThinkingSlider {
     gesture: Rc<LocalGesture>,
     visible: Rc<Cell<bool>>,
     hover: Hover,
+    glide: Option<pion_ui::animation::ScalarTransition>,
     focused: bool,
     // Only bridges input to the next host publication. BackendModels owns the
     // desired value and all pending writes once the original action is adopted.
@@ -80,7 +81,7 @@ impl ThinkingSlider {
     pub(super) fn new(scale: ThinkingScale, generation: u64, enabled: bool, cx: &mut Context<InteractionPanel>) -> Self {
         let state = Self::new_state(&scale, cx);
         Self { scale, enabled, generation, projection: 0, invalidated: false, state, focus: cx.focus_handle().tab_stop(enabled),
-            gesture: Rc::default(), visible: Rc::default(), hover: Hover::default(), focused: false,
+            gesture: Rc::default(), visible: Rc::default(), hover: Hover::default(), glide: None, focused: false,
             handoff: None, close_gesture: false }
     }
 
@@ -125,6 +126,7 @@ impl ThinkingSlider {
 
     pub(super) fn reproject(&mut self, scale: &ThinkingScale, enabled: bool, cx: &mut Context<InteractionPanel>) {
         if !self.invalidated && self.same_stops(scale) && self.enabled == enabled { return; }
+        if !self.same_stops(scale) { self.glide = None; }
         self.invalidate();
         self.visible = Rc::default();
         self.gesture = Rc::default();
@@ -275,13 +277,19 @@ impl ThinkingSlider {
             && !cx.has_active_drag() && self.hover.observed.get();
         if self.hover.sample(hovered, now, contrast || cx.reduce_motion()) { window.request_animation_frame(); }
         let colors = palette.slider_colors();
-        let thumb = rgb(colors.fill).blend(rgb(0xffffff).alpha(self.hover.displayed))
+        let thumb = pixel_thumb(palette, self.hover.displayed)
             .alpha(if enabled || contrast { 1. } else { 0.55 });
         let pos = self.display_position();
         let input = PointerInput { panel: cx.weak_entity(), state: self.state.clone(), origin: self.origin(), gesture: self.gesture.clone(),
             visible: self.visible.clone() };
         let ruler = Ruler::new(&self.scale);
-        let bar = ruler.rail(self.indicator(rgb(colors.readout), cx), palette, thumb, pos, self.hover.displayed);
+        let target = pos.map(|i| ruler.fraction(i));
+        let (fraction, moving) = glide(&mut self.glide, target, now, contrast || cx.reduce_motion());
+        if moving { window.request_animation_frame(); }
+        let trail = target.zip(fraction).map_or(0., |(a,b)| ((a - b).abs() * 4.).min(1.));
+        let animate = enabled && !contrast && !cx.reduce_motion() && window.is_visible() && window.is_window_active();
+        let glow = Glow::new(&self.scale, fraction, self.hover.displayed.max(trail), animate.then_some(now));
+        let bar = ruler.rail(self.indicator(rgb(colors.readout), cx), palette, thumb, fraction, glow);
         let state_id = self.state.entity_id();
         let origin = input.origin;
         let track = div().id("thinking-slider-slot").relative().w(relative(ruler.width()))
@@ -303,7 +311,8 @@ impl ThinkingSlider {
     pub(super) fn paint_copy(scale: &ThinkingScale, palette: NativePalette) -> SliderPaint {
         let ruler = Ruler::new(scale);
         let pos = scale.desired.or(scale.current);
-        let bar = ruler.rail(div(), palette, rgb(palette.slider_colors().fill), pos, 0.);
+        let fraction = pos.map(|i| ruler.fraction(i));
+        let bar = ruler.rail(div(), palette, pixel_thumb(palette, 0.), fraction, Glow::new(scale, fraction, 0., None));
         let track = div().w(relative(ruler.width())).child(bar);
         slider_paint(slider_face(div(), palette, true), scale, palette, pos, track)
     }
@@ -312,6 +321,26 @@ impl ThinkingSlider {
 // Rail endpoints and the centres of the first and last label cells coincide.
 // Keep the SliderIndicator measured over that rail; the labels are paint only.
 struct Ruler(usize);
+
+fn glide(pose: &mut Option<pion_ui::animation::ScalarTransition>, target: Option<f32>, now: f64, immediate: bool) -> (Option<f32>, bool) {
+    let Some(target) = target else { *pose = None; return (None, false); };
+    if immediate { *pose = None; return (Some(target), false); }
+    let motion = pose.get_or_insert_with(|| pion_ui::animation::ScalarTransition::new(target));
+    motion.retarget(now, target, 0.175);
+    (Some(motion.sample(now)), motion.active(now))
+}
+
+#[test]
+fn glide_reverses_from_visible_thumb_and_reduces_to_a_static_stop() {
+    let mut pose = None;
+    assert_eq!(glide(&mut pose, Some(0.), 0., false), (Some(0.), false));
+    assert_eq!(glide(&mut pose, Some(1.), 1., false), (Some(0.), true));
+    let between = glide(&mut pose, Some(1.), 1.08, false);
+    assert!((0.1..0.9).contains(&between.0.unwrap()));
+    assert_eq!(glide(&mut pose, Some(0.), 1.08, false), between);
+    assert_eq!(glide(&mut pose, Some(0.), 1.3, false), (Some(0.), false));
+    assert_eq!(glide(&mut pose, Some(1.), 1.31, true), (Some(1.), false));
+}
 
 impl Ruler {
     fn new(scale: &ThinkingScale) -> Self { Self(scale.levels.len()) }
@@ -325,23 +354,95 @@ impl Ruler {
     }
 
     fn rail<E: Styled + ParentElement + FluentBuilder>(&self, element: E, palette: NativePalette, thumb: Rgba,
-        pos: Option<usize>, hover: f32,
+        fraction: Option<f32>, glow: Glow,
     ) -> E {
         let colors = palette.slider_colors();
-        let ink = rgb(colors.fill);
         let contrast = palette == NativePalette::Contrast;
         let track = rgb(colors.track);
-        let tick = if contrast { ink } else { track.blend(ink.alpha(0.40 + hover * 0.35)) };
-        element.relative().w_full().h(px(26.)).rounded(px(6.))
-            .when(self.0 > 1, |rail| rail.child(crate::controls::slider_track(palette, pos.map(|i| self.fraction(i)), thumb)
-                .absolute().left_0().w_full().top(relative(0.5)).mt(px(-1.5)).h(px(3.))))
-            .children((0..self.0).map(|i| div().absolute().left(relative(self.fraction(i))).ml(px(-3.))
-                .top(relative(0.5)).mt(px(-3.)).size(px(6.)).rounded_full()
-                .bg(if pos.is_some_and(|p| i < p) { thumb } else { tick })))
-            .when_some(pos, |rail, i| rail.child(crate::controls::slider_thumb(palette, self.fraction(i), thumb)
-                .flex().items_center().justify_center()
-                .child(div().size(px(6.)).rounded_full().bg(rgb(colors.core)))))
+        let tick = if contrast { thumb } else { track.blend(thumb.alpha(0.35)) };
+        // Square stops and a stepped thumb share the original measured rail.
+        // The illuminated thumb follows the same glide as the physical light.
+        element.relative().w_full().h(px(36.))
+            .when(self.0 > 1, |rail| rail.child(div().absolute().left_0().w_full()
+                .top(relative(0.5)).mt(px(-2.)).h(px(4.)).bg(track)
+                .when_some(fraction, |track, x| track.child(div().h_full().w(relative(x))
+                    .bg(if contrast { thumb } else { track_fill(palette) })))))
+            .children((0..self.0).map(|i| div().absolute().left(relative(self.fraction(i))).ml(px(-2.))
+                .top(relative(0.5)).mt(px(-4.)).w(px(4.)).h(px(8.))
+                .bg(if fraction.is_some_and(|p| (self.fraction(i) - p).abs() < 0.001) { thumb } else { tick })))
+            .when_some(fraction, |rail, x| rail
+                .when(!contrast, |rail| rail.child(canvas(move |bounds, window, _| {
+                    let mut p = bounds.center();
+                    p.x = bounds.left() + bounds.size.width * x;
+                    glow.measure(p, window)
+                }, |_, sparks, window, _| {
+                    if !sparks.is_empty() { window.request_animation_frame(); }
+                    for spark in sparks { spark.paint(window); }
+                }).absolute().inset_0().size_full()))
+                .child(div().absolute().left(relative(x)).top(relative(0.5))
+                    .w(px(14.)).h(px(16.)).ml(px(-7.)).mt(px(-8.))
+                    .child(div().absolute().left(px(2.)).top_0().w(px(10.)).h_full().bg(thumb))
+                    .child(div().absolute().left_0().top(px(2.)).w_full().h(px(12.)).bg(thumb))
+                    .child(div().absolute().left(px(5.)).top(px(4.)).w(px(4.)).h(px(8.))
+                        .bg(if contrast { rgb(colors.core) } else { rgb(0xfff5da) }))))
     }
+}
+
+#[derive(Clone, Copy)]
+struct Glow {
+    strength: f32,
+    hover: f32,
+    seconds: Option<f64>,
+}
+
+impl Glow {
+    fn new(scale: &ThinkingScale, fraction: Option<f32>, hover: f32, seconds: Option<f64>) -> Self {
+        // Use the actual ruler order, even for models with a subset of levels.
+        let off = scale.levels.first().is_some_and(|(_, level)| level == "off");
+        let floor = if off { 0. } else { 0.2 };
+        let strength = if scale.levels.len() == 1 && off { 0. }
+            else { floor + (1. - floor) * fraction.unwrap_or_default() };
+        Self { strength, hover, seconds }
+    }
+
+    fn count(self) -> usize { (self.strength * 20.).round() as usize }
+
+    fn power(self) -> f32 { 0.65 + 0.85 * self.strength + 0.45 * self.hover }
+
+    fn measure(self, center: Point<Pixels>, window: &Window) -> Vec<crate::controls::ember::Pixel> {
+        crate::controls::content_glass::light(window, center, None, 12., self.power(), [1., 0.22, 0.025]);
+        let Some(seconds) = self.seconds else { return Vec::new(); };
+        (0..self.count()).map(|i| {
+            let (offset, side, heat) = spark(i, seconds);
+            let tint = rgb(crate::theme::SIGNAL_ORANGE).blend(rgb(0xffefb3).alpha(heat * 0.85));
+            let ink = tint.opacity(heat * 0.78);
+            crate::controls::ember::Pixel::measure(window, center + offset, side, ink, self.power() * heat)
+        }).collect()
+    }
+}
+
+// Staggered arcs fan out from the thumb. Hot, broad flecks taper to small
+// embers as they rise, with both endpoints dark before the next cycle.
+fn spark(i: usize, seconds: f64) -> (Point<Pixels>, f32, f32) {
+    let seed = i as f32 * 2.39996;
+    let age = (seconds / (1.05 + 0.12 * (i % 5) as f64) + i as f64 * 0.618034).fract() as f32;
+    let side = if i % 2 == 0 { -1. } else { 1. };
+    let bloom = (age * std::f32::consts::PI).sin().max(0.);
+    let spread = 14. + 9. * seed.cos();
+    let x = side * (8. + spread * age + 4. * bloom + 2. * (seed + 6. * age).sin());
+    let y = 8. - 23. * age - (3. + 5. * seed.sin()) * bloom;
+    let size = if i % 3 == 0 { 5. } else { 3. };
+    let heat = bloom * (0.85 + 0.15 * (seed + age * 12.).cos());
+    (gpui::point(px(x), px(y)), size, heat)
+}
+
+fn pixel_thumb(palette: NativePalette, hover: f32) -> Rgba {
+    if palette == NativePalette::Contrast { return rgb(palette.slider_colors().fill); }
+    rgb(0xff782e).blend(rgb(0xffd89b).alpha(hover * 0.85))
+}
+
+fn track_fill(palette: NativePalette) -> Rgba {
+    rgb(if palette.is_light() { 0x81786f } else { 0x716a62 })
 }
 
 fn slider_face<E: Styled + ParentElement + FluentBuilder>(element: E, palette: NativePalette, raised: bool) -> E {
@@ -357,17 +458,16 @@ fn slider_paint<E: ParentElement + IntoElement>(face: E, scale: &ThinkingScale, 
     let readout = |label: &'static str, index: Option<usize>, color| {
         index.and_then(|i| scale.levels.get(i)).map(|(_, name)| {
             div().min_w_0().flex().items_center().gap(px(6.))
-                .child(div().flex_none().text_size(px(13.)).text_color(muted).child(label))
-                .child(div().min_w_0().truncate().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
+                .child(div().flex_none().text_size(px(17.)).text_color(muted).child(label))
+                .child(div().min_w_0().truncate().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD)
                     .text_color(color).child(name.clone()))
         })
     };
-    let element = face.child(div().w_full().min_w_0().h(px(20.)).line_height(px(20.))
+    let element = face.child(div().w_full().min_w_0().h(px(29.)).line_height(px(29.))
         .flex().items_center().justify_between().gap_2().overflow_hidden()
-        .children(readout("当前", scale.current, mark))
-        .children(readout("预览", pos.filter(|&i| Some(i) != scale.current), mark)))
+        .children(readout("当前", scale.current, mark)))
         .child(div().w_full().flex().justify_center().child(track))
-        .child(div().w_full().flex().text_size(px(13.)).line_height(px(16.)).text_color(muted)
+        .child(div().w_full().flex().text_size(px(17.)).line_height(px(24.)).text_color(muted)
             .children(scale.levels.iter().enumerate().map(|(i, (_, name))| div().flex_1().min_w_0().text_center().truncate()
                 .when(pos == Some(i), |d| d.font_weight(FontWeight::SEMIBOLD).text_color(mark)
                     .when(palette == NativePalette::Contrast, |d| d.underline()))

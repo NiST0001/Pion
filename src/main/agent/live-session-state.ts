@@ -303,7 +303,7 @@ export class LiveSessionProjection {
             && event.parentToolCallId == null && message.parentToolCallId == null
             && !privateWidget(event) && !privateWidget(message)
             && !(Array.isArray(message.content) && message.content.some(part => privateWidget(object(part))))) {
-            row.assistantError = assistantErrorKind(message.errorMessage)
+            row.assistantError = assistantErrorKind(message)
           }
         }
         row.timestamp = safeTimestamp(message.timestamp) ?? row.timestamp

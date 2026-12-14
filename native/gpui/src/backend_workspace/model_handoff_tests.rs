@@ -42,7 +42,7 @@ fn send(w: &mut Workspace, content: &Entity<MainView>, sidebar: &Entity<SidebarV
     // The headless platform reports Hidden. Check the projection that admits
     // Enter, then forward the exact event emitted by an admitted editor.
     assert!(matches!(w.project_chat(content, A, cx), Some(Admit::Ready | Admit::StopAndSend)));
-    w.composer(&BackendComposerEvent::Send { route: A.into(), draft: draft.clone() }, content, sidebar, window, cx);
+    w.composer(&BackendComposerEvent::Send { queue: false, route: A.into(), draft: draft.clone() }, content, sidebar, window, cx);
     assert!(w.chat.mutation_pending());
 }
 
@@ -108,7 +108,7 @@ fn exercise(w: &mut Workspace, ordering: &str, content: &Entity<MainView>, sideb
             content.update(cx, |view, cx| view.set_chat_context(false, B, CHAT_TAB, window, cx));
             w.picked_files(&picked, content, window, cx);
             assert!(!w.media.is_busy(), "old attachment intent is stale after selection change");
-            w.composer(&BackendComposerEvent::Send { route: A.into(), draft }, content, sidebar, window, cx);
+            w.composer(&BackendComposerEvent::Send { queue: false, route: A.into(), draft }, content, sidebar, window, cx);
             assert!(!w.chat.mutation_pending(), "old route is ineligible for Send");
             barrier(w, 2);
             pump(w, |w| !w.models.pending());

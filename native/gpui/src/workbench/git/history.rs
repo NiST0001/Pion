@@ -199,7 +199,7 @@ impl ViewedHistory {
             else { Target::OutsideView }
         })
     }
-    pub fn refs_at(&self, hash: &str) -> impl Iterator<Item = &Reference> + ExactSizeIterator {
+    pub fn refs_at(&self, hash: &str) -> impl Iterator<Item = &Reference> + ExactSizeIterator + Clone {
         self.refs_by_hash.get(hash).map_or(&[][..], Vec::as_slice).iter()
             .map(|&i| &self.page.as_ref().unwrap().refs[i])
     }
@@ -249,6 +249,7 @@ pub(super) struct Graph {
 struct Frontier {
     lanes: [Option<Lane>; LANES],
     next_color: usize,
+    branch_next: Option<String>,
 }
 impl Frontier {
     fn lane_for(&self, hash: &str) -> Option<usize> {
@@ -268,6 +269,8 @@ pub(super) struct GraphRow {
     pub lane: usize,
     pub color: usize,
     pub edges: Vec<Edge>,
+    pub on_branch: bool,
+    pub branch_target: Option<Rc<str>>,
     pub clipped: bool,
 }
 #[derive(Clone)]
@@ -283,6 +286,7 @@ impl Graph {
         let frontier = &mut self.frontier;
         let has_more = page.next_cursor.is_some();
         let start = self.rows.len();
+        if start == 0 && page.current_branch.is_some() { frontier.branch_next = page.head.clone(); }
         for (i, commit) in page.commits.iter().enumerate() {
             indices.insert(Rc::from(commit.hash.as_str()), start + i);
         }
@@ -324,7 +328,13 @@ impl Graph {
             }
             self.last_lane = self.last_lane.max(lane);
             self.clipped |= clipped;
-            self.rows.push(GraphRow { lane, color, edges, clipped });
+            // Follow HEAD's first parent across merges and page boundaries.
+            // Lane indices and colors can be reused by unrelated commits.
+            let on_branch = frontier.branch_next.as_ref() == Some(&commit.hash);
+            if on_branch { frontier.branch_next = commit.parents.first().cloned(); }
+            let branch_target = frontier.branch_next.as_deref().and_then(|hash| frontier.lane_for(hash))
+                .and_then(|i| frontier.lanes[i].as_ref()).map(|target| target.hash.clone());
+            self.rows.push(GraphRow { lane, color, edges, clipped, on_branch, branch_target });
         }
     }
 }

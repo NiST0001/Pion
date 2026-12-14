@@ -7,18 +7,18 @@ import type { ProjectMeta } from '../shared/types'
 export function parseProjects(value: unknown): ProjectMeta[] {
   if (typeof value !== 'object' || value === null || Array.isArray(value)
     || !Array.isArray((value as { projects?: unknown }).projects)) {
-    throw new Error('Invalid Pion projects file')
+    throw new Error('Invalid Oneiron projects file')
   }
   const projects: unknown[] = (value as { projects: unknown[] }).projects
   for (const project of projects) {
     if (typeof project !== 'object' || project === null || Array.isArray(project)) {
-      throw new Error('Invalid Pion project record')
+      throw new Error('Invalid Oneiron project record')
     }
     const record = project as Record<string, unknown>
     if (typeof record.cwd !== 'string' || record.cwd.length === 0 || typeof record.name !== 'string'
       || typeof record.addedAt !== 'number' || !Number.isFinite(record.addedAt)
       || typeof record.lastUsedAt !== 'number' || !Number.isFinite(record.lastUsedAt)) {
-      throw new Error('Invalid Pion project record')
+      throw new Error('Invalid Oneiron project record')
     }
   }
   return projects as ProjectMeta[]
@@ -173,14 +173,14 @@ export class ProjectStore {
 
   /** Serialize lookup + persistence so slow Git cannot replay older mutations. */
   private mutate<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('Pion projects are closed'))
+    if (this.closed) return Promise.reject(new Error('Oneiron projects are closed'))
     const result = this.mutations.then(operation)
     this.mutations = settleJsonQueue(result)
     return result
   }
 
   private read<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('Pion projects are closed'))
+    if (this.closed) return Promise.reject(new Error('Oneiron projects are closed'))
     const result = operation()
     this.reads.add(result)
     void result.then(() => this.reads.delete(result), () => this.reads.delete(result))

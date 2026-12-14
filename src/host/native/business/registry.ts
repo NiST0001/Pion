@@ -10,7 +10,7 @@ import { NATIVE_P4_COMMAND_NAVIGATION, parseNativeP4Slash } from '../../../share
 const readOperations: Partial<Record<NativeBusinessDomainName, readonly string[]>> = {
   models: ['snapshot', 'pageSnapshot', 'authState'],
   capabilities: ['snapshot', 'policy.get', 'question.get', 'mode.get', 'trust.get'],
-  tasks: ['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'],
+  tasks: ['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'],
   git: ['status', 'diff', 'history', 'worktrees', 'readConflict', 'changes'],
   workflows: ['verification.discover', 'verification.list', 'verification.detail', 'verification.policy.get'],
   sessions: ['snapshot', 'forkPoints', 'revert.status'],

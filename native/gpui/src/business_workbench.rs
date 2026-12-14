@@ -182,6 +182,8 @@ pub struct BusinessWorkbench {
     _subscriptions: Vec<Subscription>,
     switch_subscribed: bool,
     dock_git: Option<(bool, bool)>,
+    dock_tasks: bool,
+    dock_usage: bool,
     plugins: Entity<PluginsPanel>,
     preferences: Entity<PreferencesPanel>,
     input_enabled: bool,
@@ -217,7 +219,14 @@ impl BusinessWorkbench {
     pub fn new(tickets: Rc<Cell<u64>>, auth: Entity<crate::backend_interactions::InteractionPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Library views use the same surface factory as the window-owned settings views.
         if cx.try_global::<PanelGlass>().is_none() {
-            cx.set_global(PanelGlass(|radius| surface(SurfaceLevel::Raised, radius).into_any_element()));
+            cx.set_global(pion_native_dev::p4_models::panel_style::PanelLight(crate::controls::content_glass::light));
+            cx.set_global(PanelGlass {
+                regular: |radius, lift| crate::controls::content_glass::floating(radius, lift, false).into_any_element(),
+                selection: |radius, lift| crate::controls::content_glass::selection_card(radius, lift, false).into_any_element(),
+                menu: |window, cx, radius| crate::glass_window::RootView::deferred_layer(window, cx, radius, true)
+                    .map(IntoElement::into_any_element),
+                menu_item: |radius, lift| crate::controls::content_glass::popup_button(radius, lift).into_any_element(),
+            });
         }
         let header = auth.clone();
         let models = cx.new(|cx| ModelsPanel::new(tickets.clone(), window, cx)
@@ -286,14 +295,20 @@ impl BusinessWorkbench {
         Self { models, capabilities, tasks, git, verification, sessions, usage, plugins, preferences, input_enabled: true, refresh_pending: false, auth, destination: None, navigation_revision: 0,
             scope: BusinessScope { target: None, epoch: 0, selection: 0, active: false },
             palette: NativePalette::default(), pending: BTreeMap::new(), _subscriptions: subscriptions,
-            switch_subscribed: false, dock_git: None,
+            switch_subscribed: false, dock_git: None, dock_tasks: false, dock_usage: false,
             focus: cx.focus_handle(),
             focus_after_navigation: false, topbar_inset: px(0.), sessions_scroll: ScrollHandle::default(), task_return_to_live: false }
     }
-    pub(crate) fn set_dock_git(&mut self, dock: Option<(bool, bool)>, cx: &mut Context<Self>) {
-        if self.dock_git == dock { return; }
-        self.dock_git = dock;
-        self.git.update(cx, |pane, cx| pane.set_dock(dock, cx));
+    pub(crate) fn tasks(&self) -> Entity<RustTasksPanel> { self.tasks.clone() }
+    pub(crate) fn usage(&self) -> Entity<UsagePanel> { self.usage.clone() }
+    pub(crate) fn set_dock(&mut self, dock: Option<(bool, bool)>, tasks: bool, usage: bool, cx: &mut Context<Self>) {
+        if self.dock_git == dock && self.dock_tasks == tasks && self.dock_usage == usage { return; }
+        if self.dock_git != dock {
+            self.dock_git = dock;
+            self.git.update(cx, |pane, cx| pane.set_dock(dock, cx));
+        }
+        self.dock_tasks = tasks;
+        self.dock_usage = usage;
         self.sync(cx);
         cx.notify();
     }
@@ -421,6 +436,11 @@ impl BusinessWorkbench {
         if self.destination != Some(Destination::Organizer) || !self.scope.active { return; }
         self.sessions.update(cx, |pane, cx| pane.open_row_organizer(intent, window, cx));
     }
+    pub(crate) fn prepare_migration(&mut self, scope: &BusinessScope, destination: String, cx: &mut Context<Self>) {
+        if self.destination == Some(Destination::Organizer) && self.scope == *scope && scope.active {
+            self.sessions.update(cx, |pane, cx| pane.prepare_migration(destination, cx));
+        }
+    }
     pub(crate) fn select_organizer_session(&mut self, path: &str, cx: &mut Context<Self>) {
         if self.destination != Some(Destination::Organizer) || !self.scope.active { return; }
         self.sessions.update(cx, |pane, cx| pane.select_organizer_session(path, cx));
@@ -532,8 +552,15 @@ impl BusinessWorkbench {
         if capabilities.target.is_none() { capabilities.selection = capabilities.selection.max(1); }
         capabilities.active &= self.destination.is_some_and(|page| page.pane() == 1);
         self.capabilities.update(cx, |pane, cx| pane.set_scope(capabilities, cx));
-        scope!(tasks, 2); scope!(git, 3);
-        scope!(verification, 4); scope!(sessions, 5); scope!(usage, 6); scope!(plugins, PLUGINS);
+        let mut tasks = self.scope.clone();
+        let dock = self.dock_tasks && self.destination != Some(Destination::TaskHistory);
+        tasks.active &= if dock { tasks.target.is_some() } else { self.destination == Some(Destination::TaskHistory) };
+        self.tasks.update(cx, |pane, cx| pane.set_presentation(tasks, dock, cx));
+        scope!(git, 3);
+        scope!(verification, 4); scope!(sessions, 5); scope!(plugins, PLUGINS);
+        let mut usage = self.scope.clone();
+        usage.active &= self.dock_usage || self.destination == Some(Destination::Usage);
+        self.usage.update(cx, |pane, cx| pane.set_presentation(usage, self.dock_usage, cx));
         let mut preferences = if self.destination == Some(Destination::Session) { self.scope.clone() }
             else { models_settings_scope(&self.scope) };
         preferences.active &= self.destination.is_some_and(|page| page.pane() == PREFERENCES);
@@ -547,6 +574,12 @@ impl BusinessWorkbench {
         if let Some((review, tree)) = self.dock_git.filter(|_| request.params["domain"] == "git") {
             return (if crate::p4_git::history_request(request) { tree } else { review })
                 && request_matches(&self.scope, 3, request) && self.git.read(cx).can_dispatch(request);
+        }
+        if self.dock_usage && request.params["domain"] == "usage" {
+            return settings_read(request) && request_matches(&self.scope, 6, request) && self.usage.read(cx).can_dispatch(request);
+        }
+        if self.dock_tasks && request.params["domain"] == "tasks" && matches!(request.params["operation"].as_str(), Some("snapshot" | "edit")) {
+            return request_matches(&self.scope, 2, request) && self.tasks.read(cx).can_dispatch(request);
         }
         let Some(tab) = self.destination.map(Destination::pane) else { return false; };
         if tab == 0 {
@@ -606,7 +639,8 @@ impl Render for BusinessWorkbench {
         let root = div().id("business-workbench").relative().size_full().min_w_0().min_h_0().overflow_hidden()
             .occlude().track_focus(&self.focus).tab_group().flex().flex_col()
             .when(contrast, |d| d.bg(rgb(colors.panel)))
-            .when(!contrast, |d| d.child(surface(SurfaceLevel::Base, 0.)))
+            .when(!contrast && matches!(self.destination, Some(Destination::Organizer | Destination::TaskHistory | Destination::Verification)),
+                |d| d.child(surface(SurfaceLevel::Base, 0.)))
             .text_color(rgb(colors.text)).text_size(px(12.));
         if !self.scope.active { return root; }
         let Some(destination) = self.destination else { return root; };

@@ -20,6 +20,9 @@ use pion_native_dev::{
 };
 use serde_json::{Value, json};
 
+#[path = "history_live/window_rows.rs"]
+mod window_rows;
+
 #[derive(Clone)]
 pub struct HistoryUserImage {
     pub part_index: u64,
@@ -34,7 +37,7 @@ pub struct HistoryUserImages {
 }
 
 impl HistoryUserImages {
-    fn from_page(page_ticket: u64, images: ProjectedUserImages) -> Self {
+    pub(super) fn from_page(page_ticket: u64, images: ProjectedUserImages) -> Self {
         let items = images.items.into_iter().map(|item| HistoryUserImage {
             part_index: item.part_index,
             thumbnail: item.thumbnail.and_then(|preview| preview.into_bgra())
@@ -74,6 +77,7 @@ pub struct HistoryLive {
     live_stamp: u64,
     groups_retired: bool,
     display_revision: u64,
+    text_run: Option<(u64, u64, u64)>,
     /// Content witness only. Settlement and image access use the current disk ticket.
     last_changed_card_root: Option<u64>,
     /// Exact live render key -> admitted publication slot, rebuilt on structural publication.
@@ -94,6 +98,8 @@ pub struct HistoryLive {
     /// Retain proven bindings across pages. Positions belong to one disk revision.
     bindings: Frozen<BTreeMap<u64, String>>,
     positions: Frozen<BTreeMap<String, Option<u64>>>,
+    pub(super) output_ticket: Option<u64>,
+    window_rows: window_rows::WindowRows,
     pending_probes: Option<PageProbes>,
     transfer_evidence: Vec<PageEvidence>,
 }
@@ -114,6 +120,15 @@ impl Deref for HistoryLive {
 
 impl HistoryLive {
     pub fn new(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
+        Self::with_disk(HistoryBrowser::new_complete(target, epoch, selection)?, epoch, selection)
+    }
+
+    pub(super) fn new_windowed(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
+        Self::with_disk(HistoryBrowser::new_windowed(target, epoch, selection)?, epoch, selection)
+    }
+
+    fn with_disk(disk: HistoryBrowser, epoch: u64, selection: u64) -> Result<Self, &'static str> {
+        let target = disk.target();
         let scope = ChatScope {
             connection: epoch,
             selection,
@@ -123,7 +138,7 @@ impl HistoryLive {
             session_path: target.session_path.clone(),
         };
         Ok(Self {
-            disk: HistoryBrowser::new_complete(target, epoch, selection)?,
+            disk,
             scope,
             active: true,
             closed: false,
@@ -136,7 +151,7 @@ impl HistoryLive {
             live_dirty: false,
             live_stamp: 0,
             groups_retired: false,
-            display_revision: 0,
+            display_revision: 0, text_run: None,
             last_changed_card_root: None,
             published_live: Frozen::default(),
             thinking_summaries: Frozen::default(), costs: Frozen::default(),
@@ -152,18 +167,15 @@ impl HistoryLive {
             serial: 0,
             bindings: Frozen::default(),
             positions: Frozen::default(),
+            output_ticket: None, window_rows: Default::default(),
             pending_probes: None,
             transfer_evidence: Vec::new(),
         })
     }
-    #[cfg(test)]
-    fn new_legacy(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
-        let mut history = Self::new(target.clone(), epoch, selection)?;
-        history.disk = HistoryBrowser::new(target, epoch, selection)?;
-        Ok(history)
-    }
     pub fn activate(&mut self, epoch: u64, selection: u64) -> Result<(), &'static str> {
         self.disk.activate(epoch, selection)?;
+        self.output_ticket = None;
+        if !self.disk.is_complete_mode() && self.disk.loaded() { self.disk.invalidate_source(); }
         self.retire_page_images();
         if let Some((projection, _)) = &mut self.live {
             projection.retire();
@@ -210,12 +222,18 @@ impl HistoryLive {
     ) -> Result<HistoryRequest, &'static str> {
         let continuing = matches!(&action, HistoryAction::Continue);
         let mut request = self.disk.begin(action, ticket)?;
+        if !self.disk.is_complete_mode() { request.params["windowed"] = json!(true); }
         if !continuing { self.transfer_evidence.clear(); }
         if request.method == ReadMethod::HistoryPage {
+            if !self.disk.is_complete_mode() { request.params["windowKeys"] = self.window_rows.keys(); }
             request.params["liveProbes"] = json!([]);
             self.pending_probes = Some(self.probe_keys(&mut request));
         }
         Ok(request)
+    }
+    /// Build the exact same request without reserving a display ticket.
+    pub(super) fn lookahead(&self, action: HistoryAction, ticket: u64) -> Option<HistoryRequest> {
+        self.publication_snapshot(self.disk.publication_snapshot()).begin(action, ticket).ok()
     }
     /// Pump after an accepted nonterminal chunk, using the parent's next ticket.
     /// A frozen transfer reuses the previous probes until the live source changes.
@@ -245,14 +263,12 @@ impl HistoryLive {
     fn retire_evidence(&mut self) { drop(self.take_evidence()); }
     fn retire_page_images(&mut self) {
         self.last_changed_card_root = None;
-        if !self.disk.is_complete_mode() { self.clear_page_images(); return; }
-        // Keep derived pixels for a certified shared prefix. The disk retires
+        // Keep derived pixels for retained slots or a certified prefix. The disk retires
         // its page ticket on hide/activate, so accessors expose none until the
         // next logical root commits and retickets the retained prefix.
         self.retire_evidence();
         if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
     }
-    fn clear_page_images(&mut self) { drop(self.take_page_images()); }
     fn take_page_images(&mut self) -> impl Send + use<> {
         if !self.user_images.is_empty() || !self.tool_images.is_empty() { self.display_revision += 1; }
         (std::mem::take(&mut self.user_images), std::mem::take(&mut self.tool_images), self.take_evidence())
@@ -282,14 +298,14 @@ impl HistoryLive {
             live_stamp: self.live_stamp, live_dirty: self.live_dirty, groups_retired: self.groups_retired,
             // Leave the front's Vec exclusively owned for the fast text patch.
             published: Frozen::default(), publication_prepared: false, worker_deltas: None,
-            publication_deltas: None, display_revision: self.display_revision,
+            publication_deltas: None, display_revision: self.display_revision, text_run: None,
             last_changed_card_root: self.last_changed_card_root, published_live: self.published_live.clone(),
             thinking_summaries: self.thinking_summaries.clone(), costs: self.costs.clone(), assistant_errors: self.assistant_errors.clone(),
             tool_groups: self.tool_groups.clone(), tool_image_anchors: self.tool_image_anchors.clone(),
             times: self.times.clone(), user_images: self.user_images.clone(), tool_images: self.tool_images.clone(),
             keys: self.keys.clone(), disk_keys: self.disk_keys.clone(), live_keys: self.live_keys.clone(),
             serial: self.serial, bindings: self.bindings.clone(), positions: self.positions.clone(),
-            pending_probes: None, transfer_evidence: Vec::new() }
+            output_ticket: self.output_ticket, window_rows: self.window_rows.clone(), pending_probes: None, transfer_evidence: Vec::new() }
     }
     /// Export the small prepared preview without moving the ongoing transfer.
     pub(super) fn context_publication(&self) -> Self {
@@ -374,6 +390,9 @@ impl HistoryLive {
         } else {
             self.display_revision = self.display_revision.max(front.display_revision);
         }
+        // Worker revisions belong to its own snapshot. Only the unchanged
+        // front document can continue an existing text-only run.
+        self.text_run = if self.publication_prepared { None } else { front.text_run };
         (evidence, deltas)
     }
     fn swap_publication(&mut self, other: &mut Self, keep_groups: bool) {
@@ -444,10 +463,16 @@ impl HistoryLive {
     pub fn receive_preserving(&mut self, response: Response, anchor: Option<&str>) -> bool {
         self.receive_work(response, anchor).0
     }
-    pub(super) fn receive_work(&mut self, response: Response, anchor: Option<&str>) -> (bool, Option<HistoryPageCommit>) {
+    pub(super) fn receive_work(&mut self, mut response: Response, anchor: Option<&str>) -> (bool, Option<HistoryPageCommit>) {
         let is_page = response.method == ReadMethod::HistoryPage;
         let ticket = response.ticket;
         let owned = self.disk.owns_response(&response);
+        let window = if owned && is_page && !self.disk.is_complete_mode() {
+            match response.result.as_mut().ok().map(|value| self.window_rows.expand(value)).transpose() {
+                Ok(window) => window.flatten(),
+                Err(error) => { response.result = Err(error.into()); None }
+            }
+        } else { None };
         let evidence = if owned && is_page {
             let probes = self.pending_probes.take().filter(|probes| probes.ticket == response.ticket);
             probes.as_ref().zip(response.result.as_ref().ok().filter(|value| value.get("context").is_none()))
@@ -471,38 +496,52 @@ impl HistoryLive {
             return (false, None);
         }
         if is_page {
+            if let Some(window) = window { self.window_rows.accept(window); }
             if let Some(evidence) = evidence { self.transfer_evidence.push(evidence); }
-            let prefix = self.disk.accepted_prefix();
-            let previous_image_counts = (self.user_images.len(), self.tool_images.len());
-            self.user_images.retain(|id, _| matches!(id, EntryId::Sdk(id) if self.disk.physical_position(id).is_some_and(|p| p < prefix)));
-            self.tool_images.retain(|id, _| self.disk.physical_position(id).is_some_and(|p| p < prefix));
-            if let Some(page_ticket) = self.disk.image_page_ticket() {
-                for images in self.user_images.values_mut() { images.page_ticket = page_ticket; }
-                for images in self.tool_images.values_mut() { images.slots.page_ticket = page_ticket; }
-                let user_images = self.disk.take_history_user_images();
-                let tool_images = self.disk.take_history_tool_images();
-                if !user_images.is_empty() || !tool_images.is_empty() { self.display_revision += 1; }
-                self.user_images.extend(user_images.into_iter().map(|(id, images)|
-                    (id, HistoryUserImages::from_page(page_ticket, images))));
-                self.tool_images.extend(tool_images.into_iter().map(|(result, receipt)|
-                    (result, HistoryToolImages { assistant: EntryId::Sdk(receipt.assistant_entry_id),
-                        call_id: receipt.call_id, tool_name: receipt.tool_name,
-                        slots: HistoryUserImages::from_page(page_ticket, receipt.images) })));
-            }
-            let image_counts = (self.user_images.len(), self.tool_images.len());
-            // A reselected page can expose latent prefix slots without adding any.
-            if previous_image_counts != image_counts || (!had_image_ticket && image_counts != (0, 0)) {
-                self.display_revision += 1;
-            }
-            let commit = HistoryPageCommit { context: false, evidence: std::mem::take(&mut self.transfer_evidence),
-                new_revision: previous.as_deref() != self.disk.source_revision(), source_backend: self.source_backend.clone() };
-            if !self.disk.last_complete_reused() || self.last_changed_card_root.is_none() {
-                self.last_changed_card_root = self.disk.completed_read_ticket();
-            }
-            self.publish_page_work(&commit);
+            let commit = self.finish_page(previous.as_deref() != self.disk.source_revision(), had_image_ticket);
             return (true, Some(commit));
         }
         (true, None)
+    }
+    pub(super) fn restore_run(&mut self, ticket: u64, position: u64, anchor: Option<&str>) -> Option<HistoryPageCommit> {
+        self.pending_probes = None;
+        self.disk.receive_retained(ticket, position, anchor).then(|| self.finish_page(false, true))
+    }
+    fn finish_page(&mut self, new_revision: bool, had_image_ticket: bool) -> HistoryPageCommit {
+        let prefix = self.disk.accepted_prefix();
+        let previous_image_counts = (self.user_images.len(), self.tool_images.len());
+        if self.disk.is_complete_mode() || new_revision {
+            self.user_images.retain(|id, _| matches!(id, EntryId::Sdk(id) if self.disk.physical_position(id).is_some_and(|p| p < prefix)));
+            self.tool_images.retain(|id, _| self.disk.physical_position(id).is_some_and(|p| p < prefix));
+        }
+        if !self.disk.is_complete_mode() && (new_revision || self.output_ticket.is_none()) {
+            self.output_ticket = self.disk.completed_read_ticket();
+        }
+        if let Some(page_ticket) = self.disk.image_page_ticket() {
+            for images in self.user_images.values_mut() { images.page_ticket = page_ticket; }
+            for images in self.tool_images.values_mut() { images.slots.page_ticket = page_ticket; }
+            let user_images = self.disk.take_history_user_images();
+            let tool_images = self.disk.take_history_tool_images();
+            if !user_images.is_empty() || !tool_images.is_empty() { self.display_revision += 1; }
+            self.user_images.extend(user_images.into_iter().map(|(id, images)|
+                (id, HistoryUserImages::from_page(page_ticket, images))));
+            self.tool_images.extend(tool_images.into_iter().map(|(result, receipt)|
+                (result, HistoryToolImages { assistant: EntryId::Sdk(receipt.assistant_entry_id),
+                    call_id: receipt.call_id, tool_name: receipt.tool_name,
+                    slots: HistoryUserImages::from_page(page_ticket, receipt.images) })));
+        }
+        let image_counts = (self.user_images.len(), self.tool_images.len());
+        // A reselected page can expose latent prefix slots without adding any.
+        if previous_image_counts != image_counts || (!had_image_ticket && image_counts != (0, 0)) {
+            self.display_revision += 1;
+        }
+        let commit = HistoryPageCommit { context: false, evidence: std::mem::take(&mut self.transfer_evidence),
+            new_revision, source_backend: self.source_backend.clone() };
+        if !self.disk.last_complete_reused() || self.last_changed_card_root.is_none() {
+            self.last_changed_card_root = self.disk.completed_read_ticket();
+        }
+        self.publish_page_work(&commit);
+        commit
     }
     pub(super) fn publish_page_work(&mut self, commit: &HistoryPageCommit) {
         if commit.context {
@@ -655,7 +694,13 @@ impl HistoryLive {
             || self.live.as_ref().is_some_and(|(projection, _)| projection.backend_id() != backend);
         let outcome = match &mut self.live {
             Some((projection, chat)) if projection.scope() == scope && projection.backend_id() == backend => {
-                projection.accept_session_state(scope, Arc::make_mut(chat), &bounded)?
+                let outcome = projection.accept_session_state(scope, Arc::make_mut(chat), &bounded)?;
+                // A switch can also deliver a same-producer State with no new
+                // replay. Keep the real source receipt without replacing rows.
+                if outcome == LiveOutcome::default() && self.source_backend.as_deref() == Some(backend) {
+                    return Ok(outcome);
+                }
+                outcome
             }
             Some((projection, chat)) if projection.backend_id() == backend => {
                 let mut rebound = (**chat).clone();
@@ -686,11 +731,10 @@ impl HistoryLive {
             // A first binding can merge into this selection's actual read or
             // publication. It supplies no new disk revision or append evidence.
             // Leave any independent refresh already armed by the disk intact.
-            let current_complete_read = self.disk.is_complete_mode()
-                && (self.disk.accepts_work(self.disk.transport_ticket()) || self.disk.has_continuation()
-                    || self.disk.completed_read_ticket().is_some()
-                    || (self.disk.is_context_preview() && !self.disk.wants_context_preview()));
-            if replacing || !current_complete_read { self.invalidate_source(); }
+            let current_read = self.disk.accepts_work(self.disk.transport_ticket()) || self.disk.has_continuation()
+                || self.disk.completed_read_ticket().is_some()
+                || (self.disk.is_context_preview() && !self.disk.wants_context_preview());
+            if replacing || !current_read { self.invalidate_source(); }
         }
         self.invalidate_publication(deferred, self.disk.can_newer());
         Ok(outcome)
@@ -706,6 +750,12 @@ impl HistoryLive {
         let mut event = event.clone();
         strict_identity(&mut event);
         let outcome = projection.accept_event(&self.scope, Arc::make_mut(chat), &event)?;
+        // The Plan extension appends metadata only. Keep the accepted live
+        // revision, but leave the mounted rows and reading position alone.
+        if event["type"] == "entry_appended" && event["entry"]["type"] == "custom"
+            && event["entry"]["customType"] == "plan-mode-state" {
+            return Ok(outcome);
+        }
         // Token deltas stay entirely in the live projection. Only accepted
         // append/final receipts can arm a single anchored disk rebase.
         if matches!(event["type"].as_str(), Some("message_end" | "entry_appended")) {
@@ -752,11 +802,19 @@ impl HistoryLive {
         if let Some(deltas) = &mut self.publication_deltas { deltas.insert(id); }
         true
     }
+    pub fn assistant_delta(&self, since: u64) -> Option<(u64, &str)> {
+        let (start, end, key) = self.text_run?;
+        if end != self.display_revision || !(start..end).contains(&since) { return None; }
+        let entry = self.entries().last()?;
+        (self.render_key(&entry.id) == Some(key)).then_some((key, entry.text.as_str()))
+    }
+
     fn update_live_text(&mut self, id: &EntryId) -> bool {
         let Some((_, chat)) = &self.live else { return false; };
         let Some(key) = chat.render_key(id) else { return false; };
         let Some(&slot) = self.published_live.get(&key) else { return false; };
         let Some(live) = chat.entries().iter().find(|row| &row.id == id) else { return false; };
+        let tail = slot + 1 == self.published.len();
         let Some(published) = self.published.get_mut(slot) else { return false; };
         if live.role != Role::Assistant || published.role != live.role { return false; }
         // Reapply the same disk-vs-live body authority rule as structural merge.
@@ -769,7 +827,14 @@ impl HistoryLive {
             published.text.clone_from(&body.text);
             published.final_body = body.final_body;
             published.truncated = body.truncated;
+            let previous = self.display_revision;
             self.display_revision += 1;
+            self.text_run = self.keys.get(&published.id).filter(|_| tail).map(|row| {
+                let key = row.key;
+                let start = self.text_run.filter(|&(_, end, old)| end == previous && old == key)
+                    .map_or(previous, |(start, _, _)| start);
+                (start, self.display_revision, key)
+            });
         }
         true
     }
@@ -1441,7 +1506,7 @@ mod complete_image_tests {
 
     #[test]
     fn text_delta_reuses_persisted_bodies_and_only_revises_changed_display() {
-        let mut h = HistoryLive::new_legacy(HistoryTarget { cwd: "/w".into(),
+        let mut h = HistoryLive::new_windowed(HistoryTarget { cwd: "/w".into(),
             session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
         h.domain_state(1, 1, &json!({"sessionId":"a","sessionFile":"/sdk/a.jsonl","liveState":{
             "revision":0,"backendId":"live","cwd":"/w","sessionPath":"/sdk/a.jsonl","events":[]}})).unwrap();
@@ -1466,6 +1531,7 @@ mod complete_image_tests {
         assert_eq!(h.entries()[1].text, "hello");
         assert_eq!(h.render_key(&h.entries()[1].id), render_key);
         assert!(h.display_revision() > before);
+        assert_eq!(h.assistant_delta(before), Some((render_key.unwrap(), "hello")));
         let before = h.display_revision();
         h.domain_event(1, 1, &event(3, json!({"type":"message_update","_pionLiveMessageId":"actual",
             "assistantMessageEvent":{"type":"text_delta","delta":""}}))).unwrap();

@@ -17,6 +17,7 @@ export interface NativeP4TasksPorts {
    * reader.taskDisplay(context.target, () => context.assertCurrent()).
    * Optional only for complete persisted targets; never creates an SDK backend. */
   readPersistedTaskDisplay?(context: NativeBusinessContext): Promise<NativeP4PersistedTaskDisplay | undefined>
+  editTask?(context: NativeBusinessContext, backendId: string, change: import('../../../shared/desktop-protocol/native-p4-tasks').TaskEdit): Promise<void>
   readTaskSnapshot?(scope: NativeP4TaskScope): { scope: NativeP4TaskScope; tasks: readonly SessionTask[] } | undefined | Promise<{ scope: NativeP4TaskScope; tasks: readonly SessionTask[] } | undefined>
   getRunTelemetry(query: RunTelemetryQuery): RunOperation[]
   getSubagentSessions(ownerId: number): SubagentSessionList
@@ -27,6 +28,8 @@ const equal = (a: NativeP4TaskScope, b: NativeP4TaskScope) => a.cwd === b.cwd &&
 const unavailable = (reason: 'scope-unverified' | 'not-retained' | 'source-unavailable'): NativeP4TaskResult => ({ status: 'unavailable', reason })
 function task(task: SessionTask): SessionTask {
   return { id: task.id, title: task.title, status: task.status,
+    ...(task.reason === undefined ? {} : { reason: task.reason }),
+    ...(task.blockedBy?.length ? { blockedBy: [...task.blockedBy] } : {}),
     ...(task.activeForm === undefined ? {} : { activeForm: task.activeForm }),
     ...(task.description === undefined ? {} : { description: task.description }) }
 }
@@ -79,6 +82,11 @@ export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusi
       const args = parseNativeP4TaskArgs(operation, raw)
       const check = () => { context.assertCurrent(); if (retired) throw new Error('Tasks owner retired') }
       check()
+      if (operation === 'edit') {
+        if (!ports.editTask || !args.change || !args.backendId || !context.target) throw new Error('Task target unavailable')
+        await ports.editTask(context, args.backendId, args.change)
+        return { status: 'applied' }
+      }
       if (operation === 'history.read') {
         // The envelope still owns the selected conversation lease. The separate
         // row identity only enters the existing verified, explicit-root reader.

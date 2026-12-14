@@ -1,19 +1,20 @@
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
 
-use gpui::{Context, Div, FontWeight, SharedString, div, prelude::*, px, rgb};
+use gpui::{Context, SharedString};
 use serde_json::Value;
 
-use super::{FooterLayout, SidebarView};
+use super::{SidebarView, tree::SessionKey};
+use pion_native_dev::conversation_state::ConversationTarget;
 
-#[derive(Default, PartialEq, Eq)]
-struct Arrival {
-    generation: u64,
-    cwd: Option<String>,
-    session_id: Option<String>,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Arrival {
+    pub(super) generation: u64,
+    pub(super) cwd: Option<String>,
+    pub(super) session_id: Option<String>,
     // Absent for legacy snapshots: the sole evidence is one unread session.
     first_generation: Option<u64>,
     completion_count: u64,
-    preview: Option<SharedString>,
+    pub(super) preview: Option<SharedString>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,8 +44,9 @@ pub(crate) struct UnreadReceipt {
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct UnreadSummary {
-    count: u64,
-    preview: Option<SharedString>,
+    pub(super) count: u64,
+    pub(super) entries: std::rc::Rc<BTreeMap<String, Arrival>>,
+    pub(super) newest_first: std::rc::Rc<[String]>,
 }
 
 /// Connection-owned full snapshots. A read subtracts only the completions
@@ -70,7 +72,7 @@ fn generation(value: &Value) -> Option<u64> {
     value.as_u64().filter(|g| *g > 0 && *g <= (1 << 53) - 1)
 }
 
-fn opening_clause(text: &str) -> Option<SharedString> {
+pub(super) fn opening_clause(text: &str) -> Option<SharedString> {
     // Keep the original text; the short clause is only a display layout.
     let text = text.trim();
     let mut end = text.len();
@@ -78,7 +80,7 @@ fn opening_clause(text: &str) -> Option<SharedString> {
         let rest = &text[offset + c.len_utf8()..];
         let separator = matches!(c, '，' | ',' | '。' | '；' | ';' | '！' | '？' | '!' | '?')
             || (c == '.' && rest.starts_with(char::is_whitespace));
-        if i >= 96 || (i > 0 && separator && !rest.trim().is_empty()) {
+        if i >= 12 || (i > 0 && separator && !rest.trim().is_empty()) {
             end = offset;
             break;
         }
@@ -108,7 +110,8 @@ impl Arrival {
         let preview = if cwd.is_some() && session_id.is_some() && first_generation.is_some() {
             item.get("completionPreview").and_then(|preview| {
                 opaque_id(&preview["runId"])?;
-                opening_clause(preview["text"].as_str()?)
+                let text = preview["text"].as_str()?.trim();
+                (!text.is_empty()).then(|| SharedString::from(text.to_owned()))
             })
         } else { None };
         Some(Self { generation, cwd, session_id, first_generation, completion_count, preview })
@@ -165,14 +168,16 @@ impl UnreadSessions {
     fn update_summary(&mut self) {
         self.summary = self.arrivals.as_ref().map(|arrivals| {
             let mut count = 0_u64;
-            let mut latest = None;
+            let mut entries = BTreeMap::new();
             for (path, entry) in arrivals {
                 let unread = entry.completion_count.saturating_sub(self.read_here.get(path).map_or(0, |r| r.completion_count));
                 if unread == 0 { continue; }
                 count = count.saturating_add(unread);
-                if latest.is_none_or(|current: &Arrival| entry.generation > current.generation) { latest = Some(entry); }
+                entries.insert(path.clone(), entry.clone());
             }
-            UnreadSummary { count, preview: latest.and_then(|entry| entry.preview.clone()) }
+            let mut paths: Vec<_> = entries.keys().cloned().collect();
+            paths.sort_by_key(|path| std::cmp::Reverse(entries[path].generation));
+            UnreadSummary { count, entries: std::rc::Rc::new(entries), newest_first: paths.into() }
         });
     }
 
@@ -203,22 +208,32 @@ impl UnreadSessions {
 }
 
 impl SidebarView {
-    pub(crate) fn set_unread_summary(&mut self, summary: Option<UnreadSummary>, cx: &mut Context<Self>) {
-        if self.unread == summary { return; }
+    pub(crate) fn set_session_indicators(&mut self, summary: Option<UnreadSummary>,
+        running: Option<std::rc::Rc<BTreeSet<String>>>, cx: &mut Context<Self>) {
+        if self.unread == summary && self.running_paths == running { return; }
+        self.running_paths = running;
         self.unread = summary;
         cx.notify();
     }
 
-    pub(super) fn render_unread(&self, layout: FooterLayout) -> Option<Div> {
-        let summary = self.unread.as_ref()?;
-        if layout.footer_height < 22. { return None; }
-        // Static text only: no focus handle, interaction, hover or clock.
-        Some(div().absolute().left(px(12.)).right(px(45.)).top(px(layout.footer_top()))
-            .h(px(layout.footer_height)).flex().items_center().gap(px(10.)).overflow_hidden()
-            .child(div().flex_none().text_size(px(19.)).whitespace_nowrap().font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if self.forced_colors { 0xffffff } else { 0xff873c })).child(summary.count.to_string()))
-            .children(summary.preview.clone().map(|text| div().flex_1().min_w_0().truncate().text_size(px(14.))
-                .text_color(rgb(if self.forced_colors { 0xffffff } else { 0xe4e0da })).child(text))))
+    pub(super) fn unread_target(&self, path: &str, generation: u64) -> Option<(SessionKey, ConversationTarget)> {
+        let entry = self.unread.as_ref()?.entries.get(path).filter(|e| e.generation == generation)?;
+        let matches = |t: &ConversationTarget| t.session_path.as_deref() == Some(path)
+            && entry.cwd.as_ref().is_none_or(|cwd| &t.cwd == cwd)
+            && entry.session_id.as_ref().is_none_or(|id| t.session_id.as_ref() == Some(id));
+        if let Some(cwd) = entry.cwd.as_deref() && let Some(key) = self.tree.catalog_path_key(cwd, path) {
+            let target = self.tree.catalog_target(&key).filter(|t| matches(t))?;
+            return Some((key, target.clone()));
+        }
+        let (route, target) = self.project.row_targets.iter().find(|(_, t)| matches(t))?;
+        Some((SessionKey::Backend { project: target.cwd.as_str().into(), route: route.as_str().into() }, target.clone()))
+    }
+
+    pub(super) fn open_completion(&mut self, path: &str, generation: u64) -> bool {
+        let Some((key, target)) = self.unread_target(path, generation) else { return false; };
+        if !self.request_session_chat(&key) { return false; }
+        if let Some(request) = self.shared.borrow_mut().request_chat.as_mut() { request.latest = Some(target); }
+        true
     }
 }
 
@@ -231,7 +246,8 @@ mod tests {
     fn legacy_paths_count_once_and_never_supply_a_preview() {
         let mut unread = UnreadSessions::default();
         unread.observe(&json!(["/data/a", "/data/a", "/data/b"]));
-        assert_eq!(unread.summary(), Some(UnreadSummary { count: 2, preview: None }));
+        assert_eq!(unread.summary().unwrap().count, 2);
+        assert!(unread.summary().unwrap().entries.values().all(|e| e.preview.is_none()));
         unread.observe(&json!([null]));
         let receipt = unread.receipt_for("/project", "/data/a", None).unwrap();
         assert!(unread.read(receipt));
@@ -250,7 +266,9 @@ mod tests {
                 "title": "旧标题不冒充回复"}
         ]});
         unread.observe(&snapshot(3, 2, false));
-        assert_eq!(unread.summary(), Some(UnreadSummary { count: 3, preview: Some("你好…".into()) }));
+        assert_eq!(opening_clause("你好，后面还有正文。").as_deref(), Some("你好…"));
+        assert_eq!(unread.summary().unwrap().count, 3);
+        assert_eq!(unread.summary().unwrap().entries["/data/a"].preview.as_deref(), Some("你好，后面还有正文。"));
         assert!(unread.receipt_for("/other", "/data/a", Some("sdk-a")).is_none());
         assert!(unread.receipt_for("/project", "/data/a", Some("wrong-id")).is_none());
         assert!(unread.receipt_for("/project", "/data/./a", Some("sdk-a")).is_none());
@@ -260,12 +278,14 @@ mod tests {
         assert!(unread.can_read(&selected));
         assert!(unread.read(selected));
         assert!(!unread.read(duplicate));
-        assert_eq!(unread.summary(), Some(UnreadSummary { count: 2, preview: Some("新回复。".into()) }));
+        assert_eq!(unread.summary().unwrap().count, 2);
+        assert_eq!(unread.summary().unwrap().entries["/data/a"].preview.as_deref(), Some("新回复。"));
         unread.observe(&snapshot(5, 3, true));
-        assert_eq!(unread.summary(), Some(UnreadSummary { count: 2, preview: None }));
+        let latest = unread.summary();
+        assert!(latest.as_ref().unwrap().entries["/data/b"].preview.is_none());
         unread.observe(&snapshot(5, 4, true)); // Same generation with conflicting count is rejected.
         unread.observe(&snapshot(3, 2, false)); // A stale snapshot is rejected too.
-        assert_eq!(unread.summary(), Some(UnreadSummary { count: 2, preview: None }));
+        assert_eq!(unread.summary(), latest);
     }
 
     #[test]

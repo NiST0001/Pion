@@ -108,6 +108,18 @@ fn mounted_textarea_owns_wheel_and_retires_only_its_chat_wheel_target() {
             let WheelProbe { history, draft, lower, tool, .. } = fixture.read(cx);
             let (history, draft, lower, tool) =
                 (history.clone(), draft.clone(), lower.clone(), tool.clone());
+            assert!(!history.viewport.borrow().show_metadata);
+            for expected in [true, false] {
+                let position = point(px(12.), px(24.));
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                    position, button: gpui::MouseButton::Middle, click_count: 1, ..Default::default()
+                }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position, button: gpui::MouseButton::Middle, click_count: 1, ..Default::default()
+                }), cx);
+                redraw(window, cx);
+                assert_eq!(history.viewport.borrow().show_metadata, expected);
+            }
             let input = draft.read(cx).input_bounds();
             let inside = point(input.left() + px(24.), input.top() + px(8.));
             let clipped = point(input.left() + px(150.), inside.y);

@@ -6,7 +6,7 @@
 
 - `./dev.sh`、`npm run dev`、`npm start`（`npm run start`）均进入 GPUI 开发启动；缺原生入口或启动失败直接报错，无 Electron UI、预览或回退。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。显式诊断和无窗口探针各自独立。
 - `npm run build` 准备 GPUI Rust 开发目标 `pion-native-dev` 和 Node 后端，不启动窗口、不安装或打包。Vite 仅构建 Node 服务入口与共享 ESM 块，无 Electron main 窗口、preload 或 Web renderer。日常 GPUI 仍需 **Node、Pi SDK 和业务 `agent-sidecar`**：Rust 经私有版本化管道连接 sidecar，后者复用 AgentBridge、策略、Store、Git、验证、认证与终端服务，按需启动 SDK runtime。`--binary` 只复用指定的本地 Rust 开发构件，仍须准备相配的 Node 业务端。内部二进制要求显式 Node 与诊断入口，缺完整业务路径时仅进入诊断。
-- **用户数据留在原处。** 普通开发入口沿用 `PION_USER_DATA_DIR` → 绝对 `$XDG_CONFIG_HOME/pion` → `~/.config/pion`，Pi 根沿 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。切换前端不搬迁、复制、重置或删除 Pion 配置、草稿、历史、用量、Pi 会话/凭据/包配置、旧工作流/角色 worktree 和 Chromium 存储。日常业务保存与 SDK 自身格式处理仍沿原 owner；[显式离线导入](migration/gpui-offline-import.md)是独立 CLI，非升级前置。
+- **Oneiron 沿用原数据。** 产品改名保留旧数据路径、环境变量、工具接口、可执行命令及内部 ID；历史快照和法律署名保留原名。普通开发入口沿用 `PION_USER_DATA_DIR` → 绝对 `$XDG_CONFIG_HOME/pion` → `~/.config/pion`，Pi 根沿 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。切换前端不搬迁、复制、重置或删除原有配置、草稿、历史、用量、Pi 会话/凭据/包配置、旧工作流/角色 worktree 和 Chromium 存储。日常业务保存与 SDK 自身格式处理仍沿原 owner；[显式离线导入](migration/gpui-offline-import.md)是独立 CLI，非升级前置。
 
 ## 旧桌面 → 当前源码：能力与取舍
 

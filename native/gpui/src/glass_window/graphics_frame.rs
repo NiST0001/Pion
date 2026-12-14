@@ -2,12 +2,12 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Instant};
 use gpui::{App, Window, px, size};
 use gpui_wgpu::{FramePhase, SenderGlow, TextOutline, TitleGlow, UnderlayFrame, UnderlayRegistration, register_frame_underlay, wgpu};
-use pion_raytrace_lab::{glass_surface::{ChatGlassSurface, GlassSurface},
+use pion_raytrace_lab::{glass_surface::{ChatGlassSurface, GlassPose, GlassSurface},
     renderer::Renderer, ui_material::{UiEmission, UiLight, UiMaterialSnapshot}};
 use raw_window_handle::HasWindowHandle;
 use crate::topbar::HeldTitle;
 use super::{Graphics, GraphicsState, ms, shutdown, startup,
-    replay_layout::{LayoutGlass, foreground_faces, glass_budget, layout_foreground, popup_replay_bounds, single_popup}};
+    replay_layout::{LayoutGlass, foreground_faces, glass_budget, layout_foreground, popup_replay_bounds}};
 
 pub(super) fn register(window: &Window, cx: &mut App, window_state: &Graphics,
     registration: &RefCell<Option<UnderlayRegistration>>, startup_probe: Option<Instant>,
@@ -33,7 +33,7 @@ pub(super) fn register(window: &Window, cx: &mut App, window_state: &Graphics,
                         shutdown::request(&frame_state, &frame_app);
                         anyhow::bail!(error);
                     }
-                    eprintln!("[pion-native] frame skipped: {error}");
+                    eprintln!("[oneiron-native] frame skipped: {error}");
                     if frame.phase == FramePhase::Underlay { clear_frame(&mut frame); }
                     return Ok(());
                 }
@@ -147,7 +147,7 @@ impl AcceptedUnderlay {
         encoder.copy_texture_to_texture(texture.as_image_copy(), target.as_image_copy(), extent);
         queue.submit(Some(encoder.finish()));
         if reused && !self.reported_reuse {
-            eprintln!("[pion-native] reused resolved wallpaper underlay at {}x{}", extent.width, extent.height);
+            eprintln!("[oneiron-native] reused resolved wallpaper underlay at {}x{}", extent.width, extent.height);
             self.reported_reuse = true;
         }
         Ok(reused)
@@ -208,7 +208,7 @@ impl GraphicsState {
                 renderer.update_media_background(media.source, media.sequence, media.width, media.height, &media.rgba)?;
                 self.video_has_frame = true;
                 if self.video_frame_reports < 2 {
-                    eprintln!("[pion-native] video source={} frame={} pts={:.6} accepted for background/rear plane", media.source, media.sequence, media.pts_seconds);
+                    eprintln!("[oneiron-native] video source={} frame={} pts={:.6} accepted for background/rear plane", media.source, media.sequence, media.pts_seconds);
                     self.video_frame_reports += 1;
                 }
             }
@@ -267,13 +267,14 @@ impl GraphicsState {
                 let dividers = self.divider_glass.get();
                 let overlays = [self.project_glass.get(), self.media_glass.get(), self.session_menu_glass.get(),
                     self.history_preview_glass.get(), self.history_bottom_glass.get()];
+                let deferred = &self.deferred_glass;
                 let popup = if Renderer::FOREGROUND_TRANSCRIPT_OPTICS && self.oneiron && !self.preferences.forced_colors
                     && self.active && !self.closing {
-                    single_popup(overlays)
+                    deferred.owner(overlays)
                 } else { None };
                 // Geometry keeps its foreground depth even when replay has no
                 // sole admitted owner. Every class shares content_glass::MAX_LAYERS slots.
-                let overlays_front = foreground_faces(self.selected_session_glass.get(), overlays);
+                let overlays_front = foreground_faces(self.selected_session_glass.get(), overlays, deferred);
                 let legacy_front_count = overlays_front.iter().filter(|(surface, _)| surface.is_some()).count();
                 let cards = self.session_card_glass.borrow();
                 let divider_count = dividers.iter().flatten().count();
@@ -284,6 +285,16 @@ impl GraphicsState {
                 let budget = glass_budget(legacy_front_count + divider_count, chat.history_marks.len(),
                     if self.oneiron { cards.len() } else { 0 }, chat.glass.len(), base_count, layers.len() - base_count);
                 let normalize_patch = |p: ChatGlassSurface| ChatGlassSurface { surface: normalize(p.surface), ..p };
+                let cards = &cards[..budget.cards];
+                let mut poses: Vec<_> = content.poses.iter().chain(cards.iter().filter(|(_, pose)| pose.lifted()))
+                    .map(|&(face, pose)| (normalize_patch(face), pose)).collect();
+                let project = overlays[0].filter(|_| self.project_picker_open);
+                if let Some(panel) = project {
+                    poses.push((normalize_patch(panel), GlassPose::default().selection_card()));
+                }
+                for menu in [overlays[2], deferred.menu.get()].into_iter().flatten() {
+                    poses.push((normalize_patch(menu), GlassPose::default().context_menu()));
+                }
                 let (normal_front, transcript) = layout_foreground(layers, budget.raised, overlays_front);
                 // Both kinds consume the shared Raised budget; only normal_front ends in the popup suffix.
                 let popup = popup.map(|face| (face, legacy_front_count + budget.raised));
@@ -291,11 +302,11 @@ impl GraphicsState {
                 LayoutGlass::sync_scoped(&mut inputs.chat, bases.take(budget.bases)
                     .chain(chat.glass.iter().take(budget.bubbles).copied())
                     .chain(chat.history_marks.iter().take(budget.marks).chain(dividers.iter().flatten()).copied())
-                    .map(normalize_patch), divider_count, normal_front.map(normalize_front),
-                    cards.iter().take(budget.cards).copied().map(normalize_patch), transcript.map(normalize_front),
+                    .map(normalize_patch), divider_count, &poses, normal_front.map(normalize_front),
+                    cards.iter().map(|&(face, _)| normalize_patch(face)), transcript.map(normalize_front),
                     |patches, front, cards, transcript| {
                         let (ordinary, strips) = patches.split_at(patches.len() - divider_count);
-                        renderer.set_workspace_layout_glass(ordinary, strips, front, cards, transcript)
+                        renderer.set_posed_layout_glass(ordinary, strips, front, cards, transcript, &poses)
                     })?;
                 // One ordered replacement per viewport, from all admitted hosts.
                 let forced = self.preferences.forced_colors;
@@ -304,7 +315,7 @@ impl GraphicsState {
                     let corners = measured.filter(|m| m.corner_gain > 0. && composer_active && !forced && self.active)
                         .into_iter().flat_map(move |m| crate::controls::orange_corner_lights(m.bounds, px(m.corner_radius), m.clip,
                             size(px(viewport[0]), px(viewport[1])), 12_640, m.corner_gain));
-                    topbar.lights.iter().chain(&sidebar.lights).chain(&chat.status_lights).chain(&chat.history_mark_lights)
+                    topbar.lights.iter().chain(&sidebar.lights).chain(&chat.status_lights).chain(&chat.history_mark_lights).chain(&content.lights)
                         .copied().chain(self.dock_close_lights.get().into_iter().flatten())
                         .map(move |light| UiLight { viewport, ..light }).chain(corners)
                 }, |lights| renderer.set_ui_lights(lights))?;
@@ -376,7 +387,7 @@ impl GraphicsState {
         } else {
             if let Some(svg) = &mut self.svg && svg.uploaded > 0.0 && !svg.reported {
                 svg.reported = true;
-                eprintln!("[pion-native] animated SVG frame submitted for background and glass at {:.3}s", svg.uploaded);
+                eprintln!("[oneiron-native] animated SVG frame submitted for background and glass at {:.3}s", svg.uploaded);
             }
             // A hidden video is not part of the complete high-contrast scene.
             // In ordinary colors, a video placeholder still cannot admit the workspace.

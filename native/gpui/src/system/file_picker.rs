@@ -155,7 +155,7 @@ pub async fn finish(picker: &Picker) -> Result<(), String> {
             Ok(())
         }
         Some(PickerOutcome::Unknown(error)) => {
-            eprintln!("[pion-native] {error}");
+            eprintln!("[oneiron-native] {error}");
             picker.request = None;
             Ok(())
         }

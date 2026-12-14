@@ -49,8 +49,12 @@ fn synthetic_sidebar_frames() {
                 .unwrap();
             let scroll = window.read(cx).unwrap().session_scroll.native();
             let range = scroll.max_offset().y.as_f32();
-            let overhead = range + scroll.bounds().size.height.as_f32() - 70. * n as f32;
-            assert!(range > 0. && overhead > 58.); // Includes project heading and tools.
+            let overhead = range + scroll.bounds().size.height.as_f32() - super::session_list::SESSION_SLOT * n as f32;
+            if n == 4 {
+                assert_eq!(range, 0., "the short list fits the viewport");
+                continue;
+            }
+            assert!(range > 0. && overhead > 44.); // Includes project heading and tools.
             assert!((overhead - *content_overhead.get_or_insert(overhead)).abs() <= 1.);
             for scrolling in [false, true] {
                 let mut timings = Vec::with_capacity(SAMPLES);

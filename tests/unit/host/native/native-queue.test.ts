@@ -25,6 +25,20 @@ function harness() {
   return { service, invoke, assertCurrent, retainEdit }
 }
 
+it('moves the captured queue row without taking its text or media', async () => {
+  const h = harness()
+  const p = params()
+  const move = JSON.stringify({ ...p, toRunId: 'run-2' })
+  expect(await h.service.request('queue.move', move)).toEqual({
+    target: p.target, runId: p.queue.runId, phase: 'moved', publishable: true
+  })
+  expect(h.invoke).toHaveBeenCalledWith('queue.move', {
+    cwd: p.target.cwd, sessionFile: p.target.sessionPath, backendId: p.queue.backendId,
+    runId: p.queue.runId, queueRevision: p.queue.revision, toRunId: 'run-2'
+  })
+  expect(h.retainEdit).not.toHaveBeenCalled()
+})
+
 describe('native queue attachment metadata', () => {
   const receipt = (width = 0, height = 0): NativeAttachmentReceipt => ({
     id: 'attachment-00000000-0000-4000-8000-000000000001', name: 'original.png',

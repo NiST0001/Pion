@@ -37,6 +37,22 @@ function harness() {
   return { domain, ports, lease, ctx, identity, metadata, retireScope() { current = false }, run: (op: string, args: unknown = {}) => Promise.resolve(domain.execute(op, args, ctx)) }
 }
 describe('native P4 models explicit existing-service domain', () => {
+  it('keeps a displayed provider toggle alive across a conversation picker refresh', async () => {
+    const h = harness()
+    const settings = { ...h.ctx, target: null }
+    let visible = true
+    h.ports.setProviderVisible = vi.fn(async (_, value, guard) => { guard(); visible = value })
+    h.ports.filterVisibleModels = async models => models.filter(m => m.provider !== h.identity.provider || visible)
+    const grid = await h.domain.execute('snapshot', {}, settings) as NativeP4ModelsSnapshot
+    await h.run('snapshot')
+    const changed = await h.domain.execute('setProviderVisible', {
+      provider: h.identity.provider, visible: false, snapshotId: grid.pagination.snapshotId,
+      providerOffset: grid.providers.findIndex(row => row.id === h.identity.provider)
+    }, settings) as NativeP4ModelsSnapshot
+    expect(changed.providers.find(row => row.id === h.identity.provider)?.visible).toBe(false)
+    const picker = await h.run('snapshot') as NativeP4ModelsSnapshot
+    expect(picker.models.find(row => row.provider === h.identity.provider)?.visible).toBe(false)
+  })
   it('adds public provider config through the injected Bridge port without auth or a runtime', async () => {
     const h = harness()
     const input = { providerId: 'my-provider', baseUrl: 'https://example.test/v1', api: 'openai-responses', modelIds: ['family/model'], contextWindow: 128000, maxTokens: 8192, reasoning: true, imageInput: true, authHeader: true }
@@ -691,6 +707,32 @@ describe('native P4 models explicit existing-service domain', () => {
       { ...paged, snapshotId: null }, { ...paged, providerOffset: undefined },
       { ...paged, providerOffset: -2 }, { ...paged, providerOffset: 1.5 }, { ...paged, providerOffset: '2' }
     ]) expect(() => parse(invalid)).toThrow()
+  })
+  it('applies a visibility preset to the complete global snapshot in one store transaction', async () => {
+    const h = harness()
+    const providers = ['a', 'b'].map(id => ({ id, name: id, visible: true, configured: 'unknown' as const }))
+    vi.mocked(h.ports.readProviders).mockResolvedValue(providers)
+    h.ports.configuredProviders = vi.fn(async () => new Set(['b']))
+    h.ports.setProviderVisibility = vi.fn().mockResolvedValue(undefined)
+    const context = { ...h.ctx, target: null }
+    const run = async (preset: string, snapshotId: string) =>
+      await h.domain.execute('setProviderVisible', { preset, snapshotId }, context) as NativeP4ModelsSnapshot
+    const first = await h.domain.execute('snapshot', {}, context) as NativeP4ModelsSnapshot
+    const id = first.pagination.snapshotId
+    await expect(run('invalid', id)).rejects.toThrow()
+    const off = await run('none', id)
+    expect(off.providers.map(p => p.visible)).toEqual([false, false])
+    await expect(run('all', id)).rejects.toThrow('owner retired')
+    const all = await run('all', off.pagination.snapshotId)
+    expect(all.providers.map(p => p.visible)).toEqual([true, true])
+    expect(h.ports.configuredProviders).not.toHaveBeenCalled()
+    const configured = await run('configured', all.pagination.snapshotId)
+    expect(configured.providers.map(p => p.visible)).toEqual([false, true])
+    expect(h.ports.setProviderVisibility).toHaveBeenCalledTimes(3)
+    expect(h.ports.setProviderVisibility).toHaveBeenLastCalledWith(new Map([['a', false], ['b', true]]), expect.any(Function))
+    expect(h.ports.setProviderVisible).not.toHaveBeenCalled()
+    expect(h.ports.captureExisting).not.toHaveBeenCalled()
+    expect(h.ports.readProviders).toHaveBeenCalledTimes(1)
   })
   it('requires the original global provider page and returns a new first page for complete continuation', async () => {
     const h = harness()

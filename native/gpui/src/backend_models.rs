@@ -153,7 +153,7 @@ fn provider_labels(value: &Value, stride: usize) -> Option<Vec<Provider>> {
 }
 
 #[derive(PartialEq, Eq)]
-struct Apply { backend: String, choice: Choice }
+struct Apply { backend: String, choice: Choice, model_opening: Option<ModelSearch> }
 impl Apply {
     fn request(&self) -> (&'static str, Value) {
         match &self.choice {
@@ -170,8 +170,8 @@ impl Apply {
         }
     }
 
-    fn needs_dispatch(&self, page: &Page) -> bool {
-        page.backend.as_ref() == Some(&self.backend) && !self.confirmed_by(page) && match &self.choice {
+    fn still_available(&self, page: &Page) -> bool {
+        page.backend.as_ref() == Some(&self.backend) && match &self.choice {
             Choice::Thinking(level) => page.levels.contains(level),
             Choice::Model(_) => true, // The existing setter checks the captured model identity.
         }
@@ -294,8 +294,7 @@ impl Page {
         let name = model.name.as_deref().unwrap_or(&model.id);
         let provider = self.provider_labels.iter().find(|provider| provider.id == model.provider)
             .map_or("", |provider| provider.name.as_str());
-        // The card shows the name and the identity; transport and provider
-        // metadata stay searchable in the same label.
+        // Only the name is visible. Keep the full identity for search and accessibility.
         format!("{name}\0{} {provider}", model.label())
     }
 }
@@ -350,6 +349,7 @@ struct Display {
     reply_error: Option<String>,
     // A read owed to this opening, independent of Chat start/resume.
     snapshot_requested: bool,
+    visibility_dirty: bool,
     folded: bool,
     exact_parameter_consumed: bool,
     exact_parameter: Option<ExactParameter>,
@@ -361,6 +361,13 @@ struct Display {
 }
 
 impl Display {
+    fn complete_model_choice(&mut self, apply: &Apply) {
+        // Only the latest manual choice can close its own Model opening.
+        if self.queued.is_none() && apply.model_opening.is_some() && apply.model_opening == self.search {
+            self.complete_search();
+        }
+    }
+
     fn complete_search(&mut self) {
         if let Some(search) = self.search.take() {
             self.completed_search = Some(search);
@@ -454,7 +461,8 @@ impl Display {
                 Choice::Thinking(level.clone())
             }
         };
-        Some(Apply { backend: source.backend.clone()?, choice })
+        let model_opening = self.search.filter(|s| !exact_parameter && s.kind == ModelSearchKind::Model);
+        Some(Apply { backend: source.backend.clone()?, choice, model_opening })
     }
 
     /// Resolve only against the latest complete authoritative runtime rows.
@@ -503,7 +511,7 @@ impl Display {
 
     fn accept_parameter_apply(&mut self, flight: &Flight) {
         if let (Some(ExactParameter::Applying { backend, choice }), Flight::Apply(Apply {
-            backend: accepted_backend, choice: accepted_choice,
+            backend: accepted_backend, choice: accepted_choice, ..
         })) = (&self.exact_parameter, flight)
             && backend == accepted_backend && choice == accepted_choice
         {
@@ -707,10 +715,14 @@ impl BackendModels {
         (next, took_queued)
     }
 
+    pub(crate) fn provider_visibility_changed(&mut self) {
+        if let Some(display) = self.display.as_mut() { display.visibility_dirty = true; }
+    }
+
     fn opening_read(&self) -> Option<Flight> {
         let display = self.display.as_ref().filter(|d| !d.folded)?;
         if self.pending() { return None; }
-        if display.snapshot_requested {
+        if display.snapshot_requested || display.visibility_dirty && display.catalog_requested {
             return Some(if display.catalog_requested { Flight::Snapshot } else { Flight::Status });
         }
         // Only an accepted prefix can schedule a continuation. A failed page
@@ -784,7 +796,7 @@ impl BackendModels {
             selection: selection.clone(), navigation: CommandNavigation::Model { provider_id: None },
             page: None, loading: None, runtime: None, shown: None, thinking_candidates: None,
             queued: None, publish_incrementally: false, notice: "", reply_error: None,
-            snapshot_requested: false, folded: false,
+            snapshot_requested: false, visibility_dirty: false, folded: false,
             exact_parameter_consumed: false, exact_parameter: None, search: None,
             completed_search: None, catalog_requested: false,
         });
@@ -898,6 +910,8 @@ impl BackendModels {
             if matches!(display.exact_parameter, Some(ExactParameter::Action(expected)) if expected == action) {
                 display.exact_parameter = Some(ExactParameter::Applied);
                 display.complete_search();
+            } else if display.search.is_some_and(|s| s.kind == ModelSearchKind::Model) {
+                display.complete_search();
             }
             return Ok(());
         }
@@ -957,7 +971,11 @@ impl BackendModels {
         let apply = display.queued.take()?;
         // A failed refresh leaves the last verified values in the display.
         let latest = display.runtime.as_ref().or(display.shown.as_ref())?;
-        apply.needs_dispatch(latest).then_some(Flight::Apply(apply))
+        if apply.confirmed_by(latest) {
+            display.complete_model_choice(&apply);
+            return None;
+        }
+        apply.still_available(latest).then_some(Flight::Apply(apply))
     }
 
     pub(crate) fn thinking_scale(&self) -> Option<ThinkingScale> {
@@ -1107,6 +1125,7 @@ impl BackendModels {
                         // Only an actual matching value may clear a slash draft.
                         if apply.confirmed_by(result) && (page.is_some() || apply.has_read_value(&reply.payload)) {
                             display.accept_parameter_apply(&flight);
+                            display.complete_model_choice(apply);
                         }
                         if matches!(display.exact_parameter, Some(ExactParameter::Applied)) {
                             display.complete_search();
@@ -1197,6 +1216,7 @@ impl BackendModels {
             display.loading = None;
             display.runtime = None;
             display.snapshot_requested = false;
+            display.visibility_dirty = false;
             if !matches!(display.exact_parameter, Some(ExactParameter::Applied)) { display.exact_parameter = None; }
         }
         let read = flight.reads();
@@ -1249,7 +1269,7 @@ mod tests {
             target: ConversationTarget { cwd: "/project".into(), session_path: Some("/project/a.jsonl".into()), session_id: Some("a".into()) } };
         picker.wire.set_scope(picker_scope(8, &selection));
         let catalog_requested = matches!(navigation, CommandNavigation::Model { .. });
-        picker.display = Some(Display { selection: selection.clone(), navigation, page: None, loading: None, runtime: None, shown: None, thinking_candidates: None, queued: None, publish_incrementally: false, notice: "", reply_error: None, snapshot_requested: false, folded: false, exact_parameter_consumed: false, exact_parameter: None, search: None, completed_search: None, catalog_requested });
+        picker.display = Some(Display { selection: selection.clone(), navigation, page: None, loading: None, runtime: None, shown: None, thinking_candidates: None, queued: None, publish_incrementally: false, notice: "", reply_error: None, snapshot_requested: false, visibility_dirty: false, folded: false, exact_parameter_consumed: false, exact_parameter: None, search: None, completed_search: None, catalog_requested });
         picker.advance_token().unwrap();
         (picker, selection)
     }
@@ -1481,13 +1501,12 @@ mod tests {
                 };
                 picker.owner_event(&event, Some(&selection));
                 assert!(!picker.pending());
-                let exiting = outcome == "accepted";
+                let exiting = outcome == "accepted" || outcome == "manual" && !thinking;
                 assert_eq!(picker.search(), if exiting { None } else { opening }, "{outcome}");
                 assert_eq!(picker.completed_search(), if exiting { opening } else { None }, "{outcome}");
                 assert_eq!(picker.controls().is_none(), exiting);
-                if outcome == "manual" {
-                    assert!(picker.controls().unwrap().1.iter().any(|(_, action, _)|
-                        *action == ModelAction::Current(if thinking { 1 } else { 0 })));
+                if outcome == "manual" && thinking {
+                    assert!(picker.controls().unwrap().1.iter().any(|(_, action, _)| *action == ModelAction::Current(1)));
                 }
                 assert_eq!(picker.take_applied_parameter(&selection), outcome == "accepted");
                 assert!(!picker.take_applied_parameter(&selection));
@@ -1496,6 +1515,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn visibility_change_survives_a_held_snapshot_without_reopening_search() {
+        let (mut picker, selection) = fixture(CommandNavigation::Model { provider_id: None });
+        let reply = admit(&mut picker, Flight::Snapshot, runtime_page());
+        let opening = picker.search();
+        picker.provider_visibility_changed();
+        assert!(picker.opening_read().is_none());
+        picker.owner_event(&OwnerEvent::Response(reply), Some(&selection));
+        assert!(matches!(picker.opening_read(), Some(Flight::Snapshot)));
+        assert_eq!(picker.search(), opening);
     }
 
     #[test]

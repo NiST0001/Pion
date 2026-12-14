@@ -108,7 +108,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       delete old.modelRecovery
       appliedModes.delete(recovery.backendId)
       await recovery.discard()
-    }).catch(error => { console.warn('[pion] unused conversation backend cleanup unverified:', error) })
+    }).catch(error => { console.warn('[oneiron] unused conversation backend cleanup unverified:', error) })
     discarded.add(cleanup)
     void cleanup.then(() => discarded.delete(cleanup))
   }

@@ -16,6 +16,7 @@ struct Gesture {
 
 #[derive(Clone)]
 pub(super) struct TranscriptSelection {
+    pub(super) marks: Option<Rc<RefCell<super::keyword::Marks>>>,
     scope: TextSelectionScopeId,
     focus: FocusHandle,
     current: Rc<dyn Fn() -> bool>,
@@ -28,7 +29,7 @@ impl TranscriptSelection {
     pub(super) fn new(scope: TextSelectionScopeId, focus: FocusHandle,
         current: impl Fn() -> bool + 'static, composing: InputGate,
     ) -> Self {
-        Self { scope, focus, current: Rc::new(current), composing, copying: Rc::default(), gesture: Rc::default() }
+        Self { marks: None, scope, focus, current: Rc::new(current), composing, copying: Rc::default(), gesture: Rc::default() }
     }
 
     pub(super) fn for_frame(&self, current: impl Fn() -> bool + 'static) -> Self {
@@ -121,6 +122,24 @@ impl SelectionLeaf {
         revealed: usize, geometry: VisibleText, window: &mut Window, cx: &mut App,
     ) {
         let VisibleText { clip, pieces, hitbox } = geometry;
+        if let Some(marks) = &self.owner.marks {
+            let marks = marks.borrow();
+            let hits = marks.leaf(self.order);
+            for piece in &pieces {
+                let first = hits.partition_point(|hit| hit.end <= piece.bytes.start);
+                for hit in hits[first..].iter().take_while(|hit| hit.start < piece.bytes.end) {
+                    let bytes = hit.start.max(piece.bytes.start)..hit.end.min(piece.bytes.end);
+                    if let Some(bounds) = piece.highlight(layout, bytes, clip) {
+                        let active = marks.active() == Some(*hit);
+                        let color = match (self.forced, active) {
+                            (true, true) => 0x28568aff, (true, false) => 0x654c00ff,
+                            (false, true) => 0xff6500d0, (false, false) => 0xffcb326e,
+                        };
+                        window.paint_quad(gpui::fill(bounds, gpui::rgba(color)));
+                    }
+                }
+            }
+        }
         let selected = if pieces.is_empty() {
             handle.update_runs(&[], cx);
             String::new()
@@ -166,6 +185,12 @@ impl SelectionLeaf {
     pub(super) fn prepaint(&self, handle: &TextSelectionHandle, layout: &TextLayout, text: &str,
         revealed: usize, window: &mut Window, cx: &mut App,
     ) -> VisibleText {
+        if let Some(marks) = &self.owner.marks {
+            let mut marks = marks.borrow_mut();
+            if let Some(hit) = marks.active().filter(|hit| hit.order == self.order) {
+                marks.line = layout.position_for_index(hit.start).map(|p| p.y);
+            }
+        }
         let clip = layout.bounds().intersect(&window.content_mask().bounds)
             .intersect(&Bounds::new(point(px(0.), px(0.)), window.viewport_size()));
         let pieces = if self.owner.admitted(window, cx) {

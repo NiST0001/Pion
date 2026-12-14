@@ -41,12 +41,12 @@ const PLAN_COMMANDS = [
   { value: "off", label: "off", description: "退出计划模式并恢复构建工具" },
 ];
 const PLAN_PROMPT = [
-  "[PION PLAN MODE]",
-  "你现在处于 Pion 计划模式，这是只读的资料收集与任务规划阶段。",
+  "[ONEIRON PLAN MODE]",
+  "你现在处于 Oneiron 计划模式，这是只读的资料收集与任务规划阶段。",
   "规则：",
   "- 严禁修改、创建、删除、移动或覆盖任何文件。",
   "- 严禁执行 bash、PowerShell、终端、安装、提交、迁移或其他可能产生副作用的操作。",
-  "- 不要调用 pion_task，也不要把计划转换为 Pion 任务；计划只写在你的回复中。",
+  "- 不要调用 pion_task，也不要把计划转换为 Oneiron 任务；计划只写在你的回复中。",
   "- 只能使用当前可见的只读资料工具收集信息；关键歧义可用 pion_ask_user 向用户提问。",
   "- 输出现状、发现、风险和分步骤执行方案，然后停止等待用户确认。",
   "- 只有用户明确切换回构建模式并发送执行请求后，才可以开始实际修改。",
@@ -147,7 +147,7 @@ const PLAN_PROMPT = [
   }
 
   pi.registerCommand("plan", {
-    description: "切换 Pion 只读计划模式，不直接执行实现",
+    description: "切换 Oneiron 只读计划模式，不直接执行实现",
     getArgumentCompletions(prefix) {
       const normalized = prefix.trimStart().toLowerCase();
       const matches = normalized === ""
@@ -185,7 +185,7 @@ const PLAN_PROMPT = [
     if (isReadOnlyBuiltInTool(event.toolName)) return;
     return {
       block: true,
-      reason: "Pion 计划模式只允许只读资料工具（read/grep/find/ls）和内置提问，已阻止 " + event.toolName + "。请切换到构建模式后再执行。",
+      reason: "Oneiron 计划模式只允许只读资料工具（read/grep/find/ls）和内置提问，已阻止 " + event.toolName + "。请切换到构建模式后再执行。",
     };
   });
 

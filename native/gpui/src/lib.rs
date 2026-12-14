@@ -18,6 +18,9 @@ pub mod tool_activity;
 pub mod tool_images;
 pub mod conversation_time;
 pub mod theme;
+pub mod emoji;
+#[path = "controls/row_band.rs"]
+pub mod row_band;
 // Phase-prefixed module names remain part of the library API.
 #[path = "settings/auth.rs"]
 pub mod p4_auth;

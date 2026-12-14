@@ -11,6 +11,7 @@ struct Uniforms {
     post: vec4f,
     glass_optics: vec4f, reserved2: vec4f,
     chat_patches: array<ChatPatch, CHAT_CAPACITY>,
+    chat_poses: array<vec4u, 64>,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(4) var<storage, read> primitives: array<Primitive>;
@@ -341,6 +342,8 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     }
     let reuse_center = reuse && key > 1.0 && all(guide_extent == vec2u(last+vec2i(1))) && all(vec2f(guide_p) == p);
     if (id >= f32(CHAT_GUIDE_BASE) && id < f32(CHAT_GUIDE_BASE + CHAT_CAPACITY)) {
+        let index = u32(id) - CHAT_GUIDE_BASE;
+        if ((u.chat_poses[index / 4u][index % 4u] >> 24u) != 0u) { return mapped; }
         let coating = bitcast<vec4f>(u.reserved0[0]);
         let opacity = clamp(coating.a,0.0,1.0);
         if (opacity <= 0.0) { return mapped; }

@@ -3,6 +3,39 @@ use crate::conversation_state::ConversationTarget;
 use serde_json::json;
 
 #[test]
+fn task_status_marks_are_distinct_and_share_a_larger_face() {
+    let states = ["pending", "in_progress", "completed", "waiting", "blocked", "cancelled", "deleted"];
+    assert!(icons::SIZE >= 24.);
+    let marks: Vec<_> = states.iter().map(|state| icons::strokes(state)).collect();
+    for (i, paths) in marks.iter().enumerate() {
+        assert!(paths.iter().all(|path| path.len() >= 2));
+        assert!(paths.iter().flatten().flatten().all(|v| (3. ..=21.).contains(v)));
+        for previous in &marks[..i] { assert_ne!(paths, previous, "{}", states[i]); }
+    }
+}
+
+#[test]
+fn dependencies_and_pauses_survive_projection_without_inflating_progress() {
+    let rows = tasks(&json!([
+        {"id":1,"title":"接口","status":"completed"},
+        {"id":2,"title":"发布","status":"waiting","reason":"等待授权"},
+        {"id":3,"title":"回访","status":"blocked","blockedBy":[1,2],"reason":"等待发布"},
+        {"id":4,"title":"旧入口","status":"cancelled"},
+        {"id":5,"title":"重复项","status":"deleted"}
+    ])).unwrap();
+    assert_eq!(rows[2].label(), "#3  回访");
+    assert_eq!(rows[2].reason.as_deref(), Some("等待发布"));
+    assert_eq!(rows[2].dependencies.as_deref(), Some("依赖 #1（已完成）、#2（等待确认）"));
+    let p = dock::Progress::count(&rows);
+    assert!(p.open());
+    assert_eq!(p.label(), "已完成 1 / 3 · 已取消 1 项");
+    let cancelled = dock::Progress::count(&rows[3..]);
+    assert!(!cancelled.open());
+    assert_eq!(cancelled.label(), "已取消 1 项");
+    assert!(!dock::Progress::count(&[rows[0].clone(), rows[3].clone()]).open());
+}
+
+#[test]
 fn complete_snapshots_keep_all_tasks_runs_and_tools() {
     let title = "任务".repeat(4097);
     let mut items = vec![json!({"status":"pending", "title":"x"}); 4097];
@@ -16,6 +49,131 @@ fn complete_snapshots_keep_all_tasks_runs_and_tools() {
     let projected = runs(&Value::Array(vec![run; 51])).unwrap();
     assert_eq!(projected.len(), 51);
     assert_eq!(projected[50].tools.len(), 201);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dock_cards_wrap_and_expand_in_place_without_changing_the_snapshot() {
+    use gpui::{AnyWindowHandle, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput,
+        WindowBounds, WindowOptions, bounds, point, size};
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.set_global(dock::CardLayout::default());
+        #[derive(Default)]
+        struct MenuFace(Cell<Option<gpui::Bounds<gpui::Pixels>>>);
+        impl gpui::Global for MenuFace {}
+        cx.set_global(MenuFace::default());
+        cx.set_global(panel_style::PanelGlass {
+            regular: |_, _| div().absolute().into_any_element(),
+            selection: |_, _| unreachable!(),
+            menu: |_, _, radius| {
+                assert_eq!(radius, 16.);
+                Some(gpui::canvas(|bounds, _, cx| cx.global::<MenuFace>().0.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute().inset_0().size_full().into_any_element())
+            },
+            menu_item: |_, _| div().absolute().into_any_element(),
+        });
+        for width in [960., 330.] {
+            let mut view = None;
+            let win = cx.open_window(WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(width), px(900.))))),
+                ..Default::default()
+            }, |window, cx| {
+                let panel = cx.new(|cx| RustTasksPanel::new(Rc::new(Cell::new(0)), window, cx));
+                panel.update(cx, |panel, cx| {
+                    panel.dock = true;
+                    panel.transport.set_scope(BusinessScope { target: Some(ConversationTarget::new_session("/p".into())),
+                        epoch: 7, selection: 3, active: true });
+                    panel.display.scope = Some(json!({"backendId":"test-backend"}));
+                    panel.display.task_unknown = false;
+                    panel.display.tasks = tasks(&json!([
+                        {"status":"deleted","title":"移除"},
+                        {"id":1,"status":"in_progress","title":"检查较长的任务标题在窄分栏里是否会换行", "activeForm":"正在检查",
+                            "description":"展开查看完整的任务说明。".repeat(5)},
+                        {"status":"completed","title":"完成第一步"},
+                        {"id":3,"status":"blocked","title":"后续任务","reason":"等待前置操作","blockedBy":[1,2]}
+                    ]));
+                    cx.notify();
+                });
+                view = Some(panel.clone());
+                cx.new(|cx| gpui_base::Root::new(panel, window, cx))
+            }).unwrap();
+            AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let rows = cx.global::<dock::CardLayout>().0.take();
+                assert_eq!(rows.len(), 3);
+                assert!(rows.iter().all(|r| r.right() <= px(width) && r.size.height >= px(48.)), "{rows:?}");
+                let position = rows[0].center();
+                for open in [true, false] {
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                        button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                    }), cx);
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                        button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                    }), cx);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let panel = view.as_ref().unwrap().read(cx);
+                    assert_eq!(panel.selection == Some(Selection::Live(1)), open);
+                    assert!(panel.pending.is_none());
+                    let next = cx.global::<dock::CardLayout>().0.take();
+                    assert_eq!(next[0].size.height > rows[0].size.height, open);
+                    assert!(next[1].top() > next[0].bottom());
+                }
+                let panel = view.as_ref().unwrap();
+                panel.update(cx, |panel, cx| panel.open_menu(None, position, window, cx));
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let single = cx.global::<MenuFace>().0.take().unwrap();
+                assert_eq!(single.size.width, px(192.));
+                assert!(single.right() <= px(width));
+                panel.update(cx, |panel, cx| { panel.menu = None; cx.notify(); });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert!(cx.global::<MenuFace>().0.take().is_none());
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Right, position, click_count: 1, ..Default::default()
+                }), cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let actions = cx.global::<MenuFace>().0.take().unwrap();
+                assert_eq!(actions.size.width, single.size.width);
+                assert!(actions.size.height > single.size.height && actions.right() <= px(width));
+                view.as_ref().unwrap().update(cx, |panel, cx| {
+                    assert_eq!(panel.menu.as_ref().unwrap().id, Some(1));
+                    panel.task_command("update", Some(1), window, cx);
+                    assert!(panel.form.is_some());
+                    panel.task_command("save", Some(1), window, cx);
+                    let (_, _, read) = panel.pending.as_ref().unwrap();
+                    let args = read.args(panel.display.scope.as_ref(), 3).unwrap();
+                    assert_eq!(args["backendId"], "test-backend");
+                    assert_eq!(args["change"]["id"], 1);
+                    assert_eq!(args["change"]["action"], "update");
+                    let reply = |ticket, result| Response { connection_epoch: 7, ticket, id: ticket,
+                        method: crate::agent_wire::AgentMethod::BusinessRequest, result };
+                    let ticket = panel.pending.as_ref().unwrap().0;
+                    panel.receive(&reply(ticket, Err("failed".into())), cx);
+                    assert!(panel.form.is_some() && panel.notice.is_some());
+                    panel.task_command("save", Some(1), window, cx);
+                    let ticket = panel.pending.as_ref().unwrap().0;
+                    panel.receive(&reply(ticket, Ok(json!({"payload":{"status":"applied"}}))), cx);
+                    assert!(panel.form.is_none());
+                    assert!(matches!(panel.pending, Some((_, _, Read::Snapshot))));
+                    assert_eq!(panel.display.tasks.as_ref().unwrap()[1].state, "in_progress");
+                    let initial = panel.pending.as_ref().unwrap().0;
+                    panel.refresh_dock(cx);
+                    panel.refresh_dock(cx);
+                    assert_eq!(panel.pending.as_ref().unwrap().0, initial);
+                    panel.receive(&reply(initial, Ok(json!({"payload":{"status":"persisted-display"}}))), cx);
+                    assert!(matches!(panel.pending, Some((id, _, Read::Snapshot)) if id > initial));
+                    assert!(!panel.snapshot_queued);
+                    assert_eq!(panel.display.tasks.as_ref().unwrap()[1].state, "in_progress");
+                });
+            }).unwrap();
+        }
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
 }
 
 // These regressions drive the retained data without opening a GPUI window.

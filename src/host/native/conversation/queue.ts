@@ -14,6 +14,7 @@ export interface NativeQueueBridgeRequest {
   runId: string
   backendId: string
   queueRevision: number
+  toRunId?: string
 }
 export interface NativeQueueSendGuard {
   sessionId: string
@@ -60,13 +61,15 @@ export function createNativeQueueService(deps: NativeQueueDependencies) {
       response(p, phase, errorCode, payload, sendGuard?.assertCurrent)
     const request: NativeQueueBridgeRequest = Object.freeze({ cwd: p.target.cwd,
       sessionFile: p.target.sessionPath, runId: p.queue.runId,
-      backendId: p.queue.backendId, queueRevision: p.queue.revision })
+      backendId: p.queue.backendId, queueRevision: p.queue.revision,
+      ...(method === 'queue.move' ? { toRunId: p.toRunId } : {}) })
     // No await between the selection guard and the existing atomic Bridge target fence.
     try { if (sendGuard) sendGuard.assertCurrent(); else current(p.target) } catch { return reply('rejected', 'stale-owner') }
     let bridgeCompleted = false
     try {
       const result = await (sendGuard ? deps.invoke(method, request, sendGuard) : deps.invoke(method, request))
       bridgeCompleted = true
+      if (method === 'queue.move') return reply('moved')
       if (method !== 'queue.edit') return reply(method === 'queue.remove' ? 'removed' : 'accepted')
       const edit = result as QueuedMessageEditResult | null
       if (!edit || edit.runId !== p.queue.runId || typeof edit.text !== 'string' || !Array.isArray(edit.images)) {

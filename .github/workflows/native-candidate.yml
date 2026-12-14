@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       authorize_ci_dependencies:
-        description: Allow CI-only dependency downloads/install (never installs Pion)
+        description: Allow CI-only dependency downloads/install (never installs Oneiron)
         type: boolean
         default: false
       run_types:

@@ -15,6 +15,7 @@ fn test_wire(chat: &mut BackendChat) -> TestWire {
 fn take_read(wire: &TestWire) -> HistoryRequest {
     let (method, params, ticket) = wire.borrow_mut().pop_front().unwrap();
     assert_eq!(method, Method::HistoryPage);
+    pion_native_dev::agent_wire::validate_request(AgentMode::Interactive, method, &params).unwrap();
     HistoryRequest { ticket, method, params }
 }
 fn drain(jobs: &Rc<RefCell<VecDeque<HistoryJob>>>) {
@@ -51,6 +52,258 @@ fn chat() -> (BackendChat, HistoryRequest) {
     chat.turn_history_refresh = TurnHistoryRefresh::Reading(10);
     (chat, request)
 }
+#[test]
+fn tool_disclosure_reads_one_result_without_replacing_the_window() {
+    let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/work".into()).unwrap();
+    let wire = test_wire(&mut chat);
+    let scope = Selection { route: "a".into(), revision: 1, target: ConversationTarget {
+        cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()),
+    } };
+    chat.revision = 1;
+    chat.selected = Some(scope.clone());
+    chat.activate_history(&scope).unwrap();
+    chat.start_initial_history();
+    let initial = take_read(&wire);
+    let mut result = json!({"type":"message","id":"result","message":{"role":"toolResult","toolName":"read",
+        "toolCallId":"call","content":[],"isError":false,"_pionToolSummary":"输出已省略（1 段文本）"}});
+    let rows = json!([{"type":"message","id":"user","message":{"role":"user","content":"u"}},
+        {"type":"message","id":"assistant","message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"call","name":"read"}],"stopReason":"toolUse"}},result]);
+    chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: 1, ticket: initial.ticket,
+        method: Method::HistoryPage, result: Ok(json!({"target":initial.params["target"],"sourceRevision":"r1",
+            "page":{"start":1,"end":4,"total":4,"leafId":"result","entries":rows,"toolResults":[],"mode":"build"}})) }));
+    let source = |chat: &BackendChat| {
+        let group = &chat.tool_activity_groups()[0];
+        chat.output_detail(group, &group.calls[0]).unwrap()
+    };
+    let OutputDetail::Deferred(key) = source(&chat) else { panic!() };
+    assert!(wire.borrow().is_empty());
+    chat.request_output(key.clone());
+    chat.request_output(key.clone());
+    let request = take_read(&wire);
+    assert_eq!(request.params["toolResult"], "result");
+    assert_eq!(request.params["sourceRevision"], "r1");
+    assert_eq!(request.params["limit"], 1);
+    assert!(!chat.history().unwrap().pending());
+    result["message"]["_pionToolOutput"] = json!({"version":1,"text":"real output","omitted":false});
+    chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: 2, ticket: request.ticket,
+        method: Method::HistoryPage, result: Ok(json!({"sourceRevision":"r1","page":{"entries":[result]}})) }));
+    chat.advance_history_load();
+    assert!(matches!(source(&chat), OutputDetail::Text(t) if &*t == "real output"));
+    assert_eq!(chat.history().unwrap().completed_read_ticket(), Some(initial.ticket));
+    chat.request_output(key);
+    assert!(wire.borrow().is_empty());
+    chat.read_history(HistoryAction::ExtendOlder, Some("user")).unwrap();
+    let older = take_read(&wire);
+    assert_eq!(older.params["limit"], 1);
+    chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: 3, ticket: older.ticket,
+        method: Method::HistoryPage, result: Ok(json!({"target":older.params["target"],"sourceRevision":"r1",
+            "page":{"start":0,"end":1,"total":4,"leafId":"result","entries":[
+                {"type":"message","id":"earlier","message":{"role":"user","content":"earlier"}}],
+                "toolResults":[],"mode":"build"}})) }));
+    assert_eq!(chat.history().unwrap().completed_read_ticket(), Some(older.ticket));
+    assert!(matches!(source(&chat), OutputDetail::Text(t) if &*t == "real output"));
+    assert!(wire.borrow().is_empty());
+}
+
+#[test]
+fn cold_window_publishes_before_receipts_and_reuses_wire_rows_on_reselection() {
+    let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/work".into()).unwrap();
+    let wire = test_wire(&mut chat);
+    let mut scope = Selection { route: "a".into(), revision: 1, target: ConversationTarget {
+        cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()),
+    } };
+    chat.revision = 1;
+    chat.selected = Some(scope.clone());
+    chat.activate_history(&scope).unwrap();
+    chat.start_initial_history();
+    let request = take_read(&wire);
+    let mut response = branch_chunk(&request, "r1", 0, 99, 101, 101);
+    let page = response.result.as_mut().unwrap();
+    page.as_object_mut().unwrap().remove("transfer");
+    page["rowKeys"] = json!(["k99","k100"]);
+    let mut enriched = page.clone();
+    page["windowPreview"] = json!(true);
+    enriched["page"]["entries"] = json!([]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut driver = start_driver(&mut chat, response, &cancel, |params| {
+        assert_eq!(params["windowKeys"], json!(["k100","k99"]));
+        assert!(params.get("windowPreview").is_none() && params.get("transfer").is_none());
+        ready(Ok(HistoryReadResponse { connection_epoch: 1, id: 22, result: Ok(enriched.clone()) }))
+    });
+    assert!(driver.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+    drop(driver);
+    chat.advance_history_load();
+    assert!(chat.history().unwrap().is_context_preview());
+    assert_eq!(chat.history().unwrap().entries()[0].text, "row 99");
+    assert_eq!(chat.history().unwrap().completed_read_ticket(), None);
+    chat.advance_history_load();
+    assert!(!chat.history().unwrap().is_context_preview());
+    assert_eq!(chat.history().unwrap().completed_read_ticket(), Some(request.ticket));
+    chat.retire_selected_history();
+    scope.revision = 2;
+    chat.revision = 2;
+    chat.selected = Some(scope.clone());
+    chat.activate_history(&scope).unwrap();
+    chat.start_initial_history();
+    let warm = take_read(&wire);
+    assert_eq!(warm.params["windowKeys"], json!(["k100","k99"]));
+    assert_eq!(chat.history().unwrap().entries()[0].text, "row 99");
+    let mut delta = branch_chunk(&warm, "r2", 0, 101, 102, 102);
+    let value = delta.result.as_mut().unwrap();
+    value.as_object_mut().unwrap().remove("transfer");
+    value["rowKeys"] = json!(["k99","k100","k101"]);
+    value["page"]["start"] = json!(99);
+    chat.handle_event(OwnerEvent::Response(delta));
+    assert_eq!(chat.history().unwrap().entries().iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
+        ["row 99","row 100","row 101"]);
+}
+
+fn windowed_chat() -> (BackendChat, TestWire, Selection) {
+    let owner = Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1)));
+    let mut chat = BackendChat::new(owner, "/work".into()).unwrap();
+    let wire = test_wire(&mut chat);
+    let scope = Selection { route: "a".into(), revision: 1, target: ConversationTarget {
+        cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()),
+    } };
+    chat.revision = 1;
+    chat.selected = Some(scope.clone());
+    chat.activate_history(&scope).unwrap();
+    (chat, wire, scope)
+}
+
+#[test]
+fn keyword_pages_cover_the_branch_from_a_short_tail() {
+    let (mut chat, wire, _) = windowed_chat();
+    let jobs = manual_executor(&mut chat);
+    chat.start_initial_history();
+    for (start, end) in [(161, 170), (81, 161), (1, 81), (0, 1)] {
+        if start != 161 { chat.read_history(HistoryAction::Older, None).unwrap(); }
+        let request = take_read(&wire);
+        let mut response = branch_chunk(&request, "r1", 0, start, end, 170);
+        response.result.as_mut().unwrap().as_object_mut().unwrap().remove("transfer");
+        chat.handle_event(OwnerEvent::Response(response));
+        drain(&jobs);
+        chat.advance_history_load();
+        let h = chat.history().unwrap();
+        assert_eq!(h.entries().len() as u64, 170 - start);
+        assert_eq!(h.can_older(), start > 0);
+    }
+    assert_eq!(chat.history().unwrap().entries()[0].text, "row 0");
+}
+
+#[test]
+fn interactive_history_loads_only_the_tail_and_requested_windows() {
+    let (mut chat, wire, mut scope) = windowed_chat();
+    let jobs = manual_executor(&mut chat);
+    let accept = |chat: &mut BackendChat, request: HistoryRequest, start, end, display: std::ops::Range<u64>| {
+        let mut response = branch_chunk(&request, "r1", 0, start, end, 500);
+        response.result.as_mut().unwrap().as_object_mut().unwrap().remove("transfer");
+        chat.handle_event(OwnerEvent::Response(response));
+        drain(&jobs);
+        chat.advance_history_load();
+        let h = chat.history().unwrap();
+        assert_eq!(h.completed_read_ticket(), Some(request.ticket), "{:?}", h.error());
+        let cursor = h.cursor().unwrap();
+        assert_eq!(cursor.start..cursor.end, display);
+        assert_eq!(h.entries().len() as u64, display.end - display.start);
+        assert_eq!(h.entries()[0].text, format!("row {}", display.start));
+        assert!(!h.pending() && !h.has_continuation());
+        assert!(wire.borrow().is_empty());
+    };
+    chat.start_initial_history();
+    let tail = take_read(&wire);
+    assert_eq!(tail.params["windowed"], true);
+    assert!(tail.params["before"].is_null() && tail.params.get("transfer").is_none());
+    assert_eq!(tail.params["limit"], 80);
+    // A large last entry can leave a short page. No gap before it.
+    accept(&mut chat, tail, 495, 500, 495..500);
+    chat.start_initial_history();
+    assert!(wire.borrow().is_empty());
+    chat.read_history(HistoryAction::Index, None).unwrap();
+    let (method, params, ticket) = wire.borrow_mut().pop_front().unwrap();
+    assert_eq!(method, Method::HistoryIndex);
+    assert_eq!(params["windowed"], true);
+    assert_eq!(params["sourceRevision"], "r1");
+    chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: ticket, ticket, method,
+        result: Ok(json!({"target":params["target"],"sourceRevision":"r1",
+            "index":{"sessionPath":"/sdk/a.jsonl","totalEntries":500,"leafId":"leaf",
+                "landmarks":[{"entryId":"entry-35","entryIndex":35,"ordinal":1,"snippet":"jump"}]}})) }));
+    drain(&jobs);
+    chat.advance_history_load();
+    assert_eq!(chat.history().unwrap().entries().len(), 5);
+    assert!(chat.can_overlap_history(&HistoryAction::ScrollOlder, "entry-495"));
+    chat.prefetch_history(HistoryAction::ScrollOlder);
+    let earlier = take_read(&wire);
+    assert_eq!(earlier.params["before"], 495);
+    assert_eq!(earlier.params["limit"], 40);
+    let mut ready = branch_chunk(&earlier, "r1", 0, 455, 495, 500);
+    ready.result.as_mut().unwrap().as_object_mut().unwrap().remove("transfer");
+    chat.handle_event(OwnerEvent::Response(ready));
+    assert_eq!(chat.history().unwrap().entries().len(), 5);
+    assert!(!chat.history().unwrap().pending());
+    assert_eq!(chat.read_history(HistoryAction::ScrollOlder, Some("entry-495")).unwrap(), earlier.ticket);
+    assert!(wire.borrow().is_empty());
+    drain(&jobs);
+    chat.advance_history_load();
+    assert_eq!(chat.history().unwrap().entries()[0].text, "row 455");
+    chat.read_history(HistoryAction::Jump { entry_id: "entry-35".into() }, Some("entry-35")).unwrap();
+    let jump = take_read(&wire);
+    assert_eq!(jump.params["before"], 115);
+    accept(&mut chat, jump, 35, 115, 35..115);
+    assert_eq!(chat.history().unwrap().navigation_index_ticket(), Some(ticket));
+    let anchor = EntryId::Sdk("entry-105".into());
+    let key = chat.history().unwrap().render_key(&anchor).unwrap();
+    for (action, start, end, display) in [
+        (HistoryAction::ExtendNewer, 115, 155, 35..155),
+        (HistoryAction::ExtendNewer, 155, 195, 35..195),
+        (HistoryAction::ExtendNewer, 195, 235, 35..235),
+        (HistoryAction::ExtendOlder, 0, 35, 0..235),
+    ] {
+        chat.prefetch_history(action.clone());
+        let next = take_read(&wire);
+        assert_eq!(next.params["before"], end);
+        assert_eq!(next.params["limit"], end - start);
+        assert_eq!(chat.read_history(action, Some("entry-105")).unwrap(), next.ticket);
+        assert!(wire.borrow().is_empty());
+        accept(&mut chat, next, start, end, display);
+        assert_eq!(chat.history().unwrap().render_key(&anchor), Some(key));
+    }
+    for (action, anchor, display) in [
+        (HistoryAction::Latest, None, 455..500),
+        (HistoryAction::Jump { entry_id: "entry-35".into() }, Some("entry-35"), 0..235),
+    ] {
+        let ticket = chat.read_history(action, anchor).unwrap();
+        assert!(wire.borrow().is_empty(), "retained destination was read again");
+        drain(&jobs);
+        chat.advance_history_load();
+        let h = chat.history().unwrap();
+        assert_eq!(h.completed_read_ticket(), Some(ticket));
+        let cursor = h.cursor().unwrap();
+        assert_eq!(cursor.start..cursor.end, display);
+    }
+    for start in (235..455).step_by(40) {
+        chat.read_history(HistoryAction::ExtendNewer, Some("entry-35")).unwrap();
+        let read = take_read(&wire);
+        let end = (start + 40).min(455);
+        assert_eq!(read.params["before"], end);
+        assert_eq!(read.params["limit"], end - start);
+        accept(&mut chat, read, start, end, 0..if end == 455 { 500 } else { end });
+    }
+    assert!(!chat.history().unwrap().can_newer());
+    assert!(!chat.history().unwrap().can_older());
+    chat.retire_selected_history();
+    scope.revision = 2;
+    chat.revision = 2;
+    chat.selected = Some(scope.clone());
+    chat.activate_history(&scope).unwrap();
+    chat.start_initial_history();
+    let reopened = take_read(&wire);
+    assert_eq!(reopened.params["target"]["selectionRevision"], 2);
+    assert!(reopened.params["before"].is_null());
+    accept(&mut chat, reopened, 495, 500, 0..500);
+}
+
 fn chunk(request: &HistoryRequest, offset: u64, next: u64) -> Response {
     branch_chunk(request, "r1", 0, offset, next, 2)
 }
@@ -230,6 +483,23 @@ fn push(chat: &mut BackendChat, revision: u64, mut value: Value) {
 }
 
 #[test]
+fn reply_meter_uses_only_accepted_live_text_from_the_selected_run() {
+    let (mut chat, first) = chat();
+    chat.handle_event(OwnerEvent::Response(chunk(&first, 0, 2)));
+    test_wire(&mut chat);
+    assert!(chat.hydrate(&state(1, json!([start("reply", "snapshot")])), true));
+    push(&mut chat, 2, delta("reply", ""));
+    push(&mut chat, 3, delta("unowned", "wrong"));
+    push(&mut chat, 4, json!({"type":"message_update", "_pionLiveMessageId":"reply",
+        "assistantMessageEvent":{"type":"thinking_delta", "delta":"thinking"}}));
+    assert!(chat.last_reply_at().is_none());
+    push(&mut chat, 5, delta("reply", "正文"));
+    assert!(chat.last_reply_at().is_some());
+    push(&mut chat, 6, json!({"type":"agent_settled"}));
+    assert!(chat.last_reply_at().is_none());
+}
+
+#[test]
 fn loaded_branch_publishes_structural_state_and_start_on_worker_with_fast_deltas() {
     const TOTAL: u64 = 2200;
     let (mut chat, mut request) = chat();
@@ -279,11 +549,13 @@ fn loaded_branch_publishes_structural_state_and_start_on_worker_with_fast_deltas
     let h = chat.history().unwrap();
     assert_eq!(h.entries().as_ptr(), raw, "the admitted delta updates one row in place");
     assert_eq!(h.entries().last().unwrap().text, "head + fast");
+    let before_catch_up = h.display_revision();
     assert!(matches!(chat.advance_history_load(), Some(BackendEvent::Changed)));
     let h = chat.history().unwrap();
     assert_eq!(h.entries().len(), rows + 2);
     assert_eq!(h.entries()[rows].text, "head + fast");
     assert_eq!(h.entries()[rows + 1].text, "other + worker catch-up");
+    assert!(h.assistant_delta(before_catch_up).is_none(), "structural worker needs full projection");
     assert_eq!(h.render_key(&id), key);
     assert_eq!(h.tool_activity_groups()[0].user_key, user_key);
     assert_eq!(h.tool_activity_groups()[0].assistant_id, EntryId::Sdk("entry-1".into()));

@@ -93,11 +93,11 @@ function fixedTools(defaultTools: readonly string[], resources: ResolvedPaths): 
     origin: 'pi', enabled: defaults.has(name), available: true
   }))
   for (const [name, label] of [
-    ['pion_task', 'Pion 任务'], ['pion_ask_user', 'Pion 提问'], ['pion_subagents', 'Pion 子代理'],
-    ['pion_generate_image', 'Pion 生图']
+    ['pion_task', 'Oneiron 任务'], ['pion_ask_user', 'Oneiron 提问'], ['pion_subagents', 'Oneiron 子代理'],
+    ['pion_generate_image', 'Oneiron 生图']
   ]) tools.push({
     id: `tool:${name}`, kind: name === 'pion_subagents' ? 'subagent' : 'tool', name, label,
-    description: name === 'pion_generate_image' ? 'Codex 订阅生图；开启偏好不代替登录、额度或工具批准。' : 'Pion 原生能力；执行仍受所属会话和权限约束。',
+    description: name === 'pion_generate_image' ? 'Codex 订阅生图；开启偏好不代替登录、额度或工具批准。' : 'Oneiron 原生能力；执行仍受所属会话和权限约束。',
     origin: 'pion', enabled: true, available: true
   })
   for (const [name, extension] of [['codemode', 'codemode'], ['tool_search', 'tool-search']]) tools.push({

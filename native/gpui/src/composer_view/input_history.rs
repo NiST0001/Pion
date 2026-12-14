@@ -27,7 +27,7 @@ impl MainView {
         let Some(rows) = self.backend_publication(route).and_then(|(rows, _)| rows.upgrade()) else { return false; };
         self.composer.update(cx, |view, cx| {
             if view.model_search.is_some() || view.editor_frozen() || !view.can_activate_sender(window, cx) { return false; }
-            view.step_input_history(&rows, up, window, cx)
+            view.step_input_history(&rows.base, up, window, cx)
         })
     }
 }

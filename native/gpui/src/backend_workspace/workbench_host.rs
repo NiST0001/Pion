@@ -15,13 +15,25 @@ mod rewind_recovery;
 pub(super) struct WorkbenchHost {
     view: Option<Entity<BusinessWorkbench>>,
     destination: Option<Destination>,
+    dock_usage: bool,
+    task_backend: Option<String>,
     presented: bool,
     flights: std::collections::BTreeSet<u64>,
     auth_provider_hint: Option<String>,
     recovery: rewind_recovery::Recovery,
 }
 
-fn rewind_payload<'a>(request: &BusinessRequest, response: &'a pion_native_dev::agent_wire::Response) -> Option<&'a Value> {
+impl WorkbenchHost {
+    // The branch snapshot can land before Resume installs the live backend.
+    // Notice that transition once; ordinary State revisions are not new sources.
+    fn task_backend_ready(&mut self, backend: Option<&str>) -> bool {
+        if self.task_backend.as_deref() == backend { return false; }
+        self.task_backend = backend.map(str::to_owned);
+        backend.is_some()
+    }
+}
+
+pub(super) fn session_payload<'a>(request: &BusinessRequest, response: &'a pion_native_dev::agent_wire::Response) -> Option<&'a Value> {
     let value = response.result.as_ref().ok()?;
     let envelope = value.as_object().filter(|v| v.len() == 5)?;
     let payload = envelope.get("payload")?.as_object()?;
@@ -53,6 +65,17 @@ mod settings_host_tests {
     use super::*;
     use pion_native_dev::business_wire::BusinessPanelState;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn task_refresh_tracks_runtime_start_and_replacement_without_polling() {
+        let mut host = WorkbenchHost::default();
+        assert!(!host.task_backend_ready(None));
+        assert!(host.task_backend_ready(Some("resumed")));
+        assert!(!host.task_backend_ready(Some("resumed")));
+        assert!(host.task_backend_ready(Some("replacement")));
+        assert!(!host.task_backend_ready(None));
+        assert!(host.task_backend_ready(Some("resumed")));
+    }
 
     #[test]
     fn model_page_targets_current_selection_and_provider_page_is_global() {
@@ -117,7 +140,7 @@ impl Workspace {
         let epoch = self.chat.epoch();
         // Global Settings can remain available from Bot or a non-Chat dock tab.
         // Selection-bound operations still require the exact admitted Chat target.
-        let global_settings = matches!(self.workbench.destination, Some(Destination::Models | Destination::Providers | Destination::Subagents
+        let global_settings = self.workbench.dock_usage || matches!(self.workbench.destination, Some(Destination::Models | Destination::Providers | Destination::Subagents
             | Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics
             | Destination::Capabilities | Destination::Security | Destination::Questions | Destination::Notifications | Destination::Plugins | Destination::Usage));
         let active = presented && (self.active || global_settings) && owner.state() == OwnerState::Ready
@@ -146,6 +169,13 @@ impl Workspace {
         view.update(cx, |view, cx| view.set_destination(destination, cx));
     }
 
+    pub(crate) fn sync_workbench_dock(&mut self, git: Option<(bool, bool)>, tasks: bool, usage: bool, cx: &mut App) {
+        self.workbench.dock_usage = usage;
+        if let Some(view) = self.workbench() {
+            view.update(cx, |view, cx| view.set_dock(git, tasks, usage, cx));
+        }
+    }
+
     pub(crate) fn refresh_workbench(&mut self, cx: &mut App) {
         if let Some(view) = self.workbench().cloned() {
             view.update(cx, |view, cx| view.refresh_current(cx));
@@ -164,10 +194,14 @@ impl Workspace {
             self.retire_recovery_display(cx);
         }
         self.workbench.presented = presented;
+        let live = self.chat.slash_mode_backend().filter(|_| self.chat.saved_runtime_active()).map(|(id, _)| id);
+        let started = self.workbench.task_backend_ready(live);
         let Some(view) = self.workbench() else { return; };
         if !self.workbench_scope_matches(Some(view.read(cx).scope()), presented) {
             let scope = self.workbench_scope(presented);
             view.update(cx, |workbench, cx| workbench.set_scope(scope, cx));
+        } else if started && presented {
+            view.read(cx).tasks().update(cx, |pane, cx| pane.refresh_dock(cx));
         }
         if view.read(cx).row_history_target(cx).is_some_and(|target| !self.chat.row_history_current(target)) {
             view.update(cx, |workbench, cx| workbench.retire_row_history(cx));
@@ -235,6 +269,16 @@ impl Workspace {
         self.recovery_owner_event(event, exposed, content, window, cx);
         match event {
             OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
+                if *connection_epoch == self.chat.epoch() && channel == "pion:agent-event"
+                    && (value["type"] == "agent_settled" || (value["type"] == "tool_execution_end"
+                        && matches!(value["toolName"].as_str(), Some("pion_task" | "codemode"))))
+                    && view.read(cx).scope().target.as_ref().is_some_and(|target|
+                        value["_pionLive"]["cwd"] == target.cwd
+                            && value["_pionLive"]["sessionPath"].as_str() == target.session_path.as_deref()) =>
+            {
+                view.read(cx).tasks().update(cx, |pane, cx| pane.refresh_dock(cx));
+            }
+            OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
                 if *connection_epoch == self.chat.epoch() && channel == "pion:git-snapshot"
                     && value["snapshot"]["root"].as_str() == view.read(cx).scope().target.as_ref().map(|t| t.cwd.as_str()) =>
             {
@@ -248,6 +292,9 @@ impl Workspace {
             OwnerEvent::Response(response) if response.connection_epoch == self.chat.epoch()
                 && response.method == Method::BusinessRequest && self.workbench.flights.remove(&response.ticket) =>
             {
+                if response.result.as_ref().is_ok_and(|reply| reply["operation"] == "setProviderVisible") {
+                    self.models.provider_visibility_changed();
+                }
                 view.update(cx, |workbench, cx| workbench.receive(response, cx));
             }
             OwnerEvent::Rejected { ticket } if self.workbench.flights.remove(ticket) => {

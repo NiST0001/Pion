@@ -11,6 +11,9 @@ pub(super) struct Oneiron {
     pub enabled: bool,
     pub home: bool,
     pub bots: bool,
+    pub memory_open: bool,
+    pub memory_slide: ScalarTransition,
+    pub memory_shown: f32,
     pub callback: Option<Navigate>,
     hover: [ScalarTransition; 4],
     displayed: [f32; 4],
@@ -107,7 +110,8 @@ impl TopbarView {
         let mut links = div().flex().flex_shrink_0().h_full().items_center();
         for (focus_index, (i, nav, title, selected)) in [
             (0, OneironNav::Home, "首页", self.oneiron.home && !self.settings),
-            (1, OneironNav::Bot, "Bot", self.selected == TabId::Chat && !self.oneiron.home && self.oneiron.bots && !self.settings),
+            (1, OneironNav::Bot, "智能体", !self.oneiron.home && !self.settings &&
+                ((self.selected == TabId::Chat && self.oneiron.bots) || (self.selected == TabId::Memory && !self.oneiron.memory_open))),
             (3, OneironNav::Settings, "设置", self.settings),
         ].into_iter().enumerate() {
             if trailing != (nav == OneironNav::Settings) { continue; }
@@ -139,6 +143,25 @@ impl TopbarView {
                     cx.notify();
                 })))
                 .when(available, |b| b.capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if nav == OneironNav::Bot && event.button == MouseButton::Right {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if !this.navigation_blocked(window, cx, true) {
+                            this.rollback(window, cx);
+                            let now = this.started.elapsed().as_secs_f64();
+                            let memory = &mut this.oneiron;
+                            memory.memory_open = !memory.memory_open;
+                            memory.memory_slide = ScalarTransition::new(memory.memory_shown);
+                            memory.memory_slide.retarget(now, if memory.memory_open { 1. } else { 0. }, 0.22);
+                            if memory.memory_open {
+                                this.tab_scroll.set_offset(point(px(0.), px(0.)));
+                            } else if this.focus[index(PROFILE_TABS, TabId::Memory)].is_focused(window) {
+                                window.focus(&this.nav_focus[1], cx);
+                            }
+                            cx.notify();
+                        }
+                        return;
+                    }
                     if event.button != MouseButton::Left { return; }
                     window.prevent_default();
                     if this.navigation_blocked(window, cx, true) { cx.stop_propagation(); }
@@ -152,6 +175,9 @@ impl TopbarView {
                     }
                 }))
                 .child(title)
+                .when(nav == OneironNav::Bot, |b| b.accessibility_label(if self.oneiron.memory_open {
+                    "智能体，右键收起记忆"
+                } else { "智能体，右键展开记忆" }))
                 .child(indicator);
             links = links.child(button);
         }
@@ -195,7 +221,7 @@ impl TopbarView {
             }
         }, move |bounds, _, window, _| {
             if fallback { window.paint_quad(gpui::fill(bounds, rgb(if forced { 0xffffff } else { 0xef7e3f }))); }
-        }).absolute().left(px(inset)).right(px(inset)).bottom(px(0.)).h(px(2.));
+        }).absolute().left(px(inset)).right(px(inset)).bottom(px(0.)).h(px(3.));
         (selection, indicator)
     }
 }
@@ -247,7 +273,7 @@ fn indicator_light(slot: usize, bounds: Bounds<Pixels>, clip: Bounds<Pixels>, vi
     let (l, r) = (bounds.left() + radius, bounds.right() - radius);
     if !(r > l && radius > px(0.)) { return None; }
     UiLight::graded_segment(9040 + slot as u64, [l.as_f32(), y], [r.as_f32(), y], viewport,
-        [1., 0.23, 0.025], bounds.size.height.as_f32(), [1.65 * gain; 2])?
+        [1., 0.23, 0.025], bounds.size.height.as_f32(), [6.60 * gain; 2])?
         .clipped_to([clip.left().as_f32(), clip.top().as_f32(), clip.right().as_f32(), clip.bottom().as_f32()])
         .map(UiLight::upward)
 }
@@ -302,8 +328,8 @@ fn indicator_crosses_real_nav_regions_without_losing_its_source() {
                     assert_eq!(lamps.len(), 1);
                     let lamp = lamps[0];
                     let pion_raytrace_lab::ui_material::UiLightShape::UpwardSegment { end, .. } = lamp.shape else { panic!("single underline"); };
-                    assert!((lamp.center[0] - target.left().as_f32() - 17.).abs() < 0.1);
-                    assert!((end[0] - target.right().as_f32() + 17.).abs() < 0.1);
+                    assert!((lamp.center[0] - target.left().as_f32() - 17.5).abs() < 0.1);
+                    assert!((end[0] - target.right().as_f32() + 17.5).abs() < 0.1);
                     assert_eq!(lamp.viewport, [window.viewport_size().width.as_f32(), window.viewport_size().height.as_f32()]);
                     let mut motion = tabs.read(cx).oneiron.indicator_motion.borrow_mut();
                     assert!(!motion.x.active(time) && !motion.width.active(time));
@@ -343,7 +369,7 @@ fn indicator_crosses_real_nav_regions_without_losing_its_source() {
             assert!(draw(3.5, false, false).is_empty(), "lights-off keeps text feedback without lamp work");
             assert!(tabs.read(cx).oneiron.indicator_motion.borrow().target.is_none());
             for light in home.into_iter().chain(first).chain(middle).chain(chat).chain(start) {
-                assert_eq!(light.center[1] + 1., TOPBAR_HEIGHT);
+                assert_eq!(light.center[1] + 1.5, TOPBAR_HEIGHT);
                 eprintln!("TOPBAR_NAV center={:?} shape={:?}", light.center, light.shape);
             }
         }).unwrap();
@@ -354,13 +380,13 @@ fn indicator_crosses_real_nav_regions_without_losing_its_source() {
 #[cfg(test)]
 #[test]
 fn indicator_uses_the_measured_stroke_and_clips_the_finite_source() {
-    let bounds = Bounds::new(point(px(20.), px(67.)), gpui::size(px(48.), px(2.)));
+    let bounds = Bounds::new(point(px(20.), px(67.)), gpui::size(px(48.), px(3.)));
     let clip = Bounds::new(point(px(30.), px(0.)), gpui::size(px(100.), px(91.)));
     let lamp = indicator_light(4, bounds, clip, [200., 160.], 91., 1.).unwrap();
-    assert_eq!(lamp.center, [21., 90.]);
-    assert_eq!(lamp.power, 1.65);
+    assert_eq!(lamp.center, [21.5, 89.5]);
+    assert_eq!(lamp.power, 6.60);
     assert!(matches!(lamp.shape, pion_raytrace_lab::ui_material::UiLightShape::UpwardSegment {
-        end: [67., 90.], stroke: 2., clip: Some([30., 0., 130., 91.]), ..
+        end: [66.5, 89.5], stroke: 3., clip: Some([30., 0., 130., 91.]), ..
     }));
     assert!(indicator_light(4, bounds, clip, [200., 160.], 91., 0.).is_none());
     let outside = Bounds::new(point(px(80.), px(0.)), gpui::size(px(100.), px(91.)));

@@ -46,7 +46,7 @@ test('no business roots or artifacts are inferred; invalid opt-ins fail closed',
   }
 })
 
-test('regular Linux Pion and actual Pi SDK paths resolve without initializing state', async () => {
+test('regular Linux Oneiron and actual Pi SDK paths resolve without initializing state', async () => {
   const home = await mkdtemp(join(tmpdir(), 'pion-directory-fixture-'))
   try {
     const runtime = new URL('../../scripts/native-dev-runtime.mjs', import.meta.url).href

@@ -4,7 +4,30 @@ use gpui::{AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalEl
     InspectorElementId, IntoElement, LayoutId, Pixels, Style, Window, point, px, relative, size};
 use std::ops::Range;
 
-pub(crate) struct RowBand<F> {
+#[derive(Clone, Copy)]
+pub struct RowGrid {
+    pub columns: usize,
+    left: Pixels,
+    device_top: f32,
+    scale: f32,
+    offset: Pixels,
+    pitch: f32,
+    cell: gpui::Size<Pixels>,
+}
+
+impl RowGrid {
+    pub fn bounds(&self, index: usize) -> Bounds<Pixels> {
+        let x = self.left + px((index % self.columns) as f32 * self.pitch / self.scale);
+        let y = self.row_top(index / self.columns);
+        Bounds::new(point(x, y), self.cell)
+    }
+
+    fn row_top(&self, row: usize) -> Pixels {
+        px((self.device_top + row as f32 * self.pitch) / self.scale) + self.offset
+    }
+}
+
+pub struct RowBand<F> {
     count: usize,
     height: f32,
     gap: f32,
@@ -13,13 +36,13 @@ pub(crate) struct RowBand<F> {
 }
 
 impl<F> RowBand<F>
-where F: FnMut(Range<usize>, &dyn Fn(usize) -> Bounds<Pixels>, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
 {
-    pub(crate) fn new(count: usize, height: f32, gap: f32, build: F) -> Self {
+    pub fn new(count: usize, height: f32, gap: f32, build: F) -> Self {
         Self { count, height, gap, build, squares: false }
     }
 
-    pub(crate) fn squares(count: usize, side: f32, gap: f32, build: F) -> Self {
+    pub fn squares(count: usize, side: f32, gap: f32, build: F) -> Self {
         Self { squares: true, ..Self::new(count, side, gap, build) }
     }
 
@@ -53,14 +76,14 @@ fn visible_rows(count: usize, top: impl Fn(usize) -> Pixels, height: Pixels, cli
 }
 
 impl<F> IntoElement for RowBand<F>
-where F: FnMut(Range<usize>, &dyn Fn(usize) -> Bounds<Pixels>, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
 {
     type Element = Self;
     fn into_element(self) -> Self { self }
 }
 
 impl<F> Element for RowBand<F>
-where F: FnMut(Range<usize>, &dyn Fn(usize) -> Bounds<Pixels>, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+where F: FnMut(Range<usize>, RowGrid, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
 {
     type RequestLayoutState = LayoutId;
     type PrepaintState = Vec<AnyElement>;
@@ -103,21 +126,18 @@ where F: FnMut(Range<usize>, &dyn Fn(usize) -> Bounds<Pixels>, &mut Window, &mut
         // from subtracting a large translated scroll coordinate.
         let origin = window.with_absolute_element_offset(point(px(0.), px(0.)), |window| window.layout_bounds(*layout));
         let device_top = (origin.top().as_f32() * scale).round();
-        let row_y = |i| px((device_top + i as f32 * (card + gap)) / scale) + offset;
         let clip = window.content_mask().bounds;
         let height = px(card / scale);
+        let grid = RowGrid { columns, left: bounds.left(), device_top, scale, offset, pitch: card + gap,
+            cell: size(if self.squares { height } else { bounds.size.width }, height) };
         let visible = if height > px(0.) && clip.size.height.as_f32().is_finite()
             && clip.size.width.as_f32().is_finite() && !bounds.intersect(&clip).is_empty() {
-            let rows = visible_rows(self.count.div_ceil(columns), row_y, height, clip);
+            let rows = visible_rows(self.count.div_ceil(columns), |row| grid.row_top(row), height, clip);
             rows.start * columns..(rows.end * columns).min(self.count)
         } else { 0..0 };
-        let row = |i: usize| {
-            let x = bounds.left() + px((i % columns) as f32 * (card + gap) / scale);
-            Bounds::new(point(x, row_y(i / columns)), size(if self.squares { height } else { bounds.size.width }, height))
-        };
-        let mut children = (self.build)(visible.clone(), &row, window, cx);
+        let mut children = (self.build)(visible.clone(), grid, window, cx);
         for (i, child) in visible.zip(&mut children) {
-            let rect = row(i);
+            let rect = grid.bounds(i);
             child.prepaint_as_root(rect.origin, rect.size.map(AvailableSpace::Definite), window, cx);
         }
         children

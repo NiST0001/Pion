@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
+import { LiveSessionProjection } from '../../../src/main/agent/live-session-state'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { BackendRecord } from '../../../src/main/agent/types'
 import type { RunOperation } from '../../../src/shared/operations'
@@ -30,6 +31,7 @@ interface BridgeHarness {
   startVerificationRepair(sessionPath: string, cwd: string, message: string): Promise<RunOperation | null>
   sendQueuedMessage(request: QueuedMessageEditRequest, ownerId: number,
     nativeGuard?: { sessionId: string; assertCurrent: () => void }): Promise<void>
+  moveQueuedMessage(request: QueuedMessageEditRequest, destination: string, ownerId: number): Promise<void>
   removeQueuedMessage(request: QueuedMessageEditRequest, ownerId: number): Promise<void>
   editQueuedMessage(request: QueuedMessageEditRequest, ownerId: number): QueuedMessageEditResult
   dispatchNextLocalFollowUp(backend: BackendRecord): void
@@ -185,6 +187,31 @@ describe('AgentBridge native send acceptance', () => {
     await h.runStore.shutdown()
   })
 
+  it.each([false, true])('starts the captured task using the ordinary send lease (streaming=%s)', async streaming => {
+    const h = await harness()
+    const sessionPath = join(h.backend.cwd, 'task.jsonl')
+    const target = { cwd: h.backend.cwd, sessionId: h.state.sessionId, sessionPath, selectionRevision: 1 }
+    const liveState = new LiveSessionProjection()
+    const { backendId } = liveState
+    h.state.isStreaming = streaming
+    Object.assign(h.backend, { sessionPath, liveState })
+    const message = '请开始执行任务 #3：检查列表'
+    const runDesktop = vi.fn(async () => message)
+    const bridge = Object.assign(h.bridge, { activeSessionPath: sessionPath,
+      getProjectTrust: () => ({ decision: 'trusted' }),
+      policyPipes: new Map([[h.backend.client, { runDesktop }]]),
+      querySessionInfo: async () => ({ sessionId: target.sessionId, sessionFile: sessionPath })
+    }) as unknown as AgentBridge
+    const task = { action: 'start', id: 3 } as const
+    await bridge.editNativeTask(target, backendId, task, () => {})
+    expect(runDesktop).toHaveBeenCalledWith(expect.objectContaining({ name: 'task-edit', task, sessionPath }))
+    expect((streaming ? h.steer : h.prompt).mock.calls[0]).toContain(message)
+    expect(streaming ? h.prompt : h.steer).not.toHaveBeenCalled()
+    await expect(bridge.editNativeTask(target, 'old', task, () => {})).rejects.toThrow()
+    expect(runDesktop).toHaveBeenCalledTimes(1)
+    await h.runStore.shutdown()
+  })
+
   it('records direct steering receipt before refresh, preserving unknown RPC rejection', async () => {
     const h = await harness()
     h.state.isStreaming = true
@@ -209,6 +236,22 @@ describe('AgentBridge native send acceptance', () => {
 })
 
 describe('AgentBridge inactive queue publication', () => {
+  it('moves local rows by run identity and rejects the stale source revision', async () => {
+    const h = await harness()
+    const sessionPath = join(h.backend.cwd, 'move.jsonl')
+    h.backend.sessionPath = sessionPath
+    const a = h.addQueued('same')
+    const b = h.addQueued('same')
+    const c = h.addQueued('last')
+    h.emit('queue_update', { steering: [], followUp: [] })
+    const scope = (h.wireSend.mock.calls[0][1] as QueuedMessagesSnapshot).queueScope!
+    const request = { cwd: scope.cwd, sessionFile: sessionPath, runId: a.id, backendId: scope.backendId, queueRevision: scope.revision }
+    await h.bridge.moveQueuedMessage(request, c.id, 7)
+    expect(h.backend.localFollowUps?.map(row => row.runId)).toEqual([b.id, c.id, a.id])
+    expect(h.backend.pendingRunIds).toEqual([b.id, c.id, a.id])
+    await expect(h.bridge.moveQueuedMessage(request, b.id, 7)).rejects.toThrow()
+    await h.runStore.shutdown()
+  })
   it('publishes local removal with the next SDK queue revision and the inactive backend scope', async () => {
     const h = await harness()
     const sessionPath = join(h.backend.cwd, 'background.jsonl')
@@ -1339,7 +1382,7 @@ describe('AgentBridge live session state', () => {
       expect(h.backend.queueAutoReady).toBe(false)
       expect(h.backend.sidebarPublishedSessionPath).toBeUndefined()
       expect(h.backend.localFollowUps).toEqual([])
-      expect(warn).toHaveBeenCalledExactlyOnceWith('[pion] session publication failed:', failure)
+      expect(warn).toHaveBeenCalledExactlyOnceWith('[oneiron] session publication failed:', failure)
       expect(h.wireSend.mock.calls.filter(call => Array.isArray(call[1]))).toEqual([])
       // The failed scan left its prior source intact, with no fabricated empty result.
       expect(previous).toEqual([old])

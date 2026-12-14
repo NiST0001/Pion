@@ -3,10 +3,14 @@ import { dirname, join } from 'node:path'
 import { Type as SchemaType } from 'typebox'
 import { randomUUID as createTaskUUID } from 'node:crypto'
 import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent'
+import { TASK_STATUSES } from '../../shared/types'
 
 /** Compiled, application-owned factory; publish is never exposed on ExtensionAPI. */
-export function createNativeTaskFactory(publish: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>): ExtensionFactory {
-  return pi => ownedNativeTaskFactory(pi, { Type: SchemaType, randomUUID: createTaskUUID }, publish)
+type TaskEdit = import('../../shared/desktop-protocol/native-p4-tasks').TaskEdit
+export type TaskEditor = (change: TaskEdit, manager: unknown) => Promise<string>
+export function createNativeTaskFactory(publish: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>,
+  bind?: (edit: TaskEditor) => void): ExtensionFactory {
+  return pi => ownedNativeTaskFactory(pi, { Type: SchemaType, randomUUID: createTaskUUID, statuses: TASK_STATUSES }, publish, bind)
 }
 
 /**
@@ -36,44 +40,55 @@ export async function ensureNativeTaskExtension(userData: string): Promise<strin
 
 /** Exported for source-level regression tests without loading Electron. */
 export function nativeTaskExtensionSource(): string {
-  return `import { Type } from "typebox";\nimport { randomUUID } from "node:crypto";\nexport default function (pi) { return (${ownedNativeTaskFactory.toString()})(pi, { Type, randomUUID }); }\n`
+  return `import { Type } from "typebox";\nimport { randomUUID } from "node:crypto";\nexport default function (pi) { return (${ownedNativeTaskFactory.toString()})(pi, { Type, randomUUID, statuses: ${JSON.stringify(TASK_STATUSES)} }); }\n`
 }
 
-function ownedNativeTaskFactory(pi: ExtensionAPI, dependencies: { Type: typeof SchemaType; randomUUID: typeof createTaskUUID }, publish?: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>) {
-const { Type, randomUUID } = dependencies
+function ownedNativeTaskFactory(pi: ExtensionAPI, dependencies: { Type: typeof SchemaType; randomUUID: typeof createTaskUUID; statuses: typeof TASK_STATUSES }, publish?: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>, bind?: (edit: TaskEditor) => void) {
+const { Type, randomUUID, statuses: STATUSES } = dependencies
 const TOOL_NAME = "pion_task";
-const ACTIONS = ["clear", "create", "update", "delete", "list", "get"] as const;
-const STATUSES = ["pending", "in_progress", "completed", "deleted"] as const;
+const ACTIONS = ["clear", "create", "update", "delete", "list", "get", "create_many", "update_many", "advance"] as const;
 const POLICY = [
-  "## Pion native task continuity policy",
-  "- Use pion_task as the only task-management tool. Never call todo or rely on an external todo plugin.",
-  "- Decide whether to continue, revise, or replace the existing plan from the user's goal and the current session branch's tasks. A new user message is not a plan reset.",
-  "- For follow-ups, corrections, or requests to continue the same goal, reuse task ids, completed progress, and dependencies; update or append tasks as needed. Use list/get when the existing task state is unclear.",
-  "- Use clear only when you decide a genuinely different goal needs a replacement plan or the user asks to discard/reset it. Before replacing unfinished work, explain what is being set aside; ask if the user's intent is consequentially ambiguous. Do not silently lose unfinished work.",
-  "- Trivial questions and conversational turns do not require a new plan and must not clear an existing one. Do not resume unrelated work merely because it remains on the list.",
-  "- Choose task count and granularity from the actual work: independently executable, verifiable steps with dependencies where useful.",
-  "- Mark a task in_progress before working on it and completed only after its completion criteria are met. Keep exactly one task in_progress while working; pause it to pending before switching tasks.",
-  "- A plan may span multiple user messages. Preserve unfinished tasks and report progress, blockers, and next steps honestly; do not mark work completed or clear it merely to end a response. Task state is not authorization to bypass tool permissions or user approval.",
-  "- When every non-deleted task is completed (and at least one exists), Pion archives/hides the completed plan but keeps it readable through list/get. Do not clear it merely to finish a reply.",
-  "- After a completed plan, create starts a new goal with fresh task IDs. For corrections or more work on the SAME goal, first update an existing task back to pending/in_progress, then append tasks; preserve its plan identity and dependencies. Do not mark the last task completed until all known goal work is accounted for.",
-  "- Pending work, including waiting for authorization, survives replies and new messages. Ordinary questions neither resume unrelated work nor reset a plan."
+  "## Oneiron tasks",
+  "- Use only pion_task for tracked work. Track complex investigations and multi-part changes. Answer questions, proposals and simple edits directly; a request for a plan alone is not approval to execute.",
+  "- Write in the user's language. Split by independently verifiable outcomes of comparable scope, not tool calls or generic phases. Merge small steps; add, split or revise work as discoveries change the plan.",
+  "- Continue the same goal across messages. Check list/get if unsure; preserve IDs, progress and dependencies. Side questions leave work paused. Use clear only for a deliberate replacement or requested reset; explain unfinished work first and ask when intent is ambiguous.",
+  "- Keep exactly one task in_progress while working. Check dependencies before starting; update activeForm at meaningful milestones. Complete only verified outcomes.",
+  "- Set blocked for unmet prerequisites or waiting for user input, give a reason, then pursue independent work. Use cancelled for dropped scope. Never infer permission or force completion to end a reply.",
+  "- Register remaining work before closing the last item. After completion or cancellation, create starts a new plan; for same-goal follow-ups first update an existing task back to pending/in_progress, then append."
 ].join("\n");
 
-// Keep a provider-compatible string enum with TypeBox inference on both SDKs.
-const Params = Type.Object({
-  action: Type.Enum([...ACTIONS], { type: "string" }),
-  id: Type.Optional(Type.Number({ description: "Task id for update, delete, or get" })),
-  subject: Type.Optional(Type.String({ description: "Short imperative task title" })),
-  description: Type.Optional(Type.String({ description: "Optional task details" })),
-  activeForm: Type.Optional(Type.String({ description: "Present-continuous label while in progress" })),
+const fields = {
+  id: Type.Optional(Type.Number({ description: "Task ID for update, delete or get" })),
+  subject: Type.Optional(Type.String({ description: "Required on create: short, stable verb + deliverable" })),
+  description: Type.Optional(Type.String({ description: "Acceptance criteria or relevant outcome; avoid repeating the title" })),
+  activeForm: Type.Optional(Type.String({ description: "Specific action underway, shown live on the card" })),
   status: Type.Optional(Type.Enum([...STATUSES], { type: "string" })),
-  blockedBy: Type.Optional(Type.Array(Type.Number())),
+  reason: Type.Optional(Type.String({ description: "Blocker, required user decision or cancellation reason" })),
+  blockedBy: Type.Optional(Type.Array(Type.Number(), { description: "Prerequisite task IDs in this plan" })),
   addBlockedBy: Type.Optional(Type.Array(Type.Number())),
   removeBlockedBy: Type.Optional(Type.Array(Type.Number())),
+};
+const Patch = Type.Object(fields);
+type TaskPatch = import("typebox").Static<typeof Patch>;
+type Task = {
+  id: number | string;
+  subject: string;
+  status: typeof STATUSES[number];
+  blockedBy: number[];
+  reason?: string;
+  description?: string;
+  activeForm?: string;
+};
+const Params = Type.Object({
+  action: Type.Enum([...ACTIONS], { type: "string" }),
+  ...fields,
+  tasks: Type.Optional(Type.Array(Patch, { minItems: 1, description: "create_many: subjects in ID order; update_many: patches with IDs" })),
+  complete: Type.Optional(Type.Number({ description: "advance: current task ID to complete" })),
+  start: Type.Optional(Type.Number({ description: "advance: next task ID to start" })),
   includeDeleted: Type.Optional(Type.Boolean()),
 });
 
-let tasks: any[] = [];
+let tasks: Task[] = [];
 let nextId = 1;
 let planId: string | undefined;
 // These are actual objects observed at this factory's successful append boundary.
@@ -115,9 +130,9 @@ function hasAuthority(manager: any) {
   try { return authorityCurrent(manager); } catch { return false; }
 }
 
-function completedPlan() {
-  const active = tasks.filter((task) => task.status !== "deleted");
-  return active.length > 0 && active.every((task) => task.status === "completed");
+function settledPlan() {
+  const visible = tasks.filter(task => task.status !== "deleted");
+  return visible.length > 0 && visible.every(task => task.status === "completed" || task.status === "cancelled");
 }
 
 function snapshot() {
@@ -132,12 +147,13 @@ function restoredSnapshot(details: any, nativePlan: boolean) {
       || typeof task.subject !== "string"
       || (task.status !== undefined && !STATUSES.includes(task.status))
       || (task.description !== undefined && typeof task.description !== "string")
+      || (task.reason !== undefined && typeof task.reason !== "string")
       || (task.activeForm !== undefined && typeof task.activeForm !== "string")
       || (task.blockedBy !== undefined && (!Array.isArray(task.blockedBy) || !task.blockedBy.every(Number.isFinite)))) return undefined;
   }
   const restored = details.tasks.map((task: any) => ({
     id: task.id, subject: task.subject, description: task.description,
-    activeForm: task.activeForm, status: task.status || "pending",
+    activeForm: task.activeForm, reason: task.reason, status: task.status || "pending",
     blockedBy: [...(task.blockedBy || [])],
   }));
   const minimumId = restored.reduce((max: number, task: any) => Math.max(max, Number(task.id) || 0), 0) + 1;
@@ -182,173 +198,207 @@ async function restore(ctx: any) {
   }
 }
 
-function requireId(params: any) {
-  if (!Number.isFinite(params.id)) throw new Error("pion_task requires a numeric id for " + params.action);
-  const task = tasks.find((candidate) => candidate.id === params.id);
-  if (!task) throw new Error("pion_task #" + params.id + " was not found");
+function requireId(id: number | undefined, action: string, rows: Task[] | Map<Task["id"], Task> = tasks) {
+  if (id === undefined || !Number.isFinite(id)) throw new Error("pion_task requires a numeric id for " + action);
+  const task = Array.isArray(rows) ? rows.find(candidate => candidate.id === id) : rows.get(id);
+  if (!task) throw new Error("pion_task #" + id + " was not found");
   return task;
 }
 
-function assertSingleActive(id: number | string) {
-  const active = tasks.find((task) => task.status === "in_progress" && task.id !== id);
-  if (active) throw new Error("pion_task #" + active.id + " is already in_progress; complete or pause it first");
+function applyFields(task: Task, patch: TaskPatch) {
+  if (patch.subject?.trim()) task.subject = patch.subject.trim();
+  if (patch.description !== undefined) task.description = patch.description;
+  if (patch.status && patch.status !== task.status) {
+    task.status = patch.status;
+    delete task.reason;
+    if (patch.status !== "in_progress") delete task.activeForm;
+  }
+  if (patch.reason !== undefined) task.reason = patch.reason;
+  if (patch.activeForm !== undefined) task.activeForm = patch.activeForm;
+  const deps = new Set<number>(patch.blockedBy ?? task.blockedBy);
+  for (const id of patch.addBlockedBy ?? []) deps.add(id);
+  for (const id of patch.removeBlockedBy ?? []) deps.delete(id);
+  if (typeof task.id === "number" && deps.has(task.id)) throw new Error("A Oneiron task cannot block itself");
+  task.blockedBy = [...deps];
 }
 
 function response(action: string, text: string): any {
   return {
     content: [{ type: "text", text }],
-    details: { action, tasks: snapshot(), nextId, native: "pion", completed: completedPlan(), ...(planId ? { planId } : {}) },
+    details: { action, tasks: snapshot(), nextId, native: "pion", completed: settledPlan() && tasks.some(task => task.status === "completed"), ...(planId ? { planId } : {}) },
   };
 }
 
-function formatTasks(list: any[]) {
-  if (list.length === 0) return "No Pion tasks";
-  return list.map((task) => {
-    const mark = task.status === "completed" ? "✓" : task.status === "in_progress" ? "◐" : task.status === "deleted" ? "×" : "○";
-    return mark + " #" + task.id + " [" + task.status + "] " + task.subject;
-  }).join("\n");
+function formatTasks(list: Task[]) {
+  const heading = "Oneiron · " + (settledPlan() ? "archived" : "next ID #" + nextId);
+  if (!list.length) return heading + " · no matching tasks";
+  const states = new Map(tasks.map(task => [task.id, task.status]));
+  const lines = list.map(task => {
+    const deps = task.blockedBy.map(id => "#" + id + " [" + (states.get(id) ?? "unknown") + "]");
+    const ready = task.status === "pending" && task.blockedBy.every(id => states.get(id) === "completed");
+    return [
+      "#" + task.id + " [" + task.status + "] " + task.subject,
+      ready && "Ready",
+      task.status === "in_progress" && task.activeForm && "Doing: " + task.activeForm,
+      task.reason && "Reason: " + task.reason,
+      deps.length && "Depends on: " + deps.join(", "),
+      task.description && "Details: " + task.description,
+    ].filter(Boolean).join("\n  ");
+  });
+  return [heading, ...lines].join("\n");
 }
 
 {
   pi.registerTool({
     name: TOOL_NAME,
-    label: "Pion Tasks",
-    description: "Native Pion task planning. Actions: clear, create, update, delete, list, get. Status: pending, in_progress, completed, deleted.",
-    promptSnippet: "Manage multi-step plans across messages; decide whether to continue, revise, or replace existing tasks",
+    label: "Oneiron Tasks",
+    description: "Manage the current branch's plan. list (optional status filter) and get show details and prerequisites. delete hides an item; clear resets the plan.",
+    promptSnippet: "Track deliverables and dependencies across messages",
     promptGuidelines: [
-      "Use pion_task when the work benefits from a tracked plan; choose independently verifiable tasks based on the actual work.",
-      "Inspect existing tasks when needed. Continue or revise the same goal across user messages; clear only for a deliberate plan replacement or requested reset, not on every message.",
-      "Keep exactly one task in_progress while working. Complete only finished work; preserve unfinished tasks and explain blockers or pauses without bypassing user approval.",
-      "All completed tasks are archived/hidden but remain readable. create after full completion starts a new goal; for same-goal follow-ups first reopen an existing task with update, then append tasks."
+      "Prefer create_many or update_many with tasks. Use advance(complete, start, activeForm) to finish the active task and start a ready pending task in one snapshot."
     ],
     parameters: Params,
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    execute: (_toolCallId, params, _signal, _onUpdate, ctx) => execute(params, ctx),
+  });
+
+  // Keep UI edits on the same branch, ID allocator and append path as pion_task.
+  bind?.(async (change, sessionManager) => {
+    if (!pi.getActiveTools().includes(TOOL_NAME)) throw new Error("Task planning inactive");
+    const ctx = { sessionManager };
+    if (!hasAuthority(sessionManager)) await restore(ctx);
+    if (change.action === "clearCompleted") {
+      const completed = tasks.filter(t => t.status === "completed").map(t => ({ id: Number(t.id), status: "deleted" as const }));
+      if (completed.length) await execute({ action: "update_many", tasks: completed }, ctx, true);
+    } else if (change.action === "create") {
+      await execute(change, ctx, true);
+    } else {
+      const task = requireId(change.id, change.action);
+      if (task.status === "deleted") throw new Error("Task removed");
+      if (change.action === "start") {
+        return "请开始执行任务 #" + task.id + "：" + task.subject
+          + (task.description ? "\n" + task.description : "") + "\n请用 pion_task 同步进度。";
+      }
+      const patch = change.action === "complete" || change.action === "reopen"
+        ? { action: "update" as const, id: task.id as number, status: change.action === "complete" ? "completed" as const : "pending" as const }
+        : change.action === "delete" ? { action: "delete" as const, id: change.id } : change;
+      await execute(patch as import("typebox").Static<typeof Params>, ctx, true);
+    }
+    return "";
+  });
+
+  async function execute(params: import("typebox").Static<typeof Params>, ctx: any, restored = false) {
       // appendEntry uses this runtime's current session branch. Mutations commit
       // before returning, even when invoked inside a script with no toolResult.
       const appendScope = publish ? JSON.stringify([ctx.sessionManager.getSessionId(), ctx.sessionManager.getSessionFile()]) : undefined;
-      if (appendScope && unknownAppendScopes.has(appendScope) && ["clear", "create", "update", "delete"].includes(params.action)) {
+      const action = params.action;
+      const mutation = action !== "list" && action !== "get";
+      if (appendScope && unknownAppendScopes.has(appendScope) && mutation) {
         throw new Error("Native task append outcome unknown; reopen the runtime before another mutation");
       }
-      if (publish && !hasAuthority(ctx.sessionManager)) await restore(ctx);
-      const before = { tasks: snapshot(), nextId, planId };
+      if (publish && !restored && !hasAuthority(ctx.sessionManager)) await restore(ctx);
+      if (action === "get") return response(action, formatTasks([requireId(params.id, action)]));
+      if (action === "list") {
+        const visible = tasks.filter(task => (params.includeDeleted || task.status !== "deleted")
+          && (!params.status || task.status === params.status));
+        return response(action, formatTasks(visible));
+      }
+      const before = { tasks, nextId, planId };
       const finish = async (action: string, text: string, planStart = false) => {
         if (tasks.length && !planId) planId = randomUUID();
         const result = response(action, text);
         if (planStart) result.details.planStart = true;
-        if (["clear", "create", "update", "delete"].includes(action)) {
-          const manager = ctx?.sessionManager;
-          let priorLeaf: string | null | undefined;
-          if (publish) {
-            try { priorLeaf = manager.getLeafId(); } catch { /* No source witness. */ }
-          }
-          // Preserve the SDK's synchronous append success/throw contract. Only
-          // an actual append failure rolls local state back and errors the tool.
+        const manager = ctx?.sessionManager;
+        let priorLeaf: string | null | undefined;
+        if (publish) {
+          try { priorLeaf = manager.getLeafId(); } catch { /* No source witness. */ }
+        }
+        // Preserve the SDK's synchronous append success/throw contract. Only
+        // an actual append failure rolls local state back and errors the tool.
+        try {
+          pi.appendEntry("pion-task-state", result.details);
+        } catch (error) {
+          // An SDK throw supplies no durable no-write receipt. Preserve the
+          // prior local view while isolating further writes to this session.
+          if (appendScope) unknownAppendScopes.add(appendScope);
+          tasks = before.tasks;
+          nextId = before.nextId;
+          planId = before.planId;
+          await invalidate(manager);
+          throw error;
+        }
+        if (publish) {
           try {
-            pi.appendEntry("pion-task-state", result.details);
-          } catch (error) {
-            // An SDK throw supplies no durable no-write receipt. Preserve the
-            // prior local view while isolating further writes to this session.
-            if (appendScope) unknownAppendScopes.add(appendScope);
-            tasks = before.tasks;
-            nextId = before.nextId;
-            planId = before.planId;
-            await invalidate(manager);
-            throw error;
-          }
-          if (publish) {
-            try {
-              const leaf = manager.getLeafId();
-              const appended = leaf && manager.getEntry(leaf);
-              if (priorLeaf === undefined || priorLeaf === leaf || !appended || appended.id !== leaf
-                || appended.parentId !== priorLeaf || appended.type !== "custom"
-                || appended.customType !== "pion-task-state" || appended.data !== result.details) {
-                throw new Error("Native task append source unavailable");
-              }
-              ownedEntries.add(appended);
-              authority = { manager, entry: appended };
-              const published = await observe(result.details.tasks, manager, appended);
-              if (authority?.entry === appended) {
-                if (!published) authority = undefined; // The receipt owner already revoked its own failed publication.
-                else if (!hasAuthority(manager)) await invalidate(manager);
-              }
-            } catch {
-              // The append already committed. Witness/cache failure only
-              // revokes authority, preserving the original SDK result/facts.
-              await invalidate(manager);
+            const leaf = manager.getLeafId();
+            const appended = leaf && manager.getEntry(leaf);
+            if (priorLeaf === undefined || priorLeaf === leaf || !appended || appended.id !== leaf
+              || appended.parentId !== priorLeaf || appended.type !== "custom"
+              || appended.customType !== "pion-task-state" || appended.data !== result.details) {
+              throw new Error("Native task append source unavailable");
             }
+            ownedEntries.add(appended);
+            authority = { manager, entry: appended };
+            const published = await observe(result.details.tasks, manager, appended);
+            if (authority?.entry === appended) {
+              if (!published) authority = undefined; // The receipt owner already revoked its own failed publication.
+              else if (!hasAuthority(manager)) await invalidate(manager);
+            }
+          } catch {
+            // The append already committed. Witness/cache failure only
+            // revokes authority, preserving the original SDK result/facts.
+            await invalidate(manager);
           }
         }
         return result;
       };
-      if (params.action === "clear") {
-        const count = tasks.length;
+      if (action === "clear") {
         tasks = [];
         nextId = 1;
         planId = undefined;
-        return finish("clear", "Cleared " + count + " Pion task(s)");
+        return finish(action, "Cleared " + before.tasks.length + " Oneiron task(s)");
       }
 
-      if (params.action === "create") {
-        const subject = String(params.subject || "").trim();
-        if (!subject) throw new Error("pion_task create requires subject");
-        const status = params.status || "pending";
-        if (status === "in_progress") assertSingleActive(-1);
-        const planStart = tasks.length === 0 || completedPlan();
-        if (planStart) {
-          tasks = [];
-          nextId = 1;
-          planId = randomUUID();
+      // Edit a private draft. Only the final state matters for a handoff:
+      // a batch may start its next task before listing the outgoing one.
+      const creating = action === "create" || action === "create_many";
+      const planStart = creating && (!tasks.length || settledPlan());
+      const draft = planStart ? [] : snapshot();
+      let next = planStart ? 1 : nextId;
+      let changes: TaskPatch[];
+      if (action === "advance") {
+        const from = requireId(params.complete, action);
+        const to = requireId(params.start, action);
+        if (from.status !== "in_progress" || to.status !== "pending") {
+          throw new Error("advance requires an in_progress task and a pending successor");
         }
-        const task = {
-          id: nextId++,
-          subject,
-          description: typeof params.description === "string" ? params.description : undefined,
-          activeForm: typeof params.activeForm === "string" ? params.activeForm : undefined,
-          status,
-          blockedBy: Array.isArray(params.blockedBy) ? [...new Set(params.blockedBy)] : [],
-        };
-        tasks.push(task);
-        return finish("create", "Created Pion task #" + task.id + ": " + task.subject, planStart);
+        changes = [{ id: params.complete, status: "completed" },
+          { id: params.start, status: "in_progress", activeForm: params.activeForm }];
+      } else if (action === "create_many" || action === "update_many") {
+        if (!params.tasks?.length) throw new Error(action + " requires tasks");
+        changes = params.tasks;
+      } else {
+        changes = [action === "delete" ? { id: params.id, status: "deleted" as const } : params];
       }
-
-      if (params.action === "update") {
-        const task = requireId(params);
-        if (params.status === "in_progress") assertSingleActive(task.id);
-        const updated = { ...task, blockedBy: [...(task.blockedBy || [])] };
-        if (typeof params.subject === "string" && params.subject.trim()) updated.subject = params.subject.trim();
-        if (typeof params.description === "string") updated.description = params.description;
-        if (typeof params.activeForm === "string") updated.activeForm = params.activeForm;
-        if (params.status) updated.status = params.status;
-        let blockedBy = Array.isArray(params.blockedBy) ? [...new Set(params.blockedBy)] : updated.blockedBy;
-        if (Array.isArray(params.addBlockedBy)) blockedBy = [...new Set([...blockedBy, ...params.addBlockedBy])];
-        if (Array.isArray(params.removeBlockedBy)) {
-          const removed = new Set(params.removeBlockedBy);
-          blockedBy = blockedBy.filter((id: number) => !removed.has(id));
+      const changed = new Map<Task["id"], Task>();
+      const rows = action === "update_many" ? new Map(draft.map(task => [task.id, task])) : draft;
+      for (const patch of changes) {
+        const task: Task = creating
+          ? { id: next++, subject: "", status: "pending", blockedBy: [] }
+          : requireId(patch.id, action, rows);
+        applyFields(task, patch);
+        if (creating) {
+          if (!task.subject) throw new Error("pion_task create requires subject");
+          draft.push(task);
         }
-        if (blockedBy.includes(task.id)) throw new Error("A Pion task cannot block itself");
-        updated.blockedBy = blockedBy;
-        Object.assign(task, updated);
-        return finish("update", "Updated Pion task #" + task.id + " to " + task.status);
+        changed.set(task.id, task);
       }
-
-      if (params.action === "delete") {
-        const task = requireId(params);
-        task.status = "deleted";
-        return finish("delete", "Deleted Pion task #" + task.id);
-      }
-
-      if (params.action === "get") {
-        const task = requireId(params);
-        return response("get", formatTasks([task]));
-      }
-
-      const visible = tasks.filter((task) => {
-        if (!params.includeDeleted && task.status === "deleted") return false;
-        return !params.status || task.status === params.status;
-      });
-      return response("list", formatTasks(visible));
-    },
-  });
+      const active = draft.filter(task => task.status === "in_progress");
+      if (active.length > 1) throw new Error("pion_task #" + active[0].id + " is already in_progress; complete or pause it first");
+      tasks = draft;
+      nextId = next;
+      if (planStart) planId = randomUUID();
+      const summary = [...changed.values()].map(task => "#" + task.id + " [" + task.status + "] " + task.subject);
+      return finish(action, summary.join("\n"), planStart);
+  }
 
   const ensureToolActive = () => {
     const active = pi.getActiveTools();
@@ -377,7 +427,7 @@ function formatTasks(list: any[]) {
   pi.on("session_compact", async (_event, ctx) => restore(ctx));
   pi.on("before_agent_start", async (event) => {
     const tools = event.systemPromptOptions && event.systemPromptOptions.selectedTools;
-    if (Array.isArray(tools) && !tools.includes(TOOL_NAME)) return undefined;
+    if (!(tools ?? pi.getActiveTools()).includes(TOOL_NAME)) return undefined;
     return { systemPrompt: event.systemPrompt + "\n\n" + POLICY };
   });
 }

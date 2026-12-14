@@ -1,5 +1,4 @@
 use super::*;
-use data::{THEMES, number};
 use gpui::{AnyElement, Div, ElementId, Render, rgb};
 use gpui_base::Button;
 use panel_style::{
@@ -17,28 +16,25 @@ impl PreferencesPanel {
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Button {
+    ) -> panel_style::Projected<Button> {
         let id = id.into();
+        let button = self.action_button(id.clone(), label, enabled, selected, action, cx);
+        panel_style::panel_feedback(button, id, Rc::as_ptr(&self.stamp) as usize as u64,
+            enabled, selected, self.palette, window, cx)
+    }
+
+    fn action_button(&self, id: ElementId, label: impl Into<gpui::SharedString>, enabled: bool, selected: bool,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &Context<Self>) -> Button {
         let stamp = self.stamp.clone();
-        let button = controls::button(id.clone(), label, self.palette).disabled(!enabled)
+        controls::button(id, label, self.palette).disabled(!enabled)
             .text_size(px(14.)).font_weight(gpui::FontWeight::MEDIUM)
             .when(selected, |b| b.text_color(rgb(self.palette.selection_ink()))
-                .styles(|s| s.disabled(|d| d.opacity(1.))));
-        panel_style::panel_feedback(
-            button,
-            id,
-            Rc::as_ptr(&stamp) as usize as u64,
-            enabled,
-            selected,
-            self.palette,
-            window,
-            cx,
-        )
-        .on_click(cx.listener(move |panel, _, window, cx| {
-            if enabled && panel.scope.active && Rc::ptr_eq(&stamp, &panel.stamp) {
-                action(panel, window, cx);
-            }
-        }))
+                .styles(|s| s.disabled(|d| d.opacity(1.))))
+            .on_click(cx.listener(move |panel, _, window, cx| {
+                if enabled && panel.scope.active && Rc::ptr_eq(&stamp, &panel.stamp) {
+                    action(panel, window, cx);
+                }
+            }))
     }
     fn choice(
         &self,
@@ -90,13 +86,12 @@ impl PreferencesPanel {
     fn general_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let enabled = self.enabled() && self.display.is_some();
-        let mut metrics = card("统计显示", "只影响展示；费用为 SDK 估算。", p, cx);
-        for (index, key, label, detail, value) in [
+        let mut metrics = card("统计显示", "", p, cx);
+        for (index, key, label, value) in [
             (
                 0,
                 "showDuration",
                 "显示用时",
-                "各轮真实记录的耗时",
                 self.display
                     .as_ref()
                     .and_then(|d| d.preferences.show_duration)
@@ -106,14 +101,13 @@ impl PreferencesPanel {
                 1,
                 "showCost",
                 "显示估算费用",
-                "各轮已加载消息的 SDK 估算，缺失部分单独标明",
                 self.display
                     .as_ref()
                     .and_then(|d| d.preferences.show_cost)
                     .unwrap_or(true),
             ),
         ] {
-            metrics = metrics.child(row(label, detail, p).child(self.action(
+            metrics = metrics.child(row(label, "", p).child(self.action(
                 ("preferences-metric", index as usize),
                 if self.preview_about.is_some() { "仅供预览" } else if value { "开启" } else { "关闭" },
                 enabled,
@@ -137,8 +131,8 @@ impl PreferencesPanel {
                 _ => "详细",
             }
         };
-        let mut history = card("会话列表与历史", "按自己的阅读节奏调整信息密度。", p, cx).child(
-            row("会话预览程度", "调整侧栏会话条目显示的信息量", p).child(self.choice(
+        let mut history = card("会话列表与历史", "", p, cx).child(
+            row("会话预览程度", "", p).child(self.choice(
                 Picker::Density,
                 density_label.into(),
                 &[
@@ -151,81 +145,22 @@ impl PreferencesPanel {
                 cx,
             )),
         );
-        for (index, key, title, detail, min, max) in [
-            (
-                1,
-                "historyNavGap",
-                "历史导航条间距",
-                "logical px",
-                2,
-                16,
-            ),
-            (
-                2,
-                "historyNavMaxVisible",
-                "历史导航最大条数",
-                "其余标记可滚动浏览",
-                8,
-                120,
-            ),
-        ] {
+        for (index, _, title, min, max) in NAVIGATION {
             let editor = &self.editors[index];
-            let value = number(editor.input.read(cx).value().as_ref(), min, max);
-            let composing = editor.input.update(cx, |input, cx| {
-                input.marked_text_range(window, cx).is_some()
-            });
-            let save = self.action(
-                ("preferences-number-save", index),
-                "保存",
-                enabled && value.is_some() && editor.dirty && !composing,
-                false,
-                move |panel, window, cx| {
-                    if panel.editors[index].input.update(cx, |input, cx| {
-                        input.marked_text_range(window, cx).is_some()
-                    }) {
-                        return;
-                    }
-                    if let Some(value) = number(
-                        panel.editors[index].input.read(cx).value().as_ref(),
-                        min,
-                        max,
-                    ) {
-                        panel.submit("display.set", json!({"patch":{key:value}}), cx);
-                    }
-                },
-                window,
-                cx,
-            );
-            history = history.child(
-                row(title, detail, p).child(
-                    div()
-                        .w(px(200.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(panel_style::input(&editor.input, p, cx))
-                        .child(save),
-                ),
-            );
+            let invalid = editor.dirty && data::number(editor.input.read(cx).value().as_ref(), min, max).is_none();
+            let range = if invalid { format!("请输入 {min} 至 {max} 的整数") } else { String::new() };
+            history = history.child(row(title, &range, p).child(
+                div().w(px(112.)).max_w_full().min_w_0().child(panel_style::input(&editor.input, p, cx)),
+            ));
         }
-        let mut links = card(
-            "更多偏好",
-            "使用现有独立页面管理通知、采集与默认行为。",
-            p,
-            cx,
-        );
-        for (index, page, label, detail) in [
-            (
-                0,
-                "notifications",
-                "系统通知",
-                "完成提醒与权限提醒；摘要可能显示在锁屏",
-            ),
-            (1, "usage", "使用总览", "后台自动采集与长期本地账本"),
-            (2, "questions", "提问设置", "选项和自定义回答行为"),
-            (3, "subagents", "子代理", "默认模型、思考等级与并发限制"),
+        let mut links = card("更多偏好", "", p, cx);
+        for (index, page, label) in [
+            (0, "notifications", "系统通知"),
+            (1, "usage", "使用总览"),
+            (2, "questions", "提问设置"),
+            (3, "subagents", "子代理"),
         ] {
-            links = links.child(row(label, detail, p).child(self.action(
+            links = links.child(row(label, "", p).child(self.action(
                 ("preferences-link", index as usize),
                 "打开",
                 self.scope.active,
@@ -248,7 +183,7 @@ impl PreferencesPanel {
         let enabled = self.session_enabled();
         let mut current = card(
             "当前会话",
-            "名称与工具操作复用工作区的现有命令入口。",
+            "",
             p,
             cx,
         );
@@ -286,7 +221,7 @@ impl PreferencesPanel {
             cx,
         );
         current = current.child(
-            row("会话名称", "显示在标题栏和会话列表", p).child(
+            row("会话名称", "", p).child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -299,27 +234,25 @@ impl PreferencesPanel {
         );
         let mut behavior = card(
             "消息与生命周期",
-            "读取已有运行时的实际设置，按字段独立保存。",
+            "",
             p,
             cx,
         );
-        for (index, key, label, detail, value) in [
+        for (index, key, label, value) in [
             (
                 0,
                 "autoCompaction",
                 "自动压缩",
-                "上下文接近窗口时自动总结",
                 self.session.as_ref().and_then(|s| s.auto_compaction),
             ),
             (
                 1,
                 "autoRetry",
                 "自动重试",
-                "模型请求失败后的运行时重试行为",
                 self.session.as_ref().and_then(|s| s.auto_retry),
             ),
         ] {
-            behavior = behavior.child(row(label, detail, p).child(self.action(
+            behavior = behavior.child(row(label, "", p).child(self.action(
                 ("preferences-session-bool", index as usize),
                 match value {
                     Some(true) => "开启",
@@ -337,11 +270,10 @@ impl PreferencesPanel {
                 cx,
             )));
         }
-        for (kind, label, detail, value) in [
+        for (kind, label, value) in [
             (
                 Picker::Steering,
                 "转向消息模式",
-                "运行中注入的后续消息如何排队",
                 self.session
                     .as_ref()
                     .and_then(|s| s.steering_mode.as_deref()),
@@ -349,7 +281,6 @@ impl PreferencesPanel {
             (
                 Picker::FollowUp,
                 "追加消息模式",
-                "运行结束后排队的消息如何执行",
                 self.session
                     .as_ref()
                     .and_then(|s| s.follow_up_mode.as_deref()),
@@ -360,7 +291,7 @@ impl PreferencesPanel {
                 Some("one-at-a-time") => "逐条",
                 _ => "未提供",
             };
-            behavior = behavior.child(row(label, detail, p).child(self.choice(
+            behavior = behavior.child(row(label, "", p).child(self.choice(
                 kind,
                 title.into(),
                 &[("all", "全部"), ("one-at-a-time", "逐条")],
@@ -394,7 +325,7 @@ impl PreferencesPanel {
         );
         let mut tools = card(
             "会话工具",
-            "手动压缩可能请求模型并产生费用；导出沿现有目标和文件发布流程。",
+            "手动压缩可能请求模型并产生费用。",
             p,
             cx,
         )
@@ -409,7 +340,7 @@ impl PreferencesPanel {
         if self.compact_confirmation {
             tools = tools
                 .child(hint(
-                    "将总结当前上下文，可能产生模型费用。确认后交给现有命令处理。",
+                    "将总结当前上下文，可能产生模型费用。",
                     p,
                 ))
                 .child(
@@ -452,70 +383,50 @@ impl PreferencesPanel {
             .child(behavior)
             .child(tools)
     }
-    fn appearance_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn appearance_view(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let themes = card(
-            "主题",
-            "选择界面配色。色样依次展示背景、卡片和强调色。",
-            p,
-            cx,
-        );
-        let mut choices = div().w_full().flex().flex_wrap().gap_2();
-        for (index, (id, label, detail)) in THEMES.into_iter().enumerate() {
-            let selected = self.display.as_ref().and_then(|d| d.theme_id.as_deref()) == Some(id);
-            let preview = NativePalette::from_theme_id(id).unwrap().colors();
-            let swatches = div().w_full().h(px(26.)).flex().rounded(px(7.)).overflow_hidden()
-                .children([preview.background, preview.raised, preview.accent].map(|color|
-                    div().flex_1().h_full().bg(rgb(color))));
-            let action = self.action(
-                ("preferences-theme", index),
-                if selected { format!("✓  {label}") } else { label.to_owned() },
-                self.enabled() && self.display.is_some() && !selected,
-                selected,
-                move |panel, _, cx| panel.submit("theme.set", json!({"themeId":id}), cx),
-                window,
-                cx,
-            );
-            choices = choices.child(action.w(px(148.)).min_w_0().flex_grow(1.).h_auto()
-                .flex_col().items_start().rounded(px(12.)).gap_2().p_3()
-                .accessibility_label(format!("{label}，{detail}{}", if selected { "，已选择" } else { "" }))
-                .when(p != NativePalette::Contrast, |button| button.child(swatches)));
-        }
-        div().w_full().min_w_0().flex().flex_col().gap_4().child(themes.child(choices))
+        div().w_full().min_w_0().flex().flex_col().gap_4()
             .when_some(self.appearance_extra.as_ref(), |body, editors|
-                body.child(card("背景", "", p, cx).child(editors.wallpaper.clone()))
+                body.children(editors.opening.clone())
+                    .child(card("背景", "", p, cx).child(editors.wallpaper.clone()))
                     .children(editors.graphics.clone()))
     }
     fn about_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let mut body = div().flex().flex_col().gap_4().child(
             card(
-                "Pion",
-                "让项目、会话、分支与变更审查集中在一个安静的工作区。",
+                "Oneiron",
+                "",
                 p,
                 cx,
             )
-            .child(hint("GPUI 原生工作台 · Node 业务服务 · Pi SDK", p)),
+            .child(hint("GPUI 原生工作台 · Node 业务服务 · Pi SDK", p))
+            .child(self.action("emoji-license", "Noto Color Emoji · OFL-1.1", self.scope.active,
+                self.emoji_license_open, |panel, _, cx| {
+                    panel.emoji_license_open = !panel.emoji_license_open;
+                    cx.notify();
+                }, window, cx))
+            .when(self.emoji_license_open, |card| card.child(hint(crate::emoji::LICENSE, p))),
         );
         if let Some((version, license)) = &self.preview_about {
             return body.child(card("编译包信息", "本地诊断预览 · 静态构建元数据", p, cx)
-                .child(row("Pion", version, p))
+                .child(row("Oneiron", version, p))
                 .child(row("项目许可证", license, p))
                 .child(hint("桌面前端：GPUI；业务架构：Node 服务与 Pi SDK。当前预览未连接业务服务。", p)));
         }
         let Some(about) = &self.about else {
             return body;
         };
-        let mut runtime = card("版本与本机路径", "路径来自当前宿主配置。", p, cx);
+        let mut runtime = card("版本与本机路径", "", p, cx);
         for (label, value) in [
-            ("Pion", &about.version),
+            ("Oneiron", &about.version),
         ] {
             runtime = runtime.child(row(label, "", p).child(div().min_w_0().child(value.clone())));
         }
         for (label, value) in [
             ("Pi SDK", &about.sdk_version),
             ("Node.js", &about.node_version),
-            ("Pion 配置目录", &about.profile_dir),
+            ("Oneiron 配置目录", &about.profile_dir),
             ("Pi Agent 根目录", &about.agent_dir),
         ] {
             if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
@@ -523,7 +434,7 @@ impl PreferencesPanel {
             }
         }
         body = body.child(runtime);
-        let mut releases = card("更新日志", "展开查看各版本实际交付的变化。", p, cx);
+        let mut releases = card("更新日志", "", p, cx);
         for (index, release) in about.release_notes.iter().enumerate() {
             let key = format!("{}:{}", release.version, release.date);
             let expanded = self.expanded_releases.contains(&key);
@@ -565,7 +476,7 @@ impl PreferencesPanel {
         };
         if let Some(session) = &diagnostics.session {
             body = body.child(
-                card("会话快照", "来自现有运行时的元数据。", p, cx).child(session_info(session, p)),
+                card("会话快照", "", p, cx).child(session_info(session, p)),
             );
         }
         let mut categories = card(
@@ -610,7 +521,7 @@ impl Render for PreferencesPanel {
             PreferencesPage::General => ("通用", "调整显示、列表与日常工作偏好。"),
             PreferencesPage::Session => ("会话", "当前会话的信息、消息行为与工具。"),
             PreferencesPage::Appearance => ("外观", "主题、背景与画面效果。按 F12 快速定位画面参数。"),
-            PreferencesPage::About => ("关于 Pion", "本地优先的 Pi coding agent 工作台。"),
+            PreferencesPage::About => ("关于 Oneiron", "本地优先的 Pi coding agent 工作台。"),
             PreferencesPage::Diagnostics => ("诊断", "按需查看当前连接与会话的安全摘要。"),
         };
         let refresh = self.action(

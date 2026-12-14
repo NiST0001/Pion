@@ -52,6 +52,26 @@ fn touch(phase: TouchPhase, p: Point<Pixels>) -> PlatformInput {
 }
 
 #[test]
+fn pixel_slider_scales_sparks_and_real_light_with_the_displayed_level() {
+    for i in 0..20 {
+        let (offset, size, heat) = spark(i, 0.4);
+        assert!(size >= 3. && offset.y.abs() + px(size / 2.) <= px(18.));
+        assert!((0.0..=1.0).contains(&heat));
+    }
+    assert_eq!(spark(0, 0.).2, 0.);
+    let scale = ThinkingScale { token: TOKEN, snapshot: "runtime".into(),
+        levels: ["off", "low", "high", "max"].into_iter().enumerate().map(|(i, s)| (i, s.into())).collect(),
+        current: Some(0), desired: None };
+    let ruler = Ruler::new(&scale);
+    let counts = [0, 1, 2, 3].map(|i| Glow::new(&scale, Some(ruler.fraction(i)), 0., Some(0.)).count());
+    assert_eq!(counts, [0, 7, 13, 20]);
+    let powers = [0, 1, 2, 3].map(|i| Glow::new(&scale, Some(ruler.fraction(i)), 0., None).power());
+    assert!(powers.windows(2).all(|p| p[0] < p[1]));
+    assert!(pixel_thumb(NativePalette::DivisionDark, 1.).g > pixel_thumb(NativePalette::DivisionDark, 0.).g);
+    assert_eq!(pixel_thumb(NativePalette::Contrast, 1.), rgb(NativePalette::Contrast.slider_colors().fill));
+}
+
+#[test]
 fn thinking_ruler_aligns_actual_stops_to_label_centres() {
     for count in [1, 2, 3, 7, 32] {
         let ruler = Ruler(count);

@@ -76,7 +76,7 @@ impl Sidecar {
                     if let Some(reader) = self.reader.take() { reader.join().map_err(|_| "sidecar reader panicked")?; }
                     if !status.success() { return Err(format!("sidecar exited with {status}")); }
                     self.finished = true;
-                    eprintln!("[pion-native] sidecar stopped; process exit and stdout close observed");
+                    eprintln!("[oneiron-native] sidecar stopped; process exit and stdout close observed");
                     return Ok(());
                 },
                 None if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),

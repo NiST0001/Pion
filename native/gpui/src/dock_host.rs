@@ -5,13 +5,15 @@ use pion_native_dev::{p7_dock::Dock, p7_display::Metadata};
 use serde_json::{Value, json};
 use crate::{topbar::TabId, workspace_dock::{Axis, CLOSE_ALONG, CLOSE_CROSS, CloseTarget, Divider, DockLayout, Edge, Rect}};
 
-pub(crate) use crate::workspace_dock::PROFILE_PANES;
+#[cfg(test)]
+use crate::workspace_dock::PROFILE_PANES;
 
 #[derive(Clone, Default)]
 pub(crate) struct DockHandle(Rc<RefCell<State>>);
 struct State {
     layout: DockLayout,
     selected: TabId,
+    home: bool,
     bounds: Option<Bounds<Pixels>>,
     enabled: bool,
     drag: Option<TabId>,
@@ -39,7 +41,7 @@ impl Profile {
 }
 struct Resize { divider: Divider, grab: f32, pose: DockLayout }
 impl Default for State {
-    fn default() -> Self { Self { layout: Default::default(), selected: TabId::Chat, bounds: None,
+    fn default() -> Self { Self { layout: Default::default(), selected: TabId::Chat, home: false, bounds: None,
         enabled: false, drag: None, hint: None, resize: None, pending: None, close_epoch: 0, profile: None } }
 }
 impl State {
@@ -51,6 +53,8 @@ impl State {
         xy.iter().all(|v| (0. ..1.).contains(v)).then_some(xy)
     }
     fn shown(&self) -> DockLayout {
+        // Home borrows the Chat editor without altering the restored workspace tree.
+        if self.home { return DockLayout::single(TabId::Chat); }
         if let Some(resize) = &self.resize { return resize.pose.clone(); }
         if self.layout.fits(self.area()) { self.layout.clone() } else { DockLayout::single(self.selected) }
     }
@@ -96,13 +100,18 @@ impl State {
             true
         } else { self.commit(next) }
     }
+    // Clicks and drops share the same measured body, excluding divider strips.
+    fn pane_hit(&self, [x, y]: [f32; 2]) -> Option<(TabId, Rect)> {
+        let area = self.area();
+        self.layout.panels().into_iter()
+            .map(|(tab, slot)| (tab, slot.inset_to_pane(area)))
+            .find(|(_, r)| x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h)
+    }
     fn target(&self, source: TabId, p: Point<Pixels>) -> Option<(DockLayout, Rect, Edge)> {
         let area = self.area();
         if !self.enabled || self.drag != Some(source) || !self.layout.fits(area) { return None; }
         let [x, y] = self.normalized(p)?;
-        let (target, r) = self.layout.panels().into_iter()
-            .map(|(tab, slot)| (tab, slot.inset_to_pane(area)))
-            .find(|(_, r)| x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h)?;
+        let (target, r) = self.pane_hit([x, y])?;
         let edge = Edge::at((x-r.x)/r.w, (y-r.y)/r.h);
         let next = self.layout.preview(source, target, edge, area)?;
         let slot = next.panels().into_iter().find(|(tab, _)| *tab == source)?.1;
@@ -119,6 +128,19 @@ impl State {
     }
 }
 impl DockHandle {
+    pub(crate) fn startup(oneiron: bool) -> Self {
+        let handle = Self::default();
+        handle.set_home(oneiron);
+        handle
+    }
+    pub(crate) fn home(&self) -> bool { self.0.borrow().home }
+    pub(crate) fn set_home(&self, home: bool) {
+        let mut s = self.0.borrow_mut();
+        if s.home == home { return; }
+        s.home = home;
+        s.reset();
+        s.invalidate_close();
+    }
     pub(crate) fn use_profile(&self) {
         let mut s = self.0.borrow_mut();
         if s.profile.is_none() {
@@ -199,11 +221,17 @@ impl DockHandle {
     }
     pub(crate) fn enabled(&self, enabled: bool) {
         let mut s=self.0.borrow_mut();
+        let enabled = enabled && !s.home;
         if !enabled && s.enabled {
             s.reset();
             s.invalidate_close();
         }
         s.enabled=enabled;
+    }
+    pub(crate) fn split_pane_at(&self, position: Point<Pixels>) -> Option<TabId> {
+        let s = self.0.borrow();
+        if !s.enabled || s.home || !s.layout.is_split() || !s.layout.fits(s.area()) { return None; }
+        s.pane_hit(s.normalized(position)?).map(|(tab, _)| tab)
     }
     /// Arm the drag source at press. The topbar owns the original hold and
     /// movement thresholds; call `hover`/`drop_at` only for a qualified drag.
@@ -320,7 +348,7 @@ impl DockHandle {
         match panels.iter().find(|(t,_)| *t==TabId::Chat) {
             Some((_, r)) => (TabId::Chat.title(), (panels.len() > 1).then(|| {
                 let [top, bottom] = r.seam_insets()[1];
-                (s.area()[1] * r.h - top - bottom - crate::dock_view::PANE_HEADER_HEIGHT).max(0.)
+                (s.area()[1] * r.h - top - bottom).max(0.)
             })),
             None=>(s.selected.title(),None),
         }
@@ -452,6 +480,32 @@ mod tests {
         assert_eq!(parse_json(&unframe(&frame)).unwrap(), json!({
             "kind":"request", "id":id, "method":"display.layout.set", "params":{"expected":expected,"next":next}
         }));
+    }
+
+    #[test]
+    fn startup_home_survives_split_restore_without_overwriting_the_workspace() {
+        use TabId::{Chat, Terminal};
+        assert!(!DockHandle::startup(false).home());
+        let handle = DockHandle::startup(true);
+        assert!(handle.home());
+        handle.use_profile();
+        handle.measure(measured(1800.));
+        let mut profile = Dock::default();
+        profile.set("terminal", true);
+        assert!(handle.receive_profile(&ready(&profile)));
+        assert_eq!(handle.projection().panels(), DockLayout::single(Chat).panels());
+        assert!(!handle.pane_visible(Terminal));
+        handle.set_home(false);
+        assert!(handle.pane_visible(Chat) && handle.pane_visible(Terminal));
+        let split = handle.projection();
+        let reopened = DockHandle::startup(true);
+        reopened.use_profile();
+        reopened.measure(measured(1800.));
+        reopened.restore(split.clone());
+        assert!(reopened.home() && reopened.projection().dividers().is_empty());
+        reopened.set_home(false);
+        assert_eq!(reopened.projection(), split);
+        assert!(reopened.take_commit().is_none() && handle.take_profile_edit().is_none());
     }
 
     #[test]
@@ -658,7 +712,7 @@ mod tests {
         d.measure(measured(1050.)); assert!(!d.drop_at(TabId::Memory,at));
         d.begin(TabId::Memory); assert!(d.drop_at(TabId::Memory,at)); assert_eq!(d.projection().panels().len(), 2);
         assert!(d.take_commit().is_some()); assert!(d.take_commit().is_none());
-        assert_eq!(d.chat_context(),("对话",Some(768.)));
+        assert_eq!(d.chat_context(),("对话",Some(800.)));
         assert!(!d.begin_resize(1,point(px(951.),px(450.))));
         assert!(d.begin_resize(1,point(px(949.5),px(450.))));
         d.cancel_resize();
@@ -697,7 +751,7 @@ mod tests {
 
         let three = two.preview(Status, Chat, Edge::Bottom, area).unwrap();
         d.restore(three);
-        assert_eq!(d.chat_context(), (Chat.title(), Some(400. - 7. - crate::dock_view::PANE_HEADER_HEIGHT)));
+        assert_eq!(d.chat_context(), (Chat.title(), Some(400. - 7.)));
         assert!(!d.begin_resize(2, point(px(1010.), px(491.))));
         assert!(!d.begin_resize(2, point(px(700.), px(500.))));
         assert!(d.begin_resize(2, point(px(1008.5), px(498.5))));

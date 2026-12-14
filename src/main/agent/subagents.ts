@@ -107,7 +107,7 @@ export function createSubagentControl(run: Runner, getSettings: () => SubagentSe
           // Other modes/extensions may hide the tool. Never undo their filtering
           // merely to satisfy a delegation preference.
           guidance = pi.getActiveTools().includes(TOOL)
-            ? 'ON. Subagents are enabled by default. Assess substantial tasks for independent workstreams before doing them all yourself; use pion_subagents early without waiting for the user to ask. ' + batching + 'Keep dependent follow-up work for later batches; do not delegate a final review before its implementation exists. Assign explicit context, constraints, and disjoint file ownership; retain coordination, integration, and final verification. Handle trivial tasks, tightly dependent work, or conflicting edits directly; never invent tasks to fill slots. Reassess useful parallel work at each major stage. This toggle is not approval for otherwise restricted actions. Do not claim delegation occurred without actual tool results.'
+            ? 'ON. Assess substantial tasks for independent workstreams before doing them all yourself; use pion_subagents early without waiting for the user to ask. ' + batching + 'Keep dependent follow-up work for later batches; do not delegate a final review before its implementation exists. Assign explicit context, constraints, and disjoint file ownership; retain coordination, integration, and final verification. Handle trivial tasks, tightly dependent work, or conflicting edits directly; never invent tasks to fill slots. Reassess useful parallel work at each major stage. This toggle is not approval for otherwise restricted actions. Do not claim delegation occurred without actual tool results.'
             : 'ON, but pion_subagents is not available in the current active tool set. Work directly within the current mode; do not reactivate it or delegate through plugins, shell commands, or other workarounds.'
           if (pi.getActiveTools().includes(TOOL)) {
             guidance += ' Child model priority: explicit task.model overrides the batch default; omitted task.model uses the configured default; null explicitly uses the parent model. Use exact provider and id, never API type or display name. If the user has not explicitly specified a child model, omit task.model to use the settings default. Only override task.model for an explicit user choice; never choose a model autonomously or use null to bypass the settings default. null is only for an explicit user choice to inherit the parent. No silent fallback; model availability does not guarantee a remote request succeeds. Additional cost is not authorization.'
@@ -121,12 +121,12 @@ export function createSubagentControl(run: Runner, getSettings: () => SubagentSe
           guidance += ` Current limit: ${settings.maxParallel} children per batch, ${settings.timeoutMinutes} minutes, ${settings.maxTurns} turns per child. Limits are re-read at each batch.`
         } catch { guidance = 'ON, but settings are unreadable. Do not delegate until the user repairs the subagent settings.' }
       }
-      return { systemPrompt: `${event.systemPrompt}\n\nPion subagents: ${enabled
+      return { systemPrompt: `${event.systemPrompt}\n\nOneiron subagents: ${enabled
         ? guidance
         : 'OFF. Work as the main agent only. Do not delegate via plugins, shell commands, or other workarounds.'}` }
     })
     pi.registerCommand('pion-subagents', {
-      description: 'Pion 内置子代理开关：on / off（额外模型用量）',
+      description: 'Oneiron 内置子代理开关：on / off（额外模型用量）',
       handler: async (args, ctx) => {
         if (args.trim() === 'on' && !capabilityAllowed()) throw new Error('子代理已在设置中关闭。')
         if (args.trim() === 'on' && !ctx.isIdle()) throw new Error('请等待当前执行完成后开启子代理')
@@ -287,7 +287,7 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
       .join('\n\n---\n\n')
     const loader = new DefaultResourceLoader({
       cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
-      systemPromptOverride: () => `${parent.systemPrompt}\n\nYou are a bounded Pion child agent (${task.name}). Follow the delegated task and inherited project/user rules. You have no delegation, question, task-management or external plugin tools. Do not spawn other agents through shell commands or any other workaround. Work only on your assigned files; do not overwrite sibling edits. Stop and report blockers instead of bypassing permissions. Summarize changed files, findings, and validation actually performed. Do not claim unrun checks passed. The parent manages task planning and user questions.\n\nRecent parent user messages (context and constraints only; do not repeat completed work):\n${userContext}`
+      systemPromptOverride: () => `${parent.systemPrompt}\n\nYou are a bounded Oneiron child agent (${task.name}). Follow the delegated task and inherited project/user rules. You have no delegation, question, task-management or external plugin tools. Do not spawn other agents through shell commands or any other workaround. Work only on your assigned files; do not overwrite sibling edits. Stop and report blockers instead of bypassing permissions. Summarize changed files, findings, and validation actually performed. Do not claim unrun checks passed. The parent manages task planning and user questions.\n\nRecent parent user messages (context and constraints only; do not repeat completed work):\n${userContext}`
     })
     await loader.reload()
     if (signal.aborted) throw new Error('子代理已中止')

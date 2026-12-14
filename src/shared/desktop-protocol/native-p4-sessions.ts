@@ -39,7 +39,7 @@ export type NativeP4RevertOperation = typeof NATIVE_P4_REVERT_OPERATIONS[number]
 export function isNativeP4RevertOperation(operation: string): operation is NativeP4RevertOperation {
   return (NATIVE_P4_REVERT_OPERATIONS as readonly string[]).includes(operation)
 }
-export const NATIVE_P4_SESSIONS_OPERATIONS = ['snapshot', 'patch', 'forkPoints', 'copy', 'fork', 'rename', 'delete', 'migrate', ...NATIVE_P4_REVERT_OPERATIONS] as const
+export const NATIVE_P4_SESSIONS_OPERATIONS = ['snapshot', 'patch', 'sidebar.patch', 'forkPoints', 'copy', 'fork', 'rename', 'delete', 'migrate', ...NATIVE_P4_REVERT_OPERATIONS] as const
 // `revert` remains a capability name for history controls; never a callable operation.
 export interface NativeP4RevertPrepare {
   entryId: string
@@ -123,6 +123,7 @@ export interface NativeP4SessionsSnapshot {
   destinations?: readonly { cwd: string; title?: string }[]
 }
 export interface NativeP4SessionsPatch { expectedRevision: number; change: SessionOrganizationChange }
+export interface NativeSidebarPatch extends NativeP4SessionsPatch { cwd: string }
 
 function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid sessions arguments')
@@ -132,7 +133,7 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
 }
 
 /** Called with already duplicate-key-checked business args, not a second JSON parser. */
-export function parseNativeP4SessionsArgs(operation: string, args: unknown): NativeP4RevertArgs | NativeP4SessionsPatch | NativeP4SessionMutationArgs {
+export function parseNativeP4SessionsArgs(operation: string, args: unknown): NativeP4RevertArgs | NativeP4SessionsPatch | NativeSidebarPatch | NativeP4SessionMutationArgs {
   const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
   const integer = (v: unknown, min: number): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= min
   const nextDraftRevisionFits = (v: unknown): boolean => typeof v === 'number' && integer(v, 0) && v < Number.MAX_SAFE_INTEGER
@@ -165,6 +166,14 @@ export function parseNativeP4SessionsArgs(operation: string, args: unknown): Nat
       || (optionalLeaf && value.expectedLeafId !== null && !id(value.expectedLeafId))
       || (operation === 'rename' && (!id(value.name) || !value.name.trim() || /[\r\n]/.test(value.name)))) throw new Error('Invalid explicit session mutation intent')
     return value as unknown as NativeP4SessionMutationArgs
+  }
+  if (operation === 'sidebar.patch') {
+    const p = object(args, ['cwd', 'expectedRevision', 'change'])
+    const patch = parseNativeP4SessionsArgs('patch', { expectedRevision: p.expectedRevision, change: p.change }) as NativeP4SessionsPatch
+    if (!id(p.cwd) || !['setFolderCollapsed', 'reorderItems'].includes(patch.change.type)) {
+      throw new Error('Invalid sidebar layout change')
+    }
+    return { ...patch, cwd: p.cwd }
   }
   if (operation !== 'patch') throw new Error('Unsupported native sessions operation')
   const value = object(args, ['expectedRevision', 'change'])

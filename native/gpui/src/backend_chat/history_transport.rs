@@ -29,6 +29,18 @@ async fn drive_reads<P: Future<Output = Reply>, I: Future<Output = Reply>>(
     mut read_page: impl FnMut(Value) -> P, mut read_index: impl FnMut(Value) -> I,
 ) {
     let epoch = response.connection_epoch;
+    let mut response = response;
+    if let Ok(value) = &mut response.result && value["windowPreview"] == true {
+        if let Some(params) = browser.prepare_window_preview(value) {
+            if send.send(HistoryWorkMessage::Context(browser.context_publication())).is_err() { return; }
+            if let Some(wake) = &wake { wake.notify(); }
+            if retired.load(Ordering::Acquire) { return; }
+            let next = read_page(params).await;
+            if retired.load(Ordering::Acquire) { return; }
+            response.result = next.ok().filter(|r| r.connection_epoch == epoch)
+                .map_or_else(|| Err("history page unavailable".into()), |r| r.result);
+        } else { response.result = Err("invalid window preview".into()); }
+    }
     let (mut accepted, mut commit) = browser.receive_work(response, anchor.as_deref());
     if commit.as_ref().is_some_and(|commit| commit.context) {
         if send.send(HistoryWorkMessage::Context(browser.context_publication())).is_err() { return; }

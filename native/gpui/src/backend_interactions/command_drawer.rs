@@ -1,7 +1,7 @@
 //! Slash command options inside the Composer's glass drawer.
 //! InteractionPanel still owns the projection and emits the original workspace intents.
 use super::{*, thinking_slider::SliderPaint};
-use crate::controls::content_glass::{SurfaceLevel, surface};
+use crate::controls::content_glass::selection_card;
 use gpui::{Div, FontWeight, RenderOnce, Rgba, Role};
 
 pub(crate) const RESUME_KEYS: &str = "PionResumeDrawer";
@@ -35,10 +35,35 @@ pub(super) fn model_action_layout<E: Styled>(element: E) -> E {
     element.h(px(28.)).px(px(12.)).rounded(px(8.)).text_size(px(14.)).line_height(px(18.))
 }
 
-fn model_card_lines(label: &str) -> (&str, Option<&str>) {
-    label.split_once('\0').map_or((label, None), |(title, meta)| {
-        (title, Some(crate::backend_models::model_identity(meta)))
-    })
+fn model_card_title(label: &str) -> &str {
+    let Some((title, meta)) = label.split_once('\0') else { return label; };
+    let identity = crate::backend_models::model_identity(meta);
+    let id = identity.split_once('/').map_or(identity, |(_, id)| id);
+    if title == id || title == identity {
+        return id.rsplit('/').next().unwrap_or(id);
+    }
+    // Broker catalogs sometimes include the publisher in the display name.
+    title.split_once(": ").filter(|(_, name)| !name.is_empty()).map_or(title, |(_, name)| name)
+}
+
+pub(super) fn keyboard_ring(palette: NativePalette, selected: bool, gain: f32) -> impl IntoElement + use<> {
+    gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+        let bounds = crate::p4_models::panel_style::projected_icon(bounds);
+        let mark = picker_mark(palette);
+        let mut stroke = |inset: f32, width: f32, color: Rgba| {
+            window.paint_quad(gpui::fill(bounds.dilate(px(-inset)), gpui::rgba(0))
+                .corner_radii(px(MODEL_CARD_RADIUS - inset)).border_widths(px(width)).border_color(color));
+        };
+        if palette != NativePalette::Contrast && gain > 0. {
+            let amber = rgb(pion_native_dev::theme::SIGNAL_ORANGE);
+            for (spread, alpha) in [(4., 0.06), (2.5, 0.12), (1., 0.24)] {
+                stroke(-spread, 2. * spread + 1., amber.opacity(alpha * gain));
+            }
+        }
+        let contrast = palette == NativePalette::Contrast;
+        let core = if contrast { rgb(0xffffff) } else { mark.blend(rgb(0xffecd0).opacity(0.55 * gain)) };
+        stroke(0., 1. + gain, core.opacity(if contrast && selected { 1. } else { gain }));
+    }).absolute().inset_0()
 }
 
 pub(super) fn model_accessibility_label(label: &str) -> SharedString {
@@ -46,19 +71,14 @@ pub(super) fn model_accessibility_label(label: &str) -> SharedString {
 }
 
 pub(super) fn model_card_content(label: &str, palette: NativePalette, current: bool) -> Div {
-    let (title, identity) = model_card_lines(label);
-    let (provider, id) = identity.and_then(|s| s.split_once('/')).unwrap_or(("", identity.unwrap_or("")));
+    let title = model_card_title(label);
     let accent = if palette == NativePalette::Contrast || palette.is_light() { picker_mark(palette) }
         else { rgb(pion_native_dev::theme::SIGNAL_ORANGE) };
-    let detail = || div().w_full().truncate().text_size(px(12.)).line_height(px(16.)).text_color(picker_muted(palette));
-    div().size_full().min_w_0().flex().flex_col().justify_between().py(px(10.)).text_left().overflow_hidden()
-        .child(div().w_full().flex().items_center().gap(px(4.))
-            .child(detail().flex_1().min_w_0().child(provider.to_owned()))
-            .when(current, |row| row.child(div().flex_none().text_size(px(12.)).line_height(px(16.))
-                .font_weight(FontWeight::SEMIBOLD).text_color(accent).child("✓ 当前"))))
-        .child(div().w_full().whitespace_normal().line_clamp(3).text_size(px(15.)).line_height(px(19.))
+    div().size_full().min_w_0().flex().flex_col().justify_center().gap(px(5.)).py(px(6.)).text_left().overflow_hidden()
+        .child(div().w_full().whitespace_normal().line_clamp(3).text_size(px(19.)).line_height(px(22.))
             .font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
-        .child(detail().child(id.to_owned()))
+        .when(current, |card| card.child(div().text_size(px(12.)).line_height(px(15.))
+            .font_weight(FontWeight::SEMIBOLD).text_color(accent).child("✓ 当前")))
 }
 
 pub(super) fn matches_query(label: &str, query: &str) -> bool {
@@ -73,10 +93,11 @@ fn model_keywords_match_across_identity_and_display_name() {
     let label = "海风 · Plus\0demo-provider/demo-id · api-a";
     assert!(matches_query(label, "demo-provider demo-id 海风 plus"));
     assert!(!matches_query(label, "demo-id missing"));
-    assert_eq!(model_card_lines(label), ("海风 · Plus", Some("demo-provider/demo-id")));
-    assert_eq!(model_card_lines("Local"), ("Local", None));
-    assert_eq!(model_accessibility_label(label).as_ref(), "海风 · Plus · demo-provider/demo-id · api-a");
-    assert!(matches_query("xHigh", "high"));
+    assert_eq!(model_card_title(label), "海风 · Plus");
+    assert_eq!(model_card_title("mini\0provider/mini"), "mini");
+    assert_eq!(model_card_title("Anthropic: Claude Fable Latest\0router/anthropic/claude"), "Claude Fable Latest");
+    assert_eq!(model_card_title("anthropic/claude\0router/anthropic/claude"), "claude");
+    assert_eq!(model_card_title("Local"), "Local");
 }
 
 #[derive(IntoElement)]
@@ -145,13 +166,13 @@ pub(super) struct Body {
 pub(super) type ModelCards = Rc<[(WorkspaceAction, SharedString)]>;
 
 pub(super) fn model_band(cards: ModelCards,
-    mut build: impl FnMut(&[(WorkspaceAction, SharedString)], &mut Window, &mut App) -> Vec<AnyElement> + 'static,
+    mut build: impl FnMut(&[(WorkspaceAction, SharedString)], crate::controls::RowGrid, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
 ) -> impl IntoElement {
-    crate::controls::RowBand::squares(cards.len(), MODEL_CARD_SIDE, MODEL_CARD_GAP, move |visible, _row, window, cx| {
-        let children = build(&cards[visible.clone()], window, cx);
+    crate::controls::RowBand::squares(cards.len(), MODEL_CARD_SIDE, MODEL_CARD_GAP, move |visible, grid, window, cx| {
+        let children = build(&cards[visible.clone()], grid, window, cx);
         #[cfg(all(test, target_os = "linux"))]
         for i in visible.take(children.len()) {
-            super::picker_motion::headless_tests::record_model_layout(cards[i].0, _row(i), cx);
+            super::picker_motion::headless_tests::record_model_layout(cards[i].0, grid.bounds(i), cx);
         }
         children
     })
@@ -179,7 +200,7 @@ impl PickerCopy {
     pub(super) fn render(&self, palette: NativePalette) -> Div {
         // The outgoing pose keeps its finite glass but has no Button, focus,
         // SliderState or mutation handler. Only the destination delivers input.
-        let choices = model_band(self.cards.clone(), move |rows, _, _| {
+        let choices = model_band(self.cards.clone(), move |rows, _, _, _| {
             rows.iter().map(|(action, label)| model_card(label, palette,
                 matches!(action, WorkspaceAction::Model(_, ModelAction::Current(_)))).into_any_element()).collect()
         }).into_any_element();
@@ -195,6 +216,10 @@ impl PickerCopy {
     }
 }
 
+pub(super) fn model_glass(lift: f32) -> impl IntoElement + use<> {
+    selection_card(MODEL_CARD_RADIUS, lift, true)
+}
+
 fn model_card(label: &str, palette: NativePalette, current: bool) -> Div {
     let c = palette.colors();
     let contrast = palette == NativePalette::Contrast;
@@ -203,7 +228,7 @@ fn model_card(label: &str, palette: NativePalette, current: bool) -> Div {
         .text_color(picker_ink(palette))
         .child(model_card_content(label, palette, current));
     div().relative().size_full().min_w_0()
-        .when(!contrast, |row| row.child(surface(SurfaceLevel::Raised, MODEL_CARD_RADIUS)))
+        .when(!contrast, |row| row.child(model_glass(0.)))
         .child(face)
 }
 
@@ -235,7 +260,7 @@ impl Body {
                 self.warning = Some(warning);
                 self.mode_actions.push(button);
             }
-            WorkspaceAction::ConfirmSlashMode(..) | WorkspaceAction::CancelSlashMode(..) => self.mode_actions.push(button),
+
             WorkspaceAction::Resume(_, ResumeAction::Choose(_)) => self.resume_rows.push(button),
             WorkspaceAction::Resume(_, ResumeAction::Cancel) => self.resume_cancel = Some(button),
             _ => unreachable!("only projected command actions belong in the command drawer"),
@@ -259,14 +284,14 @@ impl Body {
                 .child(div().child("历史读取失败"))
                 .child(row(history_recovery)));
         }
+        if !mode_actions.is_empty() {
+            body = body.child(div().id("backend-slash-mode-confirmation").min_w_0().flex().flex_col().gap_1()
+                .child(heading(warning.unwrap_or("确认执行").into()).whitespace_normal()).child(row(mode_actions)));
+        }
         if let Some(choices) = choices {
             let active = picker(controls.model_label.as_deref().unwrap_or("模型与思考等级"), palette,
                 choices, model_actions, slider).id("backend-model-picker").key_context(MODEL_KEYS);
             body = body.child(presentation.render(active.into_any_element(), palette, !interactive));
-        }
-        if !mode_actions.is_empty() {
-            body = body.child(div().id("backend-slash-mode-confirmation").min_w_0().flex().flex_col().gap_1()
-                .child(heading(warning.unwrap_or("确认模式切换").into()).whitespace_normal()).child(row(mode_actions)));
         }
         if let Some(label) = &controls.resume_label {
             body = body.child(div().id("backend-resume-picker").key_context(RESUME_KEYS)

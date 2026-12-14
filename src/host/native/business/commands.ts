@@ -105,7 +105,7 @@ export async function executeNativeP4ComposerCommand(ports: NativeP4CommandsPort
   if (!parsed) return null
   context.assertCurrent()
   if (requiresDesktopConfirmation(parsed.name, parsed.argument)) return unavailable()
-  let lease = parsed.name === 'changelog' || NAVIGATION[parsed.name] ? null : ports.captureExisting(context)
+  let lease = parsed.name === 'changelog' || parsed.name === 'keyword' || NAVIGATION[parsed.name] ? null : ports.captureExisting(context)
   // A real Send is the explicit preparation intent. Pure local/status commands
   // remain cache-only; unknown resources never prepare or connect a backend.
   if (!lease && ['session', 'name', 'compact', 'export'].includes(parsed.name) && ports.prepareExisting) {
@@ -156,6 +156,9 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
       if (parsed.name === 'copy' && ports.clipboardAvailable === false) return { status: 'unsupported', text: '当前宿主未提供系统剪贴板端口。' }
       if (entry.availability === 'unsupported') return { status: 'unsupported', text: `/${entry.name} 原生入口待接入；原草稿与附件保留。` }
       if (/[\r\n\u2028\u2029\0]/.test(args.rawSlash!)) return unavailable()
+      // The mounted transcript owns search and navigation. A direct directory
+      // invocation can show usage, without inspecting a session or echoing the query.
+      if (parsed.name === 'keyword') return display(entry.description)
       if (isPiRuntimeCommand(parsed.name) || parsed.name === 'import') {
         const { name, argument } = parsed
         if (['reload', 'share'].includes(name) && argument) return unavailable()
@@ -193,7 +196,7 @@ export function createNativeP4CommandsDomain(ports: NativeP4CommandsPorts): Omit
             ...(['login', 'logout'].includes(parsed.name) ? { authIntent: parsed.name as 'login' | 'logout' } : {}) } }
       }
       if (parsed.name === 'help') return { ...display('选择目录项、输入参数，再点击执行。'), commands: catalog() }
-      if (parsed.name === 'credits') return display('Pion · MIT License。第三方依赖、字体和素材遵循各自许可；完整发行许可门继续保留。')
+      if (parsed.name === 'credits') return display('Oneiron · MIT License。第三方依赖、字体和素材遵循各自许可；完整发行许可门继续保留。')
       if (parsed.name === 'changelog') {
         if (!ports.readChangelog || !context.target || args.scope) return unavailable()
         const value = await track(ports.readChangelog({ ...context, assertCurrent: check }))

@@ -73,7 +73,7 @@ export class NativeNotificationService {
   permission(request: ToolPermissionRequest, context: NotificationSessionContext = {}): Promise<void> {
     const notice = formatToolPermissionNotification(request, context)
     // The Electron formatter's activation hint requires a click bridge absent here.
-    notice.body = notice.body.replace(/\n点击返回 Pion 确认$/, '')
+    notice.body = notice.body.replace(/\n点击返回 Oneiron 确认$/, '')
     return this.dispatch(notice, () => {
       this.options.assertRequestCurrent?.(request, context)
       if (request.timeoutAt !== null && (!Number.isFinite(request.timeoutAt) || request.timeoutAt <= Date.now())) throw new Error(SAFE_ERROR)
@@ -92,7 +92,7 @@ export class NativeNotificationService {
         this.check(assertSource)
       } catch { throw new Error(SAFE_ERROR) }
       try {
-        await this.run(['--app-name=Pion', '--', escapePango(notice.title), escapePango(notice.body)])
+        await this.run(['--app-name=Oneiron', '--', escapePango(notice.title), escapePango(notice.body)])
         this.check(assertSource)
         this.lastDelivery = 'submitted'
       } catch {

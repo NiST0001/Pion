@@ -298,7 +298,9 @@ impl GlassCrop {
         let hit = |bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
             self.intersects(bounds.intersect(&mask))
         };
-        let glyph = |bounds: Bounds<ScaledPixels>, mask, transform, tile: gpui::AtlasTile| {
+        let projections = crate::projected_text::Projections::read(&scene.quads);
+        let glyph = |order, bounds: Bounds<ScaledPixels>, mask, transform, tile: gpui::AtlasTile| {
+            let (bounds, mask) = projections.geometry(order, bounds, mask);
             if title_glow || transform != TransformationMatrix::unit() { return self.intersects(mask); }
             // The bounded outline plus half a bilinear texel can enter the crop.
             let fringe = 0.5 * (bounds.size.width.0 / tile.bounds.size.width.0.max(1) as f32)
@@ -318,14 +320,15 @@ impl GlassCrop {
                 !p.vertices.is_empty() && !p.color.is_transparent() && self.intersects(p.clipped_bounds())
             }),
             PrimitiveBatch::Underlines(r) => scene.underlines[r].iter().any(|p| {
-                p.color.a > 0. && hit(p.bounds, p.content_mask.bounds)
+                let (bounds, mask) = projections.geometry(p.order, p.bounds, p.content_mask.bounds);
+                p.color.a > 0. && hit(bounds, mask)
             }),
             // Transform and outline/title extension can exceed sprite bounds.
             PrimitiveBatch::MonochromeSprites { range, .. } => scene.monochrome_sprites[range].iter().any(|p| {
-                p.color.a > 0. && glyph(p.bounds, p.content_mask.bounds, p.transformation, p.tile)
+                p.color.a > 0. && glyph(p.order, p.bounds, p.content_mask.bounds, p.transformation, p.tile)
             }),
             PrimitiveBatch::SubpixelSprites { range, .. } => scene.subpixel_sprites[range].iter().any(|p| {
-                p.color.a > 0. && glyph(p.bounds, p.content_mask.bounds, p.transformation, p.tile)
+                p.color.a > 0. && glyph(p.order, p.bounds, p.content_mask.bounds, p.transformation, p.tile)
             }),
             PrimitiveBatch::PolychromeSprites { range, .. } => scene.polychrome_sprites[range].iter().any(|p| {
                 p.opacity > 0. && hit(p.bounds, p.content_mask.bounds)
@@ -762,8 +765,9 @@ pub(crate) mod tests {
         assert_eq!(whole.rect(), [0, 0, 50, 50]);
         let narrow = Bounds::new(popup.origin, size(popup.size.width - px(1.), popup.size.height));
         assert!(!crop.covers(&quad(marker(popup, 1.25, FOREGROUND_END), narrow)), "a genuinely missing receiver strip still rejects the span");
-        let oversized = Bounds::new(point(px(1.), px(1.)), size(px(1025.), px(1025.)));
-        assert!(GlassCrop::geometry(oversized, 1., [1200, 1200], false, 3102).is_none());
+        // The former 16 MiB software cap no longer clips popup donors.
+        let large = Bounds::new(point(px(1.), px(1.)), size(px(1025.), px(1025.)));
+        assert_eq!(GlassCrop::geometry(large, 1., [1200, 1200], false, 3102).unwrap().rect(), [1, 1, 1025, 1025]);
     }
 
     #[test]

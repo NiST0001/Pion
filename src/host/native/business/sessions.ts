@@ -9,7 +9,7 @@ import {
   isNativeP4SessionMutation, isNativeP4RevertOperation, NATIVE_P4_SESSION_MUTATIONS,
   type NativeP4RevertArgs, type NativeP4RevertReceipt,
   type NativeP4SessionMutation, type NativeP4SessionMutationArgs, type NativeP4SessionMutationReceipt,
-  type NativeP4SessionForkPoints, type NativeP4SessionRow, type NativeP4SessionsPatch, type NativeP4SessionsSnapshot
+  type NativeSidebarPatch, type NativeP4SessionForkPoints, type NativeP4SessionRow, type NativeP4SessionsPatch, type NativeP4SessionsSnapshot
 } from '../../../shared/desktop-protocol/native-p4-sessions'
 import type { NativeBusinessContext, NativeBusinessDomain } from './types'
 import type { createNativeSessionRewind } from './session-rewind'
@@ -50,6 +50,7 @@ export interface NativeP4SessionsPorts {
   rewind?: ReturnType<typeof createNativeSessionRewind>
   /** Registered ProjectStore/Git worktrees only; never a text-path input. */
   listDestinations?(assertCurrent: () => void): Promise<readonly { cwd: string; title?: string }[]>
+  captureWorktree?(cwd: string, assertCurrent: () => void): Promise<() => void>
 }
 const fileResults = new WeakSet<object>()
 /** Selected file outcomes may cross a retired selection as facts only.
@@ -123,6 +124,24 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
       const work = async (): Promise<NativeP4SessionsSnapshot | NativeP4SessionMutationReceipt | NativeP4SessionForkPoints | NativeP4RevertReceipt> => {
         assertCurrent()
         const target = context.target
+        if (operation === 'sidebar.patch') {
+          const { cwd, expectedRevision, change } = args as NativeSidebarPatch
+          if (target || !exactPath(cwd)) throw new Error('Expected sidebar directory')
+          const organization = validateSessionOrganization(await ports.organization.get())
+          assertCurrent()
+          if (organization.revision !== expectedRevision) throw new Error('Organization changed; refresh before saving')
+          let guard = assertCurrent
+          let rows: NativeP4SessionRow[] = []
+          if (change.type === 'reorderItems') {
+            if (!ports.captureWorktree) throw new Error('Sidebar worktree unavailable')
+            guard = await ports.captureWorktree(cwd, assertCurrent)
+            rows = rowsFor(cwd, await ports.listSessions(cwd))
+          }
+          scopedChange(change, organization, cwd, rows)
+          guard()
+          const next = validateSessionOrganization(await ports.organization.update(change, guard, expectedRevision))
+          return snapshot(cwd, next, [])
+        }
         if (!target || !exactPath(target.cwd)
           || (target.sessionPath !== null && !exactPath(target.sessionPath))) throw new Error('Explicit native session scope required')
         if (isNativeP4RevertOperation(operation)) {

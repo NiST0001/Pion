@@ -60,7 +60,7 @@ function ownedRuntime(activeTools: string[] = ['read', 'write']) {
     event: (name: string) => handlers.get(name)!({}, ctx) }
 }
 
-describe('Pion native plan mode', () => {
+describe('Oneiron native plan mode', () => {
   it.each([{ subset: [] }, { subset: ['read', 'write'] }])('reapplies failed entry/exit on explicit retry, preserving subset $subset', async ({ subset }) => {
     const h = ownedRuntime(subset)
     await h.event('session_start')
@@ -201,7 +201,7 @@ describe('Pion native plan mode', () => {
     h.registered.push({ name, sourceInfo: { source: 'builtin' }, exposure: 'deferred', annotations: { readOnlyHint: true } })
     h.setTools(['read', name])
     const prompt = await h.event('before_agent_start', { systemPrompt: 'base' })
-    expect(prompt).toMatchObject({ systemPrompt: expect.stringContaining('[PION PLAN MODE]') })
+    expect(prompt).toMatchObject({ systemPrompt: expect.stringContaining('[ONEIRON PLAN MODE]') })
     expect(h.tools()).toEqual(['read', 'pion_ask_user'])
     h.setTools(['read', name]) // race with automatic server activation after prompt
     expect(await h.event('tool_call', { toolName: name, toolCallId: 'parent/1', parentToolCallId: 'parent', input: {} })).toMatchObject({ block: true })

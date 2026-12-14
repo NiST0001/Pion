@@ -13,18 +13,19 @@ mod model;
 mod oneiron;
 pub(crate) use oneiron::OneironNav;
 pub use model::TabId;
+pub(crate) use model::{HOLD, SLOP_SQUARED};
 use model::{Gesture, Order, Release, TABS, Target, index};
-use crate::dock_host::{DockHandle, PROFILE_PANES};
-
-const PROFILE_TABS: [TabId; 6] = [TABS[0], TABS[1], TABS[2], PROFILE_PANES[0], PROFILE_PANES[1], PROFILE_PANES[2]];
+use crate::dock_host::DockHandle;
+use crate::workspace_dock::ALL_TABS as PROFILE_TABS;
 
 type ProfileOrder = [TabId; PROFILE_TABS.len()];
 
-fn profile_step(order: ProfileOrder, tab: TabId, backwards: bool) -> TabId {
-    model::step(order, tab, backwards)
+fn profile_step(order: impl AsRef<[TabId]>, tab: TabId, backwards: bool) -> TabId {
+    model::step(order.as_ref(), tab, backwards)
 }
 
-fn profile_key(order: ProfileOrder, tab: TabId, key: &str, control: bool) -> Option<TabId> {
+fn profile_key(order: impl AsRef<[TabId]>, tab: TabId, key: &str, control: bool) -> Option<TabId> {
+    let order = order.as_ref();
     match (control, key.as_bytes()) {
         (true, [digit @ b'1'..=b'9']) => order.get(usize::from(digit - b'1')).copied(),
         (false, b"left") => Some(profile_step(order, tab, true)),
@@ -305,7 +306,7 @@ impl TopbarView {
             cx.observe_window_bounds(window, |this: &mut Self, window, cx| {
                 this.rollback(window, cx);
                 if this.dock.profile() {
-                    this.tab_scroll.scroll_to_item(index(this.profile_order, this.selected));
+                    this.reveal_tab(this.selected);
                     cx.notify();
                 } else if this.window_chrome.is_some() { cx.notify(); }
             }),
@@ -323,7 +324,7 @@ impl TopbarView {
                     // Pointer focus must not scroll a partly clipped source out
                     // from under an armed press. Selection can reveal it on release.
                     if this.gesture.is_none() {
-                        this.tab_scroll.scroll_to_item(index(this.profile_order, id));
+                        this.reveal_tab(id);
                         cx.notify();
                     }
                 }));
@@ -409,39 +410,59 @@ impl TopbarView {
 
     fn style_chrome_button(&mut self, i: usize, button: Button, enabled: bool,
         palette: crate::theme::NativePalette, window: &Window, cx: &mut Context<Self>,
-    ) -> Button {
+    ) -> crate::p4_models::panel_style::Projected<Button> {
         let colors = palette.colors();
         let immediate = self.forced || self.reduced_motion;
         let fade = &mut self.chrome_hover[i];
         if !enabled || immediate { *fade = ScalarTransition::default(); }
         // Keep the chrome out of Tab traversal. The existing chords, WM close
         // action and /quit provide independent keyboard paths.
+        let now = self.started.elapsed().as_secs_f64();
+        let lift = fade.sample(now);
+        if fade.active(now) { window.request_animation_frame(); }
         let button = button.focusable(false).px(px(0.)).disabled(!enabled)
-            .when(!self.forced, |b| b.relative().border_0().child(crate::controls::content_glass::surface(
-                crate::controls::content_glass::SurfaceLevel::Raised, 6.)));
+            .when(!self.forced, |b| b.relative().border_0().child(crate::controls::content_glass::floating(6., lift, false)));
+        let button = crate::p4_models::panel_style::Projected(button);
         if !enabled {
             button.opacity(0.6)
         } else if immediate {
             let forced = self.forced;
             button.cursor_pointer().hover(move |style| {
-                let style = if forced { style.bg(rgb(colors.raised)) } else { style.bg(gpui::rgba(0xe9e2d930)) };
+                let style = if forced { style.bg(rgb(colors.raised)) } else { style.underline() };
                 if forced { style.border_color(rgb(colors.accent)) } else { style }
             })
         } else {
-            let now = self.started.elapsed().as_secs_f64();
-            let mut highlight = rgb(0xe9e2d9);
-            highlight.a = fade.sample(now) * 0.20;
-            if fade.active(now) { window.request_animation_frame(); }
-            button.cursor_pointer().bg(highlight)
+            button.cursor_pointer()
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     let now = this.started.elapsed().as_secs_f64();
-                    this.chrome_hover[i].retarget(now, if *hovered { 1. } else { 0. }, if *hovered { 0.160 } else { 0.220 });
+                    this.chrome_hover[i].retarget(now, if *hovered { 1. } else { 0. }, if *hovered { 0.160 } else { 0.085 });
                     cx.notify();
                 }))
         }
     }
 
     pub(crate) fn selected_tab(&self) -> TabId { self.selected }
+
+    fn tab_order(&self) -> &[TabId] {
+        if self.dock.profile() { &self.profile_order } else { &self.order }
+    }
+
+    // The stored order still owns docking and drag slots. Only the strip
+    // projects Memory as the first child immediately after the Agent link.
+    fn visible_tabs(&self) -> Vec<TabId> {
+        let mut tabs = self.tab_order().to_vec();
+        if self.oneiron.enabled {
+            tabs.retain(|&id| id != TabId::Memory);
+            if self.oneiron.memory_open { tabs.insert(0, TabId::Memory); }
+        }
+        tabs
+    }
+
+    fn reveal_tab(&self, tab: TabId) {
+        if let Some(slot) = self.visible_tabs().iter().position(|&id| id == tab) {
+            self.tab_scroll.scroll_to_item(slot);
+        }
+    }
 
     pub(crate) fn selected_slot(&self) -> usize {
         if self.dock.profile() { index(self.display_order(self.profile_order), self.selected) }
@@ -565,11 +586,7 @@ impl TopbarView {
             return true;
         }
         // The committed strip order wins over any transient drag preview.
-        let tab = if self.dock.profile() {
-            model::shortcut(self.profile_order, self.selected, key, mods.control, mods.shift)
-        } else {
-            model::shortcut(self.order, self.selected, key, mods.control, mods.shift)
-        };
+        let tab = model::shortcut(self.visible_tabs(), self.selected, key, mods.control, mods.shift);
         let Some(tab) = tab else { return false; };
         self.rollback(window, cx);
         self.request_navigation(OneironNav::Tab(tab), window, cx);
@@ -579,6 +596,14 @@ impl TopbarView {
     pub(crate) fn select(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.rollback(window, cx);
         if self.selected != tab { self.publish_selection(tab, window, cx); }
+    }
+
+    // Follow the pane without routing through a tab click: the pressed control
+    // keeps its focus, and a Bot conversation keeps its current route.
+    pub(crate) fn activate_pane_at(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.dock.split_pane_at(position) {
+            self.select(tab, window, cx);
+        }
     }
 
     /// Focus only after Root has accepted the destination. Selecting a
@@ -597,7 +622,8 @@ impl TopbarView {
         let mods = event.keystroke.modifiers;
         if event.prefer_character_input || mods.modified() || mods.shift || mods.function { return; }
         let key = event.keystroke.key.as_str();
-        let order: &[TabId] = if self.dock.profile() { &self.profile_order } else { &self.order };
+        let tabs = self.visible_tabs();
+        let order = tabs.as_slice();
         // Tab cycles workspace destinations. Left/Right can still reach the
         // real route buttons, which activate with their normal Enter/Space.
         let (nav, focus_only) = if let Some(slot) = order.iter().position(|&tab| self.focus[index(PROFILE_TABS, tab)].is_focused(window)) {
@@ -605,7 +631,7 @@ impl TopbarView {
                 "left" if slot == 0 && self.oneiron.enabled => (OneironNav::Bot, true),
                 "right" if slot + 1 == order.len() => (OneironNav::Settings, true),
                 _ if self.dock.profile() => {
-                    let Some(tab) = profile_key(self.profile_order, order[slot], key, false) else { return; };
+                    let Some(tab) = profile_key(order, order[slot], key, false) else { return; };
                     (OneironNav::Tab(tab), false)
                 }
                 "right" => (OneironNav::Tab(order[slot + 1]), false),
@@ -616,8 +642,12 @@ impl TopbarView {
             let nav = match (self.oneiron.enabled, key) {
                 (true, "right") if self.nav_focus[0].is_focused(window) => OneironNav::Bot,
                 (true, "left") if self.nav_focus[1].is_focused(window) => OneironNav::Home,
-                (true, "right") if self.nav_focus[1].is_focused(window) => OneironNav::Tab(order[0]),
-                (_, "left") if self.nav_focus[2].is_focused(window) => OneironNav::Tab(order[order.len() - 1]),
+                (true, "right") if self.nav_focus[1].is_focused(window) => order.first().copied().map_or(OneironNav::Settings, OneironNav::Tab),
+                (_, "left") if self.nav_focus[2].is_focused(window) => match order.last() {
+                    Some(&tab) => OneironNav::Tab(tab),
+                    None if self.oneiron.enabled => OneironNav::Bot,
+                    None => return,
+                },
                 _ => return,
             };
             (nav, true)
@@ -639,8 +669,7 @@ impl TopbarView {
     fn publish_selection(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = tab;
         if self.dock.profile() || self.oneiron.enabled {
-            let slot = if self.dock.profile() { index(self.profile_order, tab) } else { index(self.order, tab) };
-            self.tab_scroll.scroll_to_item(slot);
+            self.reveal_tab(tab);
             // On overflow, scroll and the selection marker appear together.
             self.layout_changed |= self.tab_scroll.max_offset().x > px(0.);
         }
@@ -987,8 +1016,24 @@ impl Render for TopbarView {
                 diagnostic_order = self.display_order(self.order);
                 &diagnostic_order
             };
+            let memory_open = self.oneiron.memory_open;
+            let memory = if !oneiron { 1. } else if forced || self.reduced_motion || !visible {
+                let target = if memory_open { 1. } else { 0. };
+                self.oneiron.memory_slide = ScalarTransition::new(target);
+                target
+            } else {
+                if self.oneiron.memory_slide.active(now) { window.request_animation_frame(); }
+                self.oneiron.memory_slide.sample(now)
+            };
+            self.oneiron.memory_shown = memory;
+            if oneiron && !memory_open {
+                let i = index(PROFILE_TABS, TabId::Memory);
+                self.tab_hover[i] = ScalarTransition::default();
+                self.tab_hover_displayed[i] = 0.;
+            }
+            let pitch = if compact { 82. } else { 100. };
             let mut tabs = div().id("workspace-tabs").flex().flex_1().min_w_0().h_full()
-                .when(oneiron, |row| row.max_w(px(order.len() as f32 * if compact { 82. } else { 100. })))
+                .when(oneiron, |row| row.max_w(px((order.len() - 1) as f32 * pitch + pitch * memory)))
                 .when(profile || oneiron, |row| row.role(Role::TabList).aria_label("工作区页签")
                     .overflow_x_scroll().track_scroll(&self.tab_scroll));
             let gesture = self.gesture.as_ref().filter(|_| self.valid_gesture(window)).map(|(g, _)| g);
@@ -1014,12 +1059,21 @@ impl Render for TopbarView {
             let position = if dragging.is_some() || self.layout_changed { selected_index as f32 } else { self.position };
             let count = order.len();
             let slots = Rc::new(RefCell::new([Bounds::default(); PROFILE_TABS.len()]));
-            for (i, &id) in order.iter().enumerate() {
+            let mut visual: Vec<_> = order.iter().copied().enumerate().collect();
+            if oneiron {
+                visual.retain(|&(_, id)| id != TabId::Memory || memory > 0.);
+                visual.sort_by_key(|&(_, id)| id != TabId::Memory);
+            }
+            let last = visual.last().map(|&(i, _)| i);
+            for (i, id) in visual {
+                let child = oneiron && id == TabId::Memory;
+                let enabled = enabled && (!child || memory_open);
+                let hover_feedback = hover_feedback && enabled;
                 let state = self.shared.clone();
                 let measured = self.measured.clone();
                 let slots = slots.clone();
                 let current = id == self.selected;
-                let selected = !settings && current && (!oneiron
+                let selected = !settings && current && (!child || memory_open) && (!oneiron
                     || (!self.oneiron.home && (id != TabId::Chat || !self.oneiron.bots)));
                 let identity = index(PROFILE_TABS, id);
                 let (selection, selected_bar) = oneiron.then(|| self.oneiron_indicator(4 + identity, selected, 16., now, window))
@@ -1042,7 +1096,7 @@ impl Render for TopbarView {
                     });
                 let lamp_slot = canvas(move |bounds, window, _| {
                     let mut slots = slots.borrow_mut();
-                    slots[i] = bounds;
+                    slots[i] = if child && !memory_open { Bounds::default() } else { bounds };
                     let mut state = state.borrow_mut();
                     let glass = state.glass?;
                     let slot = |bounds: Bounds<Pixels>| Slot::measure(bounds.origin.x.into(),
@@ -1050,7 +1104,7 @@ impl Render for TopbarView {
                     // Both hit testing and the lamp consume this frame's actual layout.
                     let mask = window.content_mask().bounds;
                     let clip_x = (profile || oneiron).then(|| [mask.left().into(), mask.right().into()]);
-                    if i + 1 == count {
+                    if last == Some(i) {
                         let bar = Bounds { origin: point(px(glass.x), px(glass.y)), size: gpui::size(px(glass.width), px(glass.height)) };
                         *measured.borrow_mut() = Some(Layout {
                             slots: *slots, clip: (profile || oneiron).then_some(mask), bar, viewport: viewport_size, scale,
@@ -1073,11 +1127,14 @@ impl Render for TopbarView {
                     oneiron::selected_title_ink(base_ink, selection)
                 } else { base_ink };
                 tabs = tabs.child(Button::new((gpui::ElementId::from("topbar-tab"), id.key())).relative().flex_1()
-                    .min_w(px(if oneiron && compact { 68. } else if profile || oneiron { 76. } else { 0. })).max_w(px(if oneiron { 104. } else { 88. })).h_full()
+                    .min_w(px(if oneiron && compact { 68. } else if profile || oneiron { 76. } else { 0. }))
+                    .max_w(px(if oneiron { 104. } else { 88. })).h_full()
                     .track_focus(&self.focus[identity])
                     .flex().items_center().justify_center().whitespace_nowrap()
                     .border_0().text_size(px(if !oneiron { 22. } else if compact { 20. } else { 24. }))
                     .when(oneiron, |b| b.bg(gpui::transparent_black()).px(px(6.)))
+                    .when(child, |b| b.flex_none().w(px(pitch * memory)).min_w_0().overflow_hidden()
+                        .opacity(memory).text_size(px(if compact { 17. } else { 20. })))
                     .text_color(text_ink)
                     .disabled(!enabled)
                     // Keep the workspace group reachable from Home/Bot even
@@ -1107,7 +1164,10 @@ impl Render for TopbarView {
                         let blocked = this.navigation_blocked(window, cx, true);
                         this.set_input_guard(blocked, window, cx);
                         if this.accepts_input(window) { this.request_navigation(OneironNav::Tab(id), window, cx); }
-                    })).child(title));
+                    }))
+                    .when(child, |b| b.child(div().flex_none().w(px(13.)).h(px(12.)).mr(px(6.)).mt(px(-9.))
+                        .border_l_1().border_b_1().border_color(text_ink)))
+                    .child(title));
             }
             tabs
         };
@@ -1158,16 +1218,17 @@ mod tests {
     }
 
     #[test]
-    fn profile_keyboard_reaches_all_six_peer_tabs() {
-        let order = model::reorder(PROFILE_TABS, 5, 0);
-        for (key, tab) in ["1", "2", "3", "4", "5", "6"].into_iter().zip(order) {
+    fn profile_keyboard_reaches_all_peer_tabs() {
+        assert_eq!(&PROFILE_TABS[..2], &[TabId::Chat, TabId::Tasks]);
+        let order = model::reorder(PROFILE_TABS, PROFILE_TABS.len() - 1, 0);
+        for (key, tab) in ["1", "2", "3", "4", "5", "6", "7"].into_iter().zip(order) {
             assert_eq!(profile_key(order, TabId::Chat, key, true), Some(tab));
         }
         for (i, tab) in order.into_iter().enumerate() {
             assert_eq!(profile_step(order, tab, false), order[(i + 1) % order.len()]);
             assert_eq!(profile_step(order, tab, true), order[(i + order.len() - 1) % order.len()]);
         }
-        assert_eq!(profile_key(order, TabId::Chat, "7", true), None);
+        assert_eq!(profile_key(order, TabId::Chat, "8", true), None);
         assert_eq!(profile_key(order, TabId::Chat, "left", false), Some(TabId::GitTree));
         assert_eq!(profile_key(order, TabId::GitTree, "right", false), Some(TabId::Chat));
         assert_eq!(profile_key(order, TabId::Review, "home", false), Some(TabId::GitTree));
@@ -1325,7 +1386,7 @@ mod tests {
     fn hit_testing_uses_current_measured_slots_and_viewport() {
         let slot = |x, width| Bounds { origin: point(px(x), px(8.)), size: gpui::size(px(width), px(16.)) };
         let layout = Layout {
-            slots: [slot(12., 9.), slot(21., 0.), slot(25., 10.), slot(0., 0.), slot(0., 0.), slot(0., 0.)],
+            slots: [slot(12., 9.), slot(21., 0.), slot(25., 10.), slot(0., 0.), slot(0., 0.), slot(0., 0.), slot(0., 0.)],
             clip: None,
             bar: slot(10., 25.),
             viewport: gpui::size(px(30.), px(28.)),
@@ -1361,6 +1422,65 @@ mod tests {
             bounds: [20., 28., 54., 54.], strength: 0.7,
         }));
         assert!(HeldTitle::measured(rect(54., 30., 34., 22.), mask, slot, 0.7).is_none());
+    }
+
+    #[test]
+    fn split_and_close_keep_the_full_tab_strip_and_shortcuts() {
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let dock = DockHandle::default();
+            dock.use_profile();
+            dock.measure(Bounds::new(point(px(0.), px(91.)), gpui::size(px(1200.), px(800.))));
+            dock.enabled(true);
+            let selection = dock.clone();
+            let win = cx.open_window(gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(
+                    point(px(0.), px(0.)), gpui::size(px(1500.), px(900.))))),
+                ..Default::default()
+            }, |window, cx| cx.new(|cx| {
+                let mut view = TopbarView::new(window, cx, TopbarState::default(), false, dock.clone(),
+                    Box::new(move |tab, _, _| selection.select(tab)), Box::new(|_, _, _| unreachable!()));
+                view.headless_presented = true;
+                view.set_oneiron(true, false, false, cx);
+                view
+            })).unwrap();
+            gpui::AnyWindowHandle::from(win).update(cx, |root, window, cx| {
+                let tabs = root.downcast::<TopbarView>().ok().unwrap();
+                let layout = |window: &mut Window, cx: &mut gpui::App| {
+                    window.refresh(); window.draw(cx).clear(cx);
+                    tabs.read(cx).measured.borrow().unwrap()
+                };
+                let id = PROFILE_TABS[6];
+                dock.begin(id);
+                assert!(dock.drop_at(id, point(px(1170.), px(450.))));
+                tabs.update(cx, |v, cx| {
+                    v.publish_selection(id, window, cx);
+                    v.advance(window, true, false, false, cx);
+                });
+                let split = layout(window, cx);
+                for (i, slot) in split.slots.iter().enumerate() {
+                    if PROFILE_TABS[i] == TabId::Memory { assert!(slot.is_empty()); continue; }
+                    assert_eq!(split.hit(slot.center()), Some(i));
+                }
+                assert_eq!(model::shortcut(tabs.read(cx).tab_order(), id, "1", true, false), Some(TabId::Chat));
+                let before = dock.projection().panels();
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                for (x, slot) in [(100., 0), (1100., 6), (600., 6), (100., 0)] {
+                    tabs.update(cx, |v, cx| v.activate_pane_at(point(px(x), px(450.)), window, cx));
+                    assert_eq!(layout(window, cx).slots, split.slots);
+                    assert_eq!(tabs.read(cx).selected_tab(), PROFILE_TABS[slot]);
+                    assert_eq!(dock.projection().panels(), before);
+                    assert!(focus.is_focused(window));
+                    let state = tabs.read(cx).shared.borrow();
+                    assert_eq!(state.lights.len(), 1);
+                    assert!((state.lights[0].center[0] - split.slots[slot].left().as_f32() - 17.).abs() < 0.1);
+                }
+                assert_eq!(dock.close_pane(id), Some(TabId::Chat));
+                assert_eq!(layout(window, cx).slots, split.slots);
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
     }
 
     #[test]
@@ -1534,11 +1654,19 @@ mod tests {
             assert!(calls.borrow().is_empty());
             key("enter", false, cx); // Real Settings button activation.
             assert_route(&[OneironNav::Settings], true, TabId::Chat, cx);
-            // The visible Status slot is a real pointer press/release.
+            // Right-click the Agent link without activating it, then click Memory.
             win.update(cx, |_, window, cx| {
                 window.refresh();
                 window.draw(cx).clear(cx);
                 let layout = bar.read(cx).measured.borrow().unwrap();
+                assert!(layout.slots[2].is_empty());
+                let position = point(layout.clip.unwrap().left() - px(30.), layout.slots[0].center().y);
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Right, click_count: 1, ..Default::default() }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Right, click_count: 1, ..Default::default() }), cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let layout = bar.read(cx).measured.borrow().unwrap();
+                assert!(layout.slots[2].right() <= layout.slots[0].left());
                 let position = layout.slots[2].intersect(&layout.clip.unwrap()).center();
                 assert_eq!(layout.hit(position), Some(2));
                 window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
@@ -1546,16 +1674,16 @@ mod tests {
                 window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
             }).unwrap();
             use OneironNav::{Settings, Tab};
-            use TabId::{Chat, Memory, Status};
-            assert_route(&[Settings, Tab(Status)], false, Status, cx);
+            use TabId::{GitTree, Memory};
+            assert_route(&[Settings, Tab(Memory)], false, Memory, cx);
             focus(&bar.read(cx).nav_focus[2].clone(), cx);
             key("enter", false, cx);
             assert!(key("shift-tab", false, cx));
-            assert_route(&[Settings, Tab(Status), Settings, Tab(Chat)], false, Chat, cx);
+            assert_route(&[Settings, Tab(Memory), Settings, Tab(GitTree)], false, GitTree, cx);
             assert!(key("tab", false, cx));
             assert!(key("tab", true, cx));
             assert!(key("ctrl-1", false, cx));
-            assert_route(&[Settings, Tab(Status), Settings, Tab(Chat), Tab(Status), Tab(Memory)], false, Memory, cx);
+            assert_route(&[Settings, Tab(Memory), Settings, Tab(GitTree), Tab(Memory), Tab(Memory)], false, Memory, cx);
             focus(&terminal, cx);
             key("tab", false, cx);
             key("shift-tab", false, cx);

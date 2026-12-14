@@ -4,8 +4,8 @@ export const NATIVE_DIAGNOSTICS_OPERATION = 'diagnostics'
 
 /** The only stderr fragments eligible for display; their variable suffixes stay private. */
 export const NATIVE_STDERR_FRAGMENTS = {
-  startup: '[pion runtime] Startup failed:',
-  cleanup: '[pion runtime] Runtime cleanup failed.',
+  startup: '[oneiron runtime] Startup failed:',
+  cleanup: '[oneiron runtime] Runtime cleanup failed.',
   missingModule: 'Error [ERR_MODULE_NOT_FOUND]:',
   network: 'Error: connect ECONNREFUSED',
   address: 'Error: getaddrinfo ENOTFOUND',

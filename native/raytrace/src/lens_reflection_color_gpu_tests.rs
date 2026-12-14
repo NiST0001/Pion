@@ -69,6 +69,39 @@ fn reflections(r: &mut Renderer, enabled: bool) {
 
 #[test]
 #[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn model_glass_transmits_without_tint_and_reverses_the_optical_normal_without_lamps() {
+    use crate::glass_surface::GlassPose;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    r.set_composer_visible(false);
+    r.update_media_background(77, 1, WIDTH, HEIGHT,
+        &media_at(WIDTH, HEIGHT, |_, _| [14, 14, 14, 255])).unwrap();
+    let probe = Probe::new(&r);
+    let card = ChatGlassSurface { surface: surface(180., 60., 120., 120., 10.), clip: [0., 0., 480., 240.] };
+    let hidden = ChatGlassSurface { clip: [0., 0., 120., 120.], ..card };
+    let mut draw = |pose| {
+        r.set_posed_layout_glass(&[], &[], &[(hidden, 0.36, false), (card, 0.36, false)], &[], &[],
+            &[(card, pose)]).unwrap();
+        probe.draw(&mut r, "pointer glass")
+    };
+    let flat = GlassPose::new([0.; 2], 0., true);
+    let idle = draw(flat);
+    let left = draw(GlassPose::new([-1., 0.], 1., true));
+    let right = draw(GlassPose::new([1., 0.], 1., true));
+    let restored = draw(flat);
+    let center = at(240, 120);
+    let wall = idle.hdr[at(130, 120)][0];
+    for c in 0..3 { assert!((idle.hdr[center][c] - wall).abs() < 0.0001); }
+    assert!(left.guide[center][0] < -0.15 && right.guide[center][0] > 0.15);
+    assert!(left.hdr[at(205, 120)][0] > right.hdr[at(205, 120)][0]);
+    assert_eq!(idle.hdr, restored.hdr);
+    assert_eq!(idle.guide, restored.guide);
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
 fn screen_unlit_rgb_environment_and_exact_reflection_bypasses() {
     let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
         RenderOptions { glass_reflections: true, ui_lights: false, ..Default::default() });

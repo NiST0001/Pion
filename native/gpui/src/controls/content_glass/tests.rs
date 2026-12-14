@@ -15,6 +15,53 @@ fn face(x: f32, side: f32) -> ChatGlassSurface {
 }
 
 #[test]
+fn pointer_projects_the_control_and_retires_back_to_the_exact_footprint() {
+    let mut base = face(100., 120.);
+    base.surface.y = 10.;
+    let at = |x, y, lift| project(base, point(px(x), px(y)), lift, true);
+    let (rest, flat) = at(0., 0., 0.);
+    assert_eq!(rest, base);
+    assert_eq!(flat, GlassPose::new([0.; 2], 0., true));
+    let (middle, _) = at(160., 60., 1.);
+    let (left, up) = at(100., 0., 1.);
+    let (right, down) = at(220., 130., 1.);
+    assert_eq!(left.clip, base.clip);
+    assert!(middle.surface.y < rest.surface.y && middle.surface.width > rest.surface.width);
+    assert!(left.surface.width < middle.surface.width && left.surface.x < right.surface.x);
+    assert!(left.surface.y < right.surface.y);
+    assert_eq!(up, GlassPose::new([-1., 1.], 1., true));
+    assert_eq!(down, GlassPose::new([1., -1.], 1., true));
+    assert_eq!(at(500., 800., 0.), (rest, flat));
+    base.clip = [100., 10., 220., 130.];
+    let (edge, _) = project(base, point(px(100.), px(10.)), 1., true);
+    assert!(edge.surface.x >= 100. && edge.surface.y >= 10.);
+    assert!(edge.surface.x + edge.surface.width <= 220. && edge.surface.y + edge.surface.height <= 130.);
+}
+
+#[test]
+fn setting_row_keeps_projected_labels_inset_even_when_scrolled() {
+    let mut row = face(20., 40.);
+    row.surface.y = 20.;
+    for width in [128., 950.] {
+        row.surface.width = width;
+        for clip_top in [0., 28.] {
+            row.clip[1] = clip_top;
+            for x in [20., 20. + width] {
+                for lift in [0., 0.4, 1., 0.6, 0.] {
+                    let (projected, _) = project(row, point(px(x), px(20.)), lift, false);
+                    let s = projected.surface;
+                    assert_eq!(projected.clip, row.clip);
+                    if lift == 0. { assert_eq!(projected, row); }
+                    let map = |local: f32| s.x + s.width * local / width;
+                    assert!(map(8.) - s.x > 7. && s.x + s.width - map(width - 8.) > 7.);
+                    if clip_top > 0. && lift > 0. { assert!(s.y < row.surface.y); }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn full_capacity_keeps_every_measured_class_clip_and_order() {
     assert_eq!(MAX_LAYERS, 256);
     let mut snapshot = Snapshot::default();
@@ -49,6 +96,37 @@ fn over_capacity_fallback_keeps_parents_and_large_visible_layers_in_order() {
     assert_eq!(snapshot.scratch, expected);
     assert_eq!(SurfaceLevel::Raised.depth(), Some(0.36));
     assert_eq!(SurfaceLevel::TranscriptRaised.depth(), SurfaceLevel::Raised.depth());
+}
+
+#[test]
+fn unread_strip_and_panel_keep_graphite_glass_at_rest() {
+    struct Footer(Frame);
+    impl Render for Footer {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            collect(div().size_full().flex().flex_col()
+                .child(div().relative().w(px(300.)).h(px(240.)).child(sidebar_overlay(16., 0.)))
+                .child(div().relative().w(px(284.)).h(px(40.)).child(sidebar_overlay(20., 0.))),
+                self.0.clone(), true)
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        let frame = Frame::default();
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.), px(0.)), size(px(420.), px(640.)),
+        ))), ..Default::default() };
+        let win = cx.open_window(options, |_, cx| cx.new(|_| Footer(frame.clone()))).unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let f = frame.borrow();
+            assert_eq!(f.surfaces.len(), 2);
+            assert_eq!(f.poses.len(), 2);
+            for (patch, level) in &f.surfaces {
+                assert_eq!(level.depth(), Some(0.54));
+                assert!(f.poses.contains(&(*patch, GlassPose::default().sidebar_overlay())));
+            }
+        }).unwrap();
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
 }
 
 struct Conversation {
@@ -119,6 +197,8 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
             };
             draw(window, cx);
             assert!(radii(SurfaceLevel::TranscriptRaised).is_empty(), "cold loading has no history glass");
+            assert!(frame.borrow().lights.is_empty());
+            frame.borrow_mut().lighting = true;
             assert_eq!(radii(SurfaceLevel::Raised), [10., 10.]);
             view.update(cx, |fixture, cx| {
                 fixture.chat.set_backend_chat(false, "fixture", vec![BackendRow {
@@ -131,6 +211,9 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
             draw(window, cx);
             assert_eq!(radii(SurfaceLevel::TranscriptRaised), [4., 8.], "inline registration and real Markdown block");
             assert_eq!(radii(SurfaceLevel::Raised), [10., 10.], "actual model card and thinking slider");
+            assert_eq!(frame.borrow().lights.len(), 1);
+            assert!(frame.borrow().lights[0].power >= 0.65);
+            assert!(matches!(frame.borrow().lights[0].shape, pion_raytrace_lab::ui_material::UiLightShape::Disc { radius: 6. }));
 
             for (show_transcript, forced) in [(false, false), (true, true), (true, false)] {
                 view.update(cx, |fixture, cx| {
@@ -140,6 +223,7 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
                     cx.notify();
                 });
                 draw(window, cx);
+                assert_eq!(frame.borrow().lights.len(), usize::from(!forced));
                 assert_eq!(radii(SurfaceLevel::TranscriptRaised).as_slice(), if show_transcript && !forced { &[4., 8.][..] } else { &[] });
                 assert_eq!(radii(SurfaceLevel::Raised).as_slice(), if !forced { &[10., 10.][..] } else { &[] });
             }
@@ -225,6 +309,9 @@ fn popup_deferred_draw_publishes_same_window_snapshot_and_retires_hidden_or_stal
             assert!(raised.clip[2] <= raised.surface.x + raised.surface.width);
             assert_eq!(seen.popup_paints.get(), 1);
             let old_lease = seen.current.borrow().clone().unwrap();
+            let body = Lease { under_topbar: true, ..old_lease.clone() };
+            assert_eq!(body.control_level(SurfaceLevel::Raised, false), SurfaceLevel::BodyRaised);
+            assert_eq!(body.control_level(SurfaceLevel::Raised, true), SurfaceLevel::Raised);
             assert!(!old_lease.transcript, "scope unwinds before the next sibling");
             *seen.untrusted.borrow_mut() = Some(Lease { transcript: true, ..old_lease });
             draw(window, cx);

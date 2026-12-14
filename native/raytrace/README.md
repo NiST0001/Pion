@@ -18,6 +18,8 @@ GPUI 显式 `--background-image` / `--background-video` 可选用本机媒体，
 
 ### Screen 逐层合成
 
+层叠帧复用输入缓冲、选择器表和绑定；用编码器顺序复制当前层参数，重放 Frost 另用独立输入。光学层间同尺寸原值传递用纹理复制，紧邻直视灯阶段且无正文暂借时直接读当前 HDR；末层保最终 guide，省去向 previous 的末次复制。无 UI 灯和附件发光时跳过直视灯阶段。限定对照见[帧耗时优化](../../docs/native/history/gpui-frame-cost.md)。
+
 可见表面的实测包围盒出现跨层重叠时，生产 renderer 使用 `renderer_layered.rs`：BodyBase／BodyRaised → Composer／Topbar → localRaised／附件 3001 → Popup。附件与局部 Raised 共用 rank 4，按真实 frontZ 排序；3000／3002／3003 保 rank 3，退场、零尺寸及未登记形状／材质的结构面退出层计划。有限 UI 直视灯按真实 mount-plane 的深度区间穿插，只合成一次，后方灯随下层颜色透过上层玻璃。同一语义层按真实前面 Z 分组，同 Z 逆绘制替代，所有已准入描述符完整参与。scope 继续决定最前显示归属，后方光学表面保留。每个组复用同一 Screen 配方，从已着色下层重建 Frost，再求折射、反射和逐采样涂层；无重叠路径保原单次 optical 输出。
 
 Lower／Topbar 来源初始化为已合成 Body；Popup 来源按真实 foreground owner 的描述符索引取得语义 rank／frontZ，在该 seat 前紧邻捕获已合成下层，包含更低深度的 Popup。来源 crop 仅在所属 seat 保留，rank 4 的合法 foreground 同样准入，结构 rank 3 保 Lower／Topbar。每个 band 回调仍只调用一次。回调签名保持；`transcript_guide_view()` 仅在层叠时提供稳定同帧 guide，Popup 回调时已携此前来源的 base-5 coverage；单面返回 None 并跳过 HDR 退休快照。Popup 源紧邻实际 owner 的语义层及深度捕获，保留下方不同深度 Popup 的完整着色。guide 最终 owner 仍取前层；覆盖数字逐层累积，供锐利正文去重。旧单回调 API 继续调用一次；逐来源时序由 `render_into_with_glass_sources` 提供。
@@ -51,6 +53,8 @@ Composer 部分裁剪保完整 bounds 的轮廓与实际 clip，空 clip 才退�
 几何变化时，光学通道只向实际场景下标补写位置或内容有变的基础玻璃记录，每帧至多四条（192 B）。玻璃几何变化不单独使壁纸背景失效。直视灯多于八项时，resolve 按原顺序分成至多四组；依据最终像素足迹跳过整组未覆盖该像素的灯。组内覆盖和独立附件十字沿用原直视计算，玻璃反射统一采用 Screen 有限灯形状屏幕光瓣。
 
 `glass_surface::GlassSurface` 将控件逻辑矩形与圆角映射到当前相机。输入框 3000、附件按钮 3001、侧栏 3002 与顶栏 3003 共用材质模型，可逐字段覆盖。Oneiron 登记实测 Composer 3000 与常驻顶栏 3003，首页、对话及设置共用顶栏表面；以下基础板件接合适用于仍登记各板件的路径。附件沿 Z 分离；侧栏与顶栏实测贴合且侧栏覆盖接缝高度时，侧栏保持原深度，顶栏在实测接缝平切，前面下座至侧栏倒角唇口之后，仅留数值 ε；侧栏唇口 Z 为中心深度 + 半厚 − 有效倒角。接缝保持单层归属，间隙、重叠或禁用恢复独立几何。GPUI 的工作区分隔玻璃（竖向 16 / 横向 14 logical px）与聊天气泡等从实测布局注册到现有裁剪临时光学表面列表。Oneiron 的可见普通会话卡（含未选中项）登记为长条八边形玻璃，四个 45° 切角各取 `min(9, 0.20 × 宽, 0.20 × 高)` logical px，完整卡面与裁剪独立。大面积橙色覆层和树层级导线退出。选中态的四枚短橙色有限线段沿四条切边放置；悬停复用相同轮廓、功率较低。光源受可见范围裁剪，参与 Screen 屏幕光瓣照明及原直视合成。会话右键菜单仍使用更靠前的独立玻璃槽。历史导航为逐枚实测、独立裁剪的短条玻璃，整轨玻璃底板退出。以下圆形挂载能力保留为 renderer API 与历史夹具，当前侧栏未采用：圆玻璃可独占一个挂载槽，放在侧栏 3002 前方。该小圆玻璃按半径收限实体倒角（至多半径的 1/24）与厚度（至多半径的一半），保留原背面座位和 36 logical px 圆形轮廓。暂存描述符复用圆形可推导的角半径槽来存倒角上限；透射、曲面受光、倒影与遮挡均读取同一轮廓。屏幕来源及有限灯裁剪沿用 Screen 规则。每帧合计至多 256 个可见描述符，在每层共享的 dispatch 内用临时 workgroup 包围盒掩码保守剔除，逐像素保绘制顺序，无 Y 带索引。重叠边缘沿用最多两道覆盖分界的像素积分规则。前景矩形与挂载圆玻璃在裁剪后沿描述符后缀连续打包；同一帧 uniform 公布分界，供光学候选掩码及前景专属遮挡查询直接跳过普通表面。顺序、取样、预算和遮挡范围保持。描述符分别保存完整表面与可见区域 clip；裁剪截断面积贡献，裁边不生成新的玻璃边缘。分隔条以短边的 1/4 为厚度，正面保原 Base 位置，以 `CHAT_DIVIDER` 标记复用圆角玻璃。轮廓反向缩放抵消 `LensShape.scale` 的 2 倍 XY 标度，保圆角与厚度；L4 单侧倒角在屏幕上加宽至 2 倍，至多占短边 1/4，覆盖与反射斜率共用该标度。临时玻璃倒角由 `screen_roll_span` 计算每个 AA 样本覆盖的法线斜率区间，`screen_filtered_site` 以有限灯包围盒估算投影相交范围，部分覆盖沿交集中点取样、按覆盖比例分配镜面贡献；平面及其余接收面沿原路径。关闭箭头沿 `MountedSegment` 与 `corner_light_plane` 共用会话卡的灯面，照亮可受光的各处玻璃；GPUI 前景整笔渐红，黑描边随悬停减淡。见[修复与限定验证](../../docs/native/history/gpui-divider-arrow-mount.md)。强制色彩下由 GPUI 提供静态高对比分隔条。共享入口沿用 GPUI 设备和错误状态，capture 仅独立入口支持。
+
+悬浮玻璃沿同一 Screen 材质。GPUI 以实测卡面和指针位置计算抬升与双轴投影，文字和命中留在原槽。完整可见的悬浮玻璃在实测裁剪内抬升，保留滚动造成的真实局部裁剪。每个临时描述符保留 48 B，Uniforms 在 256 枚描述符之后追加 64 个 vec4u（1 KiB），按实际裁剪后顺序每面 4 B 存 XY 有符号倾角、抬升量和模型卡材质标记。相同投影下倾角变化也更新光学。倾角调整透射与反光共用的面法线，抬升调制倒角与面内明暗；模型卡沿 Composer 之后的局部 Raised 层取已合成正文与图片，透射磨砂 σ 至少 16 logical px（沿原 32 渲染像素上限），环境反光同步取宽足迹。模型卡静止与悬停均保透射亮度，省去常量铺色、悬浮压暗和临时玻璃涂色，文字保锐利。绑定、图像与阶段保持。
 
 内容叠层复用同一临时表：Base 沿普通面，Raised 为前方有限薄板；跨层重叠按语义 rank 与真实 frontZ 分组，各层沿 Screen 屏幕偏移、Frost 和涂层求值，下层着色进入上层输入；同语义且同 Z 逆绘制替代。`set_oneiron_layout_glass_scoped` 另收真实 transcript 的 Raised，位于同一前景后缀并保 popup 在末尾。该类面的 scope 仅确定最终 owner，Composer 下方保留光学；各面沿自身实际 clip 与正权像素积分。模型／思考 Raised 沿 Composer 重放源；常驻顶栏和 Popup 各守独立源、实际裁剪与 owner，编码前再核。资源共门、屏幕反射与色散偏好保持；逐层额外阶段沿本轮批准，最终显示处理一次；限定 GPU 和未验范围见[叠层内容玻璃记录](../../docs/native/history/gpui-layered-content-glass.md)。
 
@@ -90,7 +94,7 @@ AA 默认开启，关闭时旁路显示 AA。`panel_layout` 组织分类与分�
 
 玻璃/UI 的 Bloom/halo、旧辉光 Ramp 与 LUT 保持退出；有限 UI 灯芯及其玻璃反射保留。显式媒体路径的顶栏 ID 9000 是单盏填充圆角梯形灯：名义上底/下底×高 48/80×5.5 logical px、相切圆角半径 0.8 logical px、独立基准功率 1.87。下底齐实测顶栏下沿，沿实测槽滑动，窄槽与短栏按可用空间收限。
 
-Oneiron 选中橙短线以 `UpwardSegment` 挂载 3003 下倒角内唇，共享 `lens_mounted_light`，与角灯共用正面到公共灯面的半距、至多 120 logical px 抬升。直视按覆盖保橙，该灯的反射只进入 3003，避免滚动正文玻璃再带回一层灯影。反射沿会话卡、输入框角灯的原粗糙度和有限光瓣，按曝光后的峰值等比压高光，合成时在 SDR 余量内按近似感知亮度相加；Topbar 同帧正文保透射，环境取该层底色，避免同一文字重复作为反光。批组粗筛沿当帧倒角宽度覆盖位移；resize 即时采用新实测槽，正常切页保原动效。分栏顶行对话复用原 `ReplayBody`／Topbar 源透射正文，Dock 与标题初始位置保持，标题沿同帧正文偏移滚走。实现及限定收据见[统一光感与顶栏接续](../../docs/native/history/gpui-unified-light-topbar-reflow.md)。显式媒体顶栏梯形灯登记为 `UpwardRoundedTrapezoid`。两者显式标记上射，在 Screen 有限灯反射中按实际 receiver 与源底边比较，底边及下方贡献精确为 0；普通 Segment／RoundedTrapezoid 保持原响应。方向以 GPU kind + 0.25 编码，64 B 灯 ABI 保持；直视实体轮廓、clip、像素 AA、颜色功率与 F12 覆盖保持。Oneiron 单灯沿原 `ScalarTransition` 在 240ms 内滑移变宽，快速目标变化从当前显示位置衔接。限定 GPU、几何回归及待验范围见[顶栏上射与切页恢复](../../docs/native/history/gpui-topbar-upward-page-motion.md)；跨区域 clip 的实际视觉与最终预览仍待核。
+Oneiron 选中橙短线以 `UpwardSegment` 挂载 3003 下倒角内唇，共享 `lens_mounted_light`，与角灯共用正面到公共灯面的半距、至多 120 logical px 抬升。直视按覆盖保橙，该灯的反射只进入 3003，避免滚动正文玻璃再带回一层灯影。反射沿会话卡、输入框角灯的原粗糙度和有限光瓣，按曝光后的峰值等比压高光，合成时在 SDR 余量内按近似感知亮度相加；Topbar 同帧正文保透射，环境取该层底色，避免同一文字重复作为反光。批组粗筛沿当帧倒角宽度覆盖位移；resize 即时采用新实测槽，正常切页保原动效。分栏顶行对话复用原 `ReplayBody`／Topbar 源透射正文，保 Dock 几何，分区标题及占位退出。实现及限定收据见[统一光感与顶栏接续](../../docs/native/history/gpui-unified-light-topbar-reflow.md)。显式媒体顶栏梯形灯登记为 `UpwardRoundedTrapezoid`。两者显式标记上射，在 Screen 有限灯反射中按实际 receiver 与源底边比较，底边及下方贡献精确为 0；普通 Segment／RoundedTrapezoid 保持原响应。方向以 GPU kind + 0.25 编码，64 B 灯 ABI 保持；直视实体轮廓、clip、像素 AA、颜色功率与 F12 覆盖保持。Oneiron 单灯沿原 `ScalarTransition` 在 240ms 内滑移变宽，快速目标变化从当前显示位置衔接。限定 GPU、几何回归及待验范围见[顶栏上射与切页恢复](../../docs/native/history/gpui-topbar-upward-page-motion.md)；跨区域 clip 的实际视觉与最终预览仍待核。
 
 贴齐顶栏下沿时，以实测下倒角唇口与玻璃座面（含接合下座）调整单一灯面的 Z 向间距：支架贴近倒角，抬升以留足座面净空，止于公共灯面；XY 轮廓与源功率保持。玻璃反射沿 Screen 背景近似和有限灯形状屏幕光瓣求值，保持实际灯面 Z、接收朝向及 clip 距离。直视复用轮廓，在玻璃滤镜后按最终正方形物理像素积分覆盖率，并按实际灯面 Z 核前景遮挡；SDR 先对有灯和无灯端点分别限幅，再按覆盖率在线性显示空间混合，最后统一输出转换。
 
@@ -126,7 +130,7 @@ CPU 场景 BVH 使用 median 分割，leaf 至多 4 个 primitive，校验最大
 
 独立 Wayland 实验窗口、旧面板绘制及窗口截图入口已移除。像素读回与 PPM 辅助函数仅供离屏测试。
 
-`PION_NATIVE_REDUCED_MOTION`与`PION_NATIVE_FORCED_COLORS`以0/1显式选择，非法值回默认；减少动效冻结，强制色彩采用黑底高对比 UI。设置文字沿 GPUI 字形路径。`cosmic-text` 使用系统字体，无字体捆绑、上传或联网；依赖许可与最终构件沿 G7 审查。
+`PION_NATIVE_REDUCED_MOTION`与`PION_NATIVE_FORCED_COLORS`以0/1显式选择，非法值回默认；减少动效冻结，强制色彩采用黑底高对比 UI。设置文字沿 GPUI 字形路径。`cosmic-text` 使用本机字体，GPUI 可指定本机字体文件，另内置 Noto Color Emoji（OFL-1.1），无上传或联网；依赖许可与最终构件沿 G7 审查。
 
 GPU profile 按原视口、动静、pass mask、反射及动态灯开关分组，无 Screen／物理或磨砂档位分组及 `post_frost` 阶段；保原背景、Frost、lens、resolve 阶段。这些区间只覆盖所属 GPU pass，整窗帧率与呈现另测。
 

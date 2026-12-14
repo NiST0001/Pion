@@ -327,7 +327,7 @@ it.each([true, false])('reports unverified shutdown only for unknown backend sto
       expect(warning).not.toHaveBeenCalled()
     } else {
       await expect(closing).resolves.toBeUndefined()
-      expect(warning).toHaveBeenCalledWith('[pion] shared service shutdown completed with an error:', error)
+      expect(warning).toHaveBeenCalledWith('[oneiron] shared service shutdown completed with an error:', error)
     }
     expect(service.shutdown()).toBe(closing)
     await expect(lstat(join(paths.userData, '.pion-profile-writer.lock'))).rejects.toMatchObject({ code: 'ENOENT' })

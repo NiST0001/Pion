@@ -12,7 +12,7 @@ function fail() {
   failed = true
   state = 'failed'
   process.exitCode = 1
-  process.stderr.write('Pion development sidecar: protocol or transport failed\n')
+  process.stderr.write('Oneiron development sidecar: protocol or transport failed\n')
   process.stdin.destroy()
   process.stdout.end()
 }

@@ -19,7 +19,7 @@ fn root_consumes_queued_sidebar_click_after_focus_loss() {
             window.focus(&focus, cx);
             // Post-hit capture: preserve the exact row identity and payload the
             // sidebar admitted. No new source or target is derived in Root.
-            sidebar.borrow_mut().request_chat = Some(SidebarChatRequest {
+            sidebar.borrow_mut().request_chat = Some(SidebarChatRequest { latest: None,
                 key: SessionKey::Backend { project: Rc::from(target.cwd.as_str()), route: Rc::from(route.as_str()) },
                 catalog: Some((target.clone(), "ComputerUse".into())), route: Some(route.clone()),
             });

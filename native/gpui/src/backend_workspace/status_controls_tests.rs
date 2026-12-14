@@ -80,7 +80,7 @@ fn expect_projection(workspace: &mut Workspace, view: &Entity<MainView>, scope: 
     // on this route. The draft receipt below independently checks route adoption.
     assert!(view.read(cx).backend_draft_receipt(&scope.route, cx).is_some());
     assert!(!view.update(cx, |view, _| view.set_session_controls(&scope.route, SessionControls {
-        project: scope.target.cwd.clone(), mode: Some(ConversationMode::Build), model: model.into(), thinking: thinking.into(),
+        project: scope.target.cwd.clone(), can_project: true, mode: Some(ConversationMode::Build), model: model.into(), thinking: thinking.into(),
         can_mode, can_model, can_think, revision: scope.revision, ..SessionControls::default()
     })));
 }
@@ -138,6 +138,68 @@ fn with_status_peer(peer: &str, exercise: impl FnOnce(&mut Workspace, &Entity<Ma
         owner.borrow_mut().finish_blocking().unwrap();
         fs::remove_dir_all(root).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+#[ignore = "requires explicit PION_WIRE_TEST_NODE; uses a synthetic stdio peer, no SDK"]
+fn sidebar_close_drains_folder_reversals_against_the_latest_receipt() {
+    use crate::sidebar::organizer::SidebarPatch;
+    let (framing, rest) = STATUS_PEER.split_once("const models =").unwrap();
+    let (_, pump) = rest.split_once("for (;;) {").unwrap();
+    let peer = [framing, r#"
+const operations = [true, false];
+let count = 0, held = false;
+function request(frame) {
+  if (frame.method === 'session.list') return reply(frame, []);
+  const {args: {cwd, expectedRevision, change}, ...envelope} = frame.params;
+  assert.equal(envelope.operation, 'sidebar.patch');
+  assert.equal(expectedRevision, count);
+  assert.equal(change.collapsed, operations[count++]);
+  reply(frame, {...envelope, payload: {cwd, sessions: [],
+    unsupported:['copy','fork','revert','rename','delete','migrate'],
+    organization:{version:1,revision:count,sessions:[],
+      folders:[{cwd,id:change.id,name:'Folder',collapsed:change.collapsed}]}}});
+}
+for (;;) {"#, pump].concat();
+    with_status_peer(&peer, |workspace, _, _, _, cx| {
+        for collapsed in [true, true, false] {
+            workspace.save_sidebar_patch(SidebarPatch { cwd: "/fixture".into(),
+                change: serde_json::json!({"type":"setFolderCollapsed","id":"abc","collapsed":collapsed}) });
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        if !workspace.begin_close(cx) {
+            while !workspace.poll_sidebar_close(cx) {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(workspace.owner.borrow().state(), OwnerState::Closing);
+    });
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
+fn home_prepares_empty_project_once_and_adopts_start_controls() {
+    let peer = STATUS_PEER.replace("assert.equal(count, operations.length);", "assert(started); assert.equal(count, 0);")
+        .replace("info: { sessionFile,", "info: { nativeControls: {active:true,mode:'build',selected:models[0],levels:['off','high'],thinking:'off'}, sessionFile,");
+    with_status_peer(&peer, |workspace, view, _, window, cx| {
+        pump_until(workspace, cx, |w| w.chat.listed());
+        assert!(workspace.chat.selection().is_none());
+        workspace.prepare_home(cx);
+        let selection = workspace.chat.selection().unwrap().clone();
+        assert!(selection.target.session_path.is_none());
+        view.update(cx, |view, cx| view.set_chat_context(false, &selection.route, CHAT_TAB, window, cx));
+        pump_until(workspace, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted() && w.chat.policy_ready());
+        workspace.prepare_home(cx);
+        workspace.project_picker.handoff = Some((selection.revision, None, "previous".into(), "high".into()));
+        assert_eq!(workspace.status_captions(&selection), ("previous".into(), "high".into()));
+        assert!(workspace.chat.advance_draft_start());
+        pump_until(workspace, cx, |w| w.chat.prepared_backend_id() == Some("backend-a"));
+        workspace.prepare_home(cx);
+        assert!(!workspace.chat.advance_draft_start());
+        assert_eq!(workspace.chat.selection(), Some(&selection));
+        expect_projection(workspace, view, &selection, (true, true, true), "p/one · api", "off", cx);
     });
 }
 
@@ -555,6 +617,9 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
         assert!(workspace.models.apply_pending());
         settle_models(workspace, 5, cx);
         assert_eq!(workspace.model_runtime_status(&warm).unwrap().model.as_deref(), Some("p/one · api"));
+        assert_eq!(workspace.models.completed_search(), Some(opening));
+        assert!(workspace.models.controls().is_none());
+        workspace.handle_session_control(&model, view, window, cx);
         action(workspace, view, ModelAction::Refresh, window, cx);
         assert!(workspace.models.pending()); // Stale read stays in flight across the selection.
 

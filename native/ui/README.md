@@ -1,4 +1,4 @@
-# Pion UI：纯场景数据
+# Oneiron UI：纯场景数据
 
 `native/ui/` 提供纯 Rust 颜色、材质、`ValueRange`、`ScalarRamp` 与 `effects` 场景计算：`BackgroundScene` 组合曲线、粒子、雾和光源；`TidalPreset` 提供光潮配方，`RibbonSurface` 由左右 Bezier 导线生成 ruled surface 与 isoline，Track 与共享 Arc 保留几何和粒子轨道；曲线 opacity profile 独立于能量。`native/raytrace/` 消费这些数据，窗口、时钟、设备和绘制归宿主。库无 IO、timer 或 GPU。
 
@@ -8,7 +8,7 @@
 
 `animation::Disclosure` 让各处折展共用同一显示进度，满程展开 135ms、收起 85ms，中途反向按剩余行程缩时。`animation` 另提供宿主时钟驱动的 `ScalarTransition` 与 `ButtonMotion`：悬浮轻放大/90° 旋转、平滑重定向和真实选择始末生成 `ButtonFrame`，附件按压与快击压扁已退出；选择期十字转至180°并保持，真实结束后归0，hover 不干扰选择姿态；`active` 指示宿主是否需要继续采样。时间以秒为单位，倒退或非有限时间沿上次值；减少动效与强制色彩通过采样参数显式传入。模块只计算数值，选择器与帧调度由宿主持有。
 
-`scroll::SmoothScroll` 提供 f64 临界阻尼位置/目标/速度，离散滚轮累积目标，反向从当前显示位置退休旧惯性；精确 pixel/touch 直接跟随，范围变化、外部定位与取消退休目标，减少动效可立即落点。`advance` 由宿主帧时钟调用，库无平台事件或自行调度；GPUI 侧栏会话/设置、溢出编辑器和 F12/Ramp 由所属宿主持有，精确输入、减少动效、forced-colors 及编辑器 IME 门由宿主处理。
+`scroll::SmoothScroll` 提供 f64 临界阻尼位置/目标/速度，离散滚轮累积目标，反向从当前显示位置退休旧惯性；精确 pixel/touch 直接跟随，一般范围变化、外部定位与取消退休目标，减少动效可立即落点。聊天历史在同一视口沿实测行调整内容原点时用 `rebase` 同步平移位置和目标，保留剩余行程与速度。`advance` 由宿主帧时钟调用，库无平台事件或自行调度；GPUI 侧栏会话/设置、溢出编辑器和 F12/Ramp 由所属宿主持有，精确输入、减少动效、forced-colors 及编辑器 IME 门由宿主处理。
 
 `sidebar::SidebarMotion` 为 Bot、会话、设置三种模式提供四方向序列姿态：先降亮、逐项反向蓄力、飞出，再从对向飞入；在途方向捕获，最新目标排队，stagger 总时长有界，减少动效直接落定。仅返回 offset/opacity/emission/scale/interactive；项目与会话身份、选择状态、布局及本体注册由宿主持有。
 

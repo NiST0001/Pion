@@ -5,6 +5,17 @@ use super::super::super::{BackendHistory, ChatView, MergeRowKey, ReadingRestore,
 use gpui::{Element, canvas, point, prelude::*, size};
 use std::cell::Cell;
 
+fn measured_window(history: &BackendHistoryRows, window: &Window, cx: &App) -> HistoryMeasurements {
+    let mut ms = HistoryMeasurements::default();
+    ms.sync(&history.rows, &history.merge_index);
+    ms.width = px(588.);
+    ms.scale = window.scale_factor();
+    ms.oneiron = history.oneiron;
+    ms.family = window.text_style().font_family;
+    ms.code_family = crate::p4_models::panel_style::CodeFont::family(cx);
+    ms
+}
+
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
 }
@@ -77,6 +88,46 @@ fn row(i: usize, user: bool, id: Option<String>) -> BackendRow {
 }
 
 #[test]
+fn streaming_wrap_eases_from_the_painted_position_and_yields_to_reading() {
+    use std::time::{Duration, Instant};
+    let mut state = HistoryViewport { input_enabled: true, ..Default::default() };
+    state.enter_follow();
+    let pane = size(px(600.), px(400.));
+    let start = Instant::now();
+    let mut reply = row(2, false, None);
+    reply.text = "First".into();
+    let step = |state: &mut HistoryViewport, reply: &BackendRow, h: f32, ms| {
+        state.follow_growth(reply, px(h), px(h - 400.), pane, 1., start + Duration::from_millis(ms))
+    };
+    assert_eq!(step(&mut state, &reply, 500., 0), px(0.));
+    reply.text.push_str("\nSecond");
+    assert_eq!(step(&mut state, &reply, 534., 600), px(34.));
+    let lag = step(&mut state, &reply, 534., 630);
+    assert!(lag > px(0.) && lag < px(34.));
+    reply.text.push_str("\nThird");
+    let burst = step(&mut state, &reply, 568., 630);
+    assert!((burst - lag - px(34.)).abs() < px(0.001));
+    assert!(step(&mut state, &reply, 568., 640) < burst);
+    let mut last = burst;
+    for ms in (656..=848).step_by(16) {
+        let next = step(&mut state, &reply, 568., ms);
+        assert!(next <= last);
+        last = next;
+    }
+    assert_eq!(last, px(0.));
+    reply.text.push_str("\nFourth");
+    assert_eq!(step(&mut state, &reply, 602., 900), px(34.));
+    assert!(state.record_input(state.gesture.scope));
+    assert_eq!(state.lift_remaining(), px(0.));
+    assert!(!state.following);
+    state.enter_follow();
+    assert_eq!(step(&mut state, &reply, 602., 920), px(0.));
+    reply.render_key = Some(3);
+    reply.text.push_str("new identity");
+    assert_eq!(step(&mut state, &reply, 636., 930), px(0.));
+}
+
+#[test]
 fn streaming_long_row_keeps_its_scroll_extent_and_remeasures_in_place() {
     let mut user = row(0, true, Some("user".into()));
     user.text = "Question".into();
@@ -85,7 +136,7 @@ fn streaming_long_row_keeps_its_scroll_extent_and_remeasures_in_place() {
     let mut state = HistoryViewport { input_enabled: true, latest_page: true, latest_layout: true, ..Default::default() };
     let publish = |ms: &mut HistoryMeasurements, reply: &BackendRow| {
         let rows: TranscriptRows = vec![user.clone(), reply.clone()].into();
-        ms.sync(&rows, &MergeRowIndex::new(&rows));
+        ms.sync(&rows, &MergeRowIndex::new(&rows.base));
     };
     let range = |height: Pixels| (height - px(500.)).max(px(0.));
     publish(&mut ms, &reply);
@@ -231,7 +282,7 @@ fn queued_jump_survives_context_upgrade_only_for_the_same_sdk_user_and_source() 
         assert_eq!(chat.history_viewport.borrow().placement, (change == "same").then(jump), "{change}");
         if change == "same" {
             let backend = chat.backend.as_ref().unwrap();
-            assert_eq!(backend.merge_index.unique_sdk_user(&backend.rows, "tail-user"), Some(1));
+            assert_eq!(backend.merge_index.unique_sdk_user(&backend.rows.base, "tail-user"), Some(1));
         }
     }
 }
@@ -493,6 +544,44 @@ fn deferred_tail_input_rejects_provisional_edges_new_gestures_and_old_pages() {
 }
 
 #[test]
+fn middle_click_stats_use_existing_gaps_without_reflow() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                let mut user = row(1, true, Some("user".into()));
+                user.text = "Question".into();
+                user.message_time = Some("2026-11-27 20:19:47 +08:00".into());
+                let mut reply = row(2, false, Some("reply".into()));
+                reply.text = "Answer".into();
+                reply.turn_time = Some("完成时间 · 耗时 1小时5分24秒 · SDK 估算 · $6.515241".into());
+                let mut history = fixture(vec![user, reply].into());
+                history.viewport.borrow_mut().synthetic_layout = true;
+                let viewport = rect(0., 0., 240., 480.);
+                let zero = point(px(0.), px(0.));
+                let mut baseline = None;
+                let cache = history.scroll.measurements.clone();
+                cache.borrow_mut().sync(&history.rows, &history.merge_index);
+                for shown in [false, true, false] {
+                    history.show_metadata = shown;
+                    let elements = history.prepaint_rows(viewport, zero, viewport, viewport, viewport,
+                        px(0.), zero, window, cx);
+                    assert_eq!(elements.len(), if shown { 4 } else { 2 });
+                    let mut ms = cache.borrow_mut();
+                    let geometry = (ms.extent(), ms.tops().to_vec(), ms.heights.clone());
+                    assert_eq!(baseline.get_or_insert_with(|| geometry.clone()), &geometry);
+                }
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(Default::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
 fn pending_end_paints_the_physical_view_until_bounded_tail_measurement_settles() {
     struct Probe;
     impl gpui::Render for Probe {
@@ -507,11 +596,7 @@ fn pending_end_paints_the_physical_view_until_bounded_tail_measurement_settles()
                 // Headless stays hidden; pass synthetic viewport visibility to the layout adapter.
                 history.scroll.showed_rows.set(true);
                 let viewport = rect(0., 0., 600., 200.);
-                let mut ms = HistoryMeasurements::default();
-                ms.sync(&history.rows, &history.merge_index);
-                ms.width = px(588.);
-                ms.scale = window.scale_factor();
-                ms.oneiron = true;
+                let mut ms = measured_window(&history, window, cx);
                 let height = history.measure_row(0, ms.width, window, cx);
                 for i in 0..32 { ms.set_measured(i, height); }
                 let physical = -ms.tops()[4];
@@ -582,11 +667,7 @@ fn pending_end_settles_during_consecutive_same_height_tail_deltas() {
                 // Exercise visible geometry without changing the headless platform's hidden state.
                 history.scroll.showed_rows.set(true);
                 let viewport = rect(0., 0., 600., 240.);
-                let mut ms = HistoryMeasurements::default();
-                ms.sync(&history.rows, &history.merge_index);
-                ms.width = px(588.);
-                ms.scale = window.scale_factor();
-                ms.oneiron = true;
+                let mut ms = measured_window(&history, window, cx);
                 let body_height = history.measure_row(0, ms.width, window, cx);
                 for i in (0..32).chain(LAST - 16..LAST) { ms.set_measured(i, body_height); }
                 let tail_height = history.measure_row(LAST, ms.width, window, cx);
@@ -607,7 +688,7 @@ fn pending_end_settles_during_consecutive_same_height_tail_deltas() {
                     // One earlier gap must also progress despite the recurring tail delta.
                     if frame == 1 { rows[LAST - 1].text.push('.'); }
                     history.rows = rows.clone().into();
-                    history.merge_index = Rc::new(MergeRowIndex::new(&history.rows));
+                    history.merge_index = Rc::new(MergeRowIndex::new(&history.rows.base));
                     history.generation = history.viewport.borrow_mut().invalidate();
                     assert!(ms.sync(&history.rows, &history.merge_index));
                     assert!(!ms.exact[LAST]);
@@ -976,6 +1057,58 @@ fn drawer_follows_private_turns_without_rail_and_retires_old_actions() {
 }
 
 #[test]
+fn history_extension_preserves_the_painted_row_during_growth_and_reversal() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                let viewport = rect(0., 0., 600., 480.);
+                let clearance = px(82.);
+                let inset = px(91.);
+                let clip = history_reading_clip(viewport, viewport, inset, clearance);
+                let mut ms = HistoryMeasurements::default();
+                let mut old = point(px(0.), px(-500.));
+                let relative_y = px(-21.);
+                for (start, end) in [(80, 160), (40, 160), (0, 160), (0, 200), (0, 500)] {
+                    let mut history = fixture((start..end).map(|i| BackendRow {
+                        text: "Body ".repeat(1 + i % 7 * 8), latest_page: end == 500,
+                        ..row(i, true, Some(i.to_string()))
+                    }).collect::<Vec<_>>().into());
+                    history.top_inset = inset;
+                    history.scroll.showed_rows.set(true);
+                    history.viewport.borrow_mut().placement = Some(HistoryPlacement::Preserve {
+                        entry_id: "84".into(), relative_y,
+                    });
+                    ms.sync(&history.rows, &history.merge_index);
+                    let occupied = history.occupied_height(ms.extent(), clearance);
+                    let max = history_scroll_max(occupied, viewport.size.height);
+                    old.y = old.y.max(-max);
+                    old.y = window.with_absolute_element_offset(old, |window| {
+                        let snapped = window.pixel_snap_point(old);
+                        let bounds = Bounds::new(viewport.origin + snapped, size(viewport.size.width, occupied));
+                        let (layouts, elements, _, _) = history.layout_visible(bounds, snapped,
+                            viewport, viewport, clip, clearance, &mut ms, true, window, cx);
+                        assert!(elements.iter().any(|(i, _)| *i == 84 - start));
+                        let y = history.preserved_origin(history.viewport.borrow().placement.as_ref(),
+                            &layouts, viewport, old, max, window).unwrap();
+                        window.with_element_offset(point(px(0.), y - old.y), |window| {
+                            let actual = layouts.bounds(84 - start, window).top() - history.reading_reference(viewport);
+                            assert!((actual - relative_y).abs() <= px(0.5 / window.scale_factor()));
+                        });
+                        y
+                    });
+                }
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
 fn scrollable_header_inset_preserves_first_row_tail_and_sdk_restore() {
     use HistoryReadingPlacementResult::Applied;
     struct Probe;
@@ -992,11 +1125,7 @@ fn scrollable_header_inset_preserves_first_row_tail_and_sdk_restore() {
                     let clearance = px(60.);
                     let reading_clip = history_reading_clip(viewport, viewport, history.top_inset, clearance);
                     assert_eq!(reading_clip, rect(0., 91., 600., 220.));
-                    let mut ms = HistoryMeasurements::default();
-                    ms.sync(&history.rows, &history.merge_index);
-                    ms.width = px(588.);
-                    ms.scale = window.scale_factor();
-                    ms.oneiron = true;
+                    let mut ms = measured_window(&history, window, cx);
                     let height = history.measure_row(0, px(588.), window, cx);
                     for i in 0..history.rows.len() { ms.set_measured(i, height); }
                     let extent = ms.extent();

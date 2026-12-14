@@ -8,7 +8,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 pub(super) fn fixture(rows: TranscriptRows) -> BackendHistoryRows {
     BackendHistoryRows {
-        merge_index: Rc::new(MergeRowIndex::new(&rows)), rows, notes: Default::default(),
+        show_metadata: false,
+        merge_index: Rc::new(MergeRowIndex::new(&rows.base)), rows, notes: Default::default(),
         entities: Default::default(), image_atlas: Default::default(), turn_cards: Default::default(),
         frame: ChatGlassFrame::new(true), forced: false, scroll: Default::default(),
         viewport: Default::default(), generation: 0, blocked: false, ready: true, context_preview: false,

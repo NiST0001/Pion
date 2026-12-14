@@ -104,8 +104,9 @@ impl PageStep {
     fn advanced(&self, to: &HistoryCursor) -> bool {
         let from = &self.from;
         from.total == to.total && from.leaf_id == to.leaf_id && match self.edge {
-            HistoryEdge::Top => to.start < from.start && to.end < from.end && from.start < to.end,
-            HistoryEdge::Bottom => to.start > from.start && to.end > from.end && to.start < from.end,
+            // A byte-shortened tail can grow backward at the same end.
+            HistoryEdge::Top => to.start < from.start && to.end >= from.end && from.start < to.end,
+            HistoryEdge::Bottom => to.start <= from.start && to.end > from.end && to.start < from.end,
         }
     }
 }
@@ -365,9 +366,8 @@ impl ReadingSession {
                     // older saved users retain the original intent until full.
                     if !present && browser.is_context_preview() { return false; }
                     if !present && v.relay.is_none() {
-                        // The production browser publishes the whole branch
-                        // atomically. A missing user stays missing in that
-                        // snapshot; only legacy window mode probes remote pages.
+                        // A window may omit the saved user. Resolve its physical
+                        // position from the index before requesting that page.
                         if browser.is_complete_mode() {
                             self.visited.insert(v.id.clone());
                             v.finish(false);
@@ -648,15 +648,18 @@ mod tests {
     fn relay_requires_monotonic_overlap_on_exact_branch() {
         let cursor = |start, end| HistoryCursor { start, end, total: 205, leaf_id: Some("leaf".into()) };
         let forward = PageStep { edge: HistoryEdge::Bottom, from: cursor(0, 80) };
-        assert!(forward.advanced(&cursor(40, 120)));
+        assert!(forward.advanced(&cursor(0, 120)));
         assert!(!forward.advanced(&cursor(0, 80)));
         assert!(!forward.advanced(&cursor(80, 160)));
         assert!(!forward.advanced(&HistoryCursor { leaf_id: Some("other".into()), ..cursor(40, 120) }));
         let last = PageStep { edge: HistoryEdge::Bottom, from: cursor(120, 200) };
-        assert!(last.advanced(&cursor(125, 205)));
+        assert!(last.advanced(&cursor(120, 205)));
         let reverse = PageStep { edge: HistoryEdge::Top, from: cursor(25, 105) };
-        assert!(reverse.advanced(&cursor(0, 65)));
+        assert!(reverse.advanced(&cursor(0, 105)));
         assert!(!reverse.advanced(&cursor(55, 135)));
+        let short = PageStep { edge: HistoryEdge::Top, from: cursor(200, 205) };
+        assert!(short.advanced(&cursor(125, 205)));
+        assert!(!short.advanced(&cursor(200, 205)));
     }
 }
 

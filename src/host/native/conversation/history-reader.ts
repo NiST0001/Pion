@@ -140,7 +140,7 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
   if (message.role === 'assistant' && message.stopReason !== undefined) {
     if (!['pending', 'stop', 'length', 'toolUse', 'error', 'aborted', 'deferred'].includes(message.stopReason)) return fail()
     projected.stopReason = message.stopReason
-    if (failed) historyAssistantErrors.set(projected, assistantErrorKind(message.errorMessage))
+    if (failed) historyAssistantErrors.set(projected, assistantErrorKind(message))
   }
   return { ...slot, message: projected }
 }
@@ -326,13 +326,17 @@ export class NativeHistoryReader {
         return { target: p.target, sourceInvalidated: true as const }
       }
       const total = snapshot.branch.length
-      const anchor = p.anchorEntryId === undefined ? undefined
-        : (await this.ancestry(snapshot, current, historyCheckpoint(current))).firstPosition(p.anchorEntryId)
+      const wanted = p.toolResult ?? p.anchorEntryId
+      const anchor = wanted === undefined ? undefined
+        : (await this.ancestry(snapshot, current, historyCheckpoint(current))).firstPosition(wanted)
       current()
       if (anchor === -1) return { target: p.target, sourceInvalidated: true as const }
       if (p.limit === null) return fail() // The protocol allows null only with transfer.
       const end = anchor === undefined ? p.before ?? total : Math.min(total, anchor + p.limit)
       if (end > total) return fail()
+      if (p.toolResult !== undefined) {
+        return (await this.projectRange(snapshot, p, end - 1, end, current, images)).response
+      }
       return (await this.projectRange(snapshot, p, Math.max(0, end - p.limit), end, current, images, undefined, anchor)).response
     }, assertCurrent)
   }
@@ -439,9 +443,14 @@ export class NativeHistoryReader {
     check: () => void, images?: { assertSelected: () => void; jpeg?: HistoryJpegEncoder },
     transfer?: HistoryTransfer, anchor?: number, publicationCheck = check, context = false) {
     const checkpoint = historyCheckpoint(check)
-    const branch = context ? snapshot.contextEntries! : await this.displayBranch(snapshot, check, checkpoint)
+    // The cold display lane only visits the requested tail. Full ancestry,
+    // live conflicts, tools and media are resolved after the first publication.
+    const preview = !!(p.windowPreview && this.source)
+    const branch = context ? snapshot.contextEntries! : preview ? snapshot.branch
+      : await this.displayBranch(snapshot, check, checkpoint)
+    const contextRows = preview ? await this.tailContext(snapshot, lower, upper, checkpoint) : undefined
     const total = branch.length
-    const derived = context ? undefined : await this.derive(snapshot, !!images, check, checkpoint)
+    const derived = context || preview ? undefined : await this.derive(snapshot, !!images, check, checkpoint)
     const liveIndex = !derived || p.liveProbes === undefined ? undefined : snapshot.liveIndex ?? await batchHistory(
       scanHistoryLiveEvidence(snapshot.entries, snapshot.branch, p.target, derived.positions), checkpoint)
     check()
@@ -451,6 +460,7 @@ export class NativeHistoryReader {
       page: { entries: rows, toolResults: [], start, end, total, leafId: snapshot.leafId, mode: 'build' },
       ...(liveIndex && p.liveProbes ? { liveMatches: historyLiveEvidence(liveIndex, start, end, p.liveProbes) } : {}),
       ...(context ? { context: true as const } : {}),
+      ...(preview ? { windowPreview: true as const } : {}),
       ...(transfer ? { transfer: { snapshotId: transfer.id, baseRevision: transfer.baseRevision, prefix: transfer.prefix,
         offset: context ? 0 : start, next: context ? 0 : end, total: snapshot.branch.length, done: !context && end === total } } : {})
     })
@@ -464,10 +474,11 @@ export class NativeHistoryReader {
     }
     const project = (index: number) => {
       if (!context && transfer?.pendingRow?.index === index) return transfer.pendingRow.row
-      const entry = branch[index]!
-      const row = visible(entry, derived?.timings.get(entry.id), true, context)
+      const raw = branch[index]!
+      const entry = contextRows?.get(raw.id) ?? raw
+      const row = visible(entry, derived?.timings.get(entry.id), true, context || preview)
       const link = derived?.tools.get(entry.id)
-      const summary = row.message?.role === 'toolResult' && link ? historyToolSummary(link, p.target.cwd) : undefined
+      const summary = row.message?.role === 'toolResult' && link ? historyToolSummary(link, p.target.cwd, !p.windowed || p.toolResult === entry.id) : undefined
       const change = row.message && (link?.name === 'edit' || link?.name === 'write')
         ? captureHistoryFileChange(p.target.cwd, link, row.message) : undefined
       const encoded = encodeHistoryRow(row, summary, change)
@@ -480,18 +491,29 @@ export class NativeHistoryReader {
     const checkImages = derived && images && historyGuard(historyGuard(publicationCheck, transfer?.assertCurrent), images.assertSelected)
     let projectionLost = false
     const prepared = new Map<number, EncodedHistoryRow>()
+    // Keep the entire requested interval on jumps and overlaps: trimming
+    // its front could skip unseen entries. G1 chunks the logical response.
+    const windowed = !!(p.windowed && this.source)
+    const exactWindow = windowed && (p.before !== null || anchor !== undefined)
     const pack = async (forward: boolean, from: number) => {
       const fit = historyFrameBudget(seed)
       let mediaBytes = 0
       const rows: EncodedHistoryRow[] = []
       let pendingRow: HistoryTransfer['pendingRow']
+      let needsMessage = windowed && !exactWindow
       let index = forward ? from : upper - 1
       while (index >= lower && index < upper) {
         const pause = checkpoint(); if (pause) await pause
         const row = prepared.get(index) ?? project(index)
         const cost = liveCost(index)
         if (anchor !== undefined) prepared.set(index, row)
-        if (!fit(row, rows.length, cost, mediaBytes)) { pendingRow = { index, row }; break }
+        // A trailing timing receipt or tool result alone would leave Latest
+        // blank. Include its nearest message even when that row spans frames.
+        if (!exactWindow && !fit(row, rows.length, cost, mediaBytes) && !needsMessage) {
+          pendingRow = { index, row }
+          break
+        }
+        if (row.row.message?.role === 'user' || row.row.message?.role === 'assistant') needsMessage = false
         // Derive pixels once, after admitting the text. Charge this complete
         // row before adding another; a large final row uses response chunks.
         if (row.media && derived && checkImages) {
@@ -499,7 +521,8 @@ export class NativeHistoryReader {
           try {
             checkImages()
             row.imageField = await historyImageField(entry, row.row, derived.timings.get(entry.id),
-              derived.tools.get(entry.id), derived.imageSource, check, images?.jpeg, transfer?.assistantImagePrivacy, checkpoint)
+              derived.tools.get(entry.id), derived.imageSource, check, images?.jpeg, transfer?.assistantImagePrivacy, checkpoint,
+              windowed && p.toolResult === undefined)
           } catch { check(); projectionLost = true }
           row.media = false
         }
@@ -520,7 +543,7 @@ export class NativeHistoryReader {
     const response = responseFor(entries, start, end)
     if (derived) markFileChangeHistoryPage(response)
     check()
-    registerEncodedHistoryPage(response, rows, checkImages)
+    registerEncodedHistoryPage(response, rows, checkImages, windowed ? p.windowKeys : undefined)
     // Context is a preview; only losses in the full transfer disqualify its
     // fingerprints. Large rows still use the normal G1 chunk transport.
     if (!context && transfer && projectionLost) transfer.publication.canReuse = false
@@ -558,6 +581,20 @@ export class NativeHistoryReader {
       encoded.contextToolName = link.name
       encoded.output = historyToolSummary(link, cwd)
     }
+  }
+
+  /** Pi normally returns the original entries. A context edit can replace a
+   * physical message; search from the tail without building a full lookup. */
+  private async tailContext(snapshot: Snapshot, lower: number, upper: number, checkpoint: HistoryCheckpoint) {
+    if (snapshot.contextById || !snapshot.contextEntries?.length) return snapshot.contextById
+    const wanted = new Set(snapshot.branch.slice(lower, upper).filter(e => e.type === 'message').map(e => e.id))
+    const rows = new Map<string, SessionEntry>()
+    for (let i = snapshot.contextEntries.length - 1; wanted.size && i >= 0; i--) {
+      const pause = checkpoint(); if (pause) await pause
+      const entry = snapshot.contextEntries[i]!
+      if (wanted.delete(entry.id)) rows.set(entry.id, entry)
+    }
+    return rows
   }
 
   private async contextById(snapshot: Snapshot, check: () => void, checkpoint: HistoryCheckpoint) {

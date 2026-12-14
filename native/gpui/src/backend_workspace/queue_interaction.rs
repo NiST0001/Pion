@@ -1,4 +1,4 @@
-//! Queue drawer pages and single-use actions on the original backend queue receipts.
+//! Queue drawer and single-use actions on the original backend queue receipts.
 use super::Workspace;
 use crate::{
     backend_chat::QueueEditRecovery,
@@ -8,21 +8,21 @@ use crate::{
 use gpui::{App, Entity, Window};
 use pion_native_dev::conversation_state::DraftReceipt;
 
-const QUEUE_PAGE_SIZE: usize = 5;
+
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) struct QueuePageScope { selection: u64, page: usize, input_generation: u64 }
+pub(super) struct QueueScope { selection: u64, input_generation: u64 }
 
 pub(super) struct QueueEditCapture {
     pub(super) ticket: u64,
-    pub(super) scope: QueuePageScope,
+    pub(super) scope: QueueScope,
     pub(super) draft: DraftReceipt,
 }
 
 struct QueueRowAction<T> { index: usize, operation: QueueOperation, token: u64, target: T }
 
 pub(super) struct QueueActions<T> {
-    pub(super) scope: Option<QueuePageScope>,
+    pub(super) scope: Option<QueueScope>,
     last_token: u64,
     rows: Vec<QueueRowAction<T>>,
     edit_draft: Option<DraftReceipt>,
@@ -30,7 +30,7 @@ pub(super) struct QueueActions<T> {
 }
 
 impl<T: Eq> QueueActions<T> {
-    fn set_scope(&mut self, scope: Option<QueuePageScope>) -> bool {
+    fn set_scope(&mut self, scope: Option<QueueScope>) -> bool {
         if self.scope == scope { return false; }
         self.scope = scope;
         self.rows.clear();
@@ -134,11 +134,11 @@ mod queue_action_tests {
 
     #[test]
     fn one_click_queue_rows_reject_stale_selection_including_aba() {
-        let scope = QueuePageScope { selection: 7, page: 1, input_generation: 3 };
+        let scope = QueueScope { selection: 7, input_generation: 3 };
         let mut actions = QueueActions::default();
         actions.set_scope(Some(scope));
-        for retired_scope in [None, Some(QueuePageScope { page: 0, ..scope }),
-            Some(QueuePageScope { selection: 8, ..scope }), Some(QueuePageScope { input_generation: 4, ..scope })]
+        for retired_scope in [None,
+            Some(QueueScope { selection: 8, ..scope }), Some(QueueScope { input_generation: 4, ..scope })]
         {
             for operation in [Send, Remove, QueueOperation::Edit] {
                 let token = actions.project_row(operation, 5, ("backend-a", 2, "run-a")).unwrap();
@@ -160,20 +160,7 @@ impl Workspace {
             self.recover_queue_edit(token, content, window, cx);
             return;
         }
-        if request.action.queue_row_token().is_some() {
-            self.queue_row_action(request.action, content, window, cx);
-            return;
-        }
-        // The folded or emptied drawer may have retired the rendered page.
-        let Some(lines) = self.chat.queue_lines() else { return; };
-        let last = lines.len().saturating_sub(1) / QUEUE_PAGE_SIZE;
-        self.queue_page = match (request.action, self.queue_page) {
-            (WorkspaceAction::QueuePrevious(page), Some(current)) if page <= last && page.checked_add(1) == Some(current) => Some(page),
-            (WorkspaceAction::QueueNext(page), Some(current)) if page <= last && current.checked_add(1) == Some(page) => Some(page),
-            _ => return,
-        };
-        self.retire_queue_actions();
-        self.dirty = true;
+        self.queue_row_action(request.action, content, window, cx);
     }
 
     pub(super) fn retire_queue_actions(&mut self) {
@@ -189,11 +176,11 @@ impl Workspace {
             || self.panel.update(cx, |view, cx| view.question_composing(window, cx))
     }
 
-    pub(super) fn queue_scope(&self, cx: &App) -> Option<QueuePageScope> {
-        let page = self.queue_page?;
+    pub(super) fn queue_scope(&self, cx: &App) -> Option<QueueScope> {
+        if !self.queue_projected { return None; }
         let input_generation = self.panel.read(cx).input_generation();
-        (self.active && self.chat.panel_active() && !self.queue_input_blocked && input_generation != u64::MAX).then_some(QueuePageScope {
-            selection: self.chat.selection_revision(), page, input_generation,
+        (self.active && self.chat.panel_active() && !self.queue_input_blocked && input_generation != u64::MAX).then_some(QueueScope {
+            selection: self.chat.selection_revision(), input_generation,
         })
     }
 
@@ -209,7 +196,7 @@ impl Workspace {
         content.read(cx).queue_edit_draft(&selection.route, cx)
     }
 
-    fn capture_queue_edit(&mut self, ticket: u64, scope: QueuePageScope, draft: DraftReceipt, content: &Entity<MainView>, cx: &mut App) {
+    fn capture_queue_edit(&mut self, ticket: u64, scope: QueueScope, draft: DraftReceipt, content: &Entity<MainView>, cx: &mut App) {
         self.queue_edit_capture = Some(QueueEditCapture { ticket, scope, draft });
         content.update(cx, |view, cx| view.set_backend_draft_frozen(true, cx));
         self.queue_actions.set_edit_draft(None);
@@ -287,6 +274,12 @@ impl Workspace {
         self.queue_actions.set_edit_draft(draft.clone());
         self.recheck_queue_actions();
         match action {
+            WorkspaceAction::QueueMove(from, to) if from != to => {
+                let Some(dest) = self.queue_actions.rows.iter().find(|r| r.operation == QueueOperation::Remove && r.token == to)
+                    .map(|r| r.target.clone()) else { return; };
+                let Some(source) = self.queue_actions.take_row(QueueOperation::Remove, from) else { return; };
+                self.queue_error = self.chat.move_queued(&source.target, &dest).err();
+            }
             WorkspaceAction::QueueRow(operation, token) => {
                 // Spend the exact rendered operation once after rechecking its captured source.
                 let Some(row) = self.queue_actions.take_row(operation, token) else { return; };
@@ -307,16 +300,10 @@ impl Workspace {
     }
 
     pub(super) fn project_queue(&mut self, actions: &mut Vec<(WorkspaceAction, gpui::SharedString)>, allow_rows: bool, content: &Entity<MainView>, cx: &App) -> Option<QueueDetail> {
-        // Only consume the current in-memory receipt; opening and paging never read runtime state.
+        // One scrolled list lets local rows cross former page boundaries.
         let lines = self.chat.queue_lines();
         let count = lines.as_ref().map(Vec::len);
-        let page = self.queue_page.get_or_insert(0);
-        let total = count.unwrap_or(0);
-        *page = (*page).min(total.saturating_sub(1) / QUEUE_PAGE_SIZE);
-        let start = *page * QUEUE_PAGE_SIZE;
-        let end = (start + QUEUE_PAGE_SIZE).min(total);
-        if *page > 0 { actions.push((WorkspaceAction::QueuePrevious(*page - 1), "上一页".into())); }
-        if end < total { actions.push((WorkspaceAction::QueueNext(*page + 1), "下一页".into())); }
+        self.queue_projected = true;
         let scope = if allow_rows { self.queue_scope(cx) } else { None };
         if self.queue_actions.set_scope(scope) { self.queue_error = None; }
         let draft = scope.and_then(|_| self.queue_edit_draft(content, cx));
@@ -327,10 +314,10 @@ impl Workspace {
         let edit_allowed = self.queue_actions.edit_draft.is_some() && self.chat.queue_edit_allowed();
         let chat = &self.chat;
         let target_at = |index| {
-            if scope.is_some() && !pending && (start..end).contains(&index) { chat.queue_remove_target(index) } else { None }
+            if scope.is_some() && !pending { chat.queue_remove_target(index) } else { None }
         };
         self.queue_actions.retain_current(send_allowed, target_at);
-        let rows = lines.into_iter().flatten().enumerate().skip(start).take(end - start).map(|(index, line)| {
+        let rows = lines.into_iter().flatten().enumerate().map(|(index, line)| {
             let mut tokens = Vec::new();
             if let Some(target) = target_at(index) {
                 if send_allowed && let Some(token) = self.queue_actions.project_row(QueueOperation::Send, index, target.clone()) {
@@ -348,10 +335,10 @@ impl Workspace {
             }
             (line.into(), tokens)
         }).collect();
-        let label = (total > QUEUE_PAGE_SIZE).then(|| format!("{}–{} / {total}", start + 1, end).into());
+
         let notice = self.queue_error.or_else(|| self.chat.queue_edit_notice()).or_else(|| self.chat.queue_remove_notice());
         let status = queue_status(count);
         if status.is_none() && notice.is_none() && self.queue_actions.recovery.is_none() { return None; }
-        Some(QueueDetail { status, label, start, notice, rows })
+        Some(QueueDetail { status, notice, rows })
     }
 }

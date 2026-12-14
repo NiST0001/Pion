@@ -1,7 +1,7 @@
 //! Shared wiring for controlled P4 panel dropdowns. The panels own the choices and commits.
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, FocusHandle, Role, ScrollHandle, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, FocusHandle, Role, UniformListScrollHandle, ScrollStrategy, Window, uniform_list, div, prelude::*, px, rgb};
 use gpui_base::{Popup, Select, actions::{Cancel, SelectDown, SelectUp}};
 
 use super::{panel_feedback, raised};
@@ -18,7 +18,7 @@ pub struct PickerView<'a, K, V> {
     pub kind: K,
     pub id: &'static str,
     pub title: String,
-    pub choices: Vec<PickerChoice<V>>,
+    pub choices: Rc<[PickerChoice<V>]>,
     pub enabled: bool,
     pub focus: &'a FocusHandle,
     pub palette: NativePalette,
@@ -30,12 +30,12 @@ pub struct PanelPicker<K> {
     menu: Option<K>,
     generation: Rc<()>,
     highlighted: usize,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
 }
 
 impl<K> Default for PanelPicker<K> {
     fn default() -> Self {
-        Self { menu: None, generation: Rc::new(()), highlighted: 0, scroll: ScrollHandle::default() }
+        Self { menu: None, generation: Rc::new(()), highlighted: 0, scroll: UniformListScrollHandle::default() }
     }
 }
 
@@ -122,14 +122,14 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
             cx.notify();
         }));
         let trigger_id = gpui::ElementId::from((id, 0usize));
-        let trigger = raised(div().id(trigger_id.clone()).px_3().py_2(), palette, c.surface, RADIUS, cx)
-            .when(contrast, |d| d.border_1().border_color(rgb(c.border)))
+        let trigger = div().id(trigger_id.clone()).px_3().py_2().rounded(px(RADIUS))
+            .when(contrast, |d| d.bg(rgb(c.surface)).border_1().border_color(rgb(c.border)))
             .text_size(px(14.)).line_height(px(20.)).font_weight(gpui::FontWeight::MEDIUM)
             .text_color(rgb(if enabled { c.text } else { c.muted }))
             .child(format!("{title}  {}", if open { "▴" } else { "▾" }));
-        let trigger = panel_feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
-            enabled, open, palette, window, cx)
-            .when(focused, |d| d.underline().text_color(rgb(c.accent)))
+        let trigger = super::card_feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
+            enabled, RADIUS, palette, window, cx)
+            .when(focused || open, |d| d.underline().text_color(rgb(c.accent)))
             .on_click({
                 let change_open = change_open.clone();
                 move |_, window, cx| change_open(&!open, window, cx)
@@ -141,7 +141,6 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
 
         if open {
             // Mounted callbacks hold this generation until the popup's frame retires.
-            let choices = Rc::new(choices);
             let activate = Rc::new(cx.listener({
                 let choices = choices.clone();
                 let mounted = mounted.clone();
@@ -152,28 +151,31 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                     }
                 }
             }));
-            let menu = raised(div(), palette, c.panel, RADIUS, cx);
-            let mut rows = div().id((id, 1usize)).role(Role::ListBox).max_h(px(220.)).overflow_y_scroll()
-                .track_scroll(&self.scroll).p_1().rounded(px(RADIUS))
+            let menu = raised(div().id((gpui::ElementId::from(id), "menu")).role(Role::ListBox).p_1(), palette, c.panel, RADIUS, cx);
+            let confirm = activate.clone();
+            let highlighted = self.highlighted;
+            let grouped = choices.iter().take(2).any(|choice| group(&choice.value).is_some());
+            let rows = uniform_list((id, 1usize), count, move |range, window, cx| {
+                range.map(|index| {
+                    let choice = &choices[index];
+                    let heading = group(&choice.value).filter(|&name| index == 0 || group(&choices[index - 1].value) != Some(name));
+                    let key = gpui::ElementId::from((id, index + 2));
+                    let selected = highlighted == index;
+                    let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).aria_label(choice.label.clone())
+                        .h(px(if grouped { 50. } else { 34. })).px_3().flex().flex_col().justify_center().rounded(px(5.))
+                        .text_size(px(14.)).line_height(px(20.)).text_color(rgb(if selected { palette.selection_ink() } else { c.text }));
+                    let activate = activate.clone();
+                    panel_feedback(row, key, incarnation, enabled, selected, palette, window, cx)
+                        .when_some(heading, |row, heading| row.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(heading.to_owned())))
+                        .child(div().truncate().child(choice.label.clone()))
+                        .on_click(move |_, window, cx| activate(&Some(index), window, cx))
+                }).collect()
+            }).with_sizing_behavior(gpui::ListSizingBehavior::Infer)
+                .track_scroll(&self.scroll).max_h(px(220.)).rounded(px(RADIUS))
+                .when(grouped, |list| list.w((window.viewport_size().width - px(48.)).clamp(px(1.), px(420.))))
                 .when(contrast, |d| d.border_1().border_color(rgb(c.border)));
-            let mut previous_group = None;
-            for (index, choice) in choices.iter().enumerate() {
-                let group = group(&choice.value);
-                let heading = group.filter(|_| group != previous_group);
-                previous_group = group;
-                let key = gpui::ElementId::from((id, index + 2));
-                let selected = self.highlighted == index;
-                let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected)
-                    .px_3().py(px(7.)).text_size(px(14.)).line_height(px(20.))
-                    .text_color(rgb(if selected { palette.selection_ink() } else { c.text }));
-                let activate = activate.clone();
-                rows = rows.child(panel_feedback(row.rounded(px(5.)), key, incarnation, enabled, selected, palette, window, cx)
-                    .when_some(heading, |row, heading| row.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(heading.to_owned())))
-                    .child(choice.label.clone())
-                    .on_click(move |_, window, cx| activate(&Some(index), window, cx)));
-            }
             popup = popup.content(menu.child(rows));
-            select = select.on_confirm(move |window, cx| activate(&None, window, cx));
+            select = select.on_confirm(move |window, cx| confirm(&None, window, cx));
         }
         let navigate = Rc::new(cx.listener({
             let mounted = mounted.clone();
@@ -181,7 +183,7 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                 let Some(state) = mounted.current(panel) else { return; };
                 if let Some(index) = next_index(state.highlighted, count, *direction) {
                     state.highlighted = index;
-                    state.scroll.scroll_to_item(index);
+                    state.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                     cx.notify();
                 }
             }
@@ -202,6 +204,51 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn open_catalog_measures_only_visible_choices_and_can_reveal_the_last() {
+        use gpui::{AnyWindowHandle, WindowOptions};
+        use std::cell::Cell;
+        thread_local! { static MEASURED: Cell<usize> = const { Cell::new(0) }; }
+        struct Catalog {
+            picker: PanelPicker<()>,
+            focus: FocusHandle,
+            choices: Rc<[PickerChoice<String>]>,
+        }
+        impl Render for Catalog {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let trigger = self.picker.render(PickerView {
+                    kind: (), id: "large-catalog", title: "子模型".into(), choices: self.choices.clone(),
+                    enabled: true, focus: &self.focus, palette: NativePalette::default(),
+                    group: |s| { MEASURED.set(MEASURED.get() + 1); Some(s.as_str()) },
+                }, |this| Some(&mut this.picker), |_| {}, |_, _, _| {}, window, cx);
+                div().size_full().child(trigger)
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let win = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|cx| {
+                let mut picker = PanelPicker::default();
+                picker.open((), Rc::new(()));
+                Catalog { picker, focus: cx.focus_handle(), choices: (0..4096).map(|i|
+                    PickerChoice { label: format!("model-{i}"), value: "provider".into() }).collect() }
+            })).unwrap();
+            AnyWindowHandle::from(win).update(cx, |view, window, cx| {
+                let view = view.downcast::<Catalog>().ok().unwrap();
+                let scroll = view.read(cx).picker.scroll.clone();
+                let draw = |window: &mut Window, cx: &mut gpui::App| { window.refresh(); window.draw(cx).clear(cx); };
+                draw(window, cx);
+                draw(window, cx);
+                MEASURED.set(0);
+                scroll.scroll_to_item(4095, ScrollStrategy::Nearest);
+                draw(window, cx);
+                assert!(scroll.0.borrow().base_handle.offset().y < px(-4080. * 50.));
+                assert!((3..100).contains(&MEASURED.get()), "group probes: {}", MEASURED.get());
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
 
     #[test]
     fn wraps_in_both_directions_and_keeps_single_choice() {

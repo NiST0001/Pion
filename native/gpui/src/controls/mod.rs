@@ -1,11 +1,12 @@
 pub(crate) mod content_glass;
 mod corner_lights;
+pub(crate) mod ember;
 mod glass_button;
 mod icons;
-mod row_band;
 mod scroll;
+pub(crate) mod slider;
 
-pub(crate) use row_band::RowBand;
+pub(crate) use pion_native_dev::row_band::{RowBand, RowGrid};
 
 pub use pion_native_dev::activation::primary_activation;
 
@@ -21,20 +22,33 @@ use gpui::{Div, Rgba, div, prelude::*, px, relative, rgb};
 // GPUI's hover callback needs an entity; the popup itself is the shared Tooltip.
 pub(crate) struct StatusHint(pub gpui::SharedString, pub bool);
 impl gpui::Render for StatusHint {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        gpui_base::Tooltip::new("composer-status-tooltip").rounded(px(4.)).px(px(8.)).py(px(4.))
-            .bg(if self.1 { rgb(0x000000) } else { rgb(0x303030) })
-            .text_color(rgb(if self.1 { 0xffffff } else { 0xf5f5f5 })).text_size(px(13.)).child(self.0.clone())
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        const CORNER: f32 = 11.;
+        let glass = if self.1 { None } else { crate::glass_window::RootView::deferred_layer(window, cx, CORNER, false) };
+        let (title, detail) = self.0.split_once(" · ").map_or((self.0.as_ref(), None), |(a, b)| (a, Some(b)));
+        // GPUI lays out tooltips at min-content. Give the wrapping pass a definite
+        // inner width so its final line count also determines the glass height.
+        let natural = |text: &str, size: f32, weight| {
+            let mut style = window.text_style();
+            style.font_weight = weight;
+            window.text_system().shape_text(text.to_owned().into(), px(size), &[style.to_run(text.len())], None, None)
+                .unwrap_or_default().iter().map(|line| line.size(px(size)).width).fold(px(0.), gpui::Pixels::max)
+        };
+        let title_width = natural(title, 15., gpui::FontWeight::SEMIBOLD);
+        let detail_width = detail.map_or(px(0.), |s| natural(s, 13., gpui::FontWeight::NORMAL));
+        let width = (title_width.max(detail_width) + px(32.)).min(px(380.)).min((window.viewport_size().width - px(24.)).max(px(0.)));
+        gpui_base::Tooltip::new("workspace-tooltip").relative().w(width).max_h(window.viewport_size().height).overflow_hidden()
+            .rounded(px(CORNER)).px(px(13.)).py(px(9.)).flex().flex_col().gap(px(3.)).whitespace_normal()
+            .when(self.1, |tip| tip.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))
+            .children(glass)
+            .text_color(rgb(if self.1 { 0xffffff } else { 0xffede0 })).text_size(px(15.)).line_height(px(20.))
+            .child(div().w_full().min_w_0().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_owned()))
+            .when_some(detail, |tip, detail| tip.child(div().w_full().min_w_0().flex_none().text_size(px(13.)).line_height(px(18.))
+                .text_color(rgb(if self.1 { 0xffffff } else { 0xd9d0c5 })).child(detail.to_owned())))
     }
 }
 
-pub(crate) fn slider_track(palette: NativePalette, fraction: Option<f32>, fill: Rgba) -> Div {
-    let colors = palette.slider_colors();
-    div().rounded_full().bg(rgb(colors.track))
-        .when(palette.is_light() || palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(colors.readout)))
-        .when_some(fraction.filter(|&n| n > 0.), |d, n| d.child(
-            div().h_full().w(relative(n.min(1.))).rounded_full().bg(fill)))
-}
+pub(crate) use crate::p4_models::panel_style::slider_track;
 
 pub(crate) fn slider_thumb(palette: NativePalette, fraction: f32, fill: Rgba) -> Div {
     div().absolute().left(relative(fraction)).ml(px(-7.)).top(relative(0.5)).mt(px(-7.))

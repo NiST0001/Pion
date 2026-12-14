@@ -132,11 +132,14 @@ pub(super) struct Controls {
     pub forced: bool,
 }
 
-const HEADER_HEIGHT: f32 = 28.;
+const HEADER_HEIGHT: f32 = 34.;
 
 impl Controls {
     pub(super) fn is_open(&self, key: u64) -> bool {
-        self.states.borrow().get(&key).is_some_and(|(_, fold)| fold.borrow().pose.open)
+        self.states.borrow().get(&key).is_some_and(|(_, fold)| {
+            let pose = &fold.borrow().pose;
+            pose.open || !self.immediate && pose.amount > 0.
+        })
     }
 
     // Consecutive closed headers share a pitch. Open text and tool groups
@@ -159,7 +162,7 @@ pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
     let fold = controls.states.borrow_mut().entry(key)
         .or_insert_with(|| (summary.scope.clone(), Rc::default())).1.clone();
     let open = fold.borrow().pose.open;
-    let amount = if controls.immediate { 1. } else { fold.borrow().pose.amount };
+    let amount = if controls.immediate { if open { 1. } else { 0. } } else { fold.borrow().pose.amount };
     let pressed = fold.clone();
     let owner = controls.owner.clone();
     let generation = controls.generation;
@@ -169,7 +172,7 @@ pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
     let action = if open { "收起" } else { "展开" };
     let button = Button::new(SharedString::from(format!("reasoning-summary-{key}")))
         .accessibility_label(format!("{action} {provider} 提供的思考{clipped}"))
-        .aria_expanded(open).disabled(!controls.enabled).tab_stop(controls.enabled)
+        .aria_expanded(open).text_size(px(18.)).line_height(px(26.)).disabled(!controls.enabled).tab_stop(controls.enabled)
         .min_w_0().h_auto().min_h(px(HEADER_HEIGHT)).px_2().gap_2().justify_start().border_0().rounded(px(5.))
         .when(!open, |button| button.h(px(HEADER_HEIGHT)).whitespace_nowrap().overflow_hidden())
         .when(forced, |button| button.border_1().border_color(rgb(0xffffff)))
@@ -196,22 +199,23 @@ pub(super) fn render(key: u64, summary: &Summary, controls: Controls) -> Div {
                 let immediate = controls.immediate || cx.reduce_motion();
                 let mut fold = fold.borrow_mut();
                 let open = !fold.pose.open;
-                fold.pose.set_open(open, immediate || !open);
+                fold.pose.set_open(open, immediate);
                 fold.waiting_layout = open && !immediate;
                 cx.stop_propagation();
                 cx.notify();
                 window.refresh();
             });
         })
-        .child(if open { "▾" } else { "▸" }).child("思考").child(provider);
+        .child(if open { "▾" } else { "▸" }).child("思考");
 
-    div().min_w_0().flex().flex_col().items_start().gap(px(5.)).text_size(px(13.)).line_height(px(19.))
+    div().min_w_0().flex().flex_col().items_start().gap(px(5.)).text_size(px(17.)).line_height(px(25.))
         .text_color(ink(forced, FOREGROUND)).child(button)
-        .when(open, |body| body.child(div().w_full().min_w_0().flex().flex_col().opacity(amount)
+        .when(open || amount > 0., |body| body.child(super::status_disclosure::detail(("summary-reveal", key), amount,
+            div().w_full().min_w_0().pl(px(26.)).flex().flex_col()
             .children(summary.lines.iter().map(|line| match line {
                 Some(text) => div().w_full().min_w_0().whitespace_normal().child(text.clone()),
                 None => div().h(px(8.)),
             }))
             .when(summary.partial, |body| body.child(div().mt_1().text_color(ink(forced, MUTED))
-                .child("思考内容已截断，仅显示开头。")))))
+                .child("思考内容已截断，仅显示开头。"))))))
 }

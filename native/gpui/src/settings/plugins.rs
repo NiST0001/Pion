@@ -117,6 +117,34 @@ impl Page {
     }
 }
 struct MutationIntent { action: Action, source: String }
+
+// The public catalogue includes community packages. Attribute the installation
+// source, never the card's arbitrary display name or its catalogue membership.
+fn origin(source: &str) -> (&'static str, u32) {
+    let npm = source.strip_prefix("npm:");
+    let repo = source.strip_prefix("git:").unwrap_or(source);
+    let repo = repo.strip_prefix("https://").unwrap_or(repo).strip_prefix("github.com/");
+    let owner = |path: &str| path.split_once('/').map(|(owner, _)| owner.to_ascii_lowercase());
+    let npm_scope = npm.and_then(owner);
+    let git_owner = repo.and_then(owner);
+    let package = npm.or(repo).unwrap_or(source).split_once('/').map_or(npm.unwrap_or(source), |(_, name)| name);
+    match (npm_scope.as_deref(), git_owner.as_deref()) {
+        (Some("@earendil-works" | "@mariozechner"), _) | (_, Some("earendil-works" | "badlogic")) => ("◆ Pi 官方", 0x88d9ff),
+        (_, Some("nist0001")) => ("◆ Oneiron 官方", 0xff681f),
+        _ if package.starts_with("oneiron-") || package.starts_with("pion-") => ("◇ 第三方 Oneiron", 0xffbc87),
+        _ => ("◇ 第三方 Pi", 0xc1cad6),
+    }
+}
+
+#[test]
+fn package_origin_uses_install_identity() {
+    for (source, label) in [("npm:@earendil-works/pi-demo", "◆ Pi 官方"), ("npm:@community/pi-demo", "◇ 第三方 Pi"),
+        ("git:github.com/NiST0001/demo", "◆ Oneiron 官方"), ("npm:oneiron-demo", "◇ 第三方 Oneiron"),
+        ("https://github.com/nist0001/demo", "◆ Oneiron 官方"), ("npm:@community/pion-theme", "◇ 第三方 Oneiron"),
+        ("npm:badlogic/demo", "◇ 第三方 Pi")] {
+        assert_eq!(origin(source).0, label);
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Outcome { Succeeded, Failed, Unknown, Partial }
@@ -459,13 +487,13 @@ impl PluginsPanel {
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) { self.apply_state(cx, |state| state.rejected(ticket)); }
     pub fn closed(&mut self, epoch: u64, cx: &mut Context<Self>) { self.apply_state(cx, |state| state.closed(epoch)); }
     pub fn receive(&mut self, response: &Response, cx: &mut Context<Self>) { self.apply_state(cx, |state| state.receive(response)); }
-    fn button(&self, id: impl Into<ElementId>, label: &'static str, disabled: bool, cx: &Context<Self>,
-        action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Button {
+    fn button(&self, window: &mut Window, id: impl Into<ElementId>, label: &'static str, disabled: bool, cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> panel_style::Projected<Button> {
         let revision = self.state.view_revision;
         let epoch = self.state.scope.epoch;
         let page_id = match self.state.view { View::Catalog => self.state.catalog.as_ref(), View::Installed => self.state.installed.as_ref(), View::Manual => None }
             .map(|page| (page.snapshot_id.clone(), page.offset));
-        crate::workbench_controls::button(id, label, self.palette).disabled(disabled)
+        panel_style::action(id, label, !disabled && self.input_enabled, revision, self.palette, window, cx)
             .on_click(cx.listener(move |panel, _: &ClickEvent, window, cx| {
                 let current_page = match panel.state.view { View::Catalog => panel.state.catalog.as_ref(), View::Installed => panel.state.installed.as_ref(), View::Manual => None }
                     .map(|page| (page.snapshot_id.clone(), page.offset));
@@ -480,7 +508,7 @@ impl PluginsPanel {
 }
 
 impl Render for PluginsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = panel_style::settings_page(self.palette)
             .child(panel_style::settings_header("插件", "管理当前 Agent 用户级扩展与资源。官方目录仅在明确获取时联网。", self.palette));
         let state = &self.state;
@@ -489,14 +517,15 @@ impl Render for PluginsPanel {
             .track_scroll(&self.scroll[scroll]);
         if !state.scope.active { return scroller; }
         let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, body));
-        let controls = || div().flex().flex_wrap().gap_2().items_center();
+        let controls = panel_style::actions;
         if let Some(error) = state.status_error { body = body.child(error); }
         let mut mode = controls();
         for (view, label) in [(View::Catalog, "目录"), (View::Installed, "已安装"), (View::Manual, "手工来源")] {
-            mode = mode.child(self.button(("plugins-mode", view as usize), label, false, cx, move |p, cx| p.apply_state(cx, |s| {
+            mode = mode.child(self.button(window, ("plugins-mode", view as usize), label, false, cx, move |p, cx| p.apply_state(cx, |s| {
                 s.switch_view(view);
             }))
-                .selected(state.view == view));
+                .selected(state.view == view)
+                .when(state.view == view, |b| b.text_color(gpui::rgb(self.palette.selection_ink())).underline()));
         }
         let status_busy = state.busy(Lane::Status);
         body = body.child(mode);
@@ -514,7 +543,7 @@ impl Render for PluginsPanel {
         }
         if let Some(id) = state.operation_id().filter(|_| state.unresolved.is_some()
             || state.operation.as_ref().is_some_and(|r| matches!(r.state, Outcome::Unknown | Outcome::Partial))).map(str::to_owned) {
-            body = body.child(self.button("plugins-operation", "查询原操作", status_busy, cx, move |p, cx| {
+            body = body.child(self.button(window, "plugins-operation", "查询原操作", status_busy, cx, move |p, cx| {
                 p.apply_state(cx, |s| s.query_operation(&id));
             }));
         }
@@ -524,7 +553,7 @@ impl Render for PluginsPanel {
             View::Manual => return finish(body.child(panel_style::settings_card("手工来源", "仅修改当前 Agent 用户级包配置；安装和移除均需核对精确来源。", self.palette, cx)
                 .when(available.is_some_and(|a| !a.mutation), |e| e.child("包变更当前不可用。"))
                 .child(panel_style::input(&self.manual, self.palette, cx)).child(controls().children([Action::Install, Action::Uninstall].map(|action| {
-                    self.button(("plugins-manual", action as usize), action.label(), !state.mutation_allowed(), cx, move |p, cx| {
+                    self.button(window, ("plugins-manual", action as usize), action.label(), !state.mutation_allowed(), cx, move |p, cx| {
                         let value = p.manual.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.prepare(action, value));
                     })
@@ -538,26 +567,29 @@ impl Render for PluginsPanel {
                     body = body.child("官方目录读取失败；若有缓存则继续显示。");
                 }
                 if catalog_state.is_some_and(|s| s.stale) { body = body.child("目录缓存已过期。"); }
-                body = body.child(panel_style::input(&self.query, self.palette, cx)).child(controls()
-                    .child(self.button("plugins-search", "搜索", !can_cache, cx, |p, cx| {
+                let search = panel_style::settings_card("官方目录", "搜索本机缓存，点击「获取官方目录」才会联网。", self.palette, cx)
+                    .child(panel_style::input(&self.query, self.palette, cx)).child(controls()
+                    .child(self.button(window, "plugins-search", "搜索", !can_cache, cx, |p, cx| {
                         let query = p.query.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.catalog_request(false, 0, s.filter, query));
                     }))
-                    .child(self.button("plugins-refresh", "获取官方目录", busy || !available.is_some_and(|a| a.catalog), cx, |p, cx| {
+                    .child(self.button(window, "plugins-refresh", "获取官方目录", busy || !available.is_some_and(|a| a.catalog), cx, |p, cx| {
                         let query = p.query.read(cx).value().to_string();
                         p.apply_state(cx, |s| s.catalog_request(true, 0, s.filter, query));
                     })))
                     .child(controls().children(LABELS.iter().enumerate().map(|(filter, label)| {
-                        self.button(("plugins-category", filter), label, !can_cache, cx, move |p, cx| {
+                        self.button(window, ("plugins-category", filter), label, !can_cache, cx, move |p, cx| {
                             let query = p.query.read(cx).value().to_string();
                             p.apply_state(cx, |s| s.catalog_request(false, 0, filter, query));
                         }).selected(state.filter == filter)
+                            .when(state.filter == filter, |b| b.text_color(gpui::rgb(self.palette.selection_ink())).underline())
                     })));
+                body = body.child(search);
             }
             View::Installed => {
                 if state.installed_error {
                     body = body.child(panel_style::settings_hint("读取失败；安装状态未知，保留上次记录。", self.palette))
-                        .child(self.button("plugins-installed-retry", "重试", state.busy(Lane::Installed) || state.busy(Lane::Mutation)
+                        .child(self.button(window, "plugins-installed-retry", "重试", state.busy(Lane::Installed) || state.busy(Lane::Mutation)
                             || !available.is_some_and(|a| a.installed), cx, |p, cx| p.apply_state(cx, PluginState::refresh)));
                 } else if !state.installed_verified && state.installed.is_some() {
                     body = body.child("上次读取");
@@ -575,7 +607,10 @@ impl Render for PluginsPanel {
             }
             for (index, item) in page.items.iter().enumerate() {
                 let installed = item.installed.filter(|_| badges);
+                let (badge, color) = origin(&item.source);
                 let mut row = panel_style::settings_card(&item.name, &item.description, self.palette, cx)
+                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(gpui::rgb(if self.palette == NativePalette::Contrast { 0xffffff } else { color })).child(badge))
                     .child(panel_style::settings_hint(&format!("{} · {}", item.r#type, item.source), self.palette))
                     .when_some(installed, |row, installed| row.child(if installed { "已安装" } else { "未安装" }));
                 if let Some(downloads) = item.downloads { row = row.child(format!("下载量：{downloads}")); }
@@ -583,11 +618,11 @@ impl Render for PluginsPanel {
                 if let Some(installed) = installed {
                     let action = if installed { Action::Uninstall } else { Action::Install };
                     let exact = item.source.clone();
-                    actions = actions.child(self.button(("plugins-package-mutation", index), action.label(), !state.mutation_allowed(), cx,
+                    actions = actions.child(self.button(window, ("plugins-package-mutation", index), action.label(), !state.mutation_allowed(), cx,
                         move |p, cx| p.apply_state(cx, |s| s.prepare(action, exact.clone()))));
                 } else if exact_catalog {
                     let exact = item.source.clone();
-                    actions = actions.child(self.button(("plugins-package-install", index), "安装", !state.mutation_allowed(), cx,
+                    actions = actions.child(self.button(window, ("plugins-package-install", index), "安装", !state.mutation_allowed(), cx,
                         move |p, cx| p.apply_state(cx, |s| s.prepare(Action::Install, exact.clone()))));
                 }
                 if catalog {
@@ -595,7 +630,7 @@ impl Render for PluginsPanel {
                         if !exists { continue; }
                         let exact = item.source.clone();
                         let snapshot = page.snapshot_id.clone();
-                        actions = actions.child(self.button((kind, index), label, !exact_catalog || state.busy(Lane::Open)
+                        actions = actions.child(self.button(window, (kind, index), label, !exact_catalog || state.busy(Lane::Open)
                             || !available.is_some_and(|a| a.open), cx, move |p, cx| {
                             p.apply_state(cx, |s| s.send(Lane::Open, "open", json!({"snapshotId":snapshot,"source":exact,"kind":kind}), None));
                         }));
@@ -613,8 +648,8 @@ impl Render for PluginsPanel {
             });
             let prev = page.previous_offsets.last().copied().unwrap_or(0);
             body = body.child(controls()
-                .child(self.button("plugins-prev", "上一页", busy || page.offset == 0, cx, move |p, cx| paging(p, prev, cx)))
-                .child(self.button("plugins-next", "下一页", busy || end >= page.total, cx, move |p, cx| paging(p, end, cx)))
+                .child(self.button(window, "plugins-prev", "上一页", busy || page.offset == 0, cx, move |p, cx| paging(p, prev, cx)))
+                .child(self.button(window, "plugins-next", "下一页", busy || end >= page.total, cx, move |p, cx| paging(p, end, cx)))
                 .child(format!("当前页 {} 项 · 总计 {} 项", page.items.len(), page.total)));
         }
         if catalog && state.catalog.is_none() && !state.busy(Lane::Catalog) && !state.busy(Lane::Installed) {

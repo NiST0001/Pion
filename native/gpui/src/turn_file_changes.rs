@@ -161,7 +161,7 @@ fn history_file_changes<'a>(entries: impl Iterator<Item = &'a Value>) -> Vec<Fil
     ordered.into_iter().map(|(_, change)| change).collect()
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct HistoryTurnFileChanges {
     pub user: EntryId,
     pub tail: EntryId,
@@ -171,10 +171,15 @@ pub struct HistoryTurnFileChanges {
 }
 
 pub(crate) fn project_history_turns<'a>(raw: impl Iterator<Item = &'a Value> + Clone, rows: &[Entry], complete_tail: bool) -> Vec<HistoryTurnFileChanges> {
+    project_history_turn_refs(raw, rows.iter(), complete_tail)
+}
+
+pub(crate) fn project_history_turn_refs<'a, 'b>(raw: impl Iterator<Item = &'a Value> + Clone,
+    rows: impl Iterator<Item = &'b Entry>, complete_tail: bool) -> Vec<HistoryTurnFileChanges> {
     let captures = history_file_changes(raw.clone());
     let mut by_user = BTreeMap::<&str, Vec<_>>::new();
     for change in &captures { by_user.entry(&change.user_entry_id).or_default().push(change); }
-    let visible: BTreeMap<_, _> = rows.iter().filter_map(|row| match &row.id {
+    let visible: BTreeMap<_, _> = rows.filter_map(|row| match &row.id {
         EntryId::Sdk(id) => Some((id.as_str(), row)),
         _ => None,
     }).collect();

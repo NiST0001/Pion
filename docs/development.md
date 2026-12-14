@@ -94,7 +94,9 @@ CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
 
 `native/ui/` 提供纯 color/material/ValueRange/ScalarRamp/effects/Tidal/Bezier/Track/Arc，库无 IO、timer 或 GPU；旧 GPUI renderer、Slider 和 gizmo 已退出。[库说明](../native/ui/README.md)与[历史性能记录](gpui-ui-background-reset.md#背景性能优化)分账。
 
-F12 直达「设置 → 外观 → 画面参数」，再次按 F12 返回工作区。主题、背景和画面参数共用一个滚动区，侧栏保持原分类。「场景」「玻璃」「渲染」分别折叠，默认展开「渲染」。选择全局或具体对象后只显示适用参数，单项可恢复默认或继承。滑杆支持方向键、Home／End，拖动即时预览，松开确认；右键、Esc、窗口失焦、尺寸变化或离页回滚。Delete 清除局部覆盖或可重置的全局字段。确认值沿原工作树偏好保存，显式 0、稀疏继承和未知字段保留。
+「设置 → 外观 → 启动动画」可开关首页开场。点击聚拢、驻留、消散中的一段，选择方向、拖动速度滑杆看单段循环；「组合预览」从头连播，也可暂停和继续。「保存开场」写入当前工作树的 `native/gpui/ui-preferences.local.json`（显式路径沿 `--ui-preferences`），下次启动采用。点击开场或按 Esc、空格、Enter 跳过。开场从首个完整帧呈现确认后计时，冷编译仍在此前。减少动效或强制色彩下直接进首页，设置内静态展示徽标；显式媒体和 `startup-once` 探针保持原流程。
+
+F12 直达「设置 → 外观 → 画面参数」，再次按 F12 返回工作区。主题、启动动画、背景和画面参数共用一个滚动区，侧栏保持原分类。「场景」「玻璃」「渲染」分别折叠，默认展开「渲染」。选择全局或具体对象后只显示适用参数，单项可恢复默认或继承。滑杆支持方向键、Home／End，拖动即时预览，松开确认；右键、Esc、窗口失焦、尺寸变化或离页回滚。Delete 清除局部覆盖或可重置的全局字段。确认值沿原工作树偏好保存，显式 0、稀疏继承和未知字段保留。
 
 `PION_NATIVE_REDUCED_MOTION` 显式设置时严格接受 `0`/`1`；启用后冻结动效。GPU 完成未知时保留原资源；剪贴板及系统输入各守独立授权。`cosmic-text` 0.19 只使用运行时系统字体，无字体捆绑、上传或联网；G7 发行许可/构件保门。
 
@@ -104,17 +106,17 @@ F12 直达「设置 → 外观 → 画面参数」，再次按 F12 返回工作�
 
 玻璃会话的「提供商登录管理」默认只查看缓存。Linux 交互入口默认用系统 `xdg-open` 打开用户明确激活的外链与 OAuth 链接，无需额外开关；`PION_NATIVE_EXTERNAL_OPENER` 可显式覆盖为可信本机 URL 打开程序的绝对路径。目录准备、登录、打开链接及登出分别由用户点击，原 operation/owner 与实际 helper 收尾保持。
 
-GPUI 工作树的 `./dev.sh` 从当前源码离线增量编译 Rust；可加 `--binary ABS_NATIVE_BIN` 显式复用已有 Rust 二进制。默认业务启动先只读核验工作树内锁定 Pi SDK 的两份 RPC 文件和 Pion 宿主补丁；发现原版、混合补丁或缺依赖时直接提示对应恢复方式。预检通过后并行准备 Rust 与 Node 后端。Rust 每次由 Cargo 检查当前 `pion-native-dev` 目标，日志区分增量命中和重新构建，只采用本次 Cargo 报告的可执行文件。多个工作树并发开发时应分别配置 `CARGO_TARGET_DIR`，可共享依赖缓存和工具链。
+GPUI 工作树的 `./dev.sh` 从当前源码离线增量编译 Rust；可加 `--binary ABS_NATIVE_BIN` 显式复用已有 Rust 二进制。默认业务启动先只读核验工作树内锁定 Pi SDK 的两份 RPC 文件和 Oneiron 宿主补丁；发现原版、混合补丁或缺依赖时直接提示对应恢复方式。预检通过后并行准备 Rust 与 Node 后端。Rust 每次由 Cargo 检查当前 `pion-native-dev` 目标，日志区分增量命中和重新构建，只采用本次 Cargo 报告的可执行文件。多个工作树并发开发时应分别配置 `CARGO_TARGET_DIR`，可共享依赖缓存和工具链。
 
 Node 按工作树复用 `.pion-native-dev-cache`，每次从独立的 `0700` 暂存目录运行。支持 Unix 权限的安全工作树优先使用 `out/`；在 NTFS/FUSE 等模拟权限的挂载上，启动器在用户缓存目录（`$XDG_CACHE_HOME`、`~/.cache`）下创建该工作树专用的私有目录，并打印 `using private staging`。显式指定的安全临时目录（如 `TMPDIR` 指向另一块盘）优先，系统 `/tmp` 最后尝试。若报 `EDQUOT`，请查看日志所列目录的用户配额；`df` 显示的是全盘余量。依赖仍从所选工作树解析。命中时校验缓存并还原到本次暂存区；未命中、缓存不可用或需绕过时由 Vite 现建。真实 SDK 补丁预检仍执行；输入变动或暂存产物校验失败仍会报错。Vite 只准备 `agent-sidecar`、`agent-runtime`、`policy-client` 与共享 ESM 块，无需预建 `out/main`，无 Web UI、设置域 sidecar 或依赖安装。
 
 构建失败或收到 SIGINT/SIGTERM 时停止本次在途构建；暂存区仅在写入方退出且应用未启动或已正常退出时清理。退出未确认则保留暂存区，其他启动的暂存区不动。
 
-普通启动沿用 Pion profile：`PION_USER_DATA_DIR` 显式覆盖优先，否则取绝对 `$XDG_CONFIG_HOME/pion`，再回退 `~/.config/pion`。Pi 根由本工作树的 SDK 路径助手解析，支持 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`。切换前端不搬迁或清理用户数据；正常运行沿原 owner 读取和保存。日常启动忽略旧 `.pion-profile-writer.lock`；同时用多个实例编辑同一份设置，较晚的保存可能覆盖较早的修改。显式离线导入是独立维护操作。
+Oneiron 普通启动沿用原 profile，数据目录、配置文件名、环境变量、工具接口、可执行命令及内部 ID 保持兼容，无需导入：`PION_USER_DATA_DIR` 显式覆盖优先，否则取绝对 `$XDG_CONFIG_HOME/pion`，再回退 `~/.config/pion`。Pi 根由本工作树的 SDK 路径助手解析，支持 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`。切换前端不搬迁或清理用户数据；正常运行沿原 owner 读取和保存。日常启动忽略旧 `.pion-profile-writer.lock`；同时用多个实例编辑同一份设置，较晚的保存可能覆盖较早的修改。显式离线导入是独立维护操作。
 
 工作树只决定构建来源和应用进程的启动目录；普通启动不传 `--read-only-cwd`。初始项目由业务侧从该 profile 的项目登记选择最近可用目录，缺少可用登记时使用主目录。临时 HOME/XDG/Pi 及 fixture 可执行文件回归覆盖启动器参数；普通业务窗口与真实会话未纳入启动收据。
 
-真实 Pi 会话从 GPUI 工作树运行 `./dev.sh` 打开，Oneiron 默认直接显示普通对话与侧栏，仍可通过顶部「首页」返回首页；通过「项目…」检查当前项目。`./dev.sh --probe-only`、内部 `node scripts/dev-native.mjs --diagnostics` 及完整显式业务路径覆盖均跳过默认 Node 构建和状态装配；诊断预览只显示本地样例。直接调用内部 Rust 目标仍须传显式 `--node` 与 `--sidecar`；省略业务路径只进入诊断。
+真实 Pi 会话从 GPUI 工作树运行 `./dev.sh` 打开，Oneiron 启动后显示首页，点击顶部「对话」或近期会话进入工作区，再通过侧栏「项目…」检查当前项目。`./dev.sh --probe-only`、内部 `node scripts/dev-native.mjs --diagnostics` 及完整显式业务路径覆盖均跳过默认 Node 构建和状态装配；诊断预览只显示本地样例。直接调用内部 Rust 目标仍须传显式 `--node` 与 `--sidecar`；省略业务路径只进入诊断。
 
 手动覆盖开发路径时，直接用内部启动器 `node scripts/dev-native.mjs` 传齐四项绝对路径，默认只读，显式加 `--interactive` 才写入：
 
@@ -263,7 +265,7 @@ ChatTimeline 把直接相邻工具调用默认收为一行：读取/编辑文件
 
 ## 内置提问工具与会话运行时
 
-`pion_ask_user` 直接作为 SDK `customTools` 编入 Pion，不使用插件商店、用户插件目录、第三方问答插件或运行时生成的提问扩展文件。它每次提出一个明确问题，可给出 2–8 个选项，始终支持自定义回答；无选项时直接输入回答。取消、现有交互通道超时或中止不会选择默认答案，也不代表权限授权。回答保存在会话并发送给模型，不应用来收集密码或密钥。
+`pion_ask_user` 直接作为 SDK `customTools` 编入 Oneiron，不使用插件商店、用户插件目录、第三方问答插件或运行时生成的提问扩展文件。它每次提出一个明确问题，可给出 2–8 个选项，始终支持自定义回答；无选项时直接输入回答。取消、现有交互通道超时或中止不会选择默认答案，也不代表权限授权。回答保存在会话并发送给模型，不应用来收集密码或密钥。
 
 AI 提问等待设置独立保存到 `userData/pion-questions.json`，默认 10 分钟，可选正整数分钟（Node 计时器上限 35791）或关闭超时，下一题生效。同题选择与自定义输入共享原单调期限；回答去掉首尾空白后完整传递。受管运行时经私有管道读取设置，私有 widget 沿原后端、client 和工具回执关联本题。工具确认、扩展与认证沿各自明确期限，保留手动取消与中止。
 
@@ -275,7 +277,7 @@ AI 提问等待设置独立保存到 `userData/pion-questions.json`，默认 10 
 
 会话后端运行编译产物 `out/main/agent-runtime.mjs`：通过 SDK runtime factory 在启动、新会话、恢复、fork 时注册内置工具，再使用上游 `runRpcMode`，继续复用现有请求 ID、会话所属关系、交互队列和 React 对话框。协议虽然沿用上游的 `extension_ui_request/response` 名称，但工具本身是 SDK 工具而不是插件。计划模式仅额外放行 SDK 来源的 `pion_ask_user`；问答不创建写入检查点，也不替代后续写入的权限检查。
 
-私有入口只接收 Pion 发送的 RPC、项目批准、扩展路径及会话路径参数，不作为完整 pi CLI 对外使用。跨项目替换必须由主进程重新核对目标项目信任并选择对应后端，不能把原项目批准直接带入另一目录。独立项目验证仍按原命令发现和派发机制执行。
+私有入口只接收 Oneiron 发送的 RPC、项目批准、扩展路径及会话路径参数，不作为完整 pi CLI 对外使用。跨项目替换必须由主进程重新核对目标项目信任并选择对应后端，不能把原项目批准直接带入另一目录。独立项目验证仍按原命令发现和派发机制执行。
 
 当前 Vite 仅构建 Node 服务和 SDK 子进程，保留 `.mjs` 入口及共享块的相对布局。旧 `out/main/**/*` 的 asar 解包属于切换前打包。运行时接线、RPC 与候选构件分别验收。
 
@@ -354,7 +356,7 @@ AI 提问等待设置独立保存到 `userData/pion-questions.json`，默认 10 
 
 ## pi SDK 兼容与缓存预热
 
-Pion 当前将 pi 精确锁定为 1.4.0，依赖与解析以 `package.json` / `package-lock.json` 为准，Node 最低要求仍为 22.19。升级依赖不会更新正在运行的安装版。子代理从 `AgentSession.systemPrompt` 继承有效系统提示，不读取新版已移入 transcript 的旧 `agent.state.systemPrompt` 字段。消息撤销校验支持 SDK 的独立 `usage`、`context_edit` 与不保留旧消息的压缩边界；上下文编辑只影响模型输入，不改写原始聊天记录或撤销时恢复的原文。旧进程真实退出屏障仍须保留。
+Oneiron 当前将 pi 精确锁定为 1.4.0，依赖与解析以 `package.json` / `package-lock.json` 为准，Node 最低要求仍为 22.19。升级依赖不会更新正在运行的安装版。子代理从 `AgentSession.systemPrompt` 继承有效系统提示，不读取新版已移入 transcript 的旧 `agent.state.systemPrompt` 字段。消息撤销校验支持 SDK 的独立 `usage`、`context_edit` 与不保留旧消息的压缩边界；上下文编辑只影响模型输入，不改写原始聊天记录或撤销时恢复的原文。旧进程真实退出屏障仍须保留。
 
 ### 工具与能力开关
 
@@ -374,11 +376,11 @@ SDK 1.4.0 RpcClient 会将业务负响应抹成普通 Error。`agent/capability-
 
 ### SDK 与 CLI 能力边界
 
-Pion 通过 `agent/native-extensions.ts` 向 SDK 显式注入 CLI 同源的 MCP、codemode 和 tool-search factories，`runtime-host.ts` 使用此注册入口；`capabilities.ts` 仅读取 catalogue 及所属既有 runtime 的已核验元数据，沿 desired/trust/来源身份过滤，扫描不构造 ResourceLoader 或执行 factory。三者沿用 `builtin` / `replaceable` 身份；未设置 Pion 能力偏好时不临时覆写 `defaultTools` 来开启 codemode/tool_search，两者遵循 Pi 原生默认 inactive；用户显式 `defaultTools`（如 `["+codemode", "+tool_search"]`）、MCP 的 codemode/deferred 曝光或 Pion 单项开关可请求激活，但能力开关不扩大显式 SDK 执行范围；旧 `pi-mcp-adapter` 注册的 `/mcp` 可以替换原生 builtin，不能双启或仅凭原生注册宣称原生 MCP 已活动。用户禁用扩展、`noExtensions` 和显式工具集合（包括空集）必须持续生效，不能只依赖启动时的 `defaultTools`。能力扫描仅读取已安装资源元数据，跳过缺失包，不执行 factory、不连接 MCP 服务器或读取认证凭据；动态未登记项保持未知。`ExtensionToolContext.executeTool` / `tools` 是执行上下文契约，不自动新增工具。
+Oneiron 通过 `agent/native-extensions.ts` 向 SDK 显式注入 CLI 同源的 MCP、codemode 和 tool-search factories，`runtime-host.ts` 使用此注册入口；`capabilities.ts` 仅读取 catalogue 及所属既有 runtime 的已核验元数据，沿 desired/trust/来源身份过滤，扫描不构造 ResourceLoader 或执行 factory。三者沿用 `builtin` / `replaceable` 身份；未设置 Oneiron 能力偏好时不临时覆写 `defaultTools` 来开启 codemode/tool_search，两者遵循 Pi 原生默认 inactive；用户显式 `defaultTools`（如 `["+codemode", "+tool_search"]`）、MCP 的 codemode/deferred 曝光或 Oneiron 单项开关可请求激活，但能力开关不扩大显式 SDK 执行范围；旧 `pi-mcp-adapter` 注册的 `/mcp` 可以替换原生 builtin，不能双启或仅凭原生注册宣称原生 MCP 已活动。用户禁用扩展、`noExtensions` 和显式工具集合（包括空集）必须持续生效，不能只依赖启动时的 `defaultTools`。能力扫描仅读取已安装资源元数据，跳过缺失包，不执行 factory、不连接 MCP 服务器或读取认证凭据；动态未登记项保持未知。`ExtensionToolContext.executeTool` / `tools` 是执行上下文契约，不自动新增工具。
 
 #### 原生 MCP 配置与启动边界
 
-原生 MCP 使用用户 `~/.pi/agent/mcp.json` 与项目 `.pi/mcp.json`，配置采用 canonical `mcpServers` 结构。项目配置只在用户信任项目后生效，并受用户全局服务器配置基线约束；Pion 不自动迁移凭据、删除旧插件或改写用户配置。RPC 下 `/mcp` 提供文字状态及 login、logout、reconnect 操作，不承诺 CLI 自定义 TUI 在 GUI 中可用。尚未进行真实 MCP 服务器验证，卸载旧插件前应逐项复核配置兼容性及所用服务器，不能承诺所有插件均可移除。
+原生 MCP 使用用户 `~/.pi/agent/mcp.json` 与项目 `.pi/mcp.json`，配置采用 canonical `mcpServers` 结构。项目配置只在用户信任项目后生效，并受用户全局服务器配置基线约束；Oneiron 不自动迁移凭据、删除旧插件或改写用户配置。RPC 下 `/mcp` 提供文字状态及 login、logout、reconnect 操作，不承诺 CLI 自定义 TUI 在 GUI 中可用。尚未进行真实 MCP 服务器验证，卸载旧插件前应逐项复核配置兼容性及所用服务器，不能承诺所有插件均可移除。
 
 启用的服务器会在会话启动阶段、工具调用之前后台连接：stdio 可启动子进程并继承完整环境，`!command` 可执行命令，HTTP 可触发 OAuth。工具调用权限闸门不覆盖这些启动副作用，也不是 OS 沙箱；仅隐藏/禁用工具曝光不停止既有连接，服务器配置 `enabled: false` 才停止连接。启用配置前应先审查服务器、命令及环境暴露风险。
 
@@ -388,7 +390,7 @@ Pion 通过 `agent/native-extensions.ts` 向 SDK 显式注入 CLI 同源的 MCP�
 
 SDK 没有公开结构化状态 getter。`agent/mcp-status-observer.ts` 仅适配 `shared/mcp.ts` 中已核对的 SDK 版本：捕获真正 builtin 的空参数 handler，检查成功的原生启动和 `getCommands()` 的 builtin 来源，并使用所属 SDK `extensionRunner.createCommandContext()` 的真实 RPC 上下文。传入的固定窄上下文仅有 RPC mode 与一次 info notify，活 session/model/control 接口保持私有，不执行旧插件同名 handler。每 3 秒观察一次，前次读取未完成时仍可采样。关闭／替换退休旧观察的发布资格；原生连接和关闭仍由 SDK 持有。
 
-`shared/mcp.ts` 按 SDK 文字格式作白名单投影，只保留名称、状态、曝光和 connected 的工具数。私有通知接收时规范化一次，缓存读取复制 typed 快照，页面省去重复 schema 投影。原始错误、配置尾部及其中的路径、URL、headers、命令参数不进入状态列表；未知格式整份转为未知。限制只覆盖 Pion 投影，不限制 SDK 构造原始状态字符串的开销。`__pion_mcp_status_v1` 是私有传输标记，不是插件身份或认证边界。
+`shared/mcp.ts` 按 SDK 文字格式作白名单投影，只保留名称、状态、曝光和 connected 的工具数。私有通知接收时规范化一次，缓存读取复制 typed 快照，页面省去重复 schema 投影。原始错误、配置尾部及其中的路径、URL、headers、命令参数不进入状态列表；未知格式整份转为未知。限制只覆盖 Oneiron 投影，不限制 SDK 构造原始状态字符串的开销。`__pion_mcp_status_v1` 是私有传输标记，不是插件身份或认证边界。
 
 私有 widget 在 `AgentBridge` 的 live/正文/任务/计费及普通扩展 UI 之前消费。`mcp-status-bridge.ts` 绑定捕获的 client、后端池身份、cwd/path 和主窗口 owner；typed IPC 另校验主帧，读取不登记会话变更。Main 维护独立单调 revision、由该后端持有的退休 runtime ID 集合、私有单调收件时间和过期锁存，12 秒没有新观察就隐藏旧列表，墙上时钟回拨不能复活缓存。公开 `receivedAt` 只是收件时间，不是连接探测。
 
@@ -400,7 +402,7 @@ codemode 明确启用 `models: true`，允许脚本调用模型（包括分类�
 
 父级中止信号阻止新派发、屏蔽进度，宿主无额外调用次数和固定期限；宿主继续等待原 SDK execute，挂起继续占槽。取消结果只保一次 SDK 已返回 usage 并丢弃迟到正文；SDK sandbox 仍可能先于模型/认证 Promise 返回，未回报的用量及底层请求/收费停止状态保持未知。模型调用的原 SDK usage 只沿既有累计计费链路汇总，不充当父会话上下文占用，不额外重复上报。嵌套工具事件保留 `parentToolCallId` 供过滤，不另建独立的根 transcript 或重复统计。
 
-codemode、MCP 工具及 MCP resource 的图片结果沿通用 PNG/JPEG 检查投影，格式未识别时给出提示。`structuredContent` 保留给 SDK 的程序化调用，renderer 在 `projectAgentDisplay` 白名单及节点/深度/字节预算内接收显示副本并省略该字段；预算耗尽时整项省略受影响的 `content` 项，保留其余结构。codemode 包装进度与 final，final 只投影一次；MCP 动态/resource 工具沿结果 hook。任意文字/base64、脚本/store/参数仍可能进入记录，识别/净化范围有限。SDK 可能把原图保存在 OS 临时目录而非项目中，metadata 未保证清除；这不是 Pion 内置生图的项目保存契约。
+codemode、MCP 工具及 MCP resource 的图片结果沿通用 PNG/JPEG 检查投影，格式未识别时给出提示。`structuredContent` 保留给 SDK 的程序化调用，renderer 在 `projectAgentDisplay` 白名单及节点/深度/字节预算内接收显示副本并省略该字段；预算耗尽时整项省略受影响的 `content` 项，保留其余结构。codemode 包装进度与 final，final 只投影一次；MCP 动态/resource 工具沿结果 hook。任意文字/base64、脚本/store/参数仍可能进入记录，识别/净化范围有限。SDK 可能把原图保存在 OS 临时目录而非项目中，metadata 未保证清除；这不是 Oneiron 内置生图的项目保存契约。
 
 计划模式重新应用白名单，并在执行时阻止 codemode、tool search 与动态 MCP，不能借嵌套执行绕过；子代理继续限定为父级可见的 SDK 内置编码工具并使用 `noExtensions`，不扩大原生扩展或模型脚本范围。
 
@@ -412,13 +414,13 @@ renderer 以最终助手内容为准，真正空 final 会移除旧 streaming �
 
 ### 提供商升级注意事项
 
-新增自定义提供商的密钥提交复用 Pi 公共 `ModelRuntime.login`，由 Pi 原生凭证存储锁内合并；Pion 不再整写 `auth.json` 或用旧快照回滚。临时 runtime 从仅目标提供商的私有最小配置初始化（不含用户密钥），禁初始刷新，不调用会触发全量后台刷新及无关 `!command` 凭据解析的 `registerProvider`；登录后只等待目标同步，finally 清理临时配置。空密钥仅在 `models.json` 写非敏感本地 fallback，不读写或迁移旧凭据；已有 OAuth 按 Pi 原生 handler 规则解析，无 handler 时不静默降级。凭据先于模型元数据提交，两者不是原子事务：同步/元数据保存失败会明确说明可能已保存或已保存，不自动重试、不回滚凭据；宿主认证目录在成功或失败后失效，失败不自动重载后端。
+新增自定义提供商的密钥提交复用 Pi 公共 `ModelRuntime.login`，由 Pi 原生凭证存储锁内合并；Oneiron 不再整写 `auth.json` 或用旧快照回滚。临时 runtime 从仅目标提供商的私有最小配置初始化（不含用户密钥），禁初始刷新，不调用会触发全量后台刷新及无关 `!command` 凭据解析的 `registerProvider`；登录后只等待目标同步，finally 清理临时配置。空密钥仅在 `models.json` 写非敏感本地 fallback，不读写或迁移旧凭据；已有 OAuth 按 Pi 原生 handler 规则解析，无 handler 时不静默降级。凭据先于模型元数据提交，两者不是原子事务：同步/元数据保存失败会明确说明可能已保存或已保存，不自动重试、不回滚凭据；宿主认证目录在成功或失败后失效，失败不自动重载后端。
 
-Pi 1.4.0 将 `kimi-coding` 改为 Chat Completions；自定义 `models.json` base URL 覆写需要包含 `/v1`。Pion 不自动改写用户端点或历史模型选择。任务、提问、子代理和计划模式在上游仍主要是扩展示例/基础 API，并非当前桌面契约的完整等价实现；保留必要的 Pion 领域与权限适配。原生通用生图不等同 Codex 订阅 Images API，不替换认证或付费路径。
+Pi 1.4.0 将 `kimi-coding` 改为 Chat Completions；自定义 `models.json` base URL 覆写需要包含 `/v1`。Oneiron 不自动改写用户端点或历史模型选择。任务、提问、子代理和计划模式在上游仍主要是扩展示例/基础 API，并非当前桌面契约的完整等价实现；保留必要的 Oneiron 领域与权限适配。原生通用生图不等同 Codex 订阅 Images API，不替换认证或付费路径。
 
 OpenAI 的 “Sign in with ChatGPT” 登录通过 SDK 请求稳定安装设备 UUID。`ProviderAuthService` 按需使用 SDK `SettingsManager` 的 global-only 设置，不混入项目设置，并等待 `flush()`、检查独立错误队列；保存失败不能宣称设备 ID 已稳定。此登录接入不读取或迁移用户凭据。生图仍请求所属后端的旧 `openai-codex` OAuth，不自动切换到 `openai`，新聊天登录不能视为生图认证已兼容。
 
-Azure 的提供商 ID 从 `azure-openai-responses` 改为 `azure`。使用 Azure 的用户需要检查 `auth.json`、`models.json`、全局/项目 `settings.json` 及 Pion 会话模型偏好中的提供商引用；Pion 不自动迁移这些配置或历史。提供商 ID 与 API 类型不同，API 类型 `azure-openai-responses` 仍有效，不能全局替换该字符串。
+Azure 的提供商 ID 从 `azure-openai-responses` 改为 `azure`。使用 Azure 的用户需要检查 `auth.json`、`models.json`、全局/项目 `settings.json` 及 Oneiron 会话模型偏好中的提供商引用；Oneiron 不自动迁移这些配置或历史。提供商 ID 与 API 类型不同，API 类型 `azure-openai-responses` 仍有效，不能全局替换该字符串。
 
 验证报告应分别列出静态检查、类型检查、相关模拟回归、全量测试、coverage、构建、安装、GUI 与真实 API 的实际执行范围；依赖锁定、源码适配或模拟测试不能替代其他范围的验证，真实认证/API 调用需要单独授权。
 
@@ -438,7 +440,7 @@ typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`Agent
 
 ## 提供商模型显示
 
-设置 → 模型与提供商提供“模型显示”开关，默认全部显示；关闭只过滤 Pion 提供的模型候选列表，提供商目录仍保留该项以便恢复。已有会话、SDK 注册/直接模型选择、子代理及生图的认证路径不被禁用，不删除配置或凭据、不登出、不自动选择替代模型、不停止或重建后端，所以运行中也可以调整显示。
+设置 → 模型与提供商提供“模型显示”开关，默认全部显示；关闭只过滤 Oneiron 提供的模型候选列表，提供商目录仍保留该项以便恢复。已有会话、SDK 注册/直接模型选择、子代理及生图的认证路径不被禁用，不删除配置或凭据、不登出、不自动选择替代模型、不停止或重建后端，所以运行中也可以调整显示。
 
 主进程通过所属主窗口/主帧校验的 typed IPC 保存到 userData 的独立 `pion-provider-visibility.json`，开关的持久化与过滤不改写 SDK models.json/auth.json；提供商目录仍沿既有流程读取 SDK 配置/认证元数据，不把隐藏当作停用或退出登录。缺失文件默认显示，坏格式、读取失败或超过 64 KiB 不覆盖；至多 256 个隐藏 ID，读写串行并复用 `atomic-json-file.ts`，提交成功后才更新内存；显式读取可重试已收口失败，坏源继续禁写，退出等待真实读写。每次显示切换只读取一次提供商 snapshot，保存后在同一快照投影 enabled，省去二次 catalogue/runtime 创建。只读提供商/可用模型刷新共享尚未完成的本地 runtime 初始化，仅失效已完成缓存；真实认证/配置 mutation 的强制失效独立保留。模型目录读取先等待既有 mutation 槽实际收口，再读取其最终 snapshot；应用最新偏好，显示设置失败直接报错；保存失败保持原状态。目录请求按 revision/owner 隔离，挂起操作真实收口后才释放交互门，显式新目录状态不被旧乐观缓存覆盖；与正常 SDK 模型可用性/认证状态分别展示。
 
@@ -452,11 +454,11 @@ typed IPC 校验主窗口、主帧、会话 ID/路径及预期叶节点。`Agent
 
 开启后，在工具可用且参数可读时，系统提示要求主 AI 先评估复杂任务的独立子任务，有安全拆分时主动调用 `pion_subagents`，不必等用户再次要求；简单任务、强依赖工作及冲突修改仍直接处理。当至少两个独立任务已就绪且上限允许时，应在一次调用的 `tasks` 数组中组成 2 至当前上限的有效任务批次，避免连续发起多个单任务调用；各主要阶段重新评估并行机会，依赖任务等前置完成再派发，不为填满上限虚构工作。上限为 1 或只有一个有效子任务时仍允许单任务。运行时 `executionMode: sequential` 串行化的是批次，批次内通过 `Promise.all` 并发执行，不能误改为允许重叠批次以绕过限制。开关本身不启动模型任务，实际委派以工具调用为准；提示策略不保证每次回复都会使用子代理，也不替代工具授权。若其他模式隐藏了工具或参数读取失败，提示不委派，不能为满足协作偏好重新激活受限工具。
 
-`src/main/agent/subagents.ts` 使用 SDK customTools 和编译内联控制命令，不安装第三方插件。设置 → 会话提供全局默认参数：每批并发数、超时分钟、每个子代理的轮数和结果字符数均为正安全整数，默认分别为 3、10、24、16000；超时受 Node 计时器上限 35791 分钟约束。每批任务数量不能超过配置的并行上限，超出会明确拒绝。模型选择按逐任务 `model: { provider, id }` > 全局 `defaultModel` > 父模型生效；逐任务 `model: null` 明确继承父模型，省略则用批次默认。设置 → 会话的“默认子代理模型”通过独立 `getSubagentModels` typed IPC 沿所属 `ProviderAuthService` 读取 SDK 本地 `getAvailableSnapshot()`（现有 `allowModelNetwork:false` factory），不依赖主会话候选刷新或 Pion 提供商显示过滤，不发起登录或模型请求、不启动后端或切换主模型。目录至多 4096 项，页面等待期限 10 秒，保留 owner/generation 与主帧/窗口身份隔离；超时只停止页面等待，不宣称中止 SDK 初始化；bridge 将普通目录读取共享为单槽至 Promise 真正收口，重开页面或替换窗口沿用 pending；遇既有提供商 mutation 先等其真实收口，避免发布中间目录。提供商配置强失效退休外层旧槽，旧 Promise 继续观察，旧结果拒绝发布且仅清理所属槽。空目录或失败明确提示，保留原选择，不冒充只有继承候选。旧设置缺 `defaultModel` 规范化为 null，恢复默认值也回到继承。用户未指定子代理模型时主 AI 必须省略 `task.model`，使用设置默认，未设置才继承父模型；仅用户明确指定时才逐任务覆盖，不自主选择或使用 null 绕过默认，SDK 提供商 ID 与模型 ID 精确匹配，不按 API 类型或展示名猜测，未知/当前不可用只使对应子任务失败，不静默回退或自行登录/修改凭据。运行时只读所属已有 `ModelRuntime.getModel/getAvailableSnapshot`，提示候选至多 64 项/8 KiB UTF-8，扫描有界且标记部分目录；可用快照不保证远程请求成功，不同模型可能产生不同费用。子会话使用选定模型及经 SDK 按模型能力限制的思考等级（设置默认优先，null/旧缺字段继承父会话）、父级系统规则、最近用户约束和相同项目目录，独立内存上下文，并在父会话下显示一个只读临时子会话；最终摘要与模型回复用量仍随父级工具结果保存。结果正文按该批配置限制，超出另附明确截断标记。子模型回复用量计入累计计费统计，不改写父会话上下文占用。
+`src/main/agent/subagents.ts` 使用 SDK customTools 和编译内联控制命令，不安装第三方插件。设置 → 会话提供全局默认参数：每批并发数、超时分钟、每个子代理的轮数和结果字符数均为正安全整数，默认分别为 3、10、24、16000；超时受 Node 计时器上限 35791 分钟约束。每批任务数量不能超过配置的并行上限，超出会明确拒绝。模型选择按逐任务 `model: { provider, id }` > 全局 `defaultModel` > 父模型生效；逐任务 `model: null` 明确继承父模型，省略则用批次默认。设置 → 会话的“默认子代理模型”通过独立 `getSubagentModels` typed IPC 沿所属 `ProviderAuthService` 读取 SDK 本地 `getAvailableSnapshot()`（现有 `allowModelNetwork:false` factory），不依赖主会话候选刷新或 Oneiron 提供商显示过滤，不发起登录或模型请求、不启动后端或切换主模型。目录至多 4096 项，页面等待期限 10 秒，保留 owner/generation 与主帧/窗口身份隔离；超时只停止页面等待，不宣称中止 SDK 初始化；bridge 将普通目录读取共享为单槽至 Promise 真正收口，重开页面或替换窗口沿用 pending；遇既有提供商 mutation 先等其真实收口，避免发布中间目录。提供商配置强失效退休外层旧槽，旧 Promise 继续观察，旧结果拒绝发布且仅清理所属槽。空目录或失败明确提示，保留原选择，不冒充只有继承候选。旧设置缺 `defaultModel` 规范化为 null，恢复默认值也回到继承。用户未指定子代理模型时主 AI 必须省略 `task.model`，使用设置默认，未设置才继承父模型；仅用户明确指定时才逐任务覆盖，不自主选择或使用 null 绕过默认，SDK 提供商 ID 与模型 ID 精确匹配，不按 API 类型或展示名猜测，未知/当前不可用只使对应子任务失败，不静默回退或自行登录/修改凭据。运行时只读所属已有 `ModelRuntime.getModel/getAvailableSnapshot`，提示候选至多 64 项/8 KiB UTF-8，扫描有界且标记部分目录；可用快照不保证远程请求成功，不同模型可能产生不同费用。子会话使用选定模型及经 SDK 按模型能力限制的思考等级（设置默认优先，null/旧缺字段继承父会话）、父级系统规则、最近用户约束和相同项目目录，独立内存上下文，并在父会话下显示一个只读临时子会话；最终摘要与模型回复用量仍随父级工具结果保存。结果正文按该批配置限制，超出另附明确截断标记。子模型回复用量计入累计计费统计，不改写父会话上下文占用。
 
 主会话中的 `pion_subagents` 工具卡展示整批任务数，并直接列出每项名称/状态，有结果时点击整条名称/状态行独立展开或折叠摘要，左侧箭头指示；不再提供单独摘要按钮，无摘要行保持静态，原生整行按钮保Enter/Space与键盘焦点，不切换父工具展开；无底色任务行整项（名称、状态及整行入口）用普通行渐显的共享时钟，历史恢复等待 DOM 顺序扫描后按工具头→各任务从上往下显现，noReveal 不注册，状态/展开更新不重排延迟。透明度改为可感知的连续线性淡入：历史字符/行 220/280ms、实时字符/行 440/560ms；排队间隔仍为历史字符1.2ms（上限180ms）/行20ms、实时字符2.4ms（上限360ms）/行40ms，不继续延长串行等待来冒充渐变。快速 token 更新及正常流式收口不提前取消尚未完成的字符动画，保留原延迟和位置节点，只为新增内容启动；Markdown 采用 layout-committed 的有界活跃窗口（至多128批/4096活跃字符），单timer回收，超出直接显示，不延迟或丢弃正文；解析格式树变化仍可能重建节点，不宣称所有Markdown编辑保持同一DOM。思考、工具与子摘要共享字符时长，工具/审查文字分组回收等待该组末字符结束或对应更新后的安全期限，保留 reduced-motion 和静态旧行回退。这是同一真实批次内的显示行，不是额外 SDK 工具调用，也不证明请求数等于已启动模型数。进度与终态通过 `details.subagentBatch` v1 携带原输入索引，重名不作为身份；旧 `details.results` 只在完整有序 final 时兼容，旧完成顺序 partial 不猜各项状态。显示投影至多 100 项/名称 80 字符/摘要 2048 字符每项、整批摘要最多 16 KiB UTF-8，按剩余项公平分配并提示裁剪，不带临时正文、原始任务参数或用量。后台快照只保留名字及该白名单元数据，显式 `subagentBatch` 字段裁剪保护同身份已接纳摘要，真实新状态仍优先，未标裁剪的空/缺失终态不补旧值；保持原工具 ID、终态优先及不变引用，不重复计费。
 
-父会话下的子列表可独立展开/收起，默认展开并显示子会话数量；原生 disclosure 在同一父行刷新/重排时保留收起状态，收起不停止子任务或关闭已选查看，最后一个子会话消失时移除空分组。临时子会话通过会话列表直接选择，复用普通 `ChatTimeline`、`ChatMessage`、`ToolCallItem`，而不是另做查看面板或“返回父会话”按钮；点击父行或其他普通会话行切回。显示投影依据 observer 真实 `message-N-text/thinking` 共同身份合并消息，数字 key 只作显示定位，原行顺序不按数字重排；明确 `running/completed` 行状态控制流式呈现，旧无状态包保守显示，不猜 SDK entry ID、任务提示词或错误。父时间线、输入框及草稿保持挂载与阅读位置，查看时父统计/历史导航/任务/队列/输入控制隐藏且 inert；子滚动使用独立普通导航，`viewportActive` 在实际条件挂载后绑定 wheel/touch/键盘/尺寸观察，关闭清理；主动阅读后增量不回底部，无磁盘分页。同一可信子身份的 revision 更新只触发新正文读取，等待期间保留旧有界正文、DOM、展开状态和正文原 revision；新终态摘要立即停止旧流式呈现，旧/迟到读取仍由 generation、binding、revision 与期限门拒绝。首次父路径补绑可保留数据，真正身份/已知路径变化或过期仍清空。只读消息保留普通 Markdown 格式、思考折叠与工具卡片，但不挂载 URL 图片/HTML/可导航链接或解码工具预览，不提供发送、分叉、撤销或项目回滚。选择当前父行只结束查看，不调用 SDK switch/start/reload；选择其他普通会话才沿原切换流程，不改变父权限、队列或计费。完成、失败或取消真正收口后保留 30 分钟，主进程及页面按单调时钟清理，重复读取/终态不续期；挂起的取消、逻辑 stop、未知退出不能冒充已结束。查看记录只存应用内存，退出 Pion 即清理，不生成或删除正常 SDK 会话文件；父级摘要和委派参数仍留在正常历史，不承诺所有子代理文字都从历史删除。
+父会话下的子列表可独立展开/收起，默认展开并显示子会话数量；原生 disclosure 在同一父行刷新/重排时保留收起状态，收起不停止子任务或关闭已选查看，最后一个子会话消失时移除空分组。临时子会话通过会话列表直接选择，复用普通 `ChatTimeline`、`ChatMessage`、`ToolCallItem`，而不是另做查看面板或“返回父会话”按钮；点击父行或其他普通会话行切回。显示投影依据 observer 真实 `message-N-text/thinking` 共同身份合并消息，数字 key 只作显示定位，原行顺序不按数字重排；明确 `running/completed` 行状态控制流式呈现，旧无状态包保守显示，不猜 SDK entry ID、任务提示词或错误。父时间线、输入框及草稿保持挂载与阅读位置，查看时父统计/历史导航/任务/队列/输入控制隐藏且 inert；子滚动使用独立普通导航，`viewportActive` 在实际条件挂载后绑定 wheel/touch/键盘/尺寸观察，关闭清理；主动阅读后增量不回底部，无磁盘分页。同一可信子身份的 revision 更新只触发新正文读取，等待期间保留旧有界正文、DOM、展开状态和正文原 revision；新终态摘要立即停止旧流式呈现，旧/迟到读取仍由 generation、binding、revision 与期限门拒绝。首次父路径补绑可保留数据，真正身份/已知路径变化或过期仍清空。只读消息保留普通 Markdown 格式、思考折叠与工具卡片，但不挂载 URL 图片/HTML/可导航链接或解码工具预览，不提供发送、分叉、撤销或项目回滚。选择当前父行只结束查看，不调用 SDK switch/start/reload；选择其他普通会话才沿原切换流程，不改变父权限、队列或计费。完成、失败或取消真正收口后保留 30 分钟，主进程及页面按单调时钟清理，重复读取/终态不续期；挂起的取消、逻辑 stop、未知退出不能冒充已结束。查看记录只存应用内存，退出 Oneiron 即清理，不生成或删除正常 SDK 会话文件；父级摘要和委派参数仍留在正常历史，不承诺所有子代理文字都从历史删除。
 
 展示采用单独的宿主私有 RPC 通道，不将快照加入父工具 details/history。首个 starting widget 按真实 root source 最佳努力接纳，无预留配额/同步 ACK；来源失效或发布失败仅降级为普通批次摘要。显示通道独立于执行授权；每项模型派发继续核取消、可见工具/模式、权限、并发与预算，真实中止仍阻止新派发。创建同时核对捕获的 backend/client、nonce、运行中的 native SDK custom-tool root receipt；私有标题/key/nonce 不是恶意同进程插件或 OS 安全边界。backend/退休来源随真实父工具结束、已确认 runtime 退休与记录到期回收。批次/tombstone 与退休 runtime 无累计数量寿命阈值，旧包仍凭捕获 backend/client 及真实活父工具 receipt 拒绝复活。图片、任意结构内容、签名和 usage 不传入查看层；普通工具文字不解码 base64。高频快照合并，列表只推摘要，正文按需读取；隐藏窗口或关闭查看后停止采集，实际在途 IPC 收口前仍持单槽。撤销后隐藏所有旧父分支的已有后端 incarnation，新分支的子任务可正常显示。
 
@@ -565,14 +567,14 @@ src/
 │   │   ├── agent.ts      # Agent、会话、权限、项目信任与分支
 │   │   ├── git.ts        # Git 工作区、差异与操作
 │   │   └── window.ts     # 窗口控制、原生外观与终端
-│   ├── agent/            # Agent RPC 桥接、Pion 扩展与 wire 映射
+│   ├── agent/            # Agent RPC 桥接、Oneiron 扩展与 wire 映射
 │   │   ├── agent-bridge.ts       # IPC facade
 │   │   ├── backend-pool.ts       # 后台实例池与 FIFO 淘汰
 │   │   ├── backend-events.ts     # RPC 状态迁移
 │   │   ├── message-revert.ts     # 独占写入的 SDK 会话分支回退
 │   │   ├── stop-for-history.ts   # 回退前确认 SDK 子进程真实退出
 │   │   ├── pending-requests.ts   # 权限、扩展 UI 与认证请求队列
-│   │   ├── queue-projection.ts   # Pi 原始队列与 Pion 本地队列投影
+│   │   ├── queue-projection.ts   # Pi 原始队列与 Oneiron 本地队列投影
 │   │   ├── provider-auth-ui.ts   # 提供商认证交互适配
 │   │   ├── runtime-host.ts       # 所属后端 SDK 运行时与内置工具注入
 │   │   ├── native-extensions.ts  # MCP/codemode/tool-search factories、预算与结果投影

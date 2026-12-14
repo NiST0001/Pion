@@ -163,7 +163,10 @@ impl ComposerView {
         div().relative().w_full().min_h(search_row_min_height(self.oneiron))
             .flex().items_center().gap_3().px(if self.oneiron { px(24.) } else { composer_px(24.) })
             .py(if self.oneiron { px(9.) } else { composer_px(COMPOSER_ROW_PADDING) })
-            .key_context(MODEL_KEYS)
+            .key_context(match search.opening.kind {
+                ModelSearchKind::Model => "PionModelDrawer PionModelGrid",
+                ModelSearchKind::Thinking => MODEL_KEYS,
+            })
             .text_color(rgb(if self.forced_colors { 0xffffff } else { 0xe1d7cb }))
             .child(div().flex_none().text_size(px(13.)).child(match search.opening.kind {
                 ModelSearchKind::Model => "搜索",
@@ -282,7 +285,7 @@ impl MainView {
         });
     }
 
-    /// Publish the exact command's one-shot exit, including `None` on retirement.
+    /// Publish the confirmed choice's one-shot exit, including `None` on retirement.
     /// A mounted search drains any live IME mark before giving up its focus.
     pub(crate) fn set_model_search_completion(&mut self, route: &str, completed: Option<ModelSearch>, cx: &mut Context<Self>) {
         if self.composer.read(cx).active_backend_route() != Some(route) { return; }
@@ -357,13 +360,25 @@ impl MainView {
         if !(in_search || in_drawer) || event.prefer_character_input
             || mods.control || mods.alt || mods.platform || mods.function { return false; }
         let escape = stroke.key == "escape" && !mods.shift;
-        if !escape && stroke.key != "tab" { return false; }
+        let grid = opening.kind == ModelSearchKind::Model && !mods.shift &&
+            (matches!(stroke.key.as_str(), "up" | "down" | "left" | "right") || in_search && stroke.key == "enter");
+        if !escape && !grid && stroke.key != "tab" { return false; }
         if self.navigation_blocked(window, cx, !event.is_held) {
             // Leave the active IME its default and suppress workspace navigation.
             cx.stop_propagation();
             return true;
         }
-        if !event.is_held {
+        if grid {
+            // Keep typing in the search editor; a Tab-focused Button still
+            // owns its native Enter down/up pair.
+            if !(event.is_held && stroke.key == "enter") && !self.composer.read(cx).search_draining()
+                && let Some(panel) = &self.backend_panel {
+                panel.update(cx, |panel, cx| panel.model_grid_key(opening, &stroke.key, window, cx));
+                if !in_search {
+                    self.composer.update(cx, |view, cx| view.park_model_choice_focus(opening, window, cx));
+                }
+            }
+        } else if !event.is_held {
             if escape {
                 self.fold_model_search(opening, window, cx);
             } else if mods.shift { window.focus_prev(cx); } else { window.focus_next(cx); }

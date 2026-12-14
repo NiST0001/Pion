@@ -84,6 +84,13 @@ pub(crate) struct SessionMenuIntent {
 impl EventEmitter<OrganizerIntent> for SidebarView {}
 impl EventEmitter<SessionMenuIntent> for SidebarView {}
 
+#[derive(Clone)]
+pub(crate) struct SidebarPatch {
+    pub cwd: String,
+    pub change: serde_json::Value,
+}
+impl EventEmitter<SidebarPatch> for SidebarView {}
+
 impl SidebarView {
     /// Set this after `set_backend_sessions` and before applying organizer data.
     /// Readiness gates new UI intents separately from the last valid display.
@@ -102,6 +109,18 @@ impl SidebarView {
     /// keys. The ordinary sidebar rows and pending-request inputs stay unfiltered.
     pub(crate) fn set_organizer_routes(&mut self, cwd: &str, routes: impl IntoIterator<Item = (String, String)>) -> bool {
         self.tree.set_organizer_routes(cwd, routes)
+    }
+
+    pub(crate) fn apply_sidebar_patch(&mut self, projection: SidebarOrganizerProjection) -> bool {
+        if self.tree.backend_project() == Some(&projection.cwd) && self.tree.organizer_epoch() == Some(projection.epoch) {
+            return self.project_organizer(projection);
+        }
+        let changed = self.tree.set_display_organizer(&projection);
+        if changed {
+            self.tree.invalidate_rows();
+            self.retire_invalid_row_press();
+        }
+        changed
     }
 
     pub(crate) fn project_organizer(&mut self, projection: SidebarOrganizerProjection) -> bool {

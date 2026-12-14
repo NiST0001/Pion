@@ -12,6 +12,7 @@ const WHITE: Rgba = Rgba { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 /// Paint a geometric icon around the actual center of its unscaled bounds.
 /// Rotation precedes world-axis scaling, with both transforms sharing that center.
 pub fn paint_icon(kind: ControlIcon, bounds: Bounds<Pixels>, rotation: f32, scale: [f32; 2], window: &mut Window) {
+    let bounds = crate::p4_models::panel_style::projected_icon(bounds);
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
     let extent = width.min(height).max(0.0);

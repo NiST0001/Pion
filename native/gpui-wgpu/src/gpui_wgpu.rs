@@ -6,6 +6,8 @@ mod transcript_glass;
 mod wgpu_atlas;
 mod wgpu_context;
 mod text_outline;
+mod projected_text;
+pub use projected_text::{paint_projected_text, paint_tooltip_cover};
 pub use text_outline::{SenderGlow, TextOutline, TitleGlow};
 mod wgpu_renderer;
 

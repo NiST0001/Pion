@@ -1,4 +1,4 @@
-//! Display-only bridge between the organizer Store, resident Sessions and sidebar.
+//! Shared organizer projections and serialized sidebar layout writes.
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 use gpui::{App, Entity};
@@ -6,7 +6,10 @@ use serde::{Deserialize, Deserializer};
 
 use crate::{p4_sessions::OrganizerProjection, sidebar::{SidebarView, organizer::{OrganizerFolder, OrganizerIntent,
     OrganizerLayout, OrganizerPage, OrganizerPlacement, SidebarOrganizerProjection}}};
-use super::{OwnerState, Workspace};
+use super::{Method, OwnerEvent, OwnerState, Workspace, workbench_host::session_payload};
+use crate::{business_wire::BusinessRequest, sidebar::organizer::SidebarPatch};
+use serde_json::json;
+use std::collections::VecDeque;
 
 const FILE: &str = "pion-session-organization.json";
 const SAFE: u64 = 9_007_199_254_740_991;
@@ -16,8 +19,28 @@ pub(super) struct SidebarOrganizer {
     pub(super) catalog_cwd: String,
     pub(super) routes_published: Cell<Option<(u64, u64)>>,
     initial: Option<InitialOrganization>,
+    flight: Option<BusinessRequest>,
+    queue: VecDeque<SidebarPatch>,
+    changed: BTreeSet<String>,
 }
 impl SidebarOrganizer {
+    // Check at dispatch, after any earlier write has established the new baseline.
+    fn fold_unchanged(&self, cwd: &str, change: &serde_json::Value) -> bool {
+        change["type"] == "setFolderCollapsed" && self.initial.as_ref()
+            .and_then(|cache| cache.worktrees.get(cwd))
+            .and_then(|tree| tree.layout.folders.iter().find(|folder| change["id"] == folder.id))
+            .is_some_and(|folder| change["collapsed"] == folder.collapsed)
+    }
+
+    fn remember(&mut self, projection: &OrganizerProjection) {
+        let cache = self.initial.get_or_insert_with(Default::default);
+        if projection.revision < cache.revision { return; }
+        cache.revision = projection.revision;
+        cache.worktrees.insert(projection.cwd.clone(), Worktree {
+            archive: projection.archived_paths.clone(), layout: projection.layout.clone(),
+        });
+    }
+
     pub(super) fn catalog_layouts(&self, epoch: u64, catalog: &crate::project_catalog::ProjectCatalog)
         -> BTreeMap<String, SidebarOrganizerProjection>
     {
@@ -28,7 +51,7 @@ impl SidebarOrganizer {
     }
 
     pub(super) fn load(profile: &Path, cwd: &str) -> Self {
-        Self { catalog_cwd: cwd.into(), routes_published: Cell::new(None), initial: InitialOrganization::read(profile) }
+        Self { catalog_cwd: cwd.into(), routes_published: Cell::new(None), initial: InitialOrganization::read(profile), ..Default::default() }
     }
 }
 
@@ -37,6 +60,7 @@ struct Worktree {
     archive: BTreeSet<String>,
     layout: OrganizerLayout,
 }
+#[derive(Default)]
 struct InitialOrganization {
     revision: u64,
     worktrees: BTreeMap<String, Worktree>,
@@ -179,6 +203,27 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_reply_preserves_other_worktree_and_advances_the_shared_revision() {
+        let mut state = SidebarOrganizer::default();
+        for (revision, cwd) in [(4, "/first"), (5, "/other")] {
+            let value = json!({"cwd":cwd,"sessions":[],
+                "unsupported":["copy","fork","revert","rename","delete","migrate"],
+                "organization":{"version":1,"revision":revision,
+                    "folders":[{"cwd":cwd,"id":cwd,"name":"Folder","collapsed":true,"order":1}],
+                    "sessions":[{"cwd":cwd,"path":"/saved.jsonl","order":0}]}});
+            let projection = OrganizerProjection::from_sidebar_reply(&value, cwd, 7).unwrap();
+            state.remember(&projection);
+        }
+        let cache = state.initial.unwrap();
+        for cwd in ["/first", "/other"] {
+            let saved = cache.projection(7, cwd);
+            assert_eq!(saved.revision, 5);
+            assert_eq!(saved.layout.placements["/saved.jsonl"].order, Some(0));
+            assert!(saved.layout.folders[0].collapsed);
+        }
+    }
+
+    #[test]
     fn organizer_startup_rejects_invalid_store_without_partial_projection() {
         for value in [
             r#"{"version":1,"revision":4,"folders":[{"cwd":"/a","id":"a","name":"A","parentId":"a"}],"sessions":[]}"#,
@@ -197,6 +242,90 @@ fn live_projection(projection: &OrganizerProjection) -> SidebarOrganizerProjecti
 }
 
 impl Workspace {
+    pub(crate) fn save_sidebar_patch(&mut self, patch: SidebarPatch) {
+        if !self.organizer_ready() { return; }
+        self.sidebar_organizer.queue.push_back(patch);
+        self.dispatch_sidebar_patch();
+    }
+
+    fn dispatch_sidebar_patch(&mut self) {
+        if self.sidebar_organizer.flight.is_some() { return; }
+        while let Some(SidebarPatch { cwd, mut change }) = self.sidebar_organizer.queue.pop_front() {
+            if self.sidebar_organizer.fold_unchanged(&cwd, &change) { continue; }
+            let Some(ticket) = self.workbench_ticket() else { return; };
+            // Each local edit starts from the previous committed profile revision.
+            let revision = self.sidebar_organizer.initial.as_ref().map_or(0, |cache| cache.revision);
+            if change["type"] == "reorderItems" { change["expectedRevision"] = json!(revision); }
+            let request = BusinessRequest { ticket, method: Method::BusinessRequest, params: json!({
+                "domain":"sessions", "operation":"sidebar.patch", "intentRevision":ticket, "target":null,
+                "args":{"cwd":cwd, "expectedRevision":revision, "change":change},
+            }) };
+            if self.owner.borrow_mut().request(request.method, request.params.clone(), ticket).is_ok() {
+                self.sidebar_organizer.flight = Some(request);
+                break;
+            }
+            self.workbench_notice("侧栏布局保存失败");
+        }
+    }
+
+    /// The regular pump stops when the window retires. Finish only submitted
+    /// sidebar edits and the original command acknowledgements before shutdown.
+    pub(crate) fn poll_sidebar_close(&mut self, cx: &mut App) -> bool {
+        if self.sidebar_organizer.flight.is_some() {
+            let events = self.owner.borrow_mut().poll();
+            for event in events {
+                self.sidebar_patch_event(&event);
+                for &ticket in self.command_intents.keys() {
+                    self.commands.owner_event_for(ticket, &event, None, false, cx);
+                }
+            }
+            if self.sidebar_organizer.flight.is_some() && self.owner.borrow().state() == OwnerState::Ready {
+                return false;
+            }
+        }
+        self.chat.close();
+        true
+    }
+
+    pub(super) fn sidebar_patch_event(&mut self, event: &OwnerEvent) {
+        let state = &mut self.sidebar_organizer;
+        let Some(request) = &state.flight else { return; };
+        let epoch = self.chat.epoch();
+        let result = match event {
+            OwnerEvent::Response(r) if r.ticket == request.ticket && r.connection_epoch == epoch && r.method == request.method =>
+                session_payload(request, r).and_then(|payload| OrganizerProjection::from_sidebar_reply(
+                    payload, request.params["args"]["cwd"].as_str()?, epoch)),
+            OwnerEvent::Rejected { ticket } if *ticket == request.ticket => None,
+            OwnerEvent::Closed { epoch: closed } if *closed == epoch => {
+                state.flight = None;
+                state.queue.clear();
+                return;
+            }
+            _ => return,
+        };
+        state.flight = None;
+        if let Some(projection) = result {
+            state.remember(&projection);
+            state.changed.insert(projection.cwd);
+        } else {
+            self.workbench_notice("侧栏布局保存失败，请重新整理");
+        }
+        self.dispatch_sidebar_patch();
+    }
+
+    pub(super) fn publish_sidebar_patches(&mut self, sidebar: &Entity<SidebarView>, cx: &mut App) {
+        let state = &mut self.sidebar_organizer;
+        // Avoid flipping an animated folder back to an intermediate saved value.
+        if state.flight.is_some() || state.changed.is_empty() { return; }
+        let Some(cache) = &state.initial else { return; };
+        for cwd in std::mem::take(&mut state.changed) {
+            let projection = cache.projection(self.chat.epoch(), &cwd);
+            sidebar.update(cx, |view, cx| {
+                if view.apply_sidebar_patch(projection) { cx.notify(); }
+            });
+        }
+    }
+
     pub(super) fn organizer_ready(&self) -> bool {
         let owner = self.owner.borrow();
         self.chat.interactive() && owner.state() == OwnerState::Ready && owner.connection_epoch() == self.chat.epoch()
@@ -258,8 +387,9 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn project_sidebar_organizer(&self, sidebar: &Entity<SidebarView>, projection: &OrganizerProjection, cx: &mut App) {
+    pub(crate) fn project_sidebar_organizer(&mut self, sidebar: &Entity<SidebarView>, projection: &OrganizerProjection, cx: &mut App) {
         if projection.epoch != self.chat.epoch() || projection.cwd != self.chat.cwd() || !self.organizer_ready() { return; }
+        self.sidebar_organizer.remember(projection);
         // If the catalog is still on the previous cwd, the normal sync will pick
         // up this snapshot from the resident pane after installing the catalog.
         if self.sidebar_organizer.catalog_cwd != projection.cwd { return; }

@@ -39,6 +39,8 @@ export interface NativeP4ModelsPorts {
   filterVisibleModels?(models: NativeP4ModelOption[]): Promise<NativeP4ModelOption[]>
   readSubagentModels(): Promise<readonly { provider: string; id: string }[] | null>
   setProviderVisible(provider: string, visible: boolean, assertCurrent: () => void): Promise<void>
+  setProviderVisibility?(changes: ReadonlyMap<string, boolean>, assertCurrent: () => void): Promise<void>
+  configuredProviders?(): Promise<ReadonlySet<string>>
   /** Reuse Bridge.addModelProvider({...input, apiKey: ''}). Keys are subsequently
    * submitted through the existing global auth controller's secret channel. */
   addProvider?(input: NativeP4AddProvider, assertCurrent: () => void): Promise<void>
@@ -113,13 +115,16 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     return { provider, catalogModels, models, subagentModels, modelTotal: Math.max(catalogModels.length, models.length, subagentModels.length) }
   }
   type Snapshot = { id: string; owner: number; target: string; value: FullSnapshot; catalogVisibleKeys: ReadonlySet<string> | null; rows?: ReturnType<typeof rowsFor> }
-  let saved: Snapshot | null = null
+  // The settings grid and the conversation picker can both be mounted.
+  // Paging or refreshing one must not retire the other's displayed cursor.
+  const saved = new Map<'settings' | 'conversation', Snapshot>()
+  const slot = (context: NativeBusinessContext) => context.target === null ? 'settings' : 'conversation'
 
   // Validate an old cursor without materializing its display page. Only a fresh
   // snapshot may rebase a removed filter or out-of-range offset.
   function select(context: NativeBusinessContext, cursor: Cursor, fresh?: Snapshot) {
     assertOpen(context)
-    const source = fresh ?? saved
+    const source = fresh ?? saved.get(slot(context))
     if (!source || (!fresh && source.id !== cursor.snapshotId) || source.owner !== context.ownerId || source.target !== JSON.stringify(context.target)) throw new Error('Models page owner retired')
     const full = source.value
     let { provider, providerOffset, modelOffset } = cursor
@@ -170,7 +175,7 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
   function publish(context: NativeBusinessContext, next: Snapshot, cursor?: Cursor) {
     const selection = select(context, cursor ?? { snapshotId: next.id, provider: null, providerOffset: 0, modelOffset: 0 }, next)
     const result = page(context, selection)
-    saved = next
+    saved.set(slot(context), next)
     return result
   }
   async function snapshot(context: NativeBusinessContext, lease: NativeP4ModelsLease | null, cursor?: Cursor): Promise<NativeP4ModelsSnapshot> {
@@ -261,23 +266,34 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
     }
     if (operation === 'setProviderVisible' && Object.hasOwn(args, 'snapshotId')) {
       if (context.target !== null) throw new Error('Global provider visibility scope required')
-      const cursor = { snapshotId: args.snapshotId as string, provider: null, providerOffset: args.providerOffset as number, modelOffset: 0 }
-      // Authorize only the provider rows of the original global page.
+      const cursor = { snapshotId: args.snapshotId as string, provider: null, providerOffset: args.preset ? 0 : args.providerOffset as number, modelOffset: 0 }
       const selection = select(context, cursor)
-      if (!page(context, selection).providers.some(provider => provider.id === args.provider)) throw new Error('Provider unavailable on snapshot page')
       const { source } = selection
       const assertCurrent = () => assertOpen(context)
-      await ports.setProviderVisible(args.provider as string, args.visible as boolean, assertCurrent); committed(); assertCurrent()
-      // The successful original Store write updates this captured public snapshot.
-      // No second catalogue/runtime construction is needed for a display toggle.
-      const provider = args.provider as string, visible = args.visible as boolean
+      const changes = new Map<string, boolean>()
+      if (args.preset) {
+        if (!ports.setProviderVisibility || source.value.providersAvailability !== 'available') throw new Error('Provider visibility unavailable')
+        const configured = args.preset === 'configured' ? await ports.configuredProviders?.() : undefined
+        if (args.preset === 'configured' && !configured) throw new Error('Provider configuration unavailable')
+        assertCurrent()
+        for (const { id } of source.value.providers) changes.set(id, configured?.has(id) ?? args.preset === 'all')
+        await ports.setProviderVisibility(changes, assertCurrent)
+      } else {
+        if (!page(context, selection).providers.some(provider => provider.id === args.provider)) throw new Error('Provider unavailable on snapshot page')
+        changes.set(args.provider as string, args.visible as boolean)
+        await ports.setProviderVisible(args.provider as string, args.visible as boolean, assertCurrent)
+      }
+      committed(); assertCurrent()
       const keys = new Set(source.catalogVisibleKeys ?? [])
-      for (const model of source.value.catalog?.models ?? []) if (model.provider === provider) {
+      for (const model of source.value.catalog?.models ?? []) {
+        const visible = changes.get(model.provider)
+        if (visible === undefined) continue
         if (visible) keys.add(modelKey(model)); else keys.delete(modelKey(model))
       }
       const next = { ...source, rows: undefined, id: randomUUID(), catalogVisibleKeys: keys, value: { ...source.value,
-        providers: source.value.providers.map(row => row.id === provider ? { ...row, visible } : row),
-        models: source.value.models.map(row => row.provider === provider ? { ...row, visible } : row) } }
+        providers: source.value.providers.map(row => ({ ...row, visible: changes.get(row.id) ?? row.visible,
+          configured: args.preset === 'configured' ? changes.get(row.id)! : row.configured })),
+        models: source.value.models.map(row => ({ ...row, visible: changes.get(row.provider) ?? row.visible })) } }
       return publish(context, next)
     }
     if (operation === 'addProvider') {
@@ -295,7 +311,7 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       const written = await ports.setSubagentSettings(patch, assertCurrent); committed()
       const receipt = validateSubagentSettings(written); assertCurrent()
       // Catalog pages remain unchanged; their settings reflect the confirmed write.
-      if (saved) saved.value = { ...saved.value, subagents: receipt }
+      for (const page of saved.values()) page.value = { ...page.value, subagents: receipt }
       return receipt
     }
     const lease = context.target ? ports.captureExisting(context.target, context) : null
@@ -348,7 +364,7 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       const receipt = validateSubagentSettings(written); assertCurrent()
       const refreshed = await snapshot(context, lease); assertCurrent()
       // The confirmed store write remains authoritative through optional refresh failures.
-      if (saved) saved.value = { ...saved.value, subagents: receipt }
+      for (const page of saved.values()) page.value = { ...page.value, subagents: receipt }
       return { ...refreshed, subagents: receipt }
     }
     return snapshot(context, lease)
@@ -370,9 +386,9 @@ export function createNativeP4ModelsDomain(ports: NativeP4ModelsPorts): NativeBu
       void work.then(release, release)
       return work
     },
-    retire() { retired = true; saved = null; ports.auth?.retire() },
+    retire() { retired = true; saved.clear(); ports.auth?.retire() },
     async shutdown() {
-      retired = true; saved = null
+      retired = true; saved.clear()
       ports.auth?.retire()
       await Promise.all([...pending.values()].map(work => work.catch(() => undefined)).concat([ports.auth?.shutdown() ?? Promise.resolve()]))
     }

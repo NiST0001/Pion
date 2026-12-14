@@ -41,7 +41,7 @@ const LOCAL = [
   { name: 'credits', description: '显示应用许可说明' }
 ]
 export const NATIVE_P4_COMMAND_NAMES = [...DESKTOP_SLASH_COMMANDS.map(c => c.name), ...LOCAL.map(c => c.name)]
-const IMPLEMENTED = new Set(['help', 'status', 'credits', 'session', 'name', 'compact', 'copy', 'export', 'changelog',
+const IMPLEMENTED = new Set(['help', 'status', 'credits', 'keyword', 'session', 'name', 'compact', 'copy', 'export', 'changelog',
   'import', ...PI_RUNTIME_COMMANDS, ...Object.keys(NATIVE_P4_COMMAND_NAVIGATION)])
 export function nativeP4CommandCatalog(options: { clipboardAvailable?: boolean } = {}): NativeP4CommandEntry[] {
   return [...DESKTOP_SLASH_COMMANDS, ...LOCAL].map(c => ({ name: c.name,

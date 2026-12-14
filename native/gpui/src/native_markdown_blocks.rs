@@ -6,6 +6,7 @@ use crate::controls::content_glass::{SurfaceLevel, surface};
 use gpui::{AnyElement, ClickEvent, Div, FontStyle, FontWeight, HighlightStyle, MouseButton, SharedString,
     StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px, rgb};
 use gpui_base::Button;
+use crate::p4_models::panel_style::{self, CodeText};
 use gpui_base::text::{MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
     editor_host::{BlockNode, parse_markdown}, markdown_ast::Node};
 use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, rc::Rc, sync::{Arc, LazyLock}};
@@ -394,11 +395,11 @@ impl OwnedBlocks {
                                 code_copy_button(inline, open.clone(), render.forced, paint.selection.cloned())
                             })).unwrap_or_else(|| {
                                 let id = format!("markdown-code-copy-measure-{}-{}", key.0, key.1).into();
-                                code_copy_style(id, render.forced)
+                                code_copy_style(id, render.forced).into_any_element()
                             });
                             d.child(div().flex().justify_end().mb_1().child(button))
                         })
-                        .child(body.font_family("monospace").text_size(px(16.)).line_height(px(24.))),
+                        .child(CodeText(body.text_size(px(16.)).line_height(px(24.)))),
                 }.into_any_element()
             }
             Block::Quote(children) => self.column(children, render).pl_3()
@@ -429,15 +430,25 @@ fn code_copy_style(id: SharedString, forced: bool) -> Button {
         .when(forced, |button| button.border_1().border_color(rgb(0xffffff)))
 }
 
+#[derive(IntoElement)]
+struct CopyButton(Button, SharedString, bool);
+impl gpui::RenderOnce for CopyButton {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        use crate::theme::NativePalette;
+        let palette = if self.2 { NativePalette::Contrast } else { NativePalette::DivisionDark };
+        panel_style::panel_feedback(self.0, self.1.into(), 0, true, false, palette, window, cx)
+    }
+}
+
 fn code_copy_button(inline: &Inline, action: MarkdownLinkAction, forced: bool,
     selection: Option<TranscriptSelection>,
-) -> Button {
+) -> AnyElement {
     // Bind the native press/release state to this immutable parsed block and scope.
     let identity = inline.links.clone();
     let id: SharedString = format!("markdown-code-copy-{:p}-{:p}", Rc::as_ptr(&action.scope), Rc::as_ptr(&identity)).into();
     // Use the same text as the styled leaf, without fences, trimming, or visual wraps.
     let text = inline.text.clone();
-    code_copy_style(id, forced).accessibility_label("复制代码")
+    let button = code_copy_style(id.clone(), forced).accessibility_label("复制代码")
         .focus_visible(|style| style.underline())
         // Use the button's clipped, per-frame hitbox to mask text underneath,
         // while leaving wheel scrolling available. The selection layer clears
@@ -456,7 +467,8 @@ fn code_copy_button(inline: &Inline, action: MarkdownLinkAction, forced: bool,
             if cx.has_active_drag() || !window.is_visible() || !window.is_window_active() { return; }
             cx.stop_propagation();
             (action.activate)(MarkdownActivation::CopyCode(text.clone()), window, cx);
-        })
+        });
+    CopyButton(button, id, forced).into_any_element()
 }
 
 fn link_id(scope: &Rc<super::MarkdownLinkScope>, links: &Rc<LinkSpans>) -> SharedString {
@@ -495,6 +507,10 @@ struct Paint<'a> {
     animate: bool, live: bool, now: f64, receipts: &'a PaintReceipts,
     open: Option<&'a MarkdownLinkAction>,
     selection: Option<&'a TranscriptSelection>,
+}
+
+pub(super) fn visit_display_text(source: &str, mut visit: impl FnMut(&str)) {
+    visit_text(&parse(source), &mut |_, text| visit(text));
 }
 
 fn visit_text(blocks: &[Block], visit: &mut impl FnMut(LeafKey, &SharedString)) {

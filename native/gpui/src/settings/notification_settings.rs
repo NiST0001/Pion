@@ -3,7 +3,7 @@ use gpui::{Context, div, prelude::*, rgb};
 use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc};
 
-use super::{CapabilitiesPanel, controls};
+use super::{CapabilitiesPanel, panel_style};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope, PanelReadQueue}, theme::NativePalette};
 
 struct Snapshot {
@@ -101,31 +101,33 @@ impl NotificationSettings {
         self.request = Some((request.clone(), want));
         Some(request)
     }
-    pub(super) fn section(&self, palette: NativePalette, cx: &mut Context<CapabilitiesPanel>) -> gpui::Div {
+    pub(super) fn section(&self, palette: NativePalette, window: &mut gpui::Window, cx: &mut Context<CapabilitiesPanel>) -> gpui::Div {
         let colors = palette.colors();
-        let action = |id, label, want, cx: &mut Context<CapabilitiesPanel>| {
-            let stamp = self.stamp.clone();
-            controls::button(id, label, palette).disabled(self.wire.busy())
-                .on_click(cx.listener(move |pane, _, _, cx| {
-                    if Rc::ptr_eq(&stamp, &pane.notifications.stamp) {
-                        if let Some(request) = pane.notifications.submit(want) {
-                            cx.emit(request); cx.notify();
-                        }
-                    }
-                }))
-        };
-        let mut section = crate::p4_models::panel_style::settings_surface(palette, cx)
-            .child("权限提醒由启动时显式配置的 Linux 通知 helper 启用，需回 Pion 手动确认。通知和回复摘要可能在锁屏或系统通知中心显示敏感信息。");
-        if let Some(error) = self.error { section = section.child(div().text_color(rgb(colors.warm)).child(error))
-            .child(controls::button("notifications-retry", "重试", palette).disabled(self.wire.busy()).on_click(cx.listener(|pane, _, _, cx| pane.notifications.refresh(cx)))); }
-        if let Some(data) = &self.data {
-            section = section
-                .child(if data.configured { "已显式配置 helper · 权限提醒启用 · 点击唤回不可用" } else { "通知投递不可用 · 未配置 helper 或平台不受支持" })
-                .child(if data.enabled { "会话完成通知偏好：开启" } else { "会话完成通知偏好：关闭" })
-                .child(action("notifications-completion", if data.enabled { "关闭会话完成通知" } else { "开启会话完成通知" }, Some(!data.enabled), cx));
-            if let Some(delivery) = data.delivery { section = section.child(format!("上次读取的投递状态：{delivery}")); }
-            if data.close_unknown { section = section.child("helper 收口未知 · 新投递暂停，退出仍等待原请求"); }
+        let generation = Rc::as_ptr(&self.stamp) as usize as u64;
+        let mut section = panel_style::settings_card("桌面提醒", "", palette, cx);
+        if let Some(error) = self.error {
+            section = section.child(div().text_color(rgb(colors.warm)).child(error))
+                .child(panel_style::action("notifications-retry", "重试", !self.wire.busy(), generation, palette, window, cx)
+                    .on_click(cx.listener(|pane, _, _, cx| pane.notifications.refresh(cx))));
         }
+        if let Some(data) = &self.data {
+            let stamp = self.stamp.clone();
+            let enabled = data.enabled;
+            let toggle = panel_style::action("notifications-completion", if enabled { "关闭通知" } else { "开启通知" },
+                !self.wire.busy(), generation, palette, window, cx)
+                .on_click(cx.listener(move |pane, _, _, cx| {
+                    if Rc::ptr_eq(&stamp, &pane.notifications.stamp)
+                        && let Some(request) = pane.notifications.submit(Some(!enabled)) {
+                        cx.emit(request); cx.notify();
+                    }
+                }));
+            section = section.child(panel_style::settings_row("会话完成通知", if enabled { "已开启" } else { "已关闭" }, palette).child(toggle))
+                .child(panel_style::settings_row("系统投递", if data.configured { "已配置通知程序 · 权限提醒已开启 · 暂无点击唤回" }
+                    else { "未配置通知程序或当前平台暂未支持" }, palette));
+            if let Some(delivery) = data.delivery { section = section.child(panel_style::settings_hint(&format!("上次投递：{delivery}"), palette)); }
+            if data.close_unknown { section = section.child("通知程序退出状态未知，已暂停新投递，退出时仍会等待原请求。"); }
+        }
+        section = section.child(panel_style::settings_hint("通知和回复摘要可能在锁屏或系统通知中心显示敏感信息。", palette));
         section
     }
 }

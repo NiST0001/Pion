@@ -19,7 +19,6 @@ use gpui::{
 };
 use gpui_base::Button;
 
-pub(crate) const PANE_HEADER_HEIGHT: f32 = 32.;
 pub(crate) const DOCK_CONTROL_KEYS: &str = "PionDockControl";
 pub(crate) const TERMINAL_PANE_KEYS: &str = "PionDockTerminal";
 const FULL: Rect = Rect { x: 0., y: 0., w: 1., h: 1. };
@@ -31,7 +30,9 @@ const CLOSE_ARROW_OUTLINE: f32 = 1.;
 // Five retained leaves allow at most four split nodes.
 pub(crate) type DividerGlass = Rc<Cell<[Option<ChatGlassSurface>; 4]>>;
 type ArrowArms = [Option<UiLight>; 2];
-type CloseLightFrame = [Option<UiLight>; 14];
+const CLOSE_TABS: [TabId; 8] = [TabId::Chat, TabId::Memory, TabId::Status, TabId::Projects,
+    TabId::Review, TabId::Terminal, TabId::GitTree, TabId::Tasks];
+type CloseLightFrame = [Option<UiLight>; 2 * CLOSE_TABS.len()];
 
 /// Two clipped light arms and one fade per stable pane identity.
 #[derive(Clone, Default)]
@@ -41,8 +42,8 @@ pub(crate) struct DockCloseLights(Rc<RefCell<CloseLightsState>>);
 struct CloseLightsState {
     frame: CloseLightFrame,
     animating: bool,
-    previous: [Option<CloseFade>; 7],
-    painted: [Option<CloseFade>; 7],
+    previous: [Option<CloseFade>; CLOSE_TABS.len()],
+    painted: [Option<CloseFade>; CLOSE_TABS.len()],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -134,7 +135,8 @@ pub(crate) struct WorkspaceStyle {
 
 #[derive(Default)]
 pub(crate) struct PaneSurfaces {
-    pub metrics: crate::run_metrics::Summary,
+    pub tasks: Option<Entity<pion_native_dev::p4_tasks::RustTasksPanel>>,
+    pub metrics: Option<AnyElement>,
     pub git: Option<Entity<GitPanel>>,
     pub terminal: Option<Entity<TerminalPane>>,
 }
@@ -155,8 +157,7 @@ impl PaneSurfaces {
 pub(crate) fn workspace(
     dock: &DockHandle,
     content: Entity<MainView>,
-    surfaces: PaneSurfaces,
-    focused: TabId,
+    mut surfaces: PaneSurfaces,
     style: WorkspaceStyle,
     glass: &DividerGlass,
     close_lights: &DockCloseLights,
@@ -183,25 +184,17 @@ pub(crate) fn workspace(
     let fg = rgb(if forced { 0xffffff } else { 0xe8f4f5 });
     let epoch = dock.close_epoch();
     // Keep siblings in tab-identity order, even when a drop changes model order.
-    for tab in [TabId::Chat, TabId::Memory, TabId::Status, TabId::Review, TabId::Terminal, TabId::GitTree] {
+    for tab in crate::workspace_dock::ALL_TABS {
         let Some(&(_, rect)) = panels.iter().find(|&&(id, _)| id == tab) else { continue; };
         let mut panel = pane(rect, tab).when(dock.profile(), |pane| {
             pane.role(Role::TabPanel).aria_label(tab.title())
         }).when(tab == TabId::Terminal, |pane| pane.key_context(TERMINAL_PANE_KEYS));
         let extension = chat_extension(tab, rect, topbar_inset);
         panel = panel.top(px(rect.seam_insets()[1][0]) - extension);
-        let mut header = split.then(|| {
-            let title_ink = if forced || tab == focused { fg } else { rgb(0xb1c3c8) };
-            div().h(px(PANE_HEADER_HEIGHT)).flex_none().w_full().flex().items_center()
-                .px(px(10.)).overflow_hidden()
-                .when(forced, |d| d.bg(rgb(0x000000)))
-                .child(div().min_w(px(0.)).truncate().text_size(px(15.))
-                    .text_color(title_ink).child(tab.title()))
-        });
-        if extension == px(0.) { panel = panel.children(header.take()); }
         let element = match tab {
             TabId::Chat => Some(content.clone().into_any_element()),
-            TabId::Status => Some(surfaces.metrics.render(cx)),
+            TabId::Tasks => surfaces.tasks.clone().map(|tasks| tasks.into_any_element()),
+            TabId::Status => surfaces.metrics.take(),
             TabId::Memory => Some(empty_page(tab, split, fg, forced, style.oneiron).into_any_element()),
             TabId::Projects => unreachable!("projects are shell chrome"),
             TabId::Review | TabId::Terminal | TabId::GitTree => surfaces.render(tab, style, cx),
@@ -209,11 +202,6 @@ pub(crate) fn workspace(
         panel = panel.child(body().child(element.unwrap_or_else(|| {
             div().p_4().text_color(fg).child("当前窗格不可用。").into_any_element()
         })));
-        // The title shares the transcript's real scroll offset, so its leading
-        // reservation scrolls away without overlaying later message text.
-        if extension > px(0.) && let Some(header) = header {
-            panel = panel.child(scrolling_header(header, content.clone(), extension));
-        }
         targets = targets.child(place(rect).child(panel));
     }
     // Leaf strips stop at the ancestor strip. Paint the ancestor last for
@@ -237,24 +225,13 @@ pub(crate) fn workspace(
     area
 }
 
-fn scrolling_header(header: Div, content: Entity<MainView>, extension: Pixels) -> impl IntoElement {
-    canvas(move |bounds, window, cx| {
-        let mut title = header.into_any_element();
-        title.prepaint_as_root(bounds.origin + point(px(0.), content.read(cx).history_header_offset()),
-            bounds.size.map(gpui::AvailableSpace::Definite), window, cx);
-        title
-    }, |_, mut title, window, cx| title.paint(window, cx))
-        .absolute().left(px(0.)).top(extension).w_full().h(px(PANE_HEADER_HEIGHT))
-}
-
 fn chat_extension(tab: TabId, rect: Rect, topbar_inset: Pixels) -> Pixels {
     if tab == TabId::Chat && rect.y == 0. { topbar_inset } else { px(0.) }
 }
 
 pub(crate) fn chat_topbar_inset(panels: &[(TabId, Rect)], topbar_inset: Pixels) -> Pixels {
-    let extension = panels.iter().find(|(tab, _)| *tab == TabId::Chat)
-        .map_or(px(0.), |&(tab, rect)| chat_extension(tab, rect, topbar_inset));
-    if extension > px(0.) && panels.len() > 1 { extension + px(PANE_HEADER_HEIGHT) } else { extension }
+    panels.iter().find(|(tab, _)| *tab == TabId::Chat)
+        .map_or(px(0.), |&(tab, rect)| chat_extension(tab, rect, topbar_inset))
 }
 
 fn measure_workspace(dock: &DockHandle, glass: &DividerGlass, close_lights: &DockCloseLights,
@@ -379,7 +356,7 @@ fn close_arrow_lights(index: usize, axis: Axis, [a, tip, b]: [Point<Pixels>; 3],
     std::array::from_fn(|side| {
         let end = [a, b][side];
         UiLight {
-            id: 12500 + (index + side * 3) as u64,
+            id: 12500 + (index + side * CLOSE_TABS.len()) as u64,
             center: [tip.x.into(), tip.y.into()],
             viewport: [viewport.width.into(), viewport.height.into()],
             color: [1., 0.035, 0.025],
@@ -417,8 +394,7 @@ fn close_button(axis: Axis, CloseTarget { tab, second, along }: CloseTarget, epo
         .on_click(cx.listener(move |root, event, window, cx| {
             root.close_pane(tab, epoch, event, window, cx);
         }));
-    let index = match tab { TabId::Chat => 0, TabId::Memory => 1, TabId::Status => 2, TabId::Projects => 3,
-        TabId::Review => 4, TabId::Terminal => 5, TabId::GitTree => 6 };
+    let index = CLOSE_TABS.iter().position(|&id| id == tab).unwrap();
     let dock = dock.clone();
     let lights = lights.clone();
     // Fill the same slot as Button. The canvas samples hover without owning input;
@@ -547,6 +523,19 @@ mod fade_tests {
     }
 
     #[test]
+    fn every_pane_including_tasks_has_two_distinct_close_lights() {
+        let lights = DockCloseLights::default();
+        let (bounds, _) = source();
+        for index in 0..CLOSE_TABS.len() {
+            let arms = close_arrow_lights(index, Axis::X, close_arrow_points(bounds.slot.center(), Axis::X, false),
+                bounds.viewport, bounds.clip);
+            lights.paint_arrow(index, Some((bounds, arms)), true, true, 0.);
+        }
+        let ids: std::collections::HashSet<_> = lights.get().into_iter().flatten().map(|l| l.id).collect();
+        assert_eq!(ids.len(), CLOSE_TABS.len() * 2);
+    }
+
+    #[test]
     fn chevrons_face_their_pane_and_share_one_clipped_tip() {
         let (measure, _) = source();
         let center = measure.slot.center();
@@ -636,7 +625,7 @@ mod fade_tests {
         };
         assert_eq!(paint(0., true), 0.);
         assert!(lights.animating());
-        assert_eq!(lights.get(), [None; 14]);
+        assert_eq!(lights.get(), CloseLightFrame::default());
         let rising = paint(0.08, true);
         assert_eq!(rising, 0.5);
         let [a, b, ..] = lights.get();
@@ -649,14 +638,14 @@ mod fade_tests {
         assert_eq!(paint(2., true), falling);
         assert_eq!(paint(2.17, true), 1.);
         assert_eq!(lights.get()[..2], source.1);
-        assert_eq!(lights.get()[2..], [None; 12]);
+        assert!(lights.get()[2..].iter().all(Option::is_none));
         assert!(!lights.animating());
         assert_eq!(paint(3., false), 1.);
         // Painting another idle slot preserves the current frame's tick.
         lights.paint_arrow(1, Some(source), false, false, 3.);
         assert!(lights.animating());
         assert_eq!(paint(3.23, false), 0.);
-        assert_eq!(lights.get(), [None; 14]);
+        assert_eq!(lights.get(), CloseLightFrame::default());
         assert!(!lights.animating());
     }
 
@@ -671,7 +660,7 @@ mod fade_tests {
         assert_eq!(paint(Some(original), true, true), 1.);
         assert!(!lights.animating());
         assert_eq!(paint(Some(original), false, true), 0.);
-        assert_eq!(lights.get(), [None; 14]);
+        assert_eq!(lights.get(), CloseLightFrame::default());
         for changed in [
             (CloseArrowBounds { epoch: 2, ..original.0 }, original.1),
             (CloseArrowBounds { scale: 2., ..original.0 }, original.1),
@@ -686,7 +675,7 @@ mod fade_tests {
         assert_eq!(paint(Some(original), true, true), 1.);
         lights.begin_frame(); // Settings or a collapsed split omits this slot.
         assert_eq!(paint(Some(original), false, false), 0.);
-        assert_eq!(lights.get(), [None; 14]);
+        assert_eq!(lights.get(), CloseLightFrame::default());
         assert!(!lights.animating());
     }
 }
@@ -700,12 +689,12 @@ mod tests {
     const AREA: [f32; 2] = [1200., 640.];
 
     #[test]
-    fn top_chat_keeps_scrollable_chrome_and_header_space_when_split() {
+    fn top_chat_keeps_only_scrollable_chrome_space_when_split() {
         let single = DockLayout::default();
         let side = single.preview(TabId::Memory, TabId::Chat, Edge::Right, AREA).unwrap();
         let bottom = single.preview(TabId::Memory, TabId::Chat, Edge::Top, AREA).unwrap();
         assert_eq!(chat_topbar_inset(&single.panels(), px(91.)), px(91.));
-        assert_eq!(chat_topbar_inset(&side.panels(), px(91.)), px(91. + PANE_HEADER_HEIGHT));
+        assert_eq!(chat_topbar_inset(&side.panels(), px(91.)), px(91.));
         assert_eq!(chat_topbar_inset(&bottom.panels(), px(91.)), px(0.));
         assert_eq!(chat_topbar_inset(&side.panels(), px(0.)), px(0.));
         for (tab, rect) in side.panels() {
@@ -853,12 +842,12 @@ mod tests {
                     close_arrow_points(right_slot.center(), Axis::X, true), viewport,
                     bounds(point(px(0.), px(0.)), viewport));
                 assert!(a.is_some() && b.is_some());
-                let mut frame = [None; 14];
+                let mut frame = CloseLightFrame::default();
                 frame[..2].copy_from_slice(&[a, b]);
                 close_lights.set(frame);
                 draw(window, cx);
                 assert_eq!(glass.get(), [None; 4]);
-                assert_eq!(close_lights.get(), [None; 14]);
+                assert_eq!(close_lights.get(), CloseLightFrame::default());
             }).unwrap();
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });

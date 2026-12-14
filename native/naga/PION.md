@@ -1,4 +1,4 @@
-# Pion Vulkan layout patch
+# Oneiron Vulkan layout patch
 
 Source: the locked `naga 30.0.1` crates.io archive, SHA-256
 `a616d2fb8c89516ac2723a581f69d6c18576046bed761bd6b305e5618e6ae130`
@@ -15,7 +15,7 @@ apply by storage class. One WGSL type can be used both as a buffer record and
 as such a variable.
 
 Local changes are confined to `src/back/spv/{buffer_layout,writer,block,mod}.rs`.
-For the ordinary vertex, fragment and compute modules used by Pion on SPIR-V
+For the ordinary vertex, fragment and compute modules used by Oneiron on SPIR-V
 1.4+, declare value composites without layout. For the aggregate types
 reachable from uniform, storage and push-constant buffers, also declare a
 logically matching memory type with the original nested offsets, array and

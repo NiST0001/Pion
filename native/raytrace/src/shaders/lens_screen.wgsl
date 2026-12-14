@@ -5,6 +5,7 @@ struct Uniforms {
     viewport: vec4u, look: vec4f, background: vec4f, counts: vec4u, reserved0: array<vec4u,2>,
     quality: vec4f, reserved1: vec4u, post: vec4f, glass_optics: vec4f, reserved2: vec4f,
     chat_patches: array<ChatPatch, CHAT_CAPACITY>,
+    chat_poses: array<vec4u, 64>,
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> primitives: array<Primitive>;
@@ -31,7 +32,7 @@ fn screen_layer_rank(s: ChatPatch) -> u32 {
 struct ScreenHit {
     primitive: Primitive, shape: LensShape, face: LensFace,
     surface: ChatPatch, owner: u32, slot: u32, z: f32,
-    composer_under: bool, base_coating: vec4f,
+    composer_under: bool, base_coating: vec4f, pose: vec4f,
 }
 
 fn screen_xy(pixel: vec2f, size: vec2f) -> vec2f {
@@ -62,7 +63,7 @@ fn screen_seat_near(xy: vec2f, half_px: f32, indices: vec4u, candidates: ChatMas
 
 // Depth selects structural seats; the shared reverse-paint test selects the
 // temporary owner. Re-evaluate each AA tap so mixed sources retain their area.
-fn screen_hit(xy: vec2f, indices: vec4u, candidates: ChatMask) -> ScreenHit {
+fn screen_owner(xy: vec2f, indices: vec4u, candidates: ChatMask) -> ScreenHit {
     var hit: ScreenHit;
     hit.z = -1.0e20;
     hit.slot = 4u;
@@ -136,6 +137,23 @@ fn screen_hit(xy: vec2f, indices: vec4u, candidates: ChatMask) -> ScreenHit {
         if (hit.composer_under && chat_raised_kind(chat.surface)) {
             hit.base_coating = ui_style.appearances[0].coating;
         }
+    }
+    return hit;
+}
+
+// Layout supplies the projected footprint. Tilt the optical normal on that
+// same face, including its roll, without changing layer/clip ownership.
+fn screen_hit(xy: vec2f, indices: vec4u, candidates: ChatMask) -> ScreenHit {
+    var hit = screen_owner(xy, indices, candidates);
+    if (hit.slot != CHAT_SLOT || hit.owner < CHAT_GUIDE_BASE) { return hit; }
+    let index = hit.owner - CHAT_GUIDE_BASE;
+    let packed = u.chat_poses[index / 4u][index % 4u];
+    if (packed != 0u) {
+        let tilt = unpack4x8snorm(packed).xy;
+        hit.pose = vec4f(tilt, unpack4x8unorm(packed).z, f32(packed >> 24u));
+        let n = hit.face.normal;
+        let slope = 0.19 * tilt;
+        hit.face.normal = normalize(vec3f(n.xy + slope * n.z, max(0.0, n.z - dot(slope, n.xy))));
     }
     return hit;
 }
@@ -245,6 +263,16 @@ fn screen_transmit(hit: ScreenHit, pixel: vec2f, size: vec2f, band: LensSourceBa
         gain = style.extra.x;
         delta = style.extra.w;
     }
+    // Selection cards share a logical blur floor over wall or composed pixels.
+    if (hit.pose.w == 4.0) {
+        // Context menus share a lighter Frost than the large project chooser.
+        sigma = 9.0 * size.y / u.quality.y;
+    } else if (hit.pose.w == 5.0) {
+        sigma = max(sigma, 15.0 * size.y / u.quality.y);
+    } else if (hit.pose.w != 0.0) {
+        let floor_px = select(16.0, 21.0, hit.pose.w >= 2.0);
+        sigma = max(sigma, floor_px * size.y / u.quality.y);
+    }
     sigma = clamp(sigma, 0.0, 32.0);
     let ior = clamp(material.optical.z, 1.001, 3.0);
     let green_uv = pixel + screen_displacement(hit, ior, size.y);
@@ -259,6 +287,18 @@ fn screen_transmit(hit: ScreenHit, pixel: vec2f, size: vec2f, band: LensSourceBa
     // the existing resolve coating supply attenuation/tint, without the old
     // volume's absorption or interface-transmission loss.
     color *= max(gain, 0.0);
+    if (hit.pose.w == 5.0 || hit.pose.w == 4.0) {
+        // Neutral graphite in the transmission only; retain mounted lights and reflections.
+        color = mix(color, vec3f(0.030, 0.030, 0.030), select(0.26, 0.38, hit.pose.w == 5.0));
+    }
+    if (hit.pose.z > 0.0) {
+        let local = (screen_xy(pixel + 0.5, size) - hit.surface.center.xy) / hit.surface.half.xy;
+        let falloff = clamp(0.5 + 0.38 * dot(local, hit.pose.xy), 0.0, 1.0);
+        let rim = smoothstep(0.22, 0.86, length(hit.face.normal.xy));
+        // A moving specular edge, without a dark or colored card backing.
+        if (hit.pose.w == 0.0) { color *= 1.0 - hit.pose.z * (0.24 - 0.19 * falloff); }
+        color += vec3f(hit.pose.z * (0.18 * rim + 0.026 * pow(falloff, 4.0)) * falloff);
+    }
     // A Base below Raised contributes its actual coating only. It never
     // adds another UV path, sampler band, or geometric ray traversal.
     let base_alpha = clamp(hit.base_coating.a, 0.0, 1.0);
@@ -512,8 +552,10 @@ fn screen_environment(hit: ScreenHit, pixel: vec2f, size: vec2f, roughness: f32)
         attenuation_gain = ui_light_distance_gain(attenuation, (site - pixel) / size.y,
             hit.z, screen_reflection_logical_pixel(hit, size));
     }
-    if (!(roughness > 0.0)) { return lens_transmission_background(site, size, band) * attenuation_gain; }
-    let spread = max(1.0, roughness * min(0.12 * size.y, 96.0));
+    // A sharp environment copy would reintroduce the image through reflection.
+    if (!(roughness > 0.0) && hit.pose.w == 0.0) { return lens_transmission_background(site, size, band) * attenuation_gain; }
+    var spread = max(1.0, roughness * min(0.12 * size.y, 96.0));
+    if (hit.pose.w != 0.0) { spread = max(spread, 8.0 * size.y / u.quality.y); }
     let uv = (site + 0.5) / size;
     let mask = u32(u.glass_optics.w);
     if (band != SOURCE_WALL && (mask & band) != 0u) {
@@ -591,7 +633,7 @@ fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f, tab_surf
             // the exposed highlight, never the source or the transmitted ink.
             let lit = contribution * clamp(strength, 0.0, 4.0) * exp2(reflection_controls.x);
             let peak = max(lit.r, max(lit.g, lit.b));
-            let knee = 1.0 + 8.0 * sqrt(peak);
+            let knee = 1.0 + 6.9 * sqrt(peak);
             *tab_surface = lit / (knee * knee);
         } else {
             reflected += contribution;
@@ -643,7 +685,7 @@ fn screen_layer_tone(c: vec3f) -> vec3f {
     return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),vec3f(0.0),vec3f(1.0));
 }
 fn screen_layer_coat(hit: ScreenHit, t: vec3f, r: vec3f) -> vec3f {
-    if (hit.owner == 0u) { return t+r; }
+    if (hit.owner == 0u || hit.pose.w != 0.0) { return t+r; }
     var coating = bitcast<vec4f>(u.reserved0[0]);
     if (hit.slot < 4u) { coating = ui_style.appearances[hit.slot].coating; }
     let opacity = clamp(coating.a,0.0,1.0);

@@ -152,7 +152,7 @@ export class RunStore {
           const now = Date.now()
           run.state = 'interrupted'
           run.interruptedAt = now
-          run.error = run.error ?? 'Pion 在本轮完成前退出；为避免重复工具副作用，未自动重放。'
+          run.error = run.error ?? 'Oneiron 在本轮完成前退出；为避免重复工具副作用，未自动重放。'
           run.liveUsage = undefined
           run.tools = run.tools.map((tool) => tool.state === 'running'
             ? { ...tool, state: 'interrupted', endedAt: now, durationMs: Math.max(0, now - tool.startedAt) }
@@ -369,7 +369,7 @@ export class RunStore {
     if (this.closing || this.writeTimer) return
     this.writeTimer = setTimeout(() => {
       this.writeTimer = null
-      void this.flush().catch((error) => console.error('[pion] failed to persist run ledger:', error))
+      void this.flush().catch((error) => console.error('[oneiron] failed to persist run ledger:', error))
     }, WRITE_DEBOUNCE_MS)
   }
 

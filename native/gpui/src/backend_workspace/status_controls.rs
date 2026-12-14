@@ -68,6 +68,7 @@ impl Workspace {
                 && content.read(cx).active_backend_media_route(cx) == Some(selection.route.as_str())
         }).cloned() else { return; };
         let navigation = match request.control {
+            SessionControl::Project => return, // The window owns the project chooser.
             SessionControl::Model | SessionControl::Thinking => picker_navigation(request.control),
             SessionControl::Yolo | SessionControl::Subagents => {
                 let subagents = request.control == SessionControl::Subagents;
@@ -79,7 +80,7 @@ impl Workspace {
                 let Some(enabled) = target else { return; };
                 if !self.can_change_mode(&selection) || selection.target.session_path.is_none()
                     || content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
-                self.retire_command_display();
+                self.retire_other_command_display();
                 self.retire_inline_references(cx);
                 self.status_switch_target(subagents, selection, mode, enabled, content, window, cx);
                 return;
@@ -94,7 +95,7 @@ impl Workspace {
                 } else { None };
                 if content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
 
-                self.retire_command_display();
+                self.retire_other_command_display();
                 self.retire_inline_references(cx);
                 if let Some(current) = live {
                     self.status_mode_target(selection, current, target, content, window, cx);

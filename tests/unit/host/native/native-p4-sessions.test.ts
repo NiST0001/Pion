@@ -28,6 +28,25 @@ function fixture(initial?: SessionOrganization, source?: NativeP4SessionSourcePo
 const patch = (expectedRevision: number, change: unknown) => ({ expectedRevision, change })
 
 describe('native P4 metadata sessions domain', () => {
+  it('persists sidebar folds and mixed sibling order without selecting the worktree', async () => {
+    const f = fixture({ version: 1, revision: 1, folders: [{ id: 'f', name: 'Folder', cwd }], sessions: [] })
+    const domain = createNativeP4SessionsDomain({ ...f, captureWorktree: async (worktree, guard) => {
+      expect(worktree).toBe(cwd)
+      return guard
+    } })
+    const ctx = { ...context(), target: null }
+    const save = (expectedRevision: number, change: unknown) =>
+      domain.execute('sidebar.patch', { cwd, expectedRevision, change }, ctx)
+    await save(1, { type: 'setFolderCollapsed', id: 'f', collapsed: true })
+    expect(f.listSessions).not.toHaveBeenCalled()
+    const items = [{ kind: 'session', path: second }, { kind: 'folder', id: 'f' }, { kind: 'session', path }]
+    await save(2, { type: 'reorderItems', expectedRevision: 2, cwd, items })
+    expect(f.state().folders[0]).toMatchObject({ order: 1, collapsed: true })
+    expect(f.state().sessions.find(item => item.path === second)?.order).toBe(0)
+    await expect(save(3, { type: 'reorderItems', expectedRevision: 3, cwd, items: items.slice(1) })).rejects.toThrow()
+    expect(f.state().revision).toBe(3)
+  })
+
   it('requires exact confirmed delete/migrate intent and rejects arbitrary extra destination metadata', () => {
     const base = { selectionEpoch: 3, selectionIntent: 1, confirmed: true }
     expect(parseNativeP4SessionsArgs('delete', base)).toEqual(base)

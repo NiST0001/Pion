@@ -236,7 +236,7 @@ impl Tree {
         changed
     }
 
-    pub(super) fn set_display_organizer(&mut self, projection: &SidebarOrganizerProjection) -> bool {
+    pub(in crate::sidebar) fn set_display_organizer(&mut self, projection: &SidebarOrganizerProjection) -> bool {
         let old = self.display_organizers.get(&projection.cwd);
         // Store revisions are profile-wide; the epoch gates active writes only.
         if old.is_some_and(|old| old.revision >= projection.revision) { return false; }
@@ -250,12 +250,15 @@ impl Tree {
         let cwd = projection.cwd.as_str();
         self.disclosures.retain(|key, _| !matches!(key, NodeKey::BackendFolder { cwd: scope, id }
             if scope.as_ref() == cwd && !next.contains(id.as_ref())));
+        self.folds.folders.retain(|(scope, id), _| scope.as_ref() != cwd || next.contains(id.as_ref()));
         let cwd = Rc::from(cwd);
         for folder in &projection.layout.folders {
-            let key = NodeKey::BackendFolder { cwd: Rc::clone(&cwd), id: Rc::from(folder.id.as_str()) };
-            let open = !folder.collapsed;
+            let identity = (Rc::clone(&cwd), Rc::from(folder.id.as_str()));
+            // A previous save may settle during the next debounce interval.
+            let open = !self.folds.folders.get(&identity).copied().unwrap_or(folder.collapsed);
+            let key = NodeKey::BackendFolder { cwd: identity.0, id: identity.1 };
             let disclosure = self.disclosures.entry(key).or_insert_with(|| Disclosure::new(open));
-            if previous.get(folder.id.as_str()).is_some_and(|old| *old != folder.collapsed) {
+            if disclosure.open != open && previous.get(folder.id.as_str()).is_some_and(|old| *old != folder.collapsed) {
                 disclosure.set_open(open, true);
             }
         }
@@ -268,6 +271,12 @@ impl Tree {
         let branch = self.catalog.as_ref()?.worktrees.get(project)?;
         let entry = branch.entries.get(route)?;
         Some((&branch.sessions[entry.index], entry))
+    }
+
+    pub(in crate::sidebar) fn catalog_path_key(&self, cwd: &str, path: &str) -> Option<SessionKey> {
+        let branch = self.catalog.as_ref()?.worktrees.get(cwd)?;
+        let entry = branch.entries.get(branch.paths.get(path)?)?;
+        Some(branch.sessions[entry.index].key.clone())
     }
 
     pub(in crate::sidebar) fn display_path(&self, key: &SessionKey) -> Option<&str> {
@@ -307,19 +316,26 @@ impl Tree {
 
     pub(super) fn append_catalog(&self, rows: &mut Vec<DisplayRow>, query: &str) {
         if let Some(catalog) = &self.catalog {
-            for root in &catalog.roots {
+            let mut roots: Vec<_> = catalog.roots.iter().collect();
+            if !self.layout.projects.is_empty() {
+                roots.sort_by_key(|root| self.layout.projects.get(root.cwd.as_ref()).copied().unwrap_or(usize::MAX));
+            }
+            for root in roots {
                 self.append_group(rows, NodeKey::BackendProject(root.cwd.clone()), root.name.clone().into(), 0, true, query,
                     |rows, in_target| {
-                        for cwd in &root.branches {
-                            let branch = &catalog.worktrees[cwd];
+                        let mut branches: Vec<_> = root.branches.iter().collect();
+                        if !catalog.worktrees.contains_key(&root.cwd) { branches.push(&root.cwd); }
+                        if let Some(order) = self.layout.branches.get(root.cwd.as_ref()) {
+                            branches.sort_by_key(|cwd| order.get(cwd.as_ref()).copied().unwrap_or(usize::MAX));
+                        }
+                        for cwd in branches {
+                            let Some(branch) = catalog.worktrees.get(cwd) else {
+                                self.append_catalog_worktree(rows, cwd, "main".into(), None, in_target, query);
+                                continue;
+                            };
                             let listed = self.backend.as_ref().is_some_and(|b| b.project == *cwd && b.listed);
                             let name = with_availability(&branch.name, "会话暂不可用", branch.unavailable && !listed);
                             self.append_catalog_worktree(rows, cwd, name, Some(branch), in_target, query);
-                        }
-                        // Topology may be unavailable, or the producer may omit
-                        // an empty main worktree. Its registered cwd is still exact.
-                        if !catalog.worktrees.contains_key(&root.cwd) {
-                            self.append_catalog_worktree(rows, &root.cwd, "main".into(), None, in_target, query);
                         }
                     });
             }

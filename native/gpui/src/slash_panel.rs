@@ -247,7 +247,7 @@ fn row_fill(ink: Rgba, forced: bool, selected: bool, gain: f32) -> Rgba {
             (false, false) => 0x000000,
         })
     } else {
-        ink.opacity(if selected { 0.18 + gain * 0.14 } else { gain * 0.18 })
+        ink.opacity(if selected { 0.12 } else { 0. })
     }
 }
 
@@ -392,7 +392,7 @@ impl MainView {
                         if hovered != fade.hovered {
                             fade.hovered = hovered;
                             fade.curve = ScalarTransition::new(fade.displayed);
-                            fade.curve.retarget(now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.220 });
+                            fade.curve.retarget(now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.085 });
                         }
                         let gain = fade.curve.sample(now);
                         fade.displayed = gain;
@@ -434,7 +434,9 @@ impl MainView {
                                 witness.set(selection.measure(bounds, clip));
                             }
                         }, |_, _, _, _| {}).absolute().inset_0())
-                        .when(selected || gain > 0., |row| row.bg(row_fill(ink, forced, selected, gain)))
+                        .when(selected || forced, |row| row.bg(row_fill(ink, forced, selected, gain)))
+                        .when(!immediate && gain > 0., |row| row.child(crate::controls::content_glass::floating(8., gain, false)))
+                        .when(immediate && gain > 0., |row| row.underline())
                         .cursor_pointer()
                         .on_hover(cx.listener(move |this, over: &bool, window, cx| {
                             if *over && !this.slash_rows_active(window, cx) { return; }
@@ -481,8 +483,9 @@ impl MainView {
                             .child(div().min_w(px(0.)).truncate().text_size(px(15.)).line_height(px(18.))
                                 .when(selected, |title| title.underline()).child(format!("/{name}")))
                             .child(div().flex_none().text_size(px(11.)).line_height(px(15.)).text_color(soft)
-                                .child(if source == "pion" { "Pion" } else { "内置" })))
+                                .child(if source == "pion" { "Oneiron" } else { "内置" })))
                         .child(div().truncate().text_size(px(12.)).line_height(px(15.)).text_color(soft).child(description))
+                        .map(crate::p4_models::panel_style::Projected)
                 }));
         // Measure the viewport from outside its translated scroll content,
         // inside the status drawer's animated clip.
@@ -532,11 +535,12 @@ mod tests {
     }
 
     #[test]
-    fn row_feedback_uses_background_gain_and_keeps_selection_distinct() {
+    fn row_hover_leaves_fill_unchanged_and_keeps_selection_distinct() {
         let ink = rgb(0xe8f4f5);
         let opacity = |gain| row_fill(ink, false, false, gain).a;
         assert_eq!(opacity(0.), 0.);
-        assert!(opacity(0.) < opacity(0.5) && opacity(0.5) < opacity(1.));
+        assert_eq!([opacity(0.5), opacity(1.)], [0., 0.]);
+        assert_eq!(row_fill(ink, false, true, 0.), row_fill(ink, false, true, 1.));
         assert!(row_fill(ink, false, true, 1.).a > opacity(1.));
         assert_ne!(row_fill(ink, true, true, 0.), row_fill(ink, true, false, 1.));
     }

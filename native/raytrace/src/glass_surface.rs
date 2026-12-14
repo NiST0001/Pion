@@ -27,6 +27,25 @@ pub struct ChatGlassSurface {
     pub clip: [f32; 4],
 }
 
+/// Optical pose of a measured control. Each component occupies one byte
+/// in the Screen uniform: signed XY slope, unsigned elevation and card material flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GlassPose(pub(crate) u32);
+
+impl GlassPose {
+    pub fn lifted(self) -> bool { self.0.to_le_bytes()[2] != 0 }
+
+    /// Stronger Frost is independent of the card's position in the replay stack.
+    pub fn selection_card(self) -> Self { Self(self.0 | (2 << 24)) }
+    pub fn context_menu(self) -> Self { Self(self.0 | (4 << 24)) }
+    pub fn sidebar_overlay(self) -> Self { Self(self.0 | (5 << 24)) }
+
+    pub fn new(tilt: [f32; 2], lift: f32, model: bool) -> Self {
+        let slope = |x: f32| (x * 127.).round() as i8 as u8;
+        Self(u32::from_le_bytes([slope(tilt[0]), slope(tilt[1]), (lift * 255.).round() as u8, model as u8]))
+    }
+}
+
 impl GlassSurface {
     /// Returns world-space center, XY half extents and corner radius for a valid layout.
     pub(crate) fn world_geometry(self) -> Result<([f32; 2], [f32; 2], f32), &'static str> {

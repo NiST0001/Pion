@@ -1749,7 +1749,7 @@ impl WgpuRendererCore {
         self.resources.queue.write_buffer(&self.resources.text_outline_buffer, 0, &bytes);
         if bytes[..4] != [0; 4] && !self.resources.outline_reported {
             let radius = f32::from_ne_bytes(bytes[..4].try_into().unwrap());
-            eprintln!("[pion-native] glyph outline: {radius:.2} physical px; atlas only, no backdrop copy");
+            eprintln!("[oneiron-native] glyph outline: {radius:.2} physical px; atlas only, no backdrop copy");
             self.resources.outline_reported = true;
         }
     }
@@ -2207,12 +2207,21 @@ impl WgpuRendererCore {
         ranges: Option<&InstanceRanges>,
     ) -> Result<InstanceBindings> {
         let replay = ranges.is_some();
+        let projections = crate::projected_text::Projections::read(&scene.quads);
+        let projections = if replay { projections.for_replay() } else { projections };
+        macro_rules! project {
+            (MonochromeSprites, $items:expr) => { project!(glyph, $items) };
+            (SubpixelSprites, $items:expr) => { project!(glyph, $items) };
+            (glyph, $items:expr) => { projections.apply($items, |s| (s.order, &mut s.bounds, &mut s.content_mask.bounds, Some(&mut s.transformation))) };
+            (Underlines, $items:expr) => { projections.apply($items, |s| (s.order, &mut s.bounds, &mut s.content_mask.bounds, None)) };
+            ($kind:ident, $items:expr) => { $items };
+        }
         macro_rules! bind {
             ($field:ident, $kind:ident) => {{
                 let items = &scene.$field;
                 let range = ranges.map_or(0..items.len(), |ranges| ranges.$field.clone());
                 let scene_start = range.start as u32;
-                let instances = &items[range];
+                let instances = &*project!($kind, &items[range]);
                 if instances.is_empty() {
                     None
                 } else {
@@ -3035,8 +3044,7 @@ impl WgpuHeadlessRenderer {
 
     /// Copies the current render target back to the CPU. Dimensions come from the
     /// target texture itself, so the copy can never disagree with what was rendered.
-    #[cfg(any(feature = "bench-support", feature = "test-support"))]
-    fn read_image(&mut self) -> anyhow::Result<image::RgbaImage> {
+    fn read_pixels(&mut self) -> anyhow::Result<(u32, u32, Vec<u8>)> {
         let target = self
             .render_target
             .as_ref()
@@ -3141,6 +3149,12 @@ impl WgpuHeadlessRenderer {
             }
         }
 
+        Ok((width, height, pixels))
+    }
+
+    #[cfg(any(feature = "bench-support", feature = "test-support"))]
+    fn read_image(&mut self) -> anyhow::Result<image::RgbaImage> {
+        let (width, height, pixels) = self.read_pixels()?;
         image::RgbaImage::from_raw(width, height, pixels)
             .ok_or_else(|| anyhow::anyhow!("Failed to create image from headless pixel data"))
     }
@@ -3252,7 +3266,7 @@ mod tests {
     #[cfg(all(target_os = "linux", feature = "test-support"))]
     use gpui::PlatformHeadlessRenderer;
 
-    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[cfg(target_os = "linux")]
     fn device_size(width: i32, height: i32) -> Size<DevicePixels> {
         Size {
             width: DevicePixels(width),
@@ -3348,7 +3362,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(target_os = "linux", feature = "test-support"))]
+    #[cfg(target_os = "linux")]
     fn solid_quad(x: f32, y: f32, width: f32, height: f32, color: Hsla) -> Quad {
         let bounds = Bounds {
             origin: Point {
@@ -3370,6 +3384,107 @@ mod tests {
             corner_radii: Corners::default(),
             border_widths: Edges::default(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "explicit offscreen glass label readback"]
+    fn headless_projected_label_tracks_both_edges_and_its_clip() -> anyhow::Result<()> {
+        use gpui::{AtlasKey, PlatformAtlas, RenderGlyphParams, TransformationMatrix, bounds, point, px, size};
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let key = AtlasKey::Glyph(RenderGlyphParams {
+            font_id: gpui::FontId(0), glyph_id: gpui::GlyphId(1), font_size: px(8.),
+            subpixel_variant: point(0, 0), scale_factor: 1., is_emoji: false,
+            subpixel_rendering: false, dilation: 0,
+        });
+        let tile = renderer.core.atlas.get_or_insert_with(key, &mut || {
+            Ok(Some((device_size(6, 8), std::borrow::Cow::Owned(vec![255; 48]))))
+        })?.unwrap();
+        let mut scene = Scene::default();
+        let background = solid_quad(0., 0., 1000., 80., gpui::black());
+        scene.insert_primitive(background);
+        let glyph = |x, y, mask| MonochromeSprite {
+            order: 0, pad: 0, tile, color: gpui::white(),
+            bounds: solid_quad(x, y, 6., 8., gpui::white()).bounds,
+            content_mask: ContentMask { bounds: mask }, transformation: TransformationMatrix::unit(),
+        };
+        scene.insert_primitive(glyph(200., 36., background.bounds));
+        let rect = |x, y, w| bounds(point(px(x), px(y)), size(px(w), px(40.)));
+        let [open, close] = crate::projected_text::markers(rect(20., 20., 950.), rect(25.5, 14., 945.), 1.);
+        let marker = |p: gpui::PaintQuad| Quad {
+            bounds: p.bounds.scale(1.), corner_radii: p.corner_radii.scale(1.),
+            background: p.background, border_color: p.border_color, ..background
+        };
+        let layer = open.bounds.scale(1.);
+        scene.insert_primitive(marker(open));
+        // GPUI emits each shaped line in a layer. A tight local clip must
+        // travel with the left label; the vertical scrollport stays fixed.
+        scene.push_layer(layer);
+        scene.insert_primitive(glyph(24., 36., solid_quad(24., 36., 6., 8., gpui::white()).bounds));
+        scene.insert_primitive(glyph(960., 36., background.bounds));
+        scene.pop_layer();
+        scene.insert_primitive(marker(close));
+        scene.insert_primitive(glyph(400., 36., background.bounds));
+        scene.finish();
+        renderer.render(&scene, device_size(1000, 80))?;
+        let (_, _, bytes) = renderer.read_pixels()?;
+        let lit = |x: usize, y: usize| bytes[(1000 * y + x) * 4] > 200;
+        assert!(lit(33, 32) && lit(962, 32), "both ends rise; the near edge moves further");
+        assert!(!lit(24, 39) && !lit(962, 40), "no ink left at rest positions");
+        for x in [202, 402] {
+            assert!(lit(x, 39) && !lit(x, 32), "other layers stay fixed");
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "explicit offscreen UNORM gradient readback"]
+    fn headless_sidebar_fade_uses_stable_subcode_steps() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let mut scene = Scene::default();
+        let dark = Hsla::from(gpui::rgb(0x0d0d0d));
+        scene.insert_primitive(solid_quad(0., 0., 232., 32., dark));
+        for (width, alpha) in [(224., 0.10), (224. * 0.58, 0.06)] {
+            let mut quad = solid_quad(0., 0., width, 32., dark);
+            let white = gpui::rgb(0xf5f5f5);
+            quad.background = linear_gradient(90.,
+                linear_color_stop(white.alpha(alpha), 0.),
+                linear_color_stop(white.alpha(0.), 1.));
+            scene.insert_primitive(quad);
+        }
+        scene.finish();
+        let size = device_size(232, 32);
+        renderer.render(&scene, size)?;
+        let (_, _, pixels) = renderer.read_pixels()?;
+        renderer.render(&scene, size)?;
+        assert_eq!(pixels, renderer.read_pixels()?.2, "stationary gradients must not shimmer");
+        let mut previous = None;
+        let mut changes = 0;
+        for x in 0..232 {
+            let mut sum = 0;
+            let mut low = 255;
+            let mut high = 0;
+            for y in 0..32 {
+                let i = (y * 232 + x) * 4;
+                let code = pixels[i];
+                assert_eq!(pixels[i..i + 4], [code, code, code, 255]);
+                sum += u32::from(code);
+                low = low.min(code);
+                high = high.max(code);
+            }
+            if x >= 224 { assert_eq!((low, high), (13, 13)); continue; }
+            let a = 0.10 * (1. - (x as f32 + 0.5) / 224.);
+            let b = 0.06 * (1. - (x as f32 + 0.5) / (224. * 0.58)).max(0.);
+            let expected = 13. + 232. * (a + b - a * b);
+            assert!((sum as f32 / 32. - expected).abs() < 2., "brightness drift at {x}");
+            assert!(high - low <= 3, "visible noise at {x}");
+            if previous.is_some_and(|last| last != sum) { changes += 1; }
+            previous = Some(sum);
+        }
+        eprintln!("sidebar fade: {changes}/223 adjacent columns differ in mean brightness");
+        assert!(changes > 170, "long uniform bands remain");
+        Ok(())
     }
 
     /// Channels are compared with a small tolerance so the assertions hold across

@@ -214,14 +214,14 @@ export function nativeNodeOutputs(buildDir) {
   })
 }
 
-/** Resolve the existing Linux Pion profile and the SDK's actual agent root. */
+/** Resolve the existing Linux Oneiron profile and the SDK's actual agent root. */
 export function nativePionDirectories(getAgentDir) {
   const override = process.env.PION_USER_DATA_DIR?.trim()
   const config = process.env.XDG_CONFIG_HOME
   // Preserve the established Linux profile location, separate from XDG_DATA_HOME.
   const userData = override ? resolve(override) : join(config && isAbsolute(config) ? config : join(homedir(), '.config'), 'pion')
   const agentDir = getAgentDir()
-  if (!agentDir || agentDir.includes('\0') || !isAbsolute(userData)) throw new Error('Invalid Pion workspace directories')
+  if (!agentDir || agentDir.includes('\0') || !isAbsolute(userData)) throw new Error('Invalid Oneiron workspace directories')
   return { userData, sdkAgentDir: isAbsolute(agentDir) ? agentDir : resolve(agentDir) }
 }
 

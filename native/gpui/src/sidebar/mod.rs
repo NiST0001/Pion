@@ -6,10 +6,13 @@ pub(crate) mod footer_unread;
 mod pending_view;
 pub(crate) mod pending_navigation;
 mod project;
+mod row_drag;
 mod session_list;
 mod session_menu;
+mod settings_search;
 mod session_marker;
 mod tree;
+pub(crate) use tree::SidebarLayout;
 
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
@@ -28,6 +31,7 @@ pub(crate) mod organizer;
 pub struct SidebarShared {
     pub animating: bool,
     pub session_hover_tick: bool,
+    footer_cover: Option<gpui::Bounds<gpui::Pixels>>,
     /// Measured control lights for the current frame's host upload.
     pub lights: Vec<UiLight>,
     /// Take once in Root; only an accepted request can change destinations.
@@ -51,10 +55,16 @@ pub(crate) struct NewDraftIntent {
 }
 impl gpui::EventEmitter<NewDraftIntent> for SidebarView {}
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CreateKind { Session, Folder, Branch }
+pub(crate) struct CreateIntent { pub cwd: String, pub kind: CreateKind }
+impl gpui::EventEmitter<CreateIntent> for SidebarView {}
+
 #[derive(Clone)]
 pub(crate) struct SidebarChatRequest {
     key: SessionKey,
     pub(crate) catalog: Option<(ConversationTarget, String)>,
+    pub(crate) latest: Option<ConversationTarget>,
     /// Present only when the clicked identity also has a local route.
     pub(crate) route: Option<String>,
 }
@@ -88,11 +98,13 @@ struct FooterLayout {
 impl FooterLayout {
     fn new(height: f32) -> Self {
         let height = height.max(0.);
-        let row_reserve = 60.0_f32.min(height * (2. / 3.));
-        let footer_center = (height - crate::composer_view::INITIAL_ATTACHMENT_BOTTOM_INSET).max(row_reserve);
-        let footer_height = 40.0_f32.min(height * 0.4).min(footer_center * 1.5).min((height - footer_center) * 2.);
-        let content_bottom = (footer_center - footer_height * 0.5 - 22.0_f32.min(footer_center * 0.1)).max(0.);
+        let rail_center = (height - crate::composer_view::INITIAL_ATTACHMENT_BOTTOM_INSET).max(60.0_f32.min(height * (2. / 3.)));
+        let footer_height = 40.0_f32.min(height * 0.4).min((height - rail_center) * 2.);
+        // The settings viewport keeps its original inset. The floating unread
+        // strip follows the rail bottom, independent of Composer height.
+        let content_bottom = (rail_center - footer_height * 0.5 - 22.0_f32.min(rail_center * 0.1)).max(0.);
         let content_top = 24.0_f32.min(content_bottom * 0.2);
+        let footer_center = height - footer_height * 0.5 - 12.0_f32.min(height * 0.1);
         Self { footer_center, footer_height, content_top, content_bottom }
     }
 
@@ -166,11 +178,16 @@ pub struct SidebarView {
     session_scroll: SmoothScrollHandle,
     row_menu: Option<session_menu::RowMenu>,
     row_press: Option<(tree::Row, gpui::Point<gpui::Pixels>)>,
+    row_drag: Option<row_drag::Hold>,
+    sorting: row_drag::Sorting,
     settings_scroll: SmoothScrollHandle,
+    settings_search: gpui::Entity<gpui_base::input::InputState>,
+    settings_query: String,
     pub(super) display_preferences: pion_native_dev::p7_display::Preferences,
     motion: SidebarMotion,
     pending: pending_view::PendingView,
     unread: Option<footer_unread::UnreadSummary>,
+    running_paths: Option<std::rc::Rc<std::collections::BTreeSet<String>>>,
     clock: MotionClock,
     started: Instant,
     now: f64,
@@ -188,16 +205,30 @@ fn admitted_delta(last: &mut Option<f64>, now: f64, admitted: bool) -> f64 {
 
 impl SidebarView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, shared: SidebarState, forced_colors: bool) -> Self {
-        Self { shared, tree: Tree::demo(), backend_favorites: Default::default(), project: project::ProjectNavigation::new(window, cx, forced_colors),
+        use gpui_base::input::{InputEvent, InputState};
+        let settings_search = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("搜索全部设置");
+            state.set_editor_style(project::search_editor_style(forced_colors, true));
+            state
+        });
+        cx.subscribe(&settings_search, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.settings_query = input.read(cx).value().trim().to_owned();
+                this.settings_scroll.cancel();
+                this.settings_scroll.native().set_offset(Default::default());
+                cx.notify();
+            }
+        }).detach();
+        Self { settings_search, settings_query: String::new(), shared, tree: Tree::demo(), backend_favorites: Default::default(), project: project::ProjectNavigation::new(window, cx, forced_colors),
             session_fades: Default::default(), hover_last: None, fold_last: None,
             session_marks_blocked: false, top_inset: 0., oneiron: false, ui_lights: true,
             mounted: true, focus: cx.focus_handle(), bot_chat: true,
             session_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
-            row_menu: None, row_press: None,
+            row_menu: None, row_press: None, row_drag: None, sorting: Default::default(),
             settings_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             display_preferences: Default::default(),
             motion: SidebarMotion::new(SidebarMode::Sessions),
-            pending: pending_view::PendingView::new(cx), unread: None,
+            pending: pending_view::PendingView::new(cx), unread: None, running_paths: None,
             clock: MotionClock::default(), started: Instant::now(), now: 0.0,
             forced_colors, reduced: false, panel_open: false, running: false }
     }
@@ -285,12 +316,16 @@ impl SidebarView {
     /// Capture identity at activation, after the caller's actual hit/focus checks.
     /// Refresh may update labels or the current highlight before Root runs.
     fn request_session_chat(&mut self, key: &SessionKey) -> bool {
+        self.activate_session(key, false)
+    }
+
+    fn activate_session(&mut self, key: &SessionKey, extend: bool) -> bool {
         let Some(row) = self.tree.session(key) else { return false; };
         let catalog = self.tree.catalog_target(key).map(|target| (target.clone(), row.name.to_string()));
         let route = legacy_chat_route(&self.tree, key).then(|| session_route(key));
         if catalog.is_none() && route.is_none() { return false; }
-        self.select_session_row(key);
-        self.shared.borrow_mut().request_chat = Some(SidebarChatRequest { key: key.clone(), catalog, route });
+        self.tree.select_row(key.clone(), extend);
+        self.shared.borrow_mut().request_chat = Some(SidebarChatRequest { key: key.clone(), catalog, route, latest: None });
         true
     }
 
@@ -355,7 +390,7 @@ impl SidebarView {
             self.session_fades.retire_corner_lights();
             let mut shared = self.shared.borrow_mut();
             shared.lights.clear();
-            // The same tick also serves the group wash and legacy media marks.
+            // The same tick also serves the group glass and legacy media marks.
             shared.session_hover_tick &= self.session_fades.moving();
         }
         cx.notify();
@@ -389,6 +424,8 @@ impl SidebarView {
             self.project.retire_feedback();
             self.project.retire_press();
             self.row_press = None;
+            self.row_drag = None;
+            self.sorting = Default::default();
             self.suspend_scroll();
             self.retire_pending(window, cx);
             if self.focus.contains_focused(window, cx) { window.blur(cx); }
@@ -446,6 +483,10 @@ impl SidebarView {
         let pending_motion = self.advance_pending(window, cx);
         let list = running && !marks_blocked && (self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions);
         let tool_motion = self.project.advance_feedback(self.now, self.oneiron && list && !self.reduced);
+        if self.sorting.enabled && (!self.project.query.is_empty() || self.tree.status_filter_active()
+            || !self.session_order_manual() || self.motion.target() != SidebarMode::Sessions) {
+            self.set_sorting(false, cx);
+        }
         let active = flight || pending_motion || tool_motion;
         let mut shared = self.shared.borrow_mut();
         let hover = list && !self.reduced && shared.session_hover_tick;
@@ -454,7 +495,10 @@ impl SidebarView {
         else if !list || self.reduced { self.session_fades.clear(); }
         let fold = list && self.tree.disclosures_moving();
         let dt = admitted_delta(&mut self.fold_last, self.now, fold && !self.reduced);
-        if fold { self.tree.advance_disclosures(dt, self.reduced); }
+        if fold {
+            self.sorting.follow_fold();
+            self.tree.advance_disclosures(dt, self.reduced);
+        }
         shared.animating = running && !self.reduced && (active || (fold && self.tree.disclosures_moving()));
         drop(shared);
         if changed || hover || fold || (running && active) { cx.notify(); }
@@ -564,7 +608,15 @@ mod tests {
                 // Exercise the post-input capture in a Sidebar-only fixture.
                 assert!(view.request_session_chat(&key(B_PATH, "b")));
                 let old_c = key(C_PATH, "c");
-                assert!(view.request_session_chat(&old_c));
+                let mut unread = footer_unread::UnreadSessions::default();
+                unread.observe(&serde_json::json!({"entries":[{
+                    "sessionPath":C_PATH, "sessionId":"c", "cwd":OTHER, "generation":9
+                }]}));
+                view.unread = unread.summary();
+                assert!(!view.open_completion(C_PATH, 8));
+                assert!(view.open_completion(C_PATH, 9));
+                assert_eq!(view.shared.borrow().request_chat.as_ref().unwrap().latest.as_ref(),
+                    Some(&catalog.projects[0].branches[0].sessions[1].target));
                 assert!(view.active_session().is_none()); // Foreign click has no legacy route.
                 let target = catalog.projects[0].branches[0].sessions[1].target.clone();
                 view.select_backend_route(Some(A));
@@ -590,6 +642,7 @@ mod tests {
                 view.set_project_catalog(&catalog, &Default::default());
                 assert!(view.shared.borrow().request_chat.is_none());
                 assert!(view.row_press.is_none());
+                assert!(!view.open_completion(C_PATH, 9));
                 assert!(!view.request_session_chat(&old_c));
 
                 let replacement_key = key(C_PATH, "replacement");
@@ -695,6 +748,44 @@ mod tests {
     }
 
     #[test]
+    fn settings_selection_moves_one_raised_face_and_retires_on_close() {
+        use super::*;
+        use crate::controls::content_glass::{Frame, SurfaceLevel, collect};
+        struct Host(gpui::Entity<SidebarView>, Frame);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                collect(self.0.clone(), self.1.clone(), true)
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let frame = Frame::default();
+            let win = cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                let view = cx.new(|cx| SidebarView::new(window, cx, Default::default(), false));
+                cx.new(|_| Host(view, frame.clone()))
+            }).unwrap();
+            let mut previous = None;
+            for section in [Some(0), Some(1), None] {
+                win.update(cx, |host, window, cx| host.0.update(cx, |view, cx| {
+                    view.shared.borrow_mut().section = section.unwrap_or_default();
+                    view.set_settings(section.is_some(), window, cx);
+                    view.advance(window, true, false, false, cx);
+                    cx.notify();
+                })).unwrap();
+                cx.update_window(win.into(), |_, window, cx| { window.refresh(); window.draw(cx).clear(cx); }).unwrap();
+                let rows: Vec<_> = frame.borrow().surfaces.iter().filter_map(|(patch, level)|
+                    (*level == SurfaceLevel::Raised && patch.surface.corner_radius == 11.).then_some(patch.surface.y)).collect();
+                assert_eq!(rows.len(), usize::from(section.is_some()));
+                if let Some(&y) = rows.first() {
+                    if let Some(old) = previous { assert!(y > old); }
+                    previous = Some(y);
+                }
+            }
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
     fn settings_sections_have_stable_titles() {
         assert_eq!([0, 1, 2].map(super::section_title), ["通用", "外观", "关于"]);
         assert_eq!(super::section_title(usize::MAX), "通用");
@@ -724,6 +815,11 @@ impl Render for SidebarView {
         let extent = [width.max(WIDE), height.max(300.0)];
         let forced = self.forced_colors;
         let layout = FooterLayout::new(height);
+        let reveal = self.pending.reveal(self.now, layout.footer_top());
+        let pending = self.render_pending(layout, width, height, reveal, cx);
+        // Only the tail scrolls out of the way. The viewport continues behind the footer.
+        let session_bottom = if pending.is_some() { height } else { layout.content_bottom };
+        let tail = if pending.is_some() { height - layout.footer_top() + reveal } else { 0. };
         let shared = self.shared.clone();
         let fades = self.session_fades.clone();
         let cards = crate::glass_window::RootView::session_card_glass(&cx.entity(), window, cx);
@@ -734,30 +830,36 @@ impl Render for SidebarView {
             // Only measured, admitted rows republish lights and re-arm the tick.
             let mut shared = shared.borrow_mut();
             shared.lights.clear();
+            shared.footer_cover = None;
             shared.session_hover_tick = false;
         }, |_, _, _, _| {}).absolute().inset_0().size_full();
         let show_session = self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions;
-        let session_content = (show_session && layout.content_bottom > layout.content_top)
-            .then(|| self.render_session_list(width, extent, window, cx));
+        let session_content = (show_session && session_bottom > layout.content_top)
+            .then(|| self.render_session_list(width, extent, tail, window, cx));
         if session_content.is_none() { self.row_press = None; }
-        let region = || div().absolute().left(px(0.0)).right(px(0.0)).top(px(layout.content_top))
-            .h(px(layout.content_bottom - layout.content_top));
+        let drag = self.drag_layer(window, cx);
+        let region = |bottom: f32| div().absolute().left(px(0.0)).right(px(0.0)).top(px(layout.content_top))
+            .h(px(bottom - layout.content_top));
         let scroll_region = |id: &'static str, mode, handle: &SmoothScrollHandle, content: gpui::Div| {
             let blocked = !self.running || (self.motion.mode() != mode && self.motion.destination() != mode)
                 || (mode == SidebarMode::Sessions && self.session_marks_blocked);
             let cancel = handle.clone();
-            region().capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
+            region(session_bottom).capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
                 .child(handle.vertical_viewport(id, blocked).size_full().child(content))
         };
         let session = session_content.map(|content|
             scroll_region("sidebar-sessions-scroll", SidebarMode::Sessions, &self.session_scroll, content));
         let show_settings = self.motion.mode() == SidebarMode::Settings || self.motion.destination() == SidebarMode::Settings;
         let section = self.shared.borrow().section;
-        let mut choices = div().flex().flex_col().w_full().px(px(12.)).pb(px(20.)).gap(px(4.));
-        let navigation = settings_navigation(self.shared.borrow().settings_business);
+        let mut choices = div().text_color(rgb(if forced { 0xffffff } else { 0xd3c7be })).flex().flex_col().w_full().px(px(12.)).pb(px(20.)).gap(px(4.));
+        let searching = !self.settings_query.is_empty();
+        let navigation = if show_settings {
+            settings_search::results(self.shared.borrow().settings_business, &self.settings_query)
+        } else { Vec::new() };
         let count = navigation.len();
-        for (visible_index, &(index, group)) in navigation.iter().enumerate() {
-            let title = section_title(index);
+        if show_settings && count == 0 { choices = choices.child(div().p_3().child("无匹配设置")); }
+        for (visible_index, &(index, group, label)) in navigation.iter().enumerate() {
+            let title = if searching { format!("{} · {label}", section_title(index)) } else { label.to_owned() };
             let pose = self.motion.pose(SidebarMode::Settings, visible_index, count, extent);
             if let Some(group) = group {
                 choices = choices.child(div().relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
@@ -766,21 +868,25 @@ impl Render for SidebarView {
                     .text_color(rgb(if forced { 0xffffff } else { 0xc6baac }))
                     .opacity(pose.opacity).child(group));
             }
-            let selected = index == section;
+            let selected = !searching && index == section;
             let enabled = show_settings && self.running && pose.opacity > 0. && !self.panel_open;
-            let palette = if forced { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::TerracottaDark };
-            let ink = rgb(if selected { palette.selection_ink() } else { palette.colors().text });
-            let id: gpui::ElementId = ("settings-section", index).into();
+            let palette = if forced { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::DivisionDark };
+            let ink = rgb(if forced { 0xffffff } else if selected { crate::theme::SIGNAL_ORANGE } else { crate::theme::WHITE });
+            let id: gpui::ElementId = if searching { format!("settings-hit-{visible_index}-{title}").into() }
+                else { ("settings-section", index).into() };
             let button = Button::new(id.clone()).relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
                 .w_full().min_w(px(0.)).h(px(42.)).flex_shrink_0().px(px(14.)).rounded(px(11.))
                 .border_0().justify_start().text_size(px(17.)).text_color(ink)
-                .opacity(pose.opacity).whitespace_nowrap().overflow_hidden()
+                .opacity(pose.opacity).whitespace_nowrap()
                 .when(selected, |b| b.font_weight(gpui::FontWeight::SEMIBOLD))
                 .disabled(!enabled).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)));
-            choices = choices.child(crate::p4_models::panel_style::panel_feedback(
-                button, id, u64::from(show_settings), enabled, selected, palette, window, cx,
+            use crate::controls::content_glass::floating;
+            choices = choices.child(crate::p4_models::panel_style::glass_feedback(
+                button, id, u64::from(show_settings), enabled, selected && pose.opacity > 0., palette,
+                |lift| floating(11., lift, false).into_any_element(), window, cx,
             )
-                .accessibility_label(if selected { format!("{title}，已选中") } else { title.to_owned() })
+                .aria_selected(selected).accessibility_label(if selected { format!("{title}，已选中") } else { title.to_owned() })
+                .map(crate::p4_models::panel_style::Projected)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.panel_open || (this.motion.mode() != SidebarMode::Settings && this.motion.destination() != SidebarMode::Settings) { return; }
                     this.shared.borrow_mut().settings_section_request = Some(index);
@@ -788,13 +894,19 @@ impl Render for SidebarView {
                 })).child(div().flex_1().min_w_0().truncate().text_left().child(title))
                 .when(selected, |b| b.child(div().flex_none().text_size(px(18.)).child("›"))));
         }
-        let settings = scroll_region("sidebar-settings-scroll", SidebarMode::Settings, &self.settings_scroll, choices);
-        let pending = self.render_pending(layout, height, cx);
-        let unread = (self.motion.target() == SidebarMode::Sessions).then(|| self.render_unread(layout)).flatten();
+        let settings = show_settings.then(|| {
+            let palette = if forced { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::DivisionDark };
+            let cancel = self.settings_scroll.clone();
+            region(layout.content_bottom).flex().flex_col().gap_2()
+                .child(div().px_3().flex_none().child(crate::p4_models::panel_style::input(&self.settings_search, palette, cx)))
+                .capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
+                .child(self.settings_scroll.vertical_viewport("sidebar-settings-scroll", !self.running)
+                    .flex_1().min_h_0().w_full().child(choices))
+        });
         root.track_focus(&self.focus).tab_stop(false).relative().w(px(width)).h_full().flex_shrink_0().overflow_hidden()
             .child(row_prepaint)
-            .children(session).when(show_settings, |d| d.child(settings))
-            .children(unread)
+            .children(session).children(settings)
+            .child(drag)
             .children(pending)
     }
 }

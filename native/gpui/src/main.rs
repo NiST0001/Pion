@@ -83,6 +83,8 @@ mod dock_host;
 mod dock_view;
 mod run_metrics;
 #[cfg(target_os = "linux")]
+mod opening;
+#[cfg(target_os = "linux")]
 mod glass_window;
 use pion_native_dev::{agent_client::ReadOnlyPaths, read_only_owner::ReadOnlyOwner};
 use pion_raytrace_lab::preferences::Preferences;
@@ -234,7 +236,7 @@ fn run() -> Result<(), String> {
     if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
     let render_options = launch_render_options(probe, |name| std::env::var_os(name))?;
     if !probe {
-        eprintln!("[pion-native] lighting comparison: ui_lights={} glass_reflections={} (preferences unchanged)",
+        eprintln!("[oneiron-native] lighting comparison: ui_lights={} glass_reflections={} (preferences unchanged)",
             render_options.ui_lights, render_options.glass_reflections);
         #[cfg(target_os = "linux")]
         wayland_preflight()?;
@@ -248,7 +250,7 @@ fn run() -> Result<(), String> {
     let backend = read_only_paths.map(|paths|
         backend_workspace::Startup::new(Rc::clone(&business_owner), paths, read_only_cwd)).transpose()?;
     let mut sidecar = sidecar::Sidecar::start(&node, &entry)?;
-    eprintln!("[pion-native] diagnostics sidecar connected");
+    eprintln!("[oneiron-native] diagnostics sidecar connected");
     let window_result = if probe {
         Ok(())
     } else {
@@ -423,7 +425,7 @@ fn main() {
         std::process::exit(if success { 0 } else { 1 });
     }
     if let Err(error) = run() {
-        eprintln!("Pion native development startup failed: {error}");
+        eprintln!("Oneiron native development startup failed: {error}");
         std::process::exit(1);
     }
 }

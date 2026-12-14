@@ -31,7 +31,7 @@ mod tests {
 
     #[test]
     fn button_resting_outline_is_reserved_for_high_contrast() {
-        for (palette, width) in [(NativePalette::Tidal, 0.), (NativePalette::Contrast, 1.)] {
+        for (palette, width) in [(NativePalette::DivisionDark, 0.), (NativePalette::Contrast, 1.)] {
             let mut control = button("panel-button", "设置", palette);
             let style = control.style();
             assert_eq!(style.border_widths.top, Some(px(width).into()));

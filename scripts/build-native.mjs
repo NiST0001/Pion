@@ -16,7 +16,7 @@ async function buildBinary(root) {
   })
   const [code, signal] = await once(child, 'close')
   if (code !== 0) throw new Error(`Cargo exited: ${signal ?? code}`)
-  console.error(`[pion-build] Cargo release build ready (target directory: ${target})`)
+  console.error(`[oneiron-build] Cargo release build ready (target directory: ${target})`)
 }
 
 function publishNodeBuild(root, stage, names) {
@@ -29,7 +29,7 @@ function publishNodeBuild(root, stage, names) {
   }
   // Replace only generated files. Keep old hashed chunks for existing consumers and leave other outputs alone.
   for (const name of names) renameSync(join(stage, 'main', name), join(main, name))
-  console.error(`[pion-build] Node assets ready: ${main}`)
+  console.error(`[oneiron-build] Node assets ready: ${main}`)
 }
 
 try {
@@ -54,6 +54,6 @@ try {
     }
   }
 } catch (error) {
-  console.error(`[pion-build] ${error.message}`)
+  console.error(`[oneiron-build] ${error.message}`)
   process.exitCode = 1
 }

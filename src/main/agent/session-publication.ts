@@ -196,7 +196,7 @@ export async function publishSessionChild(source: SessionManager, create: (fact:
     }
     if (fact.published && fact.evidence && fact.child && publishedCallbackCompleted && !committed) {
       fact.warning = `分支已创建，后续同步或清理失败：${error instanceof Error ? error.message : String(error)}`
-      console.warn('[pion]', fact.warning)
+      console.warn('[oneiron]', fact.warning)
       notifyCommitted(fact.evidence.path)
       options.assertCurrent()
       return { path: fact.evidence.path, header: fact.evidence.header, manager: fact.child }

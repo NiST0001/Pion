@@ -623,7 +623,7 @@ describe('extension gate source', () => {
     expect(h.api.projectRootOf(workflow)).toBe(workflow)
     expect(h.api.readPolicy(workflow)).toEqual(allowed)
     expect(await h.gate({ toolName: 'read', toolCallId: 'legacy-flat-read', input: { path: 'src/file.ts' } }, h.ctx))
-      .toMatchObject({ block: true, reason: 'Pion 项目权限策略已拒绝此工具调用' })
+      .toMatchObject({ block: true, reason: 'Oneiron 项目权限策略已拒绝此工具调用' })
     expect(h.select).not.toHaveBeenCalled()
     expect(h.readSync.mock.calls.every(([, , , length]) => length <= 4097)).toBe(true)
     expect(h.readFileSync.mock.calls.every(([path]) => path === CONFIG)).toBe(true)
@@ -666,7 +666,7 @@ describe('extension gate source', () => {
     expect(h.api.projectRootOf(workflow)).toBe(workflow)
     expect(h.api.readPolicy(workflow)).toEqual(allowed)
     expect(await h.gate({ toolName: 'read', toolCallId: 'branch-read', input: { path: 'src/file.ts' } }, h.ctx))
-      .toMatchObject({ block: true, reason: 'Pion 项目权限策略已拒绝此工具调用' })
+      .toMatchObject({ block: true, reason: 'Oneiron 项目权限策略已拒绝此工具调用' })
     expect(h.select).not.toHaveBeenCalled()
   })
 
@@ -836,7 +836,7 @@ describe('image generation permission boundary', () => {
 
   it.each(['write', 'network'] as const)('blocks when %s is denied, even if the other category is allowed', async (category) => {
     const h = imageRuntime({ [category]: 'deny' })
-    expect(await h.run()).toMatchObject({ block: true, reason: 'Pion 项目权限策略已拒绝此工具调用' })
+    expect(await h.run()).toMatchObject({ block: true, reason: 'Oneiron 项目权限策略已拒绝此工具调用' })
     expect(h.execute).not.toHaveBeenCalled()
     expect(h.permissions()).toEqual([])
   })
@@ -934,7 +934,7 @@ describe('image generation permission boundary', () => {
     await opened.promise
     h.rules[category] = 'deny'
     response.resolve('allow-session')
-    expect(await pending).toEqual({ block: true, reason: 'Pion 项目权限策略已拒绝此工具调用' })
+    expect(await pending).toEqual({ block: true, reason: 'Oneiron 项目权限策略已拒绝此工具调用' })
     expect(h.execute).not.toHaveBeenCalled()
     h.rules[category] = 'ask'
     h.select.mockImplementation(async (title) => title === RUN_CHECKPOINT_MARKER ? 'ready' : 'deny')
@@ -1004,7 +1004,7 @@ describe('image reference permission boundary', () => {
   it.each(['network', 'write', 'read'] as const)('blocks reference editing when only %s is denied', async (category) => {
     const h = imageRuntime({ read: 'allow', network: 'allow', write: 'allow', [category]: 'deny' })
     h.event.input.referenced_image_paths = ['art/source.jpg']
-    expect(await h.run()).toEqual({ block: true, reason: 'Pion 项目权限策略已拒绝此工具调用' })
+    expect(await h.run()).toEqual({ block: true, reason: 'Oneiron 项目权限策略已拒绝此工具调用' })
     expect(h.execute).not.toHaveBeenCalled()
     expect(h.permissions()).toEqual([])
   })

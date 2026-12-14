@@ -87,7 +87,7 @@ impl ChatGlassFrame {
 }
 
 /// Measure the same finite, clipped slab for a bubble or a workspace divider.
-pub(crate) fn measure_local_glass(bounds: Bounds<Pixels>, window: &Window, radius: fn(f32, f32) -> f32) -> Option<ChatGlassSurface> {
+pub(crate) fn measure_local_glass(bounds: Bounds<Pixels>, window: &Window, radius: impl FnOnce(f32, f32) -> f32) -> Option<ChatGlassSurface> {
     let viewport = window.viewport_size();
     clipped_surface(edges(bounds), edges(window.content_mask().bounds),
         [viewport.width.into(), viewport.height.into()], radius)

@@ -74,7 +74,7 @@ it('preserves no-replace publication success when private staging cleanup fails'
   io.unlink.mockRejectedValueOnce(cleanup)
   await expect(writeAtomicJson('/project/settings.json', {}, undefined, true)).resolves.toBeUndefined()
   expect(io.link).toHaveBeenCalledTimes(1)
-  expect(warn).toHaveBeenCalledWith('[pion] JSON published; staging cleanup failed:', cleanup)
+  expect(warn).toHaveBeenCalledWith('[oneiron] JSON published; staging cleanup failed:', cleanup)
   warn.mockRestore()
 })
 

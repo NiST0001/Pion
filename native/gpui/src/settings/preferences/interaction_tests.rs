@@ -56,6 +56,34 @@ fn settings_headless_preferences_last_read_and_confirmed_write_navigation() {
                 assert!(panel.read(cx).pending.is_none(), "explicit refreshes merge to one final read");
                 assert_eq!(panel.read(cx).editors[1].input.entity_id(), input.entity_id());
             });
+            let edit = |index: usize, text: &str, cx: &mut gpui::App| {
+                let editor = panel.read(cx).editors[index].input.clone();
+                AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                    editor.update(cx, |state, cx| {
+                        let end = state.value().len();
+                        state.replace_text_in_range(Some(0..end), text, window, cx);
+                    });
+                }).unwrap();
+            };
+            let count = requests.borrow().len();
+            step!(|cx| edit(2, "3", cx));
+            assert_eq!(requests.borrow().len(), count);
+            step!(|cx| edit(2, "35", cx));
+            let first_write = requests.borrow().last().unwrap().clone();
+            assert_eq!(first_write.params["args"]["patch"], json!({"historyNavMaxVisible":35}));
+            step!(|cx| edit(1, "1", cx));
+            step!(|cx| edit(1, "16", cx));
+            step!(|cx| edit(2, "40", cx));
+            assert_eq!(requests.borrow().len(), count + 1);
+            step!(|cx| panel.update(cx, |p, cx| { p.receive(&response(&first_write, 7, display()), cx); }));
+            let latest = requests.borrow().last().unwrap().clone();
+            assert_eq!(latest.params["args"]["patch"], json!({"historyNavGap":16,"historyNavMaxVisible":40}));
+            let mut receipt = display();
+            receipt["display"]["preferences"] = latest.params["args"]["patch"].clone();
+            step!(|cx| panel.update(cx, |p, cx| {
+                p.receive(&response(&latest, 7, receipt), cx);
+                assert!(!p.editors[1].dirty && !p.editors[2].dirty && p.pending.is_none());
+            }));
             for operation in ["theme.set", "display.set"] {
                 step!(|cx| panel.update(cx, |p, cx| p.submit(operation, json!({}), cx)));
                 let write = requests.borrow().last().unwrap().clone();

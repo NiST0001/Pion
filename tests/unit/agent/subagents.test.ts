@@ -9,7 +9,7 @@ import { createSubagentSessionPublisher, type SubagentSessionObserver, type Suba
 
 const context = { tools: [], executeTool: vi.fn(async () => { throw new Error('Unexpected tool delegation') }) } as unknown as ExtensionToolContext
 afterEach(() => vi.useRealTimers())
-function setup(run: Parameters<typeof createSubagentControl>[0] = async (task) => ({ name: task.name, status: 'completed', text: 'done' }),
+function fresh(run: Parameters<typeof createSubagentControl>[0] = async (task) => ({ name: task.name, status: 'completed', text: 'done' }),
   getSettings: () => SubagentSettings | Promise<SubagentSettings> = () => ({ ...DEFAULT_SUBAGENT_SETTINGS }), publisher?: SubagentSessionPublisher, catalog?: () => readonly SubagentModelSelection[]) {
   const control = createSubagentControl(run, getSettings, publisher, catalog)
   const handlers = new Map<string, (...args: any[]) => any>()
@@ -30,6 +30,12 @@ function setup(run: Parameters<typeof createSubagentControl>[0] = async (task) =
     toggle: (value: string) => commands.get('pion-subagents')!.handler(value, { isIdle: () => true }),
     execute: (signal?: AbortSignal) => control.tool.execute('batch', { tasks: [{ name: 'one', task: 'inspect' }, { name: 'two', task: 'edit another file' }] }, signal, undefined, context)
   }
+}
+
+function setup(...args: Parameters<typeof fresh>) {
+  const h = fresh(...args)
+  void h.toggle('on')
+  return h
 }
 
 it('honors 300-minute timeout while retaining the real pending batch gate until the runner settles', async () => {
@@ -157,9 +163,12 @@ it('validates settings and batch width before publication', async () => {
   expect(run).not.toHaveBeenCalled()
 })
 
-it('defaults on and still gates execution after the user explicitly turns it off', async () => {
+it('starts disabled and requires an explicit opt-in before delegation', async () => {
   const run = vi.fn(async (task: { name: string }) => ({ name: task.name, status: 'completed' as const, text: 'done' }))
-  const h = setup(run)
+  const h = fresh(run)
+  expect(h.tools()).not.toContain('pion_subagents')
+  await expect(h.execute()).rejects.toThrow('已关闭')
+  await h.toggle('on')
   expect(h.tools()).toContain('pion_subagents')
   await h.execute()
   expect(run).toHaveBeenCalledTimes(2)
@@ -169,14 +178,13 @@ it('defaults on and still gates execution after the user explicitly turns it off
   expect(h.appendEntry).toHaveBeenLastCalledWith('pion-subagents-state', { enabled: false })
 })
 
-it('restores the default-on tool after a backend session restart', async () => {
+it('starts disabled again after a backend session restart', async () => {
   const h = setup()
-  await h.toggle('off')
-  expect(h.tools()).not.toContain('pion_subagents')
-  h.handlers.get('session_start')!()
   expect(h.tools()).toContain('pion_subagents')
+  h.handlers.get('session_start')!()
+  expect(h.tools()).not.toContain('pion_subagents')
   const prompt = await h.handlers.get('before_agent_start')!({ systemPrompt: 'base' })
-  expect(prompt.systemPrompt).toContain('Subagents are enabled by default')
+  expect(prompt.systemPrompt).toContain('Oneiron subagents: OFF.')
 })
 
 it.each(['visible', 'hidden', 'off'] as const)('preserves the real plan restoration for %s subagents despite prompt markers', async (selection) => {
@@ -193,7 +201,7 @@ it.each(['visible', 'hidden', 'off'] as const)('preserves the real plan restorat
     registerCommand: (_name: string, command: typeof planCommand) => { planCommand = command }
   } as unknown as ExtensionAPI)
   const ctx = { sessionManager: h.manager, ui: { notify: vi.fn() } }
-  const quoted = await h.handlers.get('before_agent_start')!({ systemPrompt: 'Documentation: [PION PLAN MODE]' })
+  const quoted = await h.handlers.get('before_agent_start')!({ systemPrompt: 'Documentation: [ONEIRON PLAN MODE]' })
   expect(quoted.systemPrompt).toContain('use pion_subagents early')
   if (selection === 'hidden') h.pi.setActiveTools(['read', 'bash'])
   await planCommand.handler('start', ctx)
@@ -202,15 +210,15 @@ it.each(['visible', 'hidden', 'off'] as const)('preserves the real plan restorat
   if (selection === 'off') await h.toggle('off')
   await planHandlers.get('before_agent_start')!({ systemPrompt: 'base' }, ctx)
   const plan = await h.handlers.get('before_agent_start')!({ systemPrompt: 'base' })
-  expect(plan.systemPrompt).toContain(selection === 'off' ? 'Pion subagents: OFF.' : 'not available in the current active tool set')
+  expect(plan.systemPrompt).toContain(selection === 'off' ? 'Oneiron subagents: OFF.' : 'not available in the current active tool set')
   expect(h.tools()).not.toContain('pion_subagents')
   await expect(h.execute()).rejects.toThrow(selection === 'off' ? '已关闭' : '当前模式已停用子代理')
   await planCommand.handler('exit', ctx)
   expect(h.tools()).toEqual(selection === 'hidden' ? ['read', 'bash'] : ['read', 'bash', 'pion_subagents'])
-  const build = await h.handlers.get('before_agent_start')!({ systemPrompt: '[PION PLAN MODE]' })
+  const build = await h.handlers.get('before_agent_start')!({ systemPrompt: '[ONEIRON PLAN MODE]' })
   expect(h.tools()).toEqual(selection === 'visible' ? ['read', 'bash', 'pion_subagents'] : ['read', 'bash'])
   expect(build.systemPrompt).toContain(selection === 'visible' ? 'use pion_subagents early'
-    : selection === 'off' ? 'Pion subagents: OFF.' : 'not available in the current active tool set')
+    : selection === 'off' ? 'Oneiron subagents: OFF.' : 'not available in the current active tool set')
   if (selection === 'hidden') {
     await expect(h.execute()).rejects.toThrow('当前模式已停用子代理')
     await h.toggle('on')
@@ -224,7 +232,7 @@ it('does not inject the tool into a read-only mode during startup', async () => 
   h.handlers.get('session_start')!()
   expect(h.tools()).not.toContain('pion_subagents')
   const prompt = await h.handlers.get('before_agent_start')!({ systemPrompt: 'plan' })
-  expect(prompt.systemPrompt).toContain('not available in the current active tool set')
+  expect(prompt.systemPrompt).toContain('Oneiron subagents: OFF.')
 })
 
 it('injects proactive delegation only while enabled and preserves the original prompt', async () => {
@@ -232,21 +240,21 @@ it('injects proactive delegation only while enabled and preserves the original p
   const h = setup(run)
   const prompt = () => h.handlers.get('before_agent_start')!({ systemPrompt: 'Project: no tests without approval.' })
   await h.toggle('off')
-  expect((await prompt()).systemPrompt).toContain('Pion subagents: OFF.')
+  expect((await prompt()).systemPrompt).toContain('Oneiron subagents: OFF.')
   await h.toggle('on')
   const on = (await prompt()).systemPrompt
   expect(on).toMatch(/^Project: no tests without approval\./)
-  expect(on).toContain('Subagents are enabled by default')
+  expect(on).toContain('Oneiron subagents: ON.')
   expect(on).toContain('use pion_subagents early')
   expect(on).toContain('without waiting for the user')
   expect(on).toContain('disjoint file ownership')
   expect(on).toContain('Handle trivial tasks, tightly dependent work, or conflicting edits directly')
   expect(on).toContain('not approval for otherwise restricted actions')
-  // The default-on capability guides the model; it does not itself start children.
+  // The enabled capability guides the model; it does not itself start children.
   expect(run).not.toHaveBeenCalled()
   await h.toggle('off')
   const off = (await prompt()).systemPrompt
-  expect(off).toContain('Pion subagents: OFF.')
+  expect(off).toContain('Oneiron subagents: OFF.')
   expect(off).not.toContain('use pion_subagents early')
 })
 
@@ -275,7 +283,7 @@ it('does not restore ON guidance if switched off while settings are loading', as
   const pending = h.handlers.get('before_agent_start')!({ systemPrompt: 'base' })
   await h.toggle('off')
   resolve({ ...DEFAULT_SUBAGENT_SETTINGS })
-  expect((await pending).systemPrompt).toContain('Pion subagents: OFF.')
+  expect((await pending).systemPrompt).toContain('Oneiron subagents: OFF.')
   expect(h.tools()).not.toContain('pion_subagents')
 })
 

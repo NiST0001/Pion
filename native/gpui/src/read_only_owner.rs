@@ -144,7 +144,7 @@ impl ReadOnlyOwner {
             },
             ClientEvent::Response(response)=>{
                 if response.connection_epoch!=self.epoch || self.pending.get(&response.ticket)!=Some(&response.method) {
-                    eprintln!("[pion-native] ignored response outside its owner ticket");return;
+                    eprintln!("[oneiron-native] ignored response outside its owner ticket");return;
                 }
                 self.pending.remove(&response.ticket);
                 if let Some(client)=&self.client {client.settle_owner_requests(1);}

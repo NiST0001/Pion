@@ -3,8 +3,19 @@
   "scope": "Current GPUI/WGPU/raytrace static source selection, not an artifact receipt or complete license inventory",
   "release": "blocked",
   "assetSource": {"registered": "()", "entries": [], "fallback": "none"},
-  "bundledFonts": [],
-  "runtimeFonts": "Host system font database; inherited FONTCONFIG configuration may select additional host files. No redistribution selected.",
+  "bundledFonts": [{
+    "family": "Noto Color Emoji",
+    "origin": "Arch Linux noto-fonts-emoji 1:20260924-1, unmodified /usr/share/fonts/noto/NotoColorEmoji.ttf and /usr/share/licenses/noto-fonts-emoji/LICENSE",
+    "upstream": "https://github.com/googlefonts/noto-emoji",
+    "path": "native/gpui/fonts/NotoColorEmoji.ttf",
+    "sha256": "15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44",
+    "copyright": "Copyright 2013 Google LLC",
+    "license": "OFL-1.1",
+    "notice": "native/gpui/fonts/OFL.txt",
+    "noticeSha256": "500bb1ccf43df7bbb522112f9133a52b16e1c35e809632f5d8609b179152de5b",
+    "distribution": "Embedded with notice in the GPUI executable via native/gpui/src/emoji.rs; notice available in Settings > About"
+  }],
+  "runtimeFonts": "Embedded Noto Color Emoji, host system font database and local preferences. Host files are not redistributed.",
   "shaders": {
     "package": "gpui-pre-wgpu 0.3.10 (local path override at native/gpui-wgpu)",
     "origin": "Published precursor zed@08cbb88a152c3751a43e853425a70e9f631a5918; cached archive SHA-256 ce693915768aae38bf788f245af75aae78e3e1179245860fc80ce831d0a8f74e; precursor hash is not a local fork checksum",
@@ -19,10 +30,10 @@
     ],
     "distribution": "Rust include_str concatenation; actual target binary pending G7"
   },
-  "excludedFromSelectedSourceGraph": ["gpui-kit-assets 0.8.1 and its default/all SVG bundle, including 12 P0 unresolved icons and the four Segoe-derived titlebar paths", "P0 temporary Noto Color Emoji font", "repository Electron icon/logo resources as native package inputs"],
+  "excludedFromSelectedSourceGraph": ["gpui-kit-assets 0.8.1 and its default/all SVG bundle, including 12 P0 unresolved icons and the four Segoe-derived titlebar paths", "repository Electron icon/logo resources as native package inputs"],
   "unresolvedActiveInputs": ["KDE blur XML and generated bindings redistribution scope; see assets/wayland-notice-sources.json", "Final linked/implicit assets and notices await artifact inspection"],
   "ownedProceduralInput": {"source":"native/raytrace/src/background.rs and native/raytrace/src/lens_preview.rs; native/gpui/src/controls/icons.rs","license":"MIT (project declaration)","description":"Procedural renderers, embedded raytrace WGSL and code-drawn controls; no standalone media selected."},
   "blockedHistoricalInput": {"path":"native/gpui/fixtures/controls-synthetic.png","sha256":"b3bd4b344a10dc351ac42574129686d80bd013b0a0077a6aa52d1345f55531fe","status":"no active compile reference; retained historical file, no new rights granted; rejected by candidate digest policy"},
   "otherInputs": [{"path":"native/gpui/fixtures/terminal-replay.vt","sha256":"b1da45f153189098b2626daab5e09bf4bbc00f27ba8d4beb07e237d28bb3f833","origin":"Pion repository synthetic VT fixture","license":"MIT (project)","notice":"LICENSE","distribution":"historical compile input; no current Rust include found"}, {"path":"src/shared/slash-commands.ts","notice":"LICENSE","distribution":"compile-time include in GPUI slash_catalog.rs; final binary pending"}],
-  "limitations": ["No actual candidate or compiled binary inspected", "Candidate license gate now rejects standalone assets/fonts and the historical PNG digest; compiled and source archives still require actual G7 evidence", "Upstream shader source and Microsoft original license lineage require final review", "Complete transitive, OS, Node and platform license notices remain independent release gates"]
+  "limitations": ["GPUI development binary checked for embedded font and notice bytes; final candidate and distribution inventory pending", "Candidate license gate now rejects standalone assets/fonts and the historical PNG digest; compiled and source archives still require actual G7 evidence", "Upstream shader source and Microsoft original license lineage require final review", "Complete transitive, OS, Node and platform license notices remain independent release gates"]
 }

@@ -178,7 +178,9 @@ impl Workspace {
         window: &mut Window, cx: &mut App,
     ) -> Option<CommandPane> {
         let (intent, pane) = self.pending_command_pane.take()?;
-        self.slash_intent_current(&intent, composer_input_allowed, content, window, cx).then_some(pane)
+        if !self.slash_intent_current(&intent, composer_input_allowed, content, window, cx) { return None; }
+        content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &intent.draft, window, cx));
+        Some(pane)
     }
 }
 

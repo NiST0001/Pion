@@ -25,7 +25,7 @@ import { parseNativeDockEdit, type NativeDisplayResponse, type NativeDockEdit } 
 import { normalizeDockLayout } from '../native-layout-migration'
 
 export const AGENT_METHODS = ['display.read', 'display.collections', 'display.favorite.set', 'display.layout.set', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
-  'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'references.preview', 'attachments.prepare', 'attachments.importClipboard', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send',
+  'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'references.preview', 'attachments.prepare', 'attachments.importClipboard', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send', 'queue.move',
   'project.list', 'project.worktrees', 'project.catalog', 'project.add', 'project.remove', 'project.select', 'conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.discardLocal', 'drafts.list',
   ...NATIVE_TEXT_METHODS,
   'session.state', 'session.list', 'session.switch', 'session.new', 'session.entries', 'session.history.page', 'session.history.index',
@@ -56,6 +56,7 @@ export interface AgentDomainParameters extends NativeHistoryParameters, NativeWo
   'queue.remove': NativeQueueParameters
   'queue.edit': NativeQueueParameters
   'queue.send': NativeQueueParameters
+  'queue.move': NativeQueueParameters
   'git.status': { cwd: string }
   'verification.discover': { cwd: string; force?: boolean }
   'verification.list': { cwd?: string; sessionPath?: string } | null
@@ -243,7 +244,7 @@ function agentParameters(method: AgentMethod, p: unknown): unknown {
     case 'references.prepare': case 'references.release': case 'references.preview': return validateNativeTextReferenceParams(method, p)
     case 'attachments.preview': return validateNativeAttachmentPreviewParams(p)
     case 'attachments.prepare': case 'attachments.importClipboard': case 'attachments.release': return validateNativeAttachmentParams(method, p)
-    case 'queue.remove': case 'queue.edit': case 'queue.send': return validateNativeQueueParams(method, p)
+    case 'queue.remove': case 'queue.edit': case 'queue.send': case 'queue.move': return validateNativeQueueParams(method, p)
     case 'project.list': case 'project.worktrees': case 'project.catalog': return validateNativeWorkspaceParams(method, p)
     case 'project.add': case 'project.remove': return validateProjectMutation(p)
     case 'project.select': return validateProjectSelection(p)

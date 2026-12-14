@@ -17,7 +17,7 @@ function parseNativeDisplayPreferencesPatch(raw: unknown): NativeDisplayPreferen
   if (!Object.keys(patch).length) throw new Error('Empty display preferences patch')
   for (const [key, value] of Object.entries(patch)) {
     const valid = key === 'showDuration' || key === 'showCost' ? typeof value === 'boolean'
-      : key === 'historyNavGap' ? typeof value === 'number' && Number.isFinite(value) && value >= 2 && value <= 16
+      : key === 'historyNavGap' ? typeof value === 'number' && Number.isFinite(value) && value >= 1 && value <= 16
       : key === 'historyNavMaxVisible' ? typeof value === 'number' && Number.isInteger(value) && value >= 8 && value <= 120
       : key === 'sessionPreviewDensity' && ['compact', 'comfortable', 'detailed'].includes(value as string)
     if (!valid) throw new Error('Invalid display preference field')

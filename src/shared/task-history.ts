@@ -1,4 +1,4 @@
-import type { SessionTask, SessionTaskRun } from './types'
+import { isTaskStatus, type SessionTask, type SessionTaskRun } from './types'
 
 export const PION_TASK_TOOL_NAME = 'pion_task'
 export const PION_TASK_STATE_TYPE = 'pion-task-state'
@@ -26,7 +26,7 @@ export interface SessionTaskHistorySnapshot {
 
 /** Unknown statuses remain visible: they must never imply completion. */
 export function hasIncompleteTasks(tasks: readonly { status?: unknown }[] | null | undefined): boolean {
-  return tasks?.some((task) => task.status !== 'completed' && task.status !== 'deleted') ?? false
+  return tasks?.some((task) => task.status !== 'completed' && task.status !== 'deleted' && task.status !== 'cancelled') ?? false
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -41,18 +41,19 @@ export function normalizeSessionTasks(raw: unknown): SessionTask[] | undefined {
     if ((typeof record.id !== 'number' && typeof record.id !== 'string') || typeof record.subject !== 'string') {
       return undefined
     }
-    if (record.status !== undefined && !['pending', 'in_progress', 'completed', 'deleted'].includes(record.status as string)) return undefined
+    const status = record.status === undefined ? 'pending' : record.status
+    if (!isTaskStatus(status)) return undefined
+    if (record.reason !== undefined && typeof record.reason !== 'string') return undefined
     if (typeof record.id === 'number' && !Number.isFinite(record.id)) return undefined
     if (record.description !== undefined && typeof record.description !== 'string') return undefined
     if (record.activeForm !== undefined && typeof record.activeForm !== 'string') return undefined
     if (record.blockedBy !== undefined && (!Array.isArray(record.blockedBy) || !record.blockedBy.every(Number.isFinite))) return undefined
-    const status = record.status === 'in_progress' || record.status === 'completed' || record.status === 'deleted'
-      ? record.status
-      : 'pending'
     tasks.push({
       id: record.id,
       title: record.subject,
       status,
+      ...(record.reason ? { reason: record.reason } : {}),
+      ...(record.blockedBy?.length ? { blockedBy: [...record.blockedBy] } : {}),
       activeForm: typeof record.activeForm === 'string' ? record.activeForm : undefined,
       description: typeof record.description === 'string' ? record.description : undefined
     })
@@ -119,6 +120,9 @@ function sameTask(left: SessionTask, right: SessionTask): boolean {
     && left.status === right.status
     && left.activeForm === right.activeForm
     && left.description === right.description
+    && left.reason === right.reason
+    && (left.blockedBy?.length ?? 0) === (right.blockedBy?.length ?? 0)
+    && (left.blockedBy ?? []).every((id, i) => id === right.blockedBy?.[i])
 }
 
 function snapshotMap(tasks: SessionTask[]): Map<string, SessionTask> {

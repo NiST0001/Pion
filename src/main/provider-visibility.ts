@@ -71,15 +71,24 @@ export class ProviderVisibilityStore {
   }
 
   async setEnabled(providerId: string, enabled: boolean, assertCurrent: () => void = () => undefined): Promise<void> {
-    if (!validProviderId(providerId) || typeof enabled !== 'boolean') throw new Error('提供商显示参数无效')
+    return this.setEnabledMany(new Map([[providerId, enabled]]), assertCurrent)
+  }
+
+  async setEnabledMany(changes: ReadonlyMap<string, boolean>, assertCurrent: () => void = () => undefined): Promise<void> {
+    const entries = [...changes]
+    for (const [id, visible] of entries) {
+      if (!validProviderId(id) || typeof visible !== 'boolean') throw new Error('提供商显示参数无效')
+    }
     await this.enqueue(async () => {
       assertCurrent()
       await this.ensureLoaded()
       assertCurrent()
-      if (this.disabled.has(providerId) === !enabled) return
+      if (entries.every(([id, visible]) => this.disabled.has(id) === !visible)) return
       const next = new Set(this.disabled)
-      if (enabled) next.delete(providerId)
-      else next.add(providerId)
+      for (const [id, visible] of entries) {
+        if (visible) next.delete(id)
+        else next.add(id)
+      }
       await writeAtomicJson(this.filePath, { ...this.source, version: 1, disabledProviderIds: [...next].sort() }, assertCurrent)
       this.disabled = next
       this.revision++

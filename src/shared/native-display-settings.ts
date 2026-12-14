@@ -19,7 +19,7 @@ export function parseNativeDisplayPreferencesOverride(raw: unknown): NativeDispl
     if (!Object.hasOwn(value, key)) continue
     const field = value[key]
     const valid = key === 'showDuration' || key === 'showCost' ? typeof field === 'boolean'
-      : key === 'historyNavGap' ? typeof field === 'number' && Number.isFinite(field) && field >= 2 && field <= 16
+      : key === 'historyNavGap' ? typeof field === 'number' && Number.isFinite(field) && field >= 1 && field <= 16
       : key === 'historyNavMaxVisible' ? typeof field === 'number' && Number.isInteger(field) && field >= 8 && field <= 120
       : typeof field === 'string' && ['compact', 'comfortable', 'detailed'].includes(field)
     if (!valid) throw new Error('Invalid display preference field')
@@ -132,7 +132,7 @@ export function projectRendererDisplay(snapshot: RendererMigrationSnapshot): { d
         display.preferences[entry.key.endsWith('duration') ? 'showDuration' : 'showCost'] = entry.value === 'true'; break
       case 'pion:history-nav-gap': {
         const value = Number(entry.value)
-        if (!entry.value.trim() || !Number.isFinite(value) || value < 2 || value > 16) return fail()
+        if (!entry.value.trim() || !Number.isFinite(value) || value < 1 || value > 16) return fail()
         display.preferences.historyNavGap = value; break
       }
       case 'pion:history-nav-max-visible': {

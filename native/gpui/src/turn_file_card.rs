@@ -163,7 +163,7 @@ fn stats(additions: Option<usize>, deletions: Option<usize>, forced: bool) -> Di
         .child(div().text_color(ink(forced, 0xffaaa5)).child(format!("−{}", stat(deletions))))
 }
 
-fn preview(file: &ChangedFile, amount: f32, forced: bool) -> Div {
+fn preview(file: &ChangedFile, amount: f32, forced: bool) -> crate::p4_models::panel_style::CodeText {
     let mut omitted = file.operations.iter().any(|op| op.partial);
     let mut lines = file.operations.iter().flat_map(|op| {
         op.preview.as_deref().into_iter().flat_map(move |text| {
@@ -177,7 +177,7 @@ fn preview(file: &ChangedFile, amount: f32, forced: bool) -> Div {
     let line = |text: SharedString, color| div().min_w_0().h(px(LINE_HEIGHT)).flex_none().truncate()
         .text_color(ink(forced, color)).child(text);
     let mut view = div().w_full().flex().flex_col().overflow_hidden().px_2()
-        .font_family("monospace").line_height(px(LINE_HEIGHT));
+        .line_height(px(LINE_HEIGHT));
     let mut count = 0;
     for (write, i, text) in lines.by_ref().take(PREVIEW_LINES) {
         let color = if write || text.starts_with('+') { 0x86e3ab }
@@ -198,5 +198,5 @@ fn preview(file: &ChangedFile, amount: f32, forced: bool) -> Div {
         view = view.child(line("该工具记录没有可显示的文本差异".into(), MUTED));
         count = 1;
     }
-    view.h(px(LINE_HEIGHT * count as f32 * amount))
+    crate::p4_models::panel_style::CodeText(view.h(px(LINE_HEIGHT * count as f32 * amount)))
 }

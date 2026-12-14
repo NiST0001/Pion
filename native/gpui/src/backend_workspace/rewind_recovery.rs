@@ -1,5 +1,5 @@
 //! Explicit, same-session receipt lookup and one-shot draft-only recovery.
-use super::{MainView, OwnerEvent, Selection, Workspace, rewind_payload};
+use super::{MainView, OwnerEvent, Selection, Workspace, session_payload};
 use crate::backend_workspace::empty_draft;
 use crate::{backend_drafts::{RewindStatus, RewindStatusGuard}, p4_sessions::{RewindAction, RewindClick, RewindDisplay}};
 use gpui::{App, Entity, EntityId, Window};
@@ -190,7 +190,7 @@ impl Workspace {
         self.recovery_tick(exposed, window, cx);
         let Some(f) = &self.workbench.recovery.flight else { return; };
         let payload = match event {
-            OwnerEvent::Response(r) if r.ticket == f.request.ticket && r.method == f.request.method && r.connection_epoch == f.owner.scope.epoch => rewind_payload(&f.request, r),
+            OwnerEvent::Response(r) if r.ticket == f.request.ticket && r.method == f.request.method && r.connection_epoch == f.owner.scope.epoch => session_payload(&f.request, r),
             OwnerEvent::Rejected { ticket } if *ticket == f.request.ticket => None,
             OwnerEvent::Closed { epoch } if *epoch == f.owner.scope.epoch => None,
             _ => return,

@@ -273,7 +273,7 @@ describe('native existing model control composition lease', () => {
       sdk.reply(request, original)
       await failure
       expect(h.bridge.dispatchNextLocalFollowUp).toHaveBeenCalledExactlyOnceWith(h.a.backend)
-      expect(warning).toHaveBeenCalledWith('[pion] native model control follow-up failed')
+      expect(warning).toHaveBeenCalledWith('[oneiron] native model control follow-up failed')
       expect(h.a.backend.capability).not.toHaveProperty('quarantined')
     } finally { sdk.close(); warning.mockRestore() }
   })

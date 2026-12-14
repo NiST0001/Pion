@@ -2,8 +2,12 @@
 use std::{collections::BTreeSet, fs::{self, File, OpenOptions}, io::{self, Read, Write}, os::unix::{fs::{MetadataExt,OpenOptionsExt}, io::IntoRawFd}, path::{Path, PathBuf}};
 use pion_raytrace_lab::{appearance::{persistent_controls, supported, SettingsSnapshot, UI_TARGETS}, panel::{Control, PanelEdit}};
 use serde_json::{Map, Value, json};
+use crate::dot_background::ui::{FontChoice, FontTarget};
 use crate::{dot_background::{DEFAULT_DAWN_SEED, WallpaperSettings, WallpaperSource}, topbar::CommittedOrder, workspace_dock::DockLayout};
 
+use crate::opening::{self, Config as Opening, Stage};
+
+const OPENING_KEY: &str = "opening";
 const TOPBAR_ORDER_KEY: &str = "topbar_tab_order";
 const DOCK_LAYOUT_KEY: &str = "workspace_dock_layout";
 const PROFILE_DOCK_LAYOUT_KEY: &str = "profile_workspace_dock_layout";
@@ -62,6 +66,26 @@ impl Store {
     pub fn error(&self) -> Option<&str> { self.error.as_deref() }
     pub fn disabled(&self) -> bool { self.path.is_none() }
     pub fn load(&self) -> Option<SettingsSnapshot> { self.snapshot.clone() }
+    pub(crate) fn font(&self, target: FontTarget) -> FontChoice {
+        target.choice(self.document.get(target.key()).and_then(Value::as_str).unwrap_or_default())
+    }
+    pub(crate) fn composer_rows(&self) -> usize {
+        self.document.get("composer_rows").and_then(Value::as_u64)
+            .filter(|rows| *rows > 0).unwrap_or(20) as usize
+    }
+    pub(crate) fn save_composer_rows(&mut self, rows: usize) -> Result<(), String> {
+        self.save_editor_setting("composer_rows", json!(rows))
+    }
+    pub(crate) fn save_font(&mut self, choice: &FontChoice) -> Result<(), String> {
+        self.save_editor_setting(choice.1.key(), json!(choice.0))
+    }
+    fn save_editor_setting(&mut self, key: &str, value: Value) -> Result<(), String> {
+        if self.disabled() { return Ok(()); }
+        self.require_writable()?;
+        let mut doc = self.document.clone();
+        doc[key] = value;
+        self.save_document(doc)
+    }
     pub(crate) fn topbar_order(&self) -> Option<CommittedOrder> {
         let layout = self.document.get(TOPBAR_ORDER_KEY)?;
         if layout.get("version")?.as_u64() != Some(1) { return None; }
@@ -161,6 +185,58 @@ impl Store {
         doc[TOPBAR_ORDER_KEY] = Value::Object(layout);
         self.save_document(doc)
     }
+    pub(crate) fn opening(&self) -> Opening {
+        let value = &self.document[OPENING_KEY];
+        let mut config = Opening::default();
+        config.enabled = value["enabled"].as_bool().unwrap_or(config.enabled);
+        for stage in Stage::ALL {
+            let source = &value[stage.key()];
+            let clip = &mut config.clips[stage as usize];
+            if let Ok(direction) = serde_json::from_value(source["direction"].clone()) {
+                clip.direction = direction;
+            }
+            if let Some(seconds) = source["seconds"].as_f64() {
+                clip.seconds = seconds.clamp(f64::from(opening::LENGTH.min), f64::from(opening::LENGTH.max));
+            }
+            if let Some(speed) = source["speed"].as_f64() {
+                clip.speed = (speed as f32).clamp(opening::MIN_SPEED, opening::MAX_SPEED);
+            }
+        }
+        config
+    }
+
+    pub(crate) fn save_opening(&mut self, config: Opening) -> Result<(), String> {
+        if self.disabled() { return Ok(()); }
+        self.require_writable()?;
+        if config == self.opening() { return Ok(()); }
+        let mut doc = self.document.clone();
+        let mut value = doc[OPENING_KEY].as_object().cloned().unwrap_or_default();
+        value.insert("enabled".into(), json!(config.enabled));
+        for stage in Stage::ALL {
+            let clip = config.clips[stage as usize];
+            let mut fields = value.get(stage.key()).and_then(Value::as_object).cloned().unwrap_or_default();
+            fields.insert("direction".into(), json!(clip.direction));
+            fields.insert("speed".into(), json!(clip.speed));
+            fields.insert("seconds".into(), json!(clip.seconds));
+            value.insert(stage.key().into(), Value::Object(fields));
+        }
+        doc[OPENING_KEY] = Value::Object(value);
+        self.save_document(doc)
+    }
+
+    pub(crate) fn sidebar_layout(&self) -> crate::sidebar::SidebarLayout {
+        serde_json::from_value(self.document["sidebar_tree"].clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn save_sidebar_layout(&mut self, layout: &crate::sidebar::SidebarLayout) -> Result<(), String> {
+        // Compare against the accepted in-memory snapshot before reload touches disk.
+        if self.disabled() || (!self.blocked && self.sidebar_layout() == *layout) { return Ok(()); }
+        self.require_writable()?;
+        let mut doc = self.document.clone();
+        doc["sidebar_tree"] = json!(layout);
+        self.save_document(doc)
+    }
+
     pub(crate) fn save_dock_layout(&mut self, layout: &DockLayout) -> Result<(), String> {
         if self.disabled() { return Ok(()); } // Same in-memory policy as topbar order.
         self.require_writable()?;
@@ -520,6 +596,29 @@ mod tests {
         fs::DirBuilder::new().mode(0o700).create(&p).unwrap(); p.join("settings.json")
     }
     #[test]
+    fn opening_restores_independent_clips_and_keeps_other_preferences() {
+        use opening::{Clip, Direction};
+        let p = path();
+        let bytes = br#"{"version":1,"globals":{},"instances":{},"opening":{"future":1,"hold":{"extra":42}},"ui_font":"Pixel"}"#;
+        fs::write(&p, bytes).unwrap();
+        let mut store = Store::open(Some(p.clone()));
+        assert_eq!(store.opening(), Opening::default());
+        assert_eq!(fs::read(&p).unwrap(), bytes);
+        let config = Opening { enabled: false, clips: [
+            Clip { direction: Direction::Up, seconds: 2.75, speed: 0.25 },
+            Clip { direction: Direction::Radial, seconds: 2.75, speed: 1.65 },
+            Clip { direction: Direction::Left, seconds: 2.75, speed: 4. },
+        ] };
+        store.save_opening(config).unwrap();
+        let reopened = Store::open(Some(p.clone()));
+        assert_eq!(reopened.opening(), config);
+        assert_eq!(reopened.font(FontTarget::Ui).0, "Pixel");
+        assert_eq!(reopened.document[OPENING_KEY]["future"], 1);
+        assert_eq!(reopened.document[OPENING_KEY]["hold"]["extra"], 42);
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn bad_known_field_is_opaque_while_other_preferences_remain_writable() {
         let p = path();
         let bytes = br#"{"version":1,"globals":{"blur_quality":2.00000000001,"frost_sampling":3},"instances":{}}"#;
@@ -634,6 +733,20 @@ mod tests {
         assert_eq!(saved, expected);
         let mut reopened = Store::open(Some(p.clone()));
         assert_eq!(reopened.wallpaper().unwrap(), settings);
+        assert_eq!(reopened.composer_rows(), 20);
+        reopened.save_composer_rows(28).unwrap();
+        expected["composer_rows"] = json!(28);
+        assert_eq!(Store::open(Some(p.clone())).composer_rows(), 28);
+        assert_eq!(reopened.font(FontTarget::Emoji).0, "Noto Color Emoji");
+        for (target, value) in [(FontTarget::Ui, "Fixture Font"), (FontTarget::Code, "Maple Mono"),
+            (FontTarget::Emoji, "/local/emoji.ttf")] {
+            reopened.save_font(&target.choice(value)).unwrap();
+            expected[target.key()] = json!(value);
+            assert_eq!(Store::open(Some(p.clone())).font(target).0, value);
+        }
+        reopened.save_font(&FontTarget::Emoji.choice("  ")).unwrap();
+        expected["emoji_font"] = json!("Noto Color Emoji");
+        assert_eq!(Store::open(Some(p.clone())).font(FontTarget::Emoji).0, "Noto Color Emoji");
 
         settings.source = WallpaperSource::Svg("/local/color.svg".into());
         reopened.save_wallpaper(&settings).unwrap();
@@ -917,6 +1030,39 @@ mod tests {
         assert_eq!(Store::open(Some(p.clone())).load().unwrap(), candidate);
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
+    #[test]
+    fn sidebar_layout_unchanged_skips_reload_and_publication() {
+        let p = path();
+        let mut store = Store::open(Some(p.clone()));
+        store.save_sidebar_layout(&Default::default()).unwrap();
+        assert!(!p.exists());
+        let layout = serde_json::from_value(json!({"closed_projects":["/project"]})).unwrap();
+        store.save_sidebar_layout(&layout).unwrap();
+        let source = store.source.clone();
+        // A reload would see this invalid file, and a publication would replace it.
+        fs::write(&p, b"broken").unwrap();
+        store.save_sidebar_layout(&layout).unwrap();
+        assert_eq!(store.source, source);
+        assert_eq!(fs::read(&p).unwrap(), b"broken");
+        assert!(store.save_sidebar_layout(&Default::default()).is_err());
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn sidebar_layout_roundtrips_alongside_existing_topbar_preferences() {
+        let p = path();
+        let mut store = Store::open(Some(p.clone()));
+        let layout = json!({"projects":{"/b":0,"/a":1},"branches":{"/a":{"/linked":0,"/a":1}},
+            "closed_projects":["/b"],"closed_branches":["/a"],"tools_closed":true,"favorites_closed":true});
+        store.save_sidebar_layout(&serde_json::from_value(layout.clone()).unwrap()).unwrap();
+        let order = CommittedOrder::parse(&["memory", "status", "chat"]).unwrap();
+        store.save_topbar_order(order).unwrap();
+        let reopened = Store::open(Some(p.clone()));
+        assert_eq!(json!(reopened.sidebar_layout()), layout);
+        assert_eq!(reopened.topbar_order(), Some(order));
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn topbar_drop_is_sparse_and_restore_is_read_only() {
         let p = path();

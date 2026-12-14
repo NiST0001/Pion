@@ -100,15 +100,15 @@ fn fractional_clip_contact_yields_no_tab_stop_but_one_device_pixel_routes_to_the
     );
     let plan = Rc::new(RowPlan::new(tree.display_rows(), scale));
     let edge = &plan.slots[11];
-    assert_eq!(edge.device_top, 942.);
+    assert_eq!(edge.device_top, 705.);
     let projection = SlotProjection {
         device_origin: 426.,
-        offset_y: px(-643. / scale),
+        offset_y: px(-406. / scale),
         scale,
     };
     assert_eq!(projection.edge(edge.device_top), px(580.));
     let one_pixel = SlotProjection {
-        offset_y: px(-644. / scale),
+        offset_y: px(-407. / scale),
         ..projection
     };
     assert_eq!(
@@ -117,6 +117,7 @@ fn fractional_clip_contact_yields_no_tab_stop_but_one_device_pixel_routes_to_the
     );
     let band = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(plan.height)));
     let aperture = Slot {
+        title: Default::default(),
         device_bottom: edge.device_top + 3.,
         partial: true,
         ..*edge

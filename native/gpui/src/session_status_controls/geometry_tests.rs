@@ -5,7 +5,8 @@ use gpui::{AnyWindowHandle, App, Bounds, Context, KeyDownEvent, KeyUpEvent, Keys
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
 const GENERATION: u64 = 11;
-const BUTTONS: [SessionControl; 6] = [
+const BUTTONS: [SessionControl; 7] = [
+    SessionControl::Project,
     SessionControl::Build, SessionControl::Plan, SessionControl::Yolo, SessionControl::Subagents,
     SessionControl::Model, SessionControl::Thinking,
 ];
@@ -80,7 +81,7 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         let initial = SessionControls {
-            project: "Pion".into(), mode: Some(ConversationMode::Build), yolo: Some(false),
+            project: "/work/Pion".into(), can_project: true, mode: Some(ConversationMode::Build), yolo: Some(false),
             model: "mini".into(), thinking: "medium".into(),
             can_mode: true, can_yolo: true, can_subagents: true, subagents: Some(true), can_model: true, can_think: true,
             ..SessionControls::default()
@@ -95,14 +96,14 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
                 let geometry = measure(header.read(cx));
                 if width >= 800. {
                     assert_eq!(geometry.project, (geometry.row.left(), px(124.)));
-                    assert_eq!(geometry.buttons.map(|b| b.size.width), [46., 46., 24., 24., 176., 84.].map(px));
-                    assert_eq!(geometry.buttons.map(|b| b.left() - geometry.row.left()), [129., 177., 228., 254., 280., 458.].map(px));
+                    assert_eq!(geometry.buttons.map(|b| b.size.width), [124., 46., 46., 24., 24., 176., 84.].map(px));
+                    assert_eq!(geometry.buttons.map(|b| b.left() - geometry.row.left()), [0., 129., 177., 228., 254., 280., 458.].map(px));
                     assert_eq!(geometry.row.size.width, px(542.));
                 } else {
                     assert!(geometry.project.1 < px(124.));
-                    assert!(geometry.buttons[4].size.width < px(176.));
-                    assert!(geometry.buttons[5].size.width < px(84.));
-                    assert!(geometry.buttons.iter().all(|b| b.size.width >= px(20.)
+                    assert!(geometry.buttons[5].size.width < px(176.));
+                    assert!(geometry.buttons[6].size.width < px(84.));
+                    assert!(geometry.buttons.iter().all(|b| b.size.width >= px(17.)
                         && b.left() >= geometry.row.left() && b.right() <= geometry.row.right()));
                     assert!(geometry.buttons.windows(2).all(|pair| pair[0].right() <= pair[1].left()));
                     assert!(geometry.row.right() < geometry.neighbor.left() && geometry.neighbor.size.width > px(0.));
@@ -147,10 +148,12 @@ fn session_slots_keep_measured_positions_across_values_and_pending() {
                         keystroke: enter.clone(), is_held: false, prefer_character_input: false,
                     }), cx);
                     window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: enter }), cx);
-                    click(geometry.buttons[4], window, cx);
+                    click(geometry.buttons[5], window, cx);
+                    click(geometry.buttons[0], window, cx);
                     assert_eq!(&*actions.borrow(), &[
                         StatusAction::Session(SessionControl::Thinking, GENERATION),
                         StatusAction::Session(SessionControl::Model, GENERATION),
+                        StatusAction::Session(SessionControl::Project, GENERATION),
                     ]);
                 }
             }).unwrap();

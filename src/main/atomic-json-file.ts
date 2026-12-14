@@ -33,7 +33,7 @@ export async function writeAtomicJson(file: string, value: unknown, beforePublis
     if (noReplace) {
       await link(temporary, file)
       try { await unlink(temporary) } catch (error) {
-        console.warn('[pion] JSON published; staging cleanup failed:', error)
+        console.warn('[oneiron] JSON published; staging cleanup failed:', error)
       }
     } else await rename(temporary, file)
   } catch (error) {

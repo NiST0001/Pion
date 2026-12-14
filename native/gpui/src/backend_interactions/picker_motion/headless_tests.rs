@@ -16,15 +16,17 @@ pub(in crate::backend_interactions) fn record_model_layout(action: WorkspaceActi
 }
 
 struct Catalog {
+    glass: crate::controls::content_glass::Frame,
     panel: Entity<InteractionPanel>,
     picker: ScrollHandle,
 }
 
 impl Render for Catalog {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(300.)).h(px(124.)).flex().flex_col().occlude()
+        let rows = div().w(px(300.)).h(px(124.)).flex().flex_col().occlude()
             .child(PickerSurface::viewport("catalog-test-viewport", &self.picker,
-                CommandDrawer { panel: self.panel.clone(), interactive: true }, true))
+                CommandDrawer { panel: self.panel.clone(), interactive: true }, true));
+        crate::controls::content_glass::collect(rows, self.glass.clone(), true)
     }
 }
 
@@ -41,6 +43,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
         let action = |position: usize| WorkspaceAction::Model(TOKEN, ModelAction::Choose(10_000 - 2 * position));
         let picker = ScrollHandle::new();
         let requests = Rc::new(RefCell::new(Vec::new()));
+        let glass = crate::controls::content_glass::Frame::default();
         let mut panel = None;
         let win = cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(500.), px(400.))))),
@@ -63,7 +66,7 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             let observed = requests.clone();
             cx.subscribe(&catalog, move |_, req: &WorkspaceRequest, _| observed.borrow_mut().push((req.revision, req.action))).detach();
             panel = Some(catalog.clone());
-            let fixture = cx.new(|_| Catalog { panel: catalog, picker: picker.clone() });
+            let fixture = cx.new(|_| Catalog { panel: catalog, picker: picker.clone(), glass: glass.clone() });
             cx.new(|cx| gpui_base::Root::new(fixture, window, cx))
         }).unwrap();
         let panel = panel.unwrap();
@@ -80,6 +83,12 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             let initial = draw(window, cx);
             assert_eq!(initial.len(), 2, "only the first pair of {COUNT} cards");
             assert_eq!(initial[0].0, action(0));
+            assert_eq!(glass.borrow().poses.len(), 2, "one graphite surface per visible model");
+            for (face, pose) in &glass.borrow().poses {
+                assert_eq!(*pose, pion_raytrace_lab::glass_surface::GlassPose::new([0.; 2], 0., true).selection_card());
+                assert_eq!(face.surface.corner_radius, super::super::command_drawer::MODEL_CARD_RADIUS);
+                assert!(face.clip[3] < face.surface.y + face.surface.height);
+            }
             let mut first = initial[0].1.intersect(&picker.bounds()).center();
             let scale = window.scale_factor();
             let snap = |n: f32| (n * scale - 0.5).ceil() / scale;
@@ -93,6 +102,27 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             let expected = px((COUNT / 2) as f32 * stride - snap(8.) + snap(28.) + snap(6.) + 2. * snap(8.));
             assert!((height - expected).abs() <= px(1.));
 
+            let move_to = |position| PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() });
+            let idle = glass.borrow().poses.clone();
+            window.dispatch_event(move_to(first - point(px(38.), px(0.))), cx);
+            draw(window, cx);
+            let settle = |cx: &mut App| panel.update(cx, |panel, _| {
+                panel.started -= std::time::Duration::from_millis(250);
+            });
+            settle(cx);
+            assert_eq!(draw(window, cx), initial, "lifting glass keeps layout and input geometry");
+            let lifted = glass.borrow().poses.clone();
+            assert_ne!(lifted[0], idle[0]);
+            assert_eq!(lifted[1], idle[1]);
+            window.dispatch_event(move_to(first + point(px(38.), px(0.))), cx);
+            draw(window, cx);
+            assert!(glass.borrow().poses[0].0.surface.x > lifted[0].0.surface.x);
+            window.dispatch_event(move_to(point(px(420.), px(260.))), cx);
+            draw(window, cx);
+            settle(cx);
+            draw(window, cx);
+            assert_eq!(glass.borrow().poses, idle);
+            assert!(requests.borrow().is_empty());
             let first_id = initial[0].0.model_row_index().unwrap();
             panel.read(cx).model_row_focus[&first_id].clone().focus(window, cx);
             draw(window, cx);
@@ -181,8 +211,31 @@ fn long_catalog_lays_out_only_aperture_cards_and_ghost_has_no_input() {
             assert_eq!(picker.offset().y, px(0.), "a new search starts on the first row, even when a single card overflows");
             assert_eq!(filtered.len(), 1);
             assert_eq!(filtered[0].0, action(COUNT - 1));
+            let opening = ModelSearch { opening: 5, kind: Model };
+            let key = |key, window: &mut Window, cx: &mut App| panel.update(cx, |panel, cx| {
+                panel.model_grid_key(opening, key, window, cx);
+                panel.picker_presentation.cursor
+            });
+            window.blur(cx);
+            assert_eq!(key("enter", window, cx), action(COUNT - 1).model_row_index());
+            panel.update(cx, |panel, cx| panel.set_model_query(opening, "", cx));
+            draw(window, cx);
+            for (stroke, index) in [("down", 0), ("right", 1), ("down", 3), ("left", 2), ("up", 0), ("down", 2)] {
+                assert_eq!(key(stroke, window, cx), action(index).model_row_index());
+            }
+            assert!(picker.offset().y < px(0.));
+            assert!(draw(window, cx).iter().any(|(item, _)| *item == action(2)));
+            let cursor_lights = |cx: &App| panel.read(cx).command_hover.keys()
+                .filter(|(_, _, id, _)| *id == crate::backend_interactions::MODEL_CURSOR).count();
+            assert_eq!(cursor_lights(cx), 1);
+            key("enter", window, cx);
+            panel.update(cx, |panel, cx| panel.set_model_query(opening, "no matches", cx));
+            assert_eq!(key("enter", window, cx), None);
+            draw(window, cx);
+            assert_eq!(cursor_lights(cx), 0);
         }).unwrap();
-        assert_eq!(&*requests.borrow(), &[(REVISION, action(0)), (REVISION, action(0)), (REVISION, action(JUMP))]);
+        assert_eq!(&*requests.borrow(), &[(REVISION, action(0)), (REVISION, action(0)), (REVISION, action(JUMP)),
+            (REVISION, action(COUNT - 1)), (REVISION, action(2))]);
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
 }

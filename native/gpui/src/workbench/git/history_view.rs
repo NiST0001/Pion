@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc};
 
 const MID: f32 = ROW / 2.;
-const PITCH: f32 = 9.;
-const INSET: f32 = 9.;
+const PITCH: f32 = 14.;
+const INSET: f32 = 14.;
 const DARK_LANES: [u32; 6] = [0x80c2d0, 0xc6a1e2, 0x91c9a3, 0xe0b279, 0xdf91a1, 0xadaffe];
 const LIGHT_LANES: [u32; 6] = [0x216982, 0x734cb0, 0x2b7148, 0x936117, 0xa43d58, 0x5154a0];
 
@@ -108,8 +108,7 @@ impl GitPanel {
         let status = self.history_notice
             .or_else(|| self.selected_root().is_none().then_some("选择项目中的会话以查看提交历史。"))
             .or_else(|| self.history_stale.then_some("提交图需刷新 · 已保留当前页"))
-            .or_else(|| page.map(|p| if p.commits.is_empty() { "此仓库暂无提交" }
-                else { "↑↓ / Home / End 浏览 · Enter 查看详情" }));
+            .or_else(|| page.filter(|p| p.commits.is_empty()).map(|_| "此仓库暂无提交"));
 
         let refresh = self.history_control("git-history-refresh", "刷新本地提交".into(), !self.ready(), frame, cx,
             |this, _, cx| { this.request("history", json!({"cursor":null}), cx); }).child("刷新");
@@ -123,8 +122,7 @@ impl GitPanel {
             None => "本地可达提交".into(),
         };
         let mut toolbar = div().flex().items_center().gap(px(5.)).h(px(28.)).flex_none()
-            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).flex_none().child("提交图"))
-            .child(div().text_size(px(14.)).text_color(rgb(c.warm)).flex_1().min_w_0().truncate().child(heading))
+            .child(div().text_size(px(16.)).text_color(rgb(c.warm)).flex_1().min_w_0().truncate().child(heading))
             .child(ink("history-refresh-ink", refresh, self.palette, frame.admit(self.ready())));
         if let Some(head) = page.and_then(|p| p.head.as_ref()).filter(|h| self.history.index(h).is_some()) {
             let head = head.clone();
@@ -133,7 +131,7 @@ impl GitPanel {
             toolbar = toolbar.child(ink("history-head-ink", button, self.palette, frame));
         }
         let mut body = div().min_w_0().min_h_0().flex().flex_col().gap(px(5.)).text_color(review_ink(self.palette, false))
-            .text_size(px(12.)).line_height(px(17.)).when(dock, |d| d.flex_1())
+            .text_size(px(14.)).line_height(px(20.)).when(dock, |d| d.flex_1())
             .child(toolbar).children(status.map(|status|
                 div().h(px(18.)).flex_none().truncate().text_color(review_ink(self.palette, true)).child(status)));
         let Some(page) = page.filter(|p| !p.commits.is_empty()) else { return body; };
@@ -189,15 +187,20 @@ impl GitPanel {
     fn history_row(&self, index: usize, frame: Frame, cx: &mut Context<Self>) -> Option<Div> {
         let page = self.history.page.as_ref()?;
         let commit = self.history.commit(index)?;
-        let graph = self.history.graph.rows.get(index)?.clone();
+        let mut graph = self.history.graph.rows.get(index)?.clone();
+        if self.history_stale { graph.on_branch = false; graph.branch_target = None; }
         let c = self.palette.colors();
         let head = page.head.as_ref() == Some(&commit.hash);
         let selected = self.history.selected_index() == Some(index);
         let hash = commit.hash.clone();
         let mut badges = div().flex().gap(px(4.)).items_center().min_w_0().overflow_hidden().h(px(15.));
-        if head { badges = badges.child(badge("HEAD", rgb(c.warm))); }
-        let refs = self.history.refs_at(&hash);
-        let ref_count = refs.len();
+        let branch = page.current_branch.as_deref().filter(|_| head && !self.history_stale);
+        if head {
+            let caption = branch.map_or_else(|| "HEAD".to_owned(), |name| format!("HEAD → {name}"));
+            badges = badges.child(badge(caption, rgb(c.warm)).font_weight(FontWeight::BOLD));
+        }
+        let refs = self.history.refs_at(&hash).filter(|r| r.kind != RefKind::Branch || branch != Some(r.name.as_str()));
+        let ref_count = refs.clone().count();
         for r in refs.take(3) {
             let indent = if r.kind == RefKind::Branch { "分支" } else if r.kind == RefKind::Remote { "远程" } else { "标签" };
             badges = badges.child(badge(format!("{indent} {}", r.name), review_ink(self.palette, false)));
@@ -212,7 +215,9 @@ impl GitPanel {
             }).tab_stop(false).focusable(false).aria_selected(selected).h(px(ROW - 2.)).w_full().min_w_0().justify_start()
             .when(selected, |b| b.font_weight(FontWeight::BOLD))
             .child(div().flex().flex_col().min_w_0().w_full().overflow_hidden().gap(px(2.))
-                .child(div().truncate().text_size(px(13.)).line_height(px(16.)).child(subject(commit).to_owned()))
+                .child(div().truncate().text_size(px(15.)).line_height(px(19.))
+                    .when(branch.is_some(), |d| d.text_color(rgb(c.warm)).font_weight(FontWeight::SEMIBOLD))
+                    .child(subject(commit).to_owned()))
                 .child(div().truncate().text_color(review_ink(self.palette, true)).line_height(px(14.)).child(format!("{} · {} · {}{}",
                     short_hash(&commit.hash), author(commit), &commit.authored_at[..10],
                     if commit.parents.len() > 1 { " · 合并" } else { "" })))
@@ -269,7 +274,7 @@ impl GitPanel {
         if self.history.page.as_ref().and_then(|p| p.head.as_ref()) == Some(&commit.hash) {
             detail = detail.child(div().text_color(rgb(c.warm)).child("当前 HEAD"));
         }
-        detail = detail.child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(subject(commit).to_owned()))
+        detail = detail.child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(subject(commit).to_owned()))
             .child(div().text_color(review_ink(self.palette, true)).child(format!("{} · {}", author(commit), commit.authored_at)))
             .child(hash_text(&commit.hash));
         for r in self.history.refs_at(&commit.hash) {
@@ -318,7 +323,7 @@ impl GitPanel {
         let c = self.palette.colors();
         let forced = self.palette == NativePalette::Contrast;
         Button::new(id).disabled(disabled).accessibility_label(label).h(px(26.)).flex_none().px_2().rounded(px(5.))
-            .text_size(px(12.)).text_color(review_ink(self.palette, disabled))
+            .text_size(px(14.)).text_color(review_ink(self.palette, disabled))
             .when(forced, |b| b.border_1().border_color(rgb(c.border)))
             .focus_visible(move |s| s.underline().text_color(rgb(c.warm)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -337,12 +342,12 @@ fn subject(commit: &Commit) -> &str { if commit.subject.is_empty() { "（无标�
 fn author(commit: &Commit) -> &str { if commit.author.is_empty() { "作者未知" } else { &commit.author } }
 fn short_hash(hash: &str) -> &str { &hash[..8] }
 fn hash_text(hash: &str) -> Div {
-    div().min_w_0().font_family("monospace").text_size(px(11.))
+    div().min_w_0().font_family("monospace").text_size(px(13.))
         .child(hash.as_bytes().chunks(8).map(|chunk| std::str::from_utf8(chunk).unwrap()).collect::<Vec<_>>().join(" "))
 }
 fn badge(label: impl Into<gpui::SharedString>, color: gpui::Rgba) -> Div {
     let label: gpui::SharedString = label.into();
-    div().min_w_0().px_1().text_color(color).text_size(px(11.)).line_height(px(14.)).truncate().child(label)
+    div().min_w_0().px_1().text_color(color).text_size(px(13.)).line_height(px(16.)).truncate().child(label)
 }
 
 #[derive(Default)]
@@ -362,18 +367,18 @@ impl RenderOnce for HistoryInk {
         let palette = self.palette;
         let button = self.button.when(self.selected, |b| b.bg(panel_style::highlight(palette, base)));
         if !self.frame.enabled || !window.is_window_active() || !window.is_visible() || cx.has_active_drag() {
-            return button;
+            return panel_style::Projected(button);
         }
         let Some(now) = self.frame.now.filter(|_| !self.frame.reduced && !cx.reduce_motion()
             && self.palette != NativePalette::Contrast) else {
-            return button.hover(move |s| s.bg(panel_style::highlight(palette, base + 0.16)));
+            return panel_style::Projected(button.hover(|s| s.underline()));
         };
         let state = window.use_keyed_state(self.id, cx, |_, _| Light::default());
         let (gain, moving, observed) = state.update(cx, |s, _| {
             let over = s.observed.get();
             if over != s.hovered {
                 s.curve = ScalarTransition::new(s.displayed);
-                s.curve.retarget(now, if over { 1. } else { 0. }, if over { 0.160 } else { 0.220 });
+                s.curve.retarget(now, if over { 1. } else { 0. }, if over { 0.160 } else { 0.085 });
                 s.hovered = over;
             }
             s.displayed = s.curve.sample(now);
@@ -382,7 +387,7 @@ impl RenderOnce for HistoryInk {
         if moving { window.request_animation_frame(); }
         button.on_hover(move |over, window, _| {
             if observed.replace(*over) != *over { window.refresh(); }
-        }).when(gain > 0., |b| b.bg(panel_style::hover_tint(base + gain * 0.16)))
+        }).when(gain > 0., |b| panel_style::floating(b, 8., gain, cx)).map(panel_style::Projected)
     }
 }
 
@@ -393,38 +398,79 @@ fn draw_lanes(row: GraphRow, last_lane: usize, confirmed: impl Fn(&str) -> bool,
     let c = palette.colors();
     let mut boundary = false;
     let paths: Vec<_> = row.edges.iter().filter_map(|e| match e {
-        Edge::Through { lane, color, target } if confirmed(target) => Some(PaintEdge::Through(*lane, *color)),
-        Edge::Incoming(lane, color) => Some(PaintEdge::Incoming(*lane, *color)),
-        Edge::Parent { from, to, color, target } if confirmed(target) => Some(PaintEdge::Parent(*from, *to, *color)),
+        Edge::Through { lane, color, target } if confirmed(target) =>
+            Some((PaintEdge::Through(*lane, *color), row.branch_target.as_ref() == Some(target))),
+        Edge::Incoming(lane, color) => Some((PaintEdge::Incoming(*lane, *color), row.on_branch && !head)),
+        Edge::Parent { from, to, color, target } if confirmed(target) =>
+            Some((PaintEdge::Parent(*from, *to, *color), row.on_branch && row.branch_target.as_ref() == Some(target))),
         Edge::Parent { .. } | Edge::Boundary => { boundary = true; None }
         _ => None,
     }).collect();
     let colors = if palette == NativePalette::Contrast { [c.text; 6] }
         else if palette.is_light() { LIGHT_LANES } else { DARK_LANES };
-    gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
+    let paths = Rc::new(paths);
+    let lamps = paths.clone();
+    let branch = row.on_branch;
+    let lane = row.lane;
+    gpui::canvas(move |bounds, window, cx| {
         let at = |lane: usize, y: f32| point(bounds.left() + px(INSET + lane as f32 * PITCH), bounds.top() + px(y));
-        let draw = |window: &mut Window, points: &[Point<Pixels>], color| {
-            let mut path = PathBuilder::stroke(px(1.35));
-            path.move_to(points[0]);
-            for p in points.iter().skip(1) { path.line_to(*p); }
-            if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
-        };
-        for edge in &paths {
-            match *edge {
-                PaintEdge::Through(lane, color) => draw(window, &[at(lane, 0.), at(lane, ROW)], colors[color]),
-                PaintEdge::Incoming(lane, color) => draw(window, &[at(lane, 0.), at(lane, MID)], colors[color]),
-                PaintEdge::Parent(from, to, color) => draw(window,
-                    &[at(from, MID), at(from, MID + 5.), at(to, ROW - 6.), at(to, ROW)], colors[color]),
+        let center = at(lane, MID);
+        if palette != NativePalette::Contrast && let Some(panel_style::PanelLight(emit)) = cx.try_global() {
+            let warm = [1., 0.26, 0.04];
+            if branch { emit(window, center, None, 9.2, if head { 2.2 } else { 1.25 }, warm); }
+            let segment = |a, b| emit(window, a, Some(b), 2.6, 1.05, warm);
+            for &(edge, active) in lamps.iter() {
+                if !active { continue; }
+                match edge {
+                    PaintEdge::Through(lane, _) => segment(at(lane, 0.), at(lane, ROW)),
+                    PaintEdge::Incoming(lane, _) => segment(at(lane, 0.), at(lane, MID)),
+                    PaintEdge::Parent(from, to, _) if from == to => segment(at(from, MID), at(to, ROW)),
+                    PaintEdge::Parent(from, to, _) => {
+                        let [a,b,c,d] = [at(from, MID), at(from, MID + 16.), at(to, ROW - 16.), at(to, ROW)];
+                        let mut last = a;
+                        for i in 1..=6 {
+                            let t = i as f32 / 6.;
+                            let u = 1. - t;
+                            let next = a * (u*u*u) + b * (3.*u*u*t) + c * (3.*u*t*t) + d * (t*t*t);
+                            segment(last, next);
+                            last = next;
+                        }
+                    }
+                }
             }
         }
-        let center = at(row.lane, MID);
+        center
+    }, move |bounds, center, window, _| {
+        let at = |lane: usize, y: f32| point(bounds.left() + px(INSET + lane as f32 * PITCH), bounds.top() + px(y));
+        let draw = |window: &mut Window, points: &[Point<Pixels>], color, width, alpha| {
+            let mut path = PathBuilder::stroke(px(width));
+            path.move_to(points[0]);
+            if let [_, a, b, end] = points {
+                path.cubic_bezier_to(*end, *a, *b);
+            } else { path.line_to(points[1]); }
+            let mut ink = rgb(color);
+            ink.a = alpha;
+            if let Ok(path) = path.build() { window.paint_path(path, ink); }
+        };
+        for &(edge, active) in paths.iter() {
+            let stroke = |window: &mut Window, points: &[Point<Pixels>], color| {
+                draw(window, points, if active { c.warm } else { colors[color] },
+                    if active { 2.6 } else { 1.6 }, 1.);
+            };
+            match edge {
+                PaintEdge::Through(lane, color) => stroke(window, &[at(lane, 0.), at(lane, ROW)], color),
+                PaintEdge::Incoming(lane, color) => stroke(window, &[at(lane, 0.), at(lane, MID)], color),
+                PaintEdge::Parent(from, to, color) => stroke(window,
+                    &[at(from, MID), at(from, MID + 16.), at(to, ROW - 16.), at(to, ROW)], color),
+            }
+        }
         if boundary {
             for y in [6., 11., 16.] {
                 let start = point(center.x + px(3.), center.y + px(y));
-                draw(window, &[start, start + point(px(0.), px(2.))], c.muted);
+                draw(window, &[start, start + point(px(0.), px(2.))], c.muted, 1.35, 1.);
             }
         }
-        let mut dot = |radius: f32, ring: bool, color| {
+        let mut dot = |radius: f32, ring: bool, color, alpha| {
             let mut path = if ring { PathBuilder::stroke(px(1.35)) } else { PathBuilder::fill() };
             for i in 0..20 {
                 let angle = std::f32::consts::TAU * i as f32 / 20.;
@@ -432,9 +478,12 @@ fn draw_lanes(row: GraphRow, last_lane: usize, confirmed: impl Fn(&str) -> bool,
                 if i == 0 { path.move_to(p); } else { path.line_to(p); }
             }
             path.close();
-            if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
+            let mut ink = rgb(color);
+            ink.a = alpha;
+            if let Ok(path) = path.build() { window.paint_path(path, ink); }
         };
-        if head { dot(6.4, true, c.warm); }
-        dot(3.25, row.clipped, colors[row.color]);
+        if head { dot(7.5, true, c.warm, 1.); }
+        dot(if row.on_branch { 4.6 } else { 3.6 }, row.clipped,
+            if row.on_branch { c.warm } else { colors[row.color] }, 1.);
     }).w(px(2. * INSET + last_lane as f32 * PITCH)).h(px(ROW)).flex_none()
 }

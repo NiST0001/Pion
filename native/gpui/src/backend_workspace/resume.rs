@@ -49,8 +49,8 @@ impl Workspace {
         self.pending_jump.is_none() && !self.workbench_destination_pending()
     }
 
-    pub(super) fn open_resume(&mut self, editor: MediaContext, content: &Entity<MainView>, cx: &mut App) -> Result<(), &'static str> {
-        let origin = Origin { cwd: self.chat.cwd().to_owned(), epoch: self.chat.epoch(), editor };
+    pub(super) fn open_resume(&mut self, editor: MediaContext, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Result<(), &'static str> {
+        let mut origin = Origin { cwd: self.chat.cwd().to_owned(), epoch: self.chat.epoch(), editor };
         if !self.resume_origin_current(&origin) || !self.resume_navigation_clear() { return Err(BLOCKED); }
         if !self.chat.listed() { return Err("会话列表尚未就绪 · 草稿已保留"); }
         // Catalog rows have a persisted path, including drafts with an allocated route.
@@ -66,6 +66,11 @@ impl Workspace {
         self.retire_inline_references(cx);
         self.retire_model_display();
         self.retire_slash_mode_display();
+        let route = &origin.editor.selection.route;
+        if content.update(cx, |view, cx| view.clear_backend_command(route, &origin.editor.draft, window, cx))
+            && let Some(cleared) = content.read(cx).backend_draft_receipt(route, cx) {
+            origin.editor.draft = cleared;
+        }
         self.resume_picker = Picker { token, opening: Some(Opening { origin, rows }) };
         Ok(())
     }
@@ -114,7 +119,6 @@ impl Workspace {
             if current { content.update(cx, |view, cx| view.focus_slash_mode_editor(&origin.editor.selection.route, window, cx)); }
             if admitted {
                 // Same validated registration/history path as an ordinary sidebar click.
-                // The original draft remains parked on its original route.
                 self.select(Some(&row.route), cx);
             } else {
                 self.command_notice = Some(BLOCKED.into());

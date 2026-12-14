@@ -9,11 +9,16 @@ interface RuntimeDiagnosticsBridge {
 
 const target = { cwd: '/fixture/project', sessionPath: '/fixture/session.jsonl', sessionId: 'session', selectionRevision: 1 }
 
+it('recognizes Oneiron runtime failures without exposing the error details', () => {
+  const stderr = '[oneiron runtime] Startup failed: fixture-private\n[oneiron runtime] Runtime cleanup failed.'
+  expect(projectRuntimeStderr(() => stderr).entries).toEqual(['cleanup', 'startup'])
+})
+
 it('takes a bounded newest-first stderr projection without any variable text', () => {
   expect(projectRuntimeStderr(() => '')).toEqual({ status: 'empty', truncated: false, entries: [] })
   expect(projectRuntimeStderr(() => { throw new Error('private') })).toEqual({ status: 'unavailable', truncated: false, entries: [] })
   expect(projectRuntimeStderr(() => 'AUTHORIZATION: Bearer fixture')).toEqual({ status: 'filtered', truncated: false, entries: [] })
-  const old = '[pion runtime] Startup failed: fixture-private\n'
+  const old = '[oneiron runtime] Startup failed: fixture-private\n'
   const actual = 'Error: connect ECONNREFUSED fixture-host\nError [ERR_MODULE_NOT_FOUND]: /fixture/module\n'
   expect(projectRuntimeStderr(() => old + 'x'.repeat(8192) + actual)).toEqual({ status: 'available', truncated: true, entries: ['missingModule'] })
   expect(projectRuntimeStderr(() => old + 'x'.repeat(8192) + '\n' + actual)).toEqual({ status: 'available', truncated: true, entries: ['missingModule', 'network'] })

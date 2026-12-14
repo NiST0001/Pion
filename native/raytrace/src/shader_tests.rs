@@ -207,13 +207,16 @@ fn active_shaders_parse_and_validate() {
     assert_float_lane(&module, "Uniforms", "glass_optics", offset_of!(GpuUniforms, glass_optics));
     assert_struct_span(&module, "UiStyle", size_of::<GpuUiStyle>());
     // Optics appends the measured descriptors immediately after the shared header.
-    let lens_bytes = size_of::<GpuUniforms>() + 256 * 48;
+    let lens_bytes = size_of::<GpuUniforms>() + 256 * (48 + 4);
     assert_eq!(crate::renderer::LENS_UNIFORM_SIZE, lens_bytes);
     assert_struct_span(&module, "Uniforms", lens_bytes);
     assert_struct_span(&module, "ChatPatch", 48);
     let uniforms = module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("Uniforms")).unwrap().1;
     let naga::TypeInner::Struct { members, .. } = &uniforms.inner else { unreachable!() };
-    let patches = members.last().unwrap();
+    let poses = members.last().unwrap();
+    assert_eq!(poses.name.as_deref(), Some("chat_poses"));
+    assert_eq!(poses.offset as usize, size_of::<GpuUniforms>() + 256 * 48);
+    let patches = &members[members.len() - 2];
     assert_eq!(patches.name.as_deref(), Some("chat_patches"));
     assert_eq!(patches.offset as usize, size_of::<GpuUniforms>());
     assert!(matches!(module.types[patches.ty].inner,

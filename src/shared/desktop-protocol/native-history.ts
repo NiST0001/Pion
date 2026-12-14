@@ -19,6 +19,14 @@ export interface NativeHistoryPageParams {
   /** Null packs a complete-transfer chunk by framed bytes, without a row ceiling. */
   limit: number | null
   sourceRevision: string | null
+  /** Selected SDK window. Explicit physical ranges keep their anchors across G1 chunks. */
+  windowed?: true
+  /** Keys of admitted display rows held by this browser. */
+  windowKeys?: string[]
+  /** Cheap tail before the same window's ancestry-dependent receipts. */
+  windowPreview?: true
+  /** Single selected result disclosure, pinned to the page source. */
+  toolResult?: string
   /** First current-context preview; only valid on a fresh complete-transfer root. */
   context?: true
   liveProbes?: string[]
@@ -31,6 +39,8 @@ export interface NativeHistoryPageParams {
 export interface NativeHistoryIndexParams {
   target: NativeHistoryTarget
   sourceRevision: string | null
+  /** Read only landmarks for the selected window's source revision. */
+  windowed?: true
   /** Read the active page transfer's frozen branch. Requires its source revision. */
   snapshotId?: string
   /** Private landmark offset; continuation requires the accepted source revision. */
@@ -63,6 +73,9 @@ export interface NativeHistoryPageResponse {
    * outside that shell, sharing the derived-image budget with user rows.
    */
   page: SessionEntriesPage
+  /** Physical order. Only misses occur in page.entries; null always carries a row. */
+  rowKeys?: (string | null)[]
+  windowPreview?: true
   /** Display-only Pi context preview; complete branch offsets remain in transfer. */
   context?: true
   liveMatches?: Array<{ entryId: string; position: number | null; inputId?: string }>
@@ -131,6 +144,18 @@ export function validateNativeHistoryParams<M extends NativeHistoryMethod>(metho
     || (p.limit !== undefined && (!unsigned(p.limit) || p.limit < 1)))) {
     throw new Error('Invalid native history index cursor')
   }
+  if (p.windowed !== undefined && (p.windowed !== true || p.transfer !== undefined || p.snapshotId !== undefined)) {
+    throw new Error('Invalid native history window')
+  }
+  if ((p.windowKeys !== undefined || p.windowPreview !== undefined || p.toolResult !== undefined)
+    && (!page || !p.windowed
+      || (p.windowKeys !== undefined && (!Array.isArray(p.windowKeys) || !p.windowKeys.every(text)))
+      || (p.windowPreview !== undefined && (p.windowPreview !== true || p.before !== null
+        || p.anchorEntryId !== undefined || p.sourceRevision !== null))
+      || (p.toolResult !== undefined && (!text(p.toolResult) || !p.sourceRevision || p.limit !== 1
+        || p.before !== null || p.windowKeys !== undefined)))) {
+    throw new Error('Invalid native window projection')
+  }
   if (p.snapshotId !== undefined && (!snapshotId(p.snapshotId) || p.sourceRevision === null)) {
     throw new Error('Invalid native history index snapshot')
   }
@@ -162,7 +187,8 @@ export function validateNativeHistoryParams<M extends NativeHistoryMethod>(metho
   }
   const { cwd, sessionPath, sessionId, selectionRevision } = p.target
   const result: Record<string, unknown> = { target: { cwd, sessionPath, sessionId, selectionRevision }, sourceRevision: p.sourceRevision }
-  const keys = page ? ['before', 'limit', 'context', 'liveProbes', 'anchorEntryId'] : ['cursor', 'limit', 'snapshotId']
+  if (p.windowed) result.windowed = true
+  const keys = page ? ['before', 'limit', 'context', 'liveProbes', 'anchorEntryId', 'windowPreview', 'windowKeys', 'toolResult'] : ['cursor', 'limit', 'snapshotId']
   for (const key of keys) if (p[key] !== undefined) result[key] = p[key]
   if (p.transfer !== undefined) {
     const { snapshotId, offset, baseRevision } = p.transfer as NonNullable<NativeHistoryPageParams['transfer']>

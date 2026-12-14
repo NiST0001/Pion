@@ -16,15 +16,15 @@ const PI_CORE_COMMAND_NAMES = [
 ]
 
 describe('desktop slash command catalog', () => {
-  it('includes all 24 Pi core commands, diagnostics, llama and Pion commands exactly once', () => {
+  it('includes all 24 Pi core commands, diagnostics, llama and Oneiron commands exactly once', () => {
     expect(PI_CORE_COMMAND_NAMES).toHaveLength(24)
     expect(DESKTOP_SLASH_COMMAND_NAMES).toEqual([
-      ...PI_CORE_COMMAND_NAMES, 'debug', 'llama', 'plan', 'yolo', 'verify', 'stats'
+      ...PI_CORE_COMMAND_NAMES, 'debug', 'llama', 'plan', 'yolo', 'verify', 'stats', 'queue', 'keyword'
     ])
     expect(DESKTOP_SLASH_COMMAND_NAMES).toEqual(DESKTOP_SLASH_COMMANDS.map((command) => command.name))
     expect(new Set(DESKTOP_SLASH_COMMAND_NAMES).size).toBe(DESKTOP_SLASH_COMMAND_NAMES.length)
     expect(DESKTOP_SLASH_COMMANDS.filter((command) => command.source === 'pion').map((command) => command.name))
-      .toEqual(['plan', 'yolo', 'verify', 'stats'])
+      .toEqual(['plan', 'yolo', 'verify', 'stats', 'queue', 'keyword'])
     expect(DESKTOP_SLASH_COMMANDS.filter((command) => command.source === 'builtin')).toHaveLength(26)
     expect(BUILTIN_SLASH_COMMANDS).toBe(DESKTOP_SLASH_COMMANDS)
   })
@@ -33,16 +33,16 @@ describe('desktop slash command catalog', () => {
     expect(PENDING_PI_SLASH_COMMAND_NAMES).toEqual([])
     expect(DESKTOP_SLASH_COMMANDS.filter((command) => command.description?.includes('待接入')).map((command) => command.name).sort())
       .toEqual([...PENDING_PI_SLASH_COMMAND_NAMES].sort())
-    expect(DESKTOP_SLASH_COMMANDS.find((command) => command.name === 'debug')?.description).toContain('桌面诊断')
+    expect(DESKTOP_SLASH_COMMANDS.find((command) => command.name === 'debug')?.description).toContain('Oneiron 桌面诊断')
     expect(DESKTOP_SLASH_COMMANDS.find((command) => command.name === 'changelog')?.description).toBe('查看 Pi SDK 更新日志')
   })
 
-  it('keeps backend mutations out of preparation exceptions, while allowing UI and Pion modes', () => {
+  it('keeps backend mutations out of preparation exceptions, while allowing UI and Oneiron modes', () => {
     expect(new Set(PREPARATION_SLASH_COMMAND_NAMES).size).toBe(PREPARATION_SLASH_COMMAND_NAMES.length)
     for (const name of PREPARATION_SLASH_COMMAND_NAMES) expect(DESKTOP_SLASH_COMMAND_NAMES).toContain(name)
     for (const name of [
       'settings', 'resume', 'session', 'trust', 'hotkeys', 'changelog', 'debug',
-      'plan', 'yolo', 'verify', 'stats', ...PENDING_PI_SLASH_COMMAND_NAMES
+      'plan', 'yolo', 'verify', 'stats', 'queue', 'keyword', ...PENDING_PI_SLASH_COMMAND_NAMES
     ]) expect(PREPARATION_SLASH_COMMAND_NAMES).toContain(name)
     for (const name of ['compact', 'new', 'name', 'clone', 'model', 'thinking', 'login', 'logout', 'export', 'quit']) {
       expect(PREPARATION_SLASH_COMMAND_NAMES).not.toContain(name)

@@ -316,7 +316,7 @@ it('keeps inherit activation and reapplies selected-branch plan state independen
   pi.registerTool(tool('late'))
   const context = standard.session.extensionRunner!.createCommandContext().getSystemPromptOptions()
   await standard.session.extensionRunner!.emitBeforeAgentStart({ messageType: 'user', prompt: 'fixture' }, {
-    ...context, forceSystemPrompt: 'Documentation: [PION PLAN MODE]'
+    ...context, forceSystemPrompt: 'Documentation: [ONEIRON PLAN MODE]'
   })
   expect(standard.session.getActiveToolNames()).toContain('write')
   standard.session.sessionManager.appendCustomEntry('plan-mode-state', { version: 1, enabled: true })

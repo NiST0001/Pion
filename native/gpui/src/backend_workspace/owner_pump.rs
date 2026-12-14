@@ -25,6 +25,9 @@ impl Workspace {
                 let _ = window.drop_image(image);
             }
         }
+        for source in self.tool_image_intents.take_outputs() {
+            if history_input_allowed && window.is_window_active() { self.chat.request_output(source); }
+        }
         for (source, open) in self.tool_image_intents.take() {
             changed = true;
             if !open {
@@ -57,7 +60,7 @@ impl Workspace {
         }
         changed |= self.recheck_slash_intent(history_input_allowed, content, window, cx);
         changed |= self.poll_history_input(history_input_allowed, content, window, cx);
-        let queue_input_blocked = self.queue_page.is_some()
+        let queue_input_blocked = self.queue_projected
             && (!history_visible || !media_visible || self.queue_input_unavailable(content, window, cx));
         if self.queue_input_blocked != queue_input_blocked {
             self.queue_input_blocked = queue_input_blocked;
@@ -79,6 +82,7 @@ impl Workspace {
             self.catalog_navigation_event(&event, catalog_input_allowed, cx);
             if self.terminal.update(cx, |pane, cx| pane.owner_event(&event, cx)) { continue; }
             changed = true;
+            self.sidebar_patch_event(&event);
             self.workbench_owner_event(&event, content, window, cx);
             self.project_picker_event(&event, content, window, cx);
             self.slash_mode_event(&event, history_input_allowed, content, window, cx);
@@ -122,6 +126,12 @@ impl Workspace {
             self.check_rich_paste(paste_allowed, content, window, cx);
             if let Some(output) = self.media.on_event(self.chat.epoch(), &event, current.as_ref()) {
                 self.adopt_media_event(output, paste_allowed, content, window, cx);
+            }
+            if self.thumbnails.is_pending() {
+                let thumbnail = if media_visible && self.thumbnails.is_busy() { self.media_context(content, window, cx) } else { None };
+                if let Some(event) = self.thumbnails.on_event(self.chat.epoch(), &event, thumbnail.as_ref()) {
+                    content.update(cx, |view, cx| view.adopt_thumbnail(event, cx));
+                }
             }
             self.reading.wire_event(self.chat.epoch(), &event);
             if let Some(result) = self.draft_catalog.handle_event(self.chat.epoch(), &event) {
@@ -255,6 +265,7 @@ impl Workspace {
                 changed = true;
             }
             self.media.owner_joined();
+            self.thumbnails.owner_joined();
             self.references.owner_joined();
             self.reference_request = None;
             self.commands.owner_joined();
@@ -321,6 +332,14 @@ impl Workspace {
         let output = self.media.drive(&mut self.owner.borrow_mut(), &self.chat.tickets(), current.as_ref());
         if let Some(output) = output { self.adopt_media_event(output, paste_allowed, content, window, cx); changed = true; }
         changed |= media_was_busy && !self.media.is_busy();
+        // Decode one private image at a time, independently of picker/remove/send input.
+        if media_visible && !self.thumbnails.is_pending()
+            && let Some(id) = content.read(cx).missing_thumbnail(cx)
+            && let Some(context) = self.media_context(content, window, cx)
+            && self.thumbnails.preview(context.clone(), &id).is_ok()
+            && let Some(event) = self.thumbnails.drive(&mut self.owner.borrow_mut(), &self.chat.tickets(), Some(&context)) {
+            content.update(cx, |view, cx| view.adopt_thumbnail(event, cx));
+        }
         changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.interactive());
         if self.active && self.chat.interactive() && self.chat.has_workspace() {
             let tickets = self.chat.tickets();
@@ -332,6 +351,8 @@ impl Workspace {
         // The row click already passed input/IME admission. Its accepted
         // activation follows the selected owner even during temporary input pause.
         changed |= self.chat.advance_row_open();
+        changed |= self.advance_footer_jump(history_visible, content, cx);
+        changed |= self.advance_keyword(history_visible);
         changed |= self.reading.tick(&mut self.chat, content, history_visible, cx);
         changed |= self.prefetch_history_index(history_input_allowed && window.is_window_active(), content, cx);
         self.advance_slash_mode(history_input_allowed, content, window, cx);

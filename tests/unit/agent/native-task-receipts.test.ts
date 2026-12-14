@@ -19,7 +19,7 @@ async function fixture(initial: any[] = []) {
   await receipts.extension({
     on: (name: string, handler: any) => { handlers.set(name, handler) },
     registerTool: (definition: any) => { tool = definition },
-    getActiveTools: () => [], setActiveTools: () => {},
+    getActiveTools: () => ['pion_task'], setActiveTools: () => {},
     appendEntry
   } as any)
   const session = { sessionManager: manager }
@@ -31,6 +31,22 @@ async function fixture(initial: any[] = []) {
 }
 
 describe('owned native task producer', () => {
+  it('shares UI edits, branch IDs, steer text and completed cleanup with the actual task factory', async () => {
+    const h = await fixture()
+    const edit = h.receipts.edit
+    await edit({ action: 'create', subject: 'first', description: '' }, h.manager)
+    await edit({ action: 'update', id: 1, subject: 'changed', description: 'details' }, h.manager)
+    expect(await edit({ action: 'start', id: 1 }, h.manager)).toContain('changed\ndetails')
+    expect(h.appendEntry).toHaveBeenCalledTimes(2)
+    await edit({ action: 'create', subject: 'keep', description: '' }, h.manager)
+    await edit({ action: 'complete', id: 1 }, h.manager)
+    await edit({ action: 'clearCompleted' }, h.manager)
+    expect(h.entries().at(-1).data.tasks.map((t: any) => t.status)).toEqual(['deleted', 'pending'])
+    await edit({ action: 'delete', id: 2 }, h.manager)
+    expect(h.entries().at(-1).data.tasks[1].status).toBe('deleted')
+    h.retire()
+    await expect(edit({ action: 'start', id: 2 }, h.manager)).rejects.toThrow()
+  })
   it('keeps startup unknown then publishes the actual registered mutation and authoritative clear' , async () => {
     const h = await fixture()
     await h.handlers.get('session_start')!({}, { sessionManager: h.manager })
@@ -249,6 +265,26 @@ describe('owned native task producer', () => {
     expect(result.details.tasks[0].subject).toBe('Committed pending')
     expect(h.appendEntry).toHaveBeenCalledTimes(1)
     expect(h.cache()).toBeNull()
+  })
+
+  it('publishes one complete receipt per batch and none for a failed handoff', async () => {
+    const h = await fixture()
+    const call = (params: unknown) => h.tool.execute('batch', params, undefined, undefined, h.session)
+    await call({ action: 'create_many', tasks: [
+      { subject: 'Prepare', status: 'in_progress' },
+      { subject: 'Ship', blockedBy: [1] },
+      { subject: 'Activate', status: 'waiting', reason: 'Approval', blockedBy: [2] }
+    ] })
+    expect(parseNativeTaskRuntimeSnapshot(h.cache()).tasks[2]).toMatchObject({
+      title: 'Activate', status: 'waiting', reason: 'Approval', blockedBy: [2]
+    })
+    h.publishNativeTasks.mockClear()
+    await expect(call({ action: 'advance', complete: 1, start: 3 })).rejects.toThrow()
+    expect(h.publishNativeTasks).not.toHaveBeenCalled()
+    await call({ action: 'advance', complete: 1, start: 2 })
+    expect(h.publishNativeTasks).toHaveBeenCalledTimes(1)
+    expect(h.cache().tasks.map((row: { status: string }) => row.status)).toEqual(['completed', 'in_progress', 'waiting'])
+    expect(h.appendEntry).toHaveBeenCalledTimes(2)
   })
 
   it('rejects incremental/name-only payloads and duplicate task identities', () => {

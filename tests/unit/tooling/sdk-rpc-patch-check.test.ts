@@ -25,7 +25,7 @@ it('checks both pinned RPC files without updating any SDK bytes', async () => {
     const checkUnchanged = async (error?: RegExp) => {
       const before = await snapshot()
       if (error) await expect(check()).rejects.toMatchObject({ code: 1, stderr: expect.stringMatching(error) })
-      else expect((await check()).stdout).toContain('Pion SDK host patch verified')
+      else expect((await check()).stdout).toContain('Oneiron SDK host patch verified')
       expect(await snapshot()).toEqual(before)
     }
 

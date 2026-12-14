@@ -148,6 +148,7 @@ impl FoldLayout {
     fn action(&mut self, action: StatusAction) {
         match action {
             StatusAction::Detail => self.chat.toggle_detail(),
+            StatusAction::Queue => self.chat.toggle_queue(),
             StatusAction::Record(key) => assert!(self.chat.show_record(Some(key))),
             StatusAction::Records => assert!(self.chat.show_record(None)),
             StatusAction::Replay | StatusAction::Session(..) => panic!("not an activity drawer action"),
@@ -307,11 +308,13 @@ fn long_activity_drawer_preserves_scroll_extent_during_disclosure() {
                     route.disclosure.amount = step as f32 / 8.;
                     route.detail.clone()
                 });
-                let height = scroll.bounds_for_item(0).unwrap().size.height;
+                // The first slot holds the optional status label; the next owns the activity list.
+                let height = scroll.bounds_for_item(1).unwrap().size.height;
                 assert!(height > px(14000.));
                 assert_eq!(*full.get_or_insert(height), height);
                 eprintln!("drawer {step} height={height:?} elapsed={:?}", start.elapsed());
             }
+            let offset = -(full.unwrap() / 512.) * 100.;
             let scroll = redraw(&view, window, cx, |layout| {
                 let chat = &mut layout.chat;
                 let states = chat.reasoning_summaries.borrow();
@@ -319,7 +322,7 @@ fn long_activity_drawer_preserves_scroll_extent_during_disclosure() {
                 drop(states);
                 let route = chat.view();
                 route.disclosure.amount = 1.;
-                route.detail.set_offset(point(px(0.), px(-3600.)));
+                route.detail.set_offset(point(px(0.), offset));
                 route.detail.clone()
             });
             assert!(view.read(cx).chat.reasoning_summaries.borrow().contains_key(&100));
@@ -327,8 +330,8 @@ fn long_activity_drawer_preserves_scroll_extent_during_disclosure() {
                 let chat = &mut layout.chat;
                 chat.backend.as_mut().unwrap().status_label = "updated".into();
             });
-            assert!(scroll.bounds_for_item(0).unwrap().size.height > full.unwrap());
-            assert_eq!(scroll.offset().y, px(-3600.));
+            assert!(scroll.bounds_for_item(1).unwrap().size.height > full.unwrap());
+            assert_eq!(scroll.offset().y, offset);
         }).unwrap();
         quit(cx);
     });

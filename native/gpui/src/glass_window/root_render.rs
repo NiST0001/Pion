@@ -3,7 +3,7 @@ use std::{cell::Cell, rc::Rc};
 use gpui::{Context, DispatchPhase, KeyDownEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
     Render, Window, canvas, div, prelude::*, px, rgb};
 use pion_raytrace_lab::{glass_surface::GlassSurface, renderer::Renderer};
-use crate::{business_workbench::Destination, controls::content_glass, dock_view, topbar::{TabId, WindowControl}};
+use crate::{business_workbench::Destination, controls::content_glass, dock_view, opening, topbar::{TabId, WindowControl}};
 use super::{RootView, WORKSPACE_KEYS, frame_clock::schedule_tick,
     replay_layout::{ReplayBody, popup_replay_barrier}, shutdown};
 
@@ -30,6 +30,22 @@ impl RootView {
             && gpui_base::active_focus_trap(window, cx).is_none();
         (sidebar.borrow_mut().request_chat.take(), exposed)
     }
+
+    fn opening_overlay(&mut self, home: bool) -> Option<impl IntoElement + use<>> {
+        let (config, player) = self.opening.as_mut()?;
+        let g = self.graphics.borrow();
+        // The complete workspace still lays out and presents underneath. Don't
+        // charge shader compilation or first-presentation time to the first clip.
+        if home && g.error.is_none() {
+            if !g.reported_frame { return Some(opening::overlay(None)); }
+            let waiting = self.backend.as_ref().is_some_and(|backend| backend.home_loading());
+            if let Some(frame) = player.advance(g.started.elapsed(), *config, opening::Playback::Startup { waiting }) {
+                return Some(opening::overlay(Some(frame)));
+            }
+        }
+        self.opening = None;
+        None
+    }
 }
 
 impl Render for RootView {
@@ -37,6 +53,7 @@ impl Render for RootView {
         {
             let g = self.graphics.borrow();
             g.sidebar_glass.set(None);
+            g.deferred_glass.clear();
             // A retiring window must not cause GPUI atlas allocation or new material work.
             if g.closing { return div().size_full().into_any_element(); }
             if !g.reported_frame {
@@ -72,11 +89,11 @@ impl Render for RootView {
             let order = g.topbar.borrow_mut().pending_committed_order.take();
             if let Some(order) = order {
                 if let Err(error) = g.ui_store.save_topbar_order(order) {
-                    eprintln!("[pion-native] topbar order save failed; keeping the new order in this window: {error}");
+                    eprintln!("[oneiron-native] topbar order save failed; keeping the new order in this window: {error}");
                 }
             }
             if let Some(layout)=self.dock.take_commit() {
-                if let Err(error)=g.ui_store.save_dock_layout(&layout) { eprintln!("[pion-native] dock layout save failed; retaining local layout: {error}"); }
+                if let Err(error)=g.ui_store.save_dock_layout(&layout) { eprintln!("[oneiron-native] dock layout save failed; retaining local layout: {error}"); }
             }
             (g.preferences.reduced_motion, g.active && !g.closing, g.sidebar.clone(),
                 g.options.ui_lights, g.lights_need_prepaint)
@@ -139,7 +156,7 @@ impl Render for RootView {
             !blocked && !marks_blocked && self.backend.as_ref().is_some_and(|backend|
                 !backend.catalog_navigation_pending() && backend.admits_pending_jump(jump, cx)));
         let footer_selecting = pending_jump.is_some();
-        if (chat_requested && sidebar_exposed) || footer_selecting { self.oneiron_home = false; }
+        if (chat_requested && sidebar_exposed) || footer_selecting { self.dock.set_home(false); }
         let window_chrome = (self.backend.is_some() && self.context_page.is_none())
             .then(|| self.window_control_allowed(window, cx));
         self.topbar.update(cx, |view, cx| {
@@ -154,10 +171,9 @@ impl Render for RootView {
         let title = crate::sidebar::section_title(sidebar.borrow().section);
         let bot_target = self.sidebar.read(cx).bot_target();
         if !self.settings_open && self.topbar.read(cx).selected_tab() != TabId::Chat {
-            self.oneiron_home = false;
+            self.dock.set_home(false);
         }
-        let home = oneiron && self.oneiron_home && !self.settings_open && self.context_page.is_none();
-        let landing = home && self.dock.projection().dividers().is_empty();
+        let home = self.dock.home() && !self.settings_open && self.context_page.is_none();
         self.topbar.update(cx, |view, cx| view.set_oneiron(oneiron, home, bot_target, cx));
         self.content.update(cx, |view, cx| view.set_oneiron(oneiron, home, window, cx));
         let backend_visible = self.backend_visible(window, cx);
@@ -165,11 +181,14 @@ impl Render for RootView {
         if let Some(backend) = &mut self.backend {
             backend.set_active(owner_visible, cx);
             if let Some(jump) = pending_jump.filter(|jump| backend_visible && backend.admits_pending_jump(jump, cx)) {
+                backend.set_footer_jump(None);
                 backend.request_pending_jump(jump, cx);
             } else if let Some(request) = chat_request {
+                backend.set_footer_jump(request.latest);
                 backend.request_sidebar_session(request.catalog, request.route.as_deref(), sidebar_exposed, &self.content, window, cx);
             }
             backend.drain_sidebar_session(sidebar_exposed, &self.content, window, cx);
+            if home && backend_visible && !chat_requested { backend.prepare_home(cx); }
             backend.project_sidebar(&self.sidebar, !marks_blocked && window.is_visible() && window.is_window_active() && !cx.has_active_drag(), cx);
         }
         let row_history = self.sidebar.update(cx, |view, _| view.take_row_task_history());
@@ -248,7 +267,6 @@ impl Render for RootView {
         { reserve } else { px(0.) };
         let content_inset = if self.settings_open { topbar_inset }
             else { dock_view::chat_topbar_inset(&panels, topbar_inset) };
-        // The scrollable leading space includes a split pane's retained header.
         // Only its top-row Chat viewport extends to the window top.
         // Editor preedit can block workspace navigation while the editor still owns the light.
         let corner_blocked = marks_blocked || row_menu.is_some() || self.workbench_child_open(cx)
@@ -278,6 +296,7 @@ impl Render for RootView {
             self.settings_metadata.as_ref().and_then(|m| m.palette()).unwrap_or_default()
         };
         let tuning = appearance && settings_allowed && !self.workbench_child_open(cx);
+        self.opening_editor.update(cx, |editor, cx| editor.sync(tuning, palette, cx));
         let mut graphics = self.graphics.borrow_mut();
         if !tuning && graphics.slider.is_some() { graphics.cancel_panel(); }
         self.graphics_settings.update(cx, |view, cx| {
@@ -285,6 +304,7 @@ impl Render for RootView {
                 palette, tuning, content_inset, cx);
         });
         drop(graphics);
+        let opening = self.opening_overlay(home);
         let (hidden, page_moving, status_moving) = self.content.update(cx, |view, cx| {
             if appearance { view.set_wallpaper_palette(palette, cx); }
             view.set_hosted_page_motion();
@@ -297,8 +317,9 @@ impl Render for RootView {
         {
             let mut g = self.graphics.borrow_mut();
             g.composer_hidden = hidden;
+            g.project_picker_open = project_picker_open;
             g.advance_attachment(window);
-            g.page_animating = page_moving || workspace_moving;
+            g.page_animating = page_moving || workspace_moving || (opening.is_some() && window.is_visible());
             g.status_animating = status_moving;
         }
         // Keyboard activation can stay on the same Settings button to close it.
@@ -310,7 +331,8 @@ impl Render for RootView {
         schedule_tick(window, &self.graphics, cx.entity_id());
         let graphics = self.graphics.clone();
         let down = cx.listener(Self::down);
-        let slider_move = cx.listener(Self::mouse_move);
+        let cancel_search = self.backend.as_ref().filter(|b| b.searching())
+            .map(|_| cx.listener(|this, _: &gpui::ScrollEvent, _, cx| this.cancel_keyword(cx)));
         let divider_move = cx.listener(Self::divider_move);
         let divider_up = cx.listener(Self::divider_up);
         let exit = cx.listener(|this, event: &MouseExitEvent, window, cx| {
@@ -328,7 +350,7 @@ impl Render for RootView {
         let ghost = (self.context_page.is_none()).then(|| self.topbar.read(cx).preview(window)).flatten();
         let workbench = self.backend.as_ref().and_then(|backend| backend.workbench()).cloned();
         let palette = if forced { crate::theme::NativePalette::Contrast } else { Default::default() };
-        let recents = if landing { self.oneiron_recent_panel(!blocked, reduced, forced, window, cx) }
+        let recents = if home { self.oneiron_recent_panel(!blocked, reduced, forced, window, cx) }
             else { self.oneiron_recents = Default::default(); None };
         let main = if let Some(page) = self.context_page {
             let back = match page {
@@ -345,23 +367,47 @@ impl Render for RootView {
                 )))
                 .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().children(workbench))
         } else {
+            let metrics = self.dock.pane_visible(TabId::Status).then(|| {
+                let global = self.global_stats && workbench.is_some();
+                let body = if let Some(view) = workbench.as_ref().filter(|_| global) {
+                    view.read(cx).usage().into_any_element()
+                } else {
+                    self.backend.as_ref().map(|b| b.run_summary(palette)).unwrap_or_default().render(cx)
+                };
+                let Some(_) = workbench else { return body; };
+                let enabled = !blocked && self.workbench_overlay_clear(window, cx);
+                let label = if global { "返回会话统计" } else { "全局统计" };
+                let id = "stats-switch";
+                let switch = crate::workbench_controls::button(id, label, palette).disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.dock_page_exposed(TabId::Status, window) && this.workbench_overlay_clear(window, cx) {
+                            this.global_stats = !global;
+                            cx.notify();
+                        }
+                    }));
+                let switch = crate::p4_models::panel_style::panel_feedback(switch, id.into(), 0, enabled, false, palette, window, cx);
+                div().size_full().flex().flex_col()
+                    .child(div().flex().flex_none().justify_end().px_3().pt_2().child(switch))
+                    .child(div().flex_1().min_h_0().child(body)).into_any_element()
+            });
             let surfaces = dock_view::PaneSurfaces {
-                metrics: self.backend.as_ref().filter(|_| self.dock.pane_visible(TabId::Status)).map(|b| b.run_summary(palette)).unwrap_or_default(),
+                tasks: workbench.as_ref().map(|view| view.read(cx).tasks()),
+                metrics,
                 terminal: Some(self.terminal_pane()),
                 git: workbench.as_ref().map(|view| view.read(cx).git()),
             };
-            let workspace = dock_view::workspace(&self.dock, self.content.clone(), surfaces, self.topbar.read(cx).selected_tab(),
+            let workspace = dock_view::workspace(&self.dock, self.content.clone(), surfaces,
                 dock_view::WorkspaceStyle { settings: self.settings_open, forced, visible: window.is_visible(), enabled: !blocked, reduced, now, oneiron, topbar_inset, ui_lights },
                 &divider_glass, &close_lights, &mut self.divider_focus, cx);
             div().relative().size_full().flex().flex_col().child(workspace).children(recents)
         };
         // Bot uses the full workspace width; Settings can still mount its own
         // navigation even while the underlying Chat route is Bot.
-        let sidebar_mounted = !landing && !self.sidebar.read(cx).hide_for_bots();
+        let sidebar_mounted = !home && !self.sidebar.read(cx).hide_for_bots();
         self.sidebar.update(cx, |view, cx| view.set_mounted(sidebar_mounted, window, cx));
         if !sidebar_mounted { self.graphics.borrow().session_card_glass.borrow_mut().clear(); }
         // Put the entire eligible viewport behind 3003, preserving its bottom
-        // anchor. Sidebar, initial pane headers and Dock targets keep their seats.
+        // anchor. Sidebar and Dock targets keep their seats.
         let bar = graphics.borrow().topbar.clone();
         let main = super::page_motion::viewport(main.into_any_element(), page_offset);
         let main = ReplayBody { child: main.into_any_element(), bar: bar.clone(), enabled: topbar_inset > px(0.) };
@@ -395,15 +441,23 @@ impl Render for RootView {
         }).absolute().inset_0().size_full());
         let capture_popup = Renderer::FOREGROUND_TRANSCRIPT_OPTICS && oneiron && !forced && eligible;
         let popup_bounds = [&project_glass, &media_glass, &session_menu_glass, &history_preview_glass, &bottom_glass];
-        let popup_start = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar.clone(), false));
-        let popup_end = capture_popup.then(|| popup_replay_barrier(popup_bounds, bar, true));
+        let popup_start = capture_popup.then(|| popup_replay_barrier(popup_bounds, &graphics.borrow().deferred_glass, bar.clone(), false));
+        let popup_end = capture_popup.then(|| popup_replay_barrier(popup_bounds, &graphics.borrow().deferred_glass, bar, true));
+        // Menus and dialogs can cover the topbar. Include its sharp controls
+        // in their source, but keep the history button below the topbar.
+        let (popup_end, dialog_end) = if row_menu.is_some() || dialog.is_some() || picker_overlay.is_some() || media_overlay.is_some() {
+            (None, popup_end)
+        } else { (popup_end, None) };
         let nav = oneiron.then(|| div().absolute().left(px(0.)).right(px(0.)).top(px(0.)).child(self.topbar.clone()));
-        let workspace = div().id("glass-workspace").relative().size_full().track_focus(&self.panel_focus);
+        let mut workspace = div().id("glass-workspace").relative().size_full().track_focus(&self.panel_focus)
+            .font_family(self.ui_font.clone());
+        workspace.text_style().font_fallbacks = Some(self.emoji_fonts.clone());
         // GPUI dispatches key bindings before raw KeyDown capture. Capture the
         // stock Input Paste action (Ctrl+V) upstream of Textarea's handler.
         #[cfg(target_os = "linux")]
         let workspace = workspace.capture_action(cx.listener(Self::composer_paste));
         let light_prepaint = lights_need_prepaint.then(|| graphics.clone());
+        let opening_editor = self.opening_editor.clone();
         let workspace = workspace.key_context(if tab_keys { "PionGlassWorkspace PionGlassTabKeys" } else { WORKSPACE_KEYS })
             .when(self.backend.is_some(), |workspace| workspace.capture_key_down(cx.listener(
                 |this: &mut Self, event: &KeyDownEvent, window, cx| {
@@ -416,11 +470,9 @@ impl Render for RootView {
                 },
             )))
             .capture_key_down(cx.listener(Self::key))
-            .capture_any_mouse_up(cx.listener(|this: &mut Self, event, window, cx| {
-                this.up(event, window, cx);
+            .capture_any_mouse_up(cx.listener(|this: &mut Self, _, window, cx| {
                 if this.backend.is_some() { cx.defer_in(window, |this, window, cx| this.sync_inline_references(true, window, cx)); }
             }))
-            .on_mouse_exit(cx.listener(|this, _: &MouseExitEvent, _, cx| { this.graphics.borrow_mut().cancel_panel(); cx.notify(); }))
             .child(canvas(move |_, _, _| {
                 // The underlay runs after the retained producers in this tree
                 // have measured and painted with the new switch value.
@@ -431,19 +483,26 @@ impl Render for RootView {
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture { down(event, window, cx); }
                 });
+                if let Some(cancel) = cancel_search {
+                    window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+                        if phase.capture() { cancel(event, window, cx); }
+                    });
+                }
                 // Like the topbar gesture, a divider grab owns these packets
                 // across hitboxes.
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        if move_dock.resizing() { divider_move(event, window, cx); }
-                        else if graphics.borrow().slider.is_some() { slider_move(event, window, cx); }
-                    }
+                    if phase == DispatchPhase::Capture && move_dock.resizing() { divider_move(event, window, cx); }
                 });
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && up_dock.resizing() { divider_up(event, window, cx); }
                 });
                 window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture { exit(event, window, cx); }
+                });
+                crate::controls::slider::capture_slider(window, move |input, cx| {
+                    if opening_editor.read(cx).dragging() {
+                        opening_editor.update(cx, |editor, cx| editor.slide(input, cx))
+                    } else { graphics.borrow_mut().slide(input) }
                 });
             }).absolute().inset_0().size_full())
             .children(popup_start)
@@ -453,11 +512,14 @@ impl Render for RootView {
             .children(bottom)
             .children(nav)
             .children(ghost)
+            .children(dialog_end)
             .children(row_menu)
             .children(dialog)
             .children(picker_overlay)
-            .children(media_overlay);
+            .children(media_overlay)
+            .children(opening);
         let g = self.graphics.borrow();
+        g.content_glass.borrow_mut().lighting = ui_lights && eligible;
         content_glass::collect(workspace, g.content_glass.clone(), g.collect_content_glass(window)).into_any_element()
     }
 }
@@ -465,10 +527,10 @@ impl Render for RootView {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn topbar_chrome_and_drag_ghost_paint_after_replay_and_below_popups() {
+    fn topbar_chrome_and_drag_ghost_paint_between_history_and_dialog_barriers() {
         let root = include_str!("root_render.rs");
         let stack = root.split_once(".children(popup_start)").unwrap().1.split_once(".children(media_overlay)").unwrap().0;
-        let order = [".children(popup_end)", ".children(bottom)", ".children(nav)", ".children(ghost)", ".children(row_menu)", ".children(dialog)"];
+        let order = [".children(popup_end)", ".children(bottom)", ".children(nav)", ".children(ghost)", ".children(dialog_end)", ".children(row_menu)", ".children(dialog)"];
         assert!(order.map(|entry| stack.find(entry).unwrap()).windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

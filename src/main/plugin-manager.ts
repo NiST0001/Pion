@@ -270,7 +270,7 @@ export class PluginManager {
       let url = PI_PLUGIN_STORE_URL
       for (let redirects = 0; ; redirects++) {
         response = await (this.dependencies.fetch ?? fetch)(url, {
-          headers: { accept: 'text/html', 'user-agent': 'Pion/0.1' },
+          headers: { accept: 'text/html', 'user-agent': 'Oneiron/0.1' },
           signal: controller.signal, redirect: 'manual', credentials: 'omit'
         })
         if (![301, 302, 303, 307, 308].includes(response.status)) break

@@ -3,7 +3,7 @@ use gpui::{Context, Div, FontWeight, Role, SharedString, Window, div, prelude::*
 use gpui_base::Button;
 use pion_ui::sidebar::{SidebarMode, SidebarPose};
 
-use crate::{glass_window::RootView, theme::{DEEP_BLACK, GRAPHITE, WHITE}};
+use crate::{glass_window::RootView, theme::WHITE};
 use super::project::{Mark, project_icon};
 
 use super::{
@@ -17,6 +17,7 @@ pub(super) mod card;
 mod measured_row;
 pub(super) mod row_band;
 mod selected_glass;
+mod title;
 use measured_row::{MeasuredRow, RowAction, RowGlass};
 use row_band::RowBand;
 
@@ -24,8 +25,9 @@ const HEADER_HEIGHT: f32 = 48.;
 const TAIL: f32 = 10.;
 const MARK_GAP: f32 = 12.;
 const GROUP_MARK_GAP: f32 = 7.;
-const SESSION_FACE_HEIGHT: f32 = 60.;
-const SESSION_ROW_GAP: f32 = 10.;
+// Two lines of preview (29 + 14) fit while retaining the 9px corner cuts.
+const SESSION_FACE_HEIGHT: f32 = 46.;
+pub(super) const SESSION_SLOT: f32 = SESSION_FACE_HEIGHT + 6.;
 // Preserve the marker slot and shared action/glass horizontal span.
 const SESSION_LEFT_PAD: f32 = 2.;
 const SESSION_RIGHT_INSET: f32 = 10.;
@@ -64,18 +66,22 @@ impl Insets {
     }
 }
 
+pub(super) fn project_left(width: f32) -> f32 {
+    super::session_marker::group_left(Insets::new(width).mark_x(0))
+}
+
 fn row_height(row: &Row) -> f32 {
     match row {
         Row::Group {
             key: NodeKey::Project(_) | NodeKey::BackendProject(_),
             ..
-        } => 58.,
+        } => 44.,
         Row::Group {
             key: NodeKey::Branch(_) | NodeKey::BackendBranch(_),
             ..
-        } => 52.,
-        Row::Session { .. } => SESSION_FACE_HEIGHT + SESSION_ROW_GAP,
-        _ => 46.,
+        } => 42.,
+        Row::Session { .. } => SESSION_SLOT,
+        _ => 40.,
     }
 }
 
@@ -147,6 +153,7 @@ impl SidebarView {
         &mut self,
         width: f32,
         extent: [f32; 2],
+        footer_clearance: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -193,16 +200,15 @@ impl SidebarView {
                 .child(heading_label.id("session-project-title").when(heading_pose.opacity > 0., |title| title.role(Role::Heading).aria_label(heading)))
                 .child(div().flex_1())
                 .child(self.project_header_actions(header_enabled, cx));
-        self.project.finish_tools();
         // One flight slot for the header and tools, inside the original scroll clip.
-        let mut content = div().w_full().flex().flex_col().pb(px(TAIL)).child(
+        let mut content = div().w_full().flex().flex_col().pb(px(TAIL + footer_clearance)).child(
             div().relative().flex_none().w_full().flex().flex_col()
                 .left(px(heading_pose.offset[0])).top(px(heading_pose.offset[1]))
                 .opacity(heading_pose.opacity).child(header).child(tools),
         );
         if searching && plan.rows().is_empty() && (!self.tree.is_backend() || self.project.catalog_notice.is_none()) {
             content = content.child(div().px(px(insets.gutter)).py(px(6.))
-                .text_size(px(13.)).text_color(caption_ink).child("没有匹配的项目会话"));
+                .text_size(px(15.)).text_color(caption_ink).child("没有匹配的项目会话"));
         }
         #[cfg(test)]
         let content = tests::measure_header(content);
@@ -224,8 +230,11 @@ impl SidebarView {
         &self,
         band: &RowBand,
         display: &DisplayRow,
+        cached: &title::TitleCache,
         pose: SidebarPose,
         height: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> MeasuredRow {
         let DisplayRow { row, disclosure, in_target, .. } = display;
         let (disclosure, in_target) = (*disclosure, *in_target);
@@ -303,6 +312,12 @@ impl SidebarView {
         // Legacy indentation guides sit outside the shared action/glass span.
         let mut presentation = (session && !oneiron).then(||
             div().relative().w_full().h(px(height)).opacity(opacity));
+        let mut available = band.width;
+        if let Some((actions, reserve)) = self.group_actions(row, band.width, band.enabled && in_target, cx) {
+            available -= reserve;
+            presentation = Some(div().w_full().h(px(height)).flex().items_center().justify_end()
+                .pr(px(6.)).opacity(opacity).child(actions));
+        }
         let mut button = Button::new(id.clone())
             .relative()
             .opacity(opacity)
@@ -314,7 +329,7 @@ impl SidebarView {
             .gap(px(if oneiron_card { 8. } else if warm_group { GROUP_MARK_GAP } else { MARK_GAP }))
             .justify_start()
             .items_center()
-            .overflow_hidden()
+            .when(!oneiron_card || forced || session_width < left_pad + right_pad + 48., |b| b.overflow_hidden())
             .font_weight(weight)
             .text_size(px(size)).line_height(px(size + 8.))
             .text_color(color(ink))
@@ -329,16 +344,6 @@ impl SidebarView {
                 Row::Session { key, .. } => format!("{name}，{}", key.source()).into(),
                 _ => name.clone(),
             });
-        if let Some(kind @ (Mark::Project | Mark::Branch)) = mark {
-            let (tone, strength, inset) = if matches!(kind, Mark::Project) {
-                (GRAPHITE, 0.56, 9.)
-            } else { (DEEP_BLACK, 0.26, 8.) };
-            let shade = rgb(tone).opacity(strength * (0.65 + 0.35 * disclosure.unwrap_or(0.)));
-            button = button.child(div().absolute().left(px((mark_x - 4.).max(0.))).right(px(right_pad))
-                .top(px(inset)).bottom(px(inset)).rounded(px(9.))
-                .bg(gpui::linear_gradient(90., gpui::linear_color_stop(shade, 0.),
-                    gpui::linear_color_stop(shade.opacity(0.), 1.))));
-        }
         if !oneiron {
             for level in 0..depth.min(insets.max_depth) {
                 let x = insets.mark_x(level) + (MARK_BOX - insets.guide) * 0.5;
@@ -355,43 +360,85 @@ impl SidebarView {
                 }
             }
         }
-        let (expanded, selected) = match &row {
-            Row::Group { expanded, .. } => (Some(*expanded), false),
-            Row::Session { key, .. } => (None, self.tree.selected() == Some(key)),
+        let (expanded, active, selected) = match &row {
+            Row::Group { expanded, .. } => (Some(*expanded), false, false),
+            Row::Session { key, .. } => (None, self.tree.selected() == Some(key), self.tree.is_selected(key)),
         };
         button = if let Some(expanded) = expanded {
             button.aria_expanded(expanded)
         } else {
             button.selected(selected).aria_selected(selected)
+                .when(selected && !active && (forced || !self.ui_lights), |b| b.underline())
         };
         if selected && in_target && forced && !oneiron_card {
             button = button.rounded(px(selected_glass::CORNER)).border_1().border_color(color(0xffffff));
         }
-        let row_glass = band.glass.as_ref().filter(|glass| match glass {
-            RowGlass::Card(_) => session,
-            RowGlass::Selected(_) => selected && in_target,
-        }).cloned();
+        let (row_glass, cards) = match &band.glass {
+            Some(RowGlass::Card(cards)) if session => (None, Some(cards.clone())),
+            Some(RowGlass::Selected(glass)) if active && in_target => (Some(glass.clone()), None),
+            _ => (None, None),
+        };
         let enabled = band.enabled && opacity > 0. && in_target && self.session_row_action_enabled(row, band.searching);
         let action = enabled.then(|| RowAction {
             owner: band.owner.clone(), row: row.clone(), menu: self.row_menu_candidate(row),
         });
-        button = self.session_marker_button(button, id, disclosure, session, selected && in_target,
-            enabled, warm_group.then_some(mark_x), band.owner.downgrade());
-        let pending = matches!(row, Row::Session { key: key @ SessionKey::Backend { project, route }, .. }
-            if self.has_pending_marker(project, route, self.tree.display_path(key)));
-        if pending {
-            button = button.accessibility_label(format!("{name}，有待处理请求"));
+        button = self.session_marker_button(button, id, disclosure, session, (selected && in_target).then_some(active),
+            session && self.dragging_row(row), enabled, warm_group.then_some(mark_x), cards, band.owner.downgrade(), window, cx);
+        let mut indicators = div().flex_none().flex().items_center().gap(px(5.));
+        let mut signals = Vec::new();
+        if let Row::Session { key: key @ SessionKey::Backend { project, route }, .. } = row {
+            let target = self.tree.catalog_target(key).or_else(|| self.project.row_targets.get(route.as_ref())
+                .filter(|t| t.cwd == project.as_ref()));
+            let path = target.and_then(|t| t.session_path.as_deref()).or_else(|| self.tree.display_path(key));
+            let pending = self.has_pending_marker(project, route, path);
+            let unread = path.and_then(|p| self.unread.as_ref()?.entries.get(p)).is_some_and(|e|
+                e.cwd.as_deref().is_none_or(|cwd| cwd == project.as_ref())
+                && e.session_id.as_deref().is_none_or(|id| target.and_then(|t| t.session_id.as_deref()) == Some(id)));
+            let running = self.tree.is_running(key) || path.is_some_and(|p|
+                self.running_paths.as_ref().is_some_and(|paths| paths.contains(p)));
+            for (on, label, ink, light, orbit) in [
+                (pending, "待处理请求", 0xff3730, [1., 0.013, 0.008], false),
+                (unread, "未读", 0xff8725, [1., 0.23, 0.025], false),
+                (running && !pending, "运行中", 0x79dcff, [0.14, 0.66, 1.], true),
+            ] {
+                if !on { continue; }
+                signals.push(label);
+                let animate = orbit && self.ui_lights && self.running && !self.reduced && !self.session_marks_blocked;
+                let phase = self.now as f32 * std::f32::consts::TAU / 1.8;
+                let shared = self.shared.clone();
+                let dot = div().relative().flex_none().size(px(if orbit { 14. } else { 8. })).rounded_full()
+                    .when(orbit, |d| d.border_1().border_color(color(ink).opacity(if forced { 1. } else { 0.48 })))
+                    .when(!orbit && !(forced && label == "待处理请求"), |d| d.bg(color(ink)))
+                    .when(forced && label == "待处理请求", |d| d.rounded_none().bg(color(ink)))
+                    .when(self.ui_lights && !forced && in_target, |d| d.child(gpui::canvas(move |bounds, window, _| {
+                        if bounds.intersect(&window.content_mask().bounds).is_empty() { return; }
+                        let center = bounds.center();
+                        let lamp = crate::controls::content_glass::light;
+                        if orbit {
+                            if animate { shared.borrow_mut().session_hover_tick = true; }
+                            for (angle, size, gain) in [(0., 4.5, 1.65), (-0.84, 3., 0.76), (-1.6, 2., 0.32)] {
+                                let a = angle + if animate { phase } else { 0. };
+                                lamp(window, center + gpui::point(px(a.cos() * 5.), px(a.sin() * 5.)), None, size, gain, light);
+                            }
+                        } else { lamp(window, center, None, 8., 1.7, light); }
+                    }, |_, _, _, _| {}).absolute().inset_0().size_full()));
+                indicators = indicators.child(dot);
+            }
+            if !signals.is_empty() { button = button.accessibility_label(format!("{name}，{}", signals.join("，"))); }
         }
         let density = self.display_preferences.session_preview_density.as_deref();
         let details = match row {
             Row::Session { key, .. } if density.is_some() => self.tree.session_preview_details(key, density),
             _ => None,
         };
-        let preview = if session {
-            pion_native_dev::p7_display::preview_with_details(name.as_ref(), density, details.as_deref())
-        } else { name.to_string() };
-        let (title_text, detail_text) = preview.split_once('\n').map_or((preview.as_str(), None), |(title, details)| (title, Some(details)));
-        let label = div().min_w(px(0.)).truncate().child(title_text.to_owned());
+        let preview = if session && (details.is_some() || name.contains('\n')) {
+            SharedString::from(pion_native_dev::p7_display::preview_with_details(name.as_ref(), density, details.as_deref()))
+        } else { name };
+        let (title_text, detail_text) = preview.split_once('\n').map_or_else(|| (preview.clone(), None),
+            |(title, details)| (SharedString::from(title.to_owned()), Some(details)));
+        let label = div().min_w(px(0.)).truncate();
+        let label = if session && !title_text.is_empty() { label.child(cached.title(title_text)) }
+            else { label.child(title_text) };
         #[cfg(test)]
         let label = match &row {
             Row::Group {
@@ -411,14 +458,12 @@ impl SidebarView {
             let title = div().flex_1().min_w(px(0.))
                 .flex().items_center().gap(px(MARK_GAP))
                 .overflow_hidden()
-                .when(pending, |title| title.child(
-                    div().size(px(6.)).flex_none().rounded_full().bg(color(0x7acfff)),
-                ))
+                .when(!signals.is_empty(), |title| title.child(indicators))
                 .child(label);
             let title = div().flex_1().min_w(px(0.)).flex().flex_col().justify_center().overflow_hidden()
                 .child(title)
                 .when_some(detail_text, |column, details| column.child(
-                    div().min_w(px(0.)).truncate().text_size(px(11.)).line_height(px(14.))
+                    div().min_w(px(0.)).truncate().text_size(px(13.)).line_height(px(16.))
                         .text_color(color(if forced { 0xffffff } else { 0xa8a29b })).child(details.to_owned())
                 ));
             button = button.child(title).when(oneiron_card, |button| {
@@ -426,7 +471,7 @@ impl SidebarView {
             });
         } else {
             // Let the title keep the space when a deep or narrow row has room for only one mark.
-            if let Some(mark) = mark.filter(|_| band.width - left_pad - right_pad >= 120.) {
+            if let Some(mark) = mark.filter(|_| available - left_pad - right_pad >= 120.) {
                 button = button.child(project_icon(mark, true));
             }
             button = button.child(label);
@@ -435,7 +480,7 @@ impl SidebarView {
             button,
             presentation,
             button_x: if session { session_x } else { 0. },
-            button_width: session.then_some(session_width),
+            button_width: Some(if session { session_width } else { available }),
             glass: row_glass,
             action,
             height,
@@ -451,12 +496,16 @@ impl SidebarView {
         match row {
             Row::Group { key, .. } => {
                 let moving = self.tree.disclosures_moving();
+                self.sorting.follow_fold();
+                self.fold_last = Some(self.now);
                 self.tree.toggle_disclosure(key.clone(), self.reduced || self.forced_colors);
+                self.persist_fold(key);
                 if !moving && self.tree.disclosures_moving() { self.fold_last = None; }
             }
             Row::Session { key, .. } => {
-                if self.tree.is_backend() { self.request_session_chat(key); }
-                else { self.select_session_row(key); }
+                let extend = event.modifiers().shift;
+                if self.tree.is_backend() { self.activate_session(key, extend); }
+                else { self.tree.select_row(key.clone(), extend); }
             }
         }
         cx.notify();
@@ -576,9 +625,9 @@ mod tests {
         let rows = tree.display_rows();
         for row in &rows {
             if matches!(&row.row, Row::Session { .. }) {
-                assert_eq!(face_height(&row.row), 60.);
-                assert_eq!(row_height(&row.row), 70.);
-                assert_eq!(row_height(&row.row) - face_height(&row.row), 10.);
+                assert_eq!(face_height(&row.row), 46.);
+                assert_eq!(row_height(&row.row), 52.);
+                assert_eq!(row_height(&row.row) - face_height(&row.row), 6.);
             } else {
                 assert_eq!(row_height(&row.row), face_height(&row.row));
             }
@@ -589,7 +638,7 @@ mod tests {
         let heights = occupied_heights(&rows);
         assert!(rows.iter().zip(heights).any(|(row, height)|
             matches!(&row.row, Row::Session { key: SessionKey::Local { cwd: "/demo/pion-feature", .. }, .. })
-                && (height - 35.).abs() < 0.001));
+                && (height - 26.).abs() < 0.001));
     }
 
     #[test]
@@ -618,6 +667,7 @@ mod tests {
         for width in [117., 179., 180., 280., 416.] {
             let insets = Insets::new(width);
             assert!(insets.mark_x(0) >= 6.);
+            assert_eq!(project_left(width), insets.gutter - 6.);
             assert!(insets.mark_x(4) > insets.mark_x(3));
             let title_room = width - insets.mark_x(usize::MAX) - MARK_BOX - insets.gutter;
             assert!(title_room - MARK_GAP >= 59.99);
@@ -680,14 +730,13 @@ mod tests {
                 // Headless GPUI prepaints real bounds even though it emits no light.
                 let m = cx.global::<Measurements>();
                 let tools_height = super::super::project::INITIAL_HEIGHT;
-                // The collapsed folder is still a 46px group; only actual sessions grow.
                 assert_eq!(m.header, px(48. + tools_height));
-                let mut expected = vec![px(58.), px(52.), px(46.), px(70.), px(52.)];
+                let mut expected = vec![px(44.), px(42.), px(40.), px(52.), px(42.)];
                 if partial {
-                    expected.push(px(35.));
+                    expected.push(px(26.));
                     assert_eq!(m.feature_font, px(21.));
                     assert!(m.feature_clip.size.height > px(0.));
-                    let expected_bottom = (scroll.top() + px(361. + tools_height)).min(scroll.bottom());
+                    let expected_bottom = (scroll.top() + px(294. + tools_height)).min(scroll.bottom());
                     assert!((m.feature_clip.bottom() - expected_bottom).as_f32().abs() <= 1.);
                 }
                 assert_eq!(
@@ -706,7 +755,7 @@ mod tests {
                 assert!((m.clip.top() - scroll.top()).as_f32().abs() <= 1.);
                 assert!((m.clip.bottom() - scroll.bottom()).as_f32().abs() <= 1.);
                 let max = view.session_scroll.native().max_offset().y.as_f32();
-                let content_height = tools_height + if partial { 371. } else { 336. };
+                let content_height = tools_height + if partial { 304. } else { 278. };
                 assert!((max - (content_height - scroll.size.height.as_f32()).max(0.)).abs() <= 1.);
                 if h == 800. {
                     assert!(m.title_truncates);
@@ -778,6 +827,7 @@ mod tests {
                 let mut view = SidebarView::new(win, cx, Default::default(), false);
                 view.start_in_sessions();
                 view.set_shell_style(true, 0., cx);
+                view.project.headless_row_actions = true;
                 view.set_backend_sessions("/fixture", catalog(COUNT));
                 view.select_backend_route(Some("/fixture/session-0002"));
                 view
@@ -787,7 +837,13 @@ mod tests {
             assert_eq!(view.session_row_count(), COUNT + 2);
             let scroll = view.session_scroll.native();
             let max = scroll.max_offset().y;
-            assert!(max > px(70_000.));
+            assert!(max > px(52_000.));
+            let footer = view.shared.borrow().footer_cover.unwrap();
+            let viewport = scroll.bounds();
+            assert_eq!(viewport.bottom(), px(800.));
+            assert_eq!(footer.left(), viewport.left() + px(23.));
+            assert_eq!(footer.right(), viewport.right() - px(9.));
+            assert_eq!(footer.bottom(), viewport.bottom() - px(12.));
             for y in [px(0.), max / 2., max, px(0.)] {
                 scroll.set_offset(point(px(0.), -y));
                 cx.update_window(handle.into(), |_, win, cx| {
@@ -798,15 +854,44 @@ mod tests {
                 assert!(std::rc::Rc::ptr_eq(&view.tree.row_plan("", 1.), &plan));
                 assert_eq!(view.active_session().as_deref(), Some("/fixture/session-0002"));
                 let m = cx.global::<Measurements>();
-                assert!(m.candidates <= 12, "{} candidates for {COUNT} sessions", m.candidates);
+                assert!(m.candidates <= (m.clip.size.height.as_f32() / SESSION_SLOT).ceil() as usize + 2, "{} candidates for {COUNT} sessions", m.candidates);
                 assert_eq!(m.rows.len(), COUNT + 1);
                 let expected: Vec<_> = m.rows[1..].iter().enumerate().filter(|(_, slot)|
-                    slot.top() < m.clip.bottom() && slot.top() + px(60.) > m.clip.top())
+                    slot.top() < m.clip.bottom() && slot.top() + px(SESSION_FACE_HEIGHT) > m.clip.top())
                     .map(|(i, _)| format!("/fixture/session-{i:04}")).collect();
                 assert!(!expected.is_empty());
                 assert_eq!(m.built.iter().map(session_route).collect::<Vec<_>>(), expected);
-                if y == max { assert_eq!(expected.last().unwrap(), "/fixture/session-1023"); }
+                assert_eq!(view.shared.borrow().footer_cover, Some(footer));
+                if y == max {
+                    assert_eq!(expected.last().unwrap(), "/fixture/session-1023");
+                    assert!(m.rows.last().unwrap().bottom() <= footer.top());
+                } else {
+                    assert!(m.rows.iter().any(|row| row.intersects(&footer)));
+                    assert!(m.rows.iter().any(|row| row.bottom() > footer.bottom() && row.top() < m.clip.bottom()));
+                }
             }
+            // Click through the same x column, first on the floating strip and
+            // then on a session visible above it.
+            let click = |position, cx: &mut App| cx.update_window(handle.into(), |_, win, cx| {
+                use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+                win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                win.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                }), cx);
+                win.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                }), cx);
+            }).unwrap();
+            let row = |cx: &App, inside: bool| cx.global::<Measurements>().rows.iter().enumerate().skip(1)
+                .find(|(_, b)| if inside { b.intersects(&footer) } else {
+                    b.center().y < footer.top() && b.center().y > viewport.top()
+                }).map(|(i, b)| (i - 1, *b)).unwrap();
+            let (_, under) = row(cx, true);
+            let (index, above) = row(cx, false);
+            click(under.intersect(&footer).center(), cx);
+            assert_eq!(handle.read(cx).unwrap().active_session().as_deref(), Some("/fixture/session-0002"));
+            click(above.center(), cx);
+            assert_eq!(handle.read(cx).unwrap().active_session(), Some(format!("/fixture/session-{index:04}")));
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
     }
@@ -937,14 +1022,16 @@ mod tests {
                 win.refresh();
                 win.draw(cx).clear(cx);
             }).unwrap();
-            let mouse = |cx: &mut App, position, down| cx.update_window(handle.into(), |_, win, cx| {
-                win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+            let dispatch = |cx: &mut App, position, down, shift| cx.update_window(handle.into(), |_, win, cx| {
+                let modifiers = gpui::Modifiers { shift, ..Default::default() };
+                win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, modifiers, ..Default::default() }), cx);
                 win.dispatch_event(if down {
-                    PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() })
+                    PlatformInput::MouseDown(MouseDownEvent { position, modifiers, button: MouseButton::Left, click_count: 1, ..Default::default() })
                 } else {
-                    PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() })
+                    PlatformInput::MouseUp(MouseUpEvent { position, modifiers, button: MouseButton::Left, click_count: 1, ..Default::default() })
                 }, cx);
             }).unwrap();
+            let mouse = |cx: &mut App, position, down| dispatch(cx, position, down, false);
             let slot = |cx: &App| cx.global::<Measurements>().rows[2];
             let clear_selection = |cx: &mut App| handle.update(cx, |view, _, cx| {
                 view.select_backend_route(None);
@@ -957,6 +1044,30 @@ mod tests {
                 assert_eq!(view.shared.borrow().request_chat.as_ref().and_then(|request| request.route.as_deref()), expected);
             };
 
+            use crate::sidebar::{CreateIntent, CreateKind};
+            use std::{cell::RefCell, rc::Rc};
+            let sidebar = handle.update(cx, |view, _, cx| {
+                view.set_backend_interactive(true);
+                cx.notify();
+                cx.entity()
+            }).unwrap();
+            let created = Rc::new(RefCell::new(Vec::new()));
+            let seen = created.clone();
+            let _events = cx.subscribe(&sidebar, move |_, intent: &CreateIntent, _| {
+                seen.borrow_mut().push((intent.cwd.clone(), intent.kind));
+            });
+            draw(cx);
+            for (index, inset, kind) in [(0, 21., CreateKind::Branch), (0, 54., CreateKind::Folder), (1, 21., CreateKind::Folder)] {
+                let row = cx.global::<Measurements>().rows[index];
+                let at = point(row.right() - px(inset), row.center().y);
+                mouse(cx, at, true);
+                mouse(cx, at, false);
+                draw(cx);
+                let events = created.take();
+                assert_eq!(events.len(), 1, "group {index} at {at:?}");
+                assert!(events[0].0 == CWD && events[0].1 == kind);
+                assert_route(cx, None);
+            }
             for (filter, running, title) in [(SessionFilter::Idle, false, "Idle rename"),
                 (SessionFilter::Running, true, "Running rename")] {
                 handle.update(cx, |view, _, cx| {
@@ -987,7 +1098,7 @@ mod tests {
             draw(cx);
             let row = slot(cx);
             // This point was on the full face but will be clipped at release.
-            mouse(cx, point(row.center().x, row.top() + px(50.)), true);
+            mouse(cx, point(row.center().x, row.top() + px(40.)), true);
             let branch = NodeKey::BackendBranch(CWD.into());
             handle.update(cx, |view, _, cx| {
                 view.tree.toggle_disclosure(branch.clone(), true);
@@ -997,7 +1108,7 @@ mod tests {
             }).unwrap();
             draw(cx);
             let row = slot(cx);
-            assert_eq!(row.size.height, px(35.));
+            assert_eq!(row.size.height, px(26.));
             mouse(cx, row.center(), false);
             assert_route(cx, None);
             let outside = point(row.center().x, row.bottom() + px(5.));
@@ -1034,9 +1145,10 @@ mod tests {
                     placements: [(PATH.into(), OrganizerPlacement { folder: Some("folder".into()), order: None })].into(),
                 } };
             handle.update(cx, |view, _, cx| {
+                view.set_backend_interactive(true);
                 view.set_backend_sessions(CWD, vec![(ROOT_ROUTE.into(), "Root row".into()), (ROUTE.into(), "Saved".into())]);
                 view.set_organizer_owner(1, CWD, true);
-                view.set_organizer_routes(CWD, [(ROUTE.into(), PATH.into())]);
+                view.set_organizer_routes(CWD, [(ROUTE.into(), PATH.into()), (ROOT_ROUTE.into(), "/fixture/root.jsonl".into())]);
                 assert!(view.project_organizer(organizer.clone()));
                 cx.notify();
             }).unwrap();
@@ -1059,6 +1171,87 @@ mod tests {
                 mouse(cx, press, false);
                 assert_route(cx, expected);
             }
+            // Exercise capture across buttons, using the real measured faces and an aged hold.
+            use crate::sidebar::organizer::SidebarPatch;
+            let patches = Rc::new(RefCell::new(Vec::new()));
+            let sink = patches.clone();
+            let _patches = cx.subscribe(&sidebar, move |_, patch: &SidebarPatch, _| {
+                sink.borrow_mut().push(patch.change.clone());
+            });
+            let drag = |cx: &mut App, from: usize, to: usize, after: bool, held: bool| {
+                draw(cx);
+                let origin = cx.global::<Measurements>().rows[from].center();
+                let target = cx.global::<Measurements>().rows[to];
+                let position = point(target.center().x, if after { target.bottom() - px(10.) } else { target.top() + px(10.) });
+                mouse(cx, origin, true);
+                if held {
+                    handle.update(cx, |view, _, _| {
+                        view.row_drag.as_mut().unwrap().start -= crate::topbar::HOLD;
+                    }).unwrap();
+                }
+                draw(cx);
+                cx.update_window(handle.into(), |_, win, cx| {
+                    win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                        position, pressed_button: Some(MouseButton::Left), ..Default::default()
+                    }), cx);
+                    win.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                        position, button: MouseButton::Left, click_count: 1, ..Default::default()
+                    }), cx);
+                }).unwrap();
+                assert_route(cx, Some(ROOT_ROUTE));
+                patches.take()
+            };
+            assert!(drag(cx, 2, 3, true, false).is_empty());
+            assert!(!sidebar.read(cx).sorting.enabled);
+            assert!(drag(cx, 2, 4, true, true).is_empty(), "different parent");
+            assert!(sidebar.read(cx).sorting.enabled);
+            let expected = serde_json::json!({"type":"reorderItems","cwd":CWD,"items":[
+                {"kind":"folder","id":"folder"},{"kind":"session","path":"/fixture/root.jsonl"}]});
+            assert_eq!(drag(cx, 2, 3, true, true), vec![expected.clone()]);
+            assert_eq!(drag(cx, 3, 2, false, true), vec![expected]);
+            sidebar.update(cx, |view, cx| assert!(view.exit_sorting(cx)));
+            for _ in 0..2 {
+                draw(cx);
+                let folder = cx.global::<Measurements>().rows[3].center();
+                mouse(cx, folder, true);
+                mouse(cx, folder, false);
+                assert!(patches.take().is_empty(), "folding only updates memory");
+                handle.update(cx, |view, _, cx| { view.tree.advance_disclosures(0., true); cx.notify(); }).unwrap();
+            }
+            handle.update(cx, |view, _, _| {
+                use std::time::{Duration, Instant};
+                let now = Instant::now();
+                assert!(!view.folds_due(now + Duration::from_secs(2)));
+                assert!(view.folds_due(now + Duration::from_secs(3)));
+                // A newer click also restarts the deadline for pending folders.
+                view.project.quick_open = false;
+                view.defer_layout_fold();
+                view.project.quick_open = true;
+                view.defer_layout_fold();
+                assert!(!view.folds_due(now));
+                let (layout, folds) = view.take_folds(); // Close can take the batch early.
+                assert_eq!(serde_json::to_value(layout.unwrap()).unwrap()["tools_closed"], false);
+                assert_eq!(folds.len(), 1);
+                assert_eq!(folds[0].cwd, CWD);
+                assert_eq!(folds[0].change, serde_json::json!({
+                    "type":"setFolderCollapsed","id":"folder","collapsed":false
+                }));
+                assert!(!view.folds_due(now + Duration::from_secs(10)));
+                let (layout, folds) = view.take_folds();
+                assert!(layout.is_none() && folds.is_empty());
+            }).unwrap();
+            // Shift adds a single row, including when promoting a previous selection.
+            for (index, shift, active, count) in [
+                (4, true, ROUTE, 2), (2, true, ROOT_ROUTE, 2), (2, false, ROOT_ROUTE, 1),
+            ] {
+                draw(cx);
+                let press = cx.global::<Measurements>().rows[index].center();
+                dispatch(cx, press, true, shift);
+                dispatch(cx, press, false, shift);
+                assert_route(cx, Some(active));
+                let tree = &handle.read(cx).unwrap().tree;
+                assert_eq!(tree.sessions().iter().filter(|s| tree.is_selected(&s.key)).count(), count);
+            }
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
     }
@@ -1079,7 +1272,7 @@ mod tests {
         tree.advance_disclosures(0.055, false);
         let clipped = occupied_heights(&tree.display_rows());
         assert!(clipped.iter().sum::<f32>() < before.iter().sum());
-        assert_eq!(clipped[2], 46.); // The folder header is still fully drawn.
+        assert_eq!(clipped[2], 40.); // The folder header is still fully drawn.
         assert!(!tree.target_contains(&tree.display_rows()[2].row, ""));
 
         tree.toggle_disclosure(project.clone(), false);
@@ -1091,6 +1284,6 @@ mod tests {
         tree.advance_disclosures(1., false);
         assert!(!tree.disclosures_moving());
         assert!(tree.target_contains(&tree.display_rows()[1].row, ""));
-        assert_eq!(occupied_heights(&tree.display_rows()), [58., 52., 52.]);
+        assert_eq!(occupied_heights(&tree.display_rows()), [44., 42., 42.]);
     }
 }

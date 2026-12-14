@@ -130,7 +130,10 @@ impl GraphicsState {
     pub(super) fn update_window(&mut self, window: &Window) {
         if self.closing { return; }
         // A hidden window may skip prepaint entirely.
-        if !self.collect_content_glass(window) { self.content_glass.borrow_mut().retire(); }
+        if !self.collect_content_glass(window) {
+            self.content_glass.borrow_mut().retire();
+            self.deferred_glass.clear();
+        }
         let (logical, scale) = window_viewport(window);
         let active = window.is_window_active() && window.is_visible();
         if logical != self.logical_size || scale != self.scale || active != self.active {
@@ -228,7 +231,7 @@ fn schedule_svg(window: &Window, cx: &App, graphics: &Graphics) {
                     Err(error) => {
                         // Preserve the last good background, and end this playback only.
                         state.svg = None;
-                        eprintln!("[pion-native] SVG playback stopped: {error}");
+                        eprintln!("[oneiron-native] SVG playback stopped: {error}");
                     }
                 }
             });

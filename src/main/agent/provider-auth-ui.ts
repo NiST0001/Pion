@@ -58,7 +58,7 @@ export class ProviderAuthUi {
   private observeSource(): void {
     // Observers publish metadata only; a subscriber failure must preserve the
     // original resolver/Promise and PendingRequestStore ownership.
-    try { this.options.sourceObserver?.() } catch { console.error('[pion] provider auth source observer failed') }
+    try { this.options.sourceObserver?.() } catch { console.error('[oneiron] provider auth source observer failed') }
   }
 
   /** Private in-process receipt. Public clones are display data only. */
@@ -264,7 +264,7 @@ export class ProviderAuthUi {
         links: url ? [{ url, label: '打开登录页面' }] : replaced ? [] : base.links
       })
       if (url && this.options.autoOpenExternal !== false) void this.options.openExternal(url).catch((error) => {
-        console.error('[pion] failed to open provider login URL:', error)
+        console.error('[oneiron] failed to open provider login URL:', error)
       })
       return
     }
@@ -284,7 +284,7 @@ export class ProviderAuthUi {
         links: url ? [{ url, label: '打开验证页面' }] : []
       })
       if (url && this.autoOpensExternal) void this.options.openExternal(url).catch(() => {
-        console.error('[pion] failed to open provider device URL')
+        console.error('[oneiron] failed to open provider device URL')
       })
       return
     }

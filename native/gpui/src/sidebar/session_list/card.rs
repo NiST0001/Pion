@@ -1,14 +1,15 @@
 //! Oneiron session card geometry, shared by glass, finite emitters and forced colors.
 use gpui::{Bounds, ContentMask, PathBuilder, Pixels, Point, Size, Window, bounds, point, px, rgb};
 use pion_raytrace_lab::{
-    glass_surface::{ChatGlassSurface, GlassSurface, session_card_cut},
+    glass_surface::{ChatGlassSurface, GlassPose, GlassSurface, session_card_cut},
     ui_material::UiLight,
 };
 
 use crate::controls::{chamfered_rect_points, orange_corner_lights_scaled};
 
-// Four chamfers per fade slot, in the sidebar's existing light ID range.
+// Keep the original four slots; extra visible selections have their own ID range.
 const CORNER_LIGHT_BASE: u64 = 12_100;
+const EXTRA_CORNER_BASE: u64 = 1 << 32;
 
 #[derive(Clone, Copy)]
 pub(in crate::sidebar) struct CardFace {
@@ -41,10 +42,18 @@ impl CardFace {
         (left.min(right) + top.min(bottom) > self.cut).then_some(clip)
     }
 
-    pub(super) fn measure(self, mask: Bounds<Pixels>, window: &Window) -> Option<ChatGlassSurface> {
-        if !window.is_visible() { return None; }
-        self.layout(mask, window.viewport_size())
+    pub(in crate::sidebar) fn projected(self, mask: Bounds<Pixels>, viewport: Size<Pixels>, pointer: Point<Pixels>,
+        lift: f32) -> Option<(Self, ChatGlassSurface, GlassPose)> {
+        let face = self.layout(mask, viewport)?;
+        if lift == 0. { return Some((self, face, GlassPose::default())); }
+        let (mut patch, pose) = crate::controls::content_glass::project(face, pointer, lift, false);
+        let s = patch.surface;
+        let card = Self::new(bounds(point(px(s.x), px(s.y)), gpui::size(px(s.width), px(s.height))));
+        patch.surface.corner_radius = card.cut.into();
+        Some((card, patch, pose))
     }
+
+    pub(in crate::sidebar) fn bounds(self) -> Bounds<Pixels> { self.bounds }
 
     fn layout(self, mask: Bounds<Pixels>, viewport: Size<Pixels>) -> Option<ChatGlassSurface> {
         let clip = mask.intersect(&bounds(point(px(0.), px(0.)), viewport));
@@ -65,9 +74,11 @@ impl CardFace {
     pub(in crate::sidebar) fn corner_lights(
         self, slot: usize, clip: Bounds<Pixels>, viewport: Size<Pixels>, gain: f32, selected_mix: f32,
     ) -> impl Iterator<Item = UiLight> {
-        let selection_gain = 0.38 + 0.62 * selected_mix.clamp(0., 1.);
+        // Signed mixes let a secondary selection sit below the hover floor.
+        let selection_gain = (0.09 + 0.91 * selected_mix).clamp(0., 1.);
+        let base = if slot < 4 { CORNER_LIGHT_BASE } else { EXTRA_CORNER_BASE };
         orange_corner_lights_scaled(
-            self.bounds, self.cut, clip, viewport, CORNER_LIGHT_BASE + (slot * 4) as u64,
+            self.bounds, self.cut, clip, viewport, base + (slot * 4) as u64,
             [gain, selection_gain],
         )
     }
@@ -150,6 +161,20 @@ mod tests {
     }
 
     #[test]
+    fn hover_projects_the_octagon_and_mounted_lights_together() {
+        let mask = rect(0., 0., 320., 500.);
+        let slot = rect(20., 80., 260., 46.);
+        let face = CardFace::new(slot);
+        let (tilted, patch, pose) = face.projected(mask, mask.size, slot.origin, 1.).unwrap();
+        assert!(pose.lifted() && tilted.bounds != slot);
+        assert_eq!(patch.clip, clip_rect(mask));
+        let lamps: Vec<_> = tilted.corner_lights(0, tilted.bounds, mask.size, 1., 1.).collect();
+        assert_eq!(lamps.len(), 4);
+        assert_eq!(lamps[0].center, [patch.surface.x, patch.surface.y + patch.surface.corner_radius]);
+        assert_eq!(face.projected(mask, mask.size, slot.origin, 0.).unwrap().0.bounds, slot);
+    }
+
+    #[test]
     fn four_finite_corners_share_the_face_and_keep_geometry_through_fade_and_clip() {
         let face = rect(40., 10., 200., 60.);
         let card = CardFace::new(face);
@@ -178,7 +203,7 @@ mod tests {
         assert_eq!(light.id, selected[0].id);
         assert_eq!(light.center, ends[0].0);
         assert_eq!(light.color, selected[0].color);
-        assert_eq!(light.power, CORNER_POWER * 0.5 * 0.38);
+        assert_eq!(light.power, CORNER_POWER * 0.5 * 0.09);
         assert!(matches!(light.shape, UiLightShape::MountedSegment {
             end, stroke, plane_z, clip: Some(clip),
         } if end == ends[0].1 && stroke == 1.8 && clip == [40., 14., 65., 24.]

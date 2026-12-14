@@ -10,6 +10,8 @@ use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRe
 mod controls;
 #[path = "notification_settings.rs"]
 mod notification_settings;
+#[path = "capabilities/tools.rs"]
+mod tools;
 use notification_settings::NotificationSettings;
 use crate::conversation_state::ConversationMode;
 
@@ -34,7 +36,7 @@ impl ModeChanged {
 const CATEGORIES: [&str; 5] = ["read", "write", "shell", "network", "external"];
 const SAFE: u64 = 9_007_199_254_740_991;
 #[derive(Clone)]
-struct Item { id: String, kind: String, label: String, desired: bool, available: bool }
+struct Item { id: String, group: String, label: String, desired: bool, available: bool }
 struct Snapshot { revision: u64, catalogue: String, items: Vec<Item>, application: String }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModeSnapshot { pub backend_id: String, mode: Option<String>, pub yolo: bool, pub subagents: Option<bool>, pub active: bool }
@@ -81,16 +83,27 @@ impl Snapshot {
             if !matches!(kind.as_str(), "tool" | "mcp" | "skill" | "extension" | "subagent") || !ids.insert(id.clone())
                 || !valid_id(&id, &kind)
                 || (kind == "subagent" && id != "tool:pion_subagents") { return None; }
-            items.push(Item { id, kind, label: text(&row["label"])?, desired: row["enabled"].as_bool()?, available: row["available"].as_bool()? });
+            let group = if kind == "tool" && (row["origin"] == "mcp" || id.starts_with("tool:mcp__")) {
+                "mcp".into()
+            } else { kind };
+            items.push(Item { id, group, label: text(&row["label"])?, desired: row["enabled"].as_bool()?, available: row["available"].as_bool()? });
         }
         let state = v["application"]["state"].as_str()?;
-        if !matches!(state, "applied" | "pending" | "applying" | "failed" | "no-backend") { return None; }
+        let status = match state {
+            "applied" => "已应用", "pending" => "等待会话空闲", "applying" => "正在应用",
+            "failed" => "应用失败", "no-backend" => "尚无活动会话", _ => return None,
+        };
         let requested = v["application"]["requestedRevision"].as_u64().filter(|n| *n <= SAFE)?;
         if requested != revision { return None; }
-        let applied = match v["application"].get("appliedRevision") {
-            None => "未知".into(), Some(n) => n.as_u64().filter(|n| *n <= SAFE)?.to_string(),
+        let application = match v["application"].get("appliedRevision") {
+            Some(n) => {
+                let applied = n.as_u64().filter(|n| *n <= SAFE)?;
+                if applied == requested { status.to_owned() }
+                else { format!("{status} · 当前版本 {applied}，目标版本 {requested}") }
+            }
+            None => status.to_owned(),
         };
-        Some(Self { revision, catalogue, items, application: format!("{state} · desired r{requested} · applied r{applied}") })
+        Some(Self { revision, catalogue, items, application })
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -102,17 +115,15 @@ impl Policy {
         let path = |key: &str| text(&v[key]).filter(|s| !s.is_empty());
         let cwd = path("cwd")?;
         let policy_root = path("policyRoot")?;
-        let source_cwd = match v.get("sourceCwd")? { Value::Null => None, _ => Some(path("sourceCwd")?) };
+        let source_cwd = text(&v["sourceCwd"]);
         let revision = text(&v["revision"])?;
-        if revision.len() != 64 || !revision.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
-        let source = match (v["source"].as_str()?, source_cwd.as_deref()) {
-            ("default", None) => PolicySource::Default,
-            ("local", Some(source)) if source == cwd && cwd == policy_root => PolicySource::Local,
-            ("inherited", Some(source)) if source != cwd || policy_root != cwd => PolicySource::Inherited,
+        let source = match v["source"].as_str()? {
+            "default" => PolicySource::Default,
+            "local" => PolicySource::Local,
+            "inherited" => PolicySource::Inherited,
             _ => return None,
         };
         let rules = v["rules"].as_object()?;
-        if rules.len() != CATEGORIES.len() { return None; }
         let values: Option<Vec<_>> = CATEGORIES.iter().map(|key| {
             rules.get(*key)?.as_str().filter(|s| matches!(*s, "allow" | "ask" | "deny")).map(str::to_owned)
         }).collect();
@@ -125,11 +136,6 @@ impl Policy {
         (!rules.is_empty()).then(|| json!({"rules":rules,"expectedRevision":self.revision}))
     }
     fn reset_args(&self) -> Option<Value> { (self.source == PolicySource::Local).then(|| json!({"expectedRevision":self.revision})) }
-    fn confirms(&self, args: &Value) -> bool {
-        args["rules"].as_object().is_some_and(|rules| !rules.is_empty() && rules.iter().all(|(k, v)| {
-            CATEGORIES.iter().position(|category| k == category).is_some_and(|i| v.as_str() == Some(&self.rules[i]))
-        }))
-    }
 }
 /// Existing wire arguments for an explicit user action (slash or button).
 pub fn yolo_set_args(backend_id: &str, enabled: bool) -> Value {
@@ -163,14 +169,16 @@ pub enum CapabilitiesPage { Tools, Security, Questions, Notifications }
 pub type RustCapabilitiesPanel = CapabilitiesPanel;
 pub struct CapabilitiesPanel {
     state: BusinessPanelState, palette: NativePalette, snapshot: Option<Snapshot>,
-    policy: Option<Policy>, policy_draft: Option<[String; 5]>, policy_fresh: bool, confirm_reset: bool,
+    policy: Option<Policy>, policy_draft: Option<[String; 5]>,
     question: Option<String>, question_input: Entity<InputState>, question_unlimited: bool,
     question_baseline: Option<Option<u64>>, question_dirty: bool, _question_subscription: gpui::Subscription,
     page: CapabilitiesPage, owner_scope: BusinessScope, reads: PanelReadQueue, trust: Option<Value>,
     error: Option<&'static str>,
-    mode: Option<ModeSnapshot>, confirm_plan_exit: bool,
+    servers: std::collections::BTreeMap<String, pion_ui::animation::Disclosure>,
     pending: Option<BusinessRequest>, stamp: Rc<()>, caps_fresh: bool,
     notifications: NotificationSettings,
+    mcp: pion_ui::animation::Disclosure,
+    mcp_frame: Option<std::time::Instant>,
     topbar_inset: Pixels,
 }
 impl EventEmitter<BusinessRequest> for CapabilitiesPanel {}
@@ -186,9 +194,10 @@ impl CapabilitiesPanel {
                 cx.notify();
             }
         });
-        Self { question_input, question_unlimited: false, question_baseline: None, question_dirty: false, _question_subscription: subscription,
-            page: CapabilitiesPage::Tools, owner_scope: BusinessScope { target: None, epoch: 0, selection: 0, active: false }, reads: PanelReadQueue::new(), trust: None, notifications: NotificationSettings::new(tickets.clone()), topbar_inset: px(0.), state: BusinessPanelState::new("capabilities", tickets), palette: NativePalette::default(), snapshot: None, policy: None, policy_draft: None, policy_fresh: false, confirm_reset: false,
-            question: None, error: None, mode: None, confirm_plan_exit: false, pending: None, stamp: Rc::new(()), caps_fresh: false }
+        Self { mcp: pion_ui::animation::Disclosure::new(false), mcp_frame: None,
+            question_input, question_unlimited: false, question_baseline: None, question_dirty: false, _question_subscription: subscription,
+            page: CapabilitiesPage::Tools, owner_scope: BusinessScope { target: None, epoch: 0, selection: 0, active: false }, reads: PanelReadQueue::new(), trust: None, notifications: NotificationSettings::new(tickets.clone()), topbar_inset: px(0.), state: BusinessPanelState::new("capabilities", tickets), palette: NativePalette::default(), snapshot: None, policy: None, policy_draft: None,
+            question: None, error: None, servers: Default::default(), pending: None, stamp: Rc::new(()), caps_fresh: false }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         let epoch_changed = self.owner_scope.epoch != scope.epoch;
@@ -196,9 +205,9 @@ impl CapabilitiesPanel {
         if changed {
             self.reads.retire(); self.trust = None;
             self.stamp = Rc::new(()); self.caps_fresh = false;
-            self.snapshot = None; self.policy = None; self.policy_draft = None; self.policy_fresh = false;
+            self.snapshot = None; self.policy = None; self.policy_draft = None;
             if epoch_changed { self.question = None; self.question_baseline = None; self.question_dirty = false; }
-            self.error = None; self.mode = None; self.confirm_plan_exit = false; self.confirm_reset = false;
+            self.error = None; self.servers.clear();
         }
         self.notifications.set_scope(&scope);
         self.owner_scope = scope;
@@ -218,11 +227,7 @@ impl CapabilitiesPanel {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.error = None;
         let reads = match self.page {
-            CapabilitiesPage::Tools => {
-                let mut reads = vec![("snapshot", json!({}))];
-                if self.owner_scope.target.is_some() { reads.push(("mode.get", json!({}))); }
-                reads
-            },
+            CapabilitiesPage::Tools => vec![("snapshot", json!({}))],
             CapabilitiesPage::Security if self.owner_scope.target.is_some() => vec![("trust.get", json!({})), ("policy.get", json!({}))],
             CapabilitiesPage::Questions => vec![("question.get", json!({}))],
             CapabilitiesPage::Notifications => { self.notifications.refresh(cx); vec![] },
@@ -249,11 +254,10 @@ impl CapabilitiesPanel {
         let args = pending.as_ref().map(|p| &p.params["args"]).unwrap_or(&Value::Null);
         let plan_current = self.reads.settled(!reply.error);
         if reply.current && (plan_current || !matches!(reply.operation.as_str(), "snapshot" | "policy.get" | "trust.get" | "question.get" | "mode.get")) {
-            self.error = None;
+            if reply.operation != "policy.get" { self.error = None; }
             if reply.operation_completed() {
                 self.pump(cx); cx.notify(); return true;
             }
-            if reply.operation.starts_with("policy.") { self.policy_fresh = false; }
             if matches!(reply.operation.as_str(), "snapshot" | "update") { self.caps_fresh = false; }
             if reply.error {
                 self.error = Some("请求失败；请显式重试");
@@ -262,35 +266,16 @@ impl CapabilitiesPanel {
                 self.error = Some("当前操作待接线（not-supported）");
             }
             else { match reply.operation.as_str() {
-                "mode.get" | "yolo.set" | "plan.set" => {
-                    match ModeSnapshot::parse(&reply.payload) {
-                        Some(mode) if confirms_mode(&reply.operation, args, &mode) => {
-                            let operation = match reply.operation.as_str() {
-                                "plan.set" => ModeOperation::PlanSet, "yolo.set" => ModeOperation::YoloSet, _ => ModeOperation::Get,
-                            };
-                            cx.emit(ModeChanged { scope: self.state.scope().clone(),
-                                mode: mode.conversation_mode(),
-                                backend_id: mode.backend_id.clone(), backend_active: mode.active, operation });
-                            self.mode = Some(mode);
-                        }, _ => self.error = Some("模式请求失败，可用 /debug 查看诊断"),
-                    }
-                },
+
                 "snapshot" | "update" => { match Snapshot::parse(&reply.payload) {
                     Some(s) if confirms_capabilities(&reply.operation, args, self.snapshot.as_ref(), &s) => {
                         self.caps_fresh = true; self.snapshot = Some(s);
                     }, _ => self.error = Some("能力回执未获确认，请重试"),
                 } },
                 "policy.get" | "policy.set" | "policy.reset" => {
-                    let saving = reply.operation == "policy.set";
                     let reading = reply.operation == "policy.get";
-                    let parsed = Policy::parse(&reply.payload)
-                        .filter(|policy| self.state.scope().target.as_ref().is_some_and(|t| t.cwd == policy.cwd))
-                        .filter(|policy| reading || self.policy.as_ref().is_some_and(|old| {
-                        old.cwd == policy.cwd && old.policy_root == policy.policy_root && args["expectedRevision"] == old.revision
-                            && if saving { policy.source_cwd.as_ref() == Some(&policy.policy_root) && policy.confirms(args) }
-                            else { old.reset_args().is_some() && policy.source != PolicySource::Local }
-                    }));
-                    if let Some(policy) = parsed {
+                    if let Some(policy) = Policy::parse(&reply.payload)
+                        .filter(|policy| self.state.scope().target.as_ref().is_some_and(|t| t.cwd == policy.cwd)) {
                         // Reapply only dirty fields after a deliberate reread.
                         let mut next = policy.rules.clone();
                         if reading {
@@ -300,21 +285,15 @@ impl CapabilitiesPanel {
                                 }
                             }
                         }
-                        self.policy_fresh = true; self.policy_draft = Some(next); self.policy = Some(policy);
+                        self.policy_draft = Some(next); self.policy = Some(policy);
                     } else { self.error = Some("权限回执未获确认，请重试"); }
                 },
                 "trust.get" | "trust.set" => {
-                    let v = &reply.payload;
-                    if v["cwd"].as_str() == self.state.scope().target.as_ref().map(|t| t.cwd.as_str())
-                        && v["requiresTrust"].is_boolean()
-                        && matches!(v["decision"].as_str(), Some("trusted" | "untrusted" | "ask"))
-                        && matches!(v["source"].as_str(), Some("not-required" | "saved" | "inherited" | "default"))
-                        && (reply.operation == "trust.get" || match args["trusted"].as_bool() {
-                            Some(true) => v["decision"] == "trusted", Some(false) => v["decision"] == "untrusted",
-                            None => v["source"] != "saved",
-                        }) {
-                        self.trust = Some(v.clone());
-                    } else { self.error = Some("项目信任回执无效"); }
+                    // A successful change returns the effective policy, including
+                    // inherited decisions and directories with no project resources.
+                    if self.state.scope().target.as_ref().is_some_and(|t| reply.payload["cwd"] == t.cwd) {
+                        self.trust = Some(reply.payload);
+                    }
                 },
                 "question.get" | "question.set" => {
                     let question = match &reply.payload["timeoutMinutes"] {
@@ -335,7 +314,6 @@ impl CapabilitiesPanel {
                 }, _ => self.error = Some("操作待接线"),
             } }
         }
-        if plan_current && self.error.is_some() { self.reads.retire(); }
         self.pump(cx); cx.notify(); true
     }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
@@ -361,40 +339,38 @@ impl CapabilitiesPanel {
     fn request(&mut self, operation: &str, args: Value, cx: &mut Context<Self>) {
         if self.state.scope().target.is_none() && !operation.starts_with("question.") && !matches!(operation, "snapshot" | "update") { self.error = Some("请选择项目以查看项目设置"); cx.notify(); return; }
         if operation == "update" && !self.caps_fresh { return; }
-        let policy = self.policy.as_ref().zip(self.policy_draft.as_ref());
-        if operation == "policy.set" && (!self.policy_fresh || policy.and_then(|(p, d)| p.patch(d)).as_ref() != Some(&args)) { return; }
-        if operation == "policy.reset" && (!self.policy_fresh || !self.confirm_reset || !policy.is_some_and(|(p, d)| p.reset_args().as_ref() == Some(&args) && &p.rules == d)) { return; }
         if operation == "question.set" && self.question.is_none() { return; }
-        if operation == "yolo.set" && args["enabled"] == true && args["confirmed"] != true { return; }
-        if operation == "plan.set" && args["enabled"] == false && (!self.confirm_plan_exit
-            || self.mode.as_ref().and_then(ModeSnapshot::conversation_mode) != Some(ConversationMode::Plan)) { return; }
-        if matches!(operation, "plan.set" | "yolo.set")
-            && !self.mode.as_ref().is_some_and(|m| m.active && args["expectedBackendId"].as_str() == Some(m.backend_id.as_str())) {
-            self.error = Some("当前运行时已变化，请重新读取"); cx.notify(); return;
-        }
+
         if let Some(request) = self.state.request(operation, args) { self.emit_request(request, cx); }
     }
     fn emit_request(&mut self, request: BusinessRequest, cx: &mut Context<Self>) {
         self.stamp = Rc::new(()); self.pending = Some(request.clone());
-        self.error = None; self.confirm_plan_exit = false; self.confirm_reset = false;
+        if request.params["operation"] != "policy.get" { self.error = None; }
         cx.emit(request); cx.notify();
+    }
+    fn can_act(&self, operation: &str) -> bool {
+        self.state.scope().active && !self.state.busy()
+            && (self.state.scope().target.is_some() || operation.starts_with("question.") || matches!(operation, "snapshot" | "update"))
+    }
+    fn command(&self, window: &mut Window, id: &'static str, label: &'static str, operation: &'static str,
+        args: Value, cx: &mut Context<Self>) -> panel_style::Projected<gpui_base::Button> {
+        let button = self.action(id, label, operation, args, cx).h(px(36.)).text_size(px(14.)).rounded_full();
+        panel_style::card_feedback(button, id.into(), Rc::as_ptr(&self.stamp) as usize as u64,
+            self.can_act(operation), 18., self.palette, window, cx)
     }
     fn action(&self, id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, operation: &'static str, args: Value, cx: &mut Context<Self>) -> gpui_base::Button {
         let stamp = self.stamp.clone();
-        let mode_backend = self.mode.as_ref().map(|m| m.backend_id.clone());
-        controls::button(id, label, self.palette).disabled(!self.state.scope().active || (self.state.scope().target.is_none() && !operation.starts_with("question.") && !matches!(operation, "snapshot" | "update")) || self.state.busy())
+
+        controls::button(id, label, self.palette).disabled(!self.can_act(operation))
             .on_click(cx.listener(move |this, _, _, cx| {
             if !Rc::ptr_eq(&this.stamp, &stamp) { return; }
-            if matches!(operation, "plan.set" | "yolo.set")
-                && (this.mode.as_ref().map(|m| m.backend_id.clone()) != mode_backend
-                    || !this.mode.as_ref().is_some_and(|m| m.active)
-                    || args["expectedBackendId"].as_str() != mode_backend.as_deref()) { return; }
+
             this.request(operation, args.clone(), cx);
         }))
     }
     fn change_action(&self, id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, change: Value, cx: &mut Context<Self>) -> gpui_base::Button {
         let s = self.snapshot.as_ref().expect("rendered snapshot");
-        self.action(id, label, "update", json!({"expectedRevision":s.revision,"catalogueRevision":s.catalogue,"change":change}), cx)
+        self.action(id, label, "update", s.change_args(change), cx)
     }
 }
 impl Render for CapabilitiesPanel {
@@ -411,97 +387,93 @@ impl Render for CapabilitiesPanel {
         let page = panel_style::settings_page(self.palette).child(panel_style::settings_header(title, detail, self.palette));
         let finish = |body| scroller.child(panel_style::scroll_body(self.topbar_inset, page.child(body)));
         if !self.state.scope().active { return finish(div()); }
-        if self.page == CapabilitiesPage::Notifications { return finish(self.notifications.section(self.palette, cx)); }
-        let mut panel = panel_style::settings_surface(self.palette, cx);
-
+        if self.page == CapabilitiesPage::Notifications { return finish(self.notifications.section(self.palette, window, cx)); }
+        let generation = Rc::as_ptr(&self.stamp) as usize as u64;
+        let mut panel = div().w_full().min_w_0().flex().flex_col().gap(px(16.));
         if let Some(error) = self.error { panel = panel.child(div().text_color(rgb(c.warm)).child(error)); }
         if self.error.is_some() {
-            panel = panel.child(controls::button("caps-retry", "重试", self.palette).disabled(self.state.busy())
+            panel = panel.child(panel_style::action("caps-retry", "重试", !self.state.busy(), generation, self.palette, window, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))));
         }
         if self.page == CapabilitiesPage::Tools {
-        if self.owner_scope.target.is_none() { panel = panel.child("当前显示全局资源偏好；选择项目后补充项目资源与现存会话模式。"); }
-        if let Some(s) = &self.snapshot {
-            panel = panel.child(format!("{} · catalogue {}", s.application, s.catalogue));
-            if self.caps_fresh && !self.state.busy() {
-                let mut presets = div().flex().flex_wrap().gap_2();
-                for (preset, label) in [("minimal", "极简"), ("standard", "标准"), ("no-skills", "无 Skill")] {
-                    presets = presets.child(self.change_action(format!("caps-{preset}"), label, json!({"type":"preset","preset":preset}), cx));
-                }
-                panel = panel.child(presets).child("预设仅本次批量保存；开启仍受信任、权限及计划模式约束");
+            if self.owner_scope.target.is_none() {
+                panel = panel.child(panel_style::settings_hint("当前显示全局偏好，选择项目后可查看项目资源。", self.palette));
             }
-            for (kind, heading) in [("tool", "编码工具"), ("subagent", "子代理"), ("mcp", "MCP"), ("skill", "Skill"), ("extension", "扩展")] {
-                panel = panel.child(div().pt_3().text_size(px(18.)).font_weight(gpui::FontWeight::SEMIBOLD).child(heading));
-                for (i, row) in s.items.iter().enumerate().filter(|(_, r)| r.kind == kind) {
-                    let label = format!("{} · {} · {}", row.label, if row.desired { "已开启" } else { "已关闭" }, if row.available { "可用" } else { "当前不可用" });
-                    if self.state.busy() || !self.caps_fresh { panel = panel.child(label); }
-                    else {
-                        let id = row.id.clone(); let enabled = !row.desired;
-                        panel = panel.child(self.change_action(format!("caps-item-{i}"), label, json!({"type":"toggle","id":id,"enabled":enabled}), cx));
-                    }
-                }
+            if let Some(snapshot) = &self.snapshot {
+                let now = cx.background_executor().now();
+                let dt = self.mcp_frame.take().map_or(0., |then| now.duration_since(then).as_secs_f64());
+                self.mcp.advance(dt, cx.reduce_motion() || self.palette == NativePalette::Contrast);
+                for fold in self.servers.values_mut() { fold.advance(dt, cx.reduce_motion() || self.palette == NativePalette::Contrast); }
+                if self.mcp.moving() || self.servers.values().any(|s| s.moving()) { self.mcp_frame = Some(now); window.request_animation_frame(); }
+                panel = self.tools_catalogue(panel, snapshot, window, cx);
             }
-        }
         }
         if self.page == CapabilitiesPage::Security {
-        if let Some(trust) = &self.trust {
-            panel = panel.child(format!("项目资源信任：{} · 来源 {} · 需要信任 {}", trust["decision"].as_str().unwrap_or(""), trust["source"].as_str().unwrap_or(""), trust["requiresTrust"].as_bool().unwrap_or(false)));
-            if let Some(path) = text(&trust["decisionPath"]) { panel = panel.child(format!("继承来源：{path}")); }
-            panel = panel.child("信任后项目扩展、技能及 MCP 可按原策略加载；权限确认继续独立生效。");
-            for (id, label, trusted) in [("trust-on", "信任项目资源", Some(true)), ("trust-off", "拒绝项目资源", Some(false)), ("trust-inherit", "恢复继承", None)] {
-                panel = panel.child(self.action(id, label, "trust.set", json!({"trusted":trusted}), cx));
+            if let Some(target) = &self.state.scope().target {
+                panel = panel.child(panel_style::settings_hint(&target.cwd, self.palette));
+            } else {
+                panel = panel.child("选择项目后显示资源信任与权限。全局提问和通知可直接设置。");
             }
-        }
-        if self.owner_scope.target.is_none() { panel = panel.child("选择项目后显示资源信任与权限。全局提问和通知可直接设置。"); }
-        if let Some(target) = &self.state.scope().target {
-            panel = panel.child(format!("当前项目：{} · 权限/信任选择仅归此 owner 与 cwd", target.cwd));
-        }
-        panel = panel.child("项目权限 · 局部补丁沿真实策略 owner 合并继承 deny");
-
-        if let (Some(policy), Some(draft)) = (&self.policy, &self.policy_draft) {
-            let edit = self.policy_fresh && !self.state.busy();
-            let source = match policy.source {
-                PolicySource::Default => "默认规则",
-                PolicySource::Inherited => "继承规则",
-                PolicySource::Local => "本地规则",
-            };
-            panel = panel.child(format!("{}来源：{} {}", if self.policy_fresh { "" } else { "上次读取 · " }, source, policy.source_cwd.as_deref().unwrap_or("")));
-            if policy.policy_root != policy.cwd {
-                panel = panel.child(format!("修改将保存到共享项目：{}", policy.policy_root));
+            if let Some(trust) = &self.trust {
+                let mut card = panel_style::settings_card("项目资源信任", "", self.palette, cx);
+                if trust["requiresTrust"] == false {
+                    card = card.child("当前项目无需信任");
+                } else {
+                    let decision = match trust["decision"].as_str() {
+                        Some("trusted") => "已信任", Some("untrusted") => "已拒绝", _ => "使用前询问",
+                    };
+                    card = card.child(decision);
+                    if let Some(message) = text(&trust["error"]) {
+                        card = card.child(div().text_color(rgb(c.warm)).child(message));
+                    }
+                    if trust["source"] == "inherited" && let Some(path) = text(&trust["decisionPath"]) {
+                        card = card.child(panel_style::settings_hint(&format!("继承来源：{path}"), self.palette));
+                    }
+                    let mut actions = panel_style::actions();
+                    for (id, label, trusted) in [("trust-on", "信任项目资源", Some(true)), ("trust-off", "拒绝项目资源", Some(false)), ("trust-inherit", "恢复继承", None)] {
+                        actions = actions.child(self.command(window, id, label, "trust.set", json!({"trusted":trusted}), cx));
+                    }
+                    card = card.child(actions);
+                }
+                panel = panel.child(card);
             }
-            for (i, _category) in CATEGORIES.iter().enumerate() {
-                let label = ["读取文件", "写入文件", "执行命令", "网络访问", "外部工具"][i];
-                let mut line = panel_style::settings_row(label, &format!("已保存 {} · 草稿 {}", policy.rules[i], draft[i]), self.palette);
-                if edit { for decision in ["ask", "deny", "allow"] {
-                    let stamp = self.stamp.clone();
-                    line = line.child(controls::button(format!("caps-policy-{i}-{decision}"), decision, self.palette)
-                        .disabled(draft[i] == decision).on_click(cx.listener(move |this, _, _, cx| {
-                            if !Rc::ptr_eq(&this.stamp, &stamp) || !this.policy_fresh || this.state.busy() { return; }
-                            if let Some(draft) = &mut this.policy_draft { draft[i] = decision.into(); }
-                            this.confirm_reset = false; cx.notify();
-                        })));
-                } }
-                panel = panel.child(line);
-            }
-            if edit {
-                if let Some(patch) = policy.patch(draft) {
-                    panel = panel.child(self.action("caps-policy-save", "保存已修改规则", "policy.set", patch, cx));
-                } else if let Some(reset) = policy.reset_args() {
-                    if self.confirm_reset {
-                        panel = panel.child(self.action("caps-policy-reset", "确认重置（将恢复继承或默认规则）", "policy.reset", reset, cx));
-                    } else {
+            if let (Some(policy), Some(draft)) = (&self.policy, &self.policy_draft) {
+                let mut card = panel_style::settings_card("项目权限", "仅保存修改过的规则，继承的拒绝规则继续生效。", self.palette, cx);
+                let rule = |value: &str| match value { "ask" => "询问", "deny" => "拒绝", "allow" => "允许", _ => "未知" };
+                let edit = !self.state.busy();
+                let source = match policy.source {
+                    PolicySource::Default => "默认规则",
+                    PolicySource::Inherited => "继承规则",
+                    PolicySource::Local => "本地规则",
+                };
+                card = card.child(format!("来源：{} {}", source, policy.source_cwd.as_deref().unwrap_or("")));
+                if policy.policy_root != policy.cwd {
+                    card = card.child(format!("修改将保存到共享项目：{}", policy.policy_root));
+                }
+                for (i, _category) in CATEGORIES.iter().enumerate() {
+                    let label = ["读取文件", "写入文件", "执行命令", "网络访问", "外部工具"][i];
+                    let mut line = panel_style::settings_row(label, &format!("已保存 {} · 草稿 {}", rule(&policy.rules[i]), rule(&draft[i])), self.palette);
+                    if edit { for decision in ["ask", "deny", "allow"] {
                         let stamp = self.stamp.clone();
-                        panel = panel.child(controls::button("caps-reset-arm", "重置本项目规则…", self.palette)
+                        line = line.child(panel_style::action(format!("caps-policy-{i}-{decision}"), rule(decision), draft[i] != decision, generation, self.palette, window, cx)
+                            .when(draft[i] == decision, |b| b.underline().text_color(rgb(self.palette.selection_ink())))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if Rc::ptr_eq(&this.stamp, &stamp) && !this.state.busy() && this.policy_draft.as_ref().zip(this.policy.as_ref()).is_some_and(|(d, p)| d == &p.rules) {
-                                    this.confirm_reset = true; cx.notify();
-                                }
+                                if !Rc::ptr_eq(&this.stamp, &stamp) || this.state.busy() { return; }
+                                if let Some(draft) = &mut this.policy_draft { draft[i] = decision.into(); }
+                                cx.notify();
                             })));
+                    } }
+                    card = card.child(line);
+                }
+                if edit {
+                    if let Some(patch) = policy.patch(draft) {
+                        card = card.child(self.command(window, "caps-policy-save", "保存已修改规则", "policy.set", patch, cx));
+                    } else if let Some(reset) = policy.reset_args() {
+                        card = card.child(self.command(window, "caps-policy-reset", "重置本项目规则并恢复继承", "policy.reset", reset, cx));
                     }
                 }
+                panel = panel.child(card);
             }
-        }
-        panel = panel.child("工具请求的风险/canRemember:false 仍沿原审批；此页仅项目规则设置");
         }
         if self.page == CapabilitiesPage::Questions {
             if !self.question_dirty {
@@ -514,50 +486,19 @@ impl Render for CapabilitiesPanel {
                 }
             }
             // Input changes are owned by this persistent form, independent of visibility gates.
-            panel = panel.child("为下一道提问设置等待时间；当前提问继续使用原期限。")
-                .child(panel_style::input(&self.question_input, self.palette, cx));
-            panel = panel.child(controls::button("question-unlimited", if self.question_unlimited { "不自动超时 ✓" } else { "不自动超时" }, self.palette)
+            let card = panel_style::settings_card("等待时间（分钟）", "", self.palette, cx)
+                .child(panel_style::input(&self.question_input, self.palette, cx).max_w(px(260.)));
+            let mut actions = panel_style::actions().child(panel_style::action("question-unlimited", if self.question_unlimited { "✓ 不自动超时" } else { "不自动超时" }, true, generation, self.palette, window, cx)
                 .on_click(cx.listener(|this, _, _, cx| { this.question_unlimited = !this.question_unlimited; this.question_dirty = true; cx.notify(); })));
             let minutes = if self.question_unlimited { Some(None) } else { parse_question_minutes(self.question_input.read(cx).value().as_ref()).map(Some) };
-            panel = panel.child("正整数分钟数；也可关闭自动超时。");
-            if let Some(minutes) = minutes { panel = panel.child(self.action("question-save", "保存", "question.set", json!({"timeoutMinutes":minutes}), cx)); }
-            panel = panel.child(controls::button("question-default", "恢复默认草稿", self.palette).on_click(cx.listener(|this, _, window, cx| {
+            if let Some(minutes) = minutes { actions = actions.child(self.command(window, "question-save", "保存", "question.set", json!({"timeoutMinutes":minutes}), cx)); }
+            actions = actions.child(panel_style::action("question-default", "恢复默认草稿", true, generation, self.palette, window, cx).on_click(cx.listener(|this, _, window, cx| {
                 this.question_unlimited = false; this.question_dirty = true;
                 this.question_input.update(cx, |input, cx| input.set_value("10", window, cx)); cx.notify();
             })));
+            panel = panel.child(card.child(actions));
         }
-        if self.page == CapabilitiesPage::Tools {
-        panel = panel.child("会话模式 · 仅操作现存活动后台，沿用执行层白名单及 deny");
-        if let Some(mode) = &self.mode {
-            panel = panel.child(format!("{} · mode {} · YOLO {} · active {}", mode.backend_id,
-                mode.mode.as_deref().unwrap_or("unknown"), mode.yolo, mode.active));
-            if mode.active && !self.state.busy() {
-                if mode.conversation_mode() == Some(ConversationMode::Plan) {
-                    if self.confirm_plan_exit {
-                        panel = panel.child(if mode.yolo { "退出计划模式将恢复可用构建工具；当前 YOLO 已开启。" } else { "退出计划模式将恢复可用构建工具。" })
-                            .child(self.action("caps-plan-confirm", "确认退出计划模式", "plan.set", json!({"expectedBackendId":mode.backend_id,"enabled":false}), cx))
-                            .child(controls::button("caps-plan-cancel", "取消", self.palette).on_click(cx.listener(|this, _, _, cx| {
-                                this.stamp = Rc::new(());
-                                this.confirm_plan_exit = false; cx.notify();
-                            })));
-                    } else {
-                        let stamp = self.stamp.clone();
-                        panel = panel.child(controls::button("caps-plan-prepare", "退出计划模式…", self.palette).on_click(cx.listener(move |this, _, _, cx| {
-                            if Rc::ptr_eq(&this.stamp, &stamp) && !this.state.busy()
-                                && this.mode.as_ref().is_some_and(|m| m.active && m.conversation_mode() == Some(ConversationMode::Plan)) {
-                                this.stamp = Rc::new(());
-                                this.confirm_plan_exit = true; cx.notify();
-                            }
-                        })));
-                    }
-                } else if mode.conversation_mode() == Some(ConversationMode::Build) {
-                    panel = panel.child(self.action("caps-plan-on", "开启计划模式", "plan.set", json!({"expectedBackendId":mode.backend_id,"enabled":true}), cx));
-                }
-                let label = if mode.yolo { "关闭 YOLO" } else { "开启 YOLO" };
-                panel = panel.child(self.action("caps-yolo", label, "yolo.set", yolo_set_args(&mode.backend_id, !mode.yolo), cx));
-            }
-        }
-        }
+
         finish(panel)
     }
 }
@@ -577,6 +518,30 @@ mod mode_tests {
     fn event() -> ModeChanged {
         ModeChanged { scope: scope(), mode: Some(ConversationMode::Plan), backend_id: "backend-1".into(),
             backend_active: true, operation: ModeOperation::PlanSet }
+    }
+    #[test]
+    fn trust_write_adopts_not_required_instead_of_comparing_the_requested_decision() {
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            cx.open_window(Default::default(), |window, cx| {
+                let panel = cx.new(|cx| CapabilitiesPanel::new(Rc::new(Cell::new(0)), window, cx));
+                panel.update(cx, |p, cx| {
+                    p.set_scope(scope(), cx);
+                    p.set_page("security", cx);
+                    p.request("trust.set", json!({"trusted":false}), cx);
+                    let request = p.pending.as_ref().unwrap();
+                    let ticket = request.ticket;
+                    let effective = json!({"cwd":"/project","decision":"trusted","requiresTrust":false,"source":"not-required"});
+                    let response = Response { connection_epoch: 2, ticket, id: ticket, method: request.method,
+                        result: Ok(json!({"payload":effective})) };
+                    assert!(p.receive(&response, cx));
+                    assert_eq!(p.error, None);
+                    assert_eq!(p.trust, Some(effective));
+                });
+                panel
+            }).unwrap();
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
     #[test]
     fn question_minutes_require_an_exact_positive_integer() {
@@ -617,13 +582,12 @@ mod mode_tests {
         draft[1] = "deny".into();
         let patch = saved.patch(&draft).unwrap();
         assert_eq!(patch, json!({"rules":{"write":"deny"},"expectedRevision":revision}));
-        assert!(!saved.confirms(&patch));
         receipt["source"] = json!("local");
-        assert!(Policy::parse(&receipt).is_none());
         receipt["sourceCwd"] = json!("/project/child");
         receipt["rules"]["write"] = json!("deny");
+        receipt["rules"]["future"] = json!("ask");
         let local = Policy::parse(&receipt).unwrap();
-        assert!(local.confirms(&patch) && local.reset_args().is_some());
+        assert_eq!(local.reset_args(), Some(json!({"expectedRevision":revision})));
         assert_eq!(local.rules[2], "deny");
         receipt["source"] = json!("saved");
         assert!(Policy::parse(&receipt).is_none());
@@ -643,7 +607,7 @@ mod mode_tests {
         v["items"][0]["enabled"] = json!(true);
         let next = Snapshot::parse(&v).unwrap();
         assert!(confirms_capabilities("update", &args, Some(&old), &next));
-        assert!(next.application.contains("pending · desired r3 · applied r1"));
+        assert_eq!(next.application, "等待会话空闲 · 当前版本 1，目标版本 3");
     }
     #[test]
     fn explicit_yolo_toggle_uses_existing_wire_arguments() {

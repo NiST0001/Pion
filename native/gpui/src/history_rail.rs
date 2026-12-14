@@ -19,12 +19,16 @@ const PREVIEW_WIDTH: f32 = 280.;
 // this column reserved while the index loads or the rail is temporarily inert.
 pub(super) const GUTTER_WIDTH: f32 = 60.;
 const TRACK_WIDTH: f32 = 48.;
-const SLOT_PAD_X: f32 = 6.;
+const SLOT_PAD_X: f32 = 1.;
 const PREVIEW_LEFT: f32 = GAP + TRACK_WIDTH + GAP;
 const MARK_HEIGHT: f32 = 6.;
 const MARK_WIDTH: f32 = 18.;
 const CURRENT_EXTRA: f32 = 6.;
-const HOVER_EXTRA: f32 = 10.;
+const HOVER_EXTRA: f32 = 20.;
+
+fn hover_profile(distance: usize) -> f32 {
+    [1., 0.44, 0.22, 0.10, 0.04].get(distance).copied().unwrap_or(0.)
+}
 const MAX_SLOT_GAP: f32 = 4.;
 // Match controls/corner_lights.rs (linear RGB). Use one existing capsule per mark.
 const ORANGE: [f32; 3] = [1., 0.23, 0.025];
@@ -46,7 +50,7 @@ impl TrackLayout {
 
     fn fit_preferences(width: f32, height: f32, count: usize, prefs: &pion_native_dev::p7_display::Preferences) -> Option<Self> {
         let available = height - 2. * GAP;
-        let wanted_gap = prefs.history_nav_gap.map(|gap| gap.clamp(2., 16.) as f32);
+        let wanted_gap = prefs.history_nav_gap.map(|gap| gap.clamp(1., 16.) as f32);
         let maximum = prefs.history_nav_max_visible.map_or(LIMIT, |n| n.clamp(8, 120) as usize);
         let limit = (((available + wanted_gap.unwrap_or(0.)) / (PITCH + wanted_gap.unwrap_or(0.))) as usize).min(maximum).min(count);
         if limit < 2 || width < TRACK_WIDTH { return None; }
@@ -168,15 +172,16 @@ impl Motion {
 struct MarkMotion {
     hover: Motion,
     current: Motion,
+    neighbor: Motion,
 }
 
 impl MarkMotion {
     fn new(now: Instant, active: bool) -> Self {
-        Self { hover: Motion::new(0., now), current: Motion::new(f32::from(u8::from(active)), now) }
+        Self { hover: Motion::new(0., now), neighbor: Motion::new(0., now), current: Motion::new(f32::from(u8::from(active)), now) }
     }
 
     fn sample(&mut self, now: Instant, target: f32, active: bool, immediate: bool, snap_current: bool) -> (MarkPose, bool) {
-        let duration = if target > self.hover.target { 0.12 } else { 0.18 };
+        let duration = if target > self.hover.target { 0.12 } else { 0.085 };
         let (hover, hover_moving) = self.hover.sample(now, target, duration, immediate);
         let (current, current_moving) = self.current.sample(now, f32::from(u8::from(active)), 0.14, immediate || snap_current);
         (MarkPose::new(current, hover), hover_moving || current_moving)
@@ -483,7 +488,7 @@ impl Rail {
             model.focus.retain(|id, _| ids.contains(id));
             model.visible = ids;
         }
-        if !effect_visible || projection.busy && !source_pending { model.retire_effects(); }
+        if !effect_visible { model.retire_effects(); }
         if !interactive { model.hovered = None; }
         let preview = if interactive {
             shown.iter().position(|m| Some(&m.entry_id) == model.hovered.as_ref()).or_else(|| {
@@ -521,13 +526,15 @@ impl Rail {
             .flex().flex_col().gap(px(gap));
         for (slot, mark) in shown.iter().enumerate() {
             let focus = model.focus.entry(mark.entry_id.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
+            let nearby = active.is_some_and(|i| i.abs_diff(start + slot) == 1);
             let active = Some(start + slot) == active;
-            let pose = if interactive || source_pending && effect_visible {
-                let distance = preview.map(|i| i.abs_diff(slot)).unwrap_or(5) as f32;
-                let target = if distance < 5. { (-0.78 * distance).exp() * (1. - distance / 5.).sqrt() } else { 0. };
+            let pose = if effect_visible {
+                let target = preview.map_or(0., |i| hover_profile(i.abs_diff(slot)));
                 let motion = model.motion.entry(mark.entry_id.clone()).or_insert_with(|| MarkMotion::new(now, active));
-                let (pose, animated) = motion.sample(now, target, active, immediate, snap_current);
-                moving |= animated;
+                let (mut pose, animated) = motion.sample(now, target, active, immediate, snap_current);
+                let (neighbor, fading) = motion.neighbor.sample(now, if nearby { 1. } else { 0. }, 0.14, immediate || snap_current);
+                pose.power += CURRENT_POWER * 0.18 * neighbor;
+                moving |= animated || fading;
                 if forced { pose.without_light() } else { pose }
             } else {
                 MarkPose::new(f32::from(u8::from(active)), 0.).without_light()
@@ -560,7 +567,7 @@ impl Rail {
                 })
                 .child(Button::new(SharedString::from(format!("history-marker-{selection}-{}", mark.entry_id)))
                     .track_focus(&focus).tab_stop(!projection.busy && !source_pending).disabled(projection.busy || source_pending)
-                    .accessibility_label(label).w_full().h(px(PITCH)).min_h(px(0.)).px(px(SLOT_PAD_X)).py(px(0.))
+                    .accessibility_label(label).justify_start().w_full().h(px(PITCH)).min_h(px(0.)).px(px(SLOT_PAD_X)).py(px(0.))
                     .border_0().bg(gpui::transparent_black())
                     .focus_visible(move |d| d.border_1().border_color(rgb(0xffffff))
                         .bg(if forced { rgb(0x000000) } else { gpui::rgba(0) }))
@@ -626,9 +633,9 @@ mod tests {
         let max_start = 663 - layout.limit;
         assert_eq!(max_start, 655);
         let dense = TrackLayout::fit_preferences(60., 5000., 663, &pion_native_dev::p7_display::Preferences {
-            history_nav_gap: Some(2.), history_nav_max_visible: Some(120), ..Default::default()
+            history_nav_gap: Some(1.), history_nav_max_visible: Some(120), ..Default::default()
         }).unwrap();
-        assert_eq!((dense.limit, dense.gap), (120, 2.));
+        assert_eq!((dense.limit, dense.gap), (120, 1.));
         let mut state = State::default();
         assert!(state.set_preferences(&preferences));
         state.reset();
@@ -649,6 +656,8 @@ mod tests {
         assert_eq!(PREVIEW_LEFT, GUTTER_WIDTH);
         // The brightest and widest face leaves room for keyboard focus.
         assert_eq!(MarkPose::new(1., 1.).width + 2. * (SLOT_PAD_X + 1.), TRACK_WIDTH);
+        assert!(MarkPose::new(0., hover_profile(0)).width > 2. * MARK_WIDTH);
+        assert!(hover_profile(1) < 0.5 && hover_profile(4) > hover_profile(5));
         let compact = TrackLayout::fit(96., 90., 9).unwrap();
         assert_eq!((compact.height, compact.limit, compact.gap, compact.top), (90., 3, 0., GAP));
         let roomy = TrackLayout::fit(96., 120., 3).unwrap();
@@ -910,7 +919,7 @@ mod tests {
                     assert_eq!((first.surface.width, second.surface.width), (18., 24.));
                     for mark in [first, second] {
                         assert_eq!((mark.surface.height, mark.surface.corner_radius), (6., 3.));
-                        assert_eq!(mark.surface.x + mark.surface.width * 0.5, GAP + TRACK_WIDTH * 0.5);
+                        assert_eq!(mark.surface.x, GAP + SLOT_PAD_X);
                         let top = TrackLayout::fit(96., 100., 4).unwrap().top;
                         assert_eq!(mark.clip, [GAP, top, GAP + TRACK_WIDTH, 50.]);
                     }

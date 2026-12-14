@@ -1,6 +1,7 @@
 import type { AgentSession, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import type { PermissionRuntimeChannel } from '../../shared/desktop-protocol/policy-runtime'
 import { parseNativeTaskRuntimeSnapshot } from '../../shared/desktop-protocol/policy-runtime'
+import { normalizeSessionTasks } from '../../shared/task-history'
 import { createNativeTaskFactory } from './task-planning'
 
 /** Private callback capability stays in this closure, never on pi/events/stdout.
@@ -13,6 +14,7 @@ export function createNativeTaskReceipts(options: {
   channel: PermissionRuntimeChannel
   isCurrent(): boolean
 }) {
+  let edit: import('./task-planning').TaskEditor | undefined
   let owner: AgentSession | undefined
   let disposed = false, revision = 0, factoryGeneration = 0
   const clearProjection = async () => {
@@ -41,13 +43,12 @@ export function createNativeTaskReceipts(options: {
         if (!ownedEntry || entry !== ownedEntry || entry?.type !== 'custom'
           || entry.customType !== 'pion-task-state' || data?.tasks !== input
           || leafId !== entry.id) throw new Error('Native task branch source changed')
-        if (!Array.isArray(input)) throw new Error('Native task full snapshot unavailable')
+        const tasks = normalizeSessionTasks(input)
+        if (!tasks) throw new Error('Native task full snapshot unavailable')
         const snapshot = parseNativeTaskRuntimeSnapshot({
           runtimeId: options.runtimeId, revision: capturedRevision,
           cwd: manager.getCwd(), sessionPath: manager.getSessionFile(), sessionId: manager.getSessionId(), leafId,
-          tasks: input.map(task => ({ id: task.id, title: task.subject, status: task.status,
-            ...(task.activeForm !== undefined ? { activeForm: task.activeForm } : {}),
-            ...(task.description !== undefined ? { description: task.description } : {}) }))
+          tasks
         })
         await options.channel.publishNativeTasks!(snapshot)
         if (disposed || generation !== factoryGeneration || !options.isCurrent() || owner?.sessionManager !== manager
@@ -60,10 +61,21 @@ export function createNativeTaskReceipts(options: {
         await clearProjection()
         throw error
       }
+    }, apply => {
+      edit = (change, manager) => {
+        if (disposed || !options.isCurrent() || generation !== factoryGeneration || manager !== owner?.sessionManager) {
+          throw new Error('Task runtime retired')
+        }
+        return apply(change, manager)
+      }
     })(pi)
   }
   return {
     extension,
+    async edit(change: import('../../shared/desktop-protocol/native-p4-tasks').TaskEdit, manager: unknown) {
+      if (!edit) throw new Error('Task editor unavailable')
+      return edit(change, manager)
+    },
     attach(session: AgentSession) {
       if (owner || disposed) throw new Error('Native task owner already attached')
       owner = session

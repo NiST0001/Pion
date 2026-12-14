@@ -225,6 +225,17 @@ describe('capability Bridge read and source receipts', () => {
     expect(h.client.prompt).not.toHaveBeenCalled()
   })
 
+  it('allows standard after minimal changes runtime slots while retaining store revision ownership', async () => {
+    const h = await harness()
+    h.backend.busy = true
+    await h.save({ type: 'preset', preset: 'minimal' })
+    const request = { cwd: h.cwd, expectedRevision: 1, catalogueRevision: 'b'.repeat(64),
+      change: { type: 'preset' as const, preset: 'standard' as const } }
+    expect((await h.bridge.updateCapabilitySettings(request)).revision).toBe(2)
+    expect((await h.store.get()).defaults.tool).toBe(true)
+    await expect(h.bridge.updateCapabilitySettings(request)).rejects.toThrow('变更')
+  })
+
   it('rechecks the desired/catalogue revisions and refuses unknown slots before saving', async () => {
     const h = await harness()
     h.backend.busy = true

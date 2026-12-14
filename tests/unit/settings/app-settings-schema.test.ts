@@ -28,8 +28,8 @@ it('still rejects invalid values under prototype-named session keys without over
   const source = '{"sessionModels":{"constructor":{"provider":"constructor","modelId":false}}}'
   await writeFile(path, source)
   const store = new AppSettings(path)
-  await expect(store.load()).rejects.toThrow('Invalid Pion session model preference')
-  await expect(store.setCompletionNotificationsEnabled(false)).rejects.toThrow('Invalid Pion session model preference')
+  await expect(store.load()).rejects.toThrow('Invalid Oneiron session model preference')
+  await expect(store.setCompletionNotificationsEnabled(false)).rejects.toThrow('Invalid Oneiron session model preference')
   expect(await readFile(path, 'utf8')).toBe(source)
   await store.shutdown()
 })

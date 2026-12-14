@@ -21,12 +21,14 @@ fn popup_axis(anchor: Pixels, extent: Pixels, viewport: Pixels) -> Pixels {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Open, History, Session(SessionMenuOperation) }
+enum Action { Open, History, Sort(bool), Session(SessionMenuOperation) }
 
 impl Action {
     fn label(self) -> &'static str {
         match self {
             Self::Open => "打开会话",
+            Self::Sort(true) => "开启排序模式",
+            Self::Sort(false) => "退出排序模式",
             Self::Session(SessionMenuOperation::Favorite(Some(false))) => "取消收藏",
             Self::Session(SessionMenuOperation::Favorite(Some(true))) => "收藏会话",
             Self::Session(SessionMenuOperation::Favorite(None)) => "收藏 / 取消收藏",
@@ -75,7 +77,7 @@ struct Item { action: Action, focus: FocusHandle, hover: ScalarTransition }
 
 pub(super) struct RowMenu {
     row: Row,
-    source: Source,
+    source: Option<Source>,
     history: Option<RowTaskHistory>,
     selection: Option<(u64, ConversationTarget)>,
     anchor: Point<Pixels>,
@@ -92,7 +94,7 @@ impl SidebarView {
     }
 
     pub(super) fn row_menu_candidate(&self, row: &Row) -> bool {
-        self.row_menu_identity(row).is_some()
+        self.row_menu_identity(row).is_some() || self.can_sort(row)
     }
 
     fn row_menu_identity<'a>(&'a self, row: &'a Row) -> Option<(&'a str, &'a str, Option<&'a ConversationTarget>, bool)> {
@@ -120,22 +122,30 @@ impl SidebarView {
     pub(super) fn open_row_menu(&mut self, row: &Row, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.project.retire_press();
         if !self.row_menu_allowed(window, cx) { return false; }
-        let Some(source) = self.row_menu_source(row) else { return false; };
-        let Row::Session { key, .. } = row else { return false; };
-        let local = source.target.session_path.is_none();
-        let background_draft = local && self.tree.selected() != Some(key);
-        let blocked = self.chat_pointer_blocked(window, cx, !background_draft);
-        // Browsing preserves an occupied editor's focus. Actual navigation and
-        // writes recheck their original owners when an action is activated.
-        let preserve_focus = blocked;
-        let history = (!local && self.project.task_history_available).then(||
-            RootView::row_task_history(&cx.entity(), window, cx, &source.target.cwd, &source.route)).flatten()
-            .filter(|history| history.target == source.target);
-        let favorite = source.target.session_path.as_deref().filter(|path| crate::backend_favorites::valid_path(path))
-            .map(|_| SessionMenuOperation::Favorite((source.registered && self.can_star(key)).then(|| !self.is_project_favorite(key))));
+        let source = self.row_menu_source(row);
+        let mut history = None;
+        let mut available = Vec::new();
+        let mut background_draft = false;
+        if let (Some(source), Row::Session { key, .. }) = (&source, row) {
+            if source.target.session_path.is_none() {
+                background_draft = self.tree.selected() != Some(key);
+                available.extend(DRAFT_ACTIONS);
+            } else {
+                history = self.project.task_history_available.then(||
+                    RootView::row_task_history(&cx.entity(), window, cx, &source.target.cwd, &source.route)).flatten()
+                    .filter(|history| history.target == source.target);
+                let favorite = source.target.session_path.as_deref().filter(|path| crate::backend_favorites::valid_path(path))
+                    .map(|_| SessionMenuOperation::Favorite((source.registered && self.can_star(key)).then(|| !self.is_project_favorite(key))));
+                available = actions(favorite, history.is_some());
+            }
+        }
+        if self.can_sort(row) && self.row_is_action_target(row) {
+            available.insert(usize::from(!available.is_empty()), Action::Sort(!self.sorting.enabled));
+        }
+        if available.is_empty() { return false; }
+        let preserve_focus = self.chat_pointer_blocked(window, cx, !background_draft);
         let selection = self.project.row_selected_owner.clone();
         let restore = self.row_menu.take().map_or_else(|| window.focused(cx), |menu| menu.restore);
-        let available = if local { DRAFT_ACTIONS.to_vec() } else { actions(favorite, history.is_some()) };
         let items: Vec<_> = available.into_iter()
             .map(|action| Item { action, focus: cx.focus_handle(), hover: ScalarTransition::new(0.) }).collect();
         if !preserve_focus { window.focus(&items[0].focus, cx); }
@@ -181,8 +191,13 @@ impl SidebarView {
             allowed && self.menu_source_current(menu)).and_then(|menu|
             Some((menu.items.get(index)?.action, menu.row.clone(), menu.source.clone(), menu.history.clone(), menu.selection.clone())));
         self.dismiss_row_menu(window, cx);
-        let Some((action, Row::Session { key, name, .. }, source, history, selection)) = captured else { return; };
+        if let Some((Action::Sort(enabled), row, ..)) = &captured {
+            if self.can_sort(row) { self.set_sorting(*enabled, cx); }
+            return;
+        }
+        let Some((action, Row::Session { key, name, .. }, Some(source), history, selection)) = captured else { return; };
         match action {
+            Action::Sort(_) => unreachable!(),
             Action::Open => {
                 if self.request_session_chat(&key) { cx.notify(); window.refresh(); }
             }
@@ -199,7 +214,10 @@ impl SidebarView {
     }
 
     fn menu_source_current(&self, menu: &RowMenu) -> bool {
-        self.row_menu_source(&menu.row).is_some_and(|source| source.same_row(&menu.source))
+        match &menu.source {
+            Some(expected) => self.row_menu_source(&menu.row).is_some_and(|source| source.same_row(expected)),
+            None => self.can_sort(&menu.row) && self.row_is_action_target(&menu.row),
+        }
     }
 
     pub(crate) fn row_menu_open(&self) -> bool { self.row_menu.is_some() }
@@ -232,7 +250,10 @@ impl SidebarView {
             return None;
         }
         let menu = self.row_menu.as_mut()?;
-        let Row::Session { name, .. } = &menu.row else { return None; };
+        let name = match &menu.row {
+            Row::Session { name, .. } => name.clone(),
+            Row::Group { name, .. } => gpui::SharedString::from(name.to_string()),
+        };
         let left = popup_axis(menu.anchor.x, width, size.width);
         let top = popup_axis(menu.anchor.y, height, size.height);
         let forced = self.forced_colors;
@@ -240,7 +261,7 @@ impl SidebarView {
         let identity = menu.items[0].focus.clone();
         let outside_owner = identity.clone();
         let bounds = Bounds::new(point(left, top), gpui::size(width, height));
-        let popup = Self::row_menu_frame(name, bounds, forced, glass).text_color(ink)
+        let popup = Self::row_menu_frame(&name, bounds, forced, glass).text_color(ink)
             .on_mouse_down_out(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                 if this.row_menu.as_ref().is_some_and(|menu| menu.items[0].focus == outside_owner) {
                     this.dismiss_row_menu(window, cx);
@@ -261,12 +282,15 @@ impl SidebarView {
                 .tab_stop(false).role(Role::MenuItem).accessibility_label(label)
                 .h(item_height).flex_none().w_full().px(px(7.)).rounded(px(5.)).border_0()
                 .justify_start().text_size(px(14.)).text_color(ink).cursor_pointer()
-                .bg(rgba((if forced { 0xffffff00 } else { 0xe8ded400 }) | (gain * if forced { 84. } else { 44. }).round() as u32))
-                .focus_visible(|style| style.underline()).child(label)
+                .when(forced, |b| b.bg(rgba(0xffffff00 | (gain * 84.).round() as u32)))
+                .when(!forced && self.reduced && gain > 0., |b| b.underline())
+                .when(!forced && !self.reduced && gain > 0., |b| b.relative()
+                    .child(crate::controls::content_glass::popup_button(5., gain)))
+                .focus_visible(|style| style.underline()).child(label).map(crate::p4_models::panel_style::Projected)
                 .on_hover(cx.listener(move |this, over: &bool, window, cx| {
                     let Some(menu) = this.row_menu.as_mut().filter(|menu| menu.items[0].focus == hover_owner) else { return; };
                     this.now = this.clock.advance(this.started.elapsed(), this.running);
-                    let duration = if this.reduced || this.forced_colors { 0. } else if *over { 0.16 } else { 0.22 };
+                    let duration = if this.reduced || this.forced_colors { 0. } else if *over { 0.16 } else { 0.085 };
                     menu.items[index].hover.retarget(this.now, if *over { 1. } else { 0. }, duration);
                     cx.notify(); window.refresh();
                 }))

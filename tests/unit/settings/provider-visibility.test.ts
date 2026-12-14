@@ -16,6 +16,17 @@ async function fixture(): Promise<{ root: string; path: string; store: ProviderV
   return { root, path, store: new ProviderVisibilityStore(path) }
 }
 
+it('commits a catalog preset once, preserving hidden providers outside the snapshot', async () => {
+  const { store, path } = await fixture()
+  await store.setEnabled('elsewhere', false)
+  const before = store.getRevision()
+  await store.setEnabledMany(new Map([['a', false], ['b', false], ['c', true]]))
+  expect(store.getRevision()).toBe(before + 1)
+  expect(JSON.parse(await readFile(path, 'utf8')).disabledProviderIds).toEqual(['a', 'b', 'elsewhere'])
+  await store.setEnabledMany(new Map([['a', false], ['b', false]]))
+  expect(store.getRevision()).toBe(before + 1)
+})
+
 it('serializes loads and defaults to visible without saving a missing file', async () => {
   const { root, store } = await fixture()
   await Promise.all([store.load(), store.load()])

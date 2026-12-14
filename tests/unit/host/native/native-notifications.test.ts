@@ -30,7 +30,7 @@ describe('NativeNotificationService (injected shared runner only)', () => {
     const spec = run.mock.calls[0][1]
     expect(spec).toMatchObject({ executable: 'notify-send', cwd: '/', inheritEnv: false, captureOutput: false,
       env: { PATH: '/desktop/bin', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/desktop/bus' } })
-    expect(spec.args.slice(0, 3)).toEqual(['--app-name=Pion', '--', 'Pion · 输出完成'])
+    expect(spec.args.slice(0, 3)).toEqual(['--app-name=Oneiron', '--', 'Oneiron · 输出完成'])
     expect(spec.args[3]).toContain('&lt;b&gt;A&amp;B&lt;/b&gt;')
     expect(spec.args[3]).not.toContain('<a')
     expect(service.snapshot()).toMatchObject({ pending: 0, closeUnknown: false, lastDelivery: 'submitted' })

@@ -17,7 +17,7 @@ pub(super) const HOTKEYS: &str = concat!(
     "Esc：关闭斜杠菜单\n",
     "输入法组合期间保留输入，不发送或执行命令。\n\n",
     "工作区\n",
-    "Ctrl+Tab：切换 Bot / 普通会话视图\n",
+    "Ctrl+Tab：切换智能体 / 普通会话视图\n",
     "Ctrl+1–9：在页签快捷键生效时切换到对应位置\n",
     "Ctrl+Shift+F9：请求最小化窗口\n",
     "Ctrl+Shift+F10：请求切换窗口最大化\n",
@@ -109,8 +109,8 @@ pub(crate) fn diagnostics_text(payload: &Value) -> Option<String> {
     if truncated { text.push_str("\n已截断：仅读取输出尾部，最多显示最近 6 条匹配。"); }
     for entry in entries {
         let excerpt = match entry.as_str()? {
-            "startup" => "[pion runtime] Startup failed: …　启动失败；检查 SDK 构件与运行时配置。",
-            "cleanup" => "[pion runtime] Runtime cleanup failed.　收尾失败；先确认原操作结束。",
+            "startup" => "[oneiron runtime] Startup failed: …　启动失败；检查 SDK 构件与运行时配置。",
+            "cleanup" => "[oneiron runtime] Runtime cleanup failed.　收尾失败；先确认原操作结束。",
             "missingModule" => "Error [ERR_MODULE_NOT_FOUND]: …　模块加载；检查依赖与运行时入口。",
             "network" => "Error: connect ECONNREFUSED …　连接被拒；检查目标服务或代理。",
             "address" => "Error: getaddrinfo ENOTFOUND …　地址解析；检查 DNS 与服务配置。",
@@ -118,7 +118,7 @@ pub(crate) fn diagnostics_text(payload: &Value) -> Option<String> {
         };
         write!(text, "\n• {excerpt}").ok()?;
     }
-    text.push_str("\n\n最近会话操作异常（Pion 宿主，当前选择，UTC）：");
+    text.push_str("\n\n最近会话操作异常（Oneiron 宿主，当前选择，UTC）：");
     if recent.is_empty() { text.push_str("暂无记录"); }
     for event in recent {
         if !exact(event, &["operation", "outcome", "category", "at"]) { return None; }

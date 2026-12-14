@@ -50,7 +50,7 @@ fn manual_palette_wins_and_old_ticket_cannot_consume_new_restore() {
     assert_eq!(NativePalette::from_theme_id("tidal"), None);
     assert_eq!(NativePalette::from_theme_id("pearl"), None);
     assert_eq!(NativePalette::from_theme_id("division-dark").unwrap().colors().accent, 0xff7a1a);
-    assert!(NativePalette::from_theme_id("plain-light").unwrap().is_light());
+    assert_eq!(NativePalette::from_theme_id("plain-light"), Some(NativePalette::DivisionDark));
 }
 #[test]
 fn read_retry_requires_explicit_intent_and_actual_slot_completion() {
@@ -71,7 +71,7 @@ fn preview_density_uses_only_existing_metadata() {
 fn absent_snapshot_keeps_live_palette_and_panel_state() {
     let m = Metadata::parse(&metadata("absent")).unwrap();
     assert!(!m.ready); assert_eq!(m.palette(), None);
-    let palette = NativePalette::Pearl; let sidebar = true; let chat = false;
+    let palette = NativePalette::DivisionDark; let sidebar = true; let chat = false;
     // Same ready gate as Root adoption: absent is metadata-only, without default writes.
     let next = if m.ready { (m.palette().unwrap_or(palette), m.visibility.projects.unwrap_or(sidebar), m.visibility.chat.unwrap_or(chat)) }
         else { (palette, sidebar, chat) };

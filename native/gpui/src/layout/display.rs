@@ -89,7 +89,7 @@ impl Metadata {
         if !optional_keys(p, &["showDuration", "showCost", "historyNavGap", "historyNavMaxVisible", "sessionPreviewDensity"]) { return Err("display preferences"); }
         let preferences = Preferences {
             show_duration: boolean(p, "showDuration")?, show_cost: boolean(p, "showCost")?,
-            history_nav_gap: p.get("historyNavGap").map(|v| v.as_f64().filter(|n| n.is_finite() && (2.0..=16.0).contains(n)).ok_or("display gap")).transpose()?,
+            history_nav_gap: p.get("historyNavGap").map(|v| v.as_f64().filter(|n| n.is_finite() && (1.0..=16.0).contains(n)).ok_or("display gap")).transpose()?,
             history_nav_max_visible: p.get("historyNavMaxVisible").map(|v| count(v).and_then(|n| if (8..=120).contains(&n) { Ok(n) } else { Err("display navigation count") })).transpose()?,
             session_preview_density: p.get("sessionPreviewDensity").map(|v| v.as_str().filter(|s| matches!(*s, "compact" | "comfortable" | "detailed")).map(str::to_owned).ok_or("display density")).transpose()?,
         };

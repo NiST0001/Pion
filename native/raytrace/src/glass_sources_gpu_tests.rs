@@ -28,6 +28,9 @@ fn setup(r: &mut Renderer) {
 // Load plus a physical scissor deliberately preserves the other two sources.
 // Whole-target clears would hide an ordering/copy regression in overlapping crops.
 fn ink_pipeline(r: &Renderer, color: [f32; 3]) -> wgpu::RenderPipeline {
+    source_pipeline(r, &format!("vec4f({}, {}, {}, 1.)", color[0], color[1], color[2]))
+}
+fn source_pipeline(r: &Renderer, color: &str) -> wgpu::RenderPipeline {
     let shader = r.device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("independent glass source ink"),
         source: wgpu::ShaderSource::Wgsl(format!(r#"
@@ -35,8 +38,8 @@ fn ink_pipeline(r: &Renderer, color: [f32; 3]) -> wgpu::RenderPipeline {
     let p = array<vec2f, 3>(vec2f(-1., -1.), vec2f(3., -1.), vec2f(-1., 3.));
     return vec4f(p[i], 0., 1.);
 }}
-@fragment fn fs() -> @location(0) vec4f {{ return vec4f({}, {}, {}, 1.); }}
-"#, color[0], color[1], color[2]).into()),
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {{ return {color}; }}
+"#).into()),
     });
     r.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("scissored source ink"), layout: None,
@@ -159,6 +162,61 @@ fn wall_frost_witness(r: &Renderer, expected: [f32; 4]) {
 
 #[test]
 #[ignore = "explicit offscreen hardware Vulkan three-source regression"]
+fn model_card_frost_covers_replayed_image_and_retires_sharp_ink() {
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    r.set_glass_panels(None, Some(slab(8., 0., 112., 18.))).unwrap();
+    r.set_svg_dot_background(W, H, &media_at(W, H, |_, _| [0, 0, 0, 255]), crate::dot_matrix::DotAnimation::Dawn).unwrap();
+    let probe = Probe::new(&r);
+    let stripes = source_pipeline(&r, "vec4f(vec3f(f32((u32(p.x) / 4u) % 2u)), 1.)");
+    let inks = [stripes, ink_pipeline(&r, [0.; 3]), ink_pipeline(&r, [0.; 3])];
+    let card = ChatGlassSurface { surface: slab(31., 32., 66., 52.), clip: [31., 32., 97., 84.] };
+    let pose = crate::glass_surface::GlassPose::new([0.; 2], 0., true).selection_card();
+    r.set_posed_layout_glass(&[], &[], &[(card, 0.36, false)], &[], &[], &[(card, pose)]).unwrap();
+    let raw = source_draw(&mut r, &probe, None, &inks);
+    for x in 45..85 {
+        assert_eq!(pixel(&raw, 0, x, 56)[3], 3100. + 4. / 256.);
+        let rgb = pixel(&raw, 1, x, 56);
+        assert!((rgb[0] - rgb[1]).abs() < 0.002 && (0.40..0.60).contains(&rgb[0]), "{rgb:?}");
+    }
+    assert_eq!(pixel(&raw, 0, 20, 56)[3], 3000. + 4. / 256.);
+    let outside = |x| pixel(&raw, 1, x, 56)[0];
+    assert!(outside(22) - outside(26) > 0.8, "outside stripes: {} {}", outside(22), outside(26));
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit offscreen hardware Vulkan popup stack regression"]
+fn tooltip_preserves_full_panel_frost_and_sharp_ink_removal() {
+    use crate::glass_surface::GlassPose;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    r.set_glass_panels(None, Some(slab(8., 0., 112., 18.))).unwrap();
+    r.set_svg_dot_background(W, H, &media_at(W, H, |_, _| [0, 0, 0, 255]), crate::dot_matrix::DotAnimation::Dawn).unwrap();
+    let probe = Probe::new(&r);
+    let stripes = source_pipeline(&r, "vec4f(vec3f(f32((u32(p.x) / 3u) % 2u)), 1.)");
+    let inks = [ink_pipeline(&r, [0.; 3]), ink_pipeline(&r, [0.; 3]), stripes];
+    let panel = ChatGlassSurface { surface: slab(64., 28., 48., 46.), clip: [64., 28., 112., 74.] };
+    let tip = ChatGlassSurface { surface: slab(72., 34., 32., 14.), ..panel };
+    for pose in [GlassPose::default().selection_card(), GlassPose::default().context_menu()] {
+        r.set_posed_layout_glass(&[], &[], &[(tip, 0.68, false), (panel, 0.62, false)],
+            &[], &[], &[(panel, pose)]).unwrap();
+        let owner = r.foreground_transcript_owner(2).unwrap();
+        let raw = source_draw(&mut r, &probe, Some(owner), &inks);
+        assert_eq!(pixel(&raw, 0, 86, 40)[3], 3100. + 104. / 256.);
+        for x in 80..98 {
+            assert_eq!(pixel(&raw, 0, x, 57)[3], owner as f32 + 104. / 256.);
+            let gray = pixel(&raw, 1, x, 57)[0];
+            assert!((0.21..0.68).contains(&gray), "sharp stripe at {x}: {gray}");
+        }
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit offscreen hardware Vulkan three-source regression"]
 fn glass_sources_overlap_preserves_composer_popup_topbar_and_retirement() {
     let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
         RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
@@ -179,8 +237,12 @@ fn glass_sources_overlap_preserves_composer_popup_topbar_and_retirement() {
         assert!(r.admits_glass_sources(Some(LOWER), Some(BAR), Some((POPUP, owner))));
         let all = source_draw(&mut r, &probe, Some(owner), &inks);
         let accepted_crop=r.frame.transcript.as_ref().unwrap().crop.clone();
+        let binding = r.frame.transcript.as_ref().unwrap().optical_binding().clone();
+        let input = r.frame.layered.as_ref().unwrap().input.clone();
         let repeated=source_draw(&mut r,&probe,Some(owner),&inks);
         assert_eq!(all,repeated,"same-frame source repaint must retain every optical plane");
+        assert_eq!(&binding, r.frame.transcript.as_ref().unwrap().optical_binding());
+        assert_eq!(input, r.frame.layered.as_ref().unwrap().input);
         assert_eq!(accepted_crop,r.frame.transcript.as_ref().unwrap().crop,
             "same-size admitted source must reuse its allocation");
         assert_eq!(r.frame.transcript.as_ref().unwrap().frost_layers(), if blur > 0. { 3 } else { 0 });

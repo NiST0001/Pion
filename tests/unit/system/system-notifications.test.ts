@@ -32,7 +32,7 @@ describe('system notification formatting', () => {
     const second = formatSessionCompletionNotification({
       cwd: '/home/user/project', sessionName: '整理文档', sessionId: 'abcdefgh-other', summary: '文档已更新'
     })
-    expect(first.title).toBe('Pion · 输出完成')
+    expect(first.title).toBe('Oneiron · 输出完成')
     expect(first.body).toContain('项目/工作树：feature-a\n会话：修复导航\nSDK短ID：12345678')
     expect(first.body).toContain('回复摘要：完成导航修复\n本轮耗时：1小时1分1秒\n本轮工具调用：4次')
     expect(first.body).not.toContain('filename.jsonl')
@@ -95,12 +95,12 @@ describe('system notification formatting', () => {
       risks: ['outside-workspace', 'sensitive-path', 'destructive-command'], subagent: true
     })
     const notice = formatToolPermissionNotification(request, { sessionName: '检查发布', sessionId: 'real-sdk-id' })
-    expect(notice.title).toBe('Pion · 需要批准')
+    expect(notice.title).toBe('Oneiron · 需要批准')
     expect(notice.body).toContain('项目/工作树：project\n会话：检查发布\nSDK短ID：real-sdk')
     expect(notice.body).toContain('工具：bash\n类别：执行命令\n风险：项目目录外、敏感路径、高风险命令\n来源：子代理')
     expect(notice.body).toContain('请求摘要：执行项目命令\n本地到期：14:05:09')
     expect(notice.body).not.toMatch(/PRIVATE_DETAIL|raw args|secret|private\/sessions|会话文件|锁屏|敏感信息/)
-    expect(notice.body.endsWith('点击返回 Pion 确认')).toBe(true)
+    expect(notice.body.endsWith('点击返回 Oneiron 确认')).toBe(true)
     expect(Object.keys(notice).sort()).toEqual(['body', 'title'])
 
     const plain = formatToolPermissionNotification(permission({ timeoutAt: NaN, summary: '' }))
@@ -137,6 +137,6 @@ describe('system notification formatting', () => {
     expect(maximal.body).toContain('类别：读取文件、写入文件、执行命令、网络访问、外部工具')
     expect(maximal.body).toContain('本地到期：14:05:09')
     expect(maximal.body).not.toMatch(/锁屏|敏感信息/)
-    expect(maximal.body.endsWith('点击返回 Pion 确认')).toBe(true)
+    expect(maximal.body.endsWith('点击返回 Oneiron 确认')).toBe(true)
   })
 })

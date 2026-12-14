@@ -159,7 +159,7 @@ impl UiLight {
         let height = available_height.min(Self::TOPBAR_TAB_HEIGHT).min(bottom_width * 0.25);
         if !(height > 0.0 && lower - height < lower) { return None; }
         Some(Self {
-            id: Self::TOPBAR_TAB_ID, center: [x, lower - height * 0.5], viewport, color: UI_BLUE, power: 1.87,
+            id: Self::TOPBAR_TAB_ID, center: [x, lower - height * 0.5], viewport, color: UI_BLUE, power: 7.48,
             shape: UiLightShape::RoundedTrapezoid { top_width: 0.60 * bottom_width, bottom_width, height,
                 radius: Self::TOPBAR_TAB_CORNER_RADIUS },
         })
@@ -903,7 +903,7 @@ mod tests {
     fn topbar_trapezoid_packs_world_bounds_and_keeps_light_abi() {
         let mut tab = UiLight::topbar_tab(200.0, [0.0, 91.0], [800.0, 800.0], 88.0).unwrap();
         assert_eq!(tab.id, 9000);
-        assert_eq!(tab.power, 1.87);
+        assert_eq!(tab.power, 7.48);
         assert_eq!(tab.trapezoid_corners().unwrap(), [[176.0,85.5], [224.0,85.5], [240.0,91.0], [160.0,91.0]]);
         let gpu = tab.gpu().unwrap();
         assert_eq!(std::mem::size_of::<GpuUiLight>(), 64);
@@ -924,7 +924,7 @@ mod tests {
         assert_eq!(sharp.trapezoid_corner_radius(), 0.0);
         assert_eq!(sharp.gpu().unwrap().position, [x, y, b, 0.08]);
         assert_eq!(sharp.gpu().unwrap().shape, [3.0, 0.03, 0.0034375, 0.00125]);
-        assert_eq!(gpu.color, [0.30, 0.80, 1.0, 1.87]);
+        assert_eq!(gpu.color, [0.30, 0.80, 1.0, 7.48]);
         for (top_width, bottom_width, height) in [(0.0,80.0,2.0), (80.0,48.0,2.0), (48.0,80.0,0.0), (48.0,f32::INFINITY,2.0)] {
             tab.shape = UiLightShape::Trapezoid { top_width, bottom_width, height };
             assert!(tab.gpu().is_err());

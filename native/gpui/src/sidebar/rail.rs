@@ -317,7 +317,7 @@ mod tests {
                 assert_eq!(mark.color, expected, "mark {}", BOTS[i].key);
                 assert_eq!(link.color, expected, "outgoing light {}", link.id);
                 if weight == 1.0 {
-                    assert_eq!(mark.power, 1.87);
+                    assert_eq!(mark.power, 7.48);
                 }
             }
         }

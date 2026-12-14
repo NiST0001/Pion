@@ -160,6 +160,7 @@ pub struct LiveProjection {
 struct Execution {
     name: String,
     ended: bool,
+    updates: usize,
     is_error: Option<bool>,
     summary: Option<String>,
     truncated: bool,
@@ -289,7 +290,11 @@ impl LiveProjection {
                 if receipt.is_error.zip(execution.is_error).is_some_and(|(a, b)| a != b) { return None; }
             } else {
                 call.status = if execution.ended { ToolStatus::from_result(execution.is_error) } else { ToolStatus::Running };
-                call.summary.clone_from(&execution.summary);
+                if !execution.ended && execution.updates > 0 {
+                    call.summary = Some(format!("已收到 {} 次进度更新", execution.updates));
+                } else {
+                    call.summary.clone_from(&execution.summary);
+                }
                 call.summary_truncated = execution.truncated;
             }
         }
@@ -313,13 +318,15 @@ impl LiveProjection {
             return;
         }
         let (summary, truncated) = if ended && !snapshot { tool_detail(event) } else if ended { tool_summary(event) } else { (None, false) };
-        let next = Execution { name: name.to_owned(), ended, is_error, summary, truncated };
+        let next = Execution { name: name.to_owned(), ended, updates: usize::from(!started && !ended), is_error, summary, truncated };
         if let Some(slot) = self.execution.get_mut(id) {
             let Some(prior) = slot else { return; };
             if prior.name != name || (started && !snapshot)
                 || (prior.ended && ended && (prior.is_error.zip(is_error).is_some_and(|(a,b)| a != b)
                     || prior.summary.as_ref().zip(next.summary.as_ref()).is_some_and(|(a,b)| a != b))) {
                 *slot = None;
+            } else if !started && !ended && !snapshot && !prior.ended {
+                prior.updates += 1;
             } else if ended && !prior.ended {
                 *slot = Some(next);
             } else if ended {
@@ -760,6 +767,11 @@ mod tests {
         accept(&mut display, &mut chat, 2, receipt("assistant-sdk", json!({"role":"assistant",
             "content":[{"type":"toolCall","id":"call","name":"write"}]}))).unwrap();
         assert_eq!(chat.entries()[0].id, EntryId::Sdk("assistant-sdk".into()));
+        let execution = |kind| json!({"type":kind,"toolName":"write","toolCallId":"call"});
+        display.observe_execution(&execution("tool_execution_start"), false);
+        display.observe_execution(&execution("tool_execution_update"), false);
+        display.observe_execution(&execution("tool_execution_update"), true);
+        assert_eq!(display.execution["call"].as_ref().unwrap().updates, 1);
         accept(&mut display, &mut chat, 3, json!({"type":"tool_execution_end","toolCallId":"call",
             "result":{"content":[{"type":"text","text":"original error"}]},"isError":true})).unwrap();
         accept(&mut display, &mut chat, 4, json!({"type":"message_end","message":{"role":"toolResult",

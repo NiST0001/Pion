@@ -239,7 +239,7 @@ export class AgentBridge {
     const win = this.win
     if (!win || win.isDestroyed?.() || win.webContents.isDestroyed?.()) return
     try { win.webContents.send(IPC_EVENTS.SubagentSessions, this.visibleSubagentSessions()) }
-    catch (error) { console.warn('[pion] subagent display publication failed:', error) }
+    catch (error) { console.warn('[oneiron] subagent display publication failed:', error) }
   }
 
   private assertSubagentOwner(ownerId: number): void {
@@ -275,7 +275,7 @@ export class AgentBridge {
   private updateSubagentLifetime(update: (store: SubagentSessionStore) => void): void {
     if (!this.subagentSessionStore) return
     try { update(this.subagentSessionStore) }
-    catch (error) { console.warn('[pion] subagent display lifetime publication failed:', error) }
+    catch (error) { console.warn('[oneiron] subagent display lifetime publication failed:', error) }
   }
 
   private markSubagentBackendGone(backend: BackendRecord, exitConfirmed: boolean): void {
@@ -449,7 +449,7 @@ export class AgentBridge {
   private reportToolReceiptArchiveError(): void {
     if (this.toolReceiptArchiveErrorReported) return
     this.toolReceiptArchiveErrorReported = true
-    console.error('[pion] 已完成工具回执索引不可用，当前来源改用内存去重。')
+    console.error('[oneiron] 已完成工具回执索引不可用，当前来源改用内存去重。')
   }
 
   private dispatchLifecycle(backend: BackendRecord): { generation: number; token?: symbol } {
@@ -883,7 +883,7 @@ export class AgentBridge {
     finally { if (state.commandsPromise === pending) state.commandsPromise = undefined }
   }
 
-  async getCapabilitySettings(cwd?: string, assertCurrent: () => void = () => undefined): Promise<CapabilitySettingsSnapshot> {
+  async getCapabilitySettings(cwd?: string, assertCurrent: () => void = () => undefined, preset = false): Promise<CapabilitySettingsSnapshot> {
     const scope = this.captureCapabilitySettings(cwd, assertCurrent)
     const preferences = await scope.store.get()
     scope.assertOwned()
@@ -894,13 +894,13 @@ export class AgentBridge {
     const capabilityEpoch = backendCapability?.epoch
     const resourceGeneration = backendCapability?.resourceGeneration
     const assertRuntime = () => {
-      if (backend && (this.getActiveBackend() !== backend || backend.client !== backendClient || backend.sessionPath !== backendPath
+      if (!preset && backend && (this.getActiveBackend() !== backend || backend.client !== backendClient || backend.sessionPath !== backendPath
         || backend.capability !== backendCapability || backend.capability?.epoch !== capabilityEpoch
         || backend.capability?.resourceGeneration !== resourceGeneration)) throw new Error('能力设置所属运行时已改变')
     }
     let runtimeNotice = backend?.capability?.noticeClient === backendClient ? backend?.capability?.notice : undefined
     let unavailable = false
-    if (backend && backend.cwd === cwd && backend.phase === 'running' && !backend.historyMutation && !backend.historyStopFailed) {
+    if (!preset && backend && backend.cwd === cwd && backend.phase === 'running' && !backend.historyMutation && !backend.historyStopFailed) {
       try {
         await this.readCapabilityCommands(backend)
         runtimeNotice = backend.capability?.noticeClient === backendClient ? backend.capability?.notice : undefined
@@ -919,7 +919,7 @@ export class AgentBridge {
     let resources = await readCapabilityResources({ cwd, projectTrusted: scope.trusted, preferences, runtimeItems })
     scope.assertOwned()
     assertRuntime()
-    if (catalogue && runtimeItems && catalogue.client === backendClient && catalogue.cwd === cwd && catalogue.trust === trust) {
+    if (!preset && catalogue && runtimeItems && catalogue.client === backendClient && catalogue.cwd === cwd && catalogue.trust === trust) {
       if (catalogue.sourceRevision && catalogue.sourceRevision !== resources.catalogueRevision) {
         // Saved preferences are excluded from this source revision. A real
         // package/config/source change retires missing historical slots.
@@ -952,9 +952,12 @@ export class AgentBridge {
     const catalogueRevision = request.catalogueRevision
     const change = structuredClone(request.change)
     const scope = this.captureCapabilitySettings(cwd, assertCurrent)
-    const current = await this.getCapabilitySettings(cwd, scope.assertOwned)
+    // A preset replaces defaults, independent of the registrations being
+    // replaced by the previous preset. Individual switches still require their exact catalogue.
+    const preset = change?.type === 'preset'
+    const current = await this.getCapabilitySettings(cwd, scope.assertOwned, preset)
     scope.assertOwned()
-    if (current.catalogueRevision !== catalogueRevision || current.revision !== expectedRevision) throw new Error('能力目录或设置已变更，请刷新后重试')
+    if ((!preset && current.catalogueRevision !== catalogueRevision) || current.revision !== expectedRevision) throw new Error('能力目录或设置已变更，请刷新后重试')
     const saved = await scope.store.update(expectedRevision, change, current.items, scope.assertOwned)
     scope.assertOwned()
     // Return the committed desired value immediately, not a read that waits on
@@ -1167,14 +1170,15 @@ export class AgentBridge {
       if (before.steeringMode !== after.steeringMode) { await client.setSteeringMode(before.steeringMode); assertOwned() }
       if (before.followUpMode !== after.followUpMode) { await client.setFollowUpMode(before.followUpMode); assertOwned() }
       if (before.autoCompactionEnabled !== after.autoCompactionEnabled) { await client.setAutoCompaction(before.autoCompactionEnabled); assertOwned() }
-      if (!capability.planCommandPath || !capabilityCommandFrom(commands, 'plan', capability.planCommandPath)) throw new Error('Pion 计划模式命令来源未确认')
-      if (await client.prompt(mode === 'plan' ? '/plan start' : '/plan exit') !== 'handled') throw new Error('Pion 模式恢复未被原生命令处理')
+      if (!capability.planCommandPath || !capabilityCommandFrom(commands, 'plan', capability.planCommandPath)) throw new Error('Oneiron 计划模式命令来源未确认')
+      if (await client.prompt(mode === 'plan' ? '/plan start' : '/plan exit') !== 'handled') throw new Error('Oneiron 模式恢复未被原生命令处理')
       assertOwned()
       backend.modePrimed = mode
-      if (!preference && acknowledged.subagentsEnabled) {
+      const restoreSubagents = preference && capabilityEnabled(store.getSnapshot()!, 'tool:pion_subagents', 'subagent')
+      if (restoreSubagents !== acknowledged.subagentsEnabled) {
         // Named native factory source; an arbitrary same-name plugin is not sufficient.
-        if (!capabilityCommandFrom(commands, 'pion-subagents', '<inline:pion-subagents>')) throw new Error('Pion 子代理命令来源未确认')
-        if (await client.prompt('/pion-subagents off') !== 'handled') throw new Error('Pion 子代理偏好未恢复')
+        if (!capabilityCommandFrom(commands, 'pion-subagents', '<inline:pion-subagents>')) throw new Error('Oneiron 子代理命令来源未确认')
+        if (await client.prompt(restoreSubagents ? '/pion-subagents on' : '/pion-subagents off') !== 'handled') throw new Error('Oneiron 子代理偏好未恢复')
         assertOwned()
       }
       backend.subagentsEnabled = preference // Effective global off is NOT the user's session preference.
@@ -1214,7 +1218,7 @@ export class AgentBridge {
         assertPreferenceOwned()
         this.setCapabilityPreferenceError(backend)
       } catch (error) {
-        console.warn('[pion] capability applied; session model preference save failed:', error)
+        console.warn('[oneiron] capability applied; session model preference save failed:', error)
         try { assertPreferenceOwned() } catch { return }
         this.setCapabilityPreferenceError(backend, '能力已应用；会话模型偏好保存失败，可重新选择当前模型重试。')
       }
@@ -1283,7 +1287,7 @@ export class AgentBridge {
   /** Compatibility accessor for methods that operate on the selected session. */
   private get client(): RpcClient | null {
     const backend = this.getActiveBackend()
-    if (backend?.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
+    if (backend?.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
     if (backend?.capability?.applyPromise) throw new Error('能力开关应用中')
     return backend?.client ?? null
   }
@@ -1492,7 +1496,7 @@ export class AgentBridge {
       try {
         listener(request, context)
       } catch (error) {
-        console.error('[pion] tool permission notification listener failed:', error)
+        console.error('[oneiron] tool permission notification listener failed:', error)
       }
     }
   }
@@ -1864,7 +1868,7 @@ export class AgentBridge {
     if (request.title === RUN_CHECKPOINT_MARKER) {
       void this.ensureRunCheckpoint(backend)
         .catch((error: unknown) => {
-          console.error('[pion] lazy checkpoint failed:', error)
+          console.error('[oneiron] lazy checkpoint failed:', error)
         })
         .finally(() => {
           if (this.pendingScopeOwned(scope, backend)) {
@@ -1923,7 +1927,7 @@ export class AgentBridge {
       this.notifyToolPermissionRequested(permissionRequest)
       this.pushToolPermissionRequests()
     } catch (error) {
-      console.error('[pion] invalid tool permission request:', error)
+      console.error('[oneiron] invalid tool permission request:', error)
       this.interruptOwnedTurn(backend, scope.runId)
       this.respondToExtensionUi(backend.client, request.id, { value: 'deny' })
     }
@@ -1951,11 +1955,11 @@ export class AgentBridge {
     const scope = this.capturePendingScope(backend)
     const cancelInvalidRequest = (message: string): true => {
       this.interruptOwnedTurn(backend, scope.runId)
-      console.error(`[pion] invalid extension UI request: ${message}`)
+      console.error(`[oneiron] invalid extension UI request: ${message}`)
       try {
         this.respondToExtensionUi(backend.client, source.id as string, { cancelled: true })
       } catch (error) {
-        console.error('[pion] failed to cancel invalid extension UI request:', error)
+        console.error('[oneiron] failed to cancel invalid extension UI request:', error)
       }
       return true
     }
@@ -2009,7 +2013,7 @@ export class AgentBridge {
       try {
         this.respondToExtensionUi(pending.scope!.client, pending.extensionRequestId, { cancelled: true })
       } catch (error) {
-        console.error('[pion] failed to time out extension UI request:', error)
+        console.error('[oneiron] failed to time out extension UI request:', error)
       }
       this.clearExtensionUiRequest(id)
     }, timeoutMs)
@@ -2493,14 +2497,14 @@ export class AgentBridge {
         const ownCompletion = refreshPromise.then(
           () => undefined,
           (error) => {
-            console.error('[pion] run checkpoint refresh failed:', error)
+            console.error('[oneiron] run checkpoint refresh failed:', error)
           }
         ).then(async () => {
           for (const listener of this.runCompletedListeners) {
             try {
               await listener(completed)
             } catch (error) {
-              console.error('[pion] run completion listener failed:', error)
+              console.error('[oneiron] run completion listener failed:', error)
             }
           }
         })
@@ -2707,7 +2711,7 @@ export class AgentBridge {
     const target = resolve(targetCwd)
     const fromCwd = this.activeCwd
     const backend = this.getActiveBackend()
-    if (backend?.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
+    if (backend?.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
     if (!fromCwd || resolve(fromCwd) === target) return this.activeSessionPath ?? null
     const generation = this.sessionSelectionGeneration
     const key = this.activeKey
@@ -2726,7 +2730,7 @@ export class AgentBridge {
     let sourceRemoved = false
     let usageWarning: string | undefined
     const reportUsageError = (error: unknown) => {
-      console.warn('[pion] usage capture:', error)
+      console.warn('[oneiron] usage capture:', error)
       usageWarning = '用量采集失败；迁移继续，原账本保留。'
     }
     try {
@@ -3381,6 +3385,21 @@ export class AgentBridge {
   }
 
   /** Local queue mutations never start a backend or interpret a stale row index. */
+  async moveQueuedMessage(
+    request: import('../../shared/types').QueuedMessageEditRequest, toRunId: string, ownerId: number
+  ): Promise<void> {
+    const { backend, items, index } = this.queuedMessageTarget(request, ownerId)
+    const { index: destination } = this.queuedMessageTarget({ ...request, runId: toRunId }, ownerId)
+    if (index === destination) return
+    const [item] = items.splice(index, 1)
+    items.splice(destination, 0, item)
+    // Keep non-local SDK slots in place while moving the original queued records.
+    const ids = new Set(items.map(row => row.runId))
+    let i = 0
+    backend.pendingRunIds = backend.pendingRunIds.map(id => ids.has(id) ? items[i++].runId : id)
+    this.pushQueueSnapshot(backend)
+  }
+
   async removeQueuedMessage(
     request: import('../../shared/types').QueuedMessageEditRequest, ownerId: number
   ): Promise<void> {
@@ -3614,7 +3633,7 @@ export class AgentBridge {
           try {
             listener(notice, assertSource)
           } catch (error) {
-            console.error('[pion] session completion listener failed:', error)
+            console.error('[oneiron] session completion listener failed:', error)
           }
         }
       }
@@ -3695,7 +3714,7 @@ export class AgentBridge {
         // different project or session is selected. A first prompt can also
         // create the session file needed by the sidebar running indicator.
         void this.syncBackendSession(backend).catch((error) => {
-          console.warn('[pion] session publication failed:', error)
+          console.warn('[oneiron] session publication failed:', error)
         })
       }
       if (sdkUserLifecycle) return
@@ -3968,7 +3987,7 @@ export class AgentBridge {
         }
         backend.startupProcess = undefined
         backend.phase = 'running'
-        console.log('[pion] agent subprocess running, session:', sessionPath ?? key)
+        console.log('[oneiron] agent subprocess running, session:', sessionPath ?? key)
         if (this.activeKey === key) this.setActiveBackendStatus()
         void this.pushSessionInfo()
         // The exact saved route was verified before native resume. Warming its
@@ -4069,7 +4088,7 @@ export class AgentBridge {
       if (!backend.historyStopFailed && this.activeKey === backend.key) this.setActiveBackendStatus()
     }
     this.assertHistoryAvailable()
-    if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
+    if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
     return backend
   }
 
@@ -4091,7 +4110,7 @@ export class AgentBridge {
         // Discovery is a secondary projection: an SDK append can invalidate its
         // snapshot after prompt acceptance. Keep the last published rows and
         // retry only on a later event, without changing the dispatch receipt.
-        console.warn('[pion] session publication failed:', error)
+        console.warn('[oneiron] session publication failed:', error)
         return
       }
       // Pi can allocate a path before it writes the JSONL. Retry on subsequent
@@ -4191,7 +4210,7 @@ export class AgentBridge {
     const current = this.backendPool.get(backend.key)
     if (current !== backend) return
     for (const clear of [() => this.clearBackendToolPermissionRequests(backend.key), () => this.clearBackendExtensionUiRequests(backend.key)]) {
-      try { clear() } catch (error) { console.warn('[pion] stopped backend display cleanup failed:', error) }
+      try { clear() } catch (error) { console.warn('[oneiron] stopped backend display cleanup failed:', error) }
     }
     this.backendPool.delete(backend.key)
     for (const [path, key] of this.backendKeysBySessionPath) {
@@ -4215,7 +4234,7 @@ export class AgentBridge {
     try {
       if (recoverStatus) this.setStatus({ phase: 'ready', cwd: recovery.cwd, error: undefined })
       this.pushRunningSessionPaths()
-    } catch (error) { console.warn('[pion] stopped backend status publication failed:', error) }
+    } catch (error) { console.warn('[oneiron] stopped backend status publication failed:', error) }
   }
 
   private pendingWriterOperations(backend: BackendRecord): Promise<unknown>[] {
@@ -4303,7 +4322,7 @@ export class AgentBridge {
       // Persistence and process stop proceed together. Each backend waits only
       // for its own initialization/replacement, never another session's work.
       const interruption = Promise.resolve().then(() => this.interruptBackendRuns(
-        backend, 'Pion 已退出；本轮及未发送的排队消息都未自动重放。'))
+        backend, 'Oneiron 已退出；本轮及未发送的排队消息都未自动重放。'))
       const exit = (async () => {
         collect(await Promise.allSettled([preflightStops.get(backend), backend.startPromise, backend.capability?.applyPromise]))
         await this.stopBackendWriter(backend, this.runtimeFactory?.didNotSpawn?.(backend.client) !== true)
@@ -4605,7 +4624,7 @@ export class AgentBridge {
       const commands = await this.readCapabilityCommands(backend)
       signal?.throwIfAborted()
       this.assertDispatchLease(lease)
-      if (!backend.capability.planCommandPath || !capabilityCommandFrom(commands, 'plan', backend.capability.planCommandPath)) throw new Error('Pion 计划模式命令来源未确认，未发送命令')
+      if (!backend.capability.planCommandPath || !capabilityCommandFrom(commands, 'plan', backend.capability.planCommandPath)) throw new Error('Oneiron 计划模式命令来源未确认，未发送命令')
       if (recheckState) await recheckState()
     }
     await this.capabilityControl(backend, () => backend.client.prompt(desired === 'plan' ? '/plan start' : '/plan exit'), signal, beforeInvoke)
@@ -4916,7 +4935,7 @@ export class AgentBridge {
       })
     } catch (error) {
       // Fork/copy success must not depend on shell metadata persistence.
-      console.warn('[pion] unable to remember forked session model:', error)
+      console.warn('[oneiron] unable to remember forked session model:', error)
     }
   }
 
@@ -4974,7 +4993,7 @@ export class AgentBridge {
       for (const backend of this.backendPool.values()) {
         if (resolve(backend.cwd) !== target) continue
         if (backend.historyStopFailed) {
-          throw new Error('旧Agent退出未确认，请重启Pion后再删除')
+          throw new Error('旧Agent退出未确认，请重启Oneiron后再删除')
         }
         if (backend.phase === 'starting' || (backend.busy && !reserved.has(backend))
           || backend.compacting || backend.awaitingRetry || backend.activeRunId
@@ -5243,7 +5262,7 @@ export class AgentBridge {
         hooks.assertCurrent()
       }
       await this.usageLedger.captureSession(source).catch(error => {
-        console.warn('[pion] usage capture:', error)
+        console.warn('[oneiron] usage capture:', error)
         hooks.warning?.('用量采集失败，本次操作继续；原账本保留。')
       })
       await sourceCurrent()
@@ -5287,7 +5306,7 @@ export class AgentBridge {
           || stamp(await resources.stage.stat()) !== publishedStamp || stamp(await stat(targetPath)) !== publishedStamp) throw new Error('Published native session changed')
         // Keep this exact verified destination FD through ledger and preferences.
         await this.usageLedger.captureSession(targetPath).catch(error => {
-          console.warn('[pion] usage capture:', error)
+          console.warn('[oneiron] usage capture:', error)
           hooks.warning?.('目标用量采集失败，本次操作继续；原账本保留。')
         })
         await sourceCurrent()
@@ -5430,7 +5449,7 @@ export class AgentBridge {
 
       if (nativeIntent) {
         await this.usageLedger?.captureSession(target).catch(error => {
-          console.warn('[pion] usage capture:', error)
+          console.warn('[oneiron] usage capture:', error)
         })
         assertOwner()
       }
@@ -5473,7 +5492,7 @@ export class AgentBridge {
         this.pushRunningSessionPaths()
         if (!nativeIntent) await this.refresh()
       } catch (error) {
-        console.warn('[pion] reverted history refresh failed:', error)
+        console.warn('[oneiron] reverted history refresh failed:', error)
       }
       return result
     } catch (error) {
@@ -5643,7 +5662,7 @@ export class AgentBridge {
     this.assertHistoryAvailable()
     const backend = this.backendPool.get(key)
     if (!backend) return
-    if (backend.historyStopFailed) throw new Error('旧 Agent 退出状态未知，请重启 Pion 后再操作此会话')
+    if (backend.historyStopFailed) throw new Error('旧 Agent 退出状态未知，请重启 Oneiron 后再操作此会话')
     if (backend.capability?.applyPromise) throw new Error('能力应用仍在收尾，未停止或重启后端')
     backend.historyMutation = true
 
@@ -5686,7 +5705,7 @@ export class AgentBridge {
     await this.stopBackend(backendKey)
 
     await this.usageLedger?.captureSession(target).catch(error => {
-      console.warn('[pion] usage capture:', error)
+      console.warn('[oneiron] usage capture:', error)
       usageWarning = '用量采集失败；会话已按明确操作删除，原账本保留。'
     })
     if (this.backendPool.getStart?.(target) || this.backendKeysBySessionPath.has(target)
@@ -5904,7 +5923,7 @@ export class AgentBridge {
     if (typeof enabled !== 'boolean' || typeof sessionId !== 'string' || !sessionId) throw new Error('子代理开关参数无效')
     const backend = this.getActiveBackend()
     if (!backend) throw new Error('会话尚未就绪')
-    if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
+    if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
     if (backend.subagentsModePending) throw new Error('子代理开关正在切换')
     backend.subagentsModePending = true
     try {
@@ -5952,7 +5971,7 @@ export class AgentBridge {
       this.desiredModes.set(key, mode)
       return
     }
-    if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
+    if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
     await backend.startPromise
     nativeGuard?.assertIdle()
     const lease = this.reserveDispatch(backend)
@@ -5983,7 +6002,7 @@ export class AgentBridge {
       if (nativeGuard && !backend.capability?.planCommandPath) throw new Error('Native plan source unverified')
       if (backend.capability ? !backend.capability.planCommandPath || !capabilityCommandFrom(commands, 'plan', backend.capability.planCommandPath)
         : !commands.some((command) => command.name === 'plan')) {
-        throw new Error('Pion 计划模式未加载')
+        throw new Error('Oneiron 计划模式未加载')
       }
       await this.capabilityControl(backend, () => backend.client.prompt(mode === 'plan' ? '/plan start' : '/plan exit'),
         undefined, nativeGuard ? () => {
@@ -6042,6 +6061,18 @@ export class AgentBridge {
     assertCurrent()
     return { cwd: backend.cwd, sessionPath: target.sessionPath, sessionId: target.sessionId,
       backendId: display.backendId, ...(backend.usageBackendId ? { usageBackendId: backend.usageBackendId } : {}), revision: display.revision }
+  }
+
+  async editNativeTask(target: import('../../shared/desktop-protocol/native-conversation').NativeExistingConversationTarget,
+    backendId: string, task: import('../../shared/desktop-protocol/native-p4-tasks').TaskEdit, assertCurrent: () => void): Promise<void> {
+    assertCurrent()
+    const backend = this.requireNativeActiveBackend(target, backendId)
+    const pipe = this.policyPipes.get(backend.client)
+    if (!pipe) throw new Error('Task extension unavailable')
+    const send = task.action === 'start' ? await this.captureNativeConversationSend(target, assertCurrent) : undefined
+    const message = await pipe.runDesktop({ name: 'task-edit', argument: '', task,
+      sessionId: target.sessionId, sessionPath: target.sessionPath, leafId: null })
+    if (send && message) await send.dispatch('send', message, [], () => {})
   }
 
   /** Only the captured FD3 connection's owned-factory full branch receipt.
@@ -6457,7 +6488,7 @@ export class AgentBridge {
           try { await this.sessionModelPreferences.setSessionModel(path, { provider: choice.provider, modelId: choice.id }, assertLease) }
           catch (error) {
             assertLease()
-            console.warn('[pion] model applied; session model preference save failed:', error)
+            console.warn('[oneiron] model applied; session model preference save failed:', error)
             this.setCapabilityPreferenceError(backend, '模型已应用；会话模型偏好保存失败，可重新选择当前模型重试。')
           }
           assertLease()
@@ -6474,7 +6505,7 @@ export class AgentBridge {
         }
       }
       void pending.then(release, release).catch(() => {
-        console.warn('[pion] native model control follow-up failed')
+        console.warn('[oneiron] native model control follow-up failed')
       })
       return pending
     }
@@ -7092,7 +7123,7 @@ export class AgentBridge {
     if (!sessionPath) {
       const backend = this.getActiveBackend()
       if (!backend) throw new Error('agent 未启动')
-      if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
+      if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
       await backend.startPromise
       this.assertHistoryAvailable()
       this.invalidateNotificationName(backend, true)
@@ -7115,7 +7146,7 @@ export class AgentBridge {
     this.assertHistoryAvailable()
     if (nativeIntent && (!backend || backend !== this.getActiveBackend())) throw new Error('Native session backend unavailable')
     if (backend) {
-      if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Pion 后再使用此会话')
+      if (backend.historyStopFailed) throw new Error('无法确认旧 Agent 已退出，请重启 Oneiron 后再使用此会话')
       await backend.startPromise
       nativeIntent?.assertCurrent()
       this.assertHistoryAvailable()
@@ -7761,7 +7792,7 @@ export class AgentBridge {
       this.win?.webContents.send(SESSIONS_CHANNEL, sessions)
     } catch (error) {
       // Retain the renderer's last known rows; a failed scan is not zero sessions.
-      console.warn('[pion] sidebar session refresh failed:', error)
+      console.warn('[oneiron] sidebar session refresh failed:', error)
     }
   }
 

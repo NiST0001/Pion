@@ -26,10 +26,18 @@ const child: SubagentSessionSnapshot = { id: 'child', backendId: scope.backendId
   cwd: scope.cwd, parentSessionId: scope.sessionId, parentSessionPath: scope.sessionPath, name: 'reader', status: 'completed', revision: 4,
   truncated: false, retentionRemainingMs: 900, rows: [{ id: 'row', kind: 'assistant', text: 'read-only' }] }
 
-describe('native P4 tasks read-only domain', () => {
-  it('has a strict read-only operation and argument allowlist', () => {
+describe('native P4 tasks domain', () => {
+  it('routes explicit edits to the captured backend and preserves reads', async () => {
+    const { domain, ports, context } = setup()
+    ports.editTask = vi.fn(async () => {})
+    const change = { action: 'start', id: 4 }
+    expect(await domain.execute('edit', { backendId: scope.backendId, change }, context)).toEqual({ status: 'applied' })
+    expect(ports.editTask).toHaveBeenCalledWith(context, scope.backendId, change)
+    expect(() => parseNativeP4TaskArgs('edit', { backendId: scope.backendId, change: { action: 'start' } })).toThrow()
+  })
+  it('has a task operation and argument allowlist', () => {
     const { domain } = setup()
-    expect(domain.operations).toEqual(['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'])
+    expect(domain.operations).toEqual(['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'])
     expect(() => parseNativeP4TaskArgs('subagent.stop', {})).toThrow()
     expect(() => parseNativeP4TaskArgs('history.read', {})).toThrow()
     expect(parseNativeP4TaskArgs('snapshot', { prompt: 'x', target: { cwd: '/other' }, sourceRevision: 'foreign' })).toEqual({})
@@ -40,6 +48,18 @@ describe('native P4 tasks read-only domain', () => {
     expect(await domain.execute('snapshot', {}, context)).toMatchObject({ taskState: 'unavailable' })
     ports.readTaskSnapshot = () => ({ scope, tasks: [] })
     expect(await domain.execute('snapshot', {}, context)).toMatchObject({ taskState: 'available', tasks: [] })
+  })
+  it('projects dependency IDs and reasons for both live and historical cards', async () => {
+    const { domain, ports, context } = setup()
+    const live = [{ id: 2, title: 'Ship', status: 'blocked' as const, blockedBy: [1], reason: 'No build' }]
+    const history = [{ ...live[0], status: 'waiting' as const, reason: 'Approval' }]
+    ports.readTaskSnapshot = () => ({ scope, tasks: live })
+    ports.readPersistedTaskDisplay = async () => ({ status: 'persisted-display',
+      target: { ...context.target!, sessionPath: scope.sessionPath, sessionId: scope.sessionId },
+      sourceRevision: `nh1:${'a'.repeat(64)}`, leafId: 'leaf', tasks: history })
+    expect(await domain.execute('snapshot', {}, context)).toMatchObject({
+      tasks: live, persistedDisplay: { tasks: history }
+    })
   })
   it('does no reads for an unverified selection', async () => {
     const { domain, ports, context } = setup()

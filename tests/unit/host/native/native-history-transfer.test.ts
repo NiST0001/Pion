@@ -1,3 +1,4 @@
+import { assistantErrorKind } from '../../../../src/host/native/conversation/assistant-error'
 import { PassThrough } from 'node:stream'
 import * as historyTransfer from '../../../../src/host/native/conversation/history-transfer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -96,6 +97,17 @@ function historyPipe(reader: NativeHistoryReader, onPage?: (page: NativeHistoryP
 }
 
 describe('fixed native history transfer over session.history.page', () => {
+  it.each([
+    ['prompt is too long: 105 tokens > 100 maximum', 'context'],
+    ['429 subscription_sharing_usage_limit_exceeded', 'quota'],
+    ['429 Too Many Requests', 'rate-limit'],
+    ['Provider returned an empty response', 'retryable'],
+    ['stream disconnected before completion', 'interrupted'],
+    ['request timed out', 'timeout']
+  ])('classifies SDK failures: %s', (errorMessage, kind) => {
+    expect(assistantErrorKind({ role: 'assistant', stopReason: 'error', errorMessage })).toBe(kind)
+  })
+
   it('classifies long provider failures while keeping the entire diagnostic private', async () => {
     const failed = row('failure', null, 'assistant', [])
     Object.assign(failed.message, { stopReason: 'error', errorMessage: 'private diagnostic '.repeat(500) + 'HTTP 429' })

@@ -78,13 +78,18 @@ async function llama(session: AgentSession, argument: string): Promise<string> {
 }
 
 /** Called exclusively by the parent over the captured runtime's private pipe. */
-export async function runDesktopCommand(session: AgentSession | undefined, request: DesktopRuntimeRequest): Promise<string> {
+export async function runDesktopCommand(session: AgentSession | undefined, request: DesktopRuntimeRequest,
+  taskEditor?: import('./task-planning').TaskEditor): Promise<string> {
   if (!session || session.sessionId !== request.sessionId || session.sessionFile !== request.sessionPath) {
     throw new Error('Desktop session changed')
   }
   const { name, argument } = request
   const manager = session.sessionManager
   const leaf = manager.getLeafId()
+  if (name === 'task-edit') {
+    if (!taskEditor || !request.task) throw new Error('Task editor unavailable')
+    return taskEditor(request.task, manager)
+  }
   if (name === 'session-leaf') return leaf ?? ''
   if (name === 'image-on-branch') {
     return request.binding && isGeneratedImageOnBranch(manager.getBranch(), request.binding) ? 'present' : 'absent'

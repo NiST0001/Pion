@@ -47,7 +47,7 @@ const filters: NativePluginFilter[] = ['all', 'extension', 'skill', 'theme', 'pr
 function text(value: unknown): value is string {
   return typeof value === 'string'
 }
-/** Strict keys; source identity is validated again at the manager dispatch boundary. */
+/** Required fields; source identity is validated again at the manager dispatch boundary. */
 export function parseNativePluginInput<K extends NativePluginOperation>(operation: K, input: unknown): NativePluginOperations[K] {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('plugins.invalid-input')
   const v = input as Record<string, unknown>

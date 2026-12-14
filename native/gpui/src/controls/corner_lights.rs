@@ -3,7 +3,7 @@
 use gpui::{Bounds, Pixels, Point, Size, point};
 use pion_raytrace_lab::{scene::GLASS_FRONT_Z, ui_material::{UiLight, UiLightShape, corner_light_plane}};
 
-const CORNER_COLOR: [f32; 3] = [1., 0.23, 0.025]; // Linear RGB.
+const CORNER_COLOR: [f32; 3] = [1., 0.14, 0.014]; // Signal orange in linear RGB.
 const CORNER_POWER: f32 = 1.65;
 const CORNER_STROKE: f32 = 1.8;
 

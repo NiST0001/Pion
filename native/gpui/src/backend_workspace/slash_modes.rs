@@ -1,6 +1,6 @@
 //! Shared live mode intents for Composer commands and session controls.
 //! Retiring UI authority never drops a wire flight.
-use super::{App, DraftReceipt, Entity, MainView, OwnerEvent, Selection, Window, Workspace, WorkspaceAction};
+use super::{App, DraftReceipt, Entity, MainView, OwnerEvent, Selection, Window, Workspace};
 use crate::backend_workspace::slash_business::CommandView;
 use gpui::FocusHandle;
 use pion_native_dev::{
@@ -27,14 +27,13 @@ impl Command {
     }
     fn operation(self) -> &'static str { match self.kind { Kind::Plan => "plan.set", Kind::Yolo => "yolo.set", Kind::Subagents => "subagents.set" } }
     fn direct_switch_target(self) -> Option<bool> {
-        if self.kind != Kind::Plan { self.enabled } else { None }
+        if self.kind == Kind::Plan && self.enabled == Some(true) { None } else { self.enabled }
     }
     fn read_target(self, snapshot: &ModeSnapshot) -> (bool, bool) {
         let current = if self.kind == Kind::Yolo { snapshot.yolo }
             else { snapshot.conversation_mode() == Some(ConversationMode::Plan) };
         (current, self.enabled.unwrap_or(!current))
     }
-    fn confirms_plan_exit(self, enabled: bool) -> bool { self.kind == Kind::Plan && !enabled }
     fn args(self, backend_id: &str, enabled: bool) -> serde_json::Value {
         match self.kind {
             Kind::Plan | Kind::Subagents => json!({"expectedBackendId":backend_id,"enabled":enabled}),
@@ -56,17 +55,13 @@ struct Intent {
     backend: (String, u64),
 }
 enum Phase {
-    Read(Option<ModeSnapshot>), // Some: revalidate the exact state shown at confirmation.
-    ReadReady { confirmed: Option<ModeSnapshot>, snapshot: ModeSnapshot, ticket: u64 },
-    ConfirmPlanExit(u64, ModeSnapshot),
+    Read,
+    ReadReady(ModeSnapshot),
     Set(BusinessRequest),
     SetReady,
 }
 impl Phase {
     fn setter_admitted(&self) -> bool { matches!(self, Self::Set(_) | Self::SetReady) }
-    fn confirmation_token(&self) -> Option<u64> {
-        match self { Self::ConfirmPlanExit(token, _) => Some(*token), _ => None }
-    }
 }
 
 fn mode_backend_current(captured: (&str, u64), current: Option<(&str, u64)>, setter_admitted: bool) -> bool {
@@ -98,11 +93,7 @@ impl SlashModes {
         self.state.set_scope(BusinessScope { active: false, ..scope });
         had_intent
     }
-    pub(super) fn actions(&self, actions: &mut Vec<(WorkspaceAction, String)>) {
-        let Some(token) = self.operation.as_ref().and_then(|op| op.phase.confirmation_token()) else { return; };
-        actions.push((WorkspaceAction::ConfirmSlashMode(token), "确认退出计划模式".into()));
-        actions.push((WorkspaceAction::CancelSlashMode(token), "取消模式切换".into()));
-    }
+
 }
 
 impl Workspace {
@@ -167,7 +158,7 @@ impl Workspace {
                 if let Some(enabled) = command.direct_switch_target() {
                     // The existing setter rechecks the exact active backend at dispatch.
                     self.mode_set(intent, enabled);
-                } else { self.mode_read(intent, None); }
+                } else { self.mode_read(intent); }
                 return;
             }
         }
@@ -175,11 +166,11 @@ impl Workspace {
         self.dirty = true;
     }
 
-    fn mode_read(&mut self, intent: Intent, confirmed: Option<ModeSnapshot>) {
+    fn mode_read(&mut self, intent: Intent) {
         self.slash_modes.state.set_scope(intent.scope.clone());
         self.command_notice = None;
         if self.mode_request("mode.get", json!({})).is_some() {
-            self.slash_modes.operation = Some(Operation { intent, phase: Phase::Read(confirmed) });
+            self.slash_modes.operation = Some(Operation { intent, phase: Phase::Read });
         } else { self.slash_modes.fail(intent, "模式读取未提交"); }
         self.dirty = true;
     }
@@ -243,8 +234,7 @@ impl Workspace {
         };
         let ready_to_set = || self.slash_mode_ready(&op.intent.selection, &op.intent.origin);
         let phase_current = match &op.phase {
-            Phase::Read(_) | Phase::ReadReady { .. } => focus_current && ready_to_set(),
-            Phase::ConfirmPlanExit(..) => ready_to_set(),
+            Phase::Read | Phase::ReadReady(_) => focus_current && ready_to_set(),
             // The dispatched setter keeps its actual flight independent of the display.
             Phase::Set(_) | Phase::SetReady => focus_current,
         };
@@ -253,40 +243,13 @@ impl Workspace {
         if !current { self.retire_slash_mode_display(); }
     }
 
-    pub(super) fn slash_mode_action(&mut self, action: WorkspaceAction, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
-        let (confirm, token) = match action {
-            WorkspaceAction::ConfirmSlashMode(token) => (true, token),
-            WorkspaceAction::CancelSlashMode(token) => (false, token),
-            _ => return,
-        };
-        self.recheck_slash_mode(true, content, window, cx);
-        if !matches!(&self.slash_modes.operation, Some(Operation { phase: Phase::ConfirmPlanExit(t, _), .. }) if *t == token) { return; }
-        let Some(Operation { mut intent, phase: Phase::ConfirmPlanExit(_, snapshot) }) = self.slash_modes.operation.take() else { return; };
-        if confirm {
-            if let Origin::Draft { focus, .. } = &mut intent.origin {
-                // The one-shot button will unmount. Only the draft command
-                // hands focus back to its original editor for the reread.
-                if !content.update(cx, |view, cx| view.focus_slash_mode_editor(&intent.selection.route, window, cx)) {
-                    self.command_notice = None;
-                    self.dirty = true;
-                    return;
-                }
-                *focus = window.focused(cx);
-            }
-            self.mode_read(intent, Some(snapshot));
-        } else {
-            self.command_notice = None;
-            self.dirty = true;
-        }
-    }
-
     pub(super) fn slash_mode_event(&mut self, event: &OwnerEvent, allowed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         self.recheck_slash_mode(allowed, content, window, cx);
-        let (reply, ticket) = match event {
+        let reply = match event {
             OwnerEvent::Response(response) => {
                 let Some(reply) = self.slash_modes.state.receive(response) else { return; };
                 self.sync_selection_hold();
-                (reply, response.ticket)
+                reply
             }
             OwnerEvent::Rejected { ticket } if self.slash_modes.flight == Some(*ticket) => {
                 self.slash_modes.state.rejected(*ticket);
@@ -321,8 +284,8 @@ impl Workspace {
             return;
         };
         match phase {
-            Phase::Read(confirmed) => {
-                self.slash_modes.operation = Some(Operation { intent, phase: Phase::ReadReady { confirmed, snapshot, ticket } });
+            Phase::Read => {
+                self.slash_modes.operation = Some(Operation { intent, phase: Phase::ReadReady(snapshot) });
             }
             Phase::Set(request) if confirms_mode(&reply.operation, &request.params["args"], &snapshot) => {
                 self.slash_modes.operation = Some(Operation { intent, phase: Phase::SetReady });
@@ -335,10 +298,10 @@ impl Workspace {
         self.recheck_slash_mode(allowed, content, window, cx);
         // Consume the command draft only after processing the owner's batch:
         // a later lifecycle event may retire the editor source.
-        if !matches!(&self.slash_modes.operation, Some(Operation { phase: Phase::ReadReady { .. } | Phase::SetReady, .. })) { return; }
+        if !matches!(&self.slash_modes.operation, Some(Operation { phase: Phase::ReadReady(_) | Phase::SetReady, .. })) { return; }
         let Some(Operation { intent, phase }) = self.slash_modes.operation.take() else { return; };
-        let (confirmed, snapshot, ticket) = match phase {
-            Phase::ReadReady { confirmed, snapshot, ticket } => (confirmed, snapshot, ticket),
+        let snapshot = match phase {
+            Phase::ReadReady(snapshot) => snapshot,
             Phase::SetReady => {
                 self.finish_slash_mode(intent, content, window, cx);
                 return;
@@ -346,8 +309,7 @@ impl Workspace {
             _ => return,
         };
         let command = intent.command;
-        if confirmed.as_ref().is_some_and(|before| *before != snapshot)
-            || snapshot.conversation_mode() != self.chat.current_mode() {
+        if snapshot.conversation_mode() != self.chat.current_mode() {
             // A changed source retires the intent; it cannot authorize a write.
             self.chat.adopt_mode_snapshot(&snapshot);
             self.slash_modes.fail(intent, "模式来源已变化");
@@ -359,16 +321,7 @@ impl Workspace {
             self.finish_slash_mode(intent, content, window, cx);
             return;
         }
-        if command.confirms_plan_exit(enabled) && confirmed.is_none() {
-            self.command_notice = Some(if snapshot.yolo {
-                "退出计划模式将恢复可用构建工具；当前 YOLO 已开启。请在操作区确认。"
-            } else { "退出计划模式将恢复可用构建工具；请在操作区确认。" }.into());
-            // Open only on entry to the receipt-bound confirmation, so the user can fold it.
-            content.update(cx, |view, cx| { view.open_command_drawer(&intent.selection.route, cx); });
-            self.slash_modes.operation = Some(Operation { intent, phase: Phase::ConfirmPlanExit(ticket, snapshot) });
-            self.dirty = true;
-            return;
-        }
+
         self.mode_set(intent, enabled);
     }
 
@@ -418,35 +371,32 @@ mod tests {
             let command = Command::parse("yolo", arg).unwrap();
             let enabled = command.direct_switch_target().unwrap();
             assert!(enabled);
-            assert!(!command.confirms_plan_exit(enabled));
             assert_eq!(command.operation(), "yolo.set");
             assert_eq!(command.args("live", enabled), json!({"expectedBackendId":"live","enabled":true,"confirmed":true}));
         }
     }
 
     #[test]
-    fn confirmation_row_is_only_available_for_plan_exit() {
-        use pion_native_dev::agent_wire::AgentMethod;
-        let command = Command::parse("yolo", "on").unwrap();
-        let phase = Phase::Set(BusinessRequest { ticket: 1, method: AgentMethod::BusinessRequest,
-            params: json!({"operation":command.operation(),"args":command.args("live", true)}) });
-        assert_eq!(phase.confirmation_token(), None);
-        assert_eq!(Phase::SetReady.confirmation_token(), None);
+    fn plan_exit_goes_straight_to_the_captured_backend() {
+        for arg in ["off", "exit"] {
+            let command = Command::parse("plan", arg).unwrap();
+            assert_eq!(command.direct_switch_target(), Some(false));
+            assert_eq!(command.operation(), "plan.set");
+            assert_eq!(command.args("live", false), json!({"expectedBackendId":"live","enabled":false}));
+        }
+        let toggle = Command::parse("plan", "").unwrap();
         let snapshot = ModeSnapshot::parse(&json!({"backendId":"live","mode":"plan","yolo":true,"active":true})).unwrap();
-        assert_eq!(Phase::ConfirmPlanExit(2, snapshot).confirmation_token(), Some(2));
+        assert_eq!(toggle.read_target(&snapshot), (true, false));
     }
 
     #[test]
-    fn mode_aliases_and_plan_exit_protection() {
+    fn mode_aliases_and_explicit_targets() {
         assert_eq!(Command::parse("plan", "").unwrap().enabled, None);
         for verb in ["plan", "yolo"] {
             for arg in ["ON", "start"] { assert_eq!(Command::parse(verb, arg).unwrap().enabled, Some(true)); }
             for arg in ["off", "EXIT"] { assert_eq!(Command::parse(verb, arg).unwrap().enabled, Some(false)); }
             for arg in ["start\n", "on off", "confirm"] { assert!(Command::parse(verb, arg).is_none()); }
         }
-        assert_eq!(Command::parse("plan", "off").unwrap().direct_switch_target(), None);
-        assert!(Command::parse("plan", "").unwrap().confirms_plan_exit(false));
-        assert!(!Command::parse("plan", "").unwrap().confirms_plan_exit(true));
-        assert!(!Command::parse("yolo", "off").unwrap().confirms_plan_exit(false));
+        assert_eq!(Command::parse("plan", "on").unwrap().direct_switch_target(), None);
     }
 }

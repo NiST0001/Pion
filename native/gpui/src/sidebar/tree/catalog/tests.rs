@@ -145,6 +145,43 @@ fn same_path_new_sdk_identity_retires_only_the_old_catalog_key() {
 }
 
 #[test]
+fn manual_tree_order_follows_saved_roots_and_direct_children_across_refresh() {
+    use crate::sidebar::tree::Siblings;
+    let (mut catalog, organizations) = fixture();
+    let mut tree = Tree::demo();
+    tree.set_backend_sessions(START, vec![]);
+    tree.set_project_catalog(&catalog, &organizations);
+    let group = |tree: &Tree, key: NodeKey| tree.rows().into_iter().find(|row|
+        matches!(row, Row::Group { key: actual, .. } if *actual == key)).unwrap();
+    let project = |cwd: &str| NodeKey::BackendProject(Rc::from(cwd));
+    let branch = |cwd: &str| NodeKey::BackendBranch(Rc::from(cwd));
+    for (source, target) in [(project(MAIN), project(START)), (branch(LINKED), branch(MAIN))] {
+        let siblings = Siblings::capture(&tree, &tree.row_plan("", 1.), &group(&tree, source)).unwrap();
+        assert!(siblings.destination(&group(&tree, branch(START)), true).is_none());
+        let to = siblings.destination(&group(&tree, target), false).unwrap();
+        assert!(matches!(tree.reorder(siblings, to), Some(crate::sidebar::tree::Reorder::Layout)));
+    }
+    let mut saved = serde_json::json!(tree.layout);
+    saved["closed_projects"] = serde_json::json!([START]);
+    saved["closed_branches"] = serde_json::json!([LINKED]);
+    let mut tree = Tree::demo();
+    tree.restore_layout(serde_json::from_value(saved).unwrap());
+    tree.set_backend_sessions(START, vec![]);
+    tree.set_project_catalog(&catalog, &organizations);
+    let rows = tree.rows();
+    assert!(rows[0].same_target(&group(&tree, project(MAIN))));
+    assert!(rows[1].same_target(&group(&tree, branch(LINKED))));
+    assert!(rows[2].same_target(&group(&tree, branch(MAIN))));
+    assert!(matches!(group(&tree, project(START)), Row::Group { expanded:false, .. }));
+    let captured = Siblings::capture(&tree, &tree.row_plan("", 1.), &rows[3]).unwrap();
+    assert_eq!(captured.destination(&rows[4], true), None, "nested session");
+    catalog.projects[1].branches[0].sessions[2].target.session_id = Some("replacement".into());
+    tree.set_project_catalog(&catalog, &organizations);
+    assert!(!captured.current(&tree, &tree.row_plan("", 1.)));
+    assert_eq!(session_count(&tree), 12);
+}
+
+#[test]
 fn all_registered_projects_and_exact_worktrees_render_from_a_non_target_start() {
     let (catalog, mut organizations) = fixture();
     let mut tree = Tree::demo();

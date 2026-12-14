@@ -1,0 +1,191 @@
+//! Window layout preferences. Folder state and mixed item order stay in the organizer Store.
+use std::{collections::{BTreeMap, BTreeSet}, time::{Duration, Instant}};
+use gpui::{Context, EventEmitter};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use super::{Disclosure, NodeKey, Rc, Row, RowPlan, Tree};
+use crate::p4_sessions::Item;
+use crate::sidebar::{SidebarView, organizer::SidebarPatch};
+
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub(crate) struct SidebarLayout {
+    pub(super) projects: BTreeMap<String, usize>,
+    pub(super) branches: BTreeMap<String, BTreeMap<String, usize>>,
+    closed_projects: BTreeSet<String>,
+    closed_branches: BTreeSet<String>,
+    tools_closed: bool,
+    favorites_closed: bool,
+}
+
+impl EventEmitter<SidebarLayout> for SidebarView {}
+
+const FOLD_DELAY: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+pub(super) struct PendingFolds {
+    last: Option<Instant>,
+    layout: bool,
+    pub(super) folders: BTreeMap<(Rc<str>, Rc<str>), bool>,
+}
+
+impl PendingFolds {
+    fn due(&self, now: Instant) -> bool {
+        self.last.is_some_and(|last| now.duration_since(last) >= FOLD_DELAY)
+    }
+}
+
+impl Tree {
+    pub(in crate::sidebar) fn restore_layout(&mut self, layout: SidebarLayout) {
+        for cwd in &layout.closed_projects {
+            self.disclosures.insert(NodeKey::BackendProject(Rc::from(cwd.as_str())), Disclosure::new(false));
+        }
+        for cwd in &layout.closed_branches {
+            self.disclosures.insert(NodeKey::BackendBranch(Rc::from(cwd.as_str())), Disclosure::new(false));
+        }
+        self.layout = layout;
+        self.invalidate_rows();
+    }
+}
+
+pub(in crate::sidebar) enum Reorder {
+    Layout,
+    Organizer(SidebarPatch),
+}
+
+// Subtree end indices skip expanded descendants; only direct siblings move.
+pub(in crate::sidebar) struct Siblings {
+    parent: Option<NodeKey>,
+    rows: Vec<Row>,
+    from: usize,
+}
+
+impl Siblings {
+    pub(in crate::sidebar) fn capture(tree: &Tree, plan: &RowPlan, source: &Row) -> Option<Self> {
+        let rows = plan.rows();
+        let index = rows.iter().position(|r| r.in_target && r.row.same_target(source))?;
+        let ancestor = rows[..index].iter().enumerate().rev().find(|(_, r)| r.end > index);
+        let (parent, mut i, end) = match ancestor {
+            Some((i, r)) => {
+                let Row::Group { key, .. } = &r.row else { return None; };
+                (Some(key.clone()), i + 1, r.end)
+            }
+            None => (None, 0, rows.len()),
+        };
+        let mut siblings = Vec::new();
+        while i < end {
+            let r = &rows[i];
+            if r.in_target && tree.draggable(&r.row) {
+                siblings.push(r.row.clone());
+            }
+            i = r.end;
+        }
+        let from = siblings.iter().position(|r| r.same_target(source))?;
+        (siblings.len() > 1).then_some(Self { parent, rows: siblings, from })
+    }
+
+    pub(in crate::sidebar) fn destination(&self, target: &Row, after: bool) -> Option<usize> {
+        let at = self.rows.iter().position(|r| r.same_target(target))?;
+        let to = at + usize::from(after) - usize::from(at > self.from);
+        (at != self.from && to != self.from).then_some(to)
+    }
+
+    pub(in crate::sidebar) fn current(&self, tree: &Tree, plan: &RowPlan) -> bool {
+        Self::capture(tree, plan, &self.rows[self.from]).is_some_and(|latest|
+            latest.parent == self.parent && latest.rows.len() == self.rows.len()
+                && latest.rows.iter().zip(&self.rows).all(|(a, b)| a.same_target(b)))
+    }
+}
+
+impl Tree {
+    pub(in crate::sidebar) fn draggable(&self, row: &Row) -> bool {
+        match row {
+            Row::Group { key: NodeKey::BackendProject(_) | NodeKey::BackendBranch(_), .. } => true,
+            Row::Group { key: NodeKey::BackendFolder { .. }, .. } => self.backend_interactive,
+            Row::Session { key, .. } =>
+                self.backend_interactive && self.display_path(key).is_some(),
+            _ => false,
+        }
+    }
+
+    // None means the sibling list no longer represents a complete saved group.
+    pub(in crate::sidebar) fn reorder(&mut self, mut group: Siblings, to: usize) -> Option<Reorder> {
+        let source = group.rows.remove(group.from);
+        group.rows.insert(to, source);
+        let order = match &group.parent {
+            None => &mut self.layout.projects,
+            Some(NodeKey::BackendProject(root)) if matches!(group.rows[0],
+                Row::Group { key: NodeKey::BackendBranch(_), .. }) =>
+                    self.layout.branches.entry(root.to_string()).or_default(),
+            Some(parent) => {
+                let (cwd, folder) = match parent {
+                    NodeKey::BackendBranch(cwd) | NodeKey::BackendProject(cwd) => (cwd, None),
+                    NodeKey::BackendFolder { cwd, id } => (cwd, Some(id.as_ref())),
+                    _ => return None,
+                };
+                let items = group.rows.iter().map(|r| match r {
+                    Row::Group { key: NodeKey::BackendFolder { id, .. }, .. } => Some(Item::Folder(id.to_string())),
+                    Row::Session { key, .. } => Some(Item::Session(self.display_path(key)?.to_owned())),
+                    _ => None,
+                }).collect::<Option<Vec<_>>>()?;
+                return Some(Reorder::Organizer(SidebarPatch { cwd: cwd.to_string(), change: Item::reorder(cwd, folder, &items) }));
+            }
+        };
+        *order = group.rows.iter().enumerate().filter_map(|(i, row)| match row {
+            Row::Group { key: NodeKey::BackendProject(cwd) | NodeKey::BackendBranch(cwd), .. } => Some((cwd.to_string(), i)),
+            _ => None,
+        }).collect();
+        self.invalidate_rows();
+        Some(Reorder::Layout)
+    }
+}
+
+impl SidebarView {
+    pub(crate) fn restore_layout(&mut self, layout: SidebarLayout) {
+        self.project.quick_open = !layout.tools_closed;
+        self.project.favorites_open = !layout.favorites_closed;
+        self.tree.restore_layout(layout);
+    }
+
+    pub(in crate::sidebar) fn save_sidebar_layout(&mut self, cx: &mut Context<Self>) {
+        if !self.tree.is_backend() { return; }
+        // An explicit reorder already includes the current folds.
+        self.tree.folds.layout = false;
+        cx.emit(self.tree.layout.clone());
+    }
+
+    pub(in crate::sidebar) fn defer_layout_fold(&mut self) {
+        if !self.tree.is_backend() { return; }
+        self.tree.layout.tools_closed = !self.project.quick_open;
+        self.tree.layout.favorites_closed = !self.project.favorites_open;
+        self.tree.folds.layout = true;
+        self.tree.folds.last = Some(Instant::now());
+    }
+
+    pub(in crate::sidebar) fn persist_fold(&mut self, key: &NodeKey) {
+        let collapsed = !self.tree.disclosures[key].open;
+        let (closed, cwd) = match key {
+            NodeKey::BackendProject(cwd) => (&mut self.tree.layout.closed_projects, cwd),
+            NodeKey::BackendBranch(cwd) => (&mut self.tree.layout.closed_branches, cwd),
+            NodeKey::BackendFolder { cwd, id } if self.tree.backend_interactive => {
+                self.tree.folds.folders.insert((cwd.clone(), id.clone()), collapsed);
+                self.tree.folds.last = Some(Instant::now());
+                return;
+            }
+            _ => return,
+        };
+        if collapsed { closed.insert(cwd.to_string()); } else { closed.remove(cwd.as_ref()); }
+        self.defer_layout_fold();
+    }
+
+    pub(crate) fn folds_due(&self, now: Instant) -> bool { self.tree.folds.due(now) }
+
+    pub(crate) fn take_folds(&mut self) -> (Option<SidebarLayout>, Vec<SidebarPatch>) {
+        let folds = std::mem::take(&mut self.tree.folds);
+        let patches = folds.folders.into_iter().map(|((cwd, id), collapsed)| SidebarPatch {
+            cwd: cwd.to_string(),
+            change: json!({"type":"setFolderCollapsed", "id":id.as_ref(), "collapsed":collapsed}),
+        }).collect();
+        (folds.layout.then(|| self.tree.layout.clone()), patches)
+    }
+}

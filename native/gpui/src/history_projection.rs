@@ -119,7 +119,7 @@ pub(crate) fn tool_path<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
 /// A stripped content array and SDK details have no preview authority.
 /// Only the host-owned field can supply inert text; legacy summaries remain
 /// valid on their own. This check runs after the original identity join.
-pub(crate) fn tool_detail(value: &Value) -> (Option<String>, bool) {
+pub fn tool_detail(value: &Value) -> (Option<String>, bool) {
     let output = &value["_pionToolOutput"];
     if root_tool(value)
         && output["version"].as_u64() == Some(1)
@@ -321,6 +321,12 @@ pub struct ProjectedToolImages {
     pub images: ProjectedUserImages,
 }
 
+/// A single disclosed result has its call on the already accepted page.
+pub fn disclosed_tool_images(entry: &Value) -> Option<ProjectedToolImages> {
+    project_tool_images(std::slice::from_ref(entry), &BTreeSet::new(), &[], &BTreeSet::new(), true)
+        .remove(entry["id"].as_str()?)
+}
+
 fn project_tool_images(
     entries: &[Value], ids: &BTreeSet<&str>, calls: &[ToolCallReceipt], ambiguous: &BTreeSet<String>,
     starts_mid_branch: bool,
@@ -449,7 +455,11 @@ pub(crate) fn assistant_error(message: &Value) -> Option<&'static str> {
         "service" => "模型服务暂时不可用。请稍后重试。",
         "policy" => "请求被模型服务的内容策略拒绝。请调整输入。",
         "request" => "模型服务拒绝了请求。请检查输入或模型设置。",
-        "unknown" => "助手回复失败。请检查模型设置，或稍后重试。",
+        "workspace-limit" => "工作区用量已达上限。请联系管理员调整额度，或切换提供商。",
+        "timeout" => "等待模型响应超时。请检查网络连接后重试。",
+        "interrupted" => "回复传输中断。请检查连接，再让模型继续回复。",
+        "retryable" => "模型服务暂时出错。Pi 将此类错误标为可重试，请稍后重试。",
+        "unknown" => "模型未返回具体原因。请检查当前模型和提供商设置。",
         _ => return None,
     })
 }

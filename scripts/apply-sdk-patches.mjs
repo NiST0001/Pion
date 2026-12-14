@@ -58,7 +58,7 @@ async function inspectSdkPatch(sdkDir, expectedVersion, readBytes = readFile) {
 export async function checkSdkPatch(sdkDir, expectedVersion, readBytes) {
   const states = await inspectSdkPatch(sdkDir, expectedVersion, readBytes)
   if (states[0].state === 'pristine') {
-    throw Object.assign(new Error('Pion SDK host patch is not applied'), { code: 'SDK_PATCH_PRISTINE' })
+    throw Object.assign(new Error('Oneiron SDK host patch is not applied'), { code: 'SDK_PATCH_PRISTINE' })
   }
 }
 
@@ -74,7 +74,7 @@ async function main(args) {
   if (check) {
     try {
       await checkSdkPatch(resolveSdkDir())
-      console.log('Pion SDK host patch verified')
+      console.log('Oneiron SDK host patch verified')
     } catch (error) {
       console.error(`[sdk-patch] ${error.message}`)
       process.exitCode = 1
@@ -86,8 +86,8 @@ async function main(args) {
   // Apply only to a fully pristine set; never repair a mixed set.
   if (states[0].state === 'pristine') {
     for (const entry of states) await writeFile(entry.file.path, entry.patched)
-    console.log('Applied Pion SDK host patch')
-  } else console.log('Pion SDK host patch already applied')
+    console.log('Applied Oneiron SDK host patch')
+  } else console.log('Oneiron SDK host patch already applied')
 }
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {

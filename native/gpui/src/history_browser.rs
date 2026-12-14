@@ -1,4 +1,4 @@
-//! Pure GUI history controller: complete production snapshots and legacy probe windows.
+//! Pure GUI history controller: interactive SDK windows and complete read-only snapshots.
 //! No I/O, SDK client or execution.
 //! `Response` must arrive from the owning, bounded agent_wire connection. JSON
 //! target equality supplies a display fence, not authentication of a producer.
@@ -13,6 +13,8 @@ use crate::{
 };
 
 mod complete;
+mod retained;
+use retained::Retained;
 #[cfg(test)]
 #[path = "history_browser/complete_tests.rs"]
 mod complete_tests;
@@ -25,7 +27,18 @@ const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryTarget { pub cwd: String, pub session_path: String, pub session_id: String }
 #[derive(Clone, Debug)]
-pub enum HistoryAction { Continue, Latest, Older, Newer, ScrollOlder, ScrollNewer, Index, Jump { entry_id: String }, Refresh { entry_id: String } }
+pub enum HistoryAction {
+    Continue, Latest, Older, Newer, ScrollOlder, ScrollNewer,
+    // Interactive scrolling extends the connected span by the missing slots.
+    ExtendOlder, ExtendNewer,
+    Index, Jump { entry_id: String }, Refresh { entry_id: String },
+}
+
+impl HistoryAction {
+    pub fn anchored_scroll(&self) -> bool {
+        matches!(self, Self::ScrollOlder | Self::ScrollNewer | Self::ExtendOlder | Self::ExtendNewer)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct HistoryRequest { pub ticket: u64, pub method: ReadMethod, pub params: Value }
 #[derive(Clone)]
@@ -39,6 +52,7 @@ pub struct HistoryBrowser {
     pending: Option<Pending>, last_ticket: u64, cursor: Option<HistoryCursor>,
     revision: Option<String>, index: Option<HistoryIndex>, index_ticket: Option<u64>, skipped: usize,
     index_pager: Option<IndexPager>,
+    retained: Option<Retained>,
     physical_positions: Frozen<BTreeMap<String, u64>>,
     tool_calls: Frozen<Vec<ToolCallReceipt>>,
     ambiguous_tool_calls: Frozen<BTreeSet<String>>,
@@ -54,8 +68,8 @@ pub struct HistoryBrowser {
     early_index: Option<EarlyHistoryIndex>,
     context_index_retired: bool,
     complete_display_token: Option<u64>,
-    /// Complete displayed branch provenance; independent of derived image slots.
-    complete_index_ticket: Option<u64>,
+    /// Display-only provenance, independent of current read authority.
+    displayed_index_ticket: Option<u64>,
     /// Revision we can offer for producer comparison. A root takes it at begin:
     /// Node can replace its comparison snapshot before Rust accepts the final.
     complete_base: Option<String>,
@@ -80,13 +94,18 @@ impl HistoryBrowser {
         }
         let chat = ChatState::new(scope(&target, epoch, selection))?;
         Ok(Self { target, chat, active: true, closed: false, pending: None, last_ticket: 0,
-            cursor: None, revision: None, index: None, index_ticket: None, skipped: 0, index_pager: None, physical_positions: Frozen::default(),
+            cursor: None, revision: None, index: None, index_ticket: None, skipped: 0, index_pager: None, retained: None, physical_positions: Frozen::default(),
             tool_calls: Frozen::default(), ambiguous_tool_calls: Frozen::default(),
             turn_file_changes: Arc::default(), user_images: BTreeMap::new(), tool_images: BTreeMap::new(), image_page_ticket: None,
             error: None, live: None, source_refresh: false, complete: false,
             complete_cache: None, context_preview: None, early_index: None, context_index_retired: false,
-            complete_display_token: None, complete_index_ticket: None, complete_base: None,
+            complete_display_token: None, displayed_index_ticket: None, complete_base: None,
             transfer: None, accepted_prefix: 0, last_complete_reused: false })
+    }
+    pub fn new_windowed(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
+        let mut browser = Self::new(target, epoch, selection)?;
+        browser.retained = Some(Retained::default());
+        Ok(browser)
     }
     pub fn new_complete(target: HistoryTarget, epoch: u64, selection: u64) -> Result<Self, &'static str> {
         let mut browser = Self::new(target, epoch, selection)?;
@@ -107,14 +126,14 @@ impl HistoryBrowser {
         Self { target: self.target.clone(), chat: self.chat.clone(), active: self.active, closed: self.closed,
             pending: self.pending.clone(), last_ticket: self.last_ticket, cursor: self.cursor.clone(),
             revision: self.revision.clone(), index: self.index.clone(), index_ticket: self.index_ticket,
-            skipped: self.skipped, index_pager: None, physical_positions: self.physical_positions.clone(),
+            skipped: self.skipped, index_pager: None, retained: self.retained.clone(), physical_positions: self.physical_positions.clone(),
             tool_calls: self.tool_calls.clone(), ambiguous_tool_calls: self.ambiguous_tool_calls.clone(),
             turn_file_changes: self.turn_file_changes.clone(), user_images: BTreeMap::new(),
             tool_images: BTreeMap::new(), image_page_ticket: self.image_page_ticket,
             error: self.error, live: self.live.clone(), source_refresh: self.source_refresh, complete: self.complete,
             complete_cache: self.complete_cache.clone(), context_preview: self.context_preview.clone(), early_index: None,
             context_index_retired: self.context_index_retired, complete_display_token: self.complete_display_token,
-            complete_index_ticket: self.complete_index_ticket,
+            displayed_index_ticket: self.displayed_index_ticket,
             complete_base: self.complete_base.clone(), transfer: None, accepted_prefix: self.accepted_prefix,
             last_complete_reused: self.last_complete_reused }
     }
@@ -153,7 +172,7 @@ impl HistoryBrowser {
     pub fn transport_ticket(&self) -> u64 { self.last_ticket }
     pub fn is_context_preview(&self) -> bool { self.context_preview.is_some() }
     pub fn wants_context_preview(&self) -> bool {
-        self.complete && !self.has_complete_cache() && self.context_preview.as_ref()
+        !self.loaded() && !self.has_complete_cache() && self.context_preview.as_ref()
             .is_none_or(|preview| preview.chat.scope() != self.chat.scope())
     }
     /// Only a real SDK user row in the currently shown preview can supply a
@@ -194,7 +213,7 @@ impl HistoryBrowser {
     /// was reused; the new read, index and image tickets still take effect.
     pub fn last_complete_reused(&self) -> bool { self.last_complete_reused }
     /// Accepted logical read identity. Complete transfers keep their first wire
-    /// ticket across all chunks; legacy pages keep their own page ticket.
+    /// ticket across all chunks; interactive windows keep their own page ticket.
     pub fn completed_read_ticket(&self) -> Option<u64> { self.image_page_ticket }
     pub fn physical_position(&self, entry_id: &str) -> Option<u64> {
         if let Some(cache) = &self.complete_cache { cache.physical_position(entry_id) }
@@ -215,8 +234,13 @@ impl HistoryBrowser {
             // A cached body remains readable; this selection needs its own
             // fixed-source receipt before adopting the cached branch leaf.
             self.source_refresh = true;
-            self.error = None;
+        } else {
+            // Revalidate the cached rail with the fresh page before using
+            // its coordinates under this selection.
+            self.index_ticket = None;
+            self.displayed_index_ticket = None;
         }
+        self.error = None;
         self.index_pager = None;
         self.retire_page_images();
         if let Some(live) = self.live.as_mut() { live.retire(); }
@@ -243,24 +267,41 @@ impl HistoryBrowser {
         if self.complete { return self.begin_complete(action, ticket); }
         let latest = matches!(&action, HistoryAction::Latest);
         let refresh = matches!(&action, HistoryAction::Refresh { .. });
-        let requires_anchor = matches!(&action, HistoryAction::ScrollOlder | HistoryAction::ScrollNewer | HistoryAction::Refresh { .. });
+        let requires_anchor = action.anchored_scroll() || refresh;
         if self.source_refresh && !latest && !refresh { return Err("history source refresh required"); }
         if !latest && !self.loaded() { return Err("history page required"); }
         let method = if matches!(&action, HistoryAction::Index) { ReadMethod::HistoryIndex } else { ReadMethod::HistoryPage };
+        let mut limit = LIMIT;
         let before = match &action {
             HistoryAction::Continue => return Err("no history continuation"),
             HistoryAction::Latest | HistoryAction::Index | HistoryAction::Refresh { .. } => None,
+            HistoryAction::Older | HistoryAction::Newer if self.retained.is_some() => {
+                let span = self.overlap_span(&action)?;
+                limit = span.end - span.start;
+                Some(span.end)
+            }
             HistoryAction::Older => Some(self.cursor.as_ref().filter(|c| c.start > 0).ok_or("no older page")?.start),
             HistoryAction::Newer => {
                 let c = self.cursor.as_ref().filter(|c| c.end < c.total).ok_or("no newer page")?;
                 Some(c.total.min(c.end.saturating_add(LIMIT)))
             }
-            HistoryAction::ScrollOlder | HistoryAction::ScrollNewer => Some(self.overlap_end(&action)?),
+            HistoryAction::ScrollOlder | HistoryAction::ScrollNewer | HistoryAction::ExtendOlder | HistoryAction::ExtendNewer => {
+                let span = self.overlap_span(&action)?;
+                limit = span.end - span.start;
+                Some(span.end)
+            }
             HistoryAction::Jump { entry_id } => {
-                let index = self.index.as_ref().ok_or("history index required")?;
+                let index = self.index().ok_or("history index required")?;
                 let landmark = index.landmarks.iter().find(|item| &item.entry_id == entry_id).ok_or("unknown history entry")?;
                 // The real physical entryIndex is the only navigation coordinate.
-                Some(index.total.min(landmark.entry_index.saturating_add(LIMIT)))
+                let start = landmark.entry_index;
+                let end = index.total.min(start.saturating_add(LIMIT));
+                if let Some(cache) = &self.retained {
+                    let span = cache.missing(start..end, false);
+                    // A retained destination is scheduled locally by the owner.
+                    limit = (span.end - span.start).max(1);
+                    Some(start + limit)
+                } else { Some(end) }
             }
         };
         let revision = if latest || refresh { None } else { Some(self.revision.clone().ok_or("history source required")?) };
@@ -268,7 +309,7 @@ impl HistoryBrowser {
             "sessionId":self.target.session_id,"selectionRevision":self.chat.scope().selection});
         let mut params = if method == ReadMethod::HistoryIndex { json!({"target":target,"sourceRevision":revision,
             "cursor":self.index_pager.as_ref().map_or(0, IndexPager::cursor),"limit":4096}) }
-            else { json!({"target":target,"sourceRevision":revision,"before":before,"limit":LIMIT}) };
+            else { json!({"target":target,"sourceRevision":revision,"before":before,"limit":limit}) };
         if let HistoryAction::Refresh { entry_id } = &action {
             if !text(entry_id) { return Err("invalid history anchor"); }
             params["anchorEntryId"] = json!(entry_id);
@@ -283,23 +324,38 @@ impl HistoryBrowser {
         self.error = None;
         Ok(request)
     }
-    fn overlap_end(&self, action: &HistoryAction) -> Result<u64, &'static str> {
+    fn overlap_span(&self, action: &HistoryAction) -> Result<std::ops::Range<u64>, &'static str> {
         let cursor = self.cursor.as_ref().ok_or("history page required")?;
-        match action {
-            HistoryAction::ScrollOlder if cursor.start > 0 => Ok(cursor.end.saturating_sub(LIMIT / 2)),
+        let older = matches!(action, HistoryAction::ExtendOlder | HistoryAction::ScrollOlder | HistoryAction::Older);
+        let count = if action.anchored_scroll() { LIMIT / 2 } else { LIMIT };
+        if let Some(cache) = &self.retained {
+            let span = if older {
+                cursor.start.saturating_sub(count)..cursor.start
+            } else {
+                cursor.end..cursor.total.min(cursor.end + count)
+            };
+            if span.is_empty() { return Err("no adjacent history"); }
+            return Ok(cache.missing(span, older));
+        }
+        let end = match action {
+            HistoryAction::ExtendOlder | HistoryAction::ExtendNewer => return Err("interactive history required"),
+            // A byte-packed tail can be shorter than half a page. Keep its
+            // leading seam instead of jumping over the preceding entries.
+            HistoryAction::ScrollOlder if cursor.start > 0 => Ok(cursor.end.min(cursor.start + LIMIT / 2)),
             HistoryAction::ScrollNewer if cursor.end < cursor.total => Ok(cursor.total.min(cursor.end.saturating_add(LIMIT / 2))),
             HistoryAction::ScrollOlder => Err("no older page"),
             HistoryAction::ScrollNewer => Err("no newer page"),
             _ => Err("not an overlap action"),
-        }
+        }?;
+        Ok(end.saturating_sub(LIMIT)..end)
     }
-    /// Checks the measured SDK row against the physical range of the next request.
-    /// The arriving page must still project the same row before it can commit.
+    /// The anchor must survive the combined projection, even when the wire
+    /// request contains only new rows.
     pub fn can_overlap_history(&self, action: &HistoryAction, entry_id: &str) -> bool {
         if !self.active || self.closed || self.pending() || !self.loaded() { return false; }
-        let Ok(end) = self.overlap_end(action) else { return false; };
-        self.physical_positions.get(entry_id).is_some_and(|position|
-            (end.saturating_sub(LIMIT)..end).contains(position))
+        let Ok(span) = self.overlap_span(action) else { return false; };
+        if self.retained.is_some() { return self.physical_positions.contains_key(entry_id); }
+        self.physical_positions.get(entry_id).is_some_and(|position| span.contains(position))
     }
     /// Only a confirmed pre-admission failure may use this (no request was sent).
     pub fn admission_failed(&mut self, ticket: u64) { drop(self.take_admission_failure(ticket)); }
@@ -378,6 +434,7 @@ impl HistoryBrowser {
                     if let Some(index) = index {
                         self.index = Some(index);
                         self.index_ticket = Some(pending.request.ticket);
+                        self.displayed_index_ticket = self.index_ticket;
                         self.index_pager = None;
                     }
                     self.error = None;
@@ -390,8 +447,8 @@ impl HistoryBrowser {
             // physical end comes from that verified response, never the old page.
             let refresh_anchor = pending.request.params["anchorEntryId"].as_str();
             let before = if refresh_anchor.is_some() { value["page"]["end"].as_u64() } else { pending.before };
-            let projected = match project_history(&pending.scope, &self.target.session_id, pending.scope.selection,
-                pending.revision.as_deref(), before, LIMIT, &value) {
+            let mut projected = match project_history(&pending.scope, &self.target.session_id, pending.scope.selection,
+                pending.revision.as_deref(), before, pending.request.params["limit"].as_u64().unwrap_or(LIMIT), &value) {
                 Ok(page) => page,
                 Err(_) => {
                     self.retire_page_images();
@@ -407,14 +464,17 @@ impl HistoryBrowser {
             let source_changed = self.revision.as_deref() != Some(projected.source_revision.as_str())
                 || self.cursor.as_ref().is_some_and(|old| old.total != projected.cursor.total || old.leaf_id != projected.cursor.leaf_id);
             if source_changed { self.retire_page_images(); }
-            let jump_entry = pending.jump_entry.as_deref();
-            if (pending.requires_anchor && anchor.is_none())
-                || refresh_anchor.is_some_and(|entry| anchor != Some(entry))
-                || jump_entry.zip(anchor).is_some_and(|(entry, anchor)| entry != anchor)
-                || jump_entry.or(anchor).is_some_and(|id| !projected.window.entries.iter().any(|entry|
-                    matches!(&entry.id, EntryId::Sdk(sdk_id) if sdk_id == id)
-                        && (jump_entry.is_none() || entry.role == Role::User))) {
-                self.finish_failed(&pending, "history anchor unavailable"); return false;
+            if self.retained.is_some() && projected.omitted_suffix_entries == 0 {
+                let mut retained = if source_changed { Retained::default() } else { self.retained.clone().unwrap() };
+                retained.insert(&mut projected, value["page"]["entries"].as_array().unwrap());
+                let result = retained.project(projected.cursor, projected.source_revision);
+                let (mut joined, positions) = match result {
+                    Ok(result) => result,
+                    Err(error) => { self.finish_failed(&pending, error); return false; }
+                };
+                joined.user_images = projected.user_images;
+                joined.tool_images = projected.tool_images;
+                return self.commit_window(&pending, joined, positions, Some(retained), source_changed, anchor);
             }
             // Use the raw branch slice, not the display row ordinal. If a legacy
             // latest page is shortened, leave physical overlap unverified.
@@ -429,31 +489,52 @@ impl HistoryBrowser {
                         Some((id.to_owned(), projected.cursor.start + offset as u64))
                     }).collect()
             } else { BTreeMap::new() };
-            // ChatState commits whole windows and preserves exact-ID render keys,
-            // complete text and authoritative empty finals. No live rows are added here.
-            if self.chat.finish_history_with_times(pending.display.as_ref().unwrap(), projected.window, projected.times) != Ok(true) {
-                self.retire_page_images();
-                self.error = Some("invalid history window"); return false;
-            }
-            self.chat.apply_history_summaries(projected.thinking_summaries, source_changed);
-            self.chat.apply_history_costs(projected.costs, source_changed);
-            self.chat.replace_history_errors(projected.assistant_errors);
-            if source_changed {
-                self.index_pager = None;
-                self.index = None;
-                self.index_ticket = None;
-            }
-            self.cursor = Some(projected.cursor); self.revision = Some(projected.source_revision);
-            self.physical_positions = Frozen::from(positions);
-            self.turn_file_changes = projected.turn_file_changes.into();
-            self.tool_calls = projected.tool_calls.into();
-            self.ambiguous_tool_calls = projected.ambiguous_tool_calls.into();
-            self.user_images = projected.user_images;
-            self.tool_images = projected.tool_images;
-            self.image_page_ticket = Some(pending.request.ticket);
-            self.skipped = projected.skipped_entries; self.error = None;
-            true
+            self.commit_window(&pending, projected, positions, self.retained.as_ref().map(|_| Retained::default()), source_changed, anchor)
         }
+    }
+
+    fn commit_window(&mut self, pending: &Pending, projected: crate::history_projection::ProjectedHistory,
+        positions: BTreeMap<String, u64>, retained: Option<Retained>, source_changed: bool, anchor: Option<&str>) -> bool {
+        let refresh_anchor = pending.request.params["anchorEntryId"].as_str();
+        let jump_entry = pending.jump_entry.as_deref();
+        if (pending.requires_anchor && anchor.is_none())
+            || refresh_anchor.is_some_and(|entry| anchor != Some(entry))
+            || jump_entry.zip(anchor).is_some_and(|(entry, anchor)| entry != anchor)
+            || jump_entry.or(anchor).is_some_and(|id| !projected.window.entries.iter().any(|entry|
+                matches!(&entry.id, EntryId::Sdk(sdk_id) if sdk_id == id)
+                    && (jump_entry.is_none() || entry.role == Role::User))) {
+            self.finish_failed(pending, "history anchor unavailable"); return false;
+        }
+        // ChatState commits whole windows and preserves exact-ID render keys,
+        // complete text and authoritative empty finals. No live rows are added here.
+        if self.chat.finish_history_with_times(pending.display.as_ref().unwrap(), projected.window, projected.times) != Ok(true) {
+            self.retire_page_images();
+            self.error = Some("invalid history window"); return false;
+        }
+        self.chat.apply_history_summaries(projected.thinking_summaries, source_changed);
+        self.chat.apply_history_costs(projected.costs, source_changed);
+        self.chat.replace_history_errors(projected.assistant_errors);
+        if source_changed {
+            self.index_pager = None;
+            self.index = None;
+            self.displayed_index_ticket = None;
+        }
+        self.context_preview = None;
+        if self.index.is_some() && self.displayed_index_ticket.is_none() {
+            self.displayed_index_ticket = Some(pending.request.ticket);
+        }
+        self.index_ticket = self.displayed_index_ticket;
+        self.retained = retained;
+        self.cursor = Some(projected.cursor); self.revision = Some(projected.source_revision);
+        self.physical_positions = Frozen::from(positions);
+        self.turn_file_changes = projected.turn_file_changes.into();
+        self.tool_calls = projected.tool_calls.into();
+        self.ambiguous_tool_calls = projected.ambiguous_tool_calls.into();
+        self.user_images = projected.user_images;
+        self.tool_images = projected.tool_images;
+        self.image_page_ticket = Some(pending.request.ticket);
+        self.skipped = projected.skipped_entries; self.error = None;
+        true
     }
     /// Invoke exclusively from the parent's REAL owner Closed event after its
     /// process/stdio/I/O barrier. Timeout, hidden, EOF or logical stop never call it.
@@ -483,7 +564,7 @@ impl HistoryBrowser {
             self.index_ticket = None;
             // Retain the last accepted display; only read caches and image
             // assets are retired. The caller schedules destruction.
-            (self.complete_cache.take(), self.index.take(), self.early_index.take(), self.live.take(),
+            (self.retained.take(), self.complete_cache.take(), self.index.take(), self.early_index.take(), self.live.take(),
                 self.take_history_user_images(), self.take_history_tool_images())
         });
         (cache, transfer, pager)
@@ -529,12 +610,12 @@ impl HistoryBrowser {
         fn sdk_id(id: &EntryId) -> Option<&str> {
             match id { EntryId::Sdk(id) => Some(id), _ => None }
         }
-        let Some(cache) = self.complete_cache.as_ref() else {
+        if self.complete_cache.is_none() && (self.retained.is_none() || self.is_context_preview()) {
             return self.entries().iter().find(|row| &row.id == id);
-        };
-        let position = cache.physical_position(sdk_id(id)?)?;
+        }
+        let position = self.physical_position(sdk_id(id)?)?;
         let slot = self.entries().binary_search_by_key(&Some(position), |row|
-            sdk_id(&row.id).and_then(|id| cache.physical_position(id))).ok()?;
+            sdk_id(&row.id).and_then(|id| self.physical_position(id))).ok()?;
         self.entries().get(slot).filter(|row| &row.id == id)
     }
     pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.display_chat().assistant_error(id) }
@@ -614,9 +695,8 @@ impl HistoryBrowser {
     }
     pub fn needs_source_refresh(&self) -> bool { self.source_refresh && self.error.is_none() }
     fn invalidate_index(&mut self) {
-        // Keep the complete baseline private. Its controls stay retired until
-        // a real root either certifies the entire prefix or replaces the index.
-        if !self.complete { self.index = None; }
+        // The current display may still use its local rows, but old physical
+        // coordinates cannot initiate a read until the source is verified.
         self.context_index_retired = true;
         self.index_ticket = None;
         self.index_pager = None;
@@ -636,9 +716,9 @@ impl HistoryBrowser {
     /// The complete branch index belonging to the retained display. Source
     /// refresh retires read/save authority; local SDK navigation can retain it.
     pub fn retained_index_ticket(&self) -> Option<u64> {
-        if !self.complete || !self.active || self.closed { return None; }
+        if !self.active || self.closed { return None; }
         self.retained_context_index().map(EarlyHistoryIndex::root)
-            .or_else(|| self.complete_cache.as_ref().and(self.complete_index_ticket))
+            .or_else(|| self.index.as_ref().and(self.displayed_index_ticket))
     }
     /// Retained display index; read/save callers still require index_ticket().
     pub fn retained_index(&self) -> Option<&HistoryIndex> {
@@ -665,7 +745,7 @@ impl HistoryBrowser {
     pub fn can_older(&self) -> bool { self.loaded() && self.cursor.as_ref().is_some_and(|c| c.start > 0) }
     pub fn can_newer(&self) -> bool { self.loaded() && self.cursor.as_ref().is_some_and(|c| c.end < c.total) }
     pub fn index_continuation(&self) -> bool { self.index_pager.is_some() }
-    pub fn needs_index(&self) -> bool { !self.complete && self.loaded() && (self.index.is_none() || self.index_continuation()) }
+    pub fn needs_index(&self) -> bool { !self.complete && self.loaded() && (self.index_ticket.is_none() || self.index_continuation()) }
     pub fn skipped(&self) -> usize { self.skipped }
 }
 
@@ -967,6 +1047,18 @@ mod tests {
         assert!(b.receive_preserving(response, Some("real-user")));
         assert_eq!(b.cursor().unwrap().start, 5);
         assert_eq!(b.entries()[0].id, EntryId::Sdk("real-user".into()));
+        b.invalidate_source();
+        assert!(b.index().is_none());
+        assert_eq!(b.navigation_index_ticket(), Some(4));
+        let refresh = b.begin(HistoryAction::Latest, 8).unwrap();
+        let mut failed = page(&refresh, 120, 200, 200, "unused");
+        failed.result = Err("read failed".into());
+        assert!(!b.receive(failed));
+        assert_eq!(b.navigation_index_ticket(), Some(4));
+        assert!(b.begin(HistoryAction::Jump { entry_id: "real-user".into() }, 9).is_err());
+        let latest = b.begin(HistoryAction::Latest, 9).unwrap();
+        assert!(b.receive(page(&latest, 120, 200, 200, "same")));
+        assert_eq!(b.index_ticket(), Some(4));
     }
     #[test]
     fn scroll_pages_overlap_and_missing_measured_anchor_preserves_old_window() {

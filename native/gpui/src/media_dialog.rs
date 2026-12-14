@@ -8,13 +8,12 @@ use std::{
 use gpui::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Role, ScrollHandle,
-    SharedString, Task, Window, div, img, point, prelude::*, px, rgb, rgba,
+    SharedString, Window, div, img, point, prelude::*, px, rgb, rgba,
 };
 use gpui_base::{Button, Dialog, DialogBackdrop, DialogPopup};
 use pion_native_dev::theme::NativePalette;
 use pion_ui::animation::ScalarTransition;
 
-use pion_native_dev::p4_models::panel_style::hover_tint;
 use crate::{
     chat_view::{OverlayGlass, overlay_glass_layer}, controls::primary_activation,
     backend_media::DraftPreview, draft_media::{DraftMedia, DraftMediaItem},
@@ -48,7 +47,7 @@ impl<S> MediaDialogRequest<S> {
 enum Row { Image(usize), Reference(usize) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Control { Close, Preview(Row), Reference(Row), Remove(Row), Cancel, Confirm }
+enum Control { Close, Preview(Row) }
 
 fn next_input_generation() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -66,17 +65,14 @@ struct Open<S> {
     snapshot: S,
     version: u64,
     media: DraftMedia,
-    nonempty: bool,
     focus: FocusHandle,
     close: FocusHandle,
     opener: Option<FocusHandle>,
     input: u64,
-    armed: Option<(Control, Point<Pixels>, bool)>,
-    delayed_preview: Option<(Row, Task<()>)>,
+    armed: Option<(Control, Point<Pixels>)>,
     controls: BTreeMap<Control, FocusHandle>,
     hover: BTreeMap<Control, Hover>,
     scroll: ScrollHandle,
-    confirm: Option<Row>,
     pending: Option<MediaDialogRequest<S>>,
     preview: Option<(Row, Arc<RenderImage>)>,
     text_preview: Option<(Row, SharedString, bool)>,
@@ -99,15 +95,12 @@ impl<S> Open<S> {
     }
 
     fn allows(&self, control: Control) -> bool {
-        control == Control::Close || self.pending.as_ref().is_none_or(|request| {
-            matches!(control, Control::Reference(_)) && matches!(request.action(), MediaDialogAction::Preview(_))
-        })
+        control == Control::Close || self.pending.is_none()
     }
 
     fn invalidate_input(&mut self) {
         self.input = next_input_generation();
         self.armed = None;
-        self.delayed_preview = None;
         self.hover.clear();
     }
 
@@ -144,9 +137,6 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
                     open.pending = None;
                     open.text_preview = None;
                     open.replace_preview(None, window);
-                    if open.confirm.take().is_some() && open.focus.contains_focused(window, cx) {
-                        window.focus(&open.close, cx);
-                    }
                     open.invalidate_input();
                 }
                 cx.notify();
@@ -184,7 +174,7 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
 
     /// Root admits only the visible chat's exact snapshot and handles any IME,
     /// competing modal or F12 panel before opening.
-    pub(crate) fn open(&mut self, snapshot: S, version: u64, media: DraftMedia, nonempty: bool,
+    pub(crate) fn open(&mut self, snapshot: S, version: u64, media: DraftMedia,
         window: &mut Window, cx: &mut Context<Self>,
     ) -> bool {
         if self.is_open() || !window.is_visible() || !window.is_window_active()
@@ -194,13 +184,23 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
         let close = cx.focus_handle().tab_stop(true);
         window.focus(&close, cx);
         self.current = Some(Open {
-            snapshot, version, media, nonempty, focus: cx.focus_handle(), close, opener,
-            input: next_input_generation(), armed: None, delayed_preview: None, controls: BTreeMap::new(), hover: BTreeMap::new(),
-            scroll: ScrollHandle::new(), confirm: None, pending: None, preview: None, text_preview: None, error: None, reading: None,
+            snapshot, version, media, focus: cx.focus_handle(), close, opener,
+            input: next_input_generation(), armed: None, controls: BTreeMap::new(), hover: BTreeMap::new(),
+            scroll: ScrollHandle::new(), pending: None, preview: None, text_preview: None, error: None, reading: None,
         });
         cx.notify();
         window.refresh();
         true
+    }
+
+    pub(crate) fn open_item(&mut self, snapshot: S, version: u64, media: DraftMedia, id: &str,
+        window: &mut Window, cx: &mut Context<Self>) {
+        let row = media.attachments.iter().position(|i| &i.id == id).map(Row::Image)
+            .or_else(|| media.references.iter().position(|i| &i.id == id).map(Row::Reference));
+        let Some(row) = row else { return; };
+        if self.open(snapshot, version, media, window, cx) {
+            self.activate(Control::Preview(row), window, cx);
+        }
     }
 
     pub(crate) fn open_changelog(&mut self, snapshot: S, version: String, text: String, truncated: bool,
@@ -213,7 +213,7 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
     pub(crate) fn open_reading(&mut self, snapshot: S, title: SharedString, text: String, truncated: bool,
         window: &mut Window, cx: &mut Context<Self>,
     ) -> bool {
-        if !self.open(snapshot, 0, DraftMedia::default(), false, window, cx) { return false; }
+        if !self.open(snapshot, 0, DraftMedia::default(), window, cx) { return false; }
         if let Some(open) = &mut self.current {
             open.reading = Some(Reading { title, text: text.into(), truncated });
         }
@@ -223,7 +223,7 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
     /// Supply the new snapshot of media/emptiness after a draft edit. Version
     /// must advance for every relevant edit (including text-only changes).
     /// Retire instead when the owning selection changes or becomes ineligible.
-    pub(crate) fn set_media(&mut self, snapshot: &S, version: u64, media: DraftMedia, nonempty: bool,
+    pub(crate) fn set_media(&mut self, snapshot: &S, version: u64, media: DraftMedia,
         window: &mut Window, cx: &mut Context<Self>,
     ) -> bool {
         let Some(open) = self.current.as_mut().filter(|o| o.reading.is_none() && &o.snapshot == snapshot && version > o.version)
@@ -231,8 +231,6 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
         if open.focus.contains_focused(window, cx) { window.focus(&open.close, cx); }
         open.version = version;
         open.media = media;
-        open.nonempty = nonempty;
-        open.confirm = None;
         open.pending = None;
         open.replace_preview(None, window);
         open.text_preview = None;
@@ -323,42 +321,12 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
     fn activate(&mut self, control: Control, window: &mut Window, cx: &mut Context<Self>) {
         if control == Control::Close { self.close(window, cx); return; }
         let Some(open) = self.current.as_mut().filter(|o| o.allows(control)) else { return; };
-        let row = match control {
-            Control::Cancel if open.confirm.take().is_some() => {
-                window.focus(&open.close, cx);
-                open.invalidate_input();
-                cx.notify();
-                return;
-            }
-            Control::Preview(row) | Control::Reference(row) if open.confirm.is_none() => row,
-            Control::Remove(row) if open.confirm.is_none() && open.item(row).is_some() => {
-                if open.nonempty {
-                    open.confirm = Some(row);
-                    open.scroll.set_offset(point(px(0.), px(0.)));
-                    window.focus(&open.close, cx); // Never transfer focus to Confirm automatically.
-                    open.invalidate_input();
-                    cx.notify();
-                    return;
-                }
-                row
-            }
-            Control::Confirm => {
-                let Some(row) = open.confirm.take() else { return; };
-                row
-            }
-            _ => return,
-        };
+        let Control::Preview(row) = control else { return; };
         let Some(item) = open.item(row) else { return; };
-        let action = match control {
-            Control::Preview(_) => MediaDialogAction::Preview(item.id.clone()),
-            Control::Reference(_) => MediaDialogAction::Reference(item.id.clone()),
-            _ => MediaDialogAction::Remove(item.id.clone()),
-        };
+        let action = MediaDialogAction::Preview(item.id.clone());
         let request = MediaDialogRequest { snapshot: open.snapshot.clone(), version: open.version, action, nonce: Rc::new(()) };
-        if matches!(control, Control::Preview(_)) {
-            open.replace_preview(None, window);
-            open.text_preview = None;
-        }
+        open.replace_preview(None, window);
+        open.text_preview = None;
         open.error = None;
         open.pending = Some(request.clone());
         window.focus(&open.close, cx);
@@ -367,24 +335,13 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
         cx.emit(request);
     }
 
-    fn delay_pointer_preview(&mut self, row: Row, input: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.current.as_mut() else { return; };
-        let task = cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.owns_input(input, window, cx) { this.activate(Control::Preview(row), window, cx); }
-            });
-        });
-        open.delayed_preview = Some((row, task));
-    }
-
-    fn button(&mut self, control: Control, text: &'static str, name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Button {
+    fn button(&mut self, control: Control, text: &'static str, name: SharedString, window: &mut Window, cx: &mut Context<Self>) -> crate::p4_models::panel_style::Projected<Button> {
         let open = self.current.as_mut().expect("rendering open dialog");
         let focus = if control == Control::Close { open.close.clone() }
             else { open.controls.entry(control).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone() };
         let disabled = !open.allows(control);
         let forced = self.forced;
-        let c = if forced { NativePalette::Contrast } else { NativePalette::Tidal }.colors();
+        let c = if forced { NativePalette::Contrast } else { NativePalette::DivisionDark }.colors();
         let input = open.input;
         // GPUI stores pending key presses by element ID. Rotate that state with
         // input admission while preserving the separately tracked focus handles.
@@ -397,16 +354,14 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
             .focus_visible(|s| s.underline())
             .styles(|s| s.disabled(|s| s.opacity(if forced { 1. } else { 0.45 })))
             .disabled(disabled).child(text);
-        if disabled || !window.is_window_active() { return button; }
+        if disabled || !window.is_window_active() { return crate::p4_models::panel_style::Projected(button); }
         button = button.cursor_pointer();
         button = button.capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
             if !this.owns_input(input, window, cx) {
                 window.prevent_default(); cx.stop_propagation(); return;
             }
             if let Some(open) = &mut this.current {
-                let delayed = open.delayed_preview.take();
-                let double = delayed.is_some_and(|(row, _)| control == Control::Preview(row) && event.click_count == 2);
-                open.armed = (event.button == MouseButton::Left).then_some((control, event.position, double));
+                open.armed = (event.button == MouseButton::Left).then_some((control, event.position));
             }
         })).on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             cx.stop_propagation();
@@ -415,36 +370,32 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
             if !primary_activation(event) { return; }
             match event {
                 ClickEvent::Mouse(click) => {
-                    let Some((pressed, position, double)) = armed else { return; };
+                    let Some((pressed, position)) = armed else { return; };
                     if pressed != control || position != click.down.position { return; }
-                    if let Control::Preview(row) = control {
-                        if double { this.activate(Control::Reference(row), window, cx); }
-                        else if click.down.click_count == 1 { this.delay_pointer_preview(row, input, window, cx); }
-                        return;
-                    }
                     if click.down.click_count != 1 { return; }
                 }
                 ClickEvent::Keyboard(_) if !focus.is_focused(window) => return,
-                ClickEvent::Touch(tap) if tap.long_press || (control == Control::Confirm && tap.tap_count != 1) => return,
+                ClickEvent::Touch(tap) if tap.long_press => return,
                 _ => {}
             }
             this.activate(control, window, cx);
         }));
-        if forced { return button.hover(move |s| s.bg(rgb(c.raised))); }
-        if self.reduced_motion || cx.reduce_motion() { return button.hover(|s| s.bg(hover_tint(0.23))); }
+        if forced { return crate::p4_models::panel_style::Projected(button.hover(move |s| s.bg(rgb(c.raised)))); }
+        if self.reduced_motion || cx.reduce_motion() { return crate::p4_models::panel_style::Projected(button.hover(|s| s.underline())); }
         let hover = open.hover.entry(control).or_default();
         let now = self.clock.elapsed().as_secs_f64();
         let hovered = hover.observed.get();
         if hovered != hover.hovered {
-            hover.fade.retarget(now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.220 });
+            hover.fade.retarget(now, if hovered { 1. } else { 0. }, if hovered { 0.160 } else { 0.085 });
             hover.hovered = hovered;
         }
-        let tint = hover_tint(hover.fade.sample(now) * 0.23);
+        let lift = hover.fade.sample(now);
         if hover.fade.active(now) { window.request_animation_frame(); }
         let observed = hover.observed.clone();
-        button.bg(tint).on_hover(cx.listener(move |_, over: &bool, _, cx| {
+        button.when(lift > 0., |b| b.relative().child(crate::controls::content_glass::floating(8., lift, false)))
+            .on_hover(cx.listener(move |_, over: &bool, _, cx| {
             if observed.replace(*over) != *over { cx.notify(); }
-        }))
+        })).map(crate::p4_models::panel_style::Projected)
     }
 
     /// Mount once outside dock/scroll clips. Root should let the overlay own
@@ -467,27 +418,18 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
             popup = popup.child(overlay_glass_layer(&self.glass, corner));
         }
         let error = open.error.clone();
-        let confirm = open.confirm.and_then(|r| open.item(r).map(|item| row_label(r, item)));
         let preview = open.preview.as_ref().and_then(|(r, image)| open.item(*r).map(|i| (row_label(*r, i), image.clone())));
         let text_preview = open.text_preview.as_ref().and_then(|(r, text, truncated)|
             open.item(*r).map(|i| (row_label(*r, i), text.clone(), *truncated)));
-        let rows: Vec<_> = open.media.attachments.iter().enumerate().map(|(i, item)| (Row::Image(i), item))
-            .chain(open.media.references.iter().enumerate().map(|(i, item)| (Row::Reference(i), item)))
-            .map(|(row, item)| (row, row_label(row, item))).collect();
         let scroll = open.scroll.clone();
         let reading = open.reading.as_ref().map(|r| (r.title.clone(), r.text.clone(), r.truncated));
-        let title = reading.as_ref().map_or_else(|| SharedString::from("草稿附件与引用"), |r| r.0.clone());
+        let title = reading.as_ref().map_or_else(|| SharedString::from("附件预览"), |r| r.0.clone());
         let close = self.button(Control::Close, "关闭", format!("关闭{title}").into(), window, cx);
         let mut body = div().id("media-dialog-body").min_h(px(0.)).flex().flex_col().gap_2()
             .overflow_y_scroll().track_scroll(&scroll);
         if let Some((_, text, truncated)) = reading {
             body = body.child(div().flex_none().min_w_0().whitespace_normal().text_size(px(13.)).child(text));
             if truncated { body = body.child(div().flex_none().child("仅显示正文开头（达到显示上限）。")); }
-        } else if let Some(label) = confirm {
-            let cancel = self.button(Control::Cancel, "取消", "取消移除".into(), window, cx);
-            let confirm = self.button(Control::Confirm, "确认移除", format!("确认移除 {label}").into(), window, cx);
-            body = body.child(div().child("草稿含正文。确认移除？请核对正文中的引用和图像编号。"))
-                .child(div().truncate().child(label)).child(div().flex().gap_2().child(cancel).child(confirm));
         } else {
             if let Some(error) = error { body = body.child(div().truncate().child(error)); }
             if let Some((label, image)) = preview {
@@ -503,14 +445,6 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
                     .child(div().flex_none().min_w_0().whitespace_normal().text_size(px(13.)).child(text));
                 if truncated { body = body.child("仅显示快照开头（达到显示上限）。"); }
             }
-            if rows.is_empty() { body = body.child("当前草稿没有附件或文件引用"); }
-            for (row, label) in rows {
-                let remove = self.button(Control::Remove(row), "移除", format!("移除 {label}").into(), window, cx);
-                let preview = self.button(Control::Preview(row), "预览", format!("预览 {label}").into(), window, cx);
-                let reference = self.button(Control::Reference(row), "引用", format!("引用 {label}").into(), window, cx);
-                body = body.child(div().flex_none().flex().items_center().gap_2()
-                    .child(div().min_w_0().flex_1().truncate().child(label)).child(preview).child(reference).child(remove));
-            }
         }
         popup = popup.child(div().id("media-dialog-content").min_h(px(0.)).p(px(16.)).flex().flex_col().gap_2()
             .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -519,8 +453,7 @@ impl<S: Clone + Eq + 'static> MediaDialog<S> {
                 cx.stop_propagation();
                 window.prevent_default();
                 if key == "escape" && !event.is_held && this.owns_input(input, window, cx) {
-                    if this.current.as_ref().is_some_and(|o| o.confirm.is_some()) { this.activate(Control::Cancel, window, cx); }
-                    else { this.close(window, cx); }
+                    this.close(window, cx);
                 }
             }))
             .child(div().flex_none().flex().items_center().justify_between().gap_2()
@@ -552,7 +485,7 @@ fn bounded(s: &str, max: usize) -> String {
 }
 
 // GPUI's atlas expects BGRA; the checked private thumbnail decodes to RGBA.
-fn render_thumbnail(preview: pion_native_dev::private_preview::MediaPreview) -> Option<Arc<RenderImage>> {
+pub(crate) fn render_thumbnail(preview: pion_native_dev::private_preview::MediaPreview) -> Option<Arc<RenderImage>> {
     let pion_native_dev::private_preview::MediaPreview { width, height, mut rgba } = preview;
     if !(1..=512).contains(&width) || !(1..=512).contains(&height)
         || rgba.len() != (width * height * 4) as usize { return None; }

@@ -749,7 +749,7 @@ function classify(event, ctx) {
       : nativeResource
         ? "通过 MCP 连接列出或读取外部资源；受 network、read 和 external 策略检查。"
         : "可读取或修改文件、执行命令、访问网络及调用外部服务；所有 read/write/shell/network/external 策略均须允许，内部工具调用仍逐个检查并保留写入检查点。";
-    if (toolName === "codemode") detail += "\nmodels.* 可使用已配置的凭据调用付费 classifier/image 模型并上传输入，产生额外费用（失败或取消也可能计费）；模型调用没有内层工具授权。image() 和长输出可保存临时文件；已执行的真实副作用不会因脚本失败撤销。不是 Pion Codex 生图的回退。";
+    if (toolName === "codemode") detail += "\nmodels.* 可使用已配置的凭据调用付费 classifier/image 模型并上传输入，产生额外费用（失败或取消也可能计费）；模型调用没有内层工具授权。image() 和长输出可保存临时文件；已执行的真实副作用不会因脚本失败撤销。独立于 Oneiron Codex 生图。";
     detail += "\n不显示脚本、参数或凭据；权限策略和模型 VM 不等于外部工具的 OS 沙箱。";
   } else if (command) {
     summary = command.replace(/\s+/g, " ").trim();
@@ -801,7 +801,7 @@ async function gate(event, ctx) {
   }
   const admissionPolicy = readPolicy(ctx.cwd);
   if (request && request.policyCategories.some((category) => admissionPolicy[category] === "deny")) {
-    return { block: true, reason: "Pion 项目权限策略已拒绝此工具调用" };
+    return { block: true, reason: "Oneiron 项目权限策略已拒绝此工具调用" };
   }
   // Nested calls (parentToolCallId included) take exactly the same gate.
   await checkpointGate(event, ctx);
@@ -810,7 +810,7 @@ async function gate(event, ctx) {
   const policy = readPolicy(ctx.cwd);
   const decisions = request.policyCategories.map((category) => policy[category] ?? "ask");
   if (decisions.includes("deny")) {
-    return { block: true, reason: "Pion 项目权限策略已拒绝此工具调用" };
+    return { block: true, reason: "Oneiron 项目权限策略已拒绝此工具调用" };
   }
 
   // models.* has no inner tool_call event. Disclose billing on every outer
@@ -844,7 +844,7 @@ async function gate(event, ctx) {
   // positive response must not grant/remember a category which is now denied.
   const currentPolicy = readPolicy(ctx.cwd);
   if (request.policyCategories.some((category) => currentPolicy[category] === "deny")) {
-    return { block: true, reason: "Pion 项目权限策略已拒绝此工具调用" };
+    return { block: true, reason: "Oneiron 项目权限策略已拒绝此工具调用" };
   }
   if (!options.includes(choice)) return { block: true, reason: "工具调用未获用户授权" };
   if (choice === "allow-session") {
@@ -860,13 +860,13 @@ export default function (pi) {
   pi.on("tool_call", gate);
   if (process.env.PION_TOOL_PERMISSION_TEST === "1") {
     pi.registerCommand("pion-permission-test", {
-      description: "Pion UI permission protocol test",
+      description: "Oneiron UI permission protocol test",
       handler: async (_args, ctx) => {
         await gate({ toolName: "write", input: { path: "pion-permission-test.txt" } }, ctx);
       }
     });
     pi.registerCommand("pion-permission-risk-test", {
-      description: "Pion high-risk permission protocol test",
+      description: "Oneiron high-risk permission protocol test",
       handler: async (_args, ctx) => {
         await gate({ toolName: "bash", input: { command: "rm -rf ./pion-permission-risk-test" } }, ctx);
       }

@@ -2,12 +2,13 @@
 use std::rc::Rc;
 use gpui::{AnyElement, App, Bounds, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, Window,
     canvas, prelude::*, px, size};
-use pion_raytrace_lab::glass_surface::ChatGlassSurface;
+use pion_raytrace_lab::glass_surface::{ChatGlassSurface, GlassPose};
 use crate::{chat_view::OverlayGlass, controls::content_glass::{self, SurfaceLevel}, topbar::{TopbarShared, TopbarState}};
 
 pub(super) struct LayoutGlass {
     ordinary: Vec<ChatGlassSurface>,
     divider_count: usize,
+    poses: Vec<(ChatGlassSurface, GlassPose)>,
     normal_front: Vec<(ChatGlassSurface, f32, bool)>,
     cards: Vec<ChatGlassSurface>,
     transcript: Vec<(ChatGlassSurface, f32, bool)>,
@@ -27,19 +28,19 @@ impl LayoutGlass {
         cards: impl Iterator<Item = ChatGlassSurface> + Clone,
         publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32)], &[ChatGlassSurface]) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        Self::sync_scoped(previous, ordinary, 0, front.map(|(face, z)| (face, z, false)), cards, std::iter::empty(), |ordinary, front, cards, _| {
+        Self::sync_scoped(previous, ordinary, 0, &[], front.map(|(face, z)| (face, z, false)), cards, std::iter::empty(), |ordinary, front, cards, _| {
             let front: Vec<_> = front.iter().map(|&(face, z, _)| (face, z)).collect();
             publish(ordinary, &front, cards)
         })
     }
 
     pub(super) fn sync_scoped(previous: &mut Option<Self>, ordinary: impl Iterator<Item = ChatGlassSurface> + Clone,
-        divider_count: usize, normal_front: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
+        divider_count: usize, poses: &[(ChatGlassSurface, GlassPose)], normal_front: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
         cards: impl Iterator<Item = ChatGlassSurface> + Clone,
         transcript: impl Iterator<Item = (ChatGlassSurface, f32, bool)> + Clone,
         publish: impl FnOnce(&[ChatGlassSurface], &[(ChatGlassSurface, f32, bool)], &[ChatGlassSurface], &[(ChatGlassSurface, f32, bool)]) -> Result<bool, String>,
     ) -> Result<bool, String> {
-        if previous.as_ref().is_some_and(|old| divider_count == old.divider_count
+        if previous.as_ref().is_some_and(|old| divider_count == old.divider_count && old.poses == poses
             && ordinary.clone().eq(old.ordinary.iter().copied())
             && normal_front.clone().eq(old.normal_front.iter().copied()) && cards.clone().eq(old.cards.iter().copied())
             && transcript.clone().eq(old.transcript.iter().copied())) { return Ok(false); }
@@ -48,7 +49,7 @@ impl LayoutGlass {
         let cards = cards.collect::<Vec<_>>();
         let transcript = transcript.collect::<Vec<_>>();
         let changed = publish(&ordinary, &normal_front, &cards, &transcript)?;
-        *previous = Some(Self { ordinary, divider_count, normal_front, cards, transcript });
+        *previous = Some(Self { ordinary, divider_count, poses: poses.to_vec(), normal_front, cards, transcript });
         Ok(changed)
     }
 }
@@ -91,9 +92,54 @@ pub(super) fn single_popup<const N: usize>(patches: [Option<ChatGlassSurface>; N
     measured.next().is_none().then_some(patch)
 }
 
-pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 5]) -> [(Option<ChatGlassSurface>, f32); 6] {
+/// GPUI measures deferred menus and then the tooltip before root paint.
+/// Keep the full panel as the source when a smaller tooltip appears over it.
+/// The tooltip still sits above the panel optically and is painted last.
+#[derive(Clone, Default)]
+pub(super) struct DeferredGlass {
+    pub menu: OverlayGlass,
+    pub tooltip: OverlayGlass,
+    closing: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl DeferredGlass {
+    pub fn clear(&self) {
+        self.menu.set(None);
+        self.tooltip.set(None);
+        self.closing.set(None);
+    }
+
+    pub fn owner<const N: usize>(&self, popups: [Option<ChatGlassSurface>; N]) -> Option<ChatGlassSurface> {
+        self.menu.get().or_else(|| single_popup(popups)).or_else(|| self.tooltip.get())
+    }
+
+    pub fn layer(&self, corner: f32, menu: bool) -> impl IntoElement + use<> {
+        let face = if menu { self.menu.clone() } else { self.tooltip.clone() };
+        let stack = self.clone();
+        canvas(move |bounds, window, _| {
+            face.set(crate::chat_view::measure_local_glass(bounds, window, |w, h| corner.min(w.min(h) * 0.5)));
+        }, move |_, _, window, _| {
+            if let Some(bounds) = stack.closing.take() {
+                gpui_wgpu::paint_foreground_glass_barrier(window, bounds, true);
+            } else if !menu && let Some(bounds) = stack.tooltip.get().and_then(popup_replay_bounds) {
+                gpui_wgpu::paint_tooltip_cover(window, bounds);
+            }
+        }).absolute().inset_0().size_full()
+    }
+}
+
+pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 5],
+    deferred: &DeferredGlass) -> [(Option<ChatGlassSurface>, f32); 8] {
     let [project, media, menu, preview, bottom] = popups;
-    [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62), (bottom, 0.62)]
+    let mut faces = [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62), (bottom, 0.62),
+        (deferred.menu.get(), 0.62), (deferred.tooltip.get(), 0.68)];
+    // The renderer takes the last descriptor as replay owner. Z, not packing
+    // order, still puts the tooltip above the menu and its raised controls.
+    if deferred.tooltip.get().is_some() && let Some(owner) = deferred.owner(popups)
+        && let Some(index) = faces[1..].iter().position(|(face, _)| *face == Some(owner)) {
+        faces.swap(index + 1, 7);
+    }
+    faces
 }
 
 pub(super) fn popup_replay_bounds(patch: ChatGlassSurface) -> Option<Bounds<Pixels>> {
@@ -125,7 +171,7 @@ pub(super) fn layout_foreground<const N: usize>(layers: &[(ChatGlassSurface, Sur
     // Partition only after shared admission. The renderer packs transcript
     // before normal foreground, so the admitted popup stays the final suffix.
     let normal_front = admitted.clone().filter_map(|(_, face, z, level)| match level {
-        SurfaceLevel::Raised => Some((face, z, false)),
+        SurfaceLevel::Raised | SurfaceLevel::SidebarOverlay | SurfaceLevel::PopupRaised => Some((face, z, false)),
         SurfaceLevel::BodyRaised => Some((face, z, true)),
         _ => None,
     }).chain(overlays.into_iter().filter_map(|(face, z)| face.map(|face| (face, z, false))));
@@ -179,13 +225,18 @@ fn topbar_replay_bounds(bar: &TopbarShared) -> Option<Bounds<Pixels>> {
     (t < edge && l < r && t < b).then(|| Bounds::new(gpui::point(l, t), size(r - l, b - t)))
 }
 
-pub(super) fn popup_replay_barrier<const N: usize>(glasses: [&OverlayGlass; N], bar: TopbarState, end: bool) -> impl IntoElement + use<N> {
+pub(super) fn popup_replay_barrier<const N: usize>(glasses: [&OverlayGlass; N], deferred: &DeferredGlass,
+    bar: TopbarState, end: bool) -> impl IntoElement + use<N> {
     let glasses = glasses.map(Rc::clone);
+    let deferred = deferred.clone();
     canvas(|_, _, _| (), move |_, _, window, _| {
-        // Prepaint has measured the popup by the time either barrier paints.
-        // The opening marker selects the same sole measured popup as optics.
-        if let Some(bounds) = single_popup(glasses.each_ref().map(|glass| glass.get())).and_then(popup_replay_bounds) {
+        let popups = glasses.each_ref().map(|glass| glass.get());
+        let late = deferred.menu.get().is_some() || (single_popup(popups).is_none() && deferred.tooltip.get().is_some());
+        if late && end { return; }
+        let owner = deferred.owner(popups);
+        if let Some(bounds) = owner.and_then(popup_replay_bounds) {
             let bounds = topbar_replay_bounds(&bar.borrow()).map_or(bounds, |crop| bounds.union(&crop));
+            if late { deferred.closing.set(Some(bounds)); }
             gpui_wgpu::paint_foreground_glass_barrier(window, bounds, end);
         }
     }).absolute().inset_0().size_full()
@@ -238,7 +289,7 @@ mod tests {
         assert_eq!(accepted.as_ref().unwrap().ordinary, [clipped, patch]);
         // A strip replacing an identically sized ordinary patch changes its optics.
         for (count, changed) in [(1, true), (1, false), (0, true)] {
-            assert_eq!(LayoutGlass::sync_scoped(&mut accepted, [clipped, patch].into_iter(), count,
+            assert_eq!(LayoutGlass::sync_scoped(&mut accepted, [clipped, patch].into_iter(), count, &[],
                 std::iter::empty(), std::iter::empty(), std::iter::empty(), |_, _, _, _| Ok(true)).unwrap(), changed);
         }
         // Effective renderer inputs may match even when the host snapshot changes.
@@ -249,6 +300,95 @@ mod tests {
         assert!(accepted.as_ref().unwrap().ordinary.is_empty());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tooltip_keeps_the_underlying_panel_replay_and_its_own_sharp_label() {
+        use gpui::{AnyTooltip, AnyWindowHandle, Context, Entity, Render, WindowOptions, div, point};
+        struct Tip(DeferredGlass);
+        impl Render for Tip {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let tip = self.0.clone();
+                gpui_base::Tooltip::new("tip").relative().w(px(132.)).h(px(38.))
+                    .child(tip.layer(11., false))
+                    .child(canvas(|_, _, _| (), move |_, _, _, _| {
+                        assert!(tip.closing.get().is_none(), "tooltip label must stay sharp");
+                    }).size_full())
+            }
+        }
+        struct Probe { tip: Entity<Tip>, show: bool, menu: bool, dialog: OverlayGlass }
+        impl Render for Probe {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let tip = self.tip.read(cx).0.clone();
+                tip.clear();
+                let bar = TopbarState::default();
+                let view = self.tip.clone();
+                let show = self.show;
+                let menu = self.menu;
+                let stack = tip.clone();
+                div().relative().size_full()
+                    .child(popup_replay_barrier([&self.dialog], &tip, bar.clone(), false))
+                    .child(popup_replay_barrier([&self.dialog], &tip, bar, true))
+                    .child(canvas(move |_, window, _| {
+                        if show {
+                            window.set_tooltip(AnyTooltip { view: view.clone().into(),
+                                mouse_position: point(px(35.), px(44.)),
+                                check_visible_and_update: Rc::new(|_, _, _| true) });
+                        }
+                    }, move |_, _, _, _| {
+                        assert_eq!(tip.closing.get().is_some(), menu, "a tooltip alone must not take the dialog source");
+                    }).size_full())
+                    .when(menu, |d| d.child(gpui::deferred(gpui::anchored()
+                        .position(point(px(30.), px(40.))).snap_to_window().child(div().relative().w(px(192.)).h(px(52.))
+                        .child(stack.layer(16., true))
+                        .child(canvas(|_, _, _| (), move |_, _, _, _| {
+                            assert!(stack.closing.get().is_none(), "menu closes replay before its label");
+                        }).size_full())))))
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            let tip = DeferredGlass::default();
+            let dialog = ChatGlassSurface { surface: GlassSurface {
+                x: 8., y: 20., width: 240., height: 150., viewport_width: 640., viewport_height: 480., corner_radius: 12.,
+            }, clip: [0., 0., 640., 480.] };
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(640.), px(480.)));
+            let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(bounds)), ..Default::default() };
+            let win = cx.open_window(options, |_, cx| {
+                let view = cx.new(|_| Tip(tip.clone()));
+                cx.new(|_| Probe { tip: view, show: true, menu: true, dialog: Rc::new(std::cell::Cell::new(Some(dialog))) })
+            }).unwrap();
+            AnyWindowHandle::from(win).update(cx, |root, window, cx| {
+                window.draw(cx).clear(cx);
+                let face = tip.tooltip.get().unwrap();
+                assert_eq!((face.surface.width, face.surface.height, face.surface.corner_radius), (132., 38., 11.));
+                let overlays = [Some(dialog), None, None, None, None];
+                assert_eq!(tip.owner(overlays), tip.menu.get());
+                assert_eq!(tip.owner([None; 5]), tip.menu.get());
+                let (normal, _) = layout_foreground(&[], 0, foreground_faces(None, overlays, &tip));
+                let menu = tip.menu.get().unwrap();
+                assert_eq!(menu.surface.corner_radius, 16.);
+                assert_eq!(normal.collect::<Vec<_>>(), [(dialog, 0.62, false), (face, 0.68, false), (menu, 0.62, false)]);
+                assert!(tip.closing.get().is_none());
+                let root = root.downcast::<Probe>().ok().unwrap();
+                root.update(cx, |probe, cx| { probe.show = false; cx.notify(); });
+                window.draw(cx).clear(cx);
+                assert_eq!(tip.tooltip.get(), None);
+                assert_eq!(tip.owner(overlays), Some(menu));
+                assert!(tip.closing.get().is_none());
+                root.update(cx, |probe, cx| { probe.menu = false; cx.notify(); });
+                window.draw(cx).clear(cx);
+                assert_eq!(tip.menu.get(), None);
+                assert_eq!(tip.owner(overlays), Some(dialog));
+                root.update(cx, |probe, cx| { probe.show = true; cx.notify(); });
+                window.draw(cx).clear(cx);
+                assert_eq!(tip.owner(overlays), Some(dialog));
+                assert_eq!(tip.owner([None; 5]), Some(face));
+                let (normal, _) = layout_foreground(&[], 0, foreground_faces(None, overlays, &tip));
+                assert_eq!(normal.last(), Some((dialog, 0.62, false)));
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
     #[test]
     fn return_button_owns_a_round_popup_above_body_glass() {
         let button = ChatGlassSurface { surface: GlassSurface {
@@ -257,7 +397,7 @@ mod tests {
         let overlays = [None, None, None, None, Some(button)];
         assert_eq!(single_popup(overlays), Some(button));
         let layers = [(button, SurfaceLevel::BodyRaised)];
-        let (normal, _) = layout_foreground(&layers, 1, foreground_faces(None, overlays));
+        let (normal, _) = layout_foreground(&layers, 1, foreground_faces(None, overlays, &DeferredGlass::default()));
         let faces = normal.collect::<Vec<_>>();
         assert_eq!(faces.len(), 2);
         assert!(faces[0].1 < faces[1].1);
@@ -272,7 +412,7 @@ mod tests {
         }, clip: [0., 91., 900., 620.] };
         let overlays = [None, None, None, Some(preview), None];
         assert_eq!(single_popup(overlays), Some(preview));
-        let front = foreground_faces(None, overlays);
+        let front = foreground_faces(None, overlays, &DeferredGlass::default());
         assert_eq!(front[4], (Some(preview), 0.62));
         let (normal, transcript) = layout_foreground(&[], 0, front);
         assert_eq!(normal.collect::<Vec<_>>(), vec![(preview, 0.62, false)]);
@@ -290,7 +430,7 @@ mod tests {
         let menu = ChatGlassSurface { clip: [0., 0., 128., 160.], ..slash };
         let overlays = [Some(slash), None, None, None, None];
         assert_eq!(single_popup(overlays), Some(slash));
-        let front = foreground_faces(None, overlays);
+        let front = foreground_faces(None, overlays, &DeferredGlass::default());
         assert_eq!(front.iter().filter(|(face, _)| face.is_some()).count(), 1);
         assert_eq!(front[1], (Some(slash), 0.62));
         let crop = popup_replay_bounds(slash).unwrap();
@@ -299,7 +439,7 @@ mod tests {
 
         let conflict = [Some(slash), None, Some(menu), None, None];
         assert_eq!(single_popup(conflict), None);
-        let front = foreground_faces(Some(slash), conflict);
+        let front = foreground_faces(Some(slash), conflict, &DeferredGlass::default());
         assert_eq!(front[0], (Some(slash), 0.36));
         assert_eq!(front[1], (Some(slash), 0.62));
         assert_eq!(front[3], (Some(menu), 0.62));
@@ -358,6 +498,18 @@ mod tests {
     }
 
     #[test]
+    fn project_buttons_sit_between_the_frosted_dialog_and_its_tooltip() {
+        let dialog = ChatGlassSurface { surface: GlassSurface {
+            x: 20., y: 20., width: 120., height: 78., corner_radius: 8., viewport_width: 256., viewport_height: 160.,
+        }, clip: [0., 0., 256., 160.] };
+        let row = ChatGlassSurface { clip: [20., 20., 120., 60.], ..dialog };
+        let levels = [(row, SurfaceLevel::PopupRaised)];
+        let overlays = foreground_faces(None, [Some(dialog), None, None, None, None], &DeferredGlass::default());
+        let (front, _) = layout_foreground(&levels, 1, overlays);
+        assert_eq!(front.collect::<Vec<_>>(), [(row, 0.65, false), (dialog, 0.62, false)]);
+    }
+
+    #[test]
     fn submitted_raised_faces_count_toward_replay_without_replacing_the_popup_suffix() {
         let base = ChatGlassSurface { surface: GlassSurface {
             x: 20., y: 20., width: 120., height: 78., corner_radius: 8., viewport_width: 256., viewport_height: 160.,
@@ -367,7 +519,7 @@ mod tests {
         let card = ChatGlassSurface { clip: [20., 20., 132., 83.], ..base };
         let layers = [(fragment, SurfaceLevel::TranscriptRaised), (base, SurfaceLevel::Base),
             (panel, SurfaceLevel::BodyRaised), (card, SurfaceLevel::BodyTranscriptRaised)];
-        let legacy = foreground_faces(Some(fragment), [None, Some(base), None, None, None]);
+        let legacy = foreground_faces(Some(fragment), [None, Some(base), None, None, None], &DeferredGlass::default());
         let fixed = legacy.iter().filter(|(face, _)| face.is_some()).count();
         let budget = glass_budget(fixed, content_glass::MAX_LAYERS - 5, 0, 0, 1, 3);
         assert_eq!(budget.raised, 2);
@@ -381,7 +533,7 @@ mod tests {
             (&[][..], 0, &[(fragment, 0.36, false), (base, 0.62, false)][..], &[][..]),
         ] {
             let (normal, transcript) = layout_foreground(layers, limit, legacy);
-            assert!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), 0, normal, std::iter::empty(), transcript,
+            assert!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), 0, &[], normal, std::iter::empty(), transcript,
                 |_, normal, _, transcript| {
                     assert_eq!(normal.len() + transcript.len(), fixed + limit);
                     assert_eq!(normal, expected_normal);
@@ -406,7 +558,7 @@ mod tests {
             (&[][..], &item[..], false), (&[][..], &[][..], true), (&[][..], &[][..], false),
         ] {
             let mut published = false;
-            assert_eq!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), 0, normal.iter().copied(), std::iter::empty(),
+            assert_eq!(LayoutGlass::sync_scoped(&mut accepted, std::iter::empty(), 0, &[], normal.iter().copied(), std::iter::empty(),
                 transcript.iter().copied(), |_, n, _, t| {
                     assert_eq!((n, t), (normal, transcript));
                     published = true;

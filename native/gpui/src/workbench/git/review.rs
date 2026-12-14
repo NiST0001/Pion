@@ -168,6 +168,7 @@ pub(super) struct ReviewView {
     pub(super) scroll: ScrollHandle,
     confirm_focus: Option<gpui::FocusHandle>,
     pub(super) worktrees_open: bool,
+    pub(super) creating_branch: bool,
 }
 
 impl ReviewView {
@@ -238,6 +239,7 @@ impl ReviewView {
     }
     pub(super) fn reset_scope(&mut self) {
         self.worktrees_open = false;
+        self.creating_branch = false;
         self.scroll.set_offset(Default::default());
     }
     pub(super) fn expects(&self, d: &Diff) -> bool {
@@ -298,16 +300,16 @@ pub(super) fn review_ink(palette: NativePalette, muted: bool) -> Rgba {
 }
 
 pub(super) fn actions() -> Div {
-    div().flex().flex_wrap().flex_none().items_center().gap(px(5.)).min_w_0()
+    div().flex().flex_wrap().flex_none().items_center().gap(px(8.)).min_w_0()
 }
 
 pub(super) fn stack() -> Div {
-    div().p(px(10.)).min_w_0().flex().flex_col().gap(px(7.)).flex_shrink_0()
+    div().p(px(14.)).min_w_0().flex().flex_col().gap(px(10.)).flex_shrink_0().text_size(px(16.))
 }
 
 fn title(label: impl Into<gpui::SharedString>) -> Div {
     let label: gpui::SharedString = label.into();
-    div().min_w_0().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(label)
+    div().min_w_0().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(label)
 }
 
 pub(super) fn write_label(operation: &str) -> &str {
@@ -349,14 +351,14 @@ impl GitPanel {
     }
 
     pub(super) fn review_card(&self, cx: &mut Context<Self>) -> Div {
-        panel_style::raised(stack(), self.palette, self.palette.colors().surface, 8., cx)
+        panel_style::raised(stack(), self.palette, self.palette.colors().surface, 15., cx)
     }
 
     pub(super) fn review_button(
         &self, id: impl Into<ElementId>, label: impl Into<gpui::SharedString>, disabled: bool,
         selected: bool, window: &mut Window, cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Button {
+    ) -> panel_style::Projected<Button> {
         let label: gpui::SharedString = label.into();
         self.review_control(id, label.clone(), disabled, selected, window, cx, action).child(label)
     }
@@ -365,7 +367,7 @@ impl GitPanel {
         &self, id: impl Into<ElementId>, label: impl Into<gpui::SharedString>, disabled: bool,
         selected: bool, window: &mut Window, cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Button {
+    ) -> panel_style::Projected<Button> {
         let id: ElementId = id.into();
         let label: gpui::SharedString = label.into();
         let generation = self.generation;
@@ -375,8 +377,8 @@ impl GitPanel {
         let focus = review_ink(palette, false);
         let b = Button::new(id.clone()).accessibility_label(label)
             .disabled(disabled).tab_stop(!disabled).selected(selected)
-            .h(px(27.)).min_w_0().px_2().rounded(px(5.)).border_0()
-            .text_size(px(12.)).text_color(review_ink(palette, disabled))
+            .h(px(34.)).min_w_0().px_2().rounded(px(10.)).border_0()
+            .text_size(px(15.)).text_color(review_ink(palette, disabled))
             .focus_visible(move |s| s.border_1().border_color(focus).underline())
             .when(contrast, |b| b.border_1().border_color(rgb(palette.colors().border)))
             .when(selected, |b| b.font_weight(FontWeight::SEMIBOLD))
@@ -589,7 +591,7 @@ impl GitPanel {
             (None, Some(h)) => format!("游离 HEAD {h} · {} 个变更文件", s.total_files),
             (None, None) => format!("HEAD 尚无提交 · {} 个变更文件", s.total_files),
         };
-        let mut summary = actions().child(title(branch));
+        let mut summary = actions().justify_between().child(title(branch));
         if !s.files.is_empty() && let Some((added, deleted)) = s.files.iter().try_fold((0, 0), |(a, d), file|
             Some((a + file.additions?, d + file.deletions?)))
         {
@@ -811,12 +813,12 @@ impl GitPanel {
 
     fn conflict_preview(&self, id: &'static str, value: Option<&str>, missing: &'static str) -> Div {
         div().child(div().id(id).w_full().min_w_0().max_h(px(160.)).overflow_x_scroll().overflow_y_scroll()
-            .font_family("monospace").text_size(px(12.)).line_height(px(17.))
-            .child(match value {
+            .text_size(px(15.)).line_height(px(22.))
+            .child(panel_style::CodeText(div().child(match value {
                 None => missing.to_owned(),
                 Some("") => "空内容（0 字节）".to_owned(),
                 Some(text) => text.to_owned(),
-            }))
+            }))))
     }
 
     pub(super) fn pending_conflict_draft(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -885,10 +887,11 @@ impl GitPanel {
         // Only the viewport is capped. A wrapped change owns its entire measured height.
         let mut list = div().id("review-diff-rows").w_full().flex_none().max_h(px(360.)).min_w_0().overflow_y_scroll()
             .track_scroll(&self.review.diff_scroll).flex().flex_col().gap(px(1.));
-        list = list.child(div().flex_none().text_color(muted).text_size(px(11.)).child("旧行 / 新行"));
+        list = list.child(div().flex_none().text_color(muted).text_size(px(14.)).child("旧行 / 新行"));
         let largest = d.lines.iter().filter_map(|line| line.old_line.max(line.new_line)).max().unwrap_or(0);
-        let gutter_width = px((number(Some(largest)).len() as f32 * 8. + 4.).max(40.));
-        let code = |line| self.review_code(line, gutter_width);
+        let gutter_width = px((number(Some(largest)).len() as f32 * 9.5 + 5.).max(44.));
+        let family = panel_style::CodeFont::family(cx);
+        let code = |line| self.review_code(line, gutter_width).font_family(family.clone());
         for (index, line) in d.lines.iter().enumerate() {
             if hunk_header(d, index) {
                 let mut header = div().w_full().flex_none().flex().flex_col().child(self.review_rule()).child(code(line));
@@ -910,7 +913,7 @@ impl GitPanel {
                     if line.kind == "add" { "新增" } else { "删除" }, number(line.old_line), number(line.new_line));
                 list = list.child(self.review_control(format!("review-line/{id}"), label, false, selected, window, cx,
                     move |this, _, cx| { if !this.selected_lines.remove(&id) { this.selected_lines.insert(id.clone()); } this.changed(cx); })
-                    .aria_selected(selected).w_full().h_auto().flex_none().min_h(px(24.)).p(px(0.)).justify_start().whitespace_normal()
+                    .aria_selected(selected).w_full().h_auto().flex_none().min_h(px(28.)).p(px(0.)).justify_start().whitespace_normal()
                     .child(code(line)));
             } else {
                 list = list.child(code(line));
@@ -929,7 +932,7 @@ impl GitPanel {
         };
         let gutter = |n| div().flex_none().w(gutter_width).text_right().pr(px(4.)).text_color(muted).child(number(n));
         div().w_full().min_w_0().flex_none().flex().items_start().px(px(4.)).py(px(2.))
-            .font_family("monospace").text_size(px(13.)).line_height(px(20.))
+            .text_size(px(15.)).line_height(px(23.))
             .child(gutter(line.old_line)).child(gutter(line.new_line))
             .child(div().w(px(14.)).flex_none().text_color(color).child(sign))
             .child(div().min_w_0().flex_1().whitespace_normal().text_color(color).child(line.text.clone()))
@@ -950,7 +953,7 @@ impl GitPanel {
         }
     }
 
-    pub(super) fn review_cancel(&self, label: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Button {
+    pub(super) fn review_cancel(&self, label: &'static str, window: &mut Window, cx: &mut Context<Self>) -> panel_style::Projected<Button> {
         let b = self.review_button("review-cancel", label, false, false, window, cx, |this, window, cx| {
             this.confirmation = None;
             this.switch_proposal = None;

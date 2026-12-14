@@ -125,6 +125,11 @@ export function parseNativeP4ModelsArgs(operation: string, value: unknown): Nati
       exact(args, ['backendId', 'level'])
       return { backendId: nativeModelText(args.backendId), level: nativeModelText(args.level) }
     case 'setProviderVisible': {
+      if (Object.hasOwn(args, 'preset')) {
+        exact(args, ['snapshotId', 'preset'])
+        if (args.preset !== 'all' && args.preset !== 'none' && args.preset !== 'configured') throw new Error('Invalid visibility preset')
+        return { snapshotId: nativeModelText(args.snapshotId), preset: args.preset }
+      }
       const paged = Object.hasOwn(args, 'snapshotId') || Object.hasOwn(args, 'providerOffset')
       exact(args, paged ? ['provider', 'visible', 'snapshotId', 'providerOffset'] : ['provider', 'visible'])
       if (typeof args.visible !== 'boolean') throw new Error('Invalid provider visibility')

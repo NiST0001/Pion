@@ -501,6 +501,8 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
             return bridge.sendQueuedMessage(request, surface.webContents.id, { sessionId: sendGuard.sessionId, assertCurrent: assertSendCurrent })
           }))
       }
+      if (method === 'queue.move') return invokeSessionOperation(() =>
+        bridge.moveQueuedMessage(request, request.toRunId!, surface.webContents.id))
       return invokeSessionOperation<unknown>(() => method === 'queue.remove'
         ? bridge.removeQueuedMessage(request, surface.webContents.id)
         : bridge.editQueuedMessage(request, surface.webContents.id))
@@ -667,7 +669,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           profileDir: userData, agentDir: sdk.agentDir, releaseNotes: RELEASE_NOTES },
         diagnostics: context => {
           context.assertCurrent()
-          const categories = [{ title: '宿主', detail: `Pion ${APP_VERSION} · Pi ${sdkMetadataVersion} · Node ${process.versions.node}` },
+          const categories = [{ title: '宿主', detail: `Oneiron ${APP_VERSION} · Pi ${sdkMetadataVersion} · Node ${process.versions.node}` },
             { title: '工作区', detail: readOnly ? '只读' : '交互' }]
           if (context.target) {
             const { runtimeTarget, ...state } = conversation.diagnostics(context.target)
@@ -713,6 +715,8 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
         readProviders: readNativeProviders,
         filterVisibleModels: models => visibility.filterModels(models),
         readSubagentModels: async () => bridge.readNativeExistingSubagentModels(),
+        configuredProviders: async () => new Set((await bridge.getModelProviders()).filter(p => p.configured).map(p => p.id)),
+        setProviderVisibility: (changes, guard) => visibility.setEnabledMany(changes, guard),
         setProviderVisible: async (provider, visible, guard) => {
           guard()
           await visibility.setEnabled(provider, visible, guard)
@@ -757,6 +761,16 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
         rowHistoryAllowed: target => bridge.getProjectTrust(target.cwd).decision === 'trusted',
         existingScope: context => context.target ? bridge.cachedNativeTaskScope(context.target, context.assertCurrent) : null,
         readTaskSnapshot: scope => bridge.readNativeTaskSnapshot(scope),
+        editTask: async (context, backendId, change) => {
+          const target = context.target
+          if (!target?.sessionId || !target.sessionPath) throw new Error('Select a session first')
+          const check = conversation.assertSelected(target)
+          const edit = () => bridge.withSessionOperation(() => bridge.editNativeTask(
+            { ...target, sessionId: target.sessionId!, sessionPath: target.sessionPath! }, backendId, change,
+            () => { context.assertCurrent(); check() }))
+          if (change.action === 'start') await conversation.dispatchQueuedSend(check, edit)
+          else await edit()
+        },
         readPersistedTaskDisplay: async context => {
           const target = context.target
           if (!target?.sessionPath || !target.sessionId) return undefined
@@ -802,6 +816,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
         return operation === 'verification.start' ? bridge.withSessionOperation(invoke) : invoke()
       } },
       createNativeP4SessionsDomain({ organization, source: sessionPort, rewind,
+        captureWorktree: destinations.capture,
         listDestinations: guard => destinations.list(guard), listSessions: async cwd => {
         const sessions = await bridge.listSessions(cwd)
         return sessions.map(session => {
@@ -851,7 +866,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   const settleShared = async (operation: () => unknown): Promise<void> => {
     try { await operation() } catch (error) {
       if ((error as { closeUnknown?: boolean } | null)?.closeUnknown === true) throw error
-      console.warn('[pion] shared service shutdown completed with an error:', error)
+      console.warn('[oneiron] shared service shutdown completed with an error:', error)
     }
   }
   const shutdown = () => closing ??= Promise.resolve().then(async () => {
@@ -1045,7 +1060,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           const value = await (async () => {
             if (request.method !== 'session.history.page') {
               const params = request.params
-              if (!readOnly && params.snapshotId !== undefined) {
+              if (!readOnly && (params.windowed || params.snapshotId !== undefined)) {
                 const readGuard = historyImageGuard(conversation.assertSelectionInstance(params.target))
                 readGuard()
                 return getHistoryReader().index(params, readGuard)
@@ -1056,8 +1071,9 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
             // The historical read-only and non-selected projections stay text-only.
             // A peer's revision by itself is display correlation, never media authority.
             let assertSelected: (() => void) | undefined
-            if (!readOnly && params.transfer) {
-              // Context and complete chunks belong to the same selection, not
+            const selectedHistory = params.windowed || params.transfer
+            if (!readOnly && selectedHistory) {
+              // Windows and complete chunks belong to the same selection, not
               // the Send preparation generation. Fence stale requests before SDK open.
               assertSelected = historyImageGuard(conversation.assertSelectionInstance(params.target))
               assertSelected()
@@ -1068,11 +1084,11 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
             }
             // The selected guard covers the connection and document. Reuse
             // its identity for context and continuation publication witnesses.
-            const readGuard = !readOnly && params.transfer && assertSelected ? assertSelected : assertCurrent
+            const readGuard = !readOnly && selectedHistory && assertSelected ? assertSelected : assertCurrent
             const reader = getHistoryReader()
             // A verified draft binding can be visible while the original Send
             // still settles. An admitted root can already use that same source.
-            if (assertSelected && params.transfer?.snapshotId === null) reader.selectSdkSource(params.target)
+            if (assertSelected && (params.windowed || params.transfer?.snapshotId === null)) reader.selectSdkSource(params.target)
             return reader.page(params, readGuard, assertSelected && {
               assertSelected, jpeg: jpegPreview && ((bytes, guard) => jpegPreview.encode(owner, bytes, guard))
             })
@@ -1131,7 +1147,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           guard()
           return value
         }
-        if (request.method === 'queue.remove' || request.method === 'queue.edit' || request.method === 'queue.send') {
+        if (request.method === 'queue.remove' || request.method === 'queue.edit' || request.method === 'queue.send' || request.method === 'queue.move') {
           const value = await queue.requestParsed(request.method, request.params)
           if (value.payload && needsTextDownload(value, value.payload.text)) {
             return { ...value, payload: { ...value.payload, text: textTransport.download({ target: value.target }, value.payload.text, 'queue.edit') } }

@@ -16,11 +16,12 @@ pub(crate) struct Trigger {
     pub prefix: String,
 }
 
-static CATALOG: [Command; 30] =
+const COUNT: usize = 32;
+static CATALOG: [Command; COUNT] =
     parse_catalog(include_str!("../../../src/shared/slash-commands.ts").as_bytes());
 
 // Parse the checked-in layout at compile time. Unexpected syntax fails the build.
-const fn parse_catalog(mut ts: &'static [u8]) -> [Command; 30] {
+const fn parse_catalog(mut ts: &'static [u8]) -> [Command; COUNT] {
     const HEADER: &[u8] = b"export const DESKTOP_SLASH_COMMANDS: SlashCommandInfo[] = [";
     assert!(ts.len() <= 16 * 1024, "slash command source exceeds byte cap");
     loop {
@@ -34,7 +35,7 @@ const fn parse_catalog(mut ts: &'static [u8]) -> [Command; 30] {
         name: "",
         description: "",
         source: "",
-    }; 30];
+    }; COUNT];
     let mut i = 0;
     loop {
         assert!(!ts.is_empty(), "missing end of desktop slash command array");
@@ -181,12 +182,14 @@ mod tests {
         fn assert_copy<T: Copy>() {}
         assert_copy::<Command>();
         let rows: Vec<Command> = matching("").collect();
-        assert_eq!(rows.len(), 30);
+        assert_eq!(rows.len(), COUNT);
         assert!(matching("agents").next().is_none());
         assert_eq!(matching("verify").next().map(|row| row.name), Some("verify"));
         assert_eq!(rows[0].name, "settings");
-        assert_eq!(rows[0].description, "打开 Pion 设置");
+        assert_eq!(rows[0].description, "打开 Oneiron 设置");
         assert_eq!(rows[29].name, "stats");
+        assert_eq!(matching("que").next().unwrap().name, "queue");
+        assert_eq!(matching("key").next().unwrap().name, "keyword");
         for (i, row) in rows.iter().enumerate() {
             assert!((1..=64).contains(&row.name.len()));
             assert!((1..=256).contains(&row.description.len()));

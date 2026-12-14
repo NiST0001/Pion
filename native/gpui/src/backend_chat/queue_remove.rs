@@ -62,6 +62,9 @@ enum Outcome { Applied, Rejected, Unknown, NotSubmitted }
 
 impl Outcome {
     fn notice(self, method: Method) -> &'static str {
+        if method == Method::QueueMove {
+            return if self == Self::Applied { "已调整排队顺序" } else { "队列顺序更新失败" };
+        }
         match (method == Method::QueueSend, self) {
             (true, Self::Applied) => "排队消息发送请求已接受",
             (true, Self::Rejected) => "排队消息发送请求被拒绝",
@@ -83,6 +86,7 @@ fn mutation_receipt(method: Method, target: &QueueRemoveTarget, value: Option<&V
         return (Outcome::Unknown, publishable != Some(false));
     }
     let outcome = match (value["phase"].as_str(), value.as_object().map(|v| v.len()), value["errorCode"].as_str()) {
+        (Some("moved"), Some(4), None) if method == Method::QueueMove => Outcome::Applied,
         (Some("removed"), Some(4), None) if method == Method::QueueRemove => Outcome::Applied,
         (Some("accepted"), Some(4), None) if method == Method::QueueSend => Outcome::Applied,
         (Some("rejected"), Some(5), Some("scope-unverified" | "stale-owner" | "operation-pending")) => Outcome::Rejected,
@@ -122,14 +126,18 @@ impl BackendChat {
     }
 
     pub fn send_queued(&mut self, target: &QueueRemoveTarget) -> Result<u64, &'static str> {
-        self.mutate_queued(Method::QueueSend, target)
+        self.mutate_queued(Method::QueueSend, target, None)
     }
 
     pub fn remove_queued(&mut self, target: &QueueRemoveTarget) -> Result<u64, &'static str> {
-        self.mutate_queued(Method::QueueRemove, target)
+        self.mutate_queued(Method::QueueRemove, target, None)
     }
 
-    fn mutate_queued(&mut self, method: Method, target: &QueueRemoveTarget) -> Result<u64, &'static str> {
+    pub fn move_queued(&mut self, source: &QueueRemoveTarget, to: &QueueRemoveTarget) -> Result<u64, &'static str> {
+        self.mutate_queued(Method::QueueMove, source, Some(&to.run_id))
+    }
+
+    fn mutate_queued(&mut self, method: Method, target: &QueueRemoveTarget, to: Option<&str>) -> Result<u64, &'static str> {
         if self.queue_remove_pending() { return Err("正在处理排队消息"); }
         if self.queue_edit.blocks_target(target) { return Err("请先核对原排队取回结果"); }
         if !self.selected_on_host() || !self.current_queue_scope(target) {
@@ -143,7 +151,9 @@ impl BackendChat {
             || self.queue.run_status(path, &target.backend, &target.run_id) != Some((target.revision, true)) {
             return Err("排队消息来源已变更或仍待核对");
         }
-        let ticket = self.request(method, target.params(), Some(target.scope.clone()))?;
+        let mut params = target.params();
+        if let Some(id) = to { params["toRunId"] = json!(id); }
+        let ticket = self.request(method, params, Some(target.scope.clone()))?;
         if let Some(old) = self.queue_remove.pending.take() { self.queue_remove.parked.insert(old.ticket, old); }
         self.queue_remove.pending = Some(PendingMutation { ticket, method, target: target.clone() });
         self.queue_remove.notice = None;
@@ -192,7 +202,7 @@ impl BackendChat {
         if outcome != Outcome::NotSubmitted {
             // Only a post-settlement scoped metadata read may clear this fence.
             // The mutation receipt itself never updates the queue or retries.
-            if outcome == Outcome::Applied {
+            if outcome == Outcome::Applied && method != Method::QueueMove {
                 self.queue_remove.fences.push(MutationFence { target, after_ticket: self.tickets.get(),
                     method });
             }
@@ -240,6 +250,9 @@ mod tests {
         assert_eq!(mutation_receipt(Method::QueueRemove, &target, Some(&receipt)), (Outcome::Applied, false));
         assert_eq!(mutation_receipt(Method::QueueSend, &target, Some(&receipt)), (Outcome::Unknown, false));
         receipt["publishable"] = json!(true);
+        receipt["phase"] = json!("moved");
+        assert_eq!(mutation_receipt(Method::QueueMove, &target, Some(&receipt)), (Outcome::Applied, true));
+        assert_eq!(mutation_receipt(Method::QueueSend, &target, Some(&receipt)).0, Outcome::Unknown);
         receipt["phase"] = json!("accepted");
         assert_eq!(mutation_receipt(Method::QueueSend, &target, Some(&receipt)), (Outcome::Applied, true));
         assert_eq!(mutation_receipt(Method::QueueRemove, &target, Some(&receipt)).0, Outcome::Unknown);

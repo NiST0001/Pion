@@ -138,7 +138,7 @@ pub enum AgentMethod {
     PermissionResolve, QuestionResolve, CapabilityGet, CapabilityUpdate,
     ProjectList, ProjectWorktrees, ProjectCatalog, ProjectAdd, ProjectRemove, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
     GeneratedList, GeneratedPreview, GeneratedReference, RemotePreview, RemoteOpen,
-    AttachmentsPrepare, AttachmentsImportClipboard, AttachmentsRelease, AttachmentsPreview, QueueRemove, QueueEdit, QueueSend, ReferencesList, ReferencesPrepare, ReferencesRelease, ReferencesPreview,
+    AttachmentsPrepare, AttachmentsImportClipboard, AttachmentsRelease, AttachmentsPreview, QueueRemove, QueueEdit, QueueSend, QueueMove, ReferencesList, ReferencesPrepare, ReferencesRelease, ReferencesPreview,
 }
 pub type ReadMethod = AgentMethod;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,7 +173,7 @@ impl AgentMethod {
             Self::ConversationSend => "conversation.send",
             Self::ConversationAbort => "conversation.abort", Self::ReadingGet => "reading.get", Self::ReadingSet => "reading.set",
             Self::AttachmentsPrepare => "attachments.prepare", Self::AttachmentsImportClipboard => "attachments.importClipboard", Self::AttachmentsRelease => "attachments.release",
-            Self::QueueRemove => "queue.remove", Self::QueueEdit => "queue.edit", Self::QueueSend => "queue.send",
+            Self::QueueRemove => "queue.remove", Self::QueueEdit => "queue.edit", Self::QueueSend => "queue.send", Self::QueueMove => "queue.move",
             Self::ReferencesList => "references.list", Self::ReferencesPrepare => "references.prepare",
             Self::ReferencesRelease => "references.release", Self::ReferencesPreview => "references.preview", Self::AttachmentsPreview => "attachments.preview",
             Self::GeneratedList => "generated.list", Self::GeneratedPreview => "generated.preview", Self::GeneratedReference => "generated.reference",
@@ -213,6 +213,26 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
     let page = method == ReadMethod::HistoryPage;
     let mut keys = if page { vec!["target", "before", "limit", "sourceRevision"] }
         else { vec!["target", "sourceRevision"] };
+    if let Some(windowed) = params.get("windowed") {
+        if windowed != true || params.get("transfer").is_some() || params.get("snapshotId").is_some() { return false; }
+        keys.push("windowed");
+        if page {
+            if let Some(rows) = params.get("windowKeys") {
+                if !rows.as_array().is_some_and(|rows| rows.iter().all(text)) { return false; }
+                keys.push("windowKeys");
+            }
+            if let Some(preview) = params.get("windowPreview") {
+                if preview != true || !params["before"].is_null() || params.get("anchorEntryId").is_some()
+                    || !params["sourceRevision"].is_null() { return false; }
+                keys.push("windowPreview");
+            }
+            if let Some(result) = params.get("toolResult") {
+                if !text(result) || !text(&params["sourceRevision"]) || params["limit"] != 1
+                    || !params["before"].is_null() || params.get("windowKeys").is_some() { return false; }
+                keys.push("toolResult");
+            }
+        }
+    }
     let optional: &[&str] = if page { &["liveProbes", "anchorEntryId", "transfer", "context"] } else { &["snapshotId", "cursor", "limit"] };
     for &key in optional {
         if params.get(key).is_some() { keys.push(key); }
@@ -408,9 +428,10 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
                 && conversation_target(&p["target"], true)
                 && (if prepare { text(&p["path"]) } else { attachment_ids(&p["ids"]) })
         },
-        AgentMethod::QueueRemove | AgentMethod::QueueEdit | AgentMethod::QueueSend => {
+        AgentMethod::QueueRemove | AgentMethod::QueueEdit | AgentMethod::QueueSend | AgentMethod::QueueMove => {
             let queue = &p["queue"];
-            exact(p, &["target", "queue"]) && conversation_target(&p["target"], false)
+            (if method == AgentMethod::QueueMove { exact(p, &["target", "queue", "toRunId"]) && text(&p["toRunId"]) }
+                else { exact(p, &["target", "queue"]) }) && conversation_target(&p["target"], false)
                 && exact(queue, &["backendId", "revision", "runId"]) && text(&queue["backendId"])
                 && queue["revision"].as_u64().is_some_and(|n| n <= SAFE_INTEGER) && text(&queue["runId"])
         },
@@ -498,6 +519,9 @@ fn business_params(p: &Value) -> bool {
             Some("commands") if p["operation"] == "diagnostics" => !p["target"].is_null() && exact(&p["args"], &[]),
             Some("commands") => !p["args"]["rawSlash"].as_str().is_some_and(crate::conversation_state::retired_slash_command),
             Some("sessions") => match p["operation"].as_str() {
+                Some("sidebar.patch") => p["target"].is_null()
+                    && exact(&p["args"], &["cwd", "expectedRevision", "change"])
+                    && matches!(p["args"]["change"]["type"].as_str(), Some("setFolderCollapsed" | "reorderItems")),
                 Some("revert") => false,
                 Some("revert.prepare") => {
                     let args = &p["args"];
@@ -1197,6 +1221,11 @@ mod tests {
         let validate = |p: &Value| validate_request(AgentMode::Interactive, AgentMethod::BusinessRequest, p);
         let base = json!({"domain":"models", "operation":"snapshot", "target":null, "args":{}, "intentRevision":1});
         assert_eq!(AgentMethod::BusinessRequest.name(), "business.request");
+        let mut layout = json!({"domain":"sessions","operation":"sidebar.patch","target":null,"intentRevision":2,
+            "args":{"cwd":"/other","expectedRevision":3,"change":{"type":"setFolderCollapsed","id":"f","collapsed":true}}});
+        assert!(validate(&layout).is_ok());
+        layout["args"]["change"]["type"] = json!("deleteFolder");
+        assert!(validate(&layout).is_err());
         for domain in ["models", "capabilities", "tasks", "git", "sessions", "usage", "commands", "preferences"] {
             let mut p = base.clone(); p["domain"] = json!(domain); assert!(validate(&p).is_ok());
             assert!(validate_request(AgentMode::ReadOnly, AgentMethod::BusinessRequest, &p).is_err());

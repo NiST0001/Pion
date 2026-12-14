@@ -83,6 +83,18 @@ impl BackendChat {
         true
     }
 
+    /// Projection dirtiness only. Actual rendering still resolves the exact
+    /// assistant and call through tool_image_source on the current document.
+    pub fn tool_image_states(&self) -> Vec<(ToolImageSource, bool, bool)> {
+        if self.tool_images.bindings.is_empty() { return Vec::new(); }
+        self.tool_activity_groups().iter().flat_map(|group| group.calls.iter().filter_map(|call| {
+            let source = self.tool_image_source(group.assistant_key, call)?;
+            let ready = self.tool_image_preview(&source).is_some();
+            let failed = self.tool_image_failed(&source);
+            Some((source, ready, failed))
+        })).collect()
+    }
+
     /// Read-only render mapping. Neither row key nor a UI-supplied ID admits
     /// a preview operation; the private list and exact #101 result must agree.
     pub fn tool_image_source(&self, assistant_key: u64, call: &ToolActivityCall) -> Option<ToolImageSource> {

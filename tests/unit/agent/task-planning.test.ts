@@ -9,11 +9,16 @@ type Task = {
   subject: string
   description?: string
   activeForm?: string
-  status: 'pending' | 'in_progress' | 'completed' | 'deleted'
+  status: 'pending' | 'in_progress' | 'completed' | 'deleted' | 'blocked' | 'waiting' | 'cancelled'
+  reason?: string
   blockedBy: number[]
 }
 type Params = {
-  action: 'clear' | 'create' | 'update' | 'delete' | 'list' | 'get'
+  action: 'clear' | 'create' | 'update' | 'delete' | 'list' | 'get' | 'create_many' | 'update_many' | 'advance'
+  tasks?: Omit<Params, 'action' | 'tasks'>[]
+  complete?: number
+  start?: number
+  reason?: string
   id?: number
   subject?: string
   description?: string
@@ -94,14 +99,75 @@ describe('Pion native task plan continuity', () => {
   it('publishes provider-compatible string enums and rejects invalid values', () => {
     const { parameters } = runtime().tool
     expect(JSON.parse(JSON.stringify(parameters)).properties).toMatchObject({
-      action: { type: 'string', enum: ['clear', 'create', 'update', 'delete', 'list', 'get'] },
-      status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'deleted'] }
+      action: { type: 'string', enum: ['clear', 'create', 'update', 'delete', 'list', 'get', 'create_many', 'update_many', 'advance'] },
+      status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'deleted', 'blocked', 'waiting', 'cancelled'] }
     })
     expect(Value.Check(parameters, { action: 'list' })).toBe(true)
     expect(Value.Check(parameters, { action: 'update', status: 'pending' })).toBe(true)
     expect(Value.Check(parameters, { action: 'archive' })).toBe(false)
     expect(Value.Check(parameters, { action: 'update', status: 1 })).toBe(false)
     expect(Value.Check(parameters, { action: 'update', status: 'archived' })).toBe(false)
+  })
+
+  it('creates, hands off and revises a plan in one durable snapshot per call', async () => {
+    const h = runtime()
+    const create: Params = { action: 'create_many', tasks: [
+      { subject: '定位错误', status: 'in_progress', activeForm: '核对旧快照' },
+      { subject: '修复读取', blockedBy: [1], description: '兼容旧分支' },
+      { subject: '验证', blockedBy: [2] }
+    ] }
+    expect(Value.Check(h.tool.parameters, create)).toBe(true)
+    const first = await h.call(create)
+    expect(first).toMatchObject({ nextId: 4, planStart: true })
+    expect(h.appendEntry).toHaveBeenCalledTimes(1)
+    expect((await h.tool.execute('get', { action: 'get', id: 2 })).content[0].text).not.toContain('Ready')
+    const second = await h.call({ action: 'advance', complete: 1, start: 2, activeForm: '对照历史记录' })
+    expect(second.planId).toBe(first.planId)
+    expect(second.tasks.map(t => t.status)).toEqual(['completed', 'in_progress', 'pending'])
+    const detail = (await h.tool.execute('get', { action: 'get', id: 2 })).content[0].text
+    for (const part of ['兼容旧分支', '对照历史记录', '#1 [completed]']) expect(detail).toContain(part)
+    await h.call({ action: 'update_many', tasks: [
+      { id: 3, status: 'in_progress', removeBlockedBy: [2] },
+      { id: 2, status: 'waiting', reason: '等确认' }
+    ] })
+    expect(h.appendEntry).toHaveBeenCalledTimes(3)
+    await h.event('session_compact')
+    const list = await h.tool.execute('list', { action: 'list', status: 'waiting' })
+    expect(list.content[0].text).toContain('等确认')
+    expect(list.content[0].text).not.toContain('对照历史记录')
+    expect(list.details.tasks[2].blockedBy).toEqual([])
+    expect(list.details.completed).toBe(false)
+    const done = await h.call({ action: 'update_many', tasks: [
+      { id: 2, status: 'cancelled', reason: '取消修复' }, { id: 3, status: 'completed' }
+    ] })
+    expect(done.completed).toBe(true)
+    expect((await h.call(create)).planId).not.toBe(done.planId)
+    await h.call({ action: 'update', id: 1, status: 'completed' })
+    expect((await h.tool.execute('get', { action: 'get', id: 2 })).content[0].text).toContain('Ready')
+  })
+
+  it('keeps the original plan and IDs when any patch or the append fails', async () => {
+    const h = runtime()
+    await h.call({ action: 'create_many', tasks: [{ subject: 'A', status: 'in_progress' }, { subject: 'B' }] })
+    const before = await h.inspect()
+    for (const params of [
+      { action: 'create_many', tasks: [{ subject: 'C' }, { subject: ' ' }] },
+      { action: 'update_many', tasks: [{ id: 1, status: 'completed' }, { id: 9 }] },
+      { action: 'update_many', tasks: [{ id: 2, status: 'in_progress' }] },
+      { action: 'advance', complete: 2, start: 1 }
+    ] satisfies Params[]) {
+      await expect(h.call(params)).rejects.toThrow()
+      expect(await h.inspect()).toEqual(before)
+    }
+    expect(h.appendEntry).toHaveBeenCalledTimes(1)
+    h.appendEntry.mockImplementationOnce(() => { throw new Error('append failed') })
+    await expect(h.call({ action: 'advance', complete: 1, start: 2 })).rejects.toThrow('append failed')
+    expect(await h.inspect()).toEqual(before)
+    const stopped = await h.call({ action: 'update_many', tasks: [
+      { id: 1, status: 'cancelled' }, { id: 2, status: 'cancelled' }
+    ] })
+    expect(stopped.completed).toBe(false)
+    expect((await h.call({ action: 'create', subject: 'Next' })).planId).not.toBe(before.planId)
   })
 
   it('commits nested mutations without toolResult and restores deleted IDs and clears', async () => {
@@ -451,6 +517,7 @@ describe('Pion native task plan continuity', () => {
     for (const selectedTools of [[], ['read'], ['read', 'pion_ask_user']]) {
       expect(await h.before('Continue planning', selectedTools)).toBeUndefined()
     }
+    expect(await h.before('Continue planning')).toBeUndefined()
     expect(h.setActiveTools).not.toHaveBeenCalled()
     expect((await h.before('Continue planning', ['read', 'pion_task']))?.systemPrompt).toContain('pion_task')
   })
@@ -471,6 +538,10 @@ describe('Pion native task plan continuity', () => {
     ]) expect(hints).not.toContain(obsolete)
     expect(hints).toContain('pion_task')
     expect(hints).toContain('clear')
+    expect(hints).toContain('independently verifiable outcomes')
+    expect(hints).toContain('a request for a plan alone is not approval')
+    expect(hints).toContain('update_many')
+    expect(hints).toContain('advance')
     expect(hints).toContain('in_progress')
     expect(hints).toMatch(/continu(?:e|ing|ation)/i)
   })

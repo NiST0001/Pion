@@ -297,7 +297,7 @@ impl Renderer {
         let optics = optics.transpose()?;
         let mode = if forced_colors_only { "forced colors; optics uninitialized" }
             else { "screen-space SDF glass; bounded displacement and mip Frost" };
-        eprintln!("[pion-raytrace] {:?} {:?}; {mode}", info.backend, info.device_type);
+        eprintln!("[oneiron-raytrace] {:?} {:?}; {mode}", info.backend, info.device_type);
         let defaults = crate::panel::PanelValues::default();
         Ok(Self {
             device, queue, config, optics,
@@ -542,6 +542,7 @@ impl Renderer {
                 optics.pipelines.alternate_lens = Some(std::mem::replace(&mut optics.pipelines.lens, alternate));
             }
             (frame.lens_optics, frame.lens_resolve) = (optical, resolve);
+            if let Some(layer) = &mut frame.layered { layer.wall = None; layer.direct = None; }
             if let Some(source) = &mut frame.transcript {
                 source.invalidate_optics();
             }
@@ -662,7 +663,7 @@ impl Renderer {
         self.dot_matrix = None;
         self.media_revision = Some((source, sequence));
         let mode = if self.optics.is_some() { "finite cover plane" } else { "hidden in forced colors" };
-        eprintln!("[pion-raytrace] media source={source} frame={sequence} {width}x{height}; {mode}");
+        eprintln!("[oneiron-raytrace] media source={source} frame={sequence} {width}x{height}; {mode}");
         Ok(())
     }
 
@@ -809,7 +810,16 @@ impl Renderer {
         foreground: &[(crate::glass_surface::ChatGlassSurface, f32, bool)],
         session_cards: &[crate::glass_surface::ChatGlassSurface],
         transcript: &[(crate::glass_surface::ChatGlassSurface, f32, bool)]) -> Result<bool, String> {
-        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_body_scopes(surfaces, dividers, foreground, session_cards, transcript)?,
+        self.set_posed_layout_glass(surfaces, dividers, foreground, session_cards, transcript, &[])
+    }
+
+    pub fn set_posed_layout_glass(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
+        dividers: &[crate::glass_surface::ChatGlassSurface],
+        foreground: &[(crate::glass_surface::ChatGlassSurface, f32, bool)],
+        session_cards: &[crate::glass_surface::ChatGlassSurface],
+        transcript: &[(crate::glass_surface::ChatGlassSurface, f32, bool)],
+        poses: &[(crate::glass_surface::ChatGlassSurface, crate::glass_surface::GlassPose)]) -> Result<bool, String> {
+        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_body_scopes(surfaces, dividers, foreground, session_cards, transcript, poses)?,
             surfaces.first().or(dividers.first()).or(session_cards.first()).or_else(|| foreground.first().map(|s| &s.0))
                 .or_else(|| transcript.first().map(|s| &s.0)).map(|s| s.surface.viewport_height)))
     }
@@ -853,6 +863,7 @@ impl Renderer {
             let optics = self.optics.as_mut().expect("optical light buffer");
             optics.ui_lights_buffer = buffer;
             optics.ui_lights_capacity = capacity;
+            if let Some(layer) = &mut optics.frame.layered { layer.wall = None; layer.direct = None; }
             (optics.frame.lens_optics, optics.frame.lens_resolve) = (lens, resolve);
         }
         self.ui_lights.clear();

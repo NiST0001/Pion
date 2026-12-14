@@ -1,5 +1,6 @@
 use super::*;
-use gpui::{AnyWindowHandle, WindowOptions, point, size};
+use crate::controls::slider::{adjustment, capture_slider};
+use gpui::{AnyWindowHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, WindowOptions, point, size};
 use pion_native_dev::p4_preferences::{AppearanceExtras, PreferencesPage, PreferencesPanel};
 
 #[test]
@@ -35,6 +36,69 @@ fn pointer_and_keyboard_use_the_same_authored_steps() {
     assert!(!resettable(&PanelValues::default(), Control::UiLights));
 }
 
+#[test]
+fn slider_captures_release_over_an_occluding_control_and_rejects_unpressed_motion() {
+    use gpui::{PlatformInput, canvas};
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Fixture {
+        held: Rc<Cell<bool>>,
+        inputs: Rc<RefCell<Vec<SliderInput>>>,
+        workspace_ups: Rc<Cell<usize>>,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let press = self.held.clone();
+            let held = self.held.clone();
+            let inputs = self.inputs.clone();
+            let ups = self.workspace_ups.clone();
+            div().size_full().relative()
+                .capture_any_mouse_up(move |_, _, _| ups.set(ups.get() + 1))
+                .child(canvas(|_, _, _| (), move |_, _, window, _| {
+                    capture_slider(window, move |input, _| {
+                        if !held.get() { return false; }
+                        inputs.borrow_mut().push(input);
+                        held.set(matches!(input, SliderInput::Preview(_)));
+                        true
+                    });
+                }).absolute().size_full())
+                .child(div().size(px(50.)).on_mouse_down(MouseButton::Left, move |_, _, _| press.set(true)))
+                .child(div().absolute().left(px(60.)).top_0().size(px(100.)).occlude())
+        }
+    }
+
+    gpui_platform::headless().run(|cx| {
+        let win = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Fixture::default())).unwrap();
+        let inputs = win.read(cx).unwrap().inputs.clone();
+        let ups = win.read(cx).unwrap().workspace_ups.clone();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let down = || PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left, position: point(px(20.), px(15.)), ..Default::default()
+            });
+            let motion = |x, pressed_button| PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(x), px(15.)), pressed_button, ..Default::default()
+            });
+            let up = || PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left, position: point(px(90.), px(15.)), ..Default::default()
+            });
+            window.dispatch_event(up(), cx);
+            assert_eq!(ups.get(), 0, "the workspace hitbox misses this release");
+            window.dispatch_event(down(), cx);
+            window.dispatch_event(motion(75., Some(MouseButton::Left)), cx);
+            window.dispatch_event(up(), cx);
+            window.dispatch_event(motion(130., None), cx);
+            assert_eq!(inputs.take(), [SliderInput::Preview(px(75.)), SliderInput::Release(px(90.))]);
+
+            window.dispatch_event(down(), cx);
+            window.dispatch_event(motion(120., None), cx);
+            window.dispatch_event(up(), cx);
+            assert_eq!(inputs.take(), [SliderInput::Cancel]);
+        }).unwrap();
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
 struct Background;
 impl Render for Background {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().h(px(220.)) }
@@ -46,11 +110,12 @@ fn appearance_reveals_graphics_in_the_shared_scroller_and_keeps_local_controls()
         gpui_base::init(cx);
         let scroll = ScrollHandle::new();
         let editor = cx.new(|cx| GraphicsSettings::new(scroll.clone(), cx));
+        let opening = cx.new(|cx| crate::opening::Editor::new(Default::default(), cx));
         let win = cx.open_window(WindowOptions::default(), |window, cx| {
             let panel = cx.new(|cx| {
                 let mut panel = PreferencesPanel::new(Rc::new(Cell::new(0)), NativePalette::default(), window, cx);
                 panel.set_appearance_extra(AppearanceExtras { wallpaper: cx.new(|_| Background).into(),
-                    graphics: Some(editor.clone().into()), scroll: scroll.clone() }, cx);
+                    opening: Some(opening.clone().into()), graphics: Some(editor.clone().into()), scroll: scroll.clone() }, cx);
                 panel.set_topbar_inset(px(91.), cx);
                 panel.set_page(PreferencesPage::Appearance, cx);
                 panel

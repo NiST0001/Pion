@@ -19,7 +19,7 @@ export interface NativeP4PersistedTasksSnapshot {
 import type { RunOperationState, RunToolTiming, TokenUsage } from '../operations'
 import type { SubagentSessionRow, SubagentSessionSummary } from '../subagent-sessions'
 
-export const NATIVE_P4_TASK_OPERATIONS = ['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'] as const
+export const NATIVE_P4_TASK_OPERATIONS = ['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'] as const
 export type NativeP4TaskOperation = typeof NATIVE_P4_TASK_OPERATIONS[number]
 /** Captured from an existing backend; this DTO never creates a runtime. */
 export interface NativeP4TaskScope {
@@ -31,7 +31,12 @@ export interface NativeP4TaskScope {
   usageBackendId?: string
   revision: number
 }
-export interface NativeP4TaskArgs { id?: string; backendId?: string; revision?: number; historyTarget?: NativeHistoryTarget }
+export type TaskEdit =
+  | { action: 'create'; subject: string; description: string }
+  | { action: 'update'; id: number; subject: string; description: string }
+  | { action: 'start' | 'delete' | 'complete' | 'reopen'; id: number }
+  | { action: 'clearCompleted' }
+export interface NativeP4TaskArgs { change?: TaskEdit; id?: string; backendId?: string; revision?: number; historyTarget?: NativeHistoryTarget }
 export interface NativeP4Run {
   id: string
   revision: number
@@ -58,7 +63,7 @@ export interface NativeP4TasksSnapshot {
 }
 export interface NativeP4SubagentList { scope: NativeP4TaskScope; revision: number; sessions: SubagentSessionSummary[]; readOnly: true }
 export interface NativeP4SubagentDetail { scope: NativeP4TaskScope; session: SubagentSessionSummary & { rows: SubagentSessionRow[] }; readOnly: true }
-export type NativeP4TaskResult = NativeP4TasksSnapshot | NativeP4PersistedTasksSnapshot | NativeP4SubagentList | NativeP4SubagentDetail
+export type NativeP4TaskResult = { status: 'applied' } | NativeP4TasksSnapshot | NativeP4PersistedTasksSnapshot | NativeP4SubagentList | NativeP4SubagentDetail
   | { scope: NativeP4TaskScope; run: NativeP4Run }
   | { status: 'unavailable'; reason: 'scope-unverified' | 'not-retained' | 'source-unavailable' }
 
@@ -66,6 +71,21 @@ export function parseNativeP4TaskArgs(operation: string, value: unknown): Native
   if (!NATIVE_P4_TASK_OPERATIONS.includes(operation as NativeP4TaskOperation)
     || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid tasks request')
   const args = value as Record<string, unknown>
+  if (operation === 'edit') {
+    const c = args.change as Record<string, unknown>
+    if (!validId(args.backendId) || !c || typeof c !== 'object') throw new Error('Missing task edit')
+    const { action, subject, description, id } = c
+    if (action === 'clearCompleted') return { backendId: args.backendId, change: { action } }
+    if (action === 'create' || action === 'update') {
+      if (typeof subject !== 'string' || !subject.trim() || typeof description !== 'string') throw new Error('Missing task title')
+      if (action === 'create') return { backendId: args.backendId, change: { action, subject, description } }
+      if (Number.isSafeInteger(id)) return { backendId: args.backendId, change: { action, subject, description, id: id as number } }
+    }
+    if ((action === 'start' || action === 'delete' || action === 'complete' || action === 'reopen') && Number.isSafeInteger(id)) {
+      return { backendId: args.backendId, change: { action, id: id as number } }
+    }
+    throw new Error('Invalid task edit')
+  }
   const detail = operation.endsWith('.detail')
   const keys = detail ? ['id', 'backendId', 'revision'] : operation === 'history.read' ? ['historyTarget'] : []
   if (keys.some(key => !Object.hasOwn(args, key))) throw new Error('Invalid tasks arguments')

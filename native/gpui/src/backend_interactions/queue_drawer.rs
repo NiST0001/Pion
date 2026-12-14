@@ -38,23 +38,38 @@ pub(crate) fn status(count: Option<usize>) -> Option<SharedString> {
     count.filter(|count| *count > 0).map(|count| format!("队列 · {count} 条").into())
 }
 
-pub(super) fn body(detail: Option<&QueueDetail>, actions: Option<gpui::Stateful<Div>>,
-    mut row_buttons: BTreeMap<u64, Vec<QueueRowButton>>, palette: NativePalette) -> Div {
-    let mut slot = div().w_full().flex().flex_col().gap_1();
+#[derive(Clone)]
+struct QueueDrag { revision: u64, token: u64 }
+
+pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<Div>>,
+    mut row_buttons: BTreeMap<u64, Vec<QueueRowButton>>, palette: NativePalette, interactive: bool,
+    cx: &mut Context<InteractionPanel>) -> Div {
+    let revision = controls.revision;
+    let detail = controls.queue_detail.as_ref();
+    let mut slot = div().w_full().flex().flex_col().gap_2();
     if let Some(detail) = detail {
         let c = palette.colors();
-        slot = slot.p_2().text_size(px(12.)).text_color(rgb(c.text))
+        slot = slot.p_2().text_size(px(16.)).text_color(rgb(c.text))
             .children(detail.status.as_ref().map(|status| div().text_color(rgb(c.muted)).child(status.clone())))
-            .children(detail.label.as_ref().map(|label| div().text_color(rgb(c.muted)).child(label.clone())))
             .children(detail.notice.map(|notice| div().child(notice)))
             .children(actions)
             .children(detail.rows.iter().enumerate().map(|(i, (line, tokens))| {
-                let label = div().child(format!("{}. {}", detail.start + i + 1, line));
-                let buttons: Vec<_> = tokens.iter().filter_map(|token| row_buttons.remove(token)).flatten().collect();
-                if buttons.is_empty() { label } else {
-                    div().flex().flex_wrap().items_center().gap_2()
-                        .child(label.flex_1().min_w_0()).children(buttons)
-                }
+                let label = div().flex_1().min_w_0().child(format!("{}. {}", i + 1, line));
+                let buttons = tokens.iter().filter_map(|token| row_buttons.remove(token)).flatten();
+                let target = tokens.iter().copied().find(|t| controls.actions.iter().any(|(a, _)|
+                    *a == WorkspaceAction::QueueRow(QueueOperation::Remove, *t)));
+                let row = div().w_full().flex_none().flex().flex_wrap().items_center().gap_2().p_2();
+                let row = row.when_some(target.filter(|_| interactive), |row, token| {
+                    row.on_drop(cx.listener(move |_, drag: &QueueDrag, _, cx| {
+                        if drag.revision == revision && drag.token != token {
+                            cx.emit(WorkspaceRequest { revision, action: WorkspaceAction::QueueMove(drag.token, token) });
+                        }
+                    })).child(div().id(("queue-drag", i)).w(px(26.)).h(px(32.)).text_size(px(20.))
+                        .cursor_pointer().child("⠿")
+                        .on_drag(QueueDrag { revision, token }, move |_, _, window, cx|
+                            crate::p4_sessions::session_drag::preview(format!("排队消息 {}", i + 1), palette, window, cx)))
+                });
+                crate::p4_models::panel_style::raised(row.child(label).children(buttons), palette, c.surface, 12., cx)
             }));
     }
     slot
@@ -75,7 +90,7 @@ mod tests {
                         revision: 1, auth_revision: 0, history_pending: false,
                         model_label: None, model_actions_enabled: false, model_choices_enabled: false,
                         resume_label: None, auth_label: None, auth_text: None,
-                        queue_detail: Some(QueueDetail { status: status(count), label: None, start: 0,
+                        queue_detail: Some(QueueDetail { status: status(count),
                             notice: Some("取回失败"), rows: vec![] }),
                         actions: vec![(WorkspaceAction::RecoverQueueEdit(7), "取回编辑".into())],
                     }), cx));

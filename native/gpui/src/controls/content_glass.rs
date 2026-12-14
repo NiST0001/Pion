@@ -3,18 +3,18 @@ use std::{cell::RefCell, rc::{Rc, Weak}};
 
 use gpui::{AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
     IntoElement, LayoutId, Pixels, RenderOnce, Styled, Window, WindowId, canvas};
-use pion_raytrace_lab::glass_surface::{ChatGlassSurface, GlassSurface};
+use pion_raytrace_lab::glass_surface::{ChatGlassSurface, GlassPose, GlassSurface};
 
 use crate::chat_view::measure_local_glass;
 
 pub(crate) const MAX_LAYERS: usize = gpui_wgpu::UnderlayFrame::MAX_GLASS_LAYERS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SurfaceLevel { Base, Raised, BodyRaised, TranscriptRaised, BodyTranscriptRaised }
+pub(crate) enum SurfaceLevel { Base, Raised, SidebarOverlay, PopupRaised, BodyRaised, TranscriptRaised, BodyTranscriptRaised }
 
 impl SurfaceLevel {
     pub(crate) fn depth(self) -> Option<f32> {
-        match self { Self::Base => None, Self::Raised | Self::BodyRaised | Self::TranscriptRaised | Self::BodyTranscriptRaised => Some(0.36) }
+        match self { Self::Base => None, Self::SidebarOverlay => Some(0.54), Self::PopupRaised => Some(0.65), _ => Some(0.36) }
     }
 }
 
@@ -22,6 +22,10 @@ impl SurfaceLevel {
 pub(crate) struct Snapshot {
     pub(crate) surfaces: Vec<(ChatGlassSurface, SurfaceLevel)>,
     scratch: Vec<(ChatGlassSurface, SurfaceLevel)>,
+    pub(crate) poses: Vec<(ChatGlassSurface, GlassPose)>,
+    pending_poses: Vec<(ChatGlassSurface, GlassPose)>,
+    pub(crate) lights: Vec<pion_raytrace_lab::ui_material::UiLight>,
+    pub(crate) lighting: bool,
     generation: u64,
     accepting: bool,
 }
@@ -42,6 +46,9 @@ impl Snapshot {
         self.accepting = false;
         self.surfaces.clear();
         self.scratch.clear();
+        self.poses.clear();
+        self.pending_poses.clear();
+        self.lights.clear();
     }
 
     fn push(&mut self, face: ChatGlassSurface, level: SurfaceLevel) {
@@ -94,6 +101,22 @@ impl Lease {
     }
 
     fn register(&self, bounds: Bounds<Pixels>, level: SurfaceLevel, radius: f32, window: &Window) {
+        self.register_control(bounds, Surface { level, radius, lift: 0., composer: false, selection: false }, window);
+    }
+
+    fn control_level(&self, level: SurfaceLevel, composer: bool) -> SurfaceLevel {
+        match level {
+            SurfaceLevel::Raised if self.transcript && self.under_topbar => SurfaceLevel::BodyTranscriptRaised,
+            SurfaceLevel::Raised if self.transcript => SurfaceLevel::TranscriptRaised,
+            // ReplayBody also wraps the floating Composer. Model cards sit
+            // above its replayed images, not in the body that feeds it.
+            SurfaceLevel::Raised if self.under_topbar && !composer => SurfaceLevel::BodyRaised,
+            _ => level,
+        }
+    }
+
+    fn register_control(&self, bounds: Bounds<Pixels>, control: Surface, window: &Window) {
+        let Surface { level, radius, lift, composer, selection } = control;
         if !self.belongs_to(window) { return; }
         let Some(frame) = self.frame.upgrade() else { return; };
         let mut snapshot = frame.borrow_mut();
@@ -102,13 +125,21 @@ impl Lease {
         let face = ChatGlassSurface { surface: GlassSurface {
             corner_radius: radius.max(0.).min(face.surface.width.min(face.surface.height) * 0.5), ..face.surface
         }, ..face };
-        let level = match level {
-            SurfaceLevel::Raised if self.transcript && self.under_topbar => SurfaceLevel::BodyTranscriptRaised,
-            SurfaceLevel::Raised if self.transcript => SurfaceLevel::TranscriptRaised,
-            SurfaceLevel::Raised if self.under_topbar => SurfaceLevel::BodyRaised,
-            _ => level,
+        let level = self.control_level(level, composer);
+        if lift == 0. && !composer && !selection { return snapshot.push(face, level); }
+        let (face, pose) = project(face, window.mouse_position(), lift, composer);
+        let pose = match level {
+            SurfaceLevel::SidebarOverlay => pose.sidebar_overlay(),
+            _ if selection => pose.selection_card(),
+            _ => pose,
         };
+        if lift > 0. {
+            let s = face.surface;
+            crate::p4_models::panel_style::project_label(bounds, gpui::bounds(
+                gpui::point(gpui::px(s.x), gpui::px(s.y)), gpui::size(gpui::px(s.width), gpui::px(s.height))));
+        }
         snapshot.push(face, level);
+        snapshot.pending_poses.push((face, pose));
     }
 }
 
@@ -139,6 +170,28 @@ fn current(window: &Window) -> Option<Lease> {
     CURRENT.with(|slot| slot.borrow().as_ref().filter(|lease| lease.belongs_to(window)).cloned())
 }
 
+/// Measured foreground lights share the window's normal light table and crop.
+pub(crate) fn light(window: &Window, start: gpui::Point<Pixels>, end: Option<gpui::Point<Pixels>>,
+    diameter: f32, power: f32, color: [f32; 3]) {
+    use pion_raytrace_lab::ui_material::{UiLight, UiLightShape};
+    let Some(lease) = current(window) else { return; };
+    let Some(frame) = lease.frame.upgrade() else { return; };
+    let mut frame = frame.borrow_mut();
+    if !frame.lighting || !frame.accepting || power <= 0. { return; }
+    let viewport = window.viewport_size();
+    let mask = window.content_mask().bounds;
+    let shape = match end {
+        Some(p) => UiLightShape::Segment { end: [p.x.into(), p.y.into()], stroke: diameter },
+        None => UiLightShape::Disc { radius: diameter * 0.5 },
+    };
+    let lamp = UiLight { id: (1 << 40) + frame.lights.len() as u64,
+        center: [start.x.into(), start.y.into()], viewport: [viewport.width.into(), viewport.height.into()],
+        color, power, shape };
+    if let Some(lamp) = lamp.clipped_to([mask.left(), mask.top(), mask.right(), mask.bottom()].map(f32::from)) {
+        frame.lights.push(lamp);
+    }
+}
+
 /// Scope only in-flow prepaint, including nested views. GPUI's deferred
 /// prepaint runs outside this call and retains its original foreground role.
 pub(crate) fn under_topbar(window: &mut Window, prepaint: impl FnOnce(&mut Window)) {
@@ -152,8 +205,8 @@ pub(crate) fn register(bounds: Bounds<Pixels>, level: SurfaceLevel, radius: f32,
     if let Some(lease) = current(window) { lease.register(bounds, level, radius, window); }
 }
 
-#[derive(gpui::IntoElement)]
-struct Surface { level: SurfaceLevel, radius: f32 }
+#[derive(Clone, Copy, gpui::IntoElement)]
+struct Surface { level: SurfaceLevel, radius: f32, lift: f32, composer: bool, selection: bool }
 
 impl RenderOnce for Surface {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
@@ -162,14 +215,82 @@ impl RenderOnce for Surface {
         let lease = current(window).map(Lease::deferred);
         canvas(move |bounds, window, _| {
             if let Some(lease) = current(window).or(lease) {
-                lease.register(bounds, self.level, self.radius, window);
+                lease.register_control(bounds, self, window);
             }
-        }, |_, _, _, _| {}).absolute().inset_0().size_full()
+        }, move |bounds, _, window, _| {
+            if self.lift > 0. { paint_lift(bounds, self.radius, self.lift, window); }
+        }).absolute().inset_0().size_full()
     }
 }
 
 pub(crate) fn surface(level: SurfaceLevel, radius: f32) -> impl IntoElement + use<> {
-    Surface { level, radius }
+    Surface { level, radius, lift: 0., composer: false, selection: false }
+}
+
+/// The button keeps its layout and hit box; its label follows the projected face.
+pub(crate) fn floating(radius: f32, lift: f32, composer: bool) -> impl IntoElement + use<> {
+    Surface { level: SurfaceLevel::Raised, radius, lift, composer, selection: false }
+}
+
+pub(crate) fn sidebar_overlay(radius: f32, lift: f32) -> impl IntoElement + use<> {
+    Surface { level: SurfaceLevel::SidebarOverlay, radius, lift, composer: false, selection: true }
+}
+
+pub(crate) fn popup_button(radius: f32, lift: f32) -> impl IntoElement + use<> {
+    Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, selection: false }
+}
+
+pub(crate) fn selection_card(radius: f32, lift: f32, composer: bool) -> impl IntoElement + use<> {
+    Surface { level: SurfaceLevel::Raised, radius, lift, composer, selection: true }
+}
+
+pub(crate) fn project(mut face: ChatGlassSurface, pointer: gpui::Point<Pixels>, lift: f32, model: bool) -> (ChatGlassSurface, GlassPose) {
+    let s = &mut face.surface;
+    let original = *s;
+    let axis = |p: Pixels, origin: f32, extent: f32| {
+        let t = (2. * (f32::from(p) - origin) / extent - 1.).clamp(-1., 1.) * lift;
+        // Orthographic foreshortening of a plane with slope 0.19 * t.
+        let delta = (extent.min(160.) * 0.012 * lift - extent * (1. - (0.19 * t).cos())).max(-5.);
+        (t, delta)
+    };
+    let (x, dw) = axis(pointer.x, s.x, s.width);
+    let (y, dh) = axis(pointer.y, s.y, s.height);
+    // Use the room around fully visible controls. A real scrolling cut
+    // stays fixed and never pulls a partially visible row into the viewport.
+    let project_axis = |origin: f32, span: f32, shift: f32, delta: f32, lo: f32, hi: f32| {
+        let start = origin + shift - delta * 0.5;
+        if origin < lo || origin + span > hi { return (start, span + delta); }
+        let length = (span + delta).min(hi - lo);
+        (start.max(lo).min((hi - length).max(lo)), length)
+    };
+    let [l, t, r, b] = face.clip;
+    (s.x, s.width) = project_axis(original.x, original.width, 3. * x, dw, l, r);
+    (s.y, s.height) = project_axis(original.y, original.height, 2. * y - 4. * lift, dh, t, b);
+    s.corner_radius = s.corner_radius.min(s.width.min(s.height) * 0.5);
+    (face, GlassPose::new([x, -y], lift, model))
+}
+
+pub(crate) fn paint_lift(bounds: Bounds<Pixels>, radius: f32, lift: f32, window: &mut Window) {
+    // GPUI drop shadows also fill their interior. Clip to the exposed strip
+    // below the rising face so the foreground and glass remain unobscured.
+    let mut strip = bounds;
+    strip.origin.y = bounds.bottom() - gpui::px(1.5 * lift);
+    strip.size.height = gpui::px(10.);
+    window.with_content_mask(Some(gpui::ContentMask { bounds: strip }), |window| {
+        window.paint_drop_shadows(bounds, gpui::px(radius).into(), &[gpui::BoxShadow {
+            color: gpui::rgb(0x080808).opacity(0.48 * lift).into(),
+            offset: gpui::point(gpui::px(0.), gpui::px(2. * lift)),
+            blur_radius: gpui::px(4.), spread_radius: gpui::px(-1.), inset: false,
+        }]);
+    });
+}
+
+pub(crate) fn register_floating(bounds: Bounds<Pixels>, radius: f32, lift: f32, window: &Window) {
+    if let Some(lease) = current(window) {
+        lease.register_control(bounds, Surface {
+            level: SurfaceLevel::Raised, radius, lift, composer: false, selection: false,
+        }, window);
+    }
 }
 
 /// Mark the measured transcript subtree without adding a layout box or
@@ -249,8 +370,17 @@ impl Element for LayerTree {
         self.child.paint(window, cx);
         let mut snapshot = self.frame.borrow_mut();
         if complete && snapshot.generation == lease.generation {
-            let Snapshot { surfaces, scratch, .. } = &mut *snapshot;
+            let Snapshot { surfaces, scratch, poses, pending_poses, .. } = &mut *snapshot;
             std::mem::swap(surfaces, scratch);
+            std::mem::swap(poses, pending_poses);
+            // on_hover only fires when crossing the hitbox. Continue tracking
+            // the pointer inside a settled face without an idle frame loop.
+            if poses.iter().any(|(_, pose)| pose.lifted()) {
+                let last = window.mouse_position();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
+                    if phase == gpui::DispatchPhase::Capture && event.position != last { window.refresh(); }
+                });
+            }
         }
     }
 }

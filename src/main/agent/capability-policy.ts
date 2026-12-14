@@ -63,7 +63,7 @@ function toolItem(tool: Tool, preferences: CapabilityPreferences, available: boo
     id: `tool:${tool.name}`, kind: tool.name === 'pion_subagents' ? 'subagent' : 'tool',
     name: tool.name, label: tool.name, origin,
     // Never copy a tool's arbitrary description/schema/configuration into IPC.
-    description: origin === 'pi' ? 'Pi 内置编码工具' : origin === 'pion' ? 'Pion 内置工具' : '扩展或 MCP 登记的工具',
+    description: origin === 'pi' ? 'Pi 内置编码工具' : origin === 'pion' ? 'Oneiron 内置工具' : '扩展或 MCP 登记的工具',
     enabled: capabilityEnabled(preferences, `tool:${tool.name}`, 'tool', inherited), available,
     ...(!available ? { unavailableReason: '已关闭，或受 SDK 工具集合、来源、隐藏曝光及实验条件限制。' } : {})
   }
@@ -222,7 +222,7 @@ export function createCapabilityPolicy(options: {
       description: capabilityRuntimeDescription({ version: 1, revision: preferences.revision, runtimeId: options.runtimeId,
         cwd: options.cwd, sessionPath: options.getSessionPath(), subagentsEnabled: options.getSubagentsEnabled(),
         items: [...tools, ...items, ...skillItems, ...options.getMcpItems(api)], notices: [...options.notices] }),
-      handler: async (_args, ctx) => { ctx.ui.notify('这是 Pion 内部只读状态回执，不能作为命令执行。', 'error') }
+      handler: async (_args, ctx) => { ctx.ui.notify('这是 Oneiron 内部只读状态回执，请通过界面操作。', 'error') }
     })
   }
   const extension: InlineExtension = { name: 'pion-capability-policy', factory: (pi) => {
@@ -230,7 +230,7 @@ export function createCapabilityPolicy(options: {
     api = pi
     const generation = noticeGeneration
     pi.registerCommand(CAPABILITY_RUNTIME_COMMAND, { description: '',
-      handler: async (_args, ctx) => { ctx.ui.notify('这是 Pion 内部只读状态回执，不能作为命令执行。', 'error') } })
+      handler: async (_args, ctx) => { ctx.ui.notify('这是 Oneiron 内部只读状态回执，请通过界面操作。', 'error') } })
     pi.on('session_start', () => {
       if (generation !== noticeGeneration) return
       sessionStarted = true

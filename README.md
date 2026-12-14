@@ -1,4 +1,4 @@
-# Pion
+# Oneiron
 
 [pi coding agent](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 的原生桌面客户端。当前唯一桌面前端为 GPUI，开发目标为 Linux Wayland；候选包和正式发行仍阻断。
 
@@ -11,13 +11,15 @@
 npm run build  # 仅构建 Rust 开发目标及 Node 服务，不启动窗口
 ```
 
-默认启动仍需要 Node、Pi SDK 和业务 sidecar，沿用本机 Pion 配置与 Pi agent 根。现有会话、设置、凭据和包配置留在原处，无需导入。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。
+默认启动仍需要 Node、Pi SDK 和业务 sidecar，沿用本机原有配置与 Pi agent 根。现有会话、设置、凭据和包配置留在原处，无需导入。产品统一名为 Oneiron；旧数据路径、`PION_*` 环境变量、工具接口、可执行命令及内部 ID 保持兼容。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。
 
 ## 使用
 
 - 在侧栏选择项目和会话；提供商与模型在「设置」配置。会话状态栏也可打开模型与思考等级选择器。
 - **Enter** 发送（运行中沿原引导语义），**Tab** 排队，**Shift+Enter** 换行。支持图片、文件和 `@` 引用；历史跳转条用于定位，回底按钮用于恢复跟随。
 - 输入 `/` 查看命令。普通子代理、任务历史和 `/verify` 保留；独立 `/agents` 工作流已退役，旧数据原地保留。
+- 内置 [Noto Color Emoji](native/gpui/fonts/OFL.txt)（OFL-1.1）。在「设置 → 外观 → Emoji 字体」填写字体名或本机文件绝对路径，留空应用恢复内置字体。
+- 开场时点击或按 Esc 即可跳过。在「设置 → 外观 → 启动动画」分别选择聚拢、驻留、消散的方向和速度，点「组合预览」查看全程，再点「保存开场」。也可关闭「启动时播放」。
 - 终端依赖可用的 Node ABI `node-pty`。主题、背景、场景、玻璃与渲染选项位于「设置 → 外观」，F12 可直达画面参数。
 
 ## 文档

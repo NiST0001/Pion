@@ -4,7 +4,7 @@ use pion_native_dev::p4_capabilities::{ModeSnapshot, confirms_mode};
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RuntimeStatus {
     mode: Option<ConversationMode>,
-    active: bool,
+    pub(super) active: bool,
     subagents: Option<bool>,
     capacity: Option<u64>,
     model: Option<String>,
@@ -142,7 +142,7 @@ impl BackendChat {
     }
 
     pub(crate) fn status_can_think(&self) -> bool {
-        self.idle_confirmed && self.status().is_some_and(|s| s.active && s.level.is_some()
+        (self.idle_confirmed || self.prepared_draft().is_some()) && self.status().is_some_and(|s| s.active && s.level.is_some()
             && s.levels.iter().any(|level| Some(*level) != s.level))
     }
 }

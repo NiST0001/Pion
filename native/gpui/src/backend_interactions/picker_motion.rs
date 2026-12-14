@@ -51,6 +51,44 @@ pub(super) struct Presentation {
     ghost: Option<(ModelSearchKind, PickerCopy, Pixels)>,
     page_offsets: [Pixels; 2],
     snapshot_dirty: bool,
+    grid: Option<(crate::controls::RowGrid, Pixels)>,
+    pub(super) cursor: Option<usize>,
+}
+
+impl InteractionPanel {
+    pub(crate) fn model_grid_key(&mut self, opening: ModelSearch, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_search.as_ref().map(|(_, s)| *s) != Some(opening) || !self.window_input_active(window) { return; }
+        let Some(controls) = &self.controls else { return; };
+        let view = &mut self.picker_presentation;
+        let cards = view.capture(ModelSearchKind::Model, controls, &self.model_query, None);
+        if cards.is_empty() { return; }
+        let focused = self.model_row_focus.iter().find_map(|(&index, handle)| handle.is_focused(window).then_some(index));
+        let cursor = focused.or(view.cursor);
+        let here = cursor.and_then(|index| cards.iter().position(|(action, _)| action.model_row_index() == Some(index)));
+        let last = cards.len() - 1;
+        let columns = view.grid.map_or(1, |(grid, _)| grid.columns);
+        let next = match (here, key) {
+            (None, "up" | "left") => last,
+            (None, _) => 0,
+            (Some(i), "up") => i.saturating_sub(columns),
+            (Some(i), "down") => (i + columns).min(last),
+            (Some(i), "left") => i.saturating_sub(1),
+            (Some(i), "right") => (i + 1).min(last),
+            (Some(i), _) => i,
+        };
+        let (action, label) = &cards[next];
+        let request = WorkspaceRequest { revision: controls.revision, action: *action };
+        view.cursor = action.model_row_index();
+        view.reveal(next);
+        self.picker_press = None;
+        cx.notify();
+        if key == "enter" {
+            let target = PickerTarget { request, label: label.clone() };
+            if self.picker_target_current(&target) && !self.question_composing(window, cx) {
+                cx.emit(request);
+            }
+        }
+    }
 }
 
 impl Presentation {
@@ -64,7 +102,24 @@ impl Presentation {
         if let Some(scroll) = &self.scroll { scroll.set_animation_enabled(false); }
     }
 
+    pub(super) fn measure_grid(&mut self, grid: crate::controls::RowGrid) {
+        self.grid = self.scroll.as_ref().map(|scroll| (grid, scroll.native().offset().y));
+    }
+
+    fn reveal(&self, position: usize) {
+        let (Some((grid, measured_y)), Some(scroll)) = (self.grid, &self.scroll) else { return; };
+        scroll.cancel();
+        let handle = scroll.native();
+        let viewport = handle.bounds();
+        let card = grid.bounds(position);
+        let top = viewport.top() - card.top();
+        let bottom = viewport.bottom() - card.bottom();
+        let y = if top > bottom { top } else { (handle.offset().y - measured_y).clamp(top, bottom) };
+        handle.set_offset(point(px(0.), (measured_y + y).clamp(-handle.max_offset().y, px(0.))));
+    }
+
     pub(super) fn reset_results(&mut self) {
+        self.cursor = None;
         self.retire_scroll();
         self.invalidate_copy();
         if let Some(scroll) = &self.scroll { scroll.native().set_offset(Default::default()); }
@@ -73,6 +128,8 @@ impl Presentation {
     pub(super) fn invalidate_copy(&mut self) { self.snapshot_dirty = true; }
 
     pub(super) fn change_page(&mut self, page: Option<ModelSearchKind>) {
+        self.cursor = None;
+        self.grid = None;
         let Some(page) = page else { self.suspend(); return; };
         self.retire_scroll();
         let index = |page| if page == ModelSearchKind::Thinking { 1 } else { 0 };
@@ -91,6 +148,8 @@ impl Presentation {
         self.retire_scroll();
         self.motion = Motion::default();
         self.last = None;
+        self.cursor = None;
+        self.grid = None;
         self.ghost = None;
         self.page_offsets = [px(0.); 2];
         self.snapshot_dirty = true;

@@ -20,6 +20,8 @@ use slash_panel::SlashState;
 mod oneiron;
 mod model_search;
 mod sender_button;
+mod resize;
+mod run_indicator;
 mod input_history;
 use crate::inline_trigger::{self, InlineTrigger};
 use pion_native_dev::image_reference::{self, ImageReferenceInsertion, ImageReferenceTokens};
@@ -85,7 +87,7 @@ fn composer_px(base: f32) -> Pixels {
 /// Root owns admission, transport and the outcome of these composer intents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackendComposerEvent {
-    Send { route: String, draft: DraftReceipt },
+    Send { route: String, draft: DraftReceipt, queue: bool },
     Command { route: String, draft: DraftReceipt },
     Stop { route: String },
 }
@@ -156,25 +158,8 @@ fn classify_editor_submit(admission: BackendComposerAdmission, command_admitted:
     classify_sender(admission, command_admitted, revision, text, has_media)
 }
 
-fn media_summary(media: &DraftMedia, forced: bool) -> gpui::Div {
-    let label = |kind: &str, count: usize, name: &str| {
-        let mut chars = name.chars();
-        let mut name: String = chars.by_ref().take(48)
-            .map(|c| if c.is_whitespace() || c.is_control() { ' ' } else { c }).collect();
-        if chars.next().is_some() { name.push('…'); }
-        div().min_w_0().truncate().child(format!("{kind} {count} · {name}"))
-    };
-    // Use only the existing top padding; the caret column, row budget and
-    // measured glass stay unchanged even when the pane fits just one row.
-    let inset = composer_px(36.);
-    let height = composer_px(COMPOSER_ROW_PADDING);
-    div().absolute().top(px(0.)).left(inset).right(inset).h(height)
-        .flex().justify_center().gap(composer_px(8.)).overflow_hidden()
-        .text_size(composer_px(8.)).line_height(height)
-        .text_color(if forced { rgb(0xffffff) } else { rgb(0xa9babc) })
-        .children(media.attachments.first().map(|first| label("图片", media.attachments.len(), &first.name)))
-        .children(media.references.first().map(|first| label("引用", media.references.len(), &first.name)))
-}
+mod media_strip;
+pub(crate) use media_strip::MediaClick;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ClipboardEditor {
@@ -277,6 +262,8 @@ impl EditorSlot {
 }
 
 pub struct ComposerView {
+    #[cfg(test)]
+    headless_sender: bool,
     editor: EditorSlot,
     editor_key: EditorKey,
     parked: HashMap<EditorKey, EditorSlot>,
@@ -320,8 +307,8 @@ impl ComposerView {
     /// Call `gpui_base::init` once before constructing the view.
     fn new(window: &mut Window, cx: &mut Context<Self>, attachment: AttachmentControl, picker: Picker, forced_colors: bool) -> Self {
         let revision_clock = Rc::new(Cell::new(0));
-        let editor = Self::new_editor(window, cx, forced_colors, 6, revision_clock.clone());
-        Self { editor, editor_key: EditorKey::Preview(None), parked: HashMap::new(), revision_clock,
+        let editor = Self::new_editor(window, cx, forced_colors, 20, revision_clock.clone());
+        Self { #[cfg(test)] headless_sender: false, editor, editor_key: EditorKey::Preview(None), parked: HashMap::new(), revision_clock,
             selected_backend_route: None, backend: None, backend_command_admitted: false, sender_scope: 0, sender_press: None,
             editor_scroll_motion: false, attachment, picker,
             route: Some((false, String::new())), picker_route: None, backend_media_selection: None,
@@ -411,7 +398,7 @@ impl ComposerView {
             if let InputEvent::PressEnter { shift: false, secondary: false } = event {
                 // Keep the preview's existing IME and submit behavior.
                 let composing = input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
-                if !composing { eprintln!("[pion-native] send disabled; local draft retained"); }
+                if !composing { eprintln!("[oneiron-native] send disabled; local draft retained"); }
             }
         });
         EditorSlot { input, recalled: None, media: DraftMedia::default(), revision, inline_changes, image_tokens, scroll, saw_preedit: false,
@@ -585,7 +572,7 @@ impl ComposerView {
             let outcome = picker.borrow().outcome(id);
             match &outcome {
                 Some(PickerOutcome::Selected(_) | PickerOutcome::Cancelled) => attachment.borrow_mut().selection_finished(),
-                Some(PickerOutcome::Unknown(_)) => eprintln!("[pion-native] file chooser reply unknown; original request retained"),
+                Some(PickerOutcome::Unknown(_)) => eprintln!("[oneiron-native] file chooser reply unknown; original request retained"),
                 None => return,
             }
             let _ = this.update_in(cx, |_, window, cx| {
@@ -644,8 +631,11 @@ impl ComposerView {
     }
 
     fn can_activate_sender(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let active = window.is_visible() && window.is_window_active();
+        #[cfg(test)]
+        let active = active || self.headless_sender;
         !self.blocked && self.active_backend_route().is_some()
-            && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
+            && active && !cx.has_active_drag()
             && gpui_base::active_focus_trap(window, cx).is_none() && !self.picker.borrow().is_busy()
             && !self.picker.borrow().closing() && !self.composition_blocks(true, window, cx)
     }
@@ -669,13 +659,17 @@ impl ComposerView {
     fn submit_editor(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let stroke = &event.keystroke;
         if self.model_search.is_some() || self.active_backend_route().is_none()
-            || stroke.key != "enter" || event.is_held || event.prefer_character_input
+            || !matches!(stroke.key.as_str(), "enter" | "tab") || event.is_held || event.prefer_character_input
             || stroke.modifiers.modified() || stroke.modifiers.shift || stroke.modifiers.function
             || !self.editor.input.read(cx).focus_handle(cx).is_focused(window) { return false; }
         let text = self.editor.input.read(cx).value();
         let action = self.editor_submit_action(&text);
         if (action.is_none() && !desktop_command(&text)) || !self.can_activate_sender(window, cx) { return false; }
-        if let Some(action) = action { self.emit_backend_action(action, cx); }
+        if stroke.key == "tab" {
+            if !matches!(action, Some(SenderAction::Send)) { return false; }
+            let route = self.active_backend_route().unwrap().to_owned();
+            cx.emit(BackendComposerEvent::Send { route, draft: self.editor.receipt(cx), queue: true });
+        } else if let Some(action) = action { self.emit_backend_action(action, cx); }
         true
     }
 
@@ -689,7 +683,7 @@ impl ComposerView {
     fn emit_backend_action(&mut self, action: SenderAction, cx: &mut Context<Self>) {
         let Some(route) = self.active_backend_route().map(str::to_owned) else { return; };
         let event = match action {
-            SenderAction::Send => BackendComposerEvent::Send { route, draft: self.editor.receipt(cx) },
+            SenderAction::Send => BackendComposerEvent::Send { route, draft: self.editor.receipt(cx), queue: false },
             SenderAction::Command(_) => {
                 self.slash.dismiss();
                 self.sender_press = None;
@@ -722,7 +716,7 @@ impl ComposerView {
         if self.blocked { return; }
         let composing = self.editor.input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some());
         if !composing {
-            eprintln!("[pion-native] send disabled; local draft retained");
+            eprintln!("[oneiron-native] send disabled; local draft retained");
         }
     }
 }
@@ -821,6 +815,9 @@ impl Render for ComposerView {
                             this.drop_backend_files(epoch, paths, window, cx)))
                     })
                     .text_color(rgb(0xe8f4f5))
+                    .when(self.model_search.is_none() && self.active_backend_route().is_some()
+                        && matches!(self.editor_submit_action(&self.editor.input.read(cx).value()), Some(SenderAction::Send)),
+                        |d| d.key_context("OneironQueueInput"))
                     .capture_key_down(cx.listener(Self::editor_key_down))
                     .child(self.editor.scroll.editor_wheel_boundary())
                     .child(Textarea::new(&self.editor.input))
@@ -863,9 +860,6 @@ impl Render for ComposerView {
                         None => control_icon(composer_px(25.), ControlIcon::ArrowUp).into_any_element(),
                     }),
             )
-            .when(backend.is_some() && !self.editor.media.is_empty(), |row| {
-                row.child(media_summary(&self.editor.media, self.forced_colors))
-            })
             // Keep the actual editor laid out while blocking its pointer handlers.
             .when(self.blocked, |d| d.child(div().absolute().inset_0().size_full().occlude()))
     }
@@ -985,7 +979,6 @@ fn status_header_height(content_height: f32) -> Option<f32> {
 struct ComposerBudget {
     bottom: f32,
     editor: f32,
-    rows: usize,
 }
 
 impl ComposerBudget {
@@ -994,8 +987,10 @@ impl ComposerBudget {
         let bottom = (content_height - COMPOSER_MIN_HEIGHT - status - 8.)
             .clamp(1., COMPOSER_BOTTOM_MARGIN);
         let editor = content_height - bottom - status;
-        let rows = (((editor - composer_px(20.).as_f32()) / 36.).floor() as usize).clamp(1, 6);
-        Self { bottom, editor, rows }
+        Self { bottom, editor }
+    }
+    fn rows(&self, line: f32, padding: f32, limit: usize) -> usize {
+        (((self.editor - padding) / line).floor() as usize).max(1).min(limit)
     }
 }
 
@@ -1006,9 +1001,12 @@ fn pane_budget_reserves_header_and_editor_without_deducting_topbar_twice() {
     assert_eq!(status_header_height(141.), Some(COMPACT_HEADER_HEIGHT));
     assert_eq!(status_header_height(154.), Some(COMPACT_HEADER_HEIGHT));
     assert_eq!(status_header_height(155.), Some(HEADER_HEIGHT));
-    assert_eq!(ComposerBudget::new(155., Some(HEADER_HEIGHT)).rows, 2);
-    assert_eq!(ComposerBudget::new(178., Some(HEADER_HEIGHT)).rows, 2);
-    assert_eq!(ComposerBudget::new(214., Some(HEADER_HEIGHT)).rows, 3);
+    assert_eq!(ComposerBudget::new(155., Some(HEADER_HEIGHT)).rows(36., 30., 20), 2);
+    assert_eq!(ComposerBudget::new(178., Some(HEADER_HEIGHT)).rows(36., 30., 20), 2);
+    assert_eq!(ComposerBudget::new(214., Some(HEADER_HEIGHT)).rows(36., 30., 20), 3);
+    let tall = ComposerBudget::new(1100., Some(HEADER_HEIGHT));
+    assert_eq!(tall.rows(36., 18., 20), 20);
+    assert_eq!(tall.rows(36., 18., 24), 24);
     let short = ComposerBudget::new(141., Some(COMPACT_HEADER_HEIGHT));
     let space = ChatView::default().status_space(COMPACT_HEADER_HEIGHT, short.editor - COMPOSER_MIN_HEIGHT);
     assert!(!ChatView::status_action_fits(space, StatusAction::Detail));
@@ -1090,6 +1088,8 @@ pub struct MainView {
     composer: Entity<ComposerView>,
     bounds: ComposerBounds,
     editor_height: Rc<Cell<Pixels>>,
+    media_click: Option<(String, gpui::Task<()>)>,
+    thumbnails: HashMap<String, Option<std::sync::Arc<gpui::RenderImage>>>,
     picker_row_height: Rc<Cell<Option<(bool, Pixels)>>>,
     _picker_activity: Subscription,
     _backend_composer_event: Subscription,
@@ -1103,7 +1103,7 @@ pub struct MainView {
     section: Option<&'static str>,
     settings_body: Option<Entity<crate::business_workbench::BusinessWorkbench>>,
     settings_preview: Option<Entity<pion_native_dev::p4_preferences::PreferencesPanel>>,
-    wallpaper_editor: Entity<crate::dot_background::ui::WallpaperEditor>,
+    pub(crate) wallpaper_editor: Entity<crate::dot_background::ui::WallpaperEditor>,
     pub(crate) appearance: pion_native_dev::p4_preferences::AppearanceExtras,
     forced_colors: bool,
     settings: bool,
@@ -1123,6 +1123,9 @@ pub struct MainView {
     picker_completion: Option<(crate::backend_models::ModelSearch, bool)>,
     had_header: bool,
     editor_rows: usize,
+    row_limit: usize,
+    sizing: resize::Sizing,
+    run_meter: run_indicator::Meter,
     pane_height: Option<f32>,
     topbar_inset: Pixels,
     #[cfg(test)]
@@ -1211,19 +1214,19 @@ impl MainView {
         let wallpaper_editor = cx.new(|cx| crate::dot_background::ui::WallpaperEditor::new(window, forced_colors, cx));
         cx.subscribe(&wallpaper_editor, |_, _, settings: &crate::dot_background::WallpaperSettings, cx| cx.emit(settings.clone())).detach();
         Self {
-            composer, bounds, editor_height: Rc::new(Cell::new(px(COMPOSER_MIN_HEIGHT))),
+            composer, bounds, media_click: None, thumbnails: Default::default(), editor_height: Rc::new(Cell::new(px(COMPOSER_MIN_HEIGHT))),
             picker_row_height: Rc::new(Cell::new(None)),
             _picker_activity: picker_activity, _backend_composer_event: backend_composer_event,
             _backend_picker_completion: backend_picker_completion,
             _slash_observer: slash_observer, slide: ScalarTransition::default(), hosted_page_motion: false, clock: MotionClock::default(),
             started: Instant::now(), progress: 0.0, section: None, settings_body: None, settings_preview: None,
-            appearance: pion_native_dev::p4_preferences::AppearanceExtras { wallpaper: wallpaper_editor.clone().into(), graphics: None, scroll: gpui::ScrollHandle::new() },
+            appearance: pion_native_dev::p4_preferences::AppearanceExtras { wallpaper: wallpaper_editor.clone().into(), opening: None, graphics: None, scroll: gpui::ScrollHandle::new() },
             wallpaper_editor, forced_colors,
             settings: false, panel_open: false, restore_focus: false,
             chat: ChatView::default(), backend_panel: None, chat_frame, chat_scratch: ChatFrameState::default(),
             chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_picker_room: false, had_header: false,
             command_input: false, picker_frame: (0., false), picker_completion: None,
-            editor_rows: 6, pane_height: None, topbar_inset: px(0.),
+            editor_rows: 20, row_limit: 20, sizing: Default::default(), run_meter: Default::default(), pane_height: None, topbar_inset: px(0.),
             #[cfg(test)]
             headless_picker_input: None,
             oneiron: false, oneiron_home: false,
@@ -1301,7 +1304,7 @@ impl MainView {
         let created = self.settings_preview.is_none();
         if created {
             let editors = self.appearance.clone();
-            let palette = if self.forced_colors { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::Tidal };
+            let palette = if self.forced_colors { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::DivisionDark };
             self.settings_preview = Some(cx.new(|cx| {
                 let mut panel = PreferencesPanel::new(Rc::new(Cell::new(0)), palette, window, cx);
                 panel.set_appearance_extra(editors, cx);
@@ -1363,8 +1366,12 @@ impl MainView {
         true
     }
 
-    pub(crate) fn backend_publication(&self, route: &str) -> Option<(std::rc::Weak<Vec<crate::chat_view::BackendRow>>, &crate::chat_view::BackendHistory)> {
+    pub(crate) fn backend_publication(&self, route: &str) -> Option<(std::rc::Weak<crate::chat_view::Transcript>, &crate::chat_view::BackendHistory)> {
         self.chat.backend_publication(route)
+    }
+
+    pub(crate) fn patch_assistant_tail(&mut self, key: u64, text: &str) -> bool {
+        self.chat.patch_assistant_tail(key, text)
     }
 
     pub(crate) fn set_backend_status(&mut self, route: &str, label: &str, busy: bool) -> bool {
@@ -1426,6 +1433,10 @@ impl MainView {
 
     pub(crate) fn take_history_reading_placement(&mut self, route: &str, token: u64) -> crate::chat_view::HistoryReadingPlacementResult {
         self.chat.take_history_reading_placement(route, token)
+    }
+
+    pub(crate) fn set_keyword(&mut self, query: Option<(Rc<str>, isize)>, cx: &mut Context<Self>) {
+        if self.chat.set_keyword(query) { cx.notify(); }
     }
 
     pub(crate) fn set_history_prefs(&mut self, preferences: &pion_native_dev::p7_display::Preferences) -> bool {
@@ -1875,8 +1886,6 @@ impl MainView {
         })
     }
 
-    pub(crate) fn history_header_offset(&self) -> Pixels { self.chat.transcript_offset().y }
-
     pub(crate) fn set_topbar_inset(&mut self, inset: Pixels, cx: &mut Context<Self>) {
         if self.topbar_inset == inset { return; }
         self.topbar_inset = inset;
@@ -1996,10 +2005,19 @@ impl MainView {
         status_header_height(self.content_height(window))
     }
 
+    pub(crate) fn set_row_limit(&mut self, rows: usize, cx: &mut Context<Self>) {
+        self.row_limit = rows;
+        self.sizing.editor = None;
+        cx.notify();
+    }
+
     fn status_space(&self, content_height: f32, header: f32) -> StatusSpace {
         let budget = ComposerBudget::new(content_height, Some(header));
         let editor = self.editor_height.get().as_f32().max(COMPOSER_MIN_HEIGHT);
-        self.chat.status_space(header, budget.editor - editor)
+        let spare = budget.editor - editor;
+        let mut space = self.chat.status_space(header, spare);
+        space.detail = self.sizing.detail(space.detail, spare);
+        space
     }
 
     fn status_space_with_picker(&self, content_height: f32, header: f32, window: &Window, picker: bool) -> (f32, StatusSpace) {
@@ -2007,7 +2025,16 @@ impl MainView {
         // the same single-line minimum, independent of the parked draft.
         let search_row = self.picker_row_height.get().filter(|(oneiron, _)| *oneiron == self.oneiron)
             .map_or_else(|| model_search::search_row_min_height(self.oneiron), |(_, height)| height);
-        let detail = |header| ChatView::picker_detail(ComposerBudget::new(content_height, Some(header)).editor - search_row.as_f32(), window);
+        let detail = |header| {
+            let spare = ComposerBudget::new(content_height, Some(header)).editor - search_row.as_f32();
+            self.sizing.detail(ChatView::picker_detail(spare, window), spare)
+        };
+        // The run grip keeps its slot between turns; short panes keep their original drawer budget.
+        let show_run = !self.oneiron_home && self.chat.run_indicator().is_some();
+        let header = if header == HEADER_HEIGHT && show_run
+            && content_height >= COMPOSER_MIN_HEIGHT + run_indicator::FULL_HEADER + 288. + COMPOSER_BOTTOM_MARGIN {
+            run_indicator::FULL_HEADER
+        } else { header };
         let full = detail(header);
         // Crossing the full-header breakpoint should never erase a picker
         // that still fits under the existing compact header.
@@ -2017,6 +2044,7 @@ impl MainView {
         } else { (header, full) };
         let header = if picker { picker_header } else { header };
         let mut space = self.status_space(content_height, header);
+        if show_run { space.run_band = run_indicator::height(header); }
         space.picker_detail = detail;
         (header, space)
     }
@@ -2050,7 +2078,20 @@ impl MainView {
         true
     }
 
+    pub(crate) fn toggle_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_slash(window, cx);
+        self.chat.retire_drawer_focus(false, window, cx);
+        self.chat.toggle_queue();
+        self.status_press = None;
+        self.chat_scope = self.chat_scope.wrapping_add(1);
+        cx.notify();
+    }
+
     pub(super) fn queue_drawer_current(&self, window: &Window, cx: &App) -> bool {
+        self.chat.queue_selected() && self.status_drawer_current(window, cx)
+    }
+
+    pub(super) fn status_drawer_current(&self, window: &Window, cx: &App) -> bool {
         self.workspace_focus_available() && self.status_effects(window, cx)
             && self.status_action_fits(StatusAction::Detail, window, cx) && self.chat.backend_drawer_open()
             && !self.chat.command_drawer_present(cx)
@@ -2182,7 +2223,7 @@ impl MainView {
         !self.settings && !self.panel_open && !self.composer_hidden() && !self.restore_focus
     }
 
-    /// Return focus from a consumed slash-mode confirmation to its editor.
+    /// Return focus from the resume drawer to its original editor.
     pub(crate) fn focus_slash_mode_editor(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.composer_hidden() { return false; }
         self.composer.update(cx, |view, cx| {
@@ -2285,8 +2326,9 @@ impl MainView {
                 && !window.last_input_was_keyboard() && !window.last_input_was_touch()
                 && gpui_base::active_focus_trap(window, cx).is_none();
             let (hover_changed, hover_moving) = self.chat.advance_session_hover(seconds, hover_admitted, immediate);
-            if changed || hover_changed { cx.notify(); }
-            moving || hover_moving
+            let meter = running && effects && !self.oneiron_home && self.chat.run_indicator() == Some(true);
+            if changed || hover_changed || meter { cx.notify(); }
+            moving || hover_moving || meter
         } else {
             false
         };
@@ -2380,6 +2422,7 @@ impl MainView {
         let chat_visible = self.chat_visible() && presented;
         if !presented { self.retire_corner_focus(); }
         let transcript_visible = chat_visible && !self.oneiron_home;
+        if transcript_visible && self.chat.advance_keyword() { window.request_animation_frame(); }
         let picker = self.model_picker_requested(cx);
         let space = chat_visible.then(|| status_header_height(content_height)).flatten()
             .map(|h| self.status_space_with_picker(content_height, h, window, picker));
@@ -2436,8 +2479,6 @@ impl MainView {
         });
         let content = div().relative().h_full().flex_1().min_h(px(0.)).min_w(px(0.)).flex().flex_col().items_center()
             .overflow_hidden()
-            .when(self.settings && self.settings_body.is_none() && !self.forced_colors, |d| d.child(
-                crate::controls::content_glass::surface(crate::controls::content_glass::SurfaceLevel::Base, 0.)))
             .when_some(self.settings_body.clone(), |d, body| d.child(div().absolute().inset_0().child(body)))
             .when_some(self.settings_preview.clone().filter(|_| self.settings && self.settings_body.is_none()
                 && matches!(self.section, Some("通用" | "外观" | "关于"))), |d, body| d.child(div().absolute().inset_0().child(body)))
@@ -2458,9 +2499,21 @@ impl MainView {
         }
         // Reserve the inline header and one complete editing row. The drawer
         // can use the remaining space; the editor never borrows its own height.
-        let ComposerBudget { bottom, rows, .. } = ComposerBudget::new(content_height, header);
+        let media_strip = self.media_strip(window, cx);
+        let available = content_height - if media_strip.is_some() { media_strip::HEIGHT } else { 0. };
+        let budget = ComposerBudget::new(available, header);
+        let bottom = budget.bottom;
         // Home stays compact but still grows naturally for multiline drafts and IME.
-        let rows = if self.oneiron_home { rows.min(3) } else { rows };
+        let minimum = if self.oneiron { oneiron::EDITOR_HEIGHT } else { COMPOSER_MIN_HEIGHT };
+        let maximum = (available - bottom - header.unwrap_or_default() - 100.).max(minimum);
+        let custom = self.sizing.editor.filter(|_| !self.oneiron_home && !picker && !draining_search)
+            .map(|h| h.clamp(minimum, maximum));
+        let (line, padding) = if self.oneiron {
+            (self.composer.read(cx).editor.input.read(cx).line_height().unwrap_or(px(36.)).as_f32(), 18.)
+        } else {
+            (composer_px(24.).as_f32(), composer_px(COMPOSER_ROW_PADDING * 2.).as_f32())
+        };
+        let rows = budget.rows(line, padding, self.row_limit);
         if self.editor_rows != rows {
             self.editor_rows = rows;
             self.composer.update(cx, |view, cx| {
@@ -2525,6 +2578,7 @@ impl MainView {
                             cx.emit(request);
                         }
                         StatusAction::Detail => this.toggle_status_detail(window, cx),
+                        StatusAction::Queue => this.toggle_queue(window, cx),
                         StatusAction::Replay => {
                             let picker = this.picker_status(cx);
                             this.chat.replay_status(picker);
@@ -2569,7 +2623,9 @@ impl MainView {
         let picker_height = self.picker_row_height.clone();
         let oneiron = self.oneiron;
         let owner = cx.entity_id();
-        let row = div().relative().w_full().flex_none()
+        let row = div().relative().w_full().flex_none().flex().flex_col()
+            .children(media_strip)
+            .when_some(custom, |row, height| row.min_h(px(height + content_height - available)).justify_center())
             .child(canvas(move |measured, _, cx| {
                 // The parked draft retains its last measurement. The picker
                 // reserves its own row and never publishes it as draft height.
@@ -2587,6 +2643,22 @@ impl MainView {
             let focus = self.composer.read(cx).editor.input.read(cx).focus_handle(cx);
             oneiron::shell(anchor.clone(), self.forced_colors, clearance.is_some(), focus, status, row)
         } else { composer_shell(self.bounds.clone(), self.forced_colors, shape, status, row) };
+        let resize = space.filter(|_| !self.panel_open && !self.oneiron_home && !draining_search && self.status_window_active(window))
+            .map(|space| {
+                let expanded = picker || self.chat.persistent_detail_requested() || self.chat.slash_detail_requested();
+                let editor = if picker { self.picker_row_height.get().map_or(minimum, |(_, h)| h.as_f32()) }
+                    else { self.editor_height.get().as_f32() };
+                let (current, min, max) = if expanded { (space.detail, 100., content_height - bottom - space.header - editor) }
+                    else { (editor - (content_height - available), minimum, maximum) };
+                let indicator = (space.run_band > 0.).then(|| {
+                    let (now, immediate) = self.picker_frame;
+                    self.run_meter.sample(self.chat.run_activity(), now, immediate, space.run_band)
+                });
+                self.sizing.handle(expanded, current, min, max.max(min), self.chat_scope, self.forced_colors,
+                    indicator, window, cx)
+            });
+        if resize.is_none() { self.sizing.drag = None; }
+        let shell = shell.children(resize);
         let pane_glass = self.pane_height.map(|_| (anchor.clone(), self.composer.read(cx).attachment.clone()));
         let editor_lane = div().w_full().flex_none().flex().justify_center()
             .when(self.oneiron, |lane| lane.w(gpui::relative(oneiron::WIDTH_RATIO)))

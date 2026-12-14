@@ -1,6 +1,12 @@
-//! Read-only task, run and child-session projections and their workbench panel.
+//! Current branch tasks and read-only run, history and child-session projections.
 #[path = "../child_session_view.rs"]
 pub mod child_session_view;
+#[path = "tasks/dock.rs"]
+mod dock;
+#[path = "tasks/editor.rs"]
+mod editor;
+#[path = "tasks/icons.rs"]
+mod icons;
 #[cfg(test)]
 #[path = "tasks_tests.rs"]
 mod tests;
@@ -28,11 +34,23 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct Task {
+    pub id: Option<String>,
+    pub reason: Option<String>,
+    pub dependencies: Option<String>,
     pub title: String,
     pub state: String,
     pub active_form: Option<String>,
     pub description: Option<String>,
 }
+impl Task {
+    fn label(&self) -> String {
+        match &self.id {
+            Some(id) => format!("#{id}  {}", self.title),
+            None => self.title.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tool {
     pub name: String,
@@ -72,17 +90,31 @@ fn number(v: &Value) -> Option<u64> {
 }
 pub fn tasks(v: &Value) -> Option<Vec<Task>> {
     let values = v.as_array()?;
+    let id = |v: &Value| if v.is_number() { Some(v.to_string()) } else { string(v) };
+    let states: BTreeMap<_, _> = values.iter().filter_map(|t| {
+        Some((id(&t["id"])?, task_status(t["status"].as_str()?)))
+    }).collect();
     values
         .iter()
         .map(|t| {
             let state = string(&t["status"])?;
             if !matches!(
                 state.as_str(),
-                "pending" | "in_progress" | "completed" | "deleted"
+                "pending" | "in_progress" | "completed" | "deleted" | "waiting" | "blocked" | "cancelled"
             ) {
                 return None;
             }
+            let dependencies = t["blockedBy"].as_array().filter(|ids| !ids.is_empty()).map(|ids| {
+                let labels = ids.iter().filter_map(id).map(|id| match states.get(&id) {
+                    Some(state) => format!("#{id}（{state}）"),
+                    None => format!("#{id}"),
+                }).collect::<Vec<_>>();
+                format!("依赖 {}", labels.join("、"))
+            });
             Some(Task {
+                id: id(&t["id"]),
+                reason: string(&t["reason"]).filter(|s| !s.is_empty()),
+                dependencies,
                 title: string(&t["title"])?,
                 state,
                 active_form: string(&t["activeForm"]),
@@ -533,6 +565,7 @@ enum Selection {
 #[derive(Clone)]
 enum Read {
     Snapshot,
+    Edit(Value),
     History(ConversationTarget, Rc<()>),
     Children,
     Run(String),
@@ -542,6 +575,7 @@ impl Read {
     fn operation(&self) -> &'static str {
         match self {
             Self::Snapshot => "snapshot",
+            Self::Edit(_) => "edit",
             Self::History(..) => "history.read",
             Self::Children => "subagent.list",
             Self::Run(_) => "run.detail",
@@ -550,6 +584,7 @@ impl Read {
     }
     fn args(&self, source: Option<&Value>, selection: u64) -> Option<Value> {
         let id = match self {
+            Self::Edit(change) => return Some(json!({"backendId":source?["backendId"], "change":change})),
             Self::Run(id) => id,
             Self::Child(child) => &child.id,
             Self::History(target, _) => return Some(json!({"historyTarget": target.wire(selection)})),
@@ -569,8 +604,12 @@ struct RowHistory {
 }
 
 pub struct RustTasksPanel {
+    menu: Option<editor::Menu>,
+    form: Option<editor::Form>,
     transport: BusinessPanelState,
     history: Option<RowHistory>,
+    dock: bool,
+    snapshot_queued: bool,
     pending: Option<(u64, Instant, Read)>,
     display: TaskState,
     selection: Option<Selection>,
@@ -591,8 +630,11 @@ impl EventEmitter<ChildSurfaceEvent> for RustTasksPanel {}
 impl RustTasksPanel {
     pub fn new(tickets: Rc<Cell<u64>>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
+            menu: None, form: None,
             transport: BusinessPanelState::new("tasks", tickets),
             history: None,
+            dock: false,
+            snapshot_queued: false,
             pending: None,
             display: TaskState::default(),
             selection: None,
@@ -624,14 +666,20 @@ impl RustTasksPanel {
         cx.notify();
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
+        self.set_presentation(scope, false, cx);
+    }
+    pub fn set_presentation(&mut self, scope: BusinessScope, dock: bool, cx: &mut Context<Self>) {
         let old = self.transport.scope();
-        let changed = (old.epoch, old.selection, &old.target)
+        if old == &scope && self.dock == dock { return; }
+        let changed = self.dock != dock || (old.epoch, old.selection, &old.target)
             != (scope.epoch, scope.selection, &scope.target);
         if changed || !scope.active {
+            self.menu = None;
             self.dismiss_child(cx);
             self.close_row_history(cx);
         }
         if changed {
+            self.form = None;
             self.display = TaskState::default();
             self.selection = None;
             self.children_current = false;
@@ -640,8 +688,16 @@ impl RustTasksPanel {
             self.tree_scroll = ScrollHandle::new();
             self.detail_scroll = ScrollHandle::new();
         }
+        self.dock = dock;
+        self.snapshot_queued = false;
         self.transport.set_scope(scope);
+        self.refresh_dock(cx);
         cx.notify();
+    }
+    pub fn refresh_dock(&mut self, cx: &mut Context<Self>) {
+        if !self.dock || !self.transport.scope().active { return; }
+        self.snapshot_queued = self.transport.busy();
+        if !self.snapshot_queued { self.request(Read::Snapshot, cx); }
     }
     pub fn dismiss_child(&mut self, cx: &mut Context<Self>) {
         if let Some(child) = self.child.take() {
@@ -686,8 +742,12 @@ impl RustTasksPanel {
         }
     }
 
-    fn start_queued_row_history(&mut self, cx: &mut Context<Self>) -> bool {
+    fn start_queued_read(&mut self, cx: &mut Context<Self>) -> bool {
         if self.transport.busy() || !self.transport.scope().active { return false; }
+        if std::mem::take(&mut self.snapshot_queued) {
+            self.request(Read::Snapshot, cx);
+            return true;
+        }
         let start = self.history.as_mut().is_some_and(|history| std::mem::take(&mut history.initial_pending));
         if start { self.refresh_row_history(cx); }
         start
@@ -728,7 +788,21 @@ impl RustTasksPanel {
         let Some((ticket, started, read)) = self.pending.take() else {
             return;
         };
-        if self.start_queued_row_history(cx) || !reply.current || ticket != response.ticket || read.operation() != reply.operation {
+        if let Read::Edit(change) = &read {
+            if reply.current && ticket == response.ticket {
+                if !reply.error && reply.payload["status"] == "applied" {
+                    if matches!(change["action"].as_str(), Some("create" | "update")) { self.form = None; }
+                    self.selection = None;
+                    self.snapshot_queued = true;
+                } else {
+                    self.notice = Some("任务操作失败，请检查会话、任务工具和运行模式。");
+                }
+            }
+            self.start_queued_read(cx);
+            cx.notify();
+            return;
+        }
+        if self.start_queued_read(cx) || !reply.current || ticket != response.ticket || read.operation() != reply.operation {
             cx.notify();
             return;
         }
@@ -775,21 +849,25 @@ impl RustTasksPanel {
         }
         let accepted = match read {
             Read::Snapshot => {
+                let replace_editor = self.display.last_source.as_ref().is_some_and(|old|
+                    v["scope"]["backendId"].is_string() && old["backendId"] != v["scope"]["backendId"]);
                 let accepted = if v["status"] == "persisted-display" {
                     self.display.persisted_snapshot(&scope, v)
                 } else {
                     self.display.snapshot(&scope, v)
                 };
                 if accepted {
+                    self.menu = None;
+                    if replace_editor { self.form = None; }
                     self.selection = None;
                     self.children_current = false;
-                    if self.display.scope.is_some() {
+                    if !self.dock && self.display.scope.is_some() {
                         self.request(Read::Children, cx);
                     }
                 }
                 accepted
             }
-            Read::History(..) => unreachable!("handled independently above"),
+            Read::Edit(_) | Read::History(..) => unreachable!("handled independently above"),
             Read::Children => {
                 let accepted = self.display.child_list(&scope, v, started);
                 self.children_current = accepted;
@@ -859,13 +937,14 @@ impl RustTasksPanel {
         self.transport.rejected(ticket);
         if self.pending.as_ref().is_some_and(|p| p.0 == ticket) {
             if let Some((_, _, read)) = self.pending.take() {
+                let editing = matches!(read, Read::Edit(_));
                 let current = match read {
                     Read::History(target, generation) => self.history.as_ref().is_some_and(|h|
                         h.target == target && Rc::ptr_eq(&h.generation, &generation)),
                     _ => self.history.is_none(),
                 };
-                if current { self.notice = Some("读取未送出，可重试。"); }
-                self.start_queued_row_history(cx);
+                if current { self.notice = Some(if editing { "任务操作未送出，可重试。" } else { "读取未送出，可重试。" }); }
+                self.start_queued_read(cx);
             }
             cx.notify();
         }
@@ -919,15 +998,9 @@ impl RustTasksPanel {
             });
         }
         if let Some(tasks) = tasks {
-            let count = tasks.iter().filter(|t| t.state != "deleted").count();
-            let done = tasks.iter().filter(|t| t.state == "completed").count();
-            group = group.child(if count == 0 {
-                "无任务".into()
-            } else {
-                format!("已完成 {done}/{count}")
-            });
-            // The live list retires once all tasks settle; history stays inspectable.
-            if history || count != done {
+            let progress = dock::Progress::count(tasks);
+            group = group.child(progress.label());
+            if history || progress.open() {
                 for (index, task) in tasks
                     .iter()
                     .enumerate()
@@ -941,7 +1014,7 @@ impl RustTasksPanel {
                     group = group.child(
                         control(
                             (if history { "history-task" } else { "live-task" }, index),
-                            format!("{} · {}", task_status(&task.state), task.title),
+                            format!("{} · {}", task_status(&task.state), task.label()),
                             self.palette,
                             enabled,
                             self.selection.as_ref() == Some(&selection),
@@ -965,14 +1038,14 @@ impl Render for RustTasksPanel {
             .id("p4-tasks")
             .w_full()
             .h_full()
-            .max_h(px(640.))
+            .when(!self.dock, |d| d.max_h(px(640.)))
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
             .flex()
             .flex_col()
             .gap_2()
-            .p_3()
+            .when(!self.dock, |d| d.p_3())
             .when(self.palette == NativePalette::Contrast, |d| d.bg(rgb(colors.panel)))
             .text_color(rgb(colors.text))
             .text_size(px(13.));
@@ -1014,6 +1087,9 @@ impl Render for RustTasksPanel {
                     .child(task_column(self.palette, colors.background, cx)
                         .child(div().id("row-history-detail").size_full().overflow_y_scroll()
                             .track_scroll(&self.detail_scroll).p_2().child(self.render_detail()))));
+        }
+        if self.dock {
+            return root.child(self.dock_page(window, cx));
         }
         let refresh = control(
             "p4-tasks-refresh",
@@ -1165,9 +1241,11 @@ impl RustTasksPanel {
                 if let Some(task) = tasks.as_ref().and_then(|t| t.get(*i)) {
                     return detail
                         .child(label)
-                        .child(task.title.clone())
+                        .child(task.label())
                         .child(task_status(&task.state))
-                        .when_some(task.active_form.clone(), |d, text| d.child(text))
+                        .when_some(task.reason.clone(), |d, text| d.child(text))
+                        .when_some(task.dependencies.clone(), |d, text| d.child(text))
+                        .when_some(task.active_form.clone().filter(|_| task.state == "in_progress"), |d, text| d.child(text))
                         .when_some(task.description.clone(), |d, text| d.child(text));
                 }
             }
@@ -1207,6 +1285,9 @@ fn task_status(state: &str) -> &'static str {
     match state {
         "pending" => "待处理",
         "in_progress" => "进行中",
+        "blocked" => "受阻",
+        "waiting" => "等待确认",
+        "cancelled" => "已取消",
         "completed" => "已完成",
         _ => "已删除",
     }

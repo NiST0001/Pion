@@ -1,7 +1,7 @@
 import { parseDesktopJson } from './handshake'
 import { isNativeAttachmentMimeType } from './native-attachments'
 
-export const NATIVE_QUEUE_METHODS = ['queue.remove', 'queue.edit', 'queue.send'] as const
+export const NATIVE_QUEUE_METHODS = ['queue.remove', 'queue.edit', 'queue.send', 'queue.move'] as const
 export type NativeQueueMethod = typeof NATIVE_QUEUE_METHODS[number]
 export interface NativeQueueTarget {
   cwd: string
@@ -17,6 +17,7 @@ export interface NativeQueueIdentity {
 export interface NativeQueueParameters {
   target: NativeQueueTarget
   queue: NativeQueueIdentity
+  toRunId?: string
 }
 /** Private retained attachment handle; image bytes remain in the owning host. */
 export interface NativeQueueAttachment {
@@ -36,7 +37,7 @@ export type NativeQueueErrorCode = 'scope-unverified' | 'stale-owner' | 'operati
 export interface NativeQueueResponse {
   target: NativeQueueTarget
   runId: string
-  phase: 'removed' | 'edited' | 'accepted' | 'unknown' | 'rejected'
+  phase: 'moved' | 'removed' | 'edited' | 'accepted' | 'unknown' | 'rejected'
   /** A completed mutation remains a fact after retirement; GUI publication is separate. */
   publishable: boolean
   payload?: NativeQueueEditPayload
@@ -57,7 +58,8 @@ export function parseNativeQueueParams(method: NativeQueueMethod, raw: unknown):
 }
 export function validateNativeQueueParams(method: NativeQueueMethod, p: unknown): NativeQueueParameters {
   if (!(NATIVE_QUEUE_METHODS as readonly string[]).includes(method)
-    || !fields(p, ['target', 'queue'])
+    || !fields(p, method === 'queue.move' ? ['target', 'queue', 'toRunId'] : ['target', 'queue'])
+    || (method === 'queue.move' && !text(p.toRunId))
     || !fields(p.target, ['cwd', 'sessionPath', 'sessionId', 'selectionRevision'])
     || !text(p.target.cwd) || !text(p.target.sessionPath)
     || !text(p.target.sessionId) || !integer(p.target.selectionRevision, 1)
@@ -68,6 +70,7 @@ export function validateNativeQueueParams(method: NativeQueueMethod, p: unknown)
   return Object.freeze({
     target: Object.freeze({ cwd: p.target.cwd, sessionPath: p.target.sessionPath,
       sessionId: p.target.sessionId, selectionRevision: p.target.selectionRevision }),
+    ...(method === 'queue.move' ? { toRunId: p.toRunId as string } : {}),
     queue: Object.freeze({ backendId: p.queue.backendId, revision: p.queue.revision, runId: p.queue.runId })
   })
 }

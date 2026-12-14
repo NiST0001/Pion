@@ -90,6 +90,19 @@ impl Motion {
         }
     }
 
+    fn rebase(&mut self, geometry: Geometry, offset: Point<Pixels>) {
+        if self.geometry == Some(geometry) && self.expected_offset == offset { return; }
+        if self.geometry.is_some_and(|old| old.bounds == geometry.bounds && old.frame == geometry.frame)
+            && self.last_time.is_some()
+        {
+            self.geometry = Some(geometry);
+            self.expected_offset = offset;
+            self.spring.rebase(offset.y.as_f32().into(), -f64::from(geometry.range.y.as_f32()), 0.);
+        } else {
+            self.sync(geometry, offset);
+        }
+    }
+
     fn cancel(&mut self) {
         self.spring
             .jump_to(f64::from(self.expected_offset.y.as_f32()));
@@ -246,6 +259,13 @@ impl SmoothScrollHandle {
         s.enabled = true;
         s.sync(Frame::read(window));
         s.motion.wheel(event, window.line_height(), true, Instant::now())
+    }
+    /// Only the history layout knows when an extent change is anchored.
+    pub(crate) fn rebase_history(&self, offset: Point<Pixels>, window: &Window) {
+        let mut s = self.0.borrow_mut();
+        if let Some((bounds, range, _)) = s.target.viewport() {
+            s.motion.rebase(Geometry { bounds, range, frame: Frame::read(window) }, offset);
+        }
     }
     pub fn measure_host(&self, window: &Window, cx: &App) {
         let mut s = self.0.borrow_mut();
@@ -549,6 +569,28 @@ mod tests {
             delta: ScrollDelta::Lines(point(x, y)),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn history_extension_translates_an_active_spring_without_losing_velocity() {
+        let mut motion = Motion::default();
+        let mut geometry = geometry();
+        let start = Instant::now();
+        motion.sync(geometry, point(px(0.), px(-220.)));
+        assert!(motion.wheel(&lines(0., 5.), px(20.), false, start));
+        let first = motion.tick(start + Duration::from_millis(16)).unwrap();
+        let mut uninterrupted = motion.spring.clone();
+        uninterrupted.advance(0.016, true);
+        geometry.range.y += px(4500.);
+        motion.rebase(geometry, first - point(px(0.), px(4500.)));
+        let second = motion.tick(start + Duration::from_millis(32)).unwrap();
+        assert!((second.y.as_f32() + 4500. - uninterrupted.position() as f32).abs() < 0.001);
+        assert!((motion.spring.target() + 4620.).abs() < 0.001);
+        motion.rebase(geometry, second + point(px(0.), px(3600.)));
+        assert!((motion.spring.target() + 1020.).abs() < 0.001);
+        geometry.bounds.size.width += px(1.);
+        motion.rebase(geometry, motion.expected_offset);
+        assert!(motion.last_time.is_none());
     }
 
     #[test]

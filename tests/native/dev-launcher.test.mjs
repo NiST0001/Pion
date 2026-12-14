@@ -289,7 +289,7 @@ test('node-only build publishes six service entries and shared ESM without Cargo
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
-linuxTest('default launches warm reuse per checkout, with distinct stages and unchanged Pion and SDK roots', async () => {
+linuxTest('default launches warm reuse per checkout, with distinct stages and unchanged Oneiron and SDK roots', async () => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), 'pion-native-default-'))
   try {
     const home = await realpath(fixtureRoot)
@@ -302,7 +302,8 @@ linuxTest('default launches warm reuse per checkout, with distinct stages and un
         join(stage, 'main/agent-sidecar.mjs'), profile, sdk, join(stage, 'main/agent-runtime.mjs')
       ), '--ui-preferences', join(root, 'native/gpui/ui-preferences.local.json')]
 
-      await launch()
+      const { stderr } = await launch()
+      assert.match(stderr, /starting Oneiron development window/)
       const first = await stagedBuilds(root, buildRecord)
       assert.equal(first.length, 1)
       assert.deepEqual(await recorded(), expected(first[0]))

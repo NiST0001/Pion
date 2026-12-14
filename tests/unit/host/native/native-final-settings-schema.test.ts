@@ -13,14 +13,14 @@ describe('final native settings shared schemas', () => {
   it('projects native overrides consistently while preserving immutable imports and private JSON', () => {
     const document = importedDisplay()
     document.future = { retained: [0, false] }
-    document.nativePreferencesV1 = { showCost: false, showDuration: false, historyNavGap: 2,
+    document.nativePreferencesV1 = { showCost: false, showDuration: false, historyNavGap: 1,
       historyNavMaxVisible: 8, futurePreference: { retained: [0, false] } }
     const parsed = parseNativeDisplayDocument(JSON.stringify(document))
     expect(parsed).toEqual(document)
     expect(parsed.preferences).toEqual({ showCost: true, historyNavGap: 7 })
     expect(nativeDisplayResponse(parsed)).toEqual(nativeDisplayResponse(document))
     expect(nativeDisplayResponse(parsed).preferences).toEqual({ showCost: false, showDuration: false,
-      historyNavGap: 2, historyNavMaxVisible: 8 })
+      historyNavGap: 1, historyNavMaxVisible: 8 })
     expect(parsed.nativePreferencesV1).toEqual(document.nativePreferencesV1)
   })
 
@@ -38,16 +38,17 @@ describe('final native settings shared schemas', () => {
     expect(nativeDisplayResponse().preferences).toEqual({})
   })
 
-  it('accepts exact optional frozen installed-page IDs and retains strict keys', () => {
+  it('validates installed-page IDs and requires pagination fields while allowing extra metadata', () => {
     const page = { offset: 0, limit: 8 }
     expect(parseNativePluginInput('installed', page)).toEqual(page)
-    for (const snapshotId of [null, 'installed:1-frozen_page.2']) {
+    for (const snapshotId of [null, 'installed:1-frozen_page.2', 'a'.repeat(129)]) {
       expect(parseNativePluginInput('installed', { ...page, snapshotId })).toEqual({ ...page, snapshotId })
     }
-    for (const snapshotId of [undefined, '', 'has spaces', '\n', '/', 0, false, {}, 'a'.repeat(129)]) {
+    for (const snapshotId of [undefined, '', 'has spaces', '\n', '/', 0, false, {}]) {
       expect(() => parseNativePluginInput('installed', { ...page, snapshotId })).toThrow('invalid-input')
     }
-    expect(() => parseNativePluginInput('installed', { ...page, snapshotId: null, refresh: true })).toThrow('invalid-input')
+    const extended = { ...page, snapshotId: null, refresh: true }
+    expect(parseNativePluginInput('installed', extended)).toEqual(extended)
     expect(() => parseNativePluginInput('installed', { snapshotId: null, limit: 8 })).toThrow('invalid-input')
   })
 })

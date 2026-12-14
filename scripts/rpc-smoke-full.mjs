@@ -1,4 +1,4 @@
-// RPC 扩展冒烟测试：验证 Pion 新功能依赖的全部桥接路径
+// RPC 扩展冒烟测试：验证 Oneiron 新功能依赖的全部桥接路径
 // - getEntries / getTree（时间线重建、分支树）
 // - getAvailableModels / getAvailableThinkingLevels（模型切换器）
 // - newSession / fork / switchSession（会话管理与分叉）

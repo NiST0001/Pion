@@ -115,75 +115,61 @@ impl Workspace {
         self.dirty = true;
     }
 
-    pub fn open_media(&mut self, revision: u64, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+    pub fn inline_media_action(&mut self, event: &crate::composer_view::MediaClick,
+        content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         if self.media.is_busy() || self.reference_preparing() || self.removed.is_some() { return; }
-        let Some(c) = self.media_context(content, window, cx).filter(|c| c.selection.revision == revision) else { return; };
-        let Some(media) = content.read(cx).backend_media(&c.selection.route, cx).filter(|m| !m.is_empty()) else { return; };
+        let Some(c) = self.media_context(content, window, cx)
+            .filter(|c| c.selection.revision == event.selection && c.draft.revision == event.version) else { return; };
+        if let MediaDialogAction::Reference(id) = &event.action {
+            let trigger = self.reference_scope.as_ref().filter(|(s,d,_)| *s == c.selection && *d == c.draft).map(|(_,_,t)| t);
+            if content.update(cx, |view, cx| view.insert_backend_media_reference(
+                &c.selection.route, &c.draft, id, trigger, window, cx)) {
+                self.retire_inline_references(cx);
+                self.dirty = true;
+            }
+            return;
+        }
+        let Some(media) = content.read(cx).backend_media(&c.selection.route, cx) else { return; };
         self.retire_model_display();
         self.retire_inline_references(cx);
         content.update(cx, |view, cx| view.dismiss_slash(window, cx));
-        self.media_dialog.update(cx, |view, cx| view.open(c.selection, c.draft.revision, media,
-            !c.draft.text.is_empty(), window, cx));
+        if let MediaDialogAction::Remove(id) = &event.action {
+            let mut next = media;
+            let kind = if let Some(i) = next.attachments.iter().position(|item| &item.id == id) {
+                next.attachments.remove(i);
+                MediaKind::Attachment
+            } else if let Some(i) = next.references.iter().position(|item| &item.id == id) {
+                next.references.remove(i);
+                MediaKind::Reference
+            } else { return; };
+            let route = &c.selection.route;
+            if let Some(draft) = content.update(cx, |view, cx| {
+                view.replace_backend_media(route, &c.draft, &next, window, cx)
+                    .then(|| view.backend_draft_receipt(route, cx)).flatten()
+            }) {
+                self.removed = Some(RemovedMedia { context: MediaContext { selection: c.selection, draft }, kind, id: id.clone() });
+                self.notice = None;
+                self.dirty = true;
+            }
+        } else if let MediaDialogAction::Preview(id) = &event.action {
+            self.media_dialog.update(cx, |view, cx| view.open_item(c.selection, c.draft.revision, media, id, window, cx));
+        }
     }
 
     pub fn media_action(&mut self, request: &MediaDialogRequest<Selection>, allowed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App,
     ) {
         if !self.media_dialog.read(cx).is_current(request) { return; }
-        let supersedes_preview = matches!(request.action(), MediaDialogAction::Reference(_))
-            && self.preview.as_ref().is_some_and(|p| p.snapshot() == request.snapshot()
-                && p.media_version() == request.media_version());
-        let current = if allowed && (!self.media.is_busy() || supersedes_preview)
+        let current = if allowed && !self.media.is_busy()
             && !self.reference_preparing() && self.removed.is_none() {
             self.media_context(content, window, cx).filter(|c|
                 &c.selection == request.snapshot() && c.draft.revision == request.media_version())
         } else { None };
-        if let Some(context) = current {
-            match request.action() {
-                MediaDialogAction::Preview(id) => {
-                    if self.media.preview(context, id).is_ok() {
-                        self.preview = Some(request.clone());
-                        self.dirty = true;
-                        return;
-                    }
-                }
-                MediaDialogAction::Reference(id) => {
-                    if supersedes_preview {
-                        self.preview = None;
-                        self.media.retire(); // Keep the original RPC slot until its own reply.
-                    }
-                    if content.update(cx, |view, cx| view.insert_backend_media_reference(
-                        &context.selection.route, &context.draft, id, None, window, cx))
-                    {
-                        self.media_dialog.update(cx, |view, cx| view.close(window, cx));
-                        self.dirty = true;
-                        return;
-                    }
-                }
-                MediaDialogAction::Remove(id) => {
-                    let route = &context.selection.route;
-                    if let Some(mut next) = content.read(cx).backend_media(route, cx) {
-                        let item = if let Some(i) = next.attachments.iter().position(|item| &item.id == id) {
-                            next.attachments.remove(i); Some(MediaKind::Attachment)
-                        } else if let Some(i) = next.references.iter().position(|item| &item.id == id) {
-                            next.references.remove(i); Some(MediaKind::Reference)
-                        } else { None };
-                        if let Some(kind) = item
-                            && let Some(draft) = content.update(cx, |view, cx| {
-                                view.replace_backend_media(route, &context.draft, &next, window, cx)
-                                    .then(|| view.backend_draft_receipt(route, cx)).flatten()
-                            })
-                        {
-                            self.media_dialog.update(cx, |view, cx| view.set_media(&context.selection, draft.revision, next,
-                                !draft.text.is_empty(), window, cx));
-                            self.removed = Some(RemovedMedia { context: MediaContext { selection: context.selection, draft }, kind, id: id.clone() });
-                            self.notice = None;
-                            self.dirty = true;
-                            return;
-                        }
-                    }
-                }
-            }
+        if let Some(context) = current && let MediaDialogAction::Preview(id) = request.action()
+            && self.media.preview(context, id).is_ok() {
+            self.preview = Some(request.clone());
+            self.dirty = true;
+            return;
         }
         self.media_dialog.update(cx, |view, cx| view.set_error(request, "草稿状态已变化，请核对后重试。", cx));
     }
@@ -259,8 +245,8 @@ impl Workspace {
                 }).chain(media.references.iter().enumerate().filter_map(|(i, item)| {
                     item.name.to_lowercase().contains(&query).then(||
                         (Action::Choose(LOCAL_REFERENCE_ROWS, draft.attachment_ids.len() + i), item.name.clone().into()))
-                })).take(8).collect::<Vec<_>>();
-                actions.extend(rows);
+                }));
+                actions.splice(0..0, rows);
             }
             let cancel_at = if matches!(actions.first(), Some((Action::List, _))) { 1 } else { 0 };
             actions.insert(cancel_at, (Action::Cancel, "取消".into()));
@@ -361,8 +347,7 @@ impl Workspace {
             if let Some(c) = context.filter(|c| &c.selection == selection)
                 && let Some(media) = content.read(cx).backend_media(&c.selection.route, cx)
             {
-                self.media_dialog.update(cx, |view, cx| view.set_media(&c.selection, c.draft.revision, media,
-                    !c.draft.text.is_empty(), window, cx));
+                self.media_dialog.update(cx, |view, cx| view.set_media(&c.selection, c.draft.revision, media, window, cx));
             } else { self.media_dialog.update(cx, |view, cx| view.retire(window, cx)); }
         }
         if self.preview.as_ref().is_some_and(|request| !self.media_dialog.read(cx).is_current(request)) {
@@ -425,7 +410,7 @@ impl Workspace {
                 }
             }
             MediaEvent::Released(ReleaseOutcome::Unknown(_)) => {
-                eprintln!("[pion-native] draft media cleanup outcome unknown");
+                eprintln!("[oneiron-native] draft media cleanup outcome unknown");
             }
             MediaEvent::Released(_) => {} // Private cleanup never changes a draft.
         }

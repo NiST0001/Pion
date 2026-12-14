@@ -77,7 +77,7 @@ pub(super) struct CompleteTransfer {
     user_images: BTreeMap<EntryId, ProjectedUserImages>,
     tool_images: BTreeMap<String, ProjectedToolImages>,
 }
-fn association_entry(raw: &Value) -> Value {
+pub(super) fn association_entry(raw: &Value) -> Value {
     use crate::history_projection::{root_tool, tool_id, tool_path};
     let mut entry = json!({});
     for key in ["type", "id"] {
@@ -225,6 +225,26 @@ impl HistoryBrowser {
         self.context_preview.as_ref().is_some_and(|preview|
             preview.root == ticket && preview.chat.scope() == self.chat.scope())
     }
+    /// Project only the first interactive window. The original page ticket
+    /// remains pending until its ancestry-dependent metadata is available.
+    #[doc(hidden)]
+    pub fn preview_window(&mut self, value: &Value) -> Option<Value> {
+        let pending = self.pending.as_ref()?;
+        if self.complete || !self.wants_context_preview() { return None; }
+        let page = project_history(&pending.scope, &self.target.session_id, pending.scope.selection,
+            None, None, LIMIT, value).ok()?;
+        let mut chat = self.chat.clone();
+        if chat.finish_history_with_times(pending.display.as_ref()?, page.window, page.times) != Ok(true) { return None; }
+        chat.apply_history_summaries(page.thinking_summaries, true);
+        chat.apply_history_costs(page.costs, true);
+        chat.replace_history_errors(page.assistant_errors);
+        self.context_preview = Some(Arc::new(ContextPreview { chat, root: pending.request.ticket,
+            revision: page.source_revision, full_total: page.cursor.total, cursor: page.cursor,
+            tool_calls: page.tool_calls, ambiguous_tool_calls: page.ambiguous_tool_calls,
+            turn_file_changes: page.turn_file_changes }));
+        Some(pending.request.params.clone())
+    }
+
     /// Adopt only the display lane; the front continues to own the exact
     /// pending root while the worker sends/drains chunks on the fixed snapshot.
     #[doc(hidden)]
@@ -276,7 +296,7 @@ impl HistoryBrowser {
         self.complete_base = Some(revision.clone());
         self.revision = Some(revision);
         self.index_ticket = Some(root);
-        self.complete_index_ticket = Some(root);
+        self.displayed_index_ticket = Some(root);
         self.image_page_ticket = Some(root);
         self.accepted_prefix = prefix;
         self.last_complete_reused = reused;

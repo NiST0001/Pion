@@ -26,6 +26,7 @@ mod display_snapshot_recovery_tests;
 mod queue_interaction;
 mod history;
 mod history_bottom;
+mod keyword;
 mod workbench_host;
 mod markdown_links;
 mod workbench_navigation;
@@ -121,6 +122,7 @@ impl Startup {
         let drafts = BackendDrafts::new(self.chat.epoch());
         let draft_catalog = DraftCatalog::new(self.chat.epoch(), self.chat.cwd().to_owned());
         let media = BackendMedia::new(self.chat.epoch());
+        let thumbnails = BackendMedia::new(self.chat.epoch());
         let references = BackendReferences::new(self.owner.clone(), self.chat.tickets());
         let commands = BackendCommands::new(self.owner.clone(), self.chat.tickets());
         let slash_modes = slash_modes::SlashModes::new(self.chat.tickets());
@@ -130,16 +132,16 @@ impl Startup {
         Workspace { terminal, sidebar_organizer, session_menu: None, owner: self.owner, paths: Some(self.paths), chat: self.chat, panel, reading, drafts, draft_catalog,
             workbench: WorkbenchHost::default(), workbench_navigation: WorkbenchNavigation::default(), clone_drawer: None,
             project_picker: Default::default(), project_catalog: Default::default(), published_catalog_revision: 0,
-            pending_sidebar_open: None,
+            pending_sidebar_open: None, home_prepared: None,
             markdown_flight: None, markdown_notice: None,
             tool_image_intents: Default::default(), tool_image_display: BTreeMap::new(),
             auth, auth_panel, auth_revision: 0, auth_notice: None, auth_surface: false, displayed_auth_text: None,
-            media, rich_paste: None, references, reference_scope: None, reference_media: None, reference_generation: 0, reference_surface: false,
+            media, thumbnails, rich_paste: None, references, reference_scope: None, reference_media: None, reference_generation: 0, reference_surface: false,
             reference_cancelled: false, reference_request: None, reference_notice: None,
             media_dialog, preview: None, removed: None, models, model_scope: None, model_recovery: None, model_command: None, draft_authority_renewal: None, commands, command_draft: None, command_intents: BTreeMap::new(), desktop_review: None, slash_modes,
             resume_picker: Default::default(),
-            command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), discarded_drafts: BTreeMap::new(), draft_debounce: BTreeMap::new(),
-            snapshots: BTreeMap::new(), interaction_recovery: InteractionRecovery::default(), cached_display_dirty: 0, pending_jump: None, unread: Default::default(), unread_selection: None, favorites: Default::default(), favorites_published: None, panel_scope: None, queue_page: None, queue_actions: QueueActions::default(),
+            keyword: None, command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), discarded_drafts: BTreeMap::new(), draft_debounce: BTreeMap::new(),
+            snapshots: BTreeMap::new(), interaction_recovery: InteractionRecovery::default(), cached_display_dirty: 0, pending_jump: None, unread: Default::default(), unread_selection: None, footer_latest: None, favorites: Default::default(), favorites_published: None, panel_scope: None, queue_projected: false, queue_actions: QueueActions::default(),
             queue_input_blocked: false, queue_error: None, queue_edit_capture: None, rows: Vec::new(), notice: None,
             projected_draft_routes: BTreeSet::new(), accepted_drafts: Vec::new(),
             active: true, dirty: true, page: BTreeMap::new(), placement: None, history_navigation: HistoryNavigation::default(),
@@ -194,6 +196,7 @@ pub struct Workspace {
     pub(crate) project_picker: project_picker::ProjectPicker,
     project_catalog: crate::project_catalog::CatalogReader,
     published_catalog_revision: u64,
+    home_prepared: Option<u64>,
     pending_sidebar_open: Option<catalog_navigation::PendingSidebarOpen>,
     owner: Rc<RefCell<ReadOnlyOwner>>,
     paths: Option<ReadOnlyPaths>,
@@ -203,6 +206,7 @@ pub struct Workspace {
     drafts: BackendDrafts,
     draft_catalog: DraftCatalog,
     media: BackendMedia,
+    thumbnails: BackendMedia,
     rich_paste: Option<BackendPasteTarget>,
     references: BackendReferences,
     reference_scope: Option<ReferenceScope>,
@@ -230,6 +234,7 @@ pub struct Workspace {
     command_draft: Option<u64>,
     command_intents: BTreeMap<u64, CommandIntent>,
     desktop_review: Option<(u64, &'static str, CommandIntent)>,
+    keyword: Option<keyword::Request>,
     command_notice: Option<String>,
     slash_modes: slash_modes::SlashModes,
     resume_picker: resume::Picker,
@@ -243,12 +248,13 @@ pub struct Workspace {
     interaction_recovery: InteractionRecovery,
     cached_display_dirty: u8,
     pending_jump: Option<(u64, u64, PendingJump)>,
+    footer_latest: Option<(pion_native_dev::conversation_state::ConversationTarget, Option<crate::chat_view::HistoryReadingGesture>)>,
     unread: crate::sidebar::footer_unread::UnreadSessions,
     unread_selection: Option<(Selection, crate::sidebar::footer_unread::UnreadReceipt, u64)>,
     favorites: crate::backend_favorites::Favorites,
     favorites_published: Option<(u64, crate::sidebar::favorites::FavoritesProjection)>,
     panel_scope: Option<PanelScope>,
-    queue_page: Option<usize>,
+    queue_projected: bool,
     queue_actions: QueueActions<QueueRemoveTarget>,
     queue_input_blocked: bool,
     queue_error: Option<&'static str>,
@@ -283,6 +289,15 @@ impl Workspace {
 
     pub(crate) fn chat_route(&self) -> Option<&str> { self.chat.route() }
 
+    /// The opening observes the existing list handshake, never SDK preparation.
+    pub(crate) fn home_loading(&self) -> bool {
+        match self.owner.borrow().state() {
+            OwnerState::Dormant | OwnerState::Connecting => true,
+            OwnerState::Ready => !self.chat.listed() && !self.chat.can_retry_list() && self.chat.error().is_none(),
+            _ => false,
+        }
+    }
+
     pub(crate) fn attach_history_wake(&self) -> Option<pion_native_dev::agent_client::HistoryWakeReceiver> {
         self.owner.borrow_mut().attach_history_wake()
     }
@@ -301,6 +316,7 @@ impl Workspace {
 
     pub fn set_active(&mut self, active: bool, cx: &mut App) -> bool {
         if active == self.active { return false; }
+        if !active { self.cancel_keyword(); }
         self.active = active;
         if !active {
             self.pending_sidebar_open = None;
@@ -323,6 +339,27 @@ impl Workspace {
 
     /// A sidebar click is an intent. Metadata responses may select a first row
     /// but never dispatch a Send, approval or other write.
+    /// The interactive home page requests the same SDK preparation as a row
+    /// click or New. Repainting, policy replies and failed starts never rearm it.
+    pub(crate) fn prepare_home(&mut self, cx: &mut App) {
+        let revision = self.chat.selection_revision();
+        if self.home_prepared == Some(revision) || !self.active || !self.chat.interactive()
+            || !self.chat.listed() || self.owner.borrow().state() != OwnerState::Ready
+            || self.pending_sidebar_open.is_some() || self.catalog_navigation_pending()
+            || self.workbench_destination_pending() || self.pending_jump.is_some() { return; }
+        self.home_prepared = Some(revision);
+        if self.chat.selection().is_some() {
+            self.chat.prepare_home_selection();
+        } else if let Some(id) = pion_native_dev::draft_persistence::new_local_id() {
+            let route = format!("local-draft:{id}");
+            self.select_new_draft(&route, cx);
+            if self.chat.route() == Some(&route) {
+                self.recovered_drafts.get_or_insert_with(Vec::new).push(route);
+                self.home_prepared = Some(self.chat.selection_revision());
+            }
+        }
+    }
+
     pub fn select(&mut self, requested: Option<&str>, cx: &mut App) {
         self.retire_session_menu();
         let _ = self.select_intent(requested, false, true, cx);
@@ -389,13 +426,13 @@ impl Workspace {
                 if plain_quit(draft) { return Some(()); }
                 self.command_notice = Some("用法：/quit（无需参数或附件）。草稿已保留。".into());
             }
-            BackendComposerEvent::Send { route, draft } => {
+            BackendComposerEvent::Send { route, draft, queue } => {
                 if self.chat.route() != Some(route)
                     || content.read(cx).backend_draft_receipt(route, cx).as_ref() != Some(draft) { return None; }
                 let mode = self.chat.current_mode()?;
                 let result = if let Some(s) = self.chat.selection().filter(|s| BackendDrafts::scope(s).is_some()).cloned() {
                     let chat = &mut self.chat;
-                    self.drafts.send(&s, draft, || chat.send(route, draft.clone(), mode))
+                    self.drafts.send(&s, draft, || chat.submit(route, draft.clone(), mode, *queue))
                 } else { Err("missing draft identity") };
                 if result.is_ok() {
                     self.retire_inline_references(cx);
@@ -468,7 +505,7 @@ impl Workspace {
             self.command_notice = if !argument.is_empty() || !draft.attachment_ids.is_empty() || !draft.reference_ids.is_empty() {
                 Some("用法：/resume（无需参数或附件）。草稿已保留。".into())
             } else {
-                self.open_resume(context, content, cx).err().map(str::to_owned)
+                self.open_resume(context, content, window, cx).err().map(str::to_owned)
             };
             return;
         }
@@ -476,6 +513,12 @@ impl Workspace {
         self.retire_slash_mode_display();
         self.retire_inline_references(cx);
         let local = match verb {
+            "queue" if argument.is_empty() && draft.attachment_ids.is_empty() && draft.reference_ids.is_empty() => {
+                content.update(cx, |view, cx| view.toggle_queue(window, cx));
+                Ok("")
+            }
+            "queue" => Err("用法：/queue（无需参数或附件）。草稿已保留。"),
+            "keyword" => self.start_keyword(argument, draft),
             "new" if argument.is_empty() => {
                 if sidebar.update(cx, |view, cx| view.create_project_draft(window, cx)) { Ok("") }
                 else { Err("当前项目暂不可新建会话。") }
@@ -543,7 +586,6 @@ impl Workspace {
             outcome @ (CommandOutcome::Desktop(..) | CommandOutcome::Debug(_) | CommandOutcome::Hotkeys | CommandOutcome::Session(_)) => {
                 self.command_notice = None;
                 if let Some(intent) = original.filter(|_| reading_current) {
-                    let clear = !matches!(&outcome, CommandOutcome::Debug(None));
                     let (title, text) = match outcome {
                         CommandOutcome::Desktop(verb, text) => {
                             if verb == "import" {
@@ -555,16 +597,16 @@ impl Workspace {
                             }
                             (verb, text)
                         }
-                        CommandOutcome::Debug(report) => ("Pion 诊断", self.command_diagnostics(&intent.selection, report.as_deref())),
-                        CommandOutcome::Hotkeys => ("Pion 快捷键", command_reading::HOTKEYS.to_owned()),
+                        CommandOutcome::Debug(report) => ("Oneiron 诊断", self.command_diagnostics(&intent.selection, report.as_deref())),
+                        CommandOutcome::Hotkeys => ("Oneiron 快捷键", command_reading::HOTKEYS.to_owned()),
                         CommandOutcome::Session(stats) => ("Pi 会话信息", command_reading::session_text(&intent.selection, &stats)),
                         _ => unreachable!(),
                     };
                     let opened = self.media_dialog.update(cx, |view, cx| view.open_reading(
                         intent.selection.clone(), title.into(), text, false, window, cx));
-                    if opened && clear {
+                    if opened {
                         content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &intent.draft, window, cx));
-                    } else if !opened {
+                    } else {
                         self.command_notice = Some("命令窗口暂不可用，草稿已保留。".into());
                     }
                 }
@@ -574,7 +616,10 @@ impl Workspace {
                 if let Some(intent) = original.filter(|_| reading_current)
                 {
                     let opened = self.media_dialog.update(cx, |view, cx| view.open_changelog(
-                        intent.selection, log.version, log.markdown, log.truncated, window, cx));
+                        intent.selection.clone(), log.version, log.markdown, log.truncated, window, cx));
+                    if opened {
+                        content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &intent.draft, window, cx));
+                    }
                     self.command_notice = (!opened).then(|| "更新日志窗口暂不可用，草稿已保留。".into());
                 }
                 return;
@@ -590,14 +635,18 @@ impl Workspace {
                     CommandNavigation::Model { provider_id: Some(value) } | CommandNavigation::Thinking { level: Some(value) }
                         if !value.is_empty());
                 let result = self.open_picker(navigation, &intent.selection.route, content, cx);
-                if result.is_ok() && exact_parameter { self.model_command = Some(intent); }
+                if result.is_ok() {
+                    if exact_parameter { self.model_command = Some(intent); }
+                    else { content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &intent.draft, window, cx)); }
+                }
                 self.command_notice = (result.is_err() && self.model_scope.is_none())
                     .then(|| "无法打开选择器。".into());
                 return;
             }
             other => other,
         };
-        if matches!(&outcome, CommandOutcome::Name(_) | CommandOutcome::Renamed)
+        if matches!(&outcome, CommandOutcome::Name(_) | CommandOutcome::Renamed | CommandOutcome::Copied
+            | CommandOutcome::Exported(_) | CommandOutcome::Compacted | CommandOutcome::NoReply)
             && let Some(CommandIntent { selection, draft, .. }) = original
         {
             content.update(cx, |view, cx| view.clear_backend_command(&selection.route, &draft, window, cx));
@@ -846,10 +895,7 @@ impl Workspace {
             self.desktop_decision(token, accept, content, window, cx);
             return;
         }
-        if request.action.is_slash_mode() {
-            self.slash_mode_action(request.action, content, window, cx);
-            return;
-        }
+
         self.command_notice = None;
         let result = match request.action {
             WorkspaceAction::RetrySessions if self.chat.can_retry_list() => self.chat.refresh_list(),
@@ -867,11 +913,10 @@ impl Workspace {
                     .and_then(|(s, editor)| self.drafts.retry(s, &editor)).map(|_| 0)
             }
             WorkspaceAction::ApproveTrust => self.chat.approve_trust(),
-            WorkspaceAction::DesktopDecision(..) | WorkspaceAction::ConfirmSlashMode(..) | WorkspaceAction::CancelSlashMode(..)
-            | WorkspaceAction::DraftMedia | WorkspaceAction::CloneSession(..) => return, // Root owns surface input gates.
+            WorkspaceAction::DesktopDecision(..)
+            | WorkspaceAction::CloneSession(..) => return, // Root owns surface input gates.
             WorkspaceAction::Resume(..) => return,
-            WorkspaceAction::QueuePrevious(..) | WorkspaceAction::QueueNext(..)
-            | WorkspaceAction::QueueRow(..) | WorkspaceAction::RecoverQueueEdit(..) => return,
+            WorkspaceAction::QueueMove(..) | WorkspaceAction::QueueRow(..) | WorkspaceAction::RecoverQueueEdit(..) => return,
             WorkspaceAction::OpenAuth | WorkspaceAction::CloseAuth | WorkspaceAction::Auth(..)
             | WorkspaceAction::SubmitAuthText => return,
             WorkspaceAction::OpenModels => {
@@ -1054,9 +1099,9 @@ impl Workspace {
         changed
     }
 
-    /// Window close retires the UI and the existing owner directly.
-    /// Autosave stays on the normal edit cycle; closing starts no draft work.
-    pub fn begin_close(&mut self, cx: &mut App) {
+    /// Retire the UI immediately. Only outstanding sidebar edits need another
+    /// pump turn before retiring the connection; closing starts no draft work.
+    pub fn begin_close(&mut self, cx: &mut App) -> bool {
         self.pending_sidebar_open = None;
         self.retire_session_menu();
         self.retire_inline_references(cx);
@@ -1070,7 +1115,7 @@ impl Workspace {
         // still drains all root flights and Copy acknowledgements.
         self.commands.retire_display();
         self.auth.hide();
-        self.chat.close();
+        self.poll_sidebar_close(cx)
     }
 
     pub(crate) fn admits_pending_jump(&self, jump: &PendingJump, cx: &App) -> bool {
@@ -1107,6 +1152,7 @@ impl Workspace {
     }
 
     pub fn project_sidebar(&mut self, sidebar: &Entity<SidebarView>, allow_sidebar_intent: bool, cx: &mut App) {
+        self.publish_sidebar_patches(sidebar, cx);
         let refresh_enabled = self.chat.interactive() && self.active && self.owner.borrow().state() == OwnerState::Ready;
         if sidebar.update(cx, |view, _| view.take_project_catalog_refresh()) && allow_sidebar_intent && refresh_enabled {
             self.refresh_project_catalog();
@@ -1186,7 +1232,7 @@ impl Workspace {
         let verified = ready && nav.verified();
         sidebar.update(cx, |view, cx| view.set_pending_rows(pending, verified, cx));
         let unread = if ready { self.unread.summary() } else { None };
-        sidebar.update(cx, |view, cx| view.set_unread_summary(unread, cx));
+        sidebar.update(cx, |view, cx| view.set_session_indicators(unread, self.chat.sidebar_running(), cx));
         let route = self.chat.route();
         let recovered = self.recovered_drafts.take().map(|mut routes| {
             routes.retain(|route| !self.consumed_drafts.contains(route) && self.chat.is_unallocated_route(route)
@@ -1301,7 +1347,7 @@ impl Workspace {
         self.panel.update(cx, |view, cx| view.set_scope(self.chat.cwd().into(), path.clone(), epoch, selection, active, cx));
         let scope = active.then_some((selection, path));
         if scope == self.panel_scope { return; }
-        self.queue_page = None;
+        self.queue_projected = false;
         self.retire_queue_actions();
         self.panel_scope = scope;
     }

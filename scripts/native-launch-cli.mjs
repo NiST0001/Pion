@@ -42,7 +42,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (result.action === 'launch' && result.status !== 'process-closed') process.exitCode =
       Number.isInteger(result.exit?.code) && result.exit.code > 0 && result.exit.code <= 255 ? result.exit.code : 1
   } catch (error) {
-    console.error(`[pion-native] ${error.message}`)
+    console.error(`[oneiron-native] ${error.message}`)
     process.exitCode = 1
   }
 }

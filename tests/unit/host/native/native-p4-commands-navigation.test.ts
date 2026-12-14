@@ -26,6 +26,16 @@ describe('native core navigation receipts', () => {
     expect(h.ports.prepareExisting).not.toHaveBeenCalled()
     expect(h.ports.executeDesktopCommand).not.toHaveBeenCalled()
   })
+  it('lists local transcript search without routing keywords to a runtime', async () => {
+    const h = setup()
+    const entry = nativeP4CommandCatalog().find(c => c.name === 'keyword')
+    expect(entry?.availability).toBe('available')
+    expect(await executeNativeP4ComposerCommand(h.ports, h.domain, '/keyword private search', h.context))
+      .toEqual({ status: 'display', text: entry?.description })
+    expect(h.ports.captureExisting).not.toHaveBeenCalled()
+    expect(h.ports.prepareExisting).not.toHaveBeenCalled()
+    expect(h.ports.executeDesktopCommand).not.toHaveBeenCalled()
+  })
   it('consumes /agents without advertising it, navigating or capturing a backend', async () => {
     const h = setup()
     expect(nativeP4CommandCatalog().some(c => c.name === 'agents')).toBe(false)

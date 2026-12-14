@@ -221,7 +221,7 @@ export function createPionNativeLoadoutBoundary(entries: readonly string[] | und
       // An explicit boundary not initialized by the host must remain fail-closed.
       pi.on('tool_call', (event) => {
         if (allowed(event.toolName)) return
-        return { block: true, reason: `Tool ${event.toolName} is outside the initial Pion defaultTools loadout.` }
+        return { block: true, reason: `Tool ${event.toolName} is outside the initial Oneiron defaultTools loadout.` }
       })
     },
     declarations: (pi) => {

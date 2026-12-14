@@ -1,12 +1,12 @@
 # Pinned GPUI Linux platform source
 
-Pion patches Apache-2.0 `gpui-pre-linux` 0.3.10 (Zed `08cbb88a152c3751a43e853425a70e9f631a5918`, upstream crate SHA-256 `7c6ffd2dce7b75cce0bb3382994912f84c2a05389a4a236bb8bd72cb098fc083`). See `LICENSE-APACHE` and `NOTICE`. The application patch resolves the same version from this directory; no Cargo cache edits or additional dependency versions are needed.
+Oneiron patches Apache-2.0 `gpui-pre-linux` 0.3.10 (Zed `08cbb88a152c3751a43e853425a70e9f631a5918`, upstream crate SHA-256 `7c6ffd2dce7b75cce0bb3382994912f84c2a05389a4a236bb8bd72cb098fc083`). See `LICENSE-APACHE` and `NOTICE`. The application patch resolves the same version from this directory; no Cargo cache edits or additional dependency versions are needed.
 
 ## File inventory
 
 - `Cargo.toml`: upstream normalized crate manifest. The authoritative lockfile is `../gpui/Cargo.lock`.
 - `LICENSE-APACHE`: upstream license; the repository's archive inventory lists no upstream NOTICE for this crate. `NOTICE` records provenance and local modifications.
-- `src/gpui_linux.rs`, `src/linux.rs`, `src/linux/wayland.rs`: crate/module entry points, with Pion's Wayland Composer API exported.
+- `src/gpui_linux.rs`, `src/linux.rs`, `src/linux/wayland.rs`: crate/module entry points, with Oneiron's Wayland Composer API exported.
 - `src/linux/wayland/{client.rs,clipboard.rs,clipboard/composer_offer.rs}`: scoped Ctrl+V capability, selection lifetime tracking, asynchronous offer-scoped transfer and URI parsing.
 - Remaining `src/`: upstream platform implementations, including X11/headless sources to preserve declared feature targets. No registry metadata, extra manifests, nested lockfile, build artifacts or copied dependencies.
 

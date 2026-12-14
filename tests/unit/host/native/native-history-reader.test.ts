@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 import { NativeHistoryReader, NATIVE_HISTORY_RESPONSE_BYTES, type NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
+import { encodedHistoryPages } from '../../../../src/host/native/conversation/history-transfer'
 import { nativeDisplayPayload } from '../../../../src/host/native/conversation/display-payload'
 import { NATIVE_FILE_CHANGE } from '../../../../src/shared/desktop-protocol/native-file-change'
 import type {
@@ -82,6 +83,49 @@ afterEach(async () => {
 })
 
 describe('NativeHistoryReader ordinary Node source', () => {
+  it('defers full ancestry, tool output and tool pixels until their window or disclosure is requested', async () => {
+    const image = Buffer.from(await encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.of(7, 6, 5, 255) })).toString('base64')
+    const output = 'tool-output-'.repeat(100000)
+    const rows = [
+      { role: 'user', content: 'question' },
+      { role: 'assistant', content: ['txt', 'img'].map(id => ({ type: 'toolCall', id, name: 'read', arguments: { path: 'file' } })) },
+      { role: 'toolResult', toolCallId: 'txt', toolName: 'read', isError: false, content: [{ type: 'text', text: output }] },
+      { role: 'toolResult', toolCallId: 'img', toolName: 'read', isError: false, content: [{ type: 'image', mimeType: 'image/png', data: image }] }
+    ].map((message, i) => ({ type: 'message', id: 'id' + i, parentId: i ? 'id' + (i - 1) : null,
+      timestamp: header.timestamp, message: { ...message, timestamp: i } })) as unknown as NativeHistorySourceSnapshot['branch']
+    const snapshot = { sessionId: header.id, entries: rows, branch: rows, contextEntries: rows, leafId: 'id3',
+      sourceRevision: 'tools', immutableEntries: true as const }
+    const reader = new NativeHistoryReader('/unused', async () => snapshot)
+    readers.push(reader)
+    const target = { cwd: header.cwd, sessionPath: '/sdk/log', sessionId: header.id, selectionRevision: 1 }
+    const params = { target, windowed: true as const, before: null, limit: 80, sourceRevision: null }
+    const read = async (p: Parameters<NativeHistoryReader['page']>[0]) => {
+      const page = requireHistoryPage(await reader.page(p, () => {}, { assertSelected() {} }))
+      const encoded = encodedHistoryPages.get(page)!
+      return JSON.parse(encoded.withImages ?? encoded.plain).page.entries
+    }
+    const ancestry = vi.spyOn(turnProjection, 'scanHistoryBranch')
+    const tools = vi.spyOn(toolProjection, 'scanHistoryTools')
+    try {
+      const first = await read({ ...params, windowPreview: true, windowKeys: [] })
+      expect(first[0].message.content[0].text).toBe('question')
+      expect(ancestry).not.toHaveBeenCalled()
+      expect(tools).not.toHaveBeenCalled()
+      const window = await read(params)
+      expect(window[2].message._pionToolOutput).toBeUndefined()
+      expect(window[2].message._pionToolSummary).toBe('输出已省略（1 段文本）')
+      expect(window[3].message._pionToolImages.items[0].thumbnail).toBeNull()
+      expect(JSON.stringify(window).length).toBeLessThan(2000)
+      const detail = { ...params, sourceRevision: 'tools', limit: 1 }
+      const text = await read({ ...detail, toolResult: 'id2' })
+      expect(text).toHaveLength(1)
+      expect(text[0].message._pionToolOutput.text).toBe(output)
+      const pixels = await read({ ...detail, toolResult: 'id3' })
+      expect(pixels[0].message._pionToolImages.items[0].thumbnail.width).toBe(1)
+      expect(tools).toHaveBeenCalledTimes(1)
+    } finally { tools.mockRestore(); ancestry.mockRestore() }
+  })
+
   const target = { cwd: '/workspace', sessionPath: '/ordinary-sdk-alias/v1.jsonl', sessionId: 'session-real', selectionRevision: 1 }
   const snapshot = (): NativeHistorySourceSnapshot => ({
     sessionId: 'session-real', sourceRevision: 'cached-manager-signature', leafId: 'sdk-assigned-v1-user',

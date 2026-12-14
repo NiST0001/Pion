@@ -20,23 +20,35 @@ pub(super) fn request(owner: &Graphics, app: &AsyncApp) {
     app.spawn(async move |cx| drain(&owner, cx).await).detach();
 }
 
-fn retire_window(owner: &Graphics, cx: &mut App) -> Result<(), String> {
+fn retire_window(owner: &Graphics, cx: &mut App) -> Result<Option<gpui::Task<()>>, String> {
     let handle = owner.borrow().window;
-    let Some(handle) = handle else { return Ok(()); };
+    let Some(handle) = handle else { return Ok(None); };
     handle.update(cx, |_, window, cx| {
         if let Some(toplevel) = gpui_linux::startup_toplevel(window) { toplevel.park(); }
         window.disable_focus(cx);
         window.set_input_region(Some(&[]));
-        if let Some(root) = RootView::for_window(window, cx) { root.update(cx, |root, cx| {
+        let root = RootView::for_window(window, cx)?;
+        let closed = root.update(cx, |root, cx| {
+            root.flush_sidebar_folds(cx);
             root.context_page = None;
             root.context_scope = None;
             root.sync_terminal_surface(false, window, cx);
             if let Some(backend) = &mut root.backend {
                 backend.sync_workbench(false, cx);
                 backend.retire_auth_display(cx);
-                backend.begin_close(cx);
+                return backend.begin_close(cx);
             }
-        }); }
+            true
+        });
+        if closed { return None; }
+        Some(cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                if cx.update(|cx| root.update(cx, |root, cx| {
+                    root.backend.as_mut().is_none_or(|backend| backend.poll_sidebar_close(cx))
+                })) { break; }
+            }
+        }))
     }).map_err(|error| format!("original window unavailable at shutdown: {error}"))
 }
 
@@ -57,18 +69,19 @@ impl Receipts {
 
 fn report(owner: &Graphics, receipts: &mut Receipts, outcome: Result<Option<String>, String>, gpu: bool) {
     receipts.record(outcome, |error| {
-        eprintln!("[pion-native] shutdown: {error}");
+        eprintln!("[oneiron-native] shutdown: {error}");
         owner.borrow_mut().fail(error);
     }, |error| {
         if gpu { report_gpu_unknown(&owner.borrow()); }
-        eprintln!("[pion-native] {error}; keeping PID {} and its original resource owners", std::process::id());
+        eprintln!("[oneiron-native] {error}; keeping PID {} and its original resource owners", std::process::id());
         owner.borrow_mut().fail(error);
     });
 }
 
 async fn drain(owner: &Graphics, cx: &AsyncApp) {
     let mut receipts = Receipts::default();
-    let window = cx.update(|cx| retire_window(owner, cx));
+    let mut sidebar = None;
+    let window = cx.update(|cx| retire_window(owner, cx)).map(|task| sidebar = task);
     let store = owner.borrow_mut().ui_store.finish();
     let (picker, gpu, gpu_identity_changed, has_window, video) = {
         let mut state = owner.borrow_mut();
@@ -119,6 +132,7 @@ async fn drain(owner: &Graphics, cx: &AsyncApp) {
         report(owner, &mut receipts, receipt, false);
     }
     report(owner, &mut receipts, picker.await.map(|()| None), false);
+    if let Some(task) = sidebar { task.await; }
 
     // Catch loss or an uncaptured error delivered while a different owner drained.
     if let Some((_, errors)) = gpu {
@@ -133,7 +147,7 @@ async fn drain(owner: &Graphics, cx: &AsyncApp) {
         let handle = owner.borrow().window;
         if let Some(handle) = handle {
             let _ = cx.update(|cx| handle.update(cx, |_, window, _| {
-                window.set_window_title("Pion — 收尾未确认（详见日志）");
+                window.set_window_title("Oneiron — 收尾未确认（详见日志）");
             }));
         }
         return;
@@ -162,7 +176,7 @@ fn barrier<T>(stage: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, S
 fn report_gpu_unknown(state: &GraphicsState) {
     if let Some(renderer) = state.renderer.as_ref().filter(|_| !state.preferences.forced_colors) {
         let p = renderer.material_progress();
-        eprintln!("[pion-native] ordinary material: submit_calls={} submit_returns={} last_observed_queue_idle_after={:?}; first_material_present_return_logged={}",
+        eprintln!("[oneiron-native] ordinary material: submit_calls={} submit_returns={} last_observed_queue_idle_after={:?}; first_material_present_return_logged={}",
             p.submit_calls, p.submit_returns, p.last_observed_idle, state.reported_frame);
     }
 }

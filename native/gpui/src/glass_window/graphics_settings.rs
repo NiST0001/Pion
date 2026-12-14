@@ -4,10 +4,10 @@
 mod tests;
 use super::{GraphicsState, RootView};
 use crate::{p4_models::panel_style::{self, PanelPicker, PickerChoice, PickerView}, theme::NativePalette, workbench_controls::button};
-use gpui::{AccessibleAction, Bounds, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
-    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, Orientation, Pixels, Render, Role,
-    ScrollHandle, Window, accesskit::ActionData, div, prelude::*, px, rgb};
-use gpui_base::{Button, ElementExt, slider::{SliderIndicator, SliderState}};
+use crate::controls::slider::{Edit, Rail, SliderInput, drag_value};
+use gpui::{Bounds, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent,
+    Pixels, Render, ScrollHandle, Window, div, prelude::*, px, rgb};
+use gpui_base::{Button, ElementExt};
 use pion_raytrace_lab::{appearance::{UI_TARGETS, supported}, panel::{Control, PanelEdit, PanelValues, display, label, slider_range},
     panel_layout::{CATEGORIES, Category, sections}};
 use pion_ui::{ValueRange, animation::Disclosure};
@@ -19,8 +19,7 @@ pub(super) struct Drag { control: Control, bounds: Bounds<Pixels> }
 impl Drag {
     fn edit(self, x: Pixels) -> Option<PanelEdit> {
         let r = slider_range(self.control)?;
-        let fraction = (x - self.bounds.left()) / self.bounds.size.width;
-        Some(PanelEdit::scalar(self.control, stepped(r, r.min + fraction * (r.max - r.min))?))
+        Some(PanelEdit::scalar(self.control, drag_value(r, self.bounds, x)?))
     }
 }
 
@@ -37,10 +36,13 @@ impl GraphicsState {
         })
     }
 
-    pub(super) fn slide(&mut self, x: Pixels, release: bool) -> bool {
+    pub(super) fn slide(&mut self, input: SliderInput) -> bool {
         let Some(drag) = self.slider else { return false; };
-        let applied = self.apply(drag.edit(x));
-        if release || !applied {
+        let applied = match input {
+            SliderInput::Preview(x) | SliderInput::Release(x) => self.apply(drag.edit(x)),
+            SliderInput::Cancel => false,
+        };
+        if !applied || matches!(input, SliderInput::Release(_)) {
             self.slider = None;
             self.finish_panel_drag(applied);
         }
@@ -57,7 +59,7 @@ impl RootView {
             Action::Begin(drag, x) => {
                 g.drag_snapshot = g.snapshot();
                 g.slider = Some(drag);
-                g.slide(x, false);
+                g.slide(SliderInput::Preview(x));
             }
             Action::Commit(edit) => {
                 let before = g.snapshot();
@@ -69,8 +71,6 @@ impl RootView {
         window.refresh();
     }
 }
-
-struct Rail { state: Entity<SliderState>, focus: FocusHandle }
 
 pub(super) struct GraphicsSettings {
     values: Option<PanelValues>,
@@ -90,22 +90,6 @@ pub(super) struct GraphicsSettings {
 
 fn resettable(values: &PanelValues, c: Control) -> bool {
     values.target_index != 0 || c.has_sparse_default() || c == Control::BlurQuality
-}
-
-// A zero-centred EV/attenuation scale must store exact zero at the neutral stop.
-fn stepped(range: ValueRange, value: f32) -> Option<f32> {
-    let value = range.constrain(value)?;
-    Some(if range.min == -range.max && value.abs() < range.step * 0.5 { 0. } else { value })
-}
-
-fn adjustment(range: ValueRange, current: f32, key: &str) -> Option<f32> {
-    let current = stepped(range, current)?;
-    stepped(range, match key {
-        "left" | "down" => current - range.step,
-        "right" | "up" => current + range.step,
-        "home" => range.min, "end" => range.max,
-        _ => return None,
-    })
 }
 
 impl GraphicsSettings {
@@ -158,7 +142,7 @@ impl GraphicsSettings {
     }
 
     fn action(&self, id: impl Into<ElementId>, text: &str, selected: bool, enabled: bool,
-        run: impl Fn(&mut Self, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) -> Button {
+        run: impl Fn(&mut Self, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) -> panel_style::Projected<Button> {
         let id = id.into();
         let p = self.palette;
         let target = self.values.unwrap().target_index;
@@ -172,63 +156,15 @@ impl GraphicsSettings {
     }
 
     fn slider(&mut self, c: Control, r: ValueRange, values: PanelValues, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = self.palette;
         let value = values.get(c);
-        let colors = p.slider_colors();
-        let fill = rgb(colors.fill);
-        let fraction = ((value - r.min) / (r.max - r.min)).clamp(0., 1.);
-        let rail = self.rails.entry(c as u32).or_insert_with(|| Rail {
-            state: cx.new(|_| SliderState::new().min(r.min).max(r.max).step(r.step).default_value(value)),
-            focus: cx.focus_handle().tab_stop(true),
-        });
-        let state = rail.state.clone();
-        if state.read(cx).value().start() != value {
-            state.update(cx, |s, cx| s.set_value(value, window, cx));
-        }
-        let focus = rail.focus.clone();
-        let mut bar = SliderIndicator::new(&state).role(Role::Slider).aria_label(label(c))
-            .aria_numeric_value(value as f64).aria_min_numeric_value(r.min as f64).aria_max_numeric_value(r.max as f64)
-            .aria_numeric_value_step(r.step as f64).aria_orientation(Orientation::Horizontal)
-            .relative().h(px(26.)).w_full().rounded(px(6.))
-            .child(crate::controls::slider_track(p, Some(fraction), fill).absolute().top(px(11.)).h(px(4.)).w_full())
-            .child(crate::controls::slider_thumb(p, fraction, fill));
-        if enabled && self.enabled {
-            bar = bar.track_focus(&focus).focus_visible(move |s| s.border_1().border_color(rgb(colors.readout)))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |view, e: &MouseDownEvent, window, cx| {
-                    if !view.enabled { return; }
-                    window.focus(&focus, cx);
-                    cx.emit(Action::Begin(Drag { control: c, bounds: state.read(cx).bounds() }, e.position.x));
-                    cx.stop_propagation();
-                }))
-                .on_key_down(cx.listener(move |view, e: &KeyDownEvent, window, cx| {
-                    if !view.enabled || e.keystroke.modifiers.modified() || e.prefer_character_input { return; }
-                    let Some(v) = view.values else { return; };
-                    let key = e.keystroke.key.as_str();
-                    let edit = if key == "delete" && resettable(&v, c) { PanelEdit::inherit(c) }
-                        else if let Some(next) = adjustment(r, v.get(c), key) { PanelEdit::scalar(c, next) }
-                        else { return; };
-                    cx.emit(Action::Commit(edit));
-                    cx.stop_propagation(); window.prevent_default();
-                }));
-            for action in [AccessibleAction::Increment, AccessibleAction::Decrement, AccessibleAction::SetValue] {
-                let owner = cx.weak_entity();
-                bar = bar.on_a11y_action(action, move |data, _, cx| {
-                    let _ = owner.update(cx, |view, cx| {
-                        if !view.enabled { return; }
-                        let Some(v) = view.values else { return; };
-                        let next = match (action, data) {
-                            (AccessibleAction::SetValue, Some(ActionData::NumericValue(x))) => stepped(r, *x as f32),
-                            (AccessibleAction::Increment, _) => adjustment(r, v.get(c), "right"),
-                            (AccessibleAction::Decrement, _) => adjustment(r, v.get(c), "left"),
-                            _ => None,
-                        };
-                        if let Some(x) = next { cx.emit(Action::Commit(PanelEdit::scalar(c, x))); }
-                    });
-                });
-            }
-        }
-        let bar = panel_style::panel_feedback(bar, ("graphic-rail", c as usize).into(), values.target_index.into(),
-            self.enabled && enabled, false, p, window, cx);
+        let rail = self.rails.entry(c as u32).or_insert_with(|| Rail::new(r, value, cx));
+        let bar = rail.render(label(c), value, self.palette, enabled && self.enabled, resettable(&values, c),
+            move |view: &Self| view.values.filter(|_| view.enabled).map(|v| v.get(c)),
+            move |_, edit, cx| cx.emit(match edit {
+                Edit::Begin(bounds, x) => Action::Begin(Drag { control: c, bounds }, x),
+                Edit::Set(next) => Action::Commit(PanelEdit::scalar(c, next)),
+                Edit::Reset => Action::Commit(PanelEdit::inherit(c)),
+            }), window, cx);
         div().id(("graphic-track", c as usize)).w_full().px(px(8.)).child(bar)
     }
 
@@ -304,14 +240,20 @@ impl Render for GraphicsSettings {
             let sections: Vec<_> = groups(category, id).collect();
             if sections.is_empty() { continue; }
             let details = sections.iter().map(|(name, _)| *name).collect::<Vec<_>>().join("  ·  ");
-            let toggle = self.action(("graphics-category", i), category.label(), open, true, move |view, cx| {
-                view.folds[i].toggle(immediate);
-                view.last = Some(cx.background_executor().now());
-                cx.notify();
-            }, window, cx).w_full().min_w_0().h(px(40.)).px_1().gap_3().text_size(px(19.)).aria_expanded(open)
+            let key = ElementId::from(("graphics-category", i));
+            let toggle = button(key.clone(), category.label(), p).disabled(!self.enabled)
+                .w_full().min_w_0().h(px(64.)).rounded(px(16.)).px(px(24.)).gap_3().text_size(px(19.)).aria_expanded(open)
+                .when(open, |b| b.text_color(rgb(p.selection_ink())).font_weight(FontWeight::SEMIBOLD))
                 .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).text_color(rgb(p.colors().muted)).child(details))
                 .child(if open { "▾" } else { "›" });
-            let mut card = panel_style::settings_surface(p, cx).py(px(12.)).gap_0().child(toggle);
+            let toggle = panel_style::card_feedback(toggle, key, v.target_index.into(), self.enabled, 16., p, window, cx)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if !view.enabled || view.values.is_none_or(|values| values.target_index != v.target_index) { return; }
+                    view.folds[i].toggle(immediate);
+                    view.last = Some(cx.background_executor().now());
+                    cx.notify();
+                }));
+            let mut card = div().w_full().min_w_0().flex_none().flex().flex_col().child(toggle);
             if amount > 0. {
                 let mut height = 0.;
                 let mut rows = div().w_full().min_w_0().flex().flex_col().overflow_hidden();
@@ -324,7 +266,7 @@ impl Render for GraphicsSettings {
                         rows = rows.child(self.row(c, v, open && amount == 1., window, cx));
                     }
                 }
-                card = card.child(rows.h(px(height * amount)).opacity(amount));
+                card = card.child(rows.px(px(20.)).h(px(height * amount)).opacity(amount));
             }
             body = body.child(card);
         }

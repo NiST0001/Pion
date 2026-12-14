@@ -29,30 +29,30 @@ function isUsageBillingStartDay(day: unknown): day is number {
 
 export function parseSettings(value: unknown): PionSettingsFile {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('Invalid Pion settings file')
+    throw new Error('Invalid Oneiron settings file')
   }
   const record = value as Record<string, unknown>
   for (const key of ['windowEffectsEnabled', 'completionNotificationsEnabled', 'usageBackgroundCollectionEnabled']) {
-    if (Object.hasOwn(record, key) && typeof record[key] !== 'boolean') throw new Error(`Invalid Pion setting: ${key}`)
+    if (Object.hasOwn(record, key) && typeof record[key] !== 'boolean') throw new Error(`Invalid Oneiron setting: ${key}`)
   }
   if (Object.hasOwn(record, 'usageBillingStartDay') && !isUsageBillingStartDay(record.usageBillingStartDay)) {
-    throw new Error('Invalid Pion setting: usageBillingStartDay')
+    throw new Error('Invalid Oneiron setting: usageBillingStartDay')
   }
   const settings = Object.assign(Object.create(null), record) as PionSettingsFile
   if (Object.hasOwn(record, 'sessionModels')) {
     if (typeof record.sessionModels !== 'object' || record.sessionModels === null || Array.isArray(record.sessionModels)) {
-      throw new Error('Invalid Pion session model preferences')
+      throw new Error('Invalid Oneiron session model preferences')
     }
     const sessionModels: Record<string, SessionModelPreference> = Object.create(null)
     for (const [path, candidate] of Object.entries(record.sessionModels)) {
       if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
-        throw new Error('Invalid Pion session model preference')
+        throw new Error('Invalid Oneiron session model preference')
       }
       const preference = candidate as Record<string, unknown>
       if (!Object.hasOwn(preference, 'provider') || !Object.hasOwn(preference, 'modelId')
         || typeof preference.provider !== 'string' || preference.provider.length === 0
         || typeof preference.modelId !== 'string' || preference.modelId.length === 0) {
-        throw new Error('Invalid Pion session model preference')
+        throw new Error('Invalid Oneiron session model preference')
       }
       sessionModels[resolve(path)] = { ...preference, provider: preference.provider, modelId: preference.modelId }
     }
@@ -104,7 +104,7 @@ export class AppSettings implements SessionModelPreferenceStore {
   get usageBillingStartDay(): number { return this.settings.usageBillingStartDay ?? 1 }
 
   async setUsageBillingStartDay(day: number, assertCurrent?: () => void): Promise<void> {
-    if (!isUsageBillingStartDay(day)) throw new Error('Invalid Pion setting: usageBillingStartDay')
+    if (!isUsageBillingStartDay(day)) throw new Error('Invalid Oneiron setting: usageBillingStartDay')
     return this.update((settings) => ({ ...settings, usageBillingStartDay: day }), assertCurrent)
   }
 
@@ -157,7 +157,7 @@ export class AppSettings implements SessionModelPreferenceStore {
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
-    if (this.closed) return Promise.reject(new Error('Pion settings are closed'))
+    if (this.closed) return Promise.reject(new Error('Oneiron settings are closed'))
     const result = this.writeQueue.then(operation)
     this.writeQueue = settleJsonQueue(result)
     return result

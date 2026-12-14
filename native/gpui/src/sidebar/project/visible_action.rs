@@ -13,7 +13,7 @@ pub(in crate::sidebar) trait ClipAction {
 pub(in crate::sidebar) struct VisibleAction(AnyElement);
 
 impl ClipAction for Button {
-    fn in_scroll_clip(self) -> VisibleAction { VisibleAction(self.into_any_element()) }
+    fn in_scroll_clip(self) -> VisibleAction { VisibleAction(crate::p4_models::panel_style::Projected(self).into_any_element()) }
 }
 
 impl IntoElement for VisibleAction {

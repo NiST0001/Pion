@@ -115,7 +115,7 @@ struct BackendRowContent {
     dirty: bool,
 }
 
-fn plain_user(row: &BackendRow) -> bool {
+pub(super) fn plain_user(row: &BackendRow) -> bool {
     row.user && !row.text.contains(['#', '*', '_', '~', '`', '[', '>', '$', '\\', '|'])
         && !row.text.lines().any(|line| {
             if line.starts_with("    ") || line.starts_with('\t') { return true; }
@@ -148,7 +148,11 @@ impl BackendRowContent {
     fn update(&mut self, rows: &TranscriptRows, index: usize) -> bool {
         // The accepted page is immutable. An unchanged allocation and slot prove
         // exact content equality without inspecting text, including during reveal.
-        if Rc::ptr_eq(&self.rows, rows) && self.index == index && !self.dirty { return false; }
+        if self.index == index && !self.dirty && (Rc::ptr_eq(&self.rows, rows)
+            || (index + 1 < rows.len() && Rc::ptr_eq(&self.rows.base, &rows.base))) {
+            self.rows = rows.clone();
+            return false;
+        }
         self.rows = rows.clone();
         self.index = index;
         self.refresh();
@@ -193,6 +197,7 @@ impl gpui::Render for BackendRowView {
 /// measured and clamped the new extent, but before any row/GlassSurface/hitbox
 /// has been prepainted. Apply the difference under GPUI's existing scroll mask.
 pub(super) struct BackendHistoryRows {
+    pub(super) show_metadata: bool,
     pub(super) rows: TranscriptRows,
     pub(super) merge_index: Rc<MergeRowIndex>,
     pub(super) notes: Rc<HashMap<u64, BackendNote>>,
@@ -229,27 +234,35 @@ impl IntoElement for BackendHistoryRows {
 impl BackendHistoryRows {
     fn code_copy_available(&self) -> bool { self.links.is_some() && self.ready && !self.blocked }
 
+    fn animate_reply(&self, window: &Window, cx: &App) -> bool {
+        self.markdown_motion && self.ready && !self.blocked && !self.forced
+            && window.is_visible() && window.is_window_active() && !cx.reduce_motion()
+    }
+
     fn render_row(&self, index: usize, measure_only: bool, window: &Window, cx: &mut App) -> AnyElement {
         use gpui::AppContext;
         let row = &self.rows[index];
         let unique_key = row.render_key.filter(|key| self.merge_index.unique(MergeRowKey::Message(*key)).is_some());
         let note = unique_key.and_then(|key| self.notes.get(&key));
-        let animate = self.markdown_motion && self.ready && !self.blocked && !self.forced
-            && window.is_visible() && window.is_window_active() && !cx.reduce_motion();
+        let animate = self.animate_reply(window, cx);
         let body = (|| {
             if !row.user && row.text.is_empty() && (row.turn_time.is_some() || row.turn_files.is_some())
             {
                 return div().into_any_element(); // Metadata-only fallback, no message bubble.
             }
             let Some(key) = unique_key else {
-                // Rows without an unambiguous private key retain their existing inert projection.
+                // No link or copy actions on rows without an unambiguous private key.
+                let search = self.selection.as_ref().filter(|s| !measure_only && s.marks.is_some());
+                if plain_user(row) && search.is_some() {
+                    return transcript_user(row, row.text.clone().into(), index, search, &self.frame, self.forced, self.oneiron).into_any_element();
+                }
                 if plain_user(row) {
                     return message(index, true, row.text.clone(), &self.frame, self.forced, self.oneiron).into_any_element();
                 }
                 let mut markdown = OwnedBlocks::default();
                 markdown.update(&row.text);
                 let body = if measure_only { markdown.measure(self.forced, false) }
-                    else { markdown.render(self.forced, false, false, self.markdown_now, &self.markdown_receipts, None, None, index) };
+                    else { markdown.render(self.forced, false, false, self.markdown_now, &self.markdown_receipts, None, search, index) };
                 if row.user { return user_bubble(row, body, index, &self.frame, self.forced, self.oneiron).into_any_element(); }
                 return message_body(index, MessageBodyRole::Assistant, body, &self.frame, self.forced, self.oneiron).into_any_element();
             };
@@ -297,11 +310,14 @@ impl BackendHistoryRows {
             entity.into_any_element()
         })();
         let body = if let Some(&BackendNote::AssistantError(detail)) = note {
-            let detail = div().min_w_0().text_sm().text_color(ink(self.forced, MUTED)).child(detail);
+            let (reason, advice) = detail.split_once('。').unwrap_or((detail, ""));
+            let detail = div().min_w_0().flex().flex_col().gap(px(4.)).py(px(6.)).whitespace_normal()
+                .child(div().text_size(px(17.)).line_height(px(24.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(ink(self.forced, 0xff946c)).child(format!("回复失败 · {reason}")))
+                .child(div().text_size(px(15.)).line_height(px(22.)).text_color(ink(self.forced, FOREGROUND)).child(advice));
             if row.text.is_empty() { detail.into_any_element() }
             else { div().min_w_0().flex().flex_col().gap(px(4.)).child(body).child(detail).into_any_element() }
         } else { body };
-        let body = backend_row_metadata(body, row, self.forced, self.oneiron);
         let Some(card) = row.turn_files.as_ref().filter(|_| self.row_actions && self.ready) else { return body; };
         let key = card.changes.user_key;
         let state = if measure_only {
@@ -428,19 +444,19 @@ impl Element for BackendHistoryRows {
     }
 }
 
-// Metadata is a sibling of the message content, outside its glass and text interaction.
-fn backend_row_metadata(body: AnyElement, row: &BackendRow, forced: bool, oneiron: bool) -> AnyElement {
-    if row.message_time.is_none() && row.turn_time.is_none() { return body; }
-    let label = |text: &String| {
-        let line = div().w_full().flex().text_size(px(12.)).line_height(px(17.)).text_color(ink(forced, MUTED));
-        let inset = px(if oneiron { 24. } else if forced { 50. } else { 18. });
-        let line = if row.user { line.justify_end().pr(inset) } else { line.pl(inset) };
-        line.child(SharedString::from(text.clone()))
+const METADATA_HEIGHT: f32 = 14.;
+
+// Paint in the existing gap after the entire row, including any file card.
+fn backend_row_metadata(row: &BackendRow, forced: bool, oneiron: bool) -> Option<AnyElement> {
+    let text = match (&row.message_time, &row.turn_time) {
+        (Some(sent), Some(done)) => format!("{sent} · {done}"),
+        (Some(time), None) | (None, Some(time)) => time.clone(),
+        (None, None) => return None,
     };
-    let mut block = div().w_full().flex().flex_col().gap(px(3.)).child(body);
-    if let Some(time) = &row.message_time { block = block.child(label(time)); }
-    if let Some(time) = &row.turn_time { block = block.child(label(time)); }
-    block.into_any_element()
+    let inset = px(if oneiron { 24. } else if forced { 50. } else { 18. });
+    let line = div().w_full().flex().text_size(px(12.)).line_height(px(METADATA_HEIGHT)).text_color(ink(forced, MUTED));
+    let line = if row.user { line.justify_end().pr(inset) } else { line.pl(inset) };
+    Some(line.child(div().min_w_0().truncate().child(text)).into_any_element())
 }
 
 fn transcript_user(row: &BackendRow, text: SharedString, index: usize, selection: Option<&TranscriptSelection>, frame: &ChatGlassFrame, forced: bool, oneiron: bool) -> Div {
@@ -465,7 +481,7 @@ fn user_bubble(row: &BackendRow, content: impl IntoElement, index: usize, frame:
 }
 
 #[cfg(test)]
-fn content_row(text: &str, user: bool) -> BackendRow {
+pub(super) fn content_row(text: &str, user: bool) -> BackendRow {
     BackendRow { render_key: Some(1), latest_page: true, sdk_id: None, user, text: text.into(),
         message_time: None, turn_time: None, turn_files: None, user_images: None,
         tool_group: None, reasoning_summary: None }
@@ -492,7 +508,7 @@ mod tests {
         let shared = content.user_text.clone();
         assert!(!content.update(&rows, 0));
         assert_eq!(shared.as_ptr(), content.user_text.as_ptr());
-        let equal: TranscriptRows = rows.to_vec().into();
+        let equal: TranscriptRows = rows.base.to_vec().into();
         assert!(content.update(&equal, 0));
         assert_eq!(shared.as_ptr(), content.user_text.as_ptr());
         assert!(content.update(&equal, 1));

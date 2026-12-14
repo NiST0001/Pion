@@ -29,7 +29,7 @@ fn synthetic_chat_load_hotspots() {
     let scope = tool_group_view::Scope { epoch: 1, selection: 1, source: None, leaf: None };
     let image_calls = Cell::new(0);
     let start = Instant::now();
-    let tools = project_tool_groups(&groups, scope, &Default::default(), |_, _| {
+    let tools = project_tool_groups(&groups, scope, &Default::default(), None, |_, _| {
         image_calls.set(image_calls.get() + 1); (None, None)
     });
     let tool_us = start.elapsed().as_micros();
@@ -73,7 +73,7 @@ fn synthetic_chat_load_hotspots() {
     drop(without_cost);
     let fresh_tools = project_tool_groups(&groups,
         tool_group_view::Scope { epoch: 1, selection: 1, source: None, leaf: None },
-        &Default::default(), |_, _| (None, None));
+        &Default::default(), None, |_, _| (None, None));
     let fresh_rows = project(false, &fresh_tools);
     let start = Instant::now();
     assert!(chat.set_backend_chat(false, "synthetic", fresh_rows, BackendHistory::Ready, String::new(), false));

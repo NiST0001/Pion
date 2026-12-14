@@ -6,14 +6,6 @@ use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
     p4_models::panel_style::{self, PanelPicker, PickerChoice, PickerView}, theme::NativePalette};
 
-fn panel_button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, palette: NativePalette) -> gpui_base::Button {
-    let label = label.into();
-    let c = palette.colors();
-    gpui_base::Button::new(id).accessibility_label(label.clone()).px_2().py_1().rounded(px(6.))
-        .border_0().when(palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border)))
-        .text_color(rgb(c.text)).focus_visible(move |style| style.border_1().border_color(rgb(c.accent)).underline()).child(label)
-}
-
 const CARD_RADIUS: f32 = 8.;
 
 /// Shared admission rule: usage is connection-scoped, independent of selection.
@@ -33,6 +25,7 @@ pub struct UsagePanel {
     provider: Option<Value>, model: Option<Value>,
     picker: PanelPicker<Picker>, focus: [FocusHandle; 6],
     topbar_inset: Pixels,
+    dock: bool,
 }
 impl EventEmitter<BusinessRequest> for UsagePanel {}
 impl UsagePanel {
@@ -42,9 +35,17 @@ impl UsagePanel {
             snapshot: None, query: json!({}), background: None, error: None, preference_available: false,
             queued_refresh: false, flight: None, pages: [0; 3], scrolls: Default::default(), provider: None, model: None,
             picker: PanelPicker::default(), focus: std::array::from_fn(|_| cx.focus_handle()),
-            topbar_inset: px(0.) }
+            topbar_inset: px(0.), dock: false }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
+        self.set_presentation(scope, false, cx);
+    }
+    pub fn set_presentation(&mut self, scope: BusinessScope, dock: bool, cx: &mut Context<Self>) {
+        if self.dock != dock {
+            self.dock = dock;
+            self.picker.retire();
+            cx.notify();
+        }
         let scope = global_scope(scope);
         if self.state.scope() == &scope { return; }
         let owner_changed = self.state.scope().epoch != scope.epoch;
@@ -152,7 +153,7 @@ impl UsagePanel {
     }
     fn picker(&self, kind: Picker, id: &'static str, title: String, choices: Vec<Choice>, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.picker.render(PickerView {
-            kind, id, title, choices, enabled, focus: &self.focus[kind as usize], palette: self.palette,
+            kind, id, title, choices: choices.into(), enabled, focus: &self.focus[kind as usize], palette: self.palette,
             group: |_| None,
         }, move |this| {
             // Period and distribution filters stay usable during an overview request.
@@ -160,7 +161,7 @@ impl UsagePanel {
                 .then_some(&mut this.picker)
         }, |_| {}, move |this, value, cx| this.choose(kind, value, cx), window, cx)
     }
-    fn distribution(&mut self, index: usize, key: &'static str, title: &str, v: &Value, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn distribution(&mut self, index: usize, key: &'static str, title: &str, v: &Value, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let mut rows: Vec<_> = v[key].as_array().into_iter().flatten().filter(|row| key != "byModel"
             || model_matches(row, self.provider.as_ref(), self.model.as_ref())).collect();
         // Identity is the exact host aggregate key, never a display label or current cwd.
@@ -180,10 +181,10 @@ impl UsagePanel {
             list = list.child(div().id(gpui::SharedString::from(identity)).child(format!("{label} · {} · Token {} · 输入 {} / 输出 {} / 缓存读 {} / 缓存写 {} / 推理 {}（输出子集）",
                 amount(&u["costUsd"]), count(&u["total"]), count(&u["input"]), count(&u["output"]), count(&u["cacheRead"]), count(&u["cacheWrite"]), count(&u["reasoning"]))));
         }
-        panel_style::settings_card(title, &format!("{row_count} 项 · 第 {}/{pages} 页", page + 1), self.palette, cx)
-            .child(div().flex().gap(px(6.)).child(panel_button((key, 0usize), "上一页", self.palette).disabled(page == 0)
+        panel_style::settings_card(title, &format!("{} 项 · 第 {}/{} 页", grouped(row_count), grouped(page + 1), grouped(pages)), self.palette, cx)
+            .child(div().flex().gap(px(6.)).child(panel_style::action((key, 0usize), "上一页", page > 0, page as u64, self.palette, window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| { this.pages[index] = this.pages[index].saturating_sub(1); cx.notify(); })))
-                .child(panel_button((key, 1usize), "下一页", self.palette).disabled(page + 1 >= pages)
+                .child(panel_style::action((key, 1usize), "下一页", page + 1 < pages, page as u64, self.palette, window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| { this.pages[index] = (this.pages[index] + 1).min(pages - 1); cx.notify(); })))).child(list).into_any_element()
     }
 }
@@ -224,9 +225,20 @@ fn row_identity(key: &str, row: &Value) -> String {
     let fields = match key { "byProject" => vec![&row["cwd"]], "byModel" => vec![&row["source"], &row["provider"], &row["modelId"]], _ => vec![&row["date"]] };
     serde_json::to_string(&fields).unwrap_or_default()
 }
-fn count(value: &Value) -> String { value.as_u64().map(|n| n.to_string()).unwrap_or_else(|| "待更新".into()) }
+/// Group only the leading integer, after rounding and before display.
+pub fn grouped(value: impl ToString) -> String {
+    let mut label = value.to_string();
+    let mut digits = label.bytes().take_while(u8::is_ascii_digit).count();
+    while digits > 3 {
+        digits -= 3;
+        label.insert(digits, ',');
+    }
+    label
+}
+
+pub fn count(value: &Value) -> String { value.as_u64().map(grouped).unwrap_or_else(|| "待更新".into()) }
 fn amount(value: &Value) -> String {
-    value.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| format!("${n:.6}")).unwrap_or_else(|| "待更新".into())
+    value.as_f64().filter(|n| n.is_finite() && *n >= 0.0).map(|n| format!("${}", grouped(format_args!("{n:.6}")))).unwrap_or_else(|| "待更新".into())
 }
 fn valid_overview(v: &Value) -> bool {
     v["revision"].as_u64().is_some() && v["totals"].is_object() && v["coverage"].is_object()
@@ -253,36 +265,45 @@ impl Render for UsagePanel {
             .child(panel_style::settings_header("使用总览", "全局本地账本 · SDK 美元估算", self.palette))
             .child(panel_style::settings_hint("覆盖已可靠去重的落盘用量，可能包含共用 SDK 目录的历史。提供商账单、生图额度及未报告的外部用量另计。", self.palette))
             .child(div().flex().flex_wrap().gap(px(6.))
-                .child(panel_button("usage-refresh", "采集并刷新", self.palette).disabled(disabled)
+                .child(panel_style::action("usage-refresh", "采集并刷新", !disabled, 0, self.palette, window, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
-                .child(panel_button("usage-all", "全部时间", self.palette).disabled(!self.state.scope().active)
+                .child(panel_style::action("usage-all", "全部时间", self.state.scope().active, 0, self.palette, window, cx)
                     .on_click(cx.listener(|this, _, _, cx| { this.query = query_for(&this.query, None); this.refresh(cx); })))
                 )
-            .child(panel_button("usage-background", match self.background { Some(true) => "后台自动采集：开（点击关闭）", Some(false) => "后台自动采集：关（点击开启）", None => "读取后台采集设置" }, self.palette).disabled(disabled)
+            .when(!self.dock, |root| root.child(panel_style::action("usage-background", match self.background { Some(true) => "后台自动采集：开", Some(false) => "后台自动采集：关", None => "读取后台采集设置" }, !disabled, 0, self.palette, window, cx)
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(enabled) = this.background { this.request("setBackgroundCollection", json!({"enabled":!enabled}), cx); }
                     else { this.request("settings", json!({}), cx); }
-                })));
+                }))));
         for (kind, id, label, candidate_key) in [(Picker::Year, "usage-year", "UTC年份", "availableYears"),
             (Picker::Month, "usage-month", "UTC月账期", "availableMonths"), (Picker::Date, "usage-date", "UTC日期", "availableDates")] {
             let choices = self.snapshot.as_ref().and_then(|s| s[candidate_key].as_array()).map(|values| values.iter().filter_map(|v| v.as_str().map(|text| Choice { label: text.into(), value: v.clone() })).collect::<Vec<_>>()).unwrap_or_default();
             let enabled = self.state.scope().active && !choices.is_empty() && self.background.is_some();
             root = root.child(self.picker(kind, id, label.into(), choices, enabled, window, cx));
         }
-        let starts = (1..=31).map(|n| Choice { label: n.to_string(), value: json!(n) }).collect();
-        let start_title = self.query["startDay"].as_u64().map_or_else(
-            || "月起始日 · 短月截月末".into(), |day| format!("月起始日 {day} · 短月截月末"));
-        root = root.child(self.picker(Picker::StartDay, "usage-start", start_title, starts,
-            !disabled && self.preference_available, window, cx));
-        if !self.preference_available && self.background.is_some() { root = root.child("持久起始日偏好 unavailable；保留宿主设置来源。"); }
+        if !self.dock {
+            let starts = (1..=31).map(|n| Choice { label: n.to_string(), value: json!(n) }).collect();
+            let start_title = self.query["startDay"].as_u64().map_or_else(
+                || "月起始日 · 短月截月末".into(), |day| format!("月起始日 {day} · 短月截月末"));
+            root = root.child(self.picker(Picker::StartDay, "usage-start", start_title, starts,
+                !disabled && self.preference_available, window, cx));
+            if !self.preference_available && self.background.is_some() { root = root.child("持久起始日偏好 unavailable；保留宿主设置来源。"); }
+        }
         if let Some(error) = self.error { root = root.child(error); }
         if let Some(v) = self.snapshot.clone() {
             let coverage = &v["coverage"];
-            root = root.child(period_label(&v))
-                .child(format!("SDK估算 {} · 总Token {} · 会话 {} · 项目 {} · 去重记录 {}", amount(&v["totals"]["costUsd"]), count(&v["totals"]["total"]), count(&v["sessions"]), count(&v["projects"]), count(&v["records"])))
-                .child(format!("输入 {} / 输出 {} / 缓存读 {} / 缓存写 {} / 已报告推理 {}（输出子集）", count(&v["totals"]["input"]), count(&v["totals"]["output"]), count(&v["totals"]["cacheRead"]), count(&v["totals"]["cacheWrite"]), count(&v["totals"]["reasoning"])))
-                .child(format!("全局采集覆盖：发现 {} / 采集 {} / 失读 {} / lineage待核验 {}", count(&coverage["discoveredSessions"]), count(&coverage["collectedSessions"]), count(&coverage["unavailableSessions"]), count(&coverage["unresolvedSessions"])))
-                .child("记录数为持久用量记录；上下文占用独立于费用账本。金额与日期标签均沿上次成功回执。");
+            let totals = &v["totals"];
+            let mut metrics = panel_style::actions();
+            for (label, value) in [("SDK 估算", amount(&totals["costUsd"])), ("总 Token", count(&totals["total"])),
+                ("会话", count(&v["sessions"])), ("项目", count(&v["projects"])), ("去重记录", count(&v["records"]))] {
+                metrics = metrics.child(div().min_w(px(122.)).flex_grow(1.).flex().flex_col()
+                    .child(panel_style::settings_hint(label, self.palette))
+                    .child(div().text_size(px(21.)).font_weight(gpui::FontWeight::SEMIBOLD).child(value)));
+            }
+            root = root.child(panel_style::settings_card("账期用量", &period_label(&v), self.palette, cx)
+                .child(metrics)
+                .child(format!("输入 {} / 输出 {} / 缓存读 {} / 缓存写 {} / 已报告推理 {}（输出子集）", count(&totals["input"]), count(&totals["output"]), count(&totals["cacheRead"]), count(&totals["cacheWrite"]), count(&totals["reasoning"])))
+                .child(panel_style::settings_hint(&format!("全局覆盖：发现 {} / 采集 {} / 失读 {} / 分支来源待核验 {}", count(&coverage["discoveredSessions"]), count(&coverage["collectedSessions"]), count(&coverage["unavailableSessions"]), count(&coverage["unresolvedSessions"])), self.palette)));
             if let Some(warnings) = v["warnings"].as_array() {
                 for warning in warnings {
                     root = root.child(match warning.as_str() {
@@ -300,12 +321,12 @@ impl Render for UsagePanel {
             let models = model_choices(&v, Picker::Model, self.provider.as_ref());
             let model = self.model.as_ref().map(model_label).unwrap_or_else(|| "全部".into());
             let active = self.state.scope().active;
-            root = root.child(self.distribution(0, "byProject", "项目分布", &v, cx))
+            root = root.child(self.distribution(0, "byProject", "项目分布", &v, window, cx))
                 .child("提供商与模型筛选仅作用于模型分布；账期总计、项目、每日及覆盖维持原账本口径。")
                 .child(self.picker(Picker::Provider, "usage-provider", format!("提供商：{provider}"), providers, active, window, cx))
                 .child(self.picker(Picker::Model, "usage-model", format!("模型：{model}"), models, active, window, cx))
-                .child(self.distribution(1, "byModel", "模型分布（来源/提供商/模型）", &v, cx))
-                .child(self.distribution(2, "daily", "每日明细（UTC日期排序）", &v, cx));
+                .child(self.distribution(1, "byModel", "模型分布（来源/提供商/模型）", &v, window, cx))
+                .child(self.distribution(2, "daily", "每日明细（UTC日期排序）", &v, window, cx));
         }
         scroller.child(panel_style::scroll_body(self.topbar_inset, root))
     }
@@ -319,6 +340,11 @@ mod tests {
         assert_eq!(amount(&Value::Null), "待更新");
         assert_eq!(count(&Value::Null), "待更新");
         assert_eq!(amount(&json!(0)), "$0.000000");
+        assert_eq!(count(&json!(999)), "999");
+        assert_eq!(count(&json!(1000)), "1,000");
+        assert_eq!(count(&json!(u64::MAX)), "18,446,744,073,709,551,615");
+        assert_eq!(amount(&json!(1234567.125)), "$1,234,567.125000");
+        assert_eq!(amount(&json!(999.9999999)), "$1,000.000000");
         assert!(period_label(&json!({"period":{"year":"2024","startDay":31,"startAt":1,"endAt":2}})).contains("UTC年 2024"));
         assert!(period_label(&json!({})).contains("全部时间"));
     }

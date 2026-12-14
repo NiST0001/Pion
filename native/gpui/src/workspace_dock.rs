@@ -9,8 +9,9 @@ const CLOSE_GAP: f32 = 4.;
 type Insets = [[f32; 2]; 2];
 
 const TABS: [TabId; 3] = [TabId::Chat, TabId::Memory, TabId::Status];
-pub(crate) const PROFILE_PANES: [TabId; 3] = [TabId::Review, TabId::Terminal, TabId::GitTree];
-const ALL_TABS: [TabId; 6] = [TABS[0], TABS[1], TABS[2], PROFILE_PANES[0], PROFILE_PANES[1], PROFILE_PANES[2]];
+pub(crate) const PROFILE_PANES: [TabId; 4] = [TabId::Tasks, TabId::Review, TabId::Terminal, TabId::GitTree];
+pub(crate) const ALL_TABS: [TabId; 7] = [TabId::Chat, TabId::Tasks, TabId::Memory, TabId::Status,
+    TabId::Review, TabId::Terminal, TabId::GitTree];
 // Four optical divider slots in dock_view; additional tabs remain selectable in groups.
 const MAX_DIVIDERS: usize = 4;
 const MIN_SIZE: [f64; 2] = [260., 170.];
@@ -202,8 +203,10 @@ impl DockLayout {
         }
     }
 
+    pub(crate) fn is_split(&self) -> bool { matches!(self.0, Node::Split { .. }) }
+
     /// Current tab for each displayed pane, with raw workspace-normalized slots.
-    /// Insets and pane headers are applied separately by the renderer.
+    /// Seam insets are applied separately by the renderer.
     pub(crate) fn panels(&self) -> Vec<(TabId, Rect)> {
         let mut panels = Vec::with_capacity(TABS.len());
         self.0.visit(Rect::UNIT, 1, &mut |node, rect, _| {
@@ -312,9 +315,14 @@ impl DockLayout {
         let mut seen = Vec::with_capacity(ALL_TABS.len());
         let node = Node::from_json(value.get("root")?, &mut seen, MAX_DIVIDERS)?;
         let layout = Self(node);
+        // A saved six-tab workspace keeps its pane tree and active tabs.
+        if layout.dividers().len() > MAX_DIVIDERS { return None; }
+        if !seen.contains(&TabId::Tasks) && seen.len() == ALL_TABS.len() - 1 {
+            return Some(layout.with_profile_tabs());
+        }
         let valid_tabs = ALL_TABS.iter().all(|tab| seen.contains(tab))
             || (seen.len() == TABS.len() && TABS.iter().all(|tab| seen.contains(tab)));
-        (valid_tabs && layout.dividers().len() <= MAX_DIVIDERS).then_some(layout)
+        valid_tabs.then_some(layout)
     }
 
     pub(crate) fn to_json(&self, previous: Option<&Value>) -> Value {
@@ -547,6 +555,17 @@ mod tests {
     use super::*;
     use crate::topbar::TabId::{Chat, Memory, Status};
     const ROOM: [f32; 2] = [1000., 640.];
+
+    #[test]
+    fn task_tab_upgrades_old_profile_and_roundtrips_its_split() {
+        let layout = DockLayout::default().with_profile_tabs();
+        let mut old = layout.to_json(None);
+        old["root"]["tabs"].as_array_mut().unwrap().retain(|v| v != "tasks");
+        let restored = DockLayout::from_json(&old).unwrap();
+        assert_eq!(restored, layout);
+        let split = restored.preview(TabId::Tasks, Chat, Edge::Right, ROOM).unwrap();
+        assert_eq!(DockLayout::from_json(&split.to_json(Some(&old))), Some(split));
+    }
 
     #[test]
     fn shared_group_selection_and_self_edge_split_then_three_panels() {

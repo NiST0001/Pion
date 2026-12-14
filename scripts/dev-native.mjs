@@ -16,7 +16,7 @@ const args = process.argv.slice(2)
 const manifest = join(root, 'native/gpui/Cargo.toml')
 const sidecar = join(root, 'src/host/dev-sidecar.mjs')
 const node = process.execPath
-const log = message => console.error(`[pion-native] ${message}`)
+const log = message => console.error(`[oneiron-native] ${message}`)
 const builds = new Set()
 let interrupted, app
 const interrupt = signal => {
@@ -187,10 +187,10 @@ try {
       try { cacheUpdated = prepared.publish() } catch { /* A private stage is already ready. */ }
     }
     log(`Node backend: ready (${prepared.cacheHit ? 'cache hit' : cacheUpdated ? 'built and cached' : cacheKey ? 'built, cache unavailable' : 'built, uncached'})`)
-    log('Using the regular Pion profile and Pi agent directory.')
+    log('Using the regular Oneiron profile and Pi agent directory.')
     launch.argv.splice(1, 0, ...nativeDefaultWorkspace(prepared.outputs, directories))
   }
-  console.error(`[pion-native] starting ${launch.mode === 'interactive' ? 'Pion development window' : launch.mode}`)
+  log(`starting ${launch.mode === 'interactive' ? 'Oneiron development window' : launch.mode}`)
   // Interactive workspaces inherit the ordinary desktop/agent environment, as main does.
   // Diagnostics and read-only launches retain their minimal environment.
   const env = launch.mode === 'interactive' ? { ...process.env } : Object.fromEntries(Object.entries(process.env).filter(([key]) => [

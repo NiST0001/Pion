@@ -35,7 +35,7 @@ export function validSubagentSetting(key: typeof SUBAGENT_SETTING_KEYS[number], 
     && (key !== 'timeoutMinutes' || value * 60_000 <= 0x7fffffff)
 }
 
-export const DEFAULT_SUBAGENTS_ENABLED = true
+export const DEFAULT_SUBAGENTS_ENABLED = false
 
 export const DEFAULT_SUBAGENT_SETTINGS: Readonly<SubagentSettings> = Object.freeze({
   maxParallel: 3, timeoutMinutes: 10, maxTurns: 24, maxResultChars: 16000, defaultModel: null, defaultThinkingLevel: null

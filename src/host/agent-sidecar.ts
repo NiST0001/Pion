@@ -14,5 +14,5 @@ async function main(): Promise<void> {
 void main().catch(() => {
   process.exitCode = 1
   process.stdin.destroy(); process.stdout.destroy()
-  process.stderr.write('Pion Agent sidecar failed; diagnose retained resources before retrying.\n')
+  process.stderr.write('Oneiron Agent sidecar failed; diagnose retained resources before retrying.\n')
 })

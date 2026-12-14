@@ -83,14 +83,14 @@ export const historyToolSummaries = (page: object) => historySummaries.get(page)
 export function attachHistoryToolSummaries(page: object, rows: ReadonlyMap<object, HistorySummary>): void {
   if (rows.size) historySummaries.set(page, rows)
 }
-export function historyToolSummary(link: { name: string; call: Record<string, unknown>; result: Record<string, unknown>; assistant?: Record<string, unknown> }, cwd: string): HistorySummary | undefined {
+export function historyToolSummary(link: { name: string; call: Record<string, unknown>; result: Record<string, unknown>; assistant?: Record<string, unknown> }, cwd: string, includeOutput = true): HistorySummary | undefined {
   if (!ordinaryToolName(link.name) || historyRedacted(link.assistant) || historyRedacted(link.call)
     || privateToolDisplay(link.call) || privateToolDisplay(link.call.arguments)
     || link.result.role !== 'toolResult' || typeof link.result.isError !== 'boolean') return
   const text = summarizeToolOutput(link.result,
     link.name === 'grep' && !incompleteDisplay(link.call) && grepInput(link.call.arguments), link.result.isError)
   if (text !== undefined) {
-    const output = text.startsWith('输出已省略（') && !privateToolDisplay(link.assistant) && !incompleteDisplay(link.call)
+    const output = includeOutput && text.startsWith('输出已省略（') && !privateToolDisplay(link.assistant) && !incompleteDisplay(link.call)
       && previewInput(link.name, link.call.arguments, cwd) ? previewOutput(link.name, link.result, link.result.isError) : undefined
     return { toolName: link.name, text, output }
   }

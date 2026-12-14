@@ -40,13 +40,44 @@ fn early_rail_intent_survives_empty_body_remeasurement_and_focus_return() {
 }
 
 #[test]
-fn split_header_reads_the_actual_transcript_scroll_offset() {
+fn keyword_places_separate_hits_in_one_long_code_block_and_cancels_in_place() {
+    with_backend_composer(|main, window, cx| {
+        let query: Rc<str> = "needle".into();
+        main.update(cx, |view, cx| {
+            view.set_oneiron(true, false, window, cx);
+            view.set_chat_context(false, "search", CHAT_TAB, window, cx);
+            view.set_topbar_inset(px(91.), cx);
+            view.set_history_input(Some(1), false, cx);
+            view.set_backend_chat("search", vec![BackendRow {
+                render_key: Some(2), sdk_id: Some("reply".into()), latest_page: true, user: false,
+                text: format!("```\nneedle\n{}needle\n```", "line\n".repeat(120)),
+                message_time: None, turn_time: None, turn_files: None, user_images: None,
+                tool_group: None, reasoning_summary: None,
+            }], BackendHistory::Ready, String::new(), false, None);
+            view.chat.present_history_layout_for_test();
+        });
+        let step = |steps: Option<isize>, window: &mut Window, cx: &mut App| {
+            main.update(cx, |view, cx| view.set_keyword(steps.map(|n| (query.clone(), n)), cx));
+            for _ in 0..5 { window.refresh(); window.draw(cx).clear(cx); }
+            main.read(cx).chat.transcript_offset().y
+        };
+        let first = step(Some(0), window, cx);
+        let second = step(Some(1), window, cx);
+        assert!(second < first - px(1000.), "{first:?} -> {second:?}");
+        assert_eq!(step(Some(-1), window, cx), first);
+        assert_eq!(step(Some(-1), window, cx), second);
+        assert_eq!(step(None, window, cx), second);
+    });
+}
+
+#[test]
+fn split_chat_uses_the_actual_transcript_scroll_offset() {
     const ROUTE: &str = "session:split-header";
     with_backend_composer(|main, window, cx| {
         main.update(cx, |view, cx| {
             view.set_oneiron(true, false, window, cx);
             view.set_chat_context(false, ROUTE, CHAT_TAB, window, cx);
-            view.set_topbar_inset(px(91. + crate::dock_view::PANE_HEADER_HEIGHT), cx);
+            view.set_topbar_inset(px(91.), cx);
             view.set_backend_chat(ROUTE, (0..80).map(|i| BackendRow {
                 render_key: Some(i + 1), sdk_id: Some(format!("header-{i}")), latest_page: true,
                 user: i % 2 == 0, text: "A real scrolling transcript row.".into(),
@@ -58,11 +89,9 @@ fn split_header_reads_the_actual_transcript_scroll_offset() {
         window.refresh();
         window.draw(cx).clear(cx);
         let scroll = main.read(cx).chat.history_scroll_for_test().expect("mounted transcript handle");
-        // The header's prepaint reads the physical handle, including a wheel
-        // update which has not caused a parent render yet.
         for y in [0., -48., -160.] {
             scroll.set_offset(point(px(0.), px(y)));
-            assert_eq!(main.read(cx).history_header_offset(), px(y));
+            assert_eq!(main.read(cx).chat.transcript_offset().y, px(y));
         }
     });
 }

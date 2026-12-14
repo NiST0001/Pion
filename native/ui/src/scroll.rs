@@ -22,6 +22,16 @@ impl SmoothScroll {
         self.min = min; self.max = max;
         self.jump_to(self.position)
     }
+    /// The same visible content moved to a new scroll origin. Keep the
+    /// remaining travel and velocity, including during a reversal.
+    pub fn rebase(&mut self, position: f64, min: f64, max: f64) {
+        let remaining = self.target - self.position;
+        self.min = min;
+        self.max = max;
+        self.position = position.clamp(min, max);
+        self.target = (self.position + remaining).clamp(min, max);
+        if self.position == self.target { self.velocity = 0.; }
+    }
     pub fn jump_to(&mut self, position: f64) -> bool {
         if !position.is_finite() { return false; }
         let position = position.clamp(self.min, self.max);

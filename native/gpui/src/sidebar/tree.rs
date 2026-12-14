@@ -3,6 +3,9 @@ use std::{borrow::Cow, cell::RefCell, cmp::Ordering, collections::{HashMap, Hash
 use super::{organizer::SidebarOrganizerProjection, session_list::row_band::RowPlan};
 
 mod catalog;
+mod layout;
+pub(crate) use layout::SidebarLayout;
+pub(super) use layout::{Reorder, Siblings};
 use catalog::{CatalogTree, CatalogWorktree};
 
 use gpui::SharedString;
@@ -162,6 +165,8 @@ impl BackendProject {
 }
 
 pub struct Tree {
+    layout: SidebarLayout,
+    folds: layout::PendingFolds,
     projects: Vec<Project>,
     backend: Option<BackendProject>,
     catalog: Option<CatalogTree>,
@@ -169,6 +174,8 @@ pub struct Tree {
     backend_interactive: bool,
     disclosures: HashMap<NodeKey, Disclosure>,
     selected: Option<SessionKey>,
+    // Shift collection is visual only. `selected` remains the sole chat target.
+    multi: HashSet<SessionKey>,
     next_draft: u64,
     favorites: HashSet<SessionKey>,
     archived: HashSet<SessionKey>,
@@ -196,8 +203,8 @@ impl Tree {
         }];
         let disclosures = [NodeKey::Project("/demo/pion"), NodeKey::Branch(cwd)]
             .into_iter().map(|key| (key, Disclosure::new(true))).collect();
-        Self { projects, backend: None, catalog: None, display_organizers: HashMap::new(),
-            backend_interactive: true, disclosures, selected: None, next_draft: 0,
+        Self { layout: SidebarLayout::default(), folds: Default::default(), projects, backend: None, catalog: None, display_organizers: HashMap::new(),
+            backend_interactive: true, disclosures, selected: None, multi: HashSet::new(), next_draft: 0,
             favorites: HashSet::new(), archived: HashSet::new(), filter: Default::default(), sort: Default::default(),
             row_plan: Default::default() }
     }
@@ -253,6 +260,11 @@ impl Tree {
     }
 
     fn retire_missing_selection(&mut self) {
+        if !self.multi.is_empty() {
+            let mut multi = std::mem::take(&mut self.multi);
+            multi.retain(|key| self.session(key).is_some());
+            self.multi = multi;
+        }
         if self.selected.as_ref().is_some_and(|key| self.session(key).is_none()) {
             self.selected = None;
         }
@@ -275,6 +287,8 @@ impl Tree {
         if self.status_filter_active() || self.sort != SessionSort::Manual { self.invalidate_rows(); }
         true
     }
+
+    pub(super) fn is_running(&self, key: &SessionKey) -> bool { self.facts(key).running == Some(true) }
 
     fn facts(&self, key: &SessionKey) -> SessionFacts {
         if let Some(facts) = self.active_facts(key) { return *facts; }
@@ -345,7 +359,11 @@ impl Tree {
 
     pub(super) fn select_backend_route(&mut self, route: Option<&str>) -> bool {
         let Some(backend) = &self.backend else { return false; };
-        let Some(route) = route else { return self.selected.take().is_some(); };
+        let Some(route) = route else {
+            let changed = self.selected.take().is_some() || !self.multi.is_empty();
+            self.multi.clear();
+            return changed;
+        };
         let key = if route.starts_with(DRAFT_PREFIX) {
             backend.drafts.iter().find(|session| matches!(&session.key,
                 SessionKey::Local { path, .. } if path.as_ref() == route)).map(|s| s.key.clone())
@@ -355,6 +373,7 @@ impl Tree {
         };
         let Some(key) = key else { return false; };
         if self.selected.as_ref() == Some(&key) { return false; }
+        if !self.multi.contains(&key) { self.multi.clear(); }
         self.selected = Some(key);
         true
     }
@@ -603,9 +622,22 @@ impl Tree {
     }
 
     pub fn select(&mut self, key: SessionKey) {
-        if self.selected.as_ref() != Some(&key) && self.session(&key).is_some() {
-            self.selected = Some(key);
+        self.select_row(key, false);
+    }
+
+    pub(super) fn select_row(&mut self, key: SessionKey, extend: bool) {
+        if self.session(&key).is_none() { return; }
+        if extend {
+            self.multi.extend(self.selected.iter().cloned());
+            self.multi.insert(key.clone());
+        } else {
+            self.multi.clear();
         }
+        self.selected = Some(key);
+    }
+
+    pub(super) fn is_selected(&self, key: &SessionKey) -> bool {
+        self.selected() == Some(key) || self.multi.contains(key)
     }
 
     pub(super) fn selected(&self) -> Option<&SessionKey> { self.selected.as_ref() }
@@ -618,7 +650,7 @@ impl Tree {
     #[cfg(test)]
     pub(super) fn display_rows(&self) -> Vec<DisplayRow> { self.row_plan("", 1.).rows().to_vec() }
 
-    fn invalidate_rows(&mut self) {
+    pub(super) fn invalidate_rows(&mut self) {
         self.row_plan.get_mut().take();
     }
 
@@ -844,6 +876,25 @@ mod tests {
         let rows = tree.rows();
         let [_, Row::Session { name, .. }] = rows.as_slice() else { panic!("expected project and session"); };
         assert_eq!(name.as_ptr(), sessions[0].name.as_ptr());
+    }
+
+    #[test]
+    fn shift_selection_tracks_exact_keys_across_refresh_and_host_adoption() {
+        let mut tree = Tree::demo();
+        let rows = |names: &[&str]| names.iter().map(|name| (name.to_string(), "Same title".into())).collect();
+        tree.set_backend_sessions("/work", rows(&["a", "b", "c"]));
+        let keys: Vec<_> = tree.sessions().iter().map(|s| s.key.clone()).collect();
+        tree.select_backend_route(Some("a"));
+        tree.select_row(keys[2].clone(), true);
+        assert!(!tree.is_selected(&keys[1]));
+        tree.select_backend_route(Some("a"));
+        tree.set_backend_sessions("/work", rows(&["c", "b", "a"]));
+        tree.select_backend_route(Some("c"));
+        assert_eq!(tree.selected(), Some(&keys[2]));
+        assert!(tree.is_selected(&keys[0]));
+        tree.set_backend_sessions("/work", rows(&["c", "b", "replacement"]));
+        assert!(!tree.is_selected(&keys[0]));
+        assert_eq!(tree.sessions().iter().filter(|s| tree.is_selected(&s.key)).count(), 1);
     }
 
     #[test]

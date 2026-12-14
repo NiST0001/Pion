@@ -12,6 +12,7 @@ use crate::{composer_view::{CompletionDetail, ComposerShape}, system::file_picke
 
 mod glass_frame;
 mod history_rows;
+mod keyword;
 #[cfg(all(test, target_os = "linux"))]
 mod history_wheel_tests;
 pub use glass_frame::{ChatFrameState, ChatGlassFrame};
@@ -132,6 +133,7 @@ pub(crate) use session_status_controls::PickerButtonBounds;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionControls {
     pub project: String,
+    pub can_project: bool,
     pub mode: Option<pion_native_dev::conversation_state::ConversationMode>,
     pub model: String,
     pub thinking: String,
@@ -143,15 +145,16 @@ pub struct SessionControls {
     pub subagents: Option<bool>,
     pub can_subagents: bool,
     pub context: crate::run_metrics::Occupancy,
+    pub last_reply_at: Option<Instant>,
     pub palette: crate::theme::NativePalette,
     pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionControl { Build, Plan, Model, Thinking, Yolo, Subagents }
+pub(crate) enum SessionControl { Build, Plan, Model, Thinking, Yolo, Subagents, Project }
 
 impl SessionControl {
-    const ALL: [Self; 6] = [Self::Build, Self::Plan, Self::Model, Self::Thinking, Self::Yolo, Self::Subagents];
+    const ALL: [Self; 7] = [Self::Build, Self::Plan, Self::Model, Self::Thinking, Self::Yolo, Self::Subagents, Self::Project];
     pub(super) fn index(self) -> usize { self as usize }
 }
 
@@ -168,6 +171,7 @@ pub(crate) struct SessionControlRequest {
 impl SessionControls {
     fn allows(&self, control: SessionControl) -> bool {
         match control {
+            SessionControl::Project => self.can_project,
             SessionControl::Build | SessionControl::Plan => self.can_mode,
             SessionControl::Model => self.can_model,
             SessionControl::Thinking => self.can_think,
@@ -178,6 +182,7 @@ impl SessionControls {
 
     fn value(&self, control: SessionControl) -> &str {
         match control {
+            SessionControl::Project => &self.project,
             SessionControl::Build => "构建",
             SessionControl::Plan => "计划",
             SessionControl::Model => &self.model,
@@ -189,7 +194,7 @@ impl SessionControls {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StatusAction { Detail, Replay, Record(RecordKey), Records, Session(SessionControl, u64) }
+pub(crate) enum StatusAction { Detail, Queue, Replay, Record(RecordKey), Records, Session(SessionControl, u64) }
 
 pub type PickerStatus = (u64, PickerPhase);
 const STAGE_SECONDS: f64 = 1.55;
@@ -267,9 +272,11 @@ fn status_delta(previous: Option<f64>, now: f64) -> f64 {
 struct RouteView {
     disclosure: Disclosure,
     detail_requested: bool,
+    queue_open: bool,
     slash_detail: bool,
     transcript: ScrollHandle,
     detail: ScrollHandle,
+    activity_scroll: Option<SmoothScrollHandle>,
     command_scroll: ScrollHandle,
     record_scroll: ScrollHandle,
     focus: session_activity_view::ActivityFocus,
@@ -288,7 +295,7 @@ impl RouteView {
 }
 
 /// Availability of the parent-owned history window, independent of runtime activity.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BackendHistory {
     #[default]
     Unloaded,
@@ -318,7 +325,40 @@ pub(crate) struct BackendRow {
 }
 
 // Keep the publisher's row buffer when freezing the display snapshot.
-type TranscriptRows = Rc<Vec<BackendRow>>;
+/// Structural rows never change during a text stream. Only the last assistant
+/// body is overlaid; each revision still has its own immutable click witness.
+#[derive(Default)]
+pub(crate) struct Transcript {
+    pub(crate) base: Rc<Vec<BackendRow>>,
+    tail: Option<BackendRow>,
+}
+#[derive(Clone, Default)]
+struct TranscriptRows(Rc<Transcript>);
+impl std::ops::Deref for TranscriptRows {
+    type Target = Rc<Transcript>;
+    fn deref(&self) -> &Self::Target { &self.0 }
+}
+impl From<Vec<BackendRow>> for TranscriptRows {
+    fn from(rows: Vec<BackendRow>) -> Self {
+        Self(Rc::new(Transcript { base: Rc::new(rows), tail: None }))
+    }
+}
+impl Transcript {
+    pub(crate) fn len(&self) -> usize { self.base.len() }
+    fn is_empty(&self) -> bool { self.base.is_empty() }
+    fn first(&self) -> Option<&BackendRow> { self.get(0) }
+    fn get(&self, i: usize) -> Option<&BackendRow> {
+        if i + 1 == self.len() && let Some(tail) = &self.tail { return Some(tail); }
+        self.base.get(i)
+    }
+    fn iter(&self) -> impl ExactSizeIterator<Item = &BackendRow> {
+        (0..self.len()).map(|i| &self[i])
+    }
+}
+impl std::ops::Index<usize> for Transcript {
+    type Output = BackendRow;
+    fn index(&self, i: usize) -> &Self::Output { self.get(i).unwrap() }
+}
 
 #[test]
 fn transcript_publication_reuses_row_buffer_without_losing_order_or_turn_timing() {
@@ -339,7 +379,7 @@ fn transcript_publication_reuses_row_buffer_without_losing_order_or_turn_timing(
     chat.set_route(false, "a");
     assert!(chat.set_backend_chat(false, "a", rows, BackendHistory::Ready, String::new(), false));
     let backend = chat.backend.as_ref().unwrap();
-    assert_eq!(backend.rows.as_ptr(), buffer);
+    assert_eq!(backend.rows.base.as_ptr(), buffer);
     assert_eq!(backend.rows[0].turn_time.as_deref(), Some("timing"));
     assert_eq!(backend.rows.iter().map(|row| row.render_key).collect::<Vec<_>>(), [Some(1), Some(4)]);
     assert_eq!(backend.activities.iter().map(|row| row.render_key).collect::<Vec<_>>(), [Some(2), Some(3), Some(4)]);
@@ -409,8 +449,10 @@ pub(crate) enum HistoryPlacement {
     Top,
     Bottom,
     FollowBottom,
+    Extend { edge: HistoryEdge, previous_max: Pixels },
     Preserve { entry_id: String, relative_y: Pixels },
     Jump { entry_id: String },
+    Keyword { row: usize, relative_y: Option<Pixels> },
     Restore(ReadingRestore),
 }
 
@@ -454,6 +496,16 @@ pub(crate) struct HistoryEdgeInput {
     max_y: Pixels,
 }
 
+impl HistoryEdgeInput {
+    pub(crate) fn unanchored_placement(&self) -> HistoryPlacement {
+        HistoryPlacement::Extend { edge: self.edge, previous_max: self.max_y }
+    }
+    pub(crate) fn prefetch_only(&self) -> bool {
+        !history_edge_near(self.offset.y, self.max_y, self.edge,
+            extension_distance(self.viewport.size.height, self.anchor.is_some()))
+    }
+}
+
 #[derive(Clone, Copy)]
 enum EdgeStroke { Wheel(Instant), Touch, Key { repeat: bool } }
 
@@ -479,10 +531,16 @@ impl EdgeLatch {
     }
 }
 
-fn history_edge_near(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge) -> bool {
+// Commit while the user still has a screen of measured content to scroll.
+// A window without a visible SDK seam can only advance at the boundary.
+fn extension_distance(height: Pixels, anchored: bool) -> Pixels {
+    if anchored { height.max(px(96.)) } else { px(96.) }
+}
+
+fn history_edge_near(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge, distance: Pixels) -> bool {
     f32::from(offset_y).is_finite() && f32::from(max_y).is_finite() && max_y >= px(0.)
-        && match edge { HistoryEdge::Top => offset_y.abs() <= px(96.),
-            HistoryEdge::Bottom => (offset_y + max_y).abs() <= px(96.) }
+        && match edge { HistoryEdge::Top => offset_y.abs() <= distance,
+            HistoryEdge::Bottom => (offset_y + max_y).abs() <= distance }
 }
 
 fn history_edge_at(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge) -> bool {
@@ -532,7 +590,7 @@ enum ReadingPlacement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BackendNote { AssistantError(&'static str) }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct BackendChat {
     rows: TranscriptRows,
     merge_index: Rc<MergeRowIndex>,
@@ -660,8 +718,27 @@ impl HistoryJumpMotion {
     }
 }
 
+// The layout owns the bottom. Only the unconsumed growth of the same
+// streaming reply eases in; changes above it still compensate immediately.
+struct TailLift {
+    key: u64,
+    bytes: usize,
+    height: Pixels,
+    size: gpui::Size<Pixels>,
+    scale: f32,
+    last: Instant,
+    spring: pion_ui::scroll::SmoothScroll,
+}
+
+impl TailLift {
+    fn remaining(&self) -> Pixels {
+        px((self.spring.target() - self.spring.position()) as f32)
+    }
+}
+
 #[derive(Default)]
 struct HistoryViewport {
+    show_metadata: bool,
     #[cfg(test)]
     synthetic_layout: bool,
     generation: u64,
@@ -684,12 +761,14 @@ struct HistoryViewport {
     edge_pending: bool,
     edge_input: Option<HistoryEdgeInput>,
     edge_armed: bool,
-    edge_extent: Option<(Bounds<Pixels>, Pixels)>,
+    edge_prefetched: bool,
+    edge_extent: Option<Bounds<Pixels>>,
     edge_latch: EdgeLatch,
     direction: Option<HistoryEdge>,
     direction_generation: u64,
     // Layout owns the current tail; a wheel target belongs only to its stroke.
     following: bool,
+    tail_lift: Option<TailLift>,
     wheel_to_bottom: bool,
     latest_page: bool,
     latest_layout: bool,
@@ -726,7 +805,8 @@ impl HistoryViewport {
 
     fn finish_reading_paint(&mut self, generation: u64) {
         if self.generation != generation || !self.input_enabled { return; }
-        self.reading_painted = self.jump_motion.is_none() && self.measured.as_ref().is_some_and(|m| m.reading.is_some());
+        self.reading_painted = self.jump_motion.is_none() && self.lift_remaining() == px(0.)
+            && self.measured.as_ref().is_some_and(|m| m.reading.is_some());
         if let Some((_, receipt @ ReadingPlacement::Prepared(..))) = &mut self.reading_placement
             && let ReadingPlacement::Prepared(_, result) = std::mem::replace(receipt,
                 ReadingPlacement::Finished(HistoryReadingPlacementResult::Retired))
@@ -747,7 +827,38 @@ impl HistoryViewport {
         self.reading_placement = None;
     }
 
+    fn lift_remaining(&self) -> Pixels {
+        self.tail_lift.as_ref().map_or(px(0.), TailLift::remaining)
+    }
+
+    fn follow_growth(&mut self, row: &BackendRow, height: Pixels, max: Pixels,
+        size: gpui::Size<Pixels>, scale: f32, now: Instant,
+    ) -> Pixels {
+        let Some(key) = row.render_key.filter(|_| !row.user && self.following) else {
+            self.tail_lift = None;
+            return px(0.);
+        };
+        let bytes = row.text.len();
+        let Some(lift) = self.tail_lift.as_mut().filter(|lift| lift.key == key && lift.size == size
+            && lift.scale == scale && (height == lift.height || (height > lift.height && bytes > lift.bytes)))
+        else {
+            self.tail_lift = Some(TailLift { key, bytes, height, size, scale, last: now, spring: Default::default() });
+            return px(0.);
+        };
+        // Sample before adding this frame's line(s). Bursts retain velocity,
+        // and the first line after a pause starts at the displayed position.
+        lift.spring.advance(now.saturating_duration_since(lift.last).as_secs_f64() * 1.5, true);
+        let growth = (height - lift.height).min((max - lift.remaining()).max(px(0.)));
+        lift.spring.scroll_by(f64::from(growth.as_f32()), false);
+        lift.last = now;
+        lift.height = height;
+        lift.bytes = bytes;
+        if lift.remaining() <= px(0.5 / scale) { lift.spring.advance(0., false); }
+        lift.remaining()
+    }
+
     fn enter_follow(&mut self) {
+        self.tail_lift = None;
         self.following = true;
         self.jump_motion = None;
         self.wheel_to_bottom = false;
@@ -802,6 +913,7 @@ impl HistoryViewport {
 
     fn retire(&mut self) {
         self.retire_placements();
+        self.tail_lift = None;
         self.input_enabled = false;
         self.measuring_visible = false;
         self.rail_visible = false;
@@ -822,6 +934,7 @@ impl HistoryViewport {
 
     fn begin_navigation(&mut self, user_input: bool) {
         if user_input { self.gesture.generation = self.gesture.generation.wrapping_add(1); }
+        self.tail_lift = None;
         self.following = false;
         self.wheel_to_bottom = false;
         self.pending_bottom_input = None;
@@ -836,16 +949,19 @@ impl HistoryViewport {
         self.direction = None;
         self.edge_input = None;
         self.edge_armed = false;
+        self.edge_prefetched = false;
         self.edge_latch = EdgeLatch::default();
     }
 
     fn edge_snapshot(&self, handle: &ScrollHandle, edge: HistoryEdge) -> Option<HistoryEdgeInput> {
         let selection = self.selection?;
         let measured = self.measured.as_ref()?;
-        if !self.input_enabled || !measured.ready || measured.viewport != handle.bounds()
-            || measured.offset != handle.offset() || measured.max_y != handle.max_offset().y
-            || !history_edge_near(measured.offset.y, measured.max_y, edge) { return None; }
         let anchor = match edge { HistoryEdge::Top => &measured.top, HistoryEdge::Bottom => &measured.bottom };
+        let height = measured.viewport.size.height;
+        let distance = if self.edge_prefetched { extension_distance(height, anchor.is_some()) }
+            else { (height * 2.).max(px(96.)) };
+        if !self.input_enabled || !measured.ready || !measured.matches_scroll(handle)
+            || !history_edge_near(measured.offset.y, measured.max_y, edge, distance) { return None; }
         Some(HistoryEdgeInput { selection, edge, anchor: anchor.clone(), scope: self.gesture.scope,
             direction_generation: self.direction_generation, viewport: measured.viewport,
             offset: measured.offset, max_y: measured.max_y })
@@ -857,11 +973,12 @@ impl HistoryViewport {
             self.direction = Some(edge);
             self.edge_input = None;
             self.edge_armed = false;
+            self.edge_prefetched = false;
             self.edge_latch = EdgeLatch::default();
         }
         if self.edge_latch.enter(edge, stroke) && !self.edge_pending && self.edge_input.is_none() {
             self.edge_armed = true;
-            self.edge_extent = Some((handle.bounds(), handle.max_offset().y));
+            self.edge_extent = Some(handle.bounds());
         }
         self.measure_edge_input(handle);
     }
@@ -869,7 +986,9 @@ impl HistoryViewport {
     fn measure_edge_input(&mut self, handle: &ScrollHandle) {
         if self.edge_pending { self.edge_input = None; self.edge_armed = false; return; }
         if !self.edge_armed { return; }
-        if self.edge_extent != Some((handle.bounds(), handle.max_offset().y)) {
+        // Warmed rows may refine the range during a continuous stroke.
+        // Sample the current extent in edge_snapshot; a pane resize retires it.
+        if self.edge_extent != Some(handle.bounds()) {
             self.retire_edge();
             return;
         }
@@ -882,7 +1001,8 @@ impl HistoryViewport {
 
     fn take_edge_input(&mut self) -> Option<HistoryEdgeInput> {
         let input = self.edge_input.take()?;
-        self.edge_armed = false;
+        self.edge_armed = input.prefetch_only();
+        self.edge_prefetched = self.edge_armed;
         Some(input)
     }
 }
@@ -981,6 +1101,7 @@ pub struct ChatView {
     history_rail_state: Rc<RefCell<history_rail::State>>,
     history_preview_glass: OverlayGlass,
     transcript_selection: Option<TranscriptSelection>,
+    keyword: Option<keyword::Search>,
     status_anchor: Option<f64>,
     status_immediate: bool,
     quiet_status: bool,
@@ -1003,6 +1124,17 @@ impl ChatView {
         self.status_anchor = None;
     }
 
+    pub(super) fn run_indicator(&self) -> Option<bool> {
+        if !self.quiet_status || self.bot_mode || self.session_controls.is_none() { return None; }
+        self.backend.as_ref().map(|backend| backend.busy)
+    }
+
+    pub(super) fn run_activity(&self) -> Option<(u64, Option<Instant>)> {
+        if self.run_indicator() != Some(true) { return None; }
+        let controls = self.session_controls.as_ref()?;
+        Some((controls.revision, controls.last_reply_at))
+    }
+
     pub(super) fn set_quiet_status(&mut self, quiet: bool) {
         if self.quiet_status == quiet { return; }
         self.quiet_status = quiet;
@@ -1012,6 +1144,7 @@ impl ChatView {
     pub fn set_route(&mut self, bot_mode: bool, route: &str) -> bool {
         let changed = !self.on_route(bot_mode, route);
         if changed {
+            self.set_keyword(None);
             self.set_activity_turn(None);
             self.activity_body = None;
             self.set_slash_detail(false);
@@ -1042,6 +1175,7 @@ impl ChatView {
             let same = self.session_controls.as_ref().is_some_and(|old| {
                 old.revision == controls.revision && old.allows(control) == controls.allows(control)
                     && match control {
+                        SessionControl::Project => old.project == controls.project,
                         SessionControl::Build | SessionControl::Plan => old.mode == controls.mode,
                         SessionControl::Yolo => old.yolo == controls.yolo,
                         SessionControl::Subagents => old.subagents == controls.subagents,
@@ -1109,6 +1243,10 @@ impl ChatView {
         self.views.get(&(self.bot_mode, self.route.clone())).is_some_and(|view| view.detail_requested)
     }
 
+    pub(super) fn queue_selected(&self) -> bool {
+        self.views.get(&(self.bot_mode, self.route.clone())).is_some_and(|v| v.queue_open)
+    }
+
     pub(super) fn backend_drawer_open(&self) -> bool {
         self.backend_drawer_requested(true)
     }
@@ -1137,6 +1275,7 @@ impl ChatView {
         let immediate = self.status_immediate;
         let view = self.view();
         view.command_scroll = ScrollHandle::new();
+        view.queue_open = false;
         view.detail_requested = true;
         view.slash_detail = false;
         view.disclosure.set_open(true, immediate);
@@ -1166,10 +1305,22 @@ impl ChatView {
 
     /// Witness for the actual mounted document. A route reset replaces its row
     /// buffer even if the destination later has the very same route and label.
-    pub(super) fn backend_publication(&self, route: &str) -> Option<(std::rc::Weak<Vec<BackendRow>>, &BackendHistory)> {
+    pub(super) fn backend_publication(&self, route: &str) -> Option<(std::rc::Weak<Transcript>, &BackendHistory)> {
         if !self.on_route(false, route) { return None; }
         let backend = self.backend.as_ref()?;
         Some((Rc::downgrade(&backend.rows), &backend.history))
+    }
+
+    pub(super) fn patch_assistant_tail(&mut self, key: u64, text: &str) -> bool {
+        let Some(backend) = &self.backend else { return false; };
+        let Some(row) = backend.rows.base.last() else { return false; };
+        if row.user || row.text.is_empty() || text.is_empty()
+            || backend.merge_index.unique(MergeRowKey::Message(key)) != Some(backend.rows.len() - 1) {
+            return false;
+        }
+        let tail = BackendRow { text: text.to_owned(), ..row.clone() };
+        let rows = TranscriptRows(Rc::new(Transcript { base: backend.rows.base.clone(), tail: Some(tail) }));
+        self.adopt_document(&self.route.clone(), BackendChat { rows, ..backend.clone() }, true)
     }
 
     /// The caller verified the same mounted history and row-projection inputs.
@@ -1225,16 +1376,16 @@ impl ChatView {
             history => (history, HashMap::new()),
         };
         let mut activities = split_backend_activity(&mut rows, &notes);
-        let (rows, merge_index) = if let Some(previous) = self.backend.as_ref().filter(|p| p.rows.as_slice() == rows.as_slice()) {
+        let (rows, merge_index) = if let Some(previous) = self.backend.as_ref().filter(|p| p.rows.len() == rows.len() && p.rows.iter().eq(&rows)) {
             (previous.rows.clone(), previous.merge_index.clone())
         } else {
             let merge_index = Rc::new(MergeRowIndex::new(&rows));
             // Bound spare row storage retained by the route's measurements.
             if rows.capacity() - rows.len() > 256 { rows.shrink_to_fit(); }
-            (Rc::new(rows), merge_index)
+            (TranscriptRows::from(rows), merge_index)
         };
         let shown = self.history_viewport.borrow().displayed_user();
-        if shown.is_some_and(|key| merge_index.unique_render_user(&rows, key).is_none()) {
+        if shown.is_some_and(|key| merge_index.unique_render_user(&rows.base, key).is_none()) {
             self.set_activity_turn(None);
         }
         let old_activities = self.backend.as_ref().map_or(&[][..], |b| b.activities.as_ref());
@@ -1247,7 +1398,12 @@ impl ChatView {
             self.backend.as_ref().map_or_else(|| Rc::from([]), |b| b.activities.clone())
         } else { activities.into() };
         let projection = BackendChat { rows, merge_index, activities, notes: Rc::new(notes), history, reading, status_label: status_label.into(), busy };
-        let document_changed = self.backend.as_ref().is_none_or(|previous| {
+        self.adopt_document(route, projection, false)
+    }
+
+    fn adopt_document(&mut self, route: &str, projection: BackendChat, text_only: bool) -> bool {
+        let bot_mode = false;
+        let document_changed = text_only || self.backend.as_ref().is_none_or(|previous| {
             !Rc::ptr_eq(&previous.rows, &projection.rows) || previous.notes != projection.notes || previous.history != projection.history
         });
         let previous_reading = self.backend.as_ref().and_then(|previous| previous.reading.as_ref());
@@ -1300,9 +1456,12 @@ impl ChatView {
             // The queue still owns the explicit jump until a settled layout.
             // The same frozen branch can reorder its rows on full admission;
             // keep the SDK user identity and let the new layout resolve it.
-            let jump = state.placement.take_if(|placement| same_context && projection.history == BackendHistory::Ready
-                && matches!(placement, HistoryPlacement::Jump { entry_id }
-                    if projection.merge_index.unique_sdk_user(&projection.rows, entry_id).is_some()));
+            let jump = state.placement.take_if(|placement| match placement {
+                HistoryPlacement::Keyword { .. } => text_only,
+                HistoryPlacement::Jump { entry_id } => same_context && projection.history == BackendHistory::Ready
+                    && projection.merge_index.unique_sdk_user(&projection.rows.base, entry_id).is_some(),
+                _ => false,
+            });
             // A same-source context upgrade keeps the original restore token
             // and pixel intent, including a trial that had not yet painted.
             // Input, selection and host retirement already clear this slot.
@@ -1320,18 +1479,23 @@ impl ChatView {
             state.retire_placements();
             state.reading_placement = restore;
             if !same_latest {
+                state.tail_lift = None;
                 // The new page earns input ownership in its own prepaint.
                 state.latest_page = false;
                 state.pending_bottom_input = None;
                 state.following = false;
-                state.wheel_to_bottom = false;
-                if let Some(scroll) = self.backend_scroll.get(&(bot_mode, route.to_owned())) { scroll.smooth.cancel(); }
+                if !same_reading_branch || state.direction.is_none() {
+                    state.wheel_to_bottom = false;
+                    if let Some(scroll) = self.backend_scroll.get(&(bot_mode, route.to_owned())) { scroll.smooth.cancel(); }
+                }
             }
             state.placement = if bottom { Some(HistoryPlacement::FollowBottom) } else { jump };
             state.merge_placement = merge;
         }
-        self.turn_cards.borrow_mut().retain(|key, (model, _)| projection.rows.iter()
-            .filter_map(|row| row.turn_files.as_ref()).any(|card| card.changes.user_key == *key && card.as_ref() == model.as_ref()));
+        if !text_only {
+            self.turn_cards.borrow_mut().retain(|key, (model, _)| projection.rows.iter()
+                .filter_map(|row| row.turn_files.as_ref()).any(|card| card.changes.user_key == *key && card.as_ref() == model.as_ref()));
+        }
         if projection.rows.is_empty() { self.backend_entities.borrow_mut().clear(); }
         if self.backend.is_none() { self.suspend_status(); }
         self.backend = Some(projection);
@@ -1344,7 +1508,21 @@ impl ChatView {
         if self.route != route || !self.backend.as_ref().is_some_and(|backend| {
             backend.history == BackendHistory::Ready && !backend.rows.is_empty()
         }) { return; }
-        if placement != HistoryPlacement::FollowBottom {
+        if matches!(placement, HistoryPlacement::Preserve { .. } | HistoryPlacement::Extend { .. }) {
+            // The measured row is still under the same gesture. Its new
+            // content origin is a coordinate change, not a navigation.
+            let mut state = self.history_viewport.borrow_mut();
+            state.retire_placements();
+            state.following = false;
+            state.pending_bottom_input = None;
+            state.placement = Some(placement);
+            state.edge_input = None;
+            state.edge_armed = false;
+            state.edge_prefetched = false;
+            state.edge_latch = EdgeLatch::default();
+            return;
+        }
+        if !matches!(placement, HistoryPlacement::FollowBottom | HistoryPlacement::Keyword { .. }) {
             self.turn_cards.borrow_mut().clear();
             self.turn_card_anchor = None;
         }
@@ -1353,7 +1531,7 @@ impl ChatView {
         viewport.invalidate();
         // An explicit return supersedes rail jumps waiting for Full.
         let returning = placement == HistoryPlacement::FollowBottom;
-        viewport.begin_navigation(returning);
+        viewport.begin_navigation(returning || matches!(placement, HistoryPlacement::Keyword { .. }));
         if returning { viewport.retire_edge(); }
         else { viewport.edge_input = None; viewport.edge_armed = false; }
         viewport.placement = Some(placement);
@@ -1364,7 +1542,10 @@ impl ChatView {
         if self.history_focus.is_none() && selection.is_some() {
             self.history_focus = Some(cx.focus_handle().tab_stop(true));
         }
-        if self.history_viewport.borrow().selection != selection { self.set_activity_turn(None); }
+        if self.history_viewport.borrow().selection != selection {
+            self.set_keyword(None);
+            self.set_activity_turn(None);
+        }
         let mut state = self.history_viewport.borrow_mut();
         if state.selection != selection || (pending && !state.edge_pending) {
             self.turn_cards.borrow_mut().clear();
@@ -1426,10 +1607,11 @@ impl ChatView {
         if self.route != route { return false; }
         let Some(scroll) = self.backend_scroll.get(&(self.bot_mode, self.route.clone())) else { return false; };
         let state = self.history_viewport.borrow();
-        state.input_enabled && state.selection == Some(input.selection)
+        state.accepts_physical_scroll() && state.selection == Some(input.selection)
             && state.gesture.scope == input.scope && state.direction == Some(input.edge)
             && state.direction_generation == input.direction_generation
-            && scroll.handle.bounds() == input.viewport && scroll.handle.max_offset().y == input.max_y
+            && scroll.handle.bounds() == input.viewport
+            && (input.anchor.is_some() || scroll.handle.max_offset().y == input.max_y)
     }
 
     pub(crate) fn history_active_entry(&self, route: &str, _latest: bool) -> history_rail::ActiveEntry {
@@ -1570,6 +1752,7 @@ impl ChatView {
         (bounds.size.width > px(0.) && bounds.size.height > px(0.)).then(|| (bounds, scroll.offset()))
     }
 
+    #[cfg(test)]
     pub(super) fn transcript_offset(&self) -> gpui::Point<Pixels> {
         let key = (self.bot_mode, self.route.clone());
         if self.backend.is_some() {
@@ -1643,9 +1826,9 @@ impl ChatView {
 
     pub(super) fn status_action_fits(space: StatusSpace, action: StatusAction) -> bool {
         match action {
-            StatusAction::Replay | StatusAction::Session(SessionControl::Build | SessionControl::Plan | SessionControl::Yolo | SessionControl::Subagents, _) => true,
+            StatusAction::Replay | StatusAction::Session(SessionControl::Project | SessionControl::Build | SessionControl::Plan | SessionControl::Yolo | SessionControl::Subagents, _) => true,
             StatusAction::Session(SessionControl::Model | SessionControl::Thinking, _) => Self::picker_has_room(space),
-            StatusAction::Detail | StatusAction::Record(_) | StatusAction::Records => Self::drawer_has_room(space),
+            StatusAction::Detail | StatusAction::Queue | StatusAction::Record(_) | StatusAction::Records => Self::drawer_has_room(space),
         }
     }
 
@@ -1702,7 +1885,7 @@ impl ChatView {
         let backend = self.backend.as_ref()?;
         let scroll = self.backend_scroll.get(&(self.bot_mode, self.route.clone()))?;
         self.history_viewport.borrow().candidate_user(&scroll.handle)
-            .filter(|&key| backend.merge_index.unique_render_user(&backend.rows, key).is_some())
+            .filter(|&key| backend.merge_index.unique_render_user(&backend.rows.base, key).is_some())
     }
 
     pub(super) fn tool_turn_current(&self, user_key: Option<u64>, generation: u64) -> bool {
@@ -1762,12 +1945,25 @@ impl ChatView {
         true
     }
 
+    pub(super) fn toggle_queue(&mut self) {
+        let immediate = self.status_immediate;
+        let view = self.view();
+        view.queue_open = !(view.queue_open && view.detail_requested);
+        view.detail_requested = view.queue_open;
+        view.slash_detail = false;
+        view.disclosure.set_open(view.detail_requested, immediate);
+        view.detail.set_offset(gpui::point(px(0.), px(0.)));
+        self.activity_generation = self.activity_generation.wrapping_add(1);
+        self.suspend_status();
+    }
+
     pub fn toggle_detail(&mut self) {
         self.activity_generation = self.activity_generation.wrapping_add(1);
         let immediate = self.status_immediate;
         let view = self.view();
         let fresh = !view.disclosure.open && view.disclosure.amount == 0.;
         view.detail_requested = !view.disclosure.open;
+        if view.detail_requested { view.queue_open = false; }
         view.slash_detail = false;
         view.disclosure.set_open(view.detail_requested, immediate);
         if fresh { view.selected_record = None; }
@@ -1814,6 +2010,11 @@ impl ChatView {
                     let animate = motion && !immediate && now.is_finite();
                     scroll.smooth.set_animation_enabled(animate);
                     let mut state = self.history_viewport.borrow_mut();
+                    // Prepaint will translate both the position and the wheel
+                    // target. Never tick against the previous page's bounds.
+                    if animate && matches!(state.placement, Some(HistoryPlacement::Preserve { .. } | HistoryPlacement::Extend { .. })) {
+                        return (false, false);
+                    }
                     let (changed, mut ticking) = scroll.smooth.advance_host(animate && state.wheel_owns_scroll());
                     if changed {
                         let handle = &scroll.handle;
@@ -2033,10 +2234,12 @@ impl ChatView {
                         Rc::new(move |window, cx| owner.update(cx, |view, cx| view.backend_draft_has_preedit(window, cx)).unwrap_or(true)),
                     ));
                     let viewport = self.history_viewport.clone();
-                    selection.for_frame(move || {
+                    let mut frame = selection.for_frame(move || {
                         let viewport = viewport.borrow();
                         viewport.generation == generation && viewport.input_enabled
-                    })
+                    });
+                    frame.marks = self.keyword.as_ref().map(|search| search.marks.clone());
+                    frame
                 })
             } else {
                 self.transcript_selection = None;
@@ -2055,6 +2258,7 @@ impl ChatView {
             }
             let scroll = self.backend_scroll.entry((self.bot_mode, self.route.clone())).or_default();
             let messages = BackendHistoryRows {
+                show_metadata: self.history_viewport.borrow().show_metadata,
                 rows: backend.rows.clone(),
                 merge_index: backend.merge_index.clone(),
                 notes: backend.notes.clone(),
@@ -2097,9 +2301,12 @@ impl ChatView {
                 transcript = transcript.children(notice);
                 messages
             };
-            return transcript.child(crate::controls::content_glass::transcript(
+            let caption = self.keyword.as_ref().and_then(keyword::Search::caption);
+            return transcript.relative().child(crate::controls::content_glass::transcript(
                 scroll_region_with_reading("backend-chat-history", &scroll.handle, blocked, messages, Some(input))
-                    .flex_1().min_h(px(0.))));
+                    .flex_1().min_h(px(0.))))
+                .when_some(caption, |body, text| body.child(div().absolute().top(top_inset + px(4.)).right(px(16.))
+                    .text_size(px(14.)).text_color(ink(forced, 0xffbd65)).child(text)));
         }
         if !self.bot_mode && (self.route.is_empty() || local_draft_id(false, &self.route).is_some()) {
             let empty = div().w_full().min_h_0().when(oneiron, |d| d.px(px(16.)))
@@ -2169,7 +2376,7 @@ impl ChatView {
         })
     }
 
-    fn history_scroll_handoff(&self) -> impl Fn() + use<> {
+    pub(super) fn history_scroll_handoff(&self) -> impl Fn() + use<> {
         let viewport = self.history_viewport.clone();
         let smooth = self.backend_scroll.get(&(self.bot_mode, self.route.clone())).map(|s| s.smooth.clone());
         let scope = viewport.borrow().gesture.scope;
@@ -2206,7 +2413,7 @@ impl ChatView {
         space: StatusSpace,
         header_effects: bool,
         drawer_effects: bool,
-        window: &Window, cx: &mut App,
+        window: &mut Window, cx: &mut App,
         pointer: impl Fn(StatusPointer, &mut Window, &mut App) + 'static,
         press: impl Fn(StatusAction, &MouseDownEvent, &mut Window, &mut App) + 'static,
         activate: impl Fn(StatusAction, &ClickEvent, &mut Window, &mut App) + 'static,
@@ -2214,6 +2421,7 @@ impl ChatView {
     ) -> Div {
         let quiet = self.quiet_status;
         let ui_lights = self.ui_lights_enabled();
+        let band = space.run_band;
         let backend = self.backend.as_ref().map(|backend| {
             (backend.status_label(), backend.busy, backend.activities.len())
         });
@@ -2226,7 +2434,8 @@ impl ChatView {
         let can_disclose = Self::status_action_fits(space, StatusAction::Detail);
         let activity_visible = !completing && !command && backend.is_some() && can_disclose && self.view().disclosure.amount > 0.;
         let activity_enabled = activity_visible && !blocked && drawer_effects && self.view().disclosure.open && self.view().disclosure.amount == 1.;
-        let activity_body = self.backend_activity_body(activity_visible, activity_enabled, forced, cx);
+        let queue_selected = self.queue_selected();
+        let activity_body = self.backend_activity_body(activity_visible && !queue_selected, activity_enabled && !queue_selected, forced, cx);
         let bot = self.bot_mode;
         let immediate = self.status_immediate;
         let sample = Sample::for_route(bot, &self.route);
@@ -2273,6 +2482,9 @@ impl ChatView {
         // The header stays in the hit area from the first frame of opening,
         // before the clipped drawer's mutation buttons can take input.
         let view = self.view();
+        if let Some(scroll) = &view.activity_scroll {
+            scroll.set_animation_enabled(activity_enabled && !immediate && !forced);
+        }
         let amount = if can_disclose { view.disclosure.amount } else { 0. };
         let selected = backend.is_none() && !bot && view.selected_record.is_some() && amount > 0.;
         let interactive = !blocked && expanded && amount == 1.;
@@ -2344,16 +2556,28 @@ impl ChatView {
             .max_w(gpui::relative(if bot { 0.23 } else { 0.34 }))
             .truncate().text_center().text_color(ink(forced, MUTED)).child(count));
         let controls = div().h_full().flex_1().min_w_0().flex().items_center().gap(px(2.)).overflow_hidden();
+        let queue_button = context.filter(|_| queue_slot.is_some()).map(|(_, palette)| {
+            let enabled = !blocked && can_disclose && !command;
+            let id: ElementId = "chat-queue-toggle".into();
+            let selected = view.queue_open && expanded;
+            let color = if forced { 0xffffff } else if selected || queue_present { crate::theme::SIGNAL_ORANGE } else { crate::theme::WHITE };
+            let glyph = session_status_controls::queue_icon(rgb(color));
+            let b = button(id.clone(), StatusAction::Queue, enabled).aria_expanded(selected)
+                .accessibility_label(queue_summary.clone().unwrap_or_else(|| "消息队列".into()))
+                .w(px(36.)).h(px(30.)).flex_none().flex().items_center().justify_center().rounded(px(12.)).child(glyph);
+            let (b, lift) = crate::p4_models::panel_style::feedback(b, id, 0, enabled, palette, window, cx);
+            session_status_controls::face(b, 12., lift, true, forced, immediate)
+        });
         let controls = if backend_status {
             // Let the metadata clip inside its own lane before it can crowd
             // the real pointer/keyboard target at the end of the header.
-            controls.child(div().h_full().flex_1().min_w_0().flex().items_center().gap(px(2.)).overflow_hidden()
-                .children(session_row)
+            controls.child(div().h_full().flex_1().min_w_0().flex().justify_center().overflow_hidden()
+                .child(div().h_full().flex_1().min_w_0().flex().items_center().gap(px(2.)).overflow_hidden()
+                .when(quiet, |lane| lane.max_w(px(session_status_controls::ROW_WIDTH + 220.)))
+                .children(session_row).children(queue_button)
                 .when_some(context, |d, (usage, palette)| d.child(usage.meter(
                     if forced { crate::theme::NativePalette::Contrast } else { palette }, true)))
-                .when(wave_active, |d| d.child(track)).children(count)
-                .children(queue_summary.as_ref().map(|label| div().text_size(px(if quiet { 16. } else { 12. })).text_color(ink(forced, MUTED))
-                    .max_w(gpui::relative(0.40)).truncate().child(label.clone()))))
+                .when(wave_active, |d| d.child(track)).children(count)))
                 .child(toggle.w(px(32.)).max_w(gpui::relative(1.)).min_w_0().px(px(0.)).flex_shrink_0().justify_center()
                     .focus_visible(|s| s.border_1().border_color(rgb(0xffffff)))
                     .child(chevron.flex_none().max_w(gpui::relative(1.))))
@@ -2362,7 +2586,8 @@ impl ChatView {
                 .children(count).child(chevron.max_w(gpui::relative(0.37))))
         };
         let spacer = || if quiet { div().w(px(16.)).flex_none() } else { cap_spacer(&shape) };
-        let strip = status_strip(header_height).when(quiet, |d| d.text_size(px(17.)).line_height(px(22.)))
+        let strip = status_strip(header_height).when(band > 0., |d| d.h(px(header_height - band)))
+            .when(quiet, |d| d.text_size(px(17.)).line_height(px(22.)))
             .child(spacer()).child(controls
             .when(selected && !completing, |d| d.child(session_activity_view::back(interactive, forced, &button)
                 .track_focus(view.focus.back_handle(cx)).self_center().w(px(78.)).max_w(gpui::relative(0.34)).h_full()))
@@ -2371,7 +2596,8 @@ impl ChatView {
                 .text_color(ink(forced, FOREGROUND)).accessibility_label(replay_label)
                 .child(div().w_full().truncate().text_center().child(replay_label)))))
             .child(spacer());
-        let header = div().w_full().h(px(header_height)).flex_none().flex().items_center().child(strip);
+        let header = div().w_full().h(px(header_height)).flex_none().flex().items_center()
+            .pt(px(band)).child(strip);
         // The parent owns the only glass and forced-colors outline. Keep the
         // header whole if transient editor growth consumes the detail's space.
         let mut status = div().relative().w_full().h(px(header_height + detail_height)).min_h(px(header_height))
@@ -2396,13 +2622,12 @@ impl ChatView {
                     }))
                     .child(CommandDrawer { panel: panel.clone(), interactive: interactive && drawer_effects })
                     .child(div().absolute().w(px(0.)).h(px(0.)).child(activity_body))
+            } else if backend_status && queue_selected {
+                div().child(div().id("composer-status-queue-slot").w_full().flex_none()
+                    .children(queue_slot.filter(|_| queue_present).map(|panel|
+                        crate::backend_interactions::QueueDrawer { panel, interactive: interactive && drawer_effects })))
             } else if backend_status {
-                div().w_full().flex().flex_col()
-                    .children(queue_slot.filter(|_| queue_present).map(|panel| {
-                        div().id("composer-status-queue-slot").w_full().flex_none()
-                            .child(crate::backend_interactions::QueueDrawer { panel, interactive: interactive && drawer_effects })
-                    }))
-                    .child(activity_body)
+                div().w_full().child(activity_body)
             } else if bot {
                 div().w_full().flex_shrink_0().px(px(4.)).py(px(6.)).text_size(px(16.)).line_height(px(24.))
                     .text_color(ink(forced, FOREGROUND)).child(description)
@@ -2421,6 +2646,13 @@ impl ChatView {
                 completion.panel.child(body.absolute().w(px(0.)).h(px(0.))).into_any_element()
             } else if picker {
                 PickerSurface::viewport(scroll_id, scroll, body, interactive && drawer_effects).into_any_element()
+            } else if backend_status && !command {
+                let smooth = view.activity_scroll.get_or_insert_with(|| SmoothScrollHandle::new(scroll.clone()));
+                smooth.set_animation_enabled(activity_enabled && !immediate && !forced);
+                div().relative().flex_1().min_w_0().min_h_0().overflow_hidden()
+                    .child(smooth.vertical_viewport(scroll_id, !activity_enabled).size_full().child(body))
+                    .when(activity_enabled, |d| d.child(Scrollbar::vertical(scroll).viewport_from_layout()))
+                    .into_any_element()
             } else {
                 scroll_region(scroll_id, scroll, !interactive || command && !drawer_effects, body)
                     .flex_1().min_w_0().min_h(px(0.)).into_any_element()
@@ -2507,6 +2739,14 @@ fn scroll_region_with_reading(id: &'static str, handle: &ScrollHandle, blocked: 
         .child(content);
     if !blocked {
         if let Some(input) = reading.clone() {
+            let metadata = input.viewport.clone();
+            viewport = viewport.on_mouse_down(gpui::MouseButton::Middle, move |_, window, cx| {
+                let mut state = metadata.borrow_mut();
+                state.show_metadata = !state.show_metadata;
+                window.prevent_default();
+                window.refresh();
+                cx.stop_propagation();
+            });
             let measured = input.smooth.clone();
             let pointer = input.smooth.clone();
             let handoff = input.clone();
@@ -2879,6 +3119,23 @@ mod tests {
     }
 
     #[test]
+    fn run_indicator_tracks_the_current_session_even_without_lamps() {
+        let mut chat = ChatView::default();
+        chat.set_route(false, "a");
+        chat.use_backend();
+        chat.set_quiet_status(true);
+        chat.set_ui_lights_enabled(false);
+        chat.set_session_controls("a", SessionControls::default());
+        assert_eq!(chat.run_indicator(), Some(false));
+        chat.set_backend_status("a", "", true);
+        assert_eq!(chat.run_indicator(), Some(true));
+        chat.set_route(false, "b");
+        assert_eq!(chat.run_indicator(), None);
+        chat.set_session_controls("b", SessionControls::default());
+        assert_eq!(chat.run_indicator(), Some(false));
+    }
+
+    #[test]
     fn bot_route_uses_local_status_even_with_a_matching_backend_route_name() {
         let mut chat = ChatView::default();
         chat.set_route(false, "tide");
@@ -2946,9 +3203,16 @@ mod tests {
                 chat.use_backend();
                 chat.set_queue_slot(panel.clone());
                 chat.status_immediate = true;
+                chat.toggle_queue();
+                assert!(chat.queue_selected() && chat.backend_drawer_open());
+                chat.set_slash_detail(true);
+                chat.toggle_queue();
+                assert!(!chat.queue_selected() && !chat.backend_drawer_open());
+                chat.toggle_queue();
                 assert!(!chat.open_command_drawer("b", cx));
                 assert!(chat.open_command_drawer("a", cx));
                 assert!(chat.backend_drawer_open());
+                assert!(!chat.queue_selected());
                 chat.toggle_detail();
                 chat.set_backend_chat(false, "a", Vec::new(), BackendHistory::Ready, "updated".into(), false);
                 assert!(!chat.backend_drawer_open());
@@ -3099,7 +3363,7 @@ mod tests {
         chat.set_backend_chat(false, "a", vec![disk.clone()], BackendHistory::Ready, String::new(), false);
         let backend = chat.backend.as_ref().unwrap();
         assert!(!Rc::ptr_eq(&index, &backend.merge_index));
-        assert_eq!(backend.merge_index.unique_sdk_user(&backend.rows, "sdk-2"), Some(0));
+        assert_eq!(backend.merge_index.unique_sdk_user(&backend.rows.base, "sdk-2"), Some(0));
         chat.set_backend_chat(false, "a", vec![BackendRow { text: "updated".into(), ..disk }],
             BackendHistory::Ready, String::new(), false);
         let mut state = chat.history_viewport.borrow_mut();
@@ -3220,13 +3484,23 @@ mod tests {
 
     #[test]
     fn history_edge_prefetch_distance_keeps_true_bottom_separate() {
-        assert!(history_edge_near(px(-90.), px(400.), HistoryEdge::Top));
-        assert!(!history_edge_at(px(-90.), px(400.), HistoryEdge::Top));
-        assert!(history_edge_near(px(-310.), px(400.), HistoryEdge::Bottom));
-        assert!(!history_edge_at(px(-310.), px(400.), HistoryEdge::Bottom));
-        assert!(!history_edge_near(px(-200.), px(400.), HistoryEdge::Top));
-        assert!(!history_edge_near(px(-200.), px(400.), HistoryEdge::Bottom));
-        assert!(!history_edge_near(px(f32::NAN), px(400.), HistoryEdge::Top));
+        let mut input = HistoryEdgeInput { selection: 1, edge: HistoryEdge::Top, scope: 1,
+            direction_generation: 1, anchor: Some(("message".into(), px(-26.))),
+            viewport: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(800.), px(700.))),
+            offset: gpui::point(px(0.), px(-950.)), max_y: px(3000.) };
+        assert!(input.prefetch_only());
+        input.offset.y = px(-680.);
+        assert!(!input.prefetch_only(), "extend before the user hits the upper boundary");
+        assert!(!history_edge_at(input.offset.y, input.max_y, input.edge));
+        input.edge = HistoryEdge::Bottom;
+        input.offset.y = px(-2300.);
+        assert!(!input.prefetch_only());
+        assert!(!history_edge_at(input.offset.y, input.max_y, input.edge));
+        input.anchor = None;
+        assert!(input.prefetch_only(), "without a measured seam keep the current content");
+        input.offset.y = px(-2910.);
+        assert!(!input.prefetch_only());
+        assert!(!history_edge_near(px(f32::NAN), px(400.), HistoryEdge::Top, px(96.)));
     }
 
     #[test]
@@ -3263,7 +3537,7 @@ mod tests {
                                 let disclosure = &mut chat.view().disclosure;
                                 disclosure.open = amount > 0.;
                                 disclosure.amount = amount;
-                                let mut status = chat.render(&frame, forced, false, StatusSpace { header, detail, picker_detail: detail },
+                                let mut status = chat.render(&frame, forced, false, StatusSpace { header, run_band: 0., detail, picker_detail: detail },
                                     true, true, window, cx, |_, _, _| {}, |_, _, _, _| {}, |_, _, _, _| {}, None);
                                 let default = gpui::Style::default();
                                 let style = default.clone().refined(status.style().clone());

@@ -81,6 +81,56 @@ fn settings_headless_mount_navigation_reads_and_input_gate() {
                 draw!();
                 assert_eq!(requests.borrow().len(), settled, "{page:?}: settled reads stay quiet");
             }
+            requests.borrow_mut().clear();
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_destination(None, cx);
+                p.set_dock(None, true, false, cx);
+            }));
+            let first = requests.borrow()[0].clone();
+            assert_eq!(first.params["domain"], "tasks");
+            assert_eq!(first.params["operation"], "snapshot");
+            assert_eq!(first.params["target"]["selectionRevision"], 1);
+            step!(|cx| workbench.update(cx, |p, cx| {
+                for selection in [2, 3] {
+                    p.set_scope(BusinessScope { selection, ..scope.clone() }, cx);
+                }
+                assert!(!p.accepts(&first, cx));
+            }));
+            assert_eq!(requests.borrow().len(), 1);
+            step!(|cx| workbench.update(cx, |p, cx| p.rejected(first.ticket, cx)));
+            assert_eq!(requests.borrow().len(), 2);
+            let last = requests.borrow()[1].clone();
+            assert_eq!(last.params["target"]["selectionRevision"], 3);
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_dock(None, false, false, cx);
+                assert!(!p.accepts(&last, cx));
+                p.rejected(last.ticket, cx);
+            }));
+            assert_eq!(requests.borrow().len(), 2);
+            requests.borrow_mut().clear();
+            step!(|cx| workbench.update(cx, |p, cx| p.set_dock(None, false, true, cx)));
+            let global = requests.borrow()[0].clone();
+            assert_eq!(global.params["domain"], "usage");
+            assert_eq!(global.params["operation"], "settings");
+            assert!(global.params["target"].is_null());
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_scope(scope.clone(), cx);
+                assert!(p.accepts(&global, cx));
+                p.receive(&Response { id: global.ticket, ticket: global.ticket, connection_epoch: 7,
+                    method: global.method, result: Ok(serde_json::json!({"payload":{
+                        "backgroundCollectionEnabled":false,"startDay":1
+                    }})) }, cx);
+            }));
+            let overview = requests.borrow()[1].clone();
+            assert_eq!(overview.params["operation"], "overview");
+            assert!(overview.params["target"].is_null());
+            step!(|cx| workbench.update(cx, |p, cx| {
+                assert!(p.accepts(&overview, cx));
+                p.set_dock(None, false, false, cx);
+                assert!(!p.accepts(&overview, cx));
+                p.rejected(overview.ticket, cx);
+            }));
+            assert_eq!(requests.borrow().len(), 2);
             step!(|cx| cx.quit());
         }).detach();
     });

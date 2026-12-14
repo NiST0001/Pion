@@ -9,7 +9,7 @@ import { UsageLedger } from '../../../../src/main/usage-ledger'
 import { openAgentService, type AgentService } from '../../../../src/host/agent-service'
 import { AGENT_METHODS, parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
 import { AGENT_READ_ONLY_METHODS } from '../../../../src/host/agent-read-only'
-import { historyPublications } from '../../../../src/host/native/conversation/history-transfer'
+import { encodedHistoryPages, historyPublications } from '../../../../src/host/native/conversation/history-transfer'
 import type { NativeHistoryReader, NativeHistorySource, NativeHistorySourceSnapshot } from '../../../../src/host/native/conversation/history-reader'
 import type { NativeHistoryPageResponse } from '../../../../src/shared/desktop-protocol/native-history'
 import type { NativeP4SessionMutationReceipt } from '../../../../src/shared/desktop-protocol/native-p4-sessions'
@@ -61,6 +61,8 @@ it('strictly validates history parameters while preserving ordinary G1 methods',
   expect(parseAgentRequest(frame('session.history.page', pageParams)).params).toEqual(pageParams)
   expect(parseAgentRequest(frame('session.history.index', indexParams)).params).toEqual(indexParams)
   expect(parseAgentRequest(frame('session.history.index', pinnedIndex)).params).toEqual(pinnedIndex)
+  expect(() => parseAgentRequest(frame('session.history.index', { ...pinnedIndex, windowed: true }))).toThrow()
+  expect(() => parseAgentRequest(frame('session.history.page', { ...pageParams, windowed: false }))).toThrow()
   expect(() => parseAgentRequest(frame('session.history.index', { ...pinnedIndex, sourceRevision: null }))).toThrow()
   expect(parseAgentRequest(frame('session.history.page', { ...pageParams, limit: 201 })).params).toMatchObject({ limit: 201 })
   expect(() => parseAgentRequest(frame('session.history.index', { ...indexParams, limit: 0 }))).toThrow()
@@ -138,6 +140,65 @@ async function useActualReader() {
   reader.shutdown.mockImplementation(() => actual.shutdown())
   return () => actual
 }
+
+it('projects only the selected SDK window and full landmarks, including dense cross-page jumps', async () => {
+  await useActualReader()
+  const { service } = await fixture(false)
+  const branch = Array.from({ length: 170 }, (_, i): NativeHistorySourceSnapshot['branch'][number] => ({
+    type: 'message', id: `u${i}`, parentId: i ? `u${i - 1}` : null, timestamp: '2026-01-01T00:00:00.000Z',
+    message: { role: 'user', content: i < 85 ? 'x'.repeat(24000) : `tail ${i}`, timestamp: i + 1 }
+  }))
+  const source = vi.spyOn(AgentBridge.prototype, 'getSessionHistorySnapshot').mockResolvedValue({
+    sessionId: target.sessionId, entries: branch, branch, contextEntries: branch.slice(-1),
+    leafId: 'u169', sourceRevision: 'private-window', immutableEntries: true
+  })
+  let id = 0
+  const request = (method: Parameters<AgentService['request']>[0]['method'], params: unknown) =>
+    service.request({ kind: 'request', id: ++id, method, params })
+  const params = { target, before: null, limit: 80, sourceRevision: null, windowed: true, liveProbes: [] }
+  await expect(request('session.history.page', params)).rejects.toThrow()
+  expect(source).not.toHaveBeenCalled()
+  await expect(request('conversation.select', { target, viewEpoch: 1 })).resolves.toMatchObject({ phase: 'accepted' })
+  const preview = await request('session.history.page', { ...params, windowPreview: true, windowKeys: [] }) as NativeHistoryPageResponse
+  expect(preview.windowPreview).toBe(true)
+  expect(preview.page.entries).toHaveLength(80)
+  const held = preview.rowKeys
+  const verified = await request('session.history.page', { ...params, windowKeys: held }) as NativeHistoryPageResponse
+  expect(verified.page.entries).toEqual([])
+  expect(verified.rowKeys).toEqual(held)
+  const overlap = await request('session.history.page', { ...params, before: 130,
+    windowKeys: held, sourceRevision: verified.sourceRevision }) as NativeHistoryPageResponse
+  expect(overlap.page.entries.map(e => e.id)).toEqual(Array.from({ length: 40 }, (_, i) => `u${i + 50}`))
+  expect(overlap.rowKeys?.slice(40)).toEqual(held?.slice(0, 40))
+  const tail = await request('session.history.page', params) as NativeHistoryPageResponse
+  expect(tail.transfer).toBeUndefined()
+  expect(tail.page).toMatchObject({ start: 90, end: 170, total: 170 })
+  expect(tail.page.entries[0]!.id).toBe('u90')
+  const index = { target, windowed: true, sourceRevision: tail.sourceRevision }
+  await expect(request('session.history.index', index)).resolves.toMatchObject({ indexPage: { start: 0, end: 170, total: 170 } })
+  const jump = await request('session.history.page', { ...params, ...index, before: 85 }) as NativeHistoryPageResponse
+  expect(jump.page).toMatchObject({ start: 5, end: 85, total: 170 })
+  expect(jump.page.entries[0]!.id).toBe('u5')
+  expect(JSON.stringify(jump).length).toBeGreaterThan(1024 * 1024)
+  const dense = await request('session.history.page', { ...params, ...index, before: 125, windowKeys: [] }) as NativeHistoryPageResponse
+  const delta = await request('session.history.page', { ...params, ...index, before: 85, windowKeys: dense.rowKeys }) as NativeHistoryPageResponse
+  const bytes = (value: NativeHistoryPageResponse) => Buffer.byteLength(encodedHistoryPages.get(value)!.plain)
+  expect(delta.page.entries).toHaveLength(40)
+  expect(bytes(delta)).toBeLessThan(bytes(jump) * 0.51)
+  await expect(request('session.history.page', { ...params, before: 85, sourceRevision: 'stale' }))
+    .resolves.toMatchObject({ sourceInvalidated: true })
+  await expect(request('session.history.index', { ...index, target: { ...target, selectionRevision: 6 } })).rejects.toThrow()
+  const large = { ...branch[169]!, type: 'message' as const,
+    message: { role: 'user' as const, content: 'y'.repeat(1024 * 1024), timestamp: 170 } }
+  const receipt = { type: 'custom' as const, id: 'receipt', parentId: large.id, timestamp: large.timestamp, customType: 'fixture' }
+  const appended = [...branch.slice(0, 169), large, receipt]
+  source.mockResolvedValue({ sessionId: target.sessionId, entries: appended, branch: appended, contextEntries: appended,
+    leafId: receipt.id, sourceRevision: 'new-tail', immutableEntries: true })
+  await expect(request('session.history.page', params)).resolves.toMatchObject({
+    page: { start: 169, end: 171, entries: [{ id: large.id }, { id: receipt.id }] }
+  })
+  source.mockRestore()
+})
 
 async function frozenHistory() {
   const getReader = await useActualReader()

@@ -93,7 +93,8 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
 
 export interface DesktopRuntimeRequest {
   name: import('../shared/slash-commands').PiRuntimeCommand | 'session-leaf' | 'image-on-branch'
-    | 'fork-points' | 'rewind-entry' | 'rewind-mode'
+    | 'fork-points' | 'rewind-entry' | 'rewind-mode' | 'task-edit'
+  task?: import('../shared/desktop-protocol/native-p4-tasks').TaskEdit
   binding?: import('../shared/native-generated-images').NativeGeneratedImageBinding
   argument: string
   sessionId: string

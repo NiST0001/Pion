@@ -151,7 +151,7 @@ pub struct GitPanel {
     notice: Option<&'static str>,
     message: Entity<InputState>,
     branch: Entity<InputState>,
-    new_branch: Entity<InputState>,
+
     refresh: refresh::Refresh,
     worktree_writes: bool,
     confirmation: Option<(String, Value)>,
@@ -193,7 +193,7 @@ impl GitPanel {
             branch: cx.new(|cx| {
                 InputState::new(window, cx).placeholder("完整分支名称（创建 / 删除确认）")
             }),
-            new_branch: cx.new(|cx| InputState::new(window, cx).placeholder("新分支名称")),
+
             refresh: Default::default(),
             worktree_writes: false,
             confirmation: None,
@@ -355,16 +355,7 @@ impl GitPanel {
         cx.emit(request);
         true
     }
-    fn propose_switch(&mut self, tree: Worktree, cx: &mut Context<Self>) {
-        if !self.switch_available
-            || self.worktree_source.is_none()
-            || self.selected_root() == Some(&tree.cwd)
-        {
-            return;
-        }
-        self.switch_proposal = Some(tree);
-        self.changed(cx);
-    }
+
     fn confirm_switch(&mut self, cx: &mut Context<Self>) {
         let (Some(tree), Some(source)) =
             (self.switch_proposal.take(), self.worktree_source.clone())
@@ -452,6 +443,18 @@ impl GitPanel {
         ));
         self.changed(cx);
     }
+    /// Reveal the existing worktree editor. Only its confirmation can submit a write.
+    pub fn open_branch_creator(&mut self, cwd: &str, cx: &mut Context<Self>) {
+        if self.selected_root() != Some(cwd) || self.confirmation.is_some() || self.switch_proposal.is_some() { return; }
+        self.review.worktrees_open = true;
+        self.review.creating_branch = true;
+        self.review.scroll.set_offset(Default::default());
+        if self.status.is_some() && !self.review.editing() {
+            self.refresh.read_worktrees();
+        }
+        self.changed(cx);
+    }
+
     fn propose_worktree(
         &mut self,
         operation: &str,
@@ -490,33 +493,7 @@ impl GitPanel {
         ));
         self.changed(cx);
     }
-    fn can_rename(&self, tree: &Worktree) -> bool {
-        self.worktree_writes
-            && self.selected_root() == Some(tree.cwd.as_str())
-            && tree.git_branch.as_deref().is_some_and(valid_branch)
-            && self.status.as_ref().is_some_and(|s| {
-                !s.truncated && s.total_files == 0 && s.head.is_some() && s.operation.as_deref() == Some("none")
-                    && s.branch == tree.git_branch
-                    && self.worktree_source.as_ref().is_some_and(|source| source.matches_status(s))
-            })
-    }
-    fn propose_rename(&mut self, tree: &Worktree, cx: &mut Context<Self>) {
-        if !self.ready() || !self.can_rename(tree) || !self.worktrees.contains(tree) {
-            return;
-        }
-        let (Some(s), Some(branch)) = (&self.status, &tree.git_branch) else { return; };
-        let new_branch = self.new_branch.read(cx).value().to_string();
-        if !valid_branch(&new_branch) || &new_branch == branch {
-            self.notice = Some("请输入有效且不同于原名称的新分支名称。");
-            cx.notify();
-            return;
-        }
-        self.confirmation = Some(("renameBranch".into(), json!({
-            "root":s.root,"stamp":s.stamp,"revision":s.revision,"snapshotId":s.snapshot_id,
-            "cwd":tree.cwd,"branch":branch,"newBranch":new_branch,"confirmed":true,"sideEffectsConfirmed":true
-        })));
-        self.changed(cx);
-    }
+
     fn selected_root(&self) -> Option<&str> {
         self.state.scope().target.as_ref().map(|t| t.cwd.as_str())
     }
@@ -548,6 +525,7 @@ impl GitPanel {
         let args = &request.params["args"];
         if is_git_write(operation) {
             self.refresh.invalidate();
+            if operation == "createWorktree" { self.review.creating_branch = false; }
             if review::conflict_write(operation) {
                 self.receive_conflict_write(operation, &reply.payload, reply.error);
                 if self.effect_receipt.is_none() { self.effect_receipt = self.notice.take().map(str::to_owned); }
@@ -750,7 +728,7 @@ impl Render for GitPanel {
             self.branch = cx.new(|cx| {
                 InputState::new(window, cx).placeholder("完整分支名称（创建 / 删除确认）")
             });
-            self.new_branch = cx.new(|cx| InputState::new(window, cx).placeholder("新分支名称"));
+
         }
         let contrast = self.palette == NativePalette::Contrast;
         let locked = self.confirmation.is_some() || self.switch_proposal.is_some();
@@ -821,7 +799,7 @@ impl Render for GitPanel {
                         |this, _, cx| this.confirm_switch(cx))))));
         }
         body = body.child(review::actions()
-            .child(div().flex_1().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Git 审查"))
+            .child(div().flex_1().text_size(px(23.)).font_weight(gpui::FontWeight::SEMIBOLD).child("变更审查"))
             .child(self.review_button("git-refresh", "刷新状态", self.review.editing(), false, window, cx, |this, _, cx| {
                 this.request("status", json!({}), cx);
             }))
@@ -837,58 +815,24 @@ impl Render for GitPanel {
             body = body.child(div().flex_none().child(receipt.clone()));
         }
         if let Some(draft) = self.pending_conflict_draft(cx) { body = body.child(draft); }
+        let can_create = !self.worktrees.is_empty() && self.worktree_writes;
+        let creator = self.review.creating_branch.then(|| {
+            review::stack().child(panel_style::input(&self.branch, self.palette, cx)).child(self.review_button(
+                "git-create-worktree", "创建工作树…", !can_create, false, window, cx,
+                |this, window, cx| this.review_proposal(window, cx,
+                    |this, cx| this.propose_worktree("createWorktree", None, None, cx))))
+        });
+        if self.review.creating_branch {
+            body = body.child(self.review_card(cx)
+                .child(review::actions().child(div().flex_1().text_lg().child("新建分支"))
+                    .child(self.review_button("git-close-creator", "收起", false, false, window, cx,
+                        |this, _, cx| { this.review.creating_branch = false; this.review.worktrees_open = false; this.changed(cx); })))
+                .child(format!("基于当前 HEAD 创建独立工作树 · {}", self.selected_root().unwrap_or_default()))
+                .children(creator));
+        }
         body = body.children(self.review_workspace(window, cx));
         if self.dock.is_none() { body = body.child(self.history_rows(false, cx)); }
-        let open = self.review.worktrees_open;
-        let mut worktrees = review::stack().child(self.review_rule()).child(review::actions()
-            .child(self.review_button("git-worktrees-disclosure", if open { "▾ 工作树" } else { "▸ 工作树" },
-                false, false, window, cx, |this, _, cx| {
-                    this.review.worktrees_open = !this.review.worktrees_open;
-                    if this.review.worktrees_open && !this.review.editing() { this.request("worktrees", json!({}), cx); }
-                    this.changed(cx);
-                }).aria_expanded(open))
-            .child(self.review_button("git-worktrees", "刷新工作树", self.review.editing(), false, window, cx, |this, _, cx| {
-                if this.request("worktrees", json!({}), cx) { this.review.worktrees_open = true; }
-            })));
-        if !open { return root.child(body.child(worktrees)); }
-        if !self.worktrees.is_empty() && self.worktree_writes {
-            worktrees = worktrees.child(panel_style::input(&self.branch, self.palette, cx)).child(self.review_button(
-                "git-create-worktree", "创建工作树…", false, false, window, cx,
-                |this, window, cx| this.review_proposal(window, cx,
-                    |this, cx| this.propose_worktree("createWorktree", None, None, cx))));
-        } else if self.worktree_source.is_some() {
-            worktrees = worktrees.child("工作树增删需先刷新状态、再刷新工作树，且生命周期门须就绪。");
-        }
-        if !self.switch_available {
-            worktrees = worktrees.child("当前工作区未启用工作树切换。");
-        }
-        if self.worktrees.iter().any(|tree| self.can_rename(tree)) {
-            worktrees = worktrees.child(panel_style::input(&self.new_branch, self.palette, cx));
-        }
-        for (index, tree) in self.worktrees.iter().enumerate() {
-            let selected = Some(tree.cwd.as_str()) == self.selected_root();
-            let can_delete =
-                !tree.is_main && !selected && tree.git_branch.as_deref().is_some_and(valid_branch);
-            let (destination, cwd, branch) =
-                (tree.clone(), tree.cwd.clone(), tree.git_branch.clone());
-            let rename_target = tree.clone();
-            worktrees = worktrees.child(div().child(format!("{} · {:?}{}", tree.name, tree.cwd,
-                if selected { " · 当前" } else { "" })).child(review::actions()
-                .child(self.review_button(("git-switch", index), "切换到此工作树…",
-                    selected || !self.switch_available, false, window, cx,
-                    move |this, window, cx| this.review_proposal(window, cx,
-                        |this, cx| this.propose_switch(destination.clone(), cx))))
-                .when(selected, |row| row.child(self.review_button(("git-rename-branch", index),
-                    "重命名当前分支…", !self.can_rename(tree), false, window, cx,
-                    move |this, window, cx| this.review_proposal(window, cx,
-                        |this, cx| this.propose_rename(&rename_target, cx)))))
-                .child(self.review_button(("git-delete-worktree", index), "删除此工作树及分支…",
-                    !self.worktree_writes || !can_delete, false, window, cx,
-                    move |this, window, cx| this.review_proposal(window, cx, |this, cx| {
-                        this.propose_worktree("deleteWorktree", Some(cwd.clone()), branch.clone(), cx);
-                    })))));
-        }
-        root.child(body.child(worktrees))
+        root.child(body)
     }
 }
 

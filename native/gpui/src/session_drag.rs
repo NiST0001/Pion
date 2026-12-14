@@ -91,8 +91,8 @@ impl Snapshot {
                 let target_index = items.iter().position(|item| item == target)?;
                 items.insert(target_index + usize::from(matches!(landing, Landing::After(_))), source.clone());
                 if items == self.siblings(parent.as_deref()) { return None; }
-                let mut change = json!({"type":"reorderItems","cwd":self.cwd,"expectedRevision":self.revision,"items":items.iter().map(Item::wire).collect::<Vec<_>>()});
-                if let Some(parent) = parent { change["parentId"] = json!(parent); }
+                let mut change = Item::reorder(&self.cwd, parent.as_deref(), &items);
+                change["expectedRevision"] = json!(self.revision);
                 Some(change)
             }
             Landing::Into(destination) => {
@@ -125,7 +125,7 @@ pub(super) fn landing(target: &Item, point: Point<Pixels>, bounds: Option<Bounds
         let Item::Folder(id) = target else { unreachable!() }; Landing::Into(Some(id.clone()))
     } else if fraction < 0.5 { Landing::Before(target.clone()) } else { Landing::After(target.clone()) }
 }
-pub(super) struct DragPreview(String, NativePalette);
+pub(crate) struct DragPreview(String, NativePalette);
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let c = self.1.colors();
@@ -137,7 +137,7 @@ impl Render for DragPreview {
             .child(self.0.clone())
     }
 }
-pub(super) fn preview(label: String, palette: NativePalette, _: &mut Window, cx: &mut App) -> Entity<DragPreview> { cx.new(|_| DragPreview(label, palette)) }
+pub(crate) fn preview(label: String, palette: NativePalette, _: &mut Window, cx: &mut App) -> Entity<DragPreview> { cx.new(|_| DragPreview(label, palette)) }
 
 #[cfg(test)]
 mod tests {

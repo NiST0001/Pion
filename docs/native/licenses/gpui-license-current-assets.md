@@ -1,6 +1,6 @@
 # 原生当前素材与字体：静态选择记录
 
-背景重建后当前源码使用空 AssetSource 与原创程序化光潮背景；输入参考图仅供视觉参考，未保存或捆绑为产品素材；本机验证截图仅为临时证据，未调用生图或外部图片处理服务。旧几何装饰、合成 PNG 和 VT 样本的活动编译引用均已退出，历史素材原文件保源。背景绘制及当前通用元素/场景拆分复用 GPUI 内建软阴影，无新增图片、字体、依赖、背景模糊滤镜或 shader；依赖自身 shader 仍按原许可范围核查。下表保留旧快照盘点，机器可读选择见 [`native/licenses/assets-selection.json`](../../../native/licenses/assets-selection.json)，实际构件及全部依赖许可留 G7。详见 [背景重建记录](../../gpui-ui-background-reset.md)。此记录为技术盘点，非法律意见或发行批准。
+背景重建后当前源码使用空 AssetSource 与原创程序化光潮背景；输入参考图仅供视觉参考，未保存或捆绑为产品素材；本机验证截图仅为临时证据，未调用生图或外部图片处理服务。旧几何装饰、合成 PNG 和 VT 样本的活动编译引用均已退出，历史素材原文件保源。背景绘制及当前通用元素/场景拆分复用 GPUI 内建软阴影，该次背景调整未增加字体或图片；依赖自身 shader 仍按原许可范围核查。下表保留旧快照盘点，机器可读选择见 [`native/licenses/assets-selection.json`](../../../native/licenses/assets-selection.json)，实际构件及全部依赖许可留 G7。详见 [背景重建记录](../../gpui-ui-background-reset.md)。此记录为技术盘点，非法律意见或发行批准。
 
 ## 当前输入框接线补充
 
@@ -19,7 +19,8 @@
 - `native/gpui/Cargo.toml` 固定 `gpui-base 0.8.1`、`gpui-pre` / `gpui-pre-platform 0.3.10`；当前 `Cargo.lock` 未列 `gpui-component` 或 `gpui-kit-assets`。此前 P0 图中 12 张附加图及其中四张 Segoe Fluent 来源标题栏图随该旧组件/资产包退出当前锁定图。旧探针与旧图仍留历史记录；构建输入归档、传递闭包、最终文件和源码包需 G7 再核。
 - `main.rs` 选 Wayland 并显式 `.with_assets(())`；固定 GPUI `Application::with_platform` 默认也使用 `Arc::new(())`，该 `AssetSource` 的 `load` 返回 `None`、`list` 返回空。没有注册 Kit 默认资产或 `AllAssets`，无图标资源回退；这只约束 AssetSource，单独 `include_bytes!` 和依赖内嵌资源另列下表。
 - 固定缓存 `gpui-base` 源码没有 SVG、PNG、TTF/OTF 文件，检索出的 `include_str!` 是测试/文档路径。GPUI Wayland `window.rs` 设置 app_id 与可选标题并处理 compositor controls；本应用 `WindowOptions` 未指定图标，Pion 原生 Shell 使用文本与程序化几何；`visual.rs` 向 `native/ui/src/decoration.rs` 传入颜色，几何本体维护于通用库。当前原生安装和候选布局未指定项目 Electron logo/icon；打包器允许显式提供 asset，人工输入及最终安装器仍须核验。窗口装饰及系统映射实机效果待验。
-- `scripts/dev-native.mjs`、`native-launch.mjs` 和 `native-install.mjs` 允许继承 `FONTCONFIG_FILE/PATH`；它们是外部运行环境，按宿主字体数据库使用，尚无 Pion 捆绑字体或绝对临时字体路径。GPUI 的 SVG renderer 加载系统字体且可从 AssetSource 列出 `fonts/`；空 source 让后者为空。Linux 平台 `CosmicTextSystem::new("IBM Plex Sans")` 是家族名回退，使用主机系统数据库，并非文件随包。字体可用性与许可依各主机实际配置。P2 临时 Noto Color Emoji 来源及 OFL 证据见 [P2](../history/gpui-p2-ui-shell.md)，只覆盖当时隔离运行，未选作正式随包字体。
+- `scripts/dev-native.mjs`、`native-launch.mjs` 和 `native-install.mjs` 允许继承 `FONTCONFIG_FILE/PATH`；它们是外部运行环境，按宿主字体数据库使用，界面与代码字体沿用本机配置。GPUI 的 SVG renderer 加载系统字体且可从 AssetSource 列出 `fonts/`；空 source 让后者为空。Linux 平台 `CosmicTextSystem::new("IBM Plex Sans")` 是家族名回退，使用主机系统数据库，并非文件随包。字体可用性与许可依各主机实际配置。P2 临时 Noto Color Emoji 来源及 OFL 证据见 [P2](../history/gpui-p2-ui-shell.md)，只覆盖当时隔离运行。
+- 当前 GPUI 通过 [emoji.rs](../../../native/gpui/src/emoji.rs) 将 [Noto Color Emoji](../../../native/gpui/fonts/NotoColorEmoji.ttf) 及 [OFL-1.1 原文](../../../native/gpui/fonts/OFL.txt) 编入程序，设置 → 关于可展开全文。Copyright 2013 Google LLC。来自 Arch Linux `noto-fonts-emoji 1:20260924-1`，字体和许可按安装包原字节保留，摘要见选择账本。候选继续核对二进制、许可正文和清单；独立字体文件准入维持原范围。
 
 ## 旧快照实际和潜在活动输入
 

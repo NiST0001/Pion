@@ -42,6 +42,73 @@ fn finite(frame: &Frame) {
 
 #[test]
 #[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn selection_frost_keeps_model_reflection_and_hover_highlight() {
+    use crate::glass_surface::{ChatGlassSurface, GlassPose};
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: true, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    r.set_composer_visible(false);
+    r.update_media_background(9045, 1, WIDTH, HEIGHT,
+        &media_at(WIDTH, HEIGHT, |_, _| [160, 160, 160, 255])).unwrap();
+    edit(&mut r, Control::ReflectionStrength, 4.);
+    edit(&mut r, Control::ReflectionExposure, 5.);
+    let card = ChatGlassSurface { surface: slab(8., 4., 80., 56.), clip: [0., 0., VIEWPORT[0], VIEWPORT[1]] };
+    let probe = Probe::new(&r);
+    let i = at(48, 32);
+    let mut draw = |pose| {
+        r.set_posed_layout_glass(&[], &[], &[], &[], &[(card, 0.36, true)], &[(card, pose)]).unwrap();
+        probe.draw(&mut r, "settings selection reflection")
+    };
+    for pose in [GlassPose::new([0.; 2], 0., true), GlassPose::new([0.75, -0.5], 1., true)] {
+        let regular = draw(pose);
+        let choice = draw(pose.selection_card());
+        assert_eq!(regular.guide, choice.guide);
+        assert!(regular.reflected[i][0] > 0.25);
+        assert_eq!(regular.reflected, choice.reflected);
+        // The uniform backdrop isolates the moving highlight from the blur radius.
+        for (a, b) in regular.hdr.iter().zip(&choice.hdr) {
+            assert!((a[0] - b[0]).abs() < 0.002);
+        }
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn thinking_thumb_disc_stays_dim_at_high_ui_and_reflection_exposure() {
+    use crate::glass_surface::ChatGlassSurface;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
+    setup(&mut r);
+    let (w, h) = (320, 1080);
+    r.resize(w, h).unwrap();
+    let viewport = [w as f32, h as f32];
+    let face = |x, y, width, height| GlassSurface { x, y, width, height, corner_radius: 10.,
+        viewport_width: viewport[0], viewport_height: viewport[1] };
+    r.set_glass_surface(face(8., 420., 304., 240.)).unwrap();
+    let slider = ChatGlassSurface { surface: face(20., 500., 280., 80.), clip: [0., 0., viewport[0], viewport[1]] };
+    r.set_oneiron_layout_glass(&[], &[(slider, 0.36)], &[]).unwrap();
+    r.update_media_background(9046, 1, w, h, &media_at(w, h, |_, _| [0, 0, 0, 255])).unwrap();
+    for (control, value) in [(Control::EdgeWidth, 0.01), (Control::UiBrightness, 4.),
+        (Control::LightExposure, 1.5), (Control::ReflectionExposure, 5.),
+        (Control::ReflectionStrength, 4.), (Control::ReflectionRoughness, 0.06)] {
+        edit(&mut r, control, value);
+    }
+    let probe = Probe::new(&r);
+    let mut peak = |power| {
+        r.set_ui_lights(&[UiLight { id: 1 << 40, center: [160., 540.], viewport, power,
+            color: [1., 0.29, 0.05], shape: UiLightShape::Disc { radius: 2. } }]).unwrap();
+        let frame = probe.draw(&mut r, "thinking thumb: direct and reflected light");
+        frame.rgba.chunks_exact(4).map(|p| p[0]).max().unwrap()
+    };
+    let (idle, hover, previous) = (peak(0.002), peak(0.004), peak(0.075));
+    eprintln!("Thinking disc peak red: idle={idle}, hover={hover}, previous={previous}");
+    assert!(idle > 0 && idle < hover && hover < 180 && hover < previous);
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
 fn screen_topbar_upward_emission_cuts_receivers_below_without_changing_direct_geometry() {
     let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
         RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
@@ -364,9 +431,9 @@ fn screen_topbar_production_height_warm_shoulder_is_independent_of_background() 
     let half_distance_px = (crate::ui_material::corner_light_plane(
         crate::scene::GLASS_FRONT_Z, viewport[1]) - crate::scene::GLASS_FRONT_Z) * viewport[1];
     assert!((half_distance_px-120.).abs() < 0.001);
-    // Real 2px upward underline and shared production mount.
-    let lamp = UiLight::graded_segment(9044, [100., 90.], [220., 90.], viewport,
-        [1., 0.23, 0.025], 2., [1.65; 2]).unwrap().upward();
+    // Real 3px upward underline and shared production mount.
+    let lamp = UiLight::graded_segment(9044, [100., 89.5], [220., 89.5], viewport,
+        [1., 0.23, 0.025], 3., [6.60; 2]).unwrap().upward();
     let probe = Probe::new(&r);
     let index = |x: u32, y: u32| (y*width+x) as usize;
     let mut reports = Vec::new();
@@ -402,10 +469,10 @@ fn screen_topbar_production_height_warm_shoulder_is_independent_of_background() 
         // A real corner emitter, aligned to the exact same lip and width,
         // is the reference for both gains. Compare the full measured profile
         // before the tab's display highlight compression.
-        let lip = 90. - height as f32 * if actual { 0.01 } else { 0.005 };
+        let lip = 89.5 - height as f32 * if actual { 0.01 } else { 0.005 };
         let reference = UiLight { id: 9010, center: [100.,lip], viewport,
             color: lamp.color, power: lamp.power, shape: UiLightShape::MountedSegment {
-                end: [220.,lip], stroke: 2., plane_z: crate::ui_material::corner_light_plane(
+                end: [220.,lip], stroke: 3., plane_z: crate::ui_material::corner_light_plane(
                     crate::scene::GLASS_FRONT_Z, viewport[1]), clip: None } };
         r.set_ui_lights(&[reference]).unwrap();
         let corner = probe.draw(&mut r, "topbar: matched corner emitter");
@@ -429,7 +496,7 @@ fn screen_topbar_production_height_warm_shoulder_is_independent_of_background() 
                 let y = direct_top-depth; // measured actual direct footprint, not authored XY
                 if source == 0 {
                     let raw = reference_red[y as usize];
-                    let expected = raw / (1. + 8. * raw.sqrt()).powi(2);
+                    let expected = raw / (1. + 6.9 * raw.sqrt()).powi(2);
                     let measured = lit.reflected[index(160,y)][0];
                     assert!(raw > 0. && (measured - expected).abs() < expected*0.01,
                         "different corner profile {actual} {depth}px: {raw} -> {expected}, got {measured}");

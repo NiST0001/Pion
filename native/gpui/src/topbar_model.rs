@@ -3,14 +3,15 @@ use std::time::Duration;
 use pion_ui::animation::ScalarTransition;
 
 pub(super) const TABS: [TabId; 3] = [TabId::Chat, TabId::Memory, TabId::Status];
-const HOLD: Duration = Duration::from_millis(400);
+pub(crate) const HOLD: Duration = Duration::from_millis(400);
 const TITLE_FADE: Duration = Duration::from_millis(200);
-const SLOP_SQUARED: f32 = 16.0;
+pub(crate) const SLOP_SQUARED: f32 = 16.0;
 pub(super) type Order = [TabId; TABS.len()];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TabId {
     Chat,
+    Tasks,
     Memory,
     Status,
     Projects,
@@ -23,6 +24,7 @@ impl TabId {
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Chat => "chat",
+            Self::Tasks => "tasks",
             Self::Memory => "memory",
             Self::Status => "status",
             Self::Projects => "projects",
@@ -35,6 +37,7 @@ impl TabId {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Self::Chat => "对话",
+            Self::Tasks => "任务",
             Self::Memory => "记忆",
             Self::Status => "统计",
             Self::Projects => "项目",
@@ -60,11 +63,15 @@ pub(super) fn parse_order(keys: &[&str]) -> Option<Order> {
     Some(order)
 }
 
-pub(super) fn step<const N: usize>(order: [TabId; N], selected: TabId, backwards: bool) -> TabId {
-    order[(index(order, selected) + if backwards { N - 1 } else { 1 }) % N]
+pub(super) fn step(order: &[TabId], selected: TabId, backwards: bool) -> TabId {
+    let n = order.len();
+    let start = order.iter().position(|&id| id == selected).unwrap_or(if backwards { 0 } else { n - 1 });
+    order[(start + if backwards { n - 1 } else { 1 }) % n]
 }
 
-pub(super) fn shortcut<const N: usize>(order: [TabId; N], selected: TabId, key: &str, control: bool, shift: bool) -> Option<TabId> {
+pub(super) fn shortcut(order: impl AsRef<[TabId]>, selected: TabId, key: &str, control: bool, shift: bool) -> Option<TabId> {
+    let order = order.as_ref();
+    if order.is_empty() { return None; }
     match (control, shift, key.as_bytes()) {
         (false, backwards, b"tab") => Some(step(order, selected, backwards)),
         (true, false, [digit @ b'1'..=b'9']) => order.get(usize::from(digit - b'1')).copied(),
@@ -188,11 +195,8 @@ impl SelectionFade {
 }
 
 pub(super) fn reorder<const N: usize>(mut order: [TabId; N], from: usize, to: usize) -> [TabId; N] {
-    if from < to {
-        order[from..=to].rotate_left(1);
-    } else {
-        order[to..=from].rotate_right(1);
-    }
+    if from < to { order[from..=to].rotate_left(1); }
+    if from > to { order[to..=from].rotate_right(1); }
     order
 }
 

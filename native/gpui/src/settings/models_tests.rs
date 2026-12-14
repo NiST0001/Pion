@@ -1,6 +1,142 @@
 use super::*;
 use crate::agent_wire::AgentMethod;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn provider_square_click_uses_original_index_and_confirmed_state() {
+    click_filtered_card(ModelsPage::Providers);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn model_square_click_uses_exact_runtime_identity() {
+    click_filtered_card(ModelsPage::Models);
+}
+
+#[cfg(target_os = "linux")]
+fn click_filtered_card(page: ModelsPage) {
+    use gpui::{AnyWindowHandle, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, WindowOptions};
+    #[derive(Default)]
+    struct Cards(std::cell::RefCell<Vec<gpui::Bounds<Pixels>>>);
+    impl gpui::Global for Cards {}
+    gpui_platform::headless().run(move |cx| {
+        gpui_base::init(cx);
+        cx.set_global(Cards::default());
+        cx.set_global(panel_style::PanelGlass {
+            regular: |_, _| div().absolute().inset_0().into_any_element(),
+            menu: |_, _, _| None,
+            menu_item: |_, _| unreachable!(),
+            selection: |radius, _| gpui::canvas(move |bounds, _, cx| {
+                assert_eq!(radius, 15.);
+                cx.global::<Cards>().0.borrow_mut().push(bounds);
+            }, |_, _, _, _| {}).absolute().inset_0().into_any_element(),
+        });
+        let mut view = None;
+        let win = cx.open_window(WindowOptions::default(), |window, cx| {
+            let panel = cx.new(|cx| ModelsPanel::new(Rc::new(Cell::new(0)), window, cx));
+            panel.update(cx, |p, cx| {
+                let target = (page == ModelsPage::Models).then(|| crate::conversation_state::ConversationTarget {
+                    cwd: "/work".into(), session_path: None, session_id: None,
+                });
+                p.set_scope(BusinessScope { target, epoch: 1, selection: 1, active: true }, cx);
+                p.set_page(page, cx);
+                let mut s = fixture();
+                s.models[0].visible = true;
+                let mut other = s.models[0].clone();
+                other.transport = "other-api".into();
+                s.models.push(other);
+                s.providers_availability = "available".into();
+                s.providers = ["a", "b"].map(|id| Provider { id: id.into(), name: id.into(), visible: true, configured: json!("unknown") }).into();
+                p.snapshot = Some(s);
+                p.fresh = true;
+                let (input, _) = p.directory_search(window, cx).unwrap();
+                input.update(cx, |input, cx| input.set_value(if page == ModelsPage::Models { "other-api" } else { "b" }, window, cx));
+            });
+            view = Some(panel.clone());
+            cx.new(|cx| gpui_base::Root::new(panel, window, cx))
+        }).unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            cx.global::<Cards>().0.borrow_mut().clear();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let rows = cx.global::<Cards>().0.take();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].size.width, rows[0].size.height);
+            let position = rows[0].center();
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+            window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+            let panel = view.as_ref().unwrap().read(cx);
+            let args = &panel.pending.as_ref().unwrap().params["args"];
+            if page == ModelsPage::Models {
+                assert_eq!(*args, json!({"backendId":"actual-backend","provider":"exact-provider",
+                    "id":"family/model","transport":"other-api"}));
+                return;
+            }
+            assert_eq!(args["provider"], "b");
+            assert_eq!(args["providerOffset"], 1);
+            assert_eq!(args["visible"], false);
+            assert!(panel.snapshot.as_ref().unwrap().providers[1].visible);
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn model_cards_keep_exact_transport_search_and_current_identity() {
+    let mut snapshot = fixture();
+    snapshot.models[0].visible = true;
+    let mut other = snapshot.models[0].clone();
+    other.transport = "other-api".into();
+    snapshot.models.push(other);
+    let rows = model_cards::card_identities(&snapshot, "family/model");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0, "exact-provider/family/model · exact-api");
+    assert!(rows[0].1);
+    assert!(!rows[1].1);
+    assert_eq!(rows[1].2.as_ref().unwrap()["transport"], "other-api");
+    assert_eq!(rows[0].2.as_ref().unwrap()["backendId"], "actual-backend");
+    assert_eq!(model_cards::card_identities(&snapshot, "other-api").len(), 1);
+    assert_eq!(model_cards::card_identities(&snapshot, "exact-provider").len(), 2);
+    assert!(model_cards::card_identities(&snapshot, "missing").is_empty());
+}
+
+#[test]
+fn model_cards_share_catalog_runtime_identity_and_keep_cold_models_readonly() {
+    let mut snapshot = fixture();
+    snapshot.models[0].visible = true;
+    snapshot.catalog = Some(Catalog {
+        source: "fixed-sdk-builtin-and-models-json".into(),
+        models: vec![CatalogModel {
+            provider: "exact-provider".into(), id: "family/model".into(), api: "exact-api".into(),
+            name: "Display name".into(), context_window: 128000., max_tokens: 8192., reasoning: true,
+            cost: CatalogCost { input: 1., output: 2., cache_read: 0.1, cache_write: 0.2 },
+        }],
+    });
+    let rows = model_cards::card_identities(&snapshot, "display name");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].1);
+    assert!(rows[0].2.is_some());
+    snapshot.models.clear();
+    let rows = model_cards::card_identities(&snapshot, "family/model");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].2.is_none());
+    snapshot.providers.push(Provider { id: "exact-provider".into(), name: "Provider".into(), visible: false, configured: json!(true) });
+    assert!(model_cards::card_identities(&snapshot, "").is_empty());
+}
+
+#[test]
+fn submodel_choices_share_one_ordered_projection_per_snapshot() {
+    let mut s = fixture();
+    s.subagent_models = ["a", "b", "a"].map(|p| Submodel { provider: p.into(), id: "shared".into() }).into();
+    let choices = s.submodel_choices();
+    assert_eq!(choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+        ["明确继承父模型", "a/shared", "b/shared"]);
+    assert!(Rc::ptr_eq(&choices, &s.submodel_choices()));
+    assert_eq!(fixture().submodel_choices().len(), 1);
+}
+
 fn fixture() -> Snapshot {
     serde_json::from_value(json!({
         "availability":"available","backendId":"actual-backend","providers":[],

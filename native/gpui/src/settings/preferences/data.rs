@@ -1,17 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-pub(super) const THEMES: [(&str, &str, &str); 5] = [
-    (
-        "terracotta-dark",
-        "陶土深色",
-        "暖黑与柔和陶土，适合长时间专注",
-    ),
-    ("terracotta-light", "陶土浅色", "暖白纸张与低饱和层级"),
-    ("plain-dark", "深色", "近黑表面与清晰文字"),
-    ("plain-light", "浅色", "明亮中性与简洁层级"),
-    ("division-dark", "信号橙", "中性炭灰与明亮橙色重点"),
-];
+
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,11 +72,11 @@ pub(super) struct Diagnostics {
     pub session: Option<Session>,
 }
 
-pub(super) fn number(text: &str, _min: u64, _max: u64) -> Option<u64> {
+pub(super) fn number(text: &str, min: u64, max: u64) -> Option<u64> {
     if text.is_empty() || !text.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    text.parse::<u64>().ok().filter(|v| *v <= 9_007_199_254_740_991)
+    text.parse::<u64>().ok().filter(|v| (min..=max).contains(v))
 }
 
 #[cfg(test)]
@@ -125,9 +115,9 @@ mod tests {
         }
         assert_eq!(number("8", 8, 120), Some(8));
         assert_eq!(number("120", 8, 120), Some(120));
-        assert_eq!(number("121", 8, 120), Some(121));
-        assert_eq!(number("0", 8, 120), Some(0));
-        assert_eq!(THEMES.len(), 5);
+        assert_eq!(number("121", 8, 120), None);
+        assert_eq!(number("0", 8, 120), None);
+
     }
     #[test]
     fn existing_runtime_model_keeps_provider_identity() {

@@ -67,11 +67,11 @@ impl RootView {
                     }
                 })))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if !primary_activation(event) || !this.oneiron_home || this.settings_open
+                    if !primary_activation(event) || !this.dock.home() || this.settings_open
                         || !this.graphics.borrow().oneiron || !this.workbench_overlay_clear(window, cx)
                         || this.tab_input_blocked(window, cx, true) { return; }
                     if this.sidebar.update(cx, |view, cx| view.open_home_recent(&key, window, cx)) {
-                        this.oneiron_home = false;
+                        this.dock.set_home(false);
                         cx.notify();
                         window.refresh();
                     }

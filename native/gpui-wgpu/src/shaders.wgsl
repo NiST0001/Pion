@@ -589,6 +589,18 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
             quad.border_widths.right == 0.0 &&
             quad.border_widths.bottom == 0.0 &&
             unrounded) {
+        // A 10% fade spans only ~25 codes on the UNORM window. Distribute
+        // rounding between adjacent codes without modulating hue or time.
+        if (quad.background.tag == 1u && input.background_color1.a == 0.0 &&
+            globals.decode_source_srgb == 0u && background_color.a > 0.0 &&
+            all(input.background_color0.rgb == input.background_color1.rgb)) {
+            // Interleaved gradient noise. Offset the shorter shoulder's pattern
+            // so that overlapping fades don't round in lockstep.
+            let p = input.position.xy + vec2f(0.0, quad.bounds.size.x);
+            let noise = fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+            let alpha = saturate(background_color.a + (noise - 0.5) / 255.0);
+            return blend_color(vec4f(background_color.rgb, alpha), 1.0);
+        }
         return blend_color(background_color, 1.0);
     }
 

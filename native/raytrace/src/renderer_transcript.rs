@@ -199,7 +199,7 @@ impl Renderer {
 
     pub(super) fn transcript_needs_owner_frost(&self, foreground_id: u32) -> bool {
         if foreground_id == 0 { return self.transcript_needs_frost(); }
-        self.foreground_transcript_sigma() > 0.0
+        self.chat_glass.popup_forces_frost() || self.foreground_transcript_sigma() > 0.0
             || (self.oneiron_composer_active() && self.element_values(3000).background_blur > 0.0)
     }
 
@@ -389,24 +389,16 @@ impl Optics {
         encoder: &mut wgpu::CommandEncoder, crops: ReplayCrops, frost: ReplayFrost,
         replay: &mut Replay<'_>, bands: u32, composited: bool, gpu_frame: Option<&mut GpuFrame>,
     ) -> Result<(), String> {
-        let linear_input;
+        let frame = &mut self.frame;
         let source_input = if composited {
-            linear_input = device.create_buffer(&wgpu::BufferDescriptor { label: Some("composed replay Frost input"),
-                size: lens::LENS_INPUT_SIZE, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-            encoder.copy_buffer_to_buffer(&self.lens_input_uniform,0,&linear_input,0,lens::LENS_INPUT_SIZE);
-            let linear = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("linear replay marker"),
-                contents: bytemuck::bytes_of(&1u32), usage: wgpu::BufferUsages::COPY_SRC });
-            encoder.copy_buffer_to_buffer(&linear,0,&linear_input,4,4);
-            &linear_input
+            &frame.layered.as_ref().unwrap().replay_input
         } else { &self.lens_input_uniform };
         let layers = frost.layers();
-        let frame = &mut self.frame;
         let hdr = &frame.hdr_view;
         let atlas = crops.atlas().ok_or("invalid admitted replay atlas")?.drawer_capacity(frame.size.1);
         let [width, height] = atlas.size;
         let size = (width, height);
         let wallpaper = if composited { &frame.layered.as_ref().expect("layered source").composite_view } else { &frame.background_view };
-        if composited { if let Some(source) = &mut frame.transcript { source.invalidate_optics(); } }
         if frame.transcript.as_ref().is_none_or(|s| s.optics.is_none()
             || (s.crop.width(), s.crop.height()) != size || s.lights != self.ui_lights_buffer
             || s.frost.as_ref().map_or(0, lens::FrostFrame::layers) != layers) {
@@ -427,10 +419,18 @@ impl Optics {
                 }
                 _ => Some(lens::FrostFrame::new_with_replay(device, p, frame.size, &self.uniform, source_input, wallpaper, &source, layers)),
             };
-            let group = self.pipelines.lens.optical_group_with_composer(device, &self.uniform, &self.buffers,
-                wallpaper, hdr, &frame.reflected_view, &frame.guide_view,
-                &self.lens_input_uniform, &self.ui_material_buffer, &self.ui_lights_buffer, &self.ui_style_buffer,
-                &frame.frost, &source, frost.as_ref().unwrap_or(&frame.frost));
+            let group = if composited {
+                let layer = frame.layered.as_ref().unwrap();
+                self.pipelines.lens.optical_group_layered(device, &self.uniform, &self.buffers, wallpaper,
+                    hdr, &frame.reflected_view, &frame.guide_view, &layer.input, &self.ui_material_buffer,
+                    &self.ui_lights_buffer, &self.ui_style_buffer, &layer.frost, &source,
+                    frost.as_ref().unwrap_or(&layer.frost), &layer.previous_view)
+            } else {
+                self.pipelines.lens.optical_group_with_composer(device, &self.uniform, &self.buffers,
+                    wallpaper, hdr, &frame.reflected_view, &frame.guide_view,
+                    &self.lens_input_uniform, &self.ui_material_buffer, &self.ui_lights_buffer, &self.ui_style_buffer,
+                    &frame.frost, &source, frost.as_ref().unwrap_or(&frame.frost))
+            };
             frame.transcript = Some(TranscriptFrame { crop, frost, lights: self.ui_lights_buffer.clone(), optics: Some(group) });
         }
         let source = frame.transcript.as_ref().unwrap();

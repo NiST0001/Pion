@@ -94,6 +94,25 @@ fn git_auto_refresh_split_panes_retain_selection_and_retire_old_projects() {
                 reply(p, cx, "history", json!({"page":{"root":"/fixture", "revision":"f".repeat(64),
                     "head":null, "currentBranch":"main", "refs":[], "nextCursor":null, "commits":[]}}));
                 assert!(p.history.selected().is_none());
+                p.open_branch_creator("/other", cx);
+                assert!(!p.review.creating_branch);
+                p.open_branch_creator("/fixture", cx);
+                assert!(p.review.creating_branch && p.review.worktrees_open);
+                assert!(p.pending.is_none() && p.confirmation.is_none());
+            }));
+            cx.update(|cx| AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let branch = panel.read(cx).branch.clone();
+                branch.update(cx, |input, cx| input.set_value("feature/sidebar", window, cx));
+            }).unwrap());
+            cx.update(|cx| panel.update(cx, |p, cx| {
+                p.propose_worktree("createWorktree", None, None, cx);
+                let (operation, args) = p.confirmation.take().unwrap();
+                assert_eq!(operation, "createWorktree");
+                assert_eq!(args["branch"], "feature/sidebar");
+                assert_eq!(args["snapshotId"], "one");
+                assert!(p.pending.is_none());
+                let later = Instant::now() + Duration::from_secs(6);
                 p.display_invalidated(7);
                 p.refresh_visible(true, later, cx);
                 reply(p, cx, "changes", status("two"));
@@ -105,6 +124,7 @@ fn git_auto_refresh_split_panes_retain_selection_and_retire_old_projects() {
                 assert_eq!(request["args"]["path"], "src/a.rs");
                 p.set_scope(BusinessScope { target: Some(ConversationTarget::new_session("/other".into())), selection: 2, ..scope }, cx);
                 p.refresh_visible(true, later, cx);
+                assert!(!p.review.creating_branch);
                 reply(p, cx, "diff", Value::Null);
                 assert!(p.diff.is_none() && p.status.is_none() && p.history.page.is_none() && p.notice.is_none());
                 p.refresh_visible(true, later, cx);

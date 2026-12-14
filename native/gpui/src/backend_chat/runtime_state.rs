@@ -3,7 +3,7 @@ use super::{BackendChat, BackendEvent, Pending, PreDispatchRejection, Response, 
     STATE_READ_FAILED, TurnHistoryRefresh, Value, live_source, positive_idle, resume_backend};
 
 impl BackendChat {
-    pub(super) fn saved_runtime_active(&self) -> bool {
+    pub(crate) fn saved_runtime_active(&self) -> bool {
         // A pinned producer may still be in the Bridge's background pool.
         self.expected_resume_backend.is_none() && self.live.as_ref().is_some_and(|source| source.active)
     }
@@ -170,6 +170,7 @@ impl BackendChat {
         }
         let replaced = self.live.as_ref().is_none_or(|old| old.backend != source.backend);
         let changed = replaced || self.live.as_ref().is_some_and(|old| old.revision != source.revision);
+        if replaced || self.streaming == Some(false) { self.last_reply_at = None; }
         if replaced { self.runtime_status = None; self.invalidate_idle(); }
         else if let Some(old) = &self.live { source.active = old.active; }
         self.live = Some(source);
@@ -474,6 +475,21 @@ mod tests {
 
     fn push(sequence: u64, channel: &str, value: Value) -> OwnerEvent {
         OwnerEvent::Domain(Incoming::Event { connection_epoch: 1, sequence, channel: channel.into(), value })
+    }
+
+    #[test]
+    fn switch_hint_keeps_the_confirmed_picker_and_meter_until_state_arrives() {
+        let (mut chat, mut sample, wire) = with_metrics();
+        let model = chat.status_model().unwrap().to_owned();
+        let usage = chat.occupancy();
+        sample["liveState"]["revision"] = json!(3);
+        sample["nativeControls"]["mode"] = json!("plan");
+        sample["subagentsEnabled"] = json!(true);
+        chat.handle_event(push(3, "pion:agent-state", sample));
+        assert_eq!(chat.status_model(), Some(model.as_str()));
+        assert_eq!(chat.status_thinking(), Some("off"));
+        assert_eq!(chat.occupancy(), usage);
+        assert_eq!(wire.borrow_mut().pop_front().unwrap().0, Method::State);
     }
 
     #[test]

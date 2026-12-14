@@ -81,7 +81,7 @@ impl VideoSource {
 impl Drop for VideoSource {
     fn drop(&mut self) {
         if let Err(error) = self.finish_blocking() {
-            eprintln!("[pion-native] {error}; video owner retained");
+            eprintln!("[oneiron-native] {error}; video owner retained");
             // The worker has joined. Keep its actual process/pipe holder
             // alive on an unknown close without blocking the dropping thread.
             std::mem::forget(self.shared.clone());
