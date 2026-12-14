@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, rename } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
 import { dirname, resolve } from 'node:path'
 import type { TokenUsage } from '../shared/operations'
 
@@ -36,7 +37,7 @@ export interface LedgerDocument {
   sessions: LedgerSession[]
 }
 export class UsageLedgerError extends Error {
-  constructor(readonly code: 'collection-failed', readonly cause?: unknown) {
+  constructor(readonly code: 'collection-failed' | 'ledger-locked', readonly cause?: unknown) {
     super('Usage ledger unavailable')
   }
 }
@@ -45,7 +46,6 @@ const ledgerError = (error: unknown): UsageLedgerError =>
   error instanceof UsageLedgerError ? error : new UsageLedgerError('collection-failed', error)
 
 type Handle = Awaited<ReturnType<typeof open>>
-type Snapshot = { dev: bigint; ino: bigint }
 type LedgerFile = { data: LedgerDocument; [field: string]: unknown }
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const hash = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
@@ -119,7 +119,6 @@ export async function checkDirectories(snapshots: Awaited<ReturnType<typeof dire
 
 /** A short exclusive transaction, not an Electron-profile/PID/age-based lock. */
 export class UsageLedgerStore {
-  private retryRelease?: () => Promise<void>
   private readonly path: string
   constructor(path: string) { this.path = resolve(path) }
 
@@ -155,6 +154,13 @@ export class UsageLedgerStore {
     return envelope as LedgerFile
   }
 
+  /** Atomic rename publishes complete documents. This read never takes or releases a writer's lock. */
+  async readPublished(): Promise<LedgerDocument> {
+    const { data } = await this.load()
+    if (!data.revision) throw new UsageLedgerError('collection-failed')
+    return data
+  }
+
   private async save(envelope: LedgerFile, verify?: () => Promise<void>): Promise<void> {
     validate(envelope.data)
     const content = JSON.stringify(envelope) + '\n'
@@ -168,27 +174,24 @@ export class UsageLedgerStore {
   }
 
   async transaction<T>(change: (data: LedgerDocument) => Promise<{ value: T; dirty: boolean }>, verify?: (value: T) => Promise<void>, durable = false): Promise<{ data: LedgerDocument; value: T }> {
-    try { await this.retryRelease?.() } catch (error) {
-      throw ledgerError(error)
-    }
-    const parent = dirname(this.path)
-    try {
-      await mkdir(parent, { recursive: true, mode: 0o700 })
-    } catch (error) {
-      throw ledgerError(error)
-    }
     const lockPath = `${this.path}.lock`
-    let lock: Handle | undefined
-    let lockSnapshot: Snapshot | undefined
+    let lock: DatabaseSync | undefined
     let result: { data: LedgerDocument; value: T } | undefined
     let failure: unknown
     try {
-      // EEXIST is a hard refusal. Never probe a PID or delete another process's lock.
-      lock = await open(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600)
-      lockSnapshot = await lock.stat({ bigint: true })
-      const ownedLock = lock
-      lock = undefined
-      await this.settleFileClose(ownedLock)
+      await mkdir(dirname(this.path), { recursive: true, mode: 0o700 })
+      // Reuse only the old empty regular file. Never unlink the carrier: competing
+      // processes must lock the same inode, even after an unclean shutdown.
+      const carrier = await lstat(lockPath, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (carrier && (!carrier.isFile() || carrier.size !== 0n)) throw new UsageLedgerError('collection-failed')
+      lock = new DatabaseSync(lockPath, { timeout: 0 })
+      // SQLite supplies the OS writer lock only. No schema, data or COMMIT.
+      try { lock.exec('BEGIN IMMEDIATE') } catch (error) {
+        if ((error as { errcode?: number }).errcode === 5) throw new UsageLedgerError('ledger-locked', error)
+        throw error
+      }
       const envelope = await this.load()
       const { data } = envelope
       const changeResult = await change(data)
@@ -204,33 +207,7 @@ export class UsageLedgerStore {
     } catch (error) {
       failure = error
     } finally {
-      if (lock) {
-        try { await this.settleFileClose(lock) } catch (error) { failure = error }
-      }
-      if (lockSnapshot) {
-        const snapshot = lockSnapshot
-        const release = async (retry = false) => {
-          try {
-            const current = await lstat(lockPath, { bigint: true })
-            if (!current.isFile() || current.dev !== snapshot.dev || current.ino !== snapshot.ino) {
-              if (retry) return
-              throw new UsageLedgerError('collection-failed')
-            }
-            // Only this settled transaction's exact lock may be released.
-            await unlink(lockPath)
-          } catch (error) {
-            if (!retry || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-          }
-        }
-        try { await release() } catch (error) {
-          let pending: Promise<void> | undefined
-          this.retryRelease = () => pending ??= release(true).then(
-            () => { this.retryRelease = undefined },
-            error => { pending = undefined; throw error }
-          )
-          failure = error
-        }
-      }
+      try { lock?.close() } catch (error) { failure = error }
     }
     if (!result) throw ledgerError(failure)
     if (failure) console.warn('[oneiron] usage ledger transaction published; durability/cleanup failed:', failure)

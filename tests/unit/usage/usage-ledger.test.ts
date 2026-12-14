@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -462,11 +463,32 @@ describe('durable local usage ledger', () => {
     expect(sourceReads).toBe(1)
   })
 
+  it('filters the published ledger for display while locked and resumes collection on explicit refresh', async () => {
+    const f = await fixture()
+    const path = await f.file('root', [header('root'), assistant('first')])
+    const prior = await f.ledger.getOverview()
+    const published = await fs.readFile(f.ledgerPath, 'utf8')
+    await fs.appendFile(path, jsonl([assistant('second', 20, 'first')]))
+    const lock = `${f.ledgerPath}.lock`
+    const writer = new DatabaseSync(lock)
+    const reader = new UsageLedger(f)
+    try {
+      writer.exec('BEGIN IMMEDIATE')
+      await expect(reader.getDisplayOverview({ date: '2026-06-01' })).resolves.toMatchObject({
+        revision: prior.revision, totals: prior.totals, period: { date: '2026-06-01' }, warnings: ['ledger-locked']
+      })
+      expect((await reader.getDisplayOverview({ year: '2025' })).records).toBe(0)
+      expect(await fs.readFile(f.ledgerPath, 'utf8')).toBe(published)
+    } finally { writer.close() }
+    expect((await reader.getDisplayOverview()).totals.total).toBe(30)
+  })
+
   it('refuses an existing foreign lock and damaged ledgers without resetting or cleaning them', async () => {
     const f = await fixture()
     const lock = `${f.ledgerPath}.lock`
     await fs.writeFile(lock, 'foreign-lock')
     await expect(f.ledger.getOverview()).rejects.toThrow('Usage ledger unavailable')
+    await expect(f.ledger.getDisplayOverview()).rejects.toThrow('Usage ledger unavailable')
     expect(await fs.readFile(lock, 'utf8')).toBe('foreign-lock')
     await fs.unlink(lock)
     await fs.writeFile(f.ledgerPath, '{damaged private ledger}')
@@ -487,6 +509,22 @@ describe('durable local usage ledger', () => {
     const value = await f.ledger.getOverview()
     expect(value).toMatchObject({ revision: 2, records: 2, totals: { total: 30 } })
     expect((await fs.readdir(f.dir)).some(name => name.startsWith('ledger.json.tmp-'))).toBe(true)
+  })
+
+  it('separates a missing historical source from a new scan failure and clears a recovered source', async () => {
+    const f = await fixture()
+    await f.file('healthy', [header('healthy'), assistant('first')])
+    const missing = join(f.root, 'bucket', 'later.jsonl')
+    await expect(f.ledger.captureSession(missing)).rejects.toThrow()
+    const refresh = await f.ledger.getDisplayOverview()
+    expect(refresh).toMatchObject({ records: 1, warnings: ['incomplete-history'],
+      coverage: { unverifiedSources: 1, unavailableSessions: 0, collectedSessions: 1 } })
+    await fs.writeFile(missing, '{invalid}\n')
+    const partial = await f.ledger.getDisplayOverview()
+    expect(partial.coverage.unavailableSessions).toBe(1)
+    expect(partial.coverage.unverifiedSources).toBeUndefined()
+    await fs.writeFile(missing, jsonl([header('later'), assistant('second')]))
+    expect(await f.ledger.getDisplayOverview()).toMatchObject({ records: 2, warnings: [] })
   })
 
   it('records source read failures as partial without fabricating empty totals', async () => {
@@ -778,7 +816,7 @@ describe('durable local usage ledger', () => {
       return handle
     })
     await expect(f.ledger.captureSession(path)).rejects.toThrow('Usage ledger unavailable')
-    await expect(fs.stat(`${f.ledgerPath}.lock`)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await fs.stat(`${f.ledgerPath}.lock`)).size).toBe(0)
     await expect(f.ledger.flush()).rejects.toThrow('Usage ledger unavailable')
     const first = f.ledger.getOverview()
     expect(f.ledger.getOverview()).toBe(first)

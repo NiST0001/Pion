@@ -4,6 +4,7 @@ use super::{
     paint::{Surface, artwork},
 };
 use crate::{
+    controls::appearance::Section,
     controls::slider::{Edit, Rail, SliderInput, drag_value},
     p4_models::panel_style as style,
     theme::{NativePalette, SIGNAL_ORANGE},
@@ -60,7 +61,7 @@ impl Render for Preview {
                         .right(px(14.))
                         .flex()
                         .justify_between()
-                        .text_size(px(13.))
+                        .text_size(px(16.))
                         .text_color(rgb(0xdad8da))
                         .child(format!("0{}  {}", stage as usize + 1, stage.title()))
                         .child(format!("{:.2} s", stage.duration(config))),
@@ -70,6 +71,7 @@ impl Render for Preview {
 }
 
 pub(crate) struct Editor {
+    section: Section,
     draft: Config,
     saved: Config,
     stage: Stage,
@@ -97,6 +99,7 @@ impl Editor {
             contrast: false,
         });
         Self {
+            section: Section::new(false),
             draft: config,
             saved: config,
             stage: Stage::Gather,
@@ -139,7 +142,7 @@ impl Editor {
         self.preview.update(cx, |preview, cx| {
             preview.config = self.draft;
             preview.single = self.single;
-            preview.running = self.enabled && !self.paused;
+            preview.running = self.enabled && self.section.open() && !self.paused;
             preview.contrast = self.palette == NativePalette::Contrast;
             if restart {
                 preview.player = Player::new(if self.single { self.stage } else { Stage::Gather });
@@ -207,10 +210,10 @@ impl Editor {
         let p = self.palette;
         let enabled = self.enabled && available;
         let b = button(id.clone(), title.to_owned(), p)
-            .h(px(34.))
+            .h(px(38.))
             .min_w_0()
             .px(px(12.))
-            .text_size(px(15.))
+            .text_size(px(17.))
             .disabled(!enabled)
             .selected(selected)
             .when(selected, |b| {
@@ -228,6 +231,23 @@ impl Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let summary = match (self.draft == self.saved, self.saved.enabled) {
+            (false, _) => "有未保存的更改",
+            (true, true) => "已开启",
+            (true, false) => "已关闭",
+        };
+        let body = self.section.visible().then(|| self.controls(window, cx));
+        self.section.render("appearance-opening", "启动动画", summary.into(), self.enabled, self.palette, body,
+            |view, _, cx| {
+                view.section.toggle(cx);
+                if !view.section.open() { view.slide(SliderInput::Cancel, cx); }
+                view.update_preview(false, cx);
+            }, window, cx)
+    }
+}
+
+impl Editor {
+    fn controls(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let p = self.palette;
         let contrast = p == NativePalette::Contrast;
         let motion = !contrast && !cx.reduce_motion();
@@ -239,7 +259,7 @@ impl Render for Editor {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("启动动画"))
+            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("播放与预览"))
             .child(self.chip(
                 "opening-enabled",
                 if self.draft.enabled { "启动时播放 · 开" } else { "启动时播放 · 关" },
@@ -310,17 +330,17 @@ impl Render for Editor {
                     cx,
                 )
                 .accessibility_label(format!("{}，{summary}", step.title()))
-                .w(px(108.))
+                .w(px(116.))
                 .flex_grow(1.)
-                .h(px(62.))
+                .h(px(68.))
                 .flex_col()
                 .gap_1()
                 .rounded(px(14.))
                 .px_1()
-                .text_size(px(17.))
+                .text_size(px(19.))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(15.))
                         .text_color(rgb(if selected { p.selection_ink() } else { p.colors().muted }))
                         .child(summary),
                 );
@@ -375,7 +395,7 @@ impl Render for Editor {
                 }, window, cx);
             let readout = if duration { format!("{value:.2} s") }
                 else { format!("{value:.2}×   ·   实际 {:.2} s", stage.duration(self.draft)) };
-            speed = speed.child(div().flex().justify_between().flex_wrap().text_size(px(16.))
+            speed = speed.child(div().flex().justify_between().flex_wrap().text_size(px(18.))
                 .child(format!("{}{label}", stage.title()))
                 .child(div().text_color(rgb(p.selection_ink())).font_weight(FontWeight::SEMIBOLD).child(readout)))
                 .child(div().id(id).px(px(8.)).w_full().child(bar));
@@ -445,6 +465,8 @@ fn preview_and_speed_rail_follow_the_edited_stage() {
             .update(cx, |_, window, cx| {
                 editor.update(cx, |view, cx| {
                     view.sync(true, NativePalette::default(), cx);
+                    assert!(!view.preview.read(cx).running);
+                    view.section.reveal();
                     view.play(Some(Stage::Hold), cx);
                 });
                 window.refresh();

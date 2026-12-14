@@ -3,7 +3,7 @@ use super::*;
 use crate::controls::ember::Pixel;
 #[cfg(test)]
 use crate::controls::content_glass;
-use std::f32::consts::TAU;
+use pion_ui::effects::motion::{Cycle, bump};
 
 pub(super) const FULL_HEADER: f32 = 68.;
 
@@ -55,34 +55,54 @@ fn scan(phase: f32, col: i32, half: i32) -> f32 {
     tail.max(core)
 }
 
-// Fixed nodes: temporal envelopes change the height of each lobe, never its x.
 const SCAN_POWER: f32 = 4.8;
 const VOICE_POWER: f32 = 2.2;
 
-fn speech(x: f32, t: f32) -> f32 {
-    let beat = TAU * 2.55 * t + 0.72 * (TAU * 0.65 * t).sin();
-    let stress = 0.66 + 0.34 * beat.cos();
-    let phrase = 0.80 + 0.20 * (TAU * 0.45 * t).cos();
-    let accent = (TAU * 1.35 * t + 2. * (x * 7.).cos()).sin();
-    // Narrow the shoulders without moving the nodes or changing the beat.
-    let lobe = (TAU * 2. * x).sin();
-    lobe.powi(3) * (0.75 + 0.25 * accent) * stress * phrase * (1. - x.powi(4))
+// A broad voice moves through two smaller, outward travelling ripples. The
+// envelopes trade space, so the sum stays in the grip without clipping peaks.
+fn speech(seconds: f64, density: f32) -> impl Fn(f32) -> (f32, f32) {
+    let phase = |period| Cycle { period, phase: 0. }.angle(seconds);
+    let center = 0.18 * phase(3.7).sin() + 0.06 * phase(1.43).sin();
+    let width = 0.57 + 0.09 * phase(1.91).sin();
+    let strength = 0.82 + 0.13 * phase(0.51).sin() + 0.05 * phase(0.31).cos();
+    let balance = 0.18 * phase(1.21).cos();
+    let pitch = 14.5 + 1.5 * phase(2.21).sin();
+    let beat = phase(0.70) + 0.55 * phase(0.94).sin();
+    let echo = phase(0.46);
+    move |u| {
+        let x = u * density;
+        let main = strength * bump(u - center, width);
+        let (gain, ripple) = if u < 0. {
+            (0.43 + balance, (24. * x + echo).sin())
+        } else {
+            (0.43 - balance, (26. * x - echo).cos())
+        };
+        let wing = (1. - main) * gain * bump(u.abs() - 0.5, 0.5);
+        let y = main * ((pitch + 2. * u) * x - beat).sin() + wing * ripple;
+        // Keep a faint orange thread through the zero crossings. Only the
+        // strongest crests and troughs reach the warm, bright core.
+        (y, 0.08 + 0.52 * (main + wing) + 0.40 * y.abs())
+    }
 }
 
 impl Indicator {
     fn line(self, bounds: Bounds<Pixels>, forced: bool) -> impl Iterator<Item = (gpui::Point<Pixels>, f32, f32)> {
         let center = bounds.center();
         let pitch = 3.;
-        let half = ((bounds.size.width.as_f32() / pitch - 1.) * 0.5).floor() as i32;
-        let depth = ((bounds.size.height.as_f32() - pitch) * 0.5).max(0.);
+        let width = bounds.size.width.as_f32();
+        let half = ((width / pitch - 1.) * 0.5).floor() as i32;
+        let depth = ((bounds.size.height.as_f32() - pitch) * 0.5).max(0.).min(width / 16.);
         let phase = (self.seconds / 2.1).rem_euclid(2.) as f32;
-        let t = self.seconds.rem_euclid(20.) as f32;
+        // Fewer oscillations on a short grip keep adjacent dots together.
+        let wave = (!forced && self.voice > 0.).then(|| speech(self.seconds, (width / 288.).clamp(0.55, 1.)));
         (-half..=half).map(move |col| {
             let u = col as f32 / half.max(1) as f32;
-            let y = if forced || self.voice == 0. { 0. } else { speech(u, t) * self.voice * depth };
+            let (sample, heat) = wave.as_ref().map_or((0., 0.), |wave| wave(u));
+            let y = sample * self.voice * depth;
             let pos = point(center.x + px(col as f32 * pitch), center.y + px(y));
             let light = if self.busy && !forced {
-                (1. - self.voice) * scan(phase, col, half) * SCAN_POWER + self.voice * VOICE_POWER
+                (1. - self.voice) * scan(phase, col, half) * SCAN_POWER
+                    + self.voice * VOICE_POWER * heat
             } else { 0. };
             (pos, u, light)
         })
@@ -93,10 +113,13 @@ impl Indicator {
             self.line(bounds, forced).map(|(center, u, light)| {
                 let side = if forced && !self.busy { 1. } else { 2. };
                 let base = (0.26 + 0.16 * gain) * (1. - 0.55 * u.powi(8));
-                let lit = (light / VOICE_POWER).min(1.);
                 let color = if forced { rgb(0xffffff) } else {
-                    let core = rgb(crate::theme::SIGNAL_ORANGE).blend(rgb(0xffdf9c).alpha((light - VOICE_POWER).max(0.) / (SCAN_POWER - VOICE_POWER)));
-                    rgb(0xf5f5f5).blend(core.alpha(lit)).opacity(base + (0.72 - base) * lit)
+                    let charge = (light / VOICE_POWER).min(1.);
+                    let lit = self.voice.max(charge);
+                    let highlight = ((light - VOICE_POWER) / (SCAN_POWER - VOICE_POWER)).max(self.voice * charge.powi(3));
+                    let core = rgb(crate::theme::SIGNAL_ORANGE).blend(rgb(0xffdf9c).alpha(highlight));
+                    let opacity = 0.72 + self.voice * (0.60 * charge - 0.36);
+                    rgb(0xf5f5f5).blend(core.alpha(lit)).opacity(base + (opacity - base) * lit)
                 };
                 Pixel::measure(window, center, side, color, light)
             }).collect::<Vec<_>>()
@@ -107,23 +130,50 @@ impl Indicator {
 }
 
 #[test]
+fn speech_gathers_into_moving_accents_with_soft_edges() {
+    let mut loudest = 0_f32;
+    let mut quietest = 1_f32;
+    let mut crossings = std::collections::BTreeSet::new();
+    for frame in 0..=240 {
+        let t = frame as f64 / 60.;
+        let wave = speech(t, 1.);
+        let next = speech(t + 0.001, 1.);
+        let mut previous = 0_f32;
+        let mut peak = 0_f32;
+        let mut count = 0;
+        for i in -52..=52 {
+            let x = i as f32 / 52.;
+            let (y, heat) = wave(x);
+            let (later, glow) = next(x);
+            assert!(y.abs() <= 1. && (0.08..=1.).contains(&heat));
+            assert!((later - y).abs() < 0.025 && (glow - heat).abs() < 0.025);
+            if x.abs() == 1. { assert_eq!((y, heat), (0., 0.08)); }
+            if y * previous < 0. { count += 1; }
+            peak = peak.max(y.abs());
+            previous = y;
+        }
+        crossings.insert(count);
+        loudest = loudest.max(peak);
+        quietest = quietest.min(peak);
+    }
+    assert!(loudest > 0.9 && quietest < 0.7 && crossings.len() > 2);
+}
+
+#[test]
 fn speech_keeps_one_pixel_per_column_and_stays_inside_the_grip() {
-    assert!(speech(0.0625, 0.) < 0.5 * speech(0.125, 0.));
-    for header in [FULL_HEADER, HEADER_HEIGHT, COMPACT_HEADER_HEIGHT] {
+    for (width, header) in [(320., FULL_HEADER), (160., FULL_HEADER), (320., HEADER_HEIGHT), (96., COMPACT_HEADER_HEIGHT)] {
         let height = height(header);
-        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(320.), px(height)));
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(width), px(height)));
         for i in 0..100 {
             let indicator = Indicator { busy: true, height, seconds: i as f64 / 25., voice: 1. };
-            let line: Vec<_> = indicator.line(bounds, false).map(|(p, u, power)| {
-                assert_eq!(power, VOICE_POWER);
-                assert!(speech(u, 0.) * speech(u, indicator.seconds as f32) >= 0.);
+            let line: Vec<_> = indicator.line(bounds, false).map(|(p, _, power)| {
+                assert!(power > 0. && power <= VOICE_POWER);
                 p
             }).collect();
-            assert_eq!(line.len(), 105);
-            assert!(line.windows(2).all(|p| p[1].x - p[0].x == px(3.)));
+            if width == 320. { assert_eq!(line.len(), 105); }
+            assert!(line.windows(2).all(|p| p[1].x - p[0].x == px(3.) && (p[1].y - p[0].y).abs() < px(5.)));
             assert!(line.iter().all(|p| p.y >= px(1.) && p.y <= px(height - 1.)));
-            assert!(line.iter().any(|p| p.y < bounds.center().y));
-            assert!(line.iter().any(|p| p.y > bounds.center().y));
+            assert!(indicator.line(bounds, true).all(|(p, _, power)| p.y == bounds.center().y && power == 0.));
         }
     }
 }
@@ -171,7 +221,9 @@ fn run_pixels_register_local_lights_only_when_enabled() {
                 let lights = &frame.borrow().lights;
                 if enabled && voice == 1. {
                     assert_eq!(lights.len(), 105);
-                    assert!(lights.iter().all(|lamp| lamp.power == VOICE_POWER));
+                    assert!(lights.iter().all(|lamp| lamp.power > 0. && lamp.power <= VOICE_POWER));
+                    assert!(lights[0].power < VOICE_POWER * 0.1);
+                    assert!(lights.iter().any(|lamp| lamp.power > 10. * lights[0].power));
                 } else if enabled {
                     assert!((1..=11).contains(&lights.len()), "{lights:?}");
                     assert!(lights.iter().all(|lamp| (lamp.center[0] - 160.).abs() <= 30. && lamp.power > 0.));

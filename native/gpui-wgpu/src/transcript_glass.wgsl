@@ -26,7 +26,7 @@ fn fs_glass(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(position.xy);
     let owner = textureLoad(guide, pixel, 0).w;
     // The three base-five digits carry independent 2x2 coverage counts.
-    // Never remove sharp ink using another source's coverage.
+    // Composer (1) and Sidebar (8) use the Lower digit in disjoint crops.
     let packed = u32(round(256.0 * fract(owner)));
     var divisor = 1u;
     if params.source_band == 2u { divisor = 5u; }

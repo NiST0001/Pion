@@ -19,6 +19,9 @@ export interface NativeP5PluginsPorts {
   resourcesChanged?: () => void | Promise<void>
 }
 interface Collection { id: string; items: PluginCatalogItem[] }
+interface Catalog extends Collection {
+  selection?: { query: string; filter: string; installed: NativePluginCollectionState; items: PluginCatalogItem[] }
+}
 function error(code: string): Error { return new Error(`plugins.${code}`) }
 
 // Optional installed-page identity is accepted here while older callers retain
@@ -39,7 +42,7 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
   let retired = false
   let scope: NativePluginScope | null = ports.scope
     ? { kind: 'agent-user', id: ports.scope.id, label: ports.scope.label } : null
-  let catalog: Collection | null = null
+  let catalog: Catalog | null = null
   let installed: Collection | null = null
   let installedSources = new Set<string>()
   let catalogState: NativePluginCollectionState = { state: 'unloaded', id: null, total: 0, stale: false }
@@ -155,12 +158,18 @@ export function createNativeP5PluginsDomain(ports: NativeP5PluginsPorts): Native
       if (!catalog) return summary()
       if (a.snapshotId !== null && a.snapshotId !== catalog.id) throw error('stale-snapshot')
       const query = a.query.toLocaleLowerCase()
+      if (!query && a.filter === 'all') return page('catalog', catalog, catalog.items, a.offset, a.limit)
+      const { selection } = catalog
+      if (selection && selection.installed === installedState && selection.query === query && selection.filter === a.filter) {
+        return page('catalog', catalog, selection.items, a.offset, a.limit)
+      }
       const items = catalog.items.filter(item => {
         const badge = installedState.state === 'ready' && installed ? installedSources.has(item.source) : null
         return (!query || `${item.name} ${item.description} ${item.source}`.toLocaleLowerCase().includes(query))
           && (a.filter === 'all' || a.filter === 'installed' && badge === true || a.filter === 'not-installed' && badge === false
             || item.type.split(/[\s,]+/).includes(a.filter))
       })
+      catalog.selection = { query, filter: a.filter, installed: installedState, items }
       return page('catalog', catalog, items, a.offset, a.limit)
     }
     if (operation === 'installed') {

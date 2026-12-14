@@ -1,5 +1,5 @@
 //! Oneiron mark: sample the six folded petals once, then keep one tile per grid cell.
-//! Curves and lettering match the original artwork in art/pixel-lily/lily.js.
+//! Curves and lettering are self-contained; tests pin the approved tile positions and colors.
 use super::{FIRE, GOLD, ORANGE, WHITE, mix, random};
 
 const SILVER: [u32; 14] = [

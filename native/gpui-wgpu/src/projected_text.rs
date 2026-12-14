@@ -4,6 +4,7 @@ use gpui::{Bounds, Pixels, ScaledPixels, Hsla, Quad, Window, TransformationMatri
 use std::borrow::Cow;
 
 const OPEN: f32 = 0.458713;
+pub(crate) const PANEL: f32 = 0.558713;
 const CLOSE: f32 = 0.958713;
 const TOOLTIP: f32 = 0.895132;
 
@@ -21,7 +22,20 @@ pub fn paint_tooltip_cover(window: &mut Window, bounds: Bounds<Pixels>) {
 /// than deriving them from the pixel-snapped marker edges.
 pub fn paint_projected_text(window: &mut Window, source: Bounds<Pixels>, target: Bounds<Pixels>,
     paint: impl FnOnce(&mut Window)) {
-    let [open, close] = markers(source, target, window.scale_factor());
+    paint_span(window, source, target, OPEN, paint);
+}
+
+/// A mounted panel moves its caret, selection, focus contours and colour
+/// glyphs as well as ordinary label ink. Hit boxes stay in the original tree.
+pub fn paint_projected_panel(window: &mut Window, source: Bounds<Pixels>, target: Bounds<Pixels>,
+    paint: impl FnOnce(&mut Window)) {
+    paint_span(window, source, target, PANEL, paint);
+}
+
+fn paint_span(window: &mut Window, source: Bounds<Pixels>, target: Bounds<Pixels>, kind: f32,
+    paint: impl FnOnce(&mut Window)) {
+    let [mut open, close] = markers(source, target, window.scale_factor());
+    open.border_color.h = kind;
     window.paint_layer(open.bounds, |w| w.paint_quad(open));
     paint(window);
     window.paint_layer(close.bounds, |w| w.paint_quad(close));
@@ -39,7 +53,9 @@ pub(crate) fn markers(source: Bounds<Pixels>, target: Bounds<Pixels>, scale: f32
     [marker(OPEN, sx, sy), marker(CLOSE, tx, ty)]
 }
 
+#[derive(Clone)]
 struct Span {
+    panel: bool,
     start: u32,
     end: u32,
     area: Bounds<ScaledPixels>,
@@ -58,17 +74,22 @@ impl Projections {
                 cover = Some((q.order, q.bounds.intersect(&q.content_mask.bounds)));
             }
             let a = q.border_color;
-            if a.h != OPEN || a.a != 0. { continue; }
+            if (a.h != OPEN && a.h != PANEL) || a.a != 0. { continue; }
             let Some(end) = quads[i+1..].iter().find(|e| e.border_color.h == CLOSE
                 && e.border_color.a == 0. && e.bounds == q.bounds && e.content_mask == q.content_mask)
                 else { continue; };
             let b = end.border_color;
             spans.push(Span {
+                panel: a.h == PANEL,
                 start: q.order, end: end.order, area: q.bounds, clip: q.content_mask.bounds,
                 matrix: TransformationMatrix { rotation_scale: [[a.s, 0.], [0., a.l]], translation: [b.s, b.l] },
             });
         }
         Self(spans, cover)
+    }
+
+    pub(crate) fn panels(&self) -> Self {
+        Self(self.0.iter().filter(|span| span.panel).cloned().collect(), None)
     }
 
     pub(crate) fn for_replay(mut self) -> Self {
@@ -179,14 +200,14 @@ mod tests {
         let from = rect(20., 10., 120., 38.);
         let to = rect(17., 5., 119., 38.25);
         let clip = rect(0., 18., 240., 84.).scale(scale);
-        let [a, b] = markers(from, to, scale);
+        let [mut a, b] = markers(from, to, scale);
         let marker = |p: gpui::PaintQuad, order| Quad {
             order, border_style: p.border_style, bounds: p.bounds.scale(scale),
             background: p.background, content_mask: gpui::ContentMask { bounds: clip },
             border_color: p.border_color, corner_radii: p.corner_radii.scale(scale),
             border_widths: Default::default(),
         };
-        let projections = Projections::read(&[marker(a, 1), marker(b, 3)]);
+        let projections = Projections::read(&[marker(a.clone(), 1), marker(b.clone(), 3)]);
         let label = rect(32., 18., 95., 22.).scale(scale);
         let (face, masked) = projections.geometry(2, from.scale(scale), label);
         for (a, b) in [(face.left(), to.scale(scale).left()), (face.right(), to.scale(scale).right()),
@@ -195,6 +216,11 @@ mod tests {
         }
         assert_eq!(projections.geometry(2, label, clip).1, clip);
         assert_eq!(projections.geometry(4, label, clip), (label, clip));
+        assert_eq!(projections.panels().geometry(2, label, clip), (label, clip));
+        a.border_color.h = PANEL;
+        let panels = Projections::read(&[marker(a, 1), marker(b, 3)]).panels();
+        assert_eq!(panels.geometry(2, label, clip), projections.geometry(2, label, clip));
+        assert_eq!(panels.geometry(4, label, clip), (label, clip));
         assert_eq!(Projections::read(&[]).geometry(2, label, clip), (label, clip));
     }
 }

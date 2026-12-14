@@ -1,9 +1,87 @@
-//! The active editor owns the list; only an individual preview or removal confirmation is modal.
+//! The active editor owns the list. Preview opens a dialog; removal edits the current draft.
 use super::*;
 use crate::{controls::StatusHint, media_dialog::MediaDialogAction as Action, p4_models::panel_style, theme::NativePalette};
 use gpui::{ClickEvent, MouseDownEvent};
 
 pub(super) const HEIGHT: f32 = 60.;
+
+/// Project the two strokes once, before both the optical and foreground draws.
+fn remove_mark(gain: f32, ink: gpui::Rgba) -> impl IntoElement {
+    const STROKE: f32 = 1.9;
+    canvas(move |bounds, window, _| {
+        let face = panel_style::projected_icon(bounds);
+        let c = face.center();
+        let (dx, dy) = (face.size.width * 0.3, face.size.height * 0.3);
+        let arms = [dy, -dy].map(|y| (point(c.x - dx, c.y - y), point(c.x + dx, c.y + y)));
+        if gain > 0. {
+            for (a, b) in arms {
+                crate::controls::content_glass::light(window, a, Some(b), STROKE, gain * 1.25, [1., 0.012, 0.006]);
+            }
+        }
+        arms
+    }, move |_, arms, window, _| {
+        let red = rgb(0xff392d);
+        let stroke = |width, color: gpui::Rgba, window: &mut Window| {
+            let mut path = gpui::PathBuilder::stroke(px(width));
+            for (a, b) in arms {
+                path.move_to(a);
+                path.line_to(b);
+            }
+            if let Ok(path) = path.build() { window.paint_path(path, color); }
+        };
+        if gain > 0. {
+            stroke(6., red.opacity(0.12 * gain), window);
+            stroke(3.8, red.opacity(0.30 * gain), window);
+        }
+        stroke(STROKE, ink.blend(red.opacity(gain)), window);
+    }).size(px(20.)).flex_none()
+}
+
+#[cfg(test)]
+#[test]
+fn remove_strokes_share_the_lifted_face_and_retire_with_lighting() {
+    use crate::controls::content_glass;
+    use gpui::{AnyWindowHandle, Render, WindowOptions};
+    use pion_raytrace_lab::ui_material::UiLightShape;
+    struct Chip(content_glass::Frame);
+    impl Render for Chip {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let remove = Button::new("remove").w(px(26.)).h(px(44.)).child(remove_mark(1., rgb(0xffffff)));
+            let chip = div().relative().w(px(80.)).h(px(52.)).flex().items_center().justify_end().pr(px(4.))
+                .child(content_glass::floating(13., 1., true)).child(remove);
+            content_glass::collect(div().p(px(32.)).child(panel_style::Projected(chip).with_images()), self.0.clone(), true)
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        let frame = content_glass::Frame::default();
+        let win = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Chip(frame.clone()))).unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            frame.borrow_mut().lighting = true;
+            window.refresh();
+            window.draw(cx).clear(cx);
+            {
+                let snapshot = frame.borrow();
+                let face = snapshot.surfaces[0].0.surface;
+                assert!(snapshot.poses[0].1.lifted());
+                assert_eq!(snapshot.lights.len(), 2);
+                for (i, lamp) in snapshot.lights.iter().enumerate() {
+                    let UiLightShape::Segment { end, stroke } = lamp.shape else { panic!("expected an arm") };
+                    assert!(end[0] > lamp.center[0] && stroke < 3.);
+                    assert_eq!(end[1] > lamp.center[1], i == 0);
+                    // The 26 px remove slot is flush with the right padding of the 80 px chip.
+                    let x = face.x + face.width * (63. / 80.);
+                    assert!((lamp.center[0] + end[0] - 2. * x).abs() < 0.001);
+                    assert!((lamp.center[1] + end[1] - 2. * face.y - face.height).abs() < 0.001);
+                }
+            }
+            frame.borrow_mut().lighting = false;
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert!(frame.borrow().lights.is_empty());
+        }).unwrap();
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
 
 #[derive(Clone)]
 pub(crate) struct MediaClick {
@@ -77,8 +155,10 @@ impl MainView {
                 let event = MediaClick { selection: selection.unwrap_or_default(), version, action };
                 let button = Button::new(key.clone()).disabled(!enabled).accessibility_label(tip.clone())
                     .tooltip(move |_, cx| cx.new(|_| StatusHint(tip.clone(), forced)).into())
-                    .h(px(44.)).w(px(if kind == "preview" { 46. } else { 26. })).flex_none().rounded(px(8.)).text_size(px(20.))
-                    .focus_visible(|s| s.underline()).when(enabled, |b| b.cursor_pointer())
+                    .h(px(44.)).w(px(if kind == "preview" { 46. } else { 26. })).flex_none().rounded(px(8.))
+                    .focus_visible(|s| s.border_1().border_color(rgb(0xffffff)))
+                    .when(enabled && (forced || cx.reduce_motion()), |b| b.hover(|s| s.border_1().border_color(rgb(0xffffff))))
+                    .when(enabled, |b| b.cursor_pointer())
                     .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, _| {
                         window.prevent_default(); // Keep the text selection and IME owner.
                         if e.click_count != 2 { this.media_click = None; }
@@ -105,18 +185,16 @@ impl MainView {
                 let ink = rgb(if forced { 0xffffff } else { 0xe6ded5 });
                 chip = if kind == "remove" {
                     let (button, gain) = panel_style::feedback(button, key, epoch, enabled, palette, window, cx);
-                    chip.child(button.relative().text_color(ink.blend(rgb(0xff3020).opacity(gain)))
-                        .when(gain > 0., |b| b.child(gpui::canvas(move |bounds, window, _| {
-                            let center = panel_style::projected_icon(bounds).center();
-                            crate::controls::content_glass::light(window, center, None, 12., gain * 1.8, [1., 0.012, 0.006]);
-                        }, |_, _, _, _| {}).absolute().inset_0().size_full())).child("×"))
+                    chip.child(button.child(remove_mark(gain, ink)))
                 } else if let Some(thumbnail) = image.clone() {
-                    chip.child(button.child(gpui::img(thumbnail).size(px(40.)).rounded(px(7.)).object_fit(gpui::ObjectFit::Contain)))
+                    // Leave the 46 × 44 hit slot in place. The crop fills the chip up to a 2 px inset.
+                    chip.child(button.relative().child(gpui::img(thumbnail).absolute().left(px(-1.)).top(px(-2.))
+                        .size(px(48.)).rounded(px(10.)).object_fit(gpui::ObjectFit::Cover)))
                 } else {
-                    chip.child(button.text_color(ink).child(if i < media.attachments.len() { "▧" } else { "▤" }))
+                    chip.child(button.text_size(px(28.)).text_color(ink).child(if i < media.attachments.len() { "▧" } else { "▤" }))
                 };
             }
-            strip = strip.child(panel_style::Projected(chip));
+            strip = strip.child(panel_style::Projected(chip).with_images());
         }
         let (listener, witness) = crate::controls::wheel_boundary(self.chat.history_scroll_handoff());
         Some(div().relative().w_full().flex_none().child(listener).child(strip).child(witness))

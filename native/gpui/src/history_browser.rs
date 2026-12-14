@@ -22,7 +22,7 @@ use complete::{CompleteCache, CompleteTransfer, ContextPreview};
 #[doc(hidden)]
 pub use complete::{ContextIndexRead, EarlyHistoryIndex};
 const LIMIT: u64 = 80;
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryTarget { pub cwd: String, pub session_path: String, pub session_id: String }

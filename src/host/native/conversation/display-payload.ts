@@ -1,11 +1,12 @@
+import { objectRecord } from './object-record'
 import { isAbsolute } from 'node:path'
 import { ASSISTANT_ERROR, historyAssistantErrors, LIVE_ASSISTANT_ERROR } from './assistant-error'
 import { NATIVE_FILE_CHANGE } from '../../../shared/desktop-protocol/native-file-change'
-import { NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
+import { NATIVE_TOOL_INPUT, NATIVE_TOOL_OUTPUT, NATIVE_TOOL_SUMMARY } from '../../../shared/desktop-protocol/native-tool-summary'
 import { IPC_EVENTS } from '../../../shared/ipc'
 import { NATIVE_THINKING_SUMMARY, type NativeThinkingSummary } from '../../../shared/desktop-protocol/native-thinking-summary'
 import { snapshotThinkingSummary } from '../../../shared/responses-display-summary'
-import { historyToolSummaries, liveToolSummary } from './tool-summary'
+import { liveToolSummary } from './tool-summary'
 import { fileChangeForToolResult, isFileChangeHistoryPage } from './history-file-changes'
 import { currentHistoryImages, encodedHistoryPages } from './history-transfer'
 import type { historyToolSummary } from './tool-summary'
@@ -73,7 +74,6 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
   const conflictPayload = successfulMethod === 'business.git.readConflict' && page?.domain === 'git'
     && page.operation === 'readConflict' && objectRecord(page.payload) ? page.payload : undefined
   const history = historyRow || page && isFileChangeHistoryPage(page)
-  const summaries = page && history ? historyToolSummaries(page) : undefined
   const liveEvent = objectRecord(value) && value.kind === 'event' && value.channel === IPC_EVENTS.AgentEvent
     && objectRecord(value.value) ? value.value : undefined
   const thinking = new Map<object, NativeThinkingSummary>()
@@ -179,7 +179,7 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
         || (raw.type === 'message_update' && key === 'assistantMessageEvent'
           && objectRecord(item) && item.type === 'error')
         || key === NATIVE_FILE_CHANGE || key === NATIVE_USER_IMAGES || key === NATIVE_TOOL_SUMMARY || key === NATIVE_TOOL_OUTPUT
-        || key === NATIVE_TOOL_IMAGES || key === NATIVE_THINKING_SUMMARY
+        || key === NATIVE_TOOL_IMAGES || key === NATIVE_TOOL_INPUT || key === NATIVE_THINKING_SUMMARY
         || (message || raw.type === 'text') && privateReasoningKeys.has(key)
         || key === '_pionTurnInputId' && (raw.role === 'user' || raw.role === 'assistant')) continue
       // New cost metadata has one public scalar; older token-only wire shapes
@@ -201,8 +201,10 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
     if (change) {
       output[NATIVE_FILE_CHANGE] = change
     }
-    const summary = raw.role === 'toolResult' ? raw === historyRow?.row.message ? historyRow.summary : summaries?.get(raw) : undefined
-    const live = raw === liveEvent && raw.type === 'tool_execution_end' ? liveToolSummary(raw) : undefined
+    const summary = raw.role === 'toolResult' && raw === historyRow?.row.message ? historyRow.summary : undefined
+    const live = raw === liveEvent ? liveToolSummary(raw) : undefined
+    const inputReceipt = historyRow && raw.type === 'toolCall' ? raw[NATIVE_TOOL_INPUT] : live?.input
+    if (inputReceipt) output[NATIVE_TOOL_INPUT] = inputReceipt
     const text = summary?.text ?? live?.text
     const toolOutput = (summary && successfulMethod === 'session.history.page' ? summary.output : live?.output)
     if (text !== undefined && (!summary || raw.toolName === undefined)) {
@@ -221,8 +223,6 @@ function projectDisplay(value: unknown, successfulMethod?: NativeDisplaySuccessM
   return { output: visit(value) }
 }
 
-const objectRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value)
 
 const messageId = (value: Record<string, unknown>, scope: Record<string, unknown>) =>
   typeof value._pionLiveMessageId === 'string' && value._pionLiveMessageId.startsWith(`${scope.backendId}:`)

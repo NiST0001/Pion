@@ -33,7 +33,7 @@ impl ComposerView {
         if self.model_search.is_some() || self.editor.has_preedit(window, cx) { return; }
         let label = match opening.kind {
             ModelSearchKind::Model => "搜索模型（提供商、ID 或名称）",
-            ModelSearchKind::Thinking => "拖动滑条，或聚焦后用方向键选择强度",
+            ModelSearchKind::Thinking => "拖动滑条，或用方向键调整思考等级",
         };
         let forced = self.forced_colors;
         let query = panel.read(cx).model_query(opening).to_owned();
@@ -362,13 +362,19 @@ impl MainView {
         let escape = stroke.key == "escape" && !mods.shift;
         let grid = opening.kind == ModelSearchKind::Model && !mods.shift &&
             (matches!(stroke.key.as_str(), "up" | "down" | "left" | "right") || in_search && stroke.key == "enter");
-        if !escape && !grid && stroke.key != "tab" { return false; }
+        let thinking = opening.kind == ModelSearchKind::Thinking && in_search && !mods.shift
+            && matches!(stroke.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end");
+        if !escape && !grid && !thinking && stroke.key != "tab" { return false; }
         if self.navigation_blocked(window, cx, !event.is_held) {
             // Leave the active IME its default and suppress workspace navigation.
             cx.stop_propagation();
             return true;
         }
-        if grid {
+        if thinking {
+            if !event.is_held && !self.composer.read(cx).search_draining() && let Some(panel) = &self.backend_panel {
+                panel.update(cx, |panel, cx| panel.thinking_key(opening, &stroke.key, window, cx));
+            }
+        } else if grid {
             // Keep typing in the search editor; a Tab-focused Button still
             // owns its native Enter down/up pair.
             if !(event.is_held && stroke.key == "enter") && !self.composer.read(cx).search_draining()

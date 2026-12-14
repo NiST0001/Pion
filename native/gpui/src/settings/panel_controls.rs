@@ -20,7 +20,7 @@ pub(super) fn button(
             b.border_1().border_color(rgb(c.border))
         })
         .text_color(rgb(c.text))
-        .text_size(px(12.))
+        .text_size(px(16.))
         .focus_visible(move |style| style.border_1().border_color(rgb(c.accent)).underline())
         .child(label)
 }

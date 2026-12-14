@@ -1,6 +1,9 @@
 # dependencies
 node_modules/
 
+# Local design originals and media previews
+/art/
+
 # build output
 out/
 dist/

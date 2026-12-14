@@ -52,15 +52,6 @@ export interface NativeP4SessionsPorts {
   listDestinations?(assertCurrent: () => void): Promise<readonly { cwd: string; title?: string }[]>
   captureWorktree?(cwd: string, assertCurrent: () => void): Promise<() => void>
 }
-const fileResults = new WeakSet<object>()
-/** Selected file outcomes may cross a retired selection as facts only.
- * Registry still requires the original live connection owner. */
-export function retireNativeSessionFileResult(payload: unknown): boolean {
-  if (!payload || typeof payload !== 'object' || !fileResults.has(payload)) return false
-  const receipt = payload as NativeP4SessionMutationReceipt
-  receipt.displayCurrent = false
-  return true
-}
 function preMutationRejected(operation: NativeP4SessionMutation, intent: NativeP4SessionMutationArgs, warning: string): NativeP4SessionMutationReceipt {
   return { operation, phase: 'pre-mutation-rejected', selectionEpoch: intent.selectionEpoch,
     selectionIntent: intent.selectionIntent, displayCurrent: true, warning }
@@ -87,9 +78,10 @@ function scopedChange(change: SessionOrganizationChange, organization: SessionOr
     && !organization.folders.some(folder => folder.id === change.id && folder.cwd === cwd)) throw new Error('Unknown scoped folder')
   if (change.type === 'setSession') {
     const row = rows.find(item => item.path === change.path)
-    const restoreMissing = !row && change.archived === false && !('folderId' in change) && !('title' in change)
+    const archivedMetadata = !row && (change.archived === false || ('archiveFolderId' in change && change.archived === undefined))
+      && !('folderId' in change) && !('title' in change)
       && organization.sessions.some(item => item.cwd === cwd && item.path === change.path && item.archived === true)
-    if (!restoreMissing && (!row || row.temporary || row.deleting)) throw new Error('Unknown or unavailable scoped session path')
+    if (!archivedMetadata && (!row || row.temporary || row.deleting)) throw new Error('Unknown or unavailable scoped session path')
   }
   if (change.type === 'reorderItems') {
     const expected = new Set(orderedSessionOrganizationItems(organization, cwd, change.parentId, rows.map(row => row.path)).map(sessionOrganizationItemKey))
@@ -219,9 +211,6 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
           try { ports.source.record(receipt) } catch {
             // Keep accepted facts even if their display journal has retired.
             receipt.displayCurrent = false
-          }
-          if ((operation === 'copy' || operation === 'fork') && receipt.phase === 'accepted' && !receipt.partial && receipt.effect) {
-            fileResults.add(receipt)
           }
           return receipt
         }

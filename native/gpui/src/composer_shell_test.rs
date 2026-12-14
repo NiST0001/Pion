@@ -86,14 +86,18 @@ fn with_backend_composer(test: impl FnOnce(&Entity<MainView>, &mut Window, &mut 
 }
 
 fn with_composer_options(options: WindowOptions, test: impl FnOnce(&Entity<MainView>, &mut Window, &mut App) + 'static) {
-    gpui_platform::headless().run(|cx| {
+    with_composer_page(options, true, test);
+}
+
+fn with_composer_page(options: WindowOptions, backend: bool, test: impl FnOnce(&Entity<MainView>, &mut Window, &mut App) + 'static) {
+    gpui_platform::headless().run(move |cx| {
         gpui_base::init(cx);
         let mut main = None;
         let win = cx.open_window(options, |window, cx| {
             let view = cx.new(|cx| MainView::new(window, cx, Default::default(), Default::default(), Picker::default(), false, Default::default()));
             view.update(cx, |view, cx| {
                 view.headless_picker_input = Some(true);
-                view.enable_backend_composer(window, cx);
+                if backend { view.enable_backend_composer(window, cx); }
             });
             main = Some(view.clone());
             let root = cx.new(|_| Page(view));
@@ -219,6 +223,33 @@ fn tab_queues_editor_text_and_enter_still_steers_while_ime_keeps_tab() {
         press("tab", window, cx);
     });
     assert_eq!(*sends.borrow(), vec![(true, "下一条".to_owned()), (false, "下一条".to_owned())]);
+}
+
+#[test]
+fn first_character_composition_and_commit_keep_the_same_oneiron_editor() {
+    with_backend_composer(|main, window, cx| {
+        let route = "session:ime";
+        main.update(cx, |v, cx| {
+            v.set_chat_context(false, route, CHAT_TAB, window, cx);
+            v.set_oneiron(true, false, window, cx);
+            v.set_backend_composer_admission(route, BackendComposerAdmission::StopAndSend, cx);
+        });
+        let composer = main.read(cx).composer.clone();
+        let input = composer.read(cx).editor.input.clone();
+        input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            state.replace_and_mark_text_in_range(None, "zi", None, window, cx);
+            assert!(state.marked_text_range(window, cx).is_some());
+        });
+        window.draw(cx).clear(cx);
+        input.update(cx, |state, cx| {
+            state.replace_text_in_range(None, "字", window, cx);
+            assert!(state.marked_text_range(window, cx).is_none());
+            assert_eq!(state.value().as_str(), "字");
+        });
+        window.draw(cx).clear(cx);
+        assert_eq!(composer.read(cx).editor.input, input);
+    });
 }
 
 #[test]
@@ -956,7 +987,7 @@ fn pending_thinking_projection_keeps_the_drawer_and_parked_draft_through_blur_an
                         (WorkspaceAction::Model(7, ModelAction::Choose(1)), "high".into())],
                 }), cx);
                 panel.set_thinking_scale(Some(ThinkingScale { token: 7, snapshot: "runtime".into(),
-                    levels: vec![(0, "off".into()), (1, "high".into())], current, desired }), cx);
+                    levels: vec![(0, "off".into()), (1, "high".into())], current, desired, confirmed: None }), cx);
             });
             publish(Some(0), None, cx);
             main.update(cx, |view, cx| {
@@ -1121,6 +1152,49 @@ fn model_search_keeps_ime_keys_local_and_admits_navigation_after_unmark() {
             }).unwrap();
         }
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn request_stack_floats_over_real_history_and_leaves_the_editor_in_place() {
+    use crate::backend_interactions::InteractionPanel;
+    use serde_json::json;
+    with_composer_page(WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1150.), px(800.))))),
+        ..Default::default()
+    }, false, |main, window, cx| {
+        let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+        main.update(cx, |view, cx| {
+            view.set_chat_context(false, "10:/demo/pion/demo/sessions/welcome", CHAT_TAB, window, cx);
+            view.set_oneiron(true, false, window, cx);
+            view.set_backend_panel(panel.clone(), cx);
+        });
+        let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(cx); };
+        draw(window, cx);
+        let bounds = main.read(cx).bounds.clone();
+        let face = main.read(cx).requests.face.clone();
+        let editor = bounds.borrow().unwrap().bounds;
+        panel.update(cx, |p, cx| {
+            p.set_scope("/demo".into(), Some("/demo/chat".into()), 1, 1, true, cx);
+            p.update_permissions(1, &json!([{"id":"p","cwd":"/demo","sessionPath":"/demo/chat",
+                "toolName":"read","summary":"读取文件","detail":"src/lib.rs"}]), cx);
+            p.update_questions(1, &json!([{"id":"q","cwd":"/demo","sessionPath":"/demo/chat",
+                "method":"select","title":"AI 提问","message":"选择一个方案","options":["甲","乙","丙"]}]), cx);
+        });
+        draw(window, cx);
+        let stack = face.get().expect("one measured panel for both request types").surface;
+        assert_eq!(stack.width, oneiron::REQUEST_WIDTH);
+        assert!(stack.height > 220. && stack.height <= 460., "{stack:?}");
+        assert_eq!(px(stack.y + stack.height), editor.top() - px(8.));
+        assert_eq!(bounds.borrow().unwrap().bounds, editor);
+        let scroll = main.update(cx, |view, _| view.chat.sample_history_scroll());
+        assert_eq!(scroll.bounds().bottom(), editor.bottom());
+        let chat = main.read(cx).chat_frame.clone();
+        assert!(chat.borrow().glass.iter().any(|row| row.surface.y < stack.y + stack.height
+            && row.surface.y + row.surface.height > stack.y), "message ink remains behind the requests");
+        panel.update(cx, |p, cx| p.set_scope("/other".into(), Some("/other/chat".into()), 1, 2, true, cx));
+        draw(window, cx);
+        assert!(face.get().is_none());
     });
 }
 

@@ -104,6 +104,17 @@ function end(h: Awaited<ReturnType<typeof fixture>>, message = assistant()) {
 }
 
 describe('AgentBridge notification payloads', () => {
+  it('coalesces native run changes into a payload-free wakeup', async () => {
+    const { active, background, send } = await fixture(true)
+    active.run()
+    background.run()
+    const wakeups = () => send.mock.calls.filter(([channel]) => channel === IPC_EVENTS.AgentRunTelemetry)
+    vi.advanceTimersByTime(159)
+    expect(wakeups()).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(wakeups()).toEqual([[IPC_EVENTS.AgentRunTelemetry]])
+  })
+
   it('uses the background backend cache and the current root run, without querying SDK state', async () => {
     const h = await fixture()
     h.background.start()
@@ -261,7 +272,7 @@ describe('AgentBridge notification payloads', () => {
     expect(JSON.stringify(h.completed.mock.calls)).not.toMatch(/raw provider|secret/)
   })
 
-  it.each(['backend', 'cwd', 'path', 'session', 'missing-start', 'clock-back', 'full-tools'])('omits unknown or mismatched run details (%s)', async (mode) => {
+  it.each(['backend', 'cwd', 'path', 'session', 'missing-start', 'clock-back'])('omits unknown or mismatched run details (%s)', async (mode) => {
     const h = await fixture()
     const run = h.background.start()
     h.store.update(run.id, current => {
@@ -270,17 +281,25 @@ describe('AgentBridge notification payloads', () => {
       if (mode === 'path') current.sessionPath = '/other.jsonl'
       if (mode === 'session') current.sessionId = 'other'
       if (mode === 'missing-start') current.agentStartedAt = undefined
-      if (mode === 'full-tools') current.tools = Array.from({ length: 80 }, (_, index) =>
-        ({ toolCallId: String(index), name: 'read', state: 'completed', startedAt: 10_000 }))
     })
     if (mode === 'clock-back') vi.setSystemTime(9_000)
     end(h)
     const notice = h.completed.mock.calls[0][0]
-    if (mode === 'full-tools') expect(notice.durationMs).toBe(0)
-    else expect(notice.durationMs).toBeUndefined()
+    expect(notice.durationMs).toBeUndefined()
     if (mode === 'clock-back') expect(notice.toolCount).toBe(0)
     else expect(notice.toolCount).toBeUndefined()
     if (['backend', 'cwd', 'path', 'session'].includes(mode)) expect(notice.summary).toBeUndefined()
+  })
+
+  it.each([80, 121])('reports all %i recorded tool calls after the old window was removed', async count => {
+    const h = await fixture()
+    const run = h.background.start()
+    h.store.update(run.id, current => {
+      current.tools = Array.from({ length: count }, (_, index) =>
+        ({ toolCallId: String(index), name: 'read', state: 'completed', startedAt: 10_000 }))
+    })
+    end(h)
+    expect(h.completed.mock.calls[0][0]).toMatchObject({ durationMs: 0, toolCount: count })
   })
 
   it.each(['epoch', 'client', 'path', 'name'])('rejects stale cached session names (%s)', async (mode) => {

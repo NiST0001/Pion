@@ -4,10 +4,11 @@ use std::rc::Rc;
 use gpui::{AnyElement, Context, FocusHandle, Role, UniformListScrollHandle, ScrollStrategy, Window, uniform_list, div, prelude::*, px, rgb};
 use gpui_base::{Popup, Select, actions::{Cancel, SelectDown, SelectUp}};
 
-use super::{panel_feedback, raised};
+use super::{PanelGlass, Projected, feedback, raised};
 use crate::theme::NativePalette;
 
-const RADIUS: f32 = 8.;
+const RADIUS: f32 = 10.;
+const MENU_RADIUS: f32 = 15.;
 
 pub struct PickerChoice<V> {
     pub label: String,
@@ -122,19 +123,23 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
             cx.notify();
         }));
         let trigger_id = gpui::ElementId::from((id, 0usize));
-        let trigger = div().id(trigger_id.clone()).px_3().py_2().rounded(px(RADIUS))
-            .when(contrast, |d| d.bg(rgb(c.surface)).border_1().border_color(rgb(c.border)))
-            .text_size(px(14.)).line_height(px(20.)).font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(rgb(if enabled { c.text } else { c.muted }))
-            .child(format!("{title}  {}", if open { "▴" } else { "▾" }));
-        let trigger = super::card_feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
-            enabled, RADIUS, palette, window, cx)
+        let trigger = div().id(trigger_id.clone()).px_3().py_2().min_w_0().max_w_full()
+            .when(contrast, |d| d.border_1().border_color(rgb(c.border)))
+            .text_size(px(18.)).line_height(px(24.)).font_weight(gpui::FontWeight::MEDIUM);
+        let (trigger, gain) = feedback(trigger, trigger_id, Rc::as_ptr(&self.generation) as usize as u64,
+            enabled, palette, window, cx);
+        let ink = rgb(if enabled { c.text } else { c.muted }).blend(rgb(c.accent).opacity(gain));
+        let trigger = raised(trigger, palette, c.surface, RADIUS, cx).text_color(ink)
+            .when(enabled, |d| d.cursor_pointer())
             .when(focused || open, |d| d.underline().text_color(rgb(c.accent)))
+            .flex().items_center().gap_2()
+            .child(div().min_w_0().truncate().child(title.clone()))
+            .child(if open { "▴" } else { "▾" })
             .on_click({
                 let change_open = change_open.clone();
                 move |_, window, cx| change_open(&!open, window, cx)
             });
-        let mut popup = Popup::new(id, trigger);
+        let mut popup = Popup::new(id, trigger).offset(px(5.));
         let mut select = Select::new(id).open(open).disabled(!enabled).focus_handle(focus)
             .accessibility_label(title)
             .on_open_change(move |open, window, cx| change_open(&open, window, cx));
@@ -151,7 +156,14 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                     }
                 }
             }));
-            let menu = raised(div().id((gpui::ElementId::from(id), "menu")).role(Role::ListBox).p_1(), palette, c.panel, RADIUS, cx);
+            let glass = cx.try_global::<PanelGlass>().filter(|_| !contrast)
+                .and_then(|factory| (factory.picker)(window, cx, MENU_RADIUS));
+            let option = glass.as_ref().map(|g| g.option.clone());
+            let menu = div().id((gpui::ElementId::from(id), "menu")).role(Role::ListBox)
+                .relative().p(px(6.)).rounded(px(MENU_RADIUS)).on_scroll(|_, _, cx| cx.stop_propagation())
+                .when(glass.is_none(), |d| d.bg(rgb(c.panel)))
+                .when(contrast, |d| d.border_1().border_color(rgb(c.border)))
+                .children(glass.map(|g| g.plate));
             let confirm = activate.clone();
             let highlighted = self.highlighted;
             let grouped = choices.iter().take(2).any(|choice| group(&choice.value).is_some());
@@ -162,18 +174,20 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                     let key = gpui::ElementId::from((id, index + 2));
                     let selected = highlighted == index;
                     let row = div().id(key.clone()).role(Role::ListBoxOption).aria_selected(selected).aria_label(choice.label.clone())
-                        .h(px(if grouped { 50. } else { 34. })).px_3().flex().flex_col().justify_center().rounded(px(5.))
-                        .text_size(px(14.)).line_height(px(20.)).text_color(rgb(if selected { palette.selection_ink() } else { c.text }));
+                        .relative().size_full().px_3().flex().flex_col().justify_center().rounded(px(RADIUS)).cursor_pointer()
+                        .text_size(px(17.)).line_height(px(22.)).text_color(rgb(if selected { palette.selection_ink() } else { c.text }))
+                        .when(selected, |d| d.underline());
                     let activate = activate.clone();
-                    panel_feedback(row, key, incarnation, enabled, selected, palette, window, cx)
-                        .when_some(heading, |row, heading| row.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(heading.to_owned())))
+                    let (row, lift) = feedback(row, key, incarnation, enabled, palette, window, cx);
+                    let row = Projected(row.children(option.as_ref().map(|glass| glass(RADIUS, lift))))
+                        .when_some(heading, |row, heading| row.child(div().truncate().text_size(px(15.)).text_color(rgb(c.muted)).child(heading.to_owned())))
                         .child(div().truncate().child(choice.label.clone()))
-                        .on_click(move |_, window, cx| activate(&Some(index), window, cx))
+                        .on_click(move |_, window, cx| activate(&Some(index), window, cx));
+                    div().w_full().h(px(if grouped { 50. } else { 40. })).py(px(2.)).child(row)
                 }).collect()
             }).with_sizing_behavior(gpui::ListSizingBehavior::Infer)
-                .track_scroll(&self.scroll).max_h(px(220.)).rounded(px(RADIUS))
-                .when(grouped, |list| list.w((window.viewport_size().width - px(48.)).clamp(px(1.), px(420.))))
-                .when(contrast, |d| d.border_1().border_color(rgb(c.border)));
+                .track_scroll(&self.scroll).max_h(px(240.)).rounded(px(RADIUS))
+                .w((window.viewport_size().width - px(48.)).clamp(px(1.), px(if grouped { 420. } else { 256. })));
             popup = popup.content(menu.child(rows));
             select = select.on_confirm(move |window, cx| confirm(&None, window, cx));
         }
@@ -188,7 +202,7 @@ impl<K: Copy + PartialEq + 'static> PanelPicker<K> {
                 }
             }
         }));
-        div().on_action({
+        div().min_w_0().max_w_full().on_action({
             let navigate = navigate.clone();
             move |_: &SelectDown, window, cx| navigate(&Direction::Down, window, cx)
         }).on_action(move |_: &SelectUp, window, cx| navigate(&Direction::Up, window, cx))

@@ -471,11 +471,12 @@ describe('fixed native history transfer over session.history.page', () => {
     f.snapshot.contextEntries = f.snapshot.branch.slice(1)
     const first = await f.first(null, null, target, undefined, true)
     const entries = display(first).value.page.entries
-    expect(entries[0]!.message.content).toEqual([{ type: 'toolCall', id: 'read-id', name: 'read' }])
+    expect(entries[0]!.message.content).toEqual([{ type: 'toolCall', id: 'read-id', name: 'read',
+      _pionToolInput: { version: 1, path: 'note.txt' } }])
     expect(entries[1]!.message).toMatchObject({ role: 'toolResult', toolCallId: 'read-id', toolName: 'read', isError: false, content: [],
       [NATIVE_TOOL_SUMMARY]: '输出已省略（1 段文本）', [NATIVE_TOOL_OUTPUT]: { version: 1, text: 'safe preview', omitted: false } })
     expect(entries.slice(2).every(entry => !entry.message)).toBe(true)
-    expect(JSON.stringify(entries)).not.toMatch(/private |userEntryId|note\.txt|_pionFileChange|_pionToolImages/)
+    expect(JSON.stringify(entries)).not.toMatch(/private |userEntryId|arguments|_pionFileChange|_pionToolImages/)
     expect(jpeg).not.toHaveBeenCalled()
     const wide = { ...assistant, message: { ...assistant.message, content: [...assistant.message.content as unknown[],
       ...Array.from({ length: 4 }, () => ({ type: 'text', text: '\u0001'.repeat(64 * 1024) }))] } }

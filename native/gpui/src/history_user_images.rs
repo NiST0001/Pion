@@ -4,7 +4,7 @@ use serde_json::Value;
 use crate::private_preview::{MediaPreview, Thumbnail};
 
 pub(crate) const FIELD: &str = "_pionUserImages";
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 
 #[derive(Debug)]
 pub struct ProjectedUserImage {

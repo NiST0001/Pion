@@ -4,7 +4,8 @@ use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Number, Value};
 
 pub const FRAME_BYTES: usize = 1024 * 1024;
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+/// Largest integer represented exactly by both the native wire and JavaScript.
+pub const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 const HELLO: &str = r#"{"kind":"desktop-hello","bootstrap":1,"versions":[{"major":1,"minor":0,"supported":["control","agent"],"required":["control","agent"]}]}"#;
 pub type WireResult<T> = Result<T, &'static str>;
 

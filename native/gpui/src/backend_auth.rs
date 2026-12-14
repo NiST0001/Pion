@@ -226,7 +226,7 @@ impl BackendAuth {
 
     pub fn controls(&self) -> Option<Controls> {
         if !self.visible || self.token == u64::MAX { return None; }
-        let mut text = "提供商认证 · 全局".to_owned();
+        let mut text = String::new();
         let mut actions = Vec::new();
         let mut add = |action, label: String| actions.push((self.token, action, label));
         add(AuthAction::Close, "关闭".into());
@@ -295,14 +295,15 @@ impl BackendAuth {
                         let start = self.provider_page;
                         text.push_str(&format!("\n提供商 {}–{} / {total}", if total == 0 { 0 } else { start + 1 }, (start + PAGE).min(total)));
                         if s.open_url_availability != "available" { text.push_str("\n认证地址将显示供手动复制。"); }
+                        // Login/logout share one provider heading. The typed action carries the method.
                         for (i, provider) in s.providers.iter().enumerate().skip(start).take(PAGE) {
                             if provider.oauth_interactive {
-                                add(AuthAction::Login(i, LoginAuthType::OAuth), format!("OAuth 登录 {}", provider.id));
+                                add(AuthAction::Login(i, LoginAuthType::OAuth), provider.id.clone());
                             }
                             if provider.api_key_interactive {
-                                add(AuthAction::Login(i, LoginAuthType::ApiKey), format!("API Key 登录 {}", provider.id));
+                                add(AuthAction::Login(i, LoginAuthType::ApiKey), provider.id.clone());
                             }
-                            add(AuthAction::Logout(i), format!("登出 {}", provider.id));
+                            add(AuthAction::Logout(i), provider.id.clone());
                         }
                         page_controls(start, total, &mut add);
                     } else {
@@ -890,6 +891,9 @@ mod tests {
             {"id":"oauth-only","oauthInteractive":true,"apiKeyInteractive":false}
         ]);
         event(&mut auth, 7, idle.clone());
+        let rows = auth.controls().unwrap().1;
+        assert_eq!(rows.iter().filter(|(_, action, name)| matches!(action, AuthAction::Login(0, _) | AuthAction::Logout(0))
+            && name == "both").count(), 3);
         assert!(offered(&auth, AuthAction::Login(0, LoginAuthType::OAuth)));
         assert!(offered(&auth, AuthAction::Login(0, LoginAuthType::ApiKey)));
         assert!(offered(&auth, AuthAction::Login(1, LoginAuthType::ApiKey)));
@@ -937,7 +941,7 @@ mod tests {
         event(&mut auth, 7, text_state(1, CHALLENGE, false));
         let first = auth.text.clone().unwrap();
         let ticket = preload(&mut auth, Request::Read, json!({}));
-        assert_eq!(auth.controls().unwrap().0, "提供商认证 · 全局");
+        assert!(auth.controls().unwrap().0.is_empty());
         assert!(!offered(&auth, AuthAction::Refresh));
         assert_eq!(auth.text.as_ref(), Some(&first));
         assert_eq!(auth.submit_text_with(&first, String::new(), |_, _| Ok(())), Ok(()));

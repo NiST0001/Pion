@@ -6,7 +6,14 @@ use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
     p4_models::panel_style::{self, PanelPicker, PickerChoice, PickerView}, theme::NativePalette};
 
-const CARD_RADIUS: f32 = 8.;
+#[path = "usage/charts.rs"]
+pub mod charts;
+#[path = "usage/daily.rs"]
+mod daily;
+#[path = "usage/rankings.rs"]
+mod rankings;
+
+use charts::Metric;
 
 /// Shared admission rule: usage is connection-scoped, independent of selection.
 pub fn global_scope(scope: BusinessScope) -> BusinessScope {
@@ -20,8 +27,10 @@ enum Picker { Year, Month, Date, StartDay, Provider, Model }
 type Choice = PickerChoice<Value>;
 pub struct UsagePanel {
     state: BusinessPanelState, palette: NativePalette, snapshot: Option<Rc<Value>>,
+    checked_at: Option<String>,
     query: Value, background: Option<bool>, error: Option<&'static str>, preference_available: bool,
-    queued_refresh: bool, flight: Option<(u64, Option<Value>, bool)>, pages: [usize; 3], scrolls: [ScrollHandle; 3],
+    queued_refresh: bool, flight: Option<(u64, Option<Value>, bool)>, pages: [usize; 2], scrolls: [ScrollHandle; 2],
+    metric: Metric, expanded: [Option<String>; 2], daily: Option<gpui::Entity<daily::Daily>>,
     provider: Option<Value>, model: Option<Value>,
     picker: PanelPicker<Picker>, focus: [FocusHandle; 6],
     topbar_inset: Pixels,
@@ -32,8 +41,9 @@ impl UsagePanel {
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.state.can_dispatch(request) }
     pub fn new(tickets: Rc<Cell<u64>>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self { state: BusinessPanelState::new("usage", tickets), palette: NativePalette::default(),
-            snapshot: None, query: json!({}), background: None, error: None, preference_available: false,
-            queued_refresh: false, flight: None, pages: [0; 3], scrolls: Default::default(), provider: None, model: None,
+            snapshot: None, checked_at: None, query: json!({}), background: None, error: None, preference_available: false,
+            queued_refresh: false, flight: None, pages: [0; 2], scrolls: Default::default(), provider: None, model: None,
+            metric: Metric::default(), expanded: Default::default(), daily: None,
             picker: PanelPicker::default(), focus: std::array::from_fn(|_| cx.focus_handle()),
             topbar_inset: px(0.), dock: false }
     }
@@ -50,8 +60,9 @@ impl UsagePanel {
         if self.state.scope() == &scope { return; }
         let owner_changed = self.state.scope().epoch != scope.epoch;
         if owner_changed {
-            self.snapshot = None; self.query = json!({}); self.error = None;
-            self.pages = [0; 3]; self.provider = None; self.model = None;
+            self.snapshot = None; self.checked_at = None; self.query = json!({}); self.error = None;
+            self.reset_ranking(0); self.reset_ranking(1);
+            self.daily = None; self.provider = None; self.model = None;
         }
         let opening = scope.active && (owner_changed || !self.state.scope().active);
         self.picker.retire(); self.queued_refresh = false;
@@ -92,7 +103,12 @@ impl UsagePanel {
         if reply.current && !(reply.operation == "overview" && self.queued_refresh) {
             if reply.error {
                 self.queued_refresh = false;
-                self.error = Some("读取或保存失败；保留上次成功快照，可显式重试。");
+                self.error = Some(match reply.operation.as_str() {
+                    "overview" if self.snapshot.is_some() => "采集失败，仍显示上次统计。可重新采集。",
+                    "overview" => "用量账本暂时无法读取，请稍后重新采集。",
+                    "settings" => "用量设置读取失败，请重新刷新。",
+                    _ => "用量设置保存失败，请重试。",
+                });
             }
             else if reply.operation == "overview" {
                 let v = &reply.payload["overview"];
@@ -100,7 +116,12 @@ impl UsagePanel {
                     && valid_overview(v) && query.is_some_and(|q| received_period_matches(&q, &v["period"])) {
                     let old_revision = self.snapshot.as_ref().and_then(|s| s["revision"].as_u64()).unwrap_or(0);
                     if v["revision"].as_u64().unwrap_or(0) >= old_revision {
-                        if self.snapshot.as_ref().map(|old| &old["period"]) != Some(&v["period"]) { self.pages = [0; 3]; }
+                        if self.snapshot.as_ref().map(|old| &old["period"]) != Some(&v["period"]) {
+                            self.reset_ranking(0); self.reset_ranking(1);
+                            self.daily = None;
+                        }
+                        // collectedAt belongs to the last ledger change, even after a fresh scan.
+                        self.checked_at = (!saved_overview(v)).then(|| chrono::Local::now().format("%m-%d %H:%M:%S").to_string());
                         self.snapshot = Some(Rc::new(v.clone())); self.picker.retire(); self.error = None;
                     }
                     else { self.error = Some("旧修订已忽略，保留上次成功快照。"); }
@@ -141,8 +162,8 @@ impl UsagePanel {
         match kind {
             Picker::StartDay if !self.state.busy() => self.request("setStartDay", json!({"startDay":value}), cx),
             Picker::StartDay => {},
-            Picker::Provider => { self.provider = value.get(0).cloned(); self.model = None; self.pages[1] = 0; }
-            Picker::Model => { self.model = value.get(0).cloned(); self.pages[1] = 0; }
+            Picker::Provider => { self.provider = value.get(0).cloned(); self.model = None; self.reset_ranking(1); }
+            Picker::Model => { self.model = value.get(0).cloned(); self.reset_ranking(1); }
             _ => {
                 let key = match kind { Picker::Year => "year", Picker::Month => "month", _ => "date" };
                 self.query = query_for(&self.query, Some((key, value)));
@@ -161,31 +182,64 @@ impl UsagePanel {
                 .then_some(&mut this.picker)
         }, |_| {}, move |this, value, cx| this.choose(kind, value, cx), window, cx)
     }
-    fn distribution(&mut self, index: usize, key: &'static str, title: &str, v: &Value, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let mut rows: Vec<_> = v[key].as_array().into_iter().flatten().filter(|row| key != "byModel"
-            || model_matches(row, self.provider.as_ref(), self.model.as_ref())).collect();
-        // Identity is the exact host aggregate key, never a display label or current cwd.
-        rows.sort_by(|a, b| row_identity(key, a).cmp(&row_identity(key, b)));
-        let pages = rows.len().div_ceil(PAGE_SIZE).max(1);
-        self.pages[index] = self.pages[index].min(pages - 1);
-        let page = self.pages[index]; let row_count = rows.len();
-        let mut list = div().id(key).max_h(px(240.)).overflow_y_scroll().track_scroll(&self.scrolls[index]).flex().flex_col().gap(px(3.));
-        for row in rows.into_iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
-            let identity = row_identity(key, row);
-            let label = match key {
-                "byProject" => format!("{} · 会话 {}", row["cwd"].as_str().unwrap_or("项目待更新"), count(&row["sessions"])),
-                "byModel" => format!("来源 {} · 提供商 {} · 模型 {}", row["source"].as_str().unwrap_or("未知"), row["provider"].as_str().unwrap_or("未知"), row["modelId"].as_str().unwrap_or("未知")),
-                _ => row["date"].as_str().unwrap_or("日期待更新").into(),
-            };
-            let u = &row["usage"];
-            list = list.child(div().id(gpui::SharedString::from(identity)).child(format!("{label} · {} · Token {} · 输入 {} / 输出 {} / 缓存读 {} / 缓存写 {} / 推理 {}（输出子集）",
-                amount(&u["costUsd"]), count(&u["total"]), count(&u["input"]), count(&u["output"]), count(&u["cacheRead"]), count(&u["cacheWrite"]), count(&u["reasoning"]))));
+    fn time_filters(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let active = self.state.scope().active;
+        let period = self.snapshot.as_ref().map(|v| &v["period"]);
+        let mut row = panel_style::actions().child(panel_style::action("usage-all", "全部时间", active, 0, self.palette, window, cx)
+            .when(period.is_some_and(Value::is_null), |d| d.text_color(rgb(self.palette.selection_ink())))
+            .on_click(cx.listener(|this, _, _, cx| { this.query = query_for(&this.query, None); this.refresh(cx); })));
+        for (kind, id, key, label, source) in [
+            (Picker::Year, "usage-year", "year", "UTC 年份", "availableYears"),
+            (Picker::Month, "usage-month", "month", "UTC 月账期", "availableMonths"),
+            (Picker::Date, "usage-date", "date", "UTC 日期", "availableDates"),
+        ] {
+            let choices: Vec<_> = self.snapshot.as_ref().and_then(|v| v[source].as_array()).into_iter().flatten()
+                .filter_map(|v| Some(Choice { label: v.as_str()?.to_owned(), value: v.clone() })).collect();
+            let enabled = active && self.background.is_some() && !choices.is_empty();
+            let title = period.and_then(|p| p[key].as_str()).map_or_else(|| label.to_owned(), |s| format!("{label} · {s}"));
+            row = row.child(self.picker(kind, id, title, choices, enabled, window, cx));
         }
-        panel_style::settings_card(title, &format!("{} 项 · 第 {}/{} 页", grouped(row_count), grouped(page + 1), grouped(pages)), self.palette, cx)
-            .child(div().flex().gap(px(6.)).child(panel_style::action((key, 0usize), "上一页", page > 0, page as u64, self.palette, window, cx)
-                .on_click(cx.listener(move |this, _, _, cx| { this.pages[index] = this.pages[index].saturating_sub(1); cx.notify(); })))
-                .child(panel_style::action((key, 1usize), "下一页", page + 1 < pages, page as u64, self.palette, window, cx)
-                .on_click(cx.listener(move |this, _, _, cx| { this.pages[index] = (this.pages[index] + 1).min(pages - 1); cx.notify(); })))).child(list).into_any_element()
+        row
+    }
+
+    fn collection_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let enabled = self.state.scope().active && !self.state.busy();
+        let title = match self.background {
+            Some(true) => "后台自动采集：开", Some(false) => "后台自动采集：关", None => "读取后台采集设置",
+        };
+        let background = panel_style::action("usage-background", title, enabled, 0, self.palette, window, cx)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(enabled) = this.background { this.request("setBackgroundCollection", json!({"enabled":!enabled}), cx); }
+                else { this.request("settings", json!({}), cx); }
+            }));
+        let days = (1..=31).map(|n| Choice {
+            label: if n <= 28 { format!("{n} 日") } else { format!("{n} 日 · 短月取月末") },
+            value: json!(n),
+        }).collect();
+        let start = self.query["startDay"].as_u64().map_or_else(|| "月起始日".into(), |day| format!("月起始日 · {day} 日"));
+        panel_style::actions().child(background)
+            .child(self.picker(Picker::StartDay, "usage-start", start, days, enabled && self.preference_available, window, cx))
+            .when(!self.preference_available && self.background.is_some(), |d| d.child("起始日偏好暂不可用"))
+    }
+
+    fn chart_options(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let p = self.palette;
+        let mut actions = panel_style::actions();
+        for (id, metric) in [("chart-tokens", Metric::Tokens), ("chart-cost", Metric::Cost)] {
+            let selected = self.metric == metric;
+            actions = actions.child(panel_style::action(id, metric.label(), true, 0, p, window, cx)
+                .selected(selected)
+                .when(selected, |b| b.text_color(rgb(p.selection_ink())).underline())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.metric != metric {
+                        this.metric = metric;
+                        this.reset_ranking(0); this.reset_ranking(1);
+                        cx.notify();
+                    }
+                })));
+        }
+        panel_style::actions().justify_between().child(div().text_size(px(23.))
+            .font_weight(gpui::FontWeight::SEMIBOLD).child("趋势与分布")).child(actions)
     }
 }
 fn query_for(query: &Value, selection: Option<(&str, Value)>) -> Value {
@@ -222,8 +276,7 @@ fn model_choices(overview: &Value, kind: Picker, provider: Option<&Value>) -> Ve
     std::iter::once(Choice { label: "全部".into(), value: json!([]) }).chain(choices.into_values()).collect()
 }
 fn row_identity(key: &str, row: &Value) -> String {
-    let fields = match key { "byProject" => vec![&row["cwd"]], "byModel" => vec![&row["source"], &row["provider"], &row["modelId"]], _ => vec![&row["date"]] };
-    serde_json::to_string(&fields).unwrap_or_default()
+    if key == "byProject" { row["cwd"].to_string() } else { model_identity(row).to_string() }
 }
 /// Group only the leading integer, after rounding and before display.
 pub fn grouped(value: impl ToString) -> String {
@@ -244,97 +297,115 @@ fn valid_overview(v: &Value) -> bool {
     v["revision"].as_u64().is_some() && v["totals"].is_object() && v["coverage"].is_object()
         && v["warnings"].is_array() && v["daily"].is_array() && v["byModel"].is_array() && v["byProject"].is_array()
 }
+fn saved_overview(v: &Value) -> bool {
+    v["warnings"].as_array().is_some_and(|items| items.iter().any(|w| w == "ledger-locked"))
+}
+
+/// One explanation for the coverage of the accepted snapshot. A gap and its
+/// umbrella warning describe the same data; neither is a rejected refresh.
+fn coverage_note(v: &Value) -> String {
+    let coverage = &v["coverage"];
+    let mut parts = Vec::new();
+    if coverage["discoveryIncomplete"] == true { parts.push("部分会话目录未读完".to_owned()); }
+    for (key, label) in [("unavailableSessions", "个会话文件未读入"),
+        ("unresolvedSessions", "个分支来源待核实"), ("unverifiedSources", "个历史来源本次未找到")] {
+        if let Some(n) = coverage[key].as_u64().filter(|n| *n > 0) {
+            parts.push(format!("{} {label}", grouped(n)));
+        }
+    }
+    if coverage["hasConflicts"] == true { parts.push("用量记录存在冲突".to_owned()); }
+    if parts.is_empty() && v["warnings"].as_array().is_some_and(|items| items.iter().any(|w| w != "ledger-locked")) {
+        parts.push("部分历史用量待核实".to_owned());
+    }
+    parts.join(" · ")
+}
+
 fn period_label(v: &Value) -> String {
     let p = &v["period"];
-    if p.is_null() { return "全部时间 · 每日明细为近30个UTC日历日".into(); }
+    if p.is_null() { return "全部时间".into(); }
     for (key, label) in [("year", "UTC年"), ("month", "UTC月账期"), ("date", "UTC日")] {
         if let Some(value) = p[key].as_str() {
-            return format!("{label} {value} · 起始日 {} · [{}, {}) UTC毫秒", count(&p["startDay"]), count(&p["startAt"]), count(&p["endAt"]));
+            if key == "month" {
+                let date = |t| chrono::DateTime::from_timestamp_millis(t).map(|d| d.date_naive());
+                if let Some(start) = p["startAt"].as_i64().and_then(date)
+                    && let Some(end) = p["endAt"].as_i64().and_then(date).and_then(|d| d.pred_opt()) {
+                    return format!("{label} {value} · {start} 至 {end}");
+                }
+            }
+            return format!("{label} {value}");
         }
     }
     "账期待确认".into()
 }
 impl Render for UsagePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.palette.colors(); let busy = self.state.busy();
-        let disabled = busy || !self.state.scope().active;
-        let scroller = div().id("p4-usage").size_full().flex().flex_col().overflow_y_scroll()
-            .rounded(px(CARD_RADIUS)).when(self.palette == NativePalette::Contrast, |d| d.bg(rgb(c.panel)))
-            .text_color(rgb(c.text));
-        let mut root = panel_style::settings_page(self.palette).gap_3()
-            .child(panel_style::settings_header("使用总览", "全局本地账本 · SDK 美元估算", self.palette))
-            .child(panel_style::settings_hint("覆盖已可靠去重的落盘用量，可能包含共用 SDK 目录的历史。提供商账单、生图额度及未报告的外部用量另计。", self.palette))
-            .child(div().flex().flex_wrap().gap(px(6.))
-                .child(panel_style::action("usage-refresh", "采集并刷新", !disabled, 0, self.palette, window, cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))))
-                .child(panel_style::action("usage-all", "全部时间", self.state.scope().active, 0, self.palette, window, cx)
-                    .on_click(cx.listener(|this, _, _, cx| { this.query = query_for(&this.query, None); this.refresh(cx); })))
-                )
-            .when(!self.dock, |root| root.child(panel_style::action("usage-background", match self.background { Some(true) => "后台自动采集：开", Some(false) => "后台自动采集：关", None => "读取后台采集设置" }, !disabled, 0, self.palette, window, cx)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(enabled) = this.background { this.request("setBackgroundCollection", json!({"enabled":!enabled}), cx); }
-                    else { this.request("settings", json!({}), cx); }
-                }))));
-        for (kind, id, label, candidate_key) in [(Picker::Year, "usage-year", "UTC年份", "availableYears"),
-            (Picker::Month, "usage-month", "UTC月账期", "availableMonths"), (Picker::Date, "usage-date", "UTC日期", "availableDates")] {
-            let choices = self.snapshot.as_ref().and_then(|s| s[candidate_key].as_array()).map(|values| values.iter().filter_map(|v| v.as_str().map(|text| Choice { label: text.into(), value: v.clone() })).collect::<Vec<_>>()).unwrap_or_default();
-            let enabled = self.state.scope().active && !choices.is_empty() && self.background.is_some();
-            root = root.child(self.picker(kind, id, label.into(), choices, enabled, window, cx));
-        }
-        if !self.dock {
-            let starts = (1..=31).map(|n| Choice { label: n.to_string(), value: json!(n) }).collect();
-            let start_title = self.query["startDay"].as_u64().map_or_else(
-                || "月起始日 · 短月截月末".into(), |day| format!("月起始日 {day} · 短月截月末"));
-            root = root.child(self.picker(Picker::StartDay, "usage-start", start_title, starts,
-                !disabled && self.preference_available, window, cx));
-            if !self.preference_available && self.background.is_some() { root = root.child("持久起始日偏好 unavailable；保留宿主设置来源。"); }
-        }
-        if let Some(error) = self.error { root = root.child(error); }
+        let p = self.palette;
+        let c = p.colors();
+        let enabled = self.state.scope().active && !self.state.busy();
+        let refresh = panel_style::action("usage-refresh", "采集并刷新", enabled, 0, p, window, cx)
+            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)));
+        let actions = panel_style::actions()
+            .children(self.checked_at.as_ref().map(|at| panel_style::settings_hint(&format!("最近核对 {at}"), p)))
+            .child(refresh);
+        let mut root = panel_style::settings_page(p).flex_none().gap_3()
+            .child(panel_style::settings_header("使用总览", "全局本地账本 · SDK 美元估算", p).child(actions))
+            .child(self.time_filters(window, cx))
+            .when(!self.dock, |root| root.child(self.collection_controls(window, cx)));
+        let note = |s: &str| panel_style::settings_hint(s, p).text_color(rgb(c.warm));
+        if let Some(error) = self.error { root = root.child(note(error)); }
         if let Some(v) = self.snapshot.clone() {
-            let coverage = &v["coverage"];
+            let saved = saved_overview(&v);
+            let when = v["collectedAt"].as_i64().and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default();
+            if saved { root = root.child(note(&format!("账本正在写入，显示 {when} 的已保存统计。稍后可再刷新。"))); }
+            let mut metrics = panel_style::actions().gap_3();
+            for (label, key) in [("会话", "sessions"), ("项目", "projects"), ("去重记录", "records")] {
+                metrics = metrics.child(charts::figure(label, count(&v[key]), false, p));
+            }
             let totals = &v["totals"];
-            let mut metrics = panel_style::actions();
-            for (label, value) in [("SDK 估算", amount(&totals["costUsd"])), ("总 Token", count(&totals["total"])),
-                ("会话", count(&v["sessions"])), ("项目", count(&v["projects"])), ("去重记录", count(&v["records"]))] {
-                metrics = metrics.child(div().min_w(px(122.)).flex_grow(1.).flex().flex_col()
-                    .child(panel_style::settings_hint(label, self.palette))
-                    .child(div().text_size(px(21.)).font_weight(gpui::FontWeight::SEMIBOLD).child(value)));
-            }
-            root = root.child(panel_style::settings_card("账期用量", &period_label(&v), self.palette, cx)
-                .child(metrics)
-                .child(format!("输入 {} / 输出 {} / 缓存读 {} / 缓存写 {} / 已报告推理 {}（输出子集）", count(&totals["input"]), count(&totals["output"]), count(&totals["cacheRead"]), count(&totals["cacheWrite"]), count(&totals["reasoning"])))
-                .child(panel_style::settings_hint(&format!("全局覆盖：发现 {} / 采集 {} / 失读 {} / 分支来源待核验 {}", count(&coverage["discoveredSessions"]), count(&coverage["collectedSessions"]), count(&coverage["unavailableSessions"]), count(&coverage["unresolvedSessions"])), self.palette)));
-            if let Some(warnings) = v["warnings"].as_array() {
-                for warning in warnings {
-                    root = root.child(match warning.as_str() {
-                        Some("incomplete-history") => "覆盖不足：存在未采集或未知历史。",
-                        Some("unresolved-lineage") => "覆盖不足：分叉来源尚待核验。",
-                        Some("collection-failed") => "采集失败：旧账本保留，请检查来源及存储。",
-                        _ => "覆盖状态待核验。",
-                    });
+            let daily = daily::Daily::view(&mut self.daily, v.clone(), self.metric, p, cx);
+            root = root.child(panel_style::settings_card(&period_label(&v), &coverage_note(&v), p, cx)
+                .child(charts::token_summary("ledger-tokens", totals, Some(amount(&totals["costUsd"])), p)).child(metrics))
+                .child(self.chart_options(window, cx))
+                .child(daily)
+                .child(div().w_full().min_w_0().flex().items_start().flex_wrap().gap_3()
+                    .child(self.distribution(0, &v, window, cx))
+                    .child(self.distribution(1, &v, window, cx)));
+            if !saved {
+                let mut coverage = panel_style::actions().gap_3();
+                for (label, key) in [("发现会话", "discoveredSessions"), ("已采集", "collectedSessions"),
+                    ("未读入", "unavailableSessions"), ("分支待核实", "unresolvedSessions")] {
+                    coverage = coverage.child(charts::figure(label, count(&v["coverage"][key]), false, p));
                 }
+                root = root.child(panel_style::settings_card("全局采集覆盖", &format!("账本更新 {when}"), p, cx).child(coverage));
             }
-            // Paging touches only fully loaded host rollups. Totals/coverage/evidence
-            // stay authoritative and no collector, ledger or aggregate row is truncated.
-            let provider = self.provider.as_ref().map(|p| p.as_str().unwrap_or("未知")).unwrap_or("全部").to_owned();
-            let providers = model_choices(&v, Picker::Provider, None);
-            let models = model_choices(&v, Picker::Model, self.provider.as_ref());
-            let model = self.model.as_ref().map(model_label).unwrap_or_else(|| "全部".into());
-            let active = self.state.scope().active;
-            root = root.child(self.distribution(0, "byProject", "项目分布", &v, window, cx))
-                .child("提供商与模型筛选仅作用于模型分布；账期总计、项目、每日及覆盖维持原账本口径。")
-                .child(self.picker(Picker::Provider, "usage-provider", format!("提供商：{provider}"), providers, active, window, cx))
-                .child(self.picker(Picker::Model, "usage-model", format!("模型：{model}"), models, active, window, cx))
-                .child(self.distribution(1, "byModel", "模型分布（来源/提供商/模型）", &v, window, cx))
-                .child(self.distribution(2, "daily", "每日明细（UTC日期排序）", &v, window, cx));
         }
-        scroller.child(panel_style::scroll_body(self.topbar_inset, root))
+        root = root.child(panel_style::settings_hint("本地账本仅统计已去重的落盘用量，可能包含共用 SDK 目录的历史。费用为 SDK 估算，生图额度和未报告的费用另计。", p));
+        div().id("p4-usage").size_full().flex().flex_col().overflow_y_scroll()
+            .when(p == NativePalette::Contrast, |d| d.bg(rgb(c.panel))).text_color(rgb(c.text))
+            .child(panel_style::scroll_body(self.topbar_inset, root))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn refresh_distinguishes_coverage_from_current_failures_and_saved_snapshots() {
+        let mut v = json!({"coverage":{"unavailableSessions":1,"unresolvedSessions":2},
+            "warnings":["incomplete-history", "unresolved-lineage", "collection-failed"]});
+        assert_eq!(coverage_note(&v), "1 个会话文件未读入 · 2 个分支来源待核实");
+        v["coverage"] = json!({"unverifiedSources":1});
+        assert_eq!(coverage_note(&v), "1 个历史来源本次未找到");
+        v["coverage"] = json!({"discoveryIncomplete":true,"hasConflicts":true});
+        assert_eq!(coverage_note(&v), "部分会话目录未读完 · 用量记录存在冲突");
+        v["coverage"] = json!({});
+        v["warnings"] = json!(["ledger-locked"]);
+        assert!(saved_overview(&v) && coverage_note(&v).is_empty());
+        v["warnings"] = json!([]);
+        assert!(!saved_overview(&v) && coverage_note(&v).is_empty());
+    }
+
     #[test]
     fn missing_values_remain_unknown_and_period_is_from_receipt() {
         assert_eq!(amount(&Value::Null), "待更新");
@@ -347,6 +418,8 @@ mod tests {
         assert_eq!(amount(&json!(999.9999999)), "$1,000.000000");
         assert!(period_label(&json!({"period":{"year":"2024","startDay":31,"startAt":1,"endAt":2}})).contains("UTC年 2024"));
         assert!(period_label(&json!({})).contains("全部时间"));
+        let month = json!({"period":{"month":"2024-01","startDay":31,"startAt":1706659200000_i64,"endAt":1709164800000_i64}});
+        assert!(period_label(&month).ends_with("2024-01-31 至 2024-02-28"));
     }
     #[test]
     fn identities_distinguish_source_provider_model_and_preserve_exact_cwd() {
@@ -372,6 +445,53 @@ mod tests {
         assert!(!model_matches(&row, Some(&json!("mock-b")), None));
         assert!(!model_matches(&summary, None, Some(&model_identity(&row))));
         assert!(model_matches(&summary, Some(&Value::Null), None));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn charts_mount_in_columns_or_stack_to_fit_the_pane_without_reading_again() {
+        use gpui::{AnyWindowHandle, WindowOptions, WindowBounds, bounds, point, size};
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let usage = json!({"input":12500,"output":3000,"reasoning":540,"cacheRead":1000000,
+                "cacheWrite":2,"total":1015502,"costUsd":12.3});
+            let snapshot = Rc::new(json!({
+                "revision":3, "totals":usage, "coverage":{}, "warnings":[],
+                "availableMonths":["2026-02"], "availableDates":["2026-02-12"], "availableYears":["2026"],
+                "daily":[{"date":"2026-02-12","usage":usage},{"date":"2026-02-18","usage":usage}],
+                "byModel":[{"source":"model","provider":"one","modelId":"family/model","usage":usage}],
+                "byProject":[{"cwd":"/work/a","sessions":1,"usage":usage}]
+            }));
+            for (width, wide) in [(1100., true), (340., false)] {
+                let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds(
+                    point(px(0.), px(0.)), size(px(width), px(2200.))))), ..Default::default() };
+                let win = cx.open_window(options, |window, cx| cx.new(|cx| {
+                    let mut panel = UsagePanel::new(Rc::new(Cell::new(0)), window, cx);
+                    panel.state.set_scope(BusinessScope { epoch: 1, selection: 1, target: None, active: true });
+                    panel.snapshot = Some(snapshot.clone());
+                    panel.background = Some(true);
+                    panel.dock = wide;
+                    panel
+                })).unwrap();
+                AnyWindowHandle::from(win).update(cx, |view, window, cx| {
+                    let panel = view.downcast::<UsagePanel>().unwrap();
+                    for metric in [Metric::Tokens, Metric::Cost] {
+                        panel.update(cx, |panel, cx| { panel.metric = metric; cx.notify(); });
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        let panel = panel.read(cx);
+                        let [a, b] = panel.scrolls.each_ref().map(ScrollHandle::bounds);
+                        for rect in [a, b] {
+                            assert!(rect.size.width > px(140.) && rect.size.height > px(35.)
+                                && rect.left() >= px(0.) && rect.right() <= px(width), "{width} {rect:?}");
+                        }
+                        assert_eq!(a.right() <= b.left(), wide, "{a:?} {b:?}");
+                        assert!(wide || a.bottom() < b.top());
+                        assert!(panel.daily.is_some() && !panel.state.busy());
+                    }
+                }).unwrap();
+            }
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
     #[test]
     fn shared_transport_retains_pending_on_hide_until_real_reply() {

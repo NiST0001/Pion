@@ -4,6 +4,7 @@
 mod tests;
 use super::{GraphicsState, RootView};
 use crate::{p4_models::panel_style::{self, PanelPicker, PickerChoice, PickerView}, theme::NativePalette, workbench_controls::button};
+use crate::controls::appearance::{self, Section};
 use crate::controls::slider::{Edit, Rail, SliderInput, drag_value};
 use gpui::{Bounds, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent,
     Pixels, Render, ScrollHandle, Window, div, prelude::*, px, rgb};
@@ -84,6 +85,7 @@ pub(super) struct GraphicsSettings {
     target: PanelPicker<()>,
     focus: FocusHandle,
     rails: BTreeMap<u32, Rail>,
+    section: Section,
     folds: [Disclosure; CATEGORIES.len()],
     last: Option<Instant>,
 }
@@ -96,7 +98,7 @@ impl GraphicsSettings {
     pub(super) fn new(scroll: ScrollHandle, cx: &mut Context<Self>) -> Self {
         Self { values: None, palette: Default::default(), enabled: false, notice: None, scroll,
             inset: px(0.), reveal: Rc::default(), shortcut: false, target: Default::default(), focus: cx.focus_handle().tab_stop(true),
-            rails: Default::default(), folds: CATEGORIES.map(|c| Disclosure::new(c == Category::Render)), last: None }
+            rails: Default::default(), section: Section::new(false), folds: CATEGORIES.map(|c| Disclosure::new(c == Category::Render)), last: None }
     }
 
     pub(super) fn shortcut_open(&self) -> bool { self.shortcut }
@@ -113,6 +115,7 @@ impl GraphicsSettings {
     }
 
     pub(super) fn reveal(&mut self, cx: &mut Context<Self>) {
+        self.section.reveal();
         self.reveal.set(true);
         self.shortcut = true;
         if let Some(values) = self.values { self.expand_supported(values.target_index); }
@@ -147,7 +150,7 @@ impl GraphicsSettings {
         let p = self.palette;
         let target = self.values.unwrap().target_index;
         let enabled = self.enabled && enabled;
-        let button = button(id.clone(), text.to_owned(), p).text_size(px(14.)).disabled(!enabled)
+        let button = button(id.clone(), text.to_owned(), p).text_size(px(17.)).disabled(!enabled)
             .when(selected, |b| b.text_color(rgb(p.selection_ink())).font_weight(FontWeight::SEMIBOLD));
         panel_style::panel_feedback(button, id, target.into(), enabled, selected, p, window, cx)
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -173,9 +176,9 @@ impl GraphicsSettings {
         let name = label(c);
         let slider = slider_range(c);
         let mut line = div().w_full().flex().items_center().gap_2().h(px(34.))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(15.)).child(name));
+            .child(div().flex_1().min_w_0().truncate().text_size(px(18.)).child(name));
         if slider.is_some() {
-            line = line.child(div().text_color(rgb(p.slider_colors().readout)).text_size(px(14.)).font_weight(FontWeight::MEDIUM).child(display(c, v.get(c))));
+            line = line.child(div().text_color(rgb(p.slider_colors().readout)).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(display(c, v.get(c))));
         } else {
             let on = v.get(c) > 0.5;
             line = line.child(self.action(("graphic-toggle", c as usize), if on { "已开启" } else { "已关闭" }, on, enabled,
@@ -213,6 +216,27 @@ fn groups(category: Category, target: u64) -> impl Iterator<Item = (&'static str
 impl Render for GraphicsSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(v) = self.values else { return div(); };
+        let body = self.section.visible().then(|| self.controls(v, window, cx));
+        let (scroll, reveal, inset) = (self.scroll.clone(), self.reveal.clone(), self.inset);
+        self.section.render("appearance-graphics", "画面参数", "F12".into(), self.enabled, self.palette, body,
+            |view, _, cx| {
+                view.section.toggle(cx);
+                if !view.section.open() { view.target.retire(); }
+                cx.notify();
+            }, window, cx)
+            .on_prepaint(move |bounds, window, _| {
+                if reveal.replace(false) {
+                    let mut offset = scroll.offset();
+                    offset.y += scroll.bounds().top() + inset + px(16.) - bounds.top();
+                    scroll.set_offset(offset);
+                    window.request_animation_frame();
+                }
+            })
+    }
+}
+
+impl GraphicsSettings {
+    fn controls(&mut self, v: PanelValues, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let (id, name) = UI_TARGETS[v.target_index as usize];
         let immediate = cx.reduce_motion() || p == NativePalette::Contrast;
@@ -220,7 +244,7 @@ impl Render for GraphicsSettings {
         let dt = self.last.take().map_or(0., |then| now.duration_since(then).as_secs_f64());
         let target = self.target.render(PickerView {
             kind: (), id: "graphics-target", title: format!("调整对象 · {name}"), palette: p, enabled: self.enabled,
-            focus: &self.focus, choices: UI_TARGETS.iter().enumerate().map(|(i, &(_, name))| PickerChoice { label: name.into(), value: i }).collect(),
+            focus: &self.focus, choices: pion_raytrace_lab::appearance::visible_targets().map(|(i, _, name)| PickerChoice { label: name.into(), value: i }).collect(),
             group: |_| None,
         }, |view: &mut Self| view.enabled.then_some(&mut view.target), |_| {}, |_, index, cx| {
             cx.emit(Action::Commit(PanelEdit::scalar(Control::Target, index as f32)));
@@ -228,7 +252,6 @@ impl Render for GraphicsSettings {
         let reset = self.action("graphics-defaults", if id == 0 { "恢复全局默认" } else { "恢复此对象继承" }, false, true,
             |_, cx| cx.emit(Action::Commit(PanelEdit::scalar(Control::Defaults, 0.))), window, cx);
         let mut body = div().relative().w_full().min_w_0().flex_none().flex().flex_col().gap_3()
-            .child(panel_style::settings_header("画面参数", if id == 0 { "全局设置对所有未单独调整的对象生效。" } else { "仅显示此对象支持的参数。恢复继承后跟随全局设置。" }, p))
             .child(div().flex().flex_wrap().items_center().justify_between().gap_2().child(target).child(reset))
             .when_some(self.notice, |d, text| d.child(panel_style::settings_hint(text, p).text_color(rgb(p.colors().warm))));
         for category in CATEGORIES {
@@ -241,12 +264,7 @@ impl Render for GraphicsSettings {
             if sections.is_empty() { continue; }
             let details = sections.iter().map(|(name, _)| *name).collect::<Vec<_>>().join("  ·  ");
             let key = ElementId::from(("graphics-category", i));
-            let toggle = button(key.clone(), category.label(), p).disabled(!self.enabled)
-                .w_full().min_w_0().h(px(64.)).rounded(px(16.)).px(px(24.)).gap_3().text_size(px(19.)).aria_expanded(open)
-                .when(open, |b| b.text_color(rgb(p.selection_ink())).font_weight(FontWeight::SEMIBOLD))
-                .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).text_color(rgb(p.colors().muted)).child(details))
-                .child(if open { "▾" } else { "›" });
-            let toggle = panel_style::card_feedback(toggle, key, v.target_index.into(), self.enabled, 16., p, window, cx)
+            let toggle = appearance::heading(key, category.label(), details, open, v.target_index.into(), self.enabled, p, window, cx)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if !view.enabled || view.values.is_none_or(|values| values.target_index != v.target_index) { return; }
                     view.folds[i].toggle(immediate);
@@ -259,7 +277,7 @@ impl Render for GraphicsSettings {
                 let mut rows = div().w_full().min_w_0().flex().flex_col().overflow_hidden();
                 for (title, controls) in sections {
                     height += 38.;
-                    rows = rows.child(div().h(px(38.)).flex_none().flex().items_center().text_size(px(14.))
+                    rows = rows.child(div().h(px(38.)).flex_none().flex().items_center().text_size(px(17.))
                         .text_color(rgb(p.colors().muted)).font_weight(FontWeight::SEMIBOLD).child(title));
                     for c in controls {
                         height += row_height(c);
@@ -270,14 +288,6 @@ impl Render for GraphicsSettings {
             }
             body = body.child(card);
         }
-        let (scroll, reveal, inset) = (self.scroll.clone(), self.reveal.clone(), self.inset);
-        body.on_prepaint(move |bounds, window, _| {
-            if reveal.replace(false) {
-                let mut offset = scroll.offset();
-                offset.y += scroll.bounds().top() + inset + px(16.) - bounds.top();
-                scroll.set_offset(offset);
-                window.request_animation_frame();
-            }
-        })
+        body
     }
 }

@@ -11,13 +11,6 @@ import type { createNativeConversationService } from '../conversation/conversati
 import type { NativeP4SessionSelectionReceipt } from './session-source'
 import type { NativeBusinessContext } from './types'
 
-const settledCommits = new WeakSet<object>()
-/** Metadata for an already settled commit may be routed to its original ticket
- * after display retirement, while the original connection still owns it. */
-export function isSettledNativeRewindCommit(receipt: unknown): boolean {
-  return !!receipt && typeof receipt === 'object' && settledCommits.has(receipt)
-}
-
 interface Ports {
   assertOwner(): void
   bridge: Pick<AgentBridge, 'captureNativeRewindIntent'>
@@ -140,7 +133,6 @@ export function createNativeSessionRewind(ports: Ports) {
           // Store handles all exceptions after its staged-publication boundary.
           receipt = { ticket, phase: 'pre-mutation-rejected' }
         }
-        settledCommits.add(receipt)
       }
       return receipt
     }

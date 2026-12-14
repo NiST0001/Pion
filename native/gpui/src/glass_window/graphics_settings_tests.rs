@@ -4,6 +4,16 @@ use gpui::{AnyWindowHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUp
 use pion_native_dev::p4_preferences::{AppearanceExtras, PreferencesPage, PreferencesPanel};
 
 #[test]
+fn target_choices_keep_original_indices_and_legacy_preferences() {
+    let ids = pion_raytrace_lab::appearance::visible_targets().map(|(i, id, name)| {
+        assert_eq!(UI_TARGETS[i], (id, name));
+        id
+    }).collect::<Vec<_>>();
+    assert_eq!(ids, [0, 3000, 3001, 3002, 3003, 9000]);
+    assert!(UI_TARGETS.iter().any(|t| t.0 == 400));
+}
+
+#[test]
 fn all_targets_show_only_their_editable_fields() {
     for (index, &(id, _)) in UI_TARGETS.iter().enumerate() {
         let visible: Vec<_> = CATEGORIES.into_iter().flat_map(|category| groups(category, id))

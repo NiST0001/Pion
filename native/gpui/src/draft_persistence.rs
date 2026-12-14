@@ -1,7 +1,7 @@
 //! Native journal protocol/state. UI revisions and journal CAS revisions stay independent.
 use serde_json::{json, Value};
 use crate::agent_wire::AgentMethod;
-const SAFE: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as SAFE;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DraftKey { pub cwd: String, pub session_path: Option<String>, pub session_id: Option<String>, pub local_draft_id: Option<String> }
 impl DraftKey {

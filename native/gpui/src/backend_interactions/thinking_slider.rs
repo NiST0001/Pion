@@ -2,10 +2,20 @@
 //! drawer tracks a local pointer gesture without entering workspace drag/drop.
 use super::*;
 use super::command_drawer::{picker_ink, picker_muted};
-use crate::controls::content_glass::{SurfaceLevel, surface};
+use crate::controls::content_glass::floating;
 use gpui::{AccessibleAction, Axis, FocusHandle, FontWeight, HitboxBehavior, MouseMoveEvent, MouseUpEvent, Orientation, Point, Rgba, Role, TouchDragEvent, TouchPhase, WeakFocusHandle, canvas, relative};
 use gpui::accesskit::ActionData;
 use gpui_base::slider::{SliderIndicator, SliderState, SliderValue};
+
+mod star_track;
+
+const FACE_PADDING: f32 = 8.;
+const READOUT_HEIGHT: f32 = 29.;
+const LABEL_HEIGHT: f32 = 30.;
+
+fn rail_height(space: f32) -> Pixels {
+    px((space - 2. * FACE_PADDING - READOUT_HEIGHT - LABEL_HEIGHT).clamp(36., 108.))
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Pointer { Mouse, Touch(Point<Pixels>) }
@@ -62,6 +72,7 @@ pub(super) struct ThinkingSlider {
     // desired value and all pending writes once the original action is adopted.
     handoff: Option<(usize, Rc<Cell<bool>>)>,
     close_gesture: bool,
+    bursts: Vec<star_track::Burst>,
 }
 
 impl Drop for ThinkingSlider {
@@ -82,7 +93,7 @@ impl ThinkingSlider {
         let state = Self::new_state(&scale, cx);
         Self { scale, enabled, generation, projection: 0, invalidated: false, state, focus: cx.focus_handle().tab_stop(enabled),
             gesture: Rc::default(), visible: Rc::default(), hover: Hover::default(), glide: None, focused: false,
-            handoff: None, close_gesture: false }
+            handoff: None, close_gesture: false, bursts: Vec::new() }
     }
 
     // Retire the painted incarnation immediately, while keeping the focus and
@@ -101,6 +112,7 @@ impl ThinkingSlider {
 
     fn cancel_input(&mut self) -> bool {
         let cancelled = self.gesture.0.take().is_some();
+        self.bursts.clear();
         self.close_gesture |= cancelled;
         self.clear_hover() || cancelled
     }
@@ -111,11 +123,16 @@ impl ThinkingSlider {
 
     // Current and desired can advance during a drag. Only a changed
     // candidate snapshot retires geometry/listeners from the previous paint.
-    pub(super) fn publish(&mut self, scale: &ThinkingScale) -> bool {
+    pub(super) fn publish(&mut self, scale: &ThinkingScale, now: f64) -> bool {
         if !self.same_stops(scale) {
             self.invalidate();
             self.handoff = None;
             return true;
+        }
+        if self.enabled && self.visible.get() && self.scale.current != scale.current
+            && self.scale.confirmed != scale.confirmed && let Some(ticket) = scale.confirmed
+            && let Some(position) = scale.current {
+            self.bursts.push(star_track::Burst::new(now, position, scale, ticket));
         }
         let adopted = self.handoff.as_ref().is_some_and(|(_, emitted)| emitted.get());
         if adopted { self.handoff = None; }
@@ -263,7 +280,7 @@ impl ThinkingSlider {
         indicator
     }
 
-    pub(super) fn render(&mut self, palette: NativePalette, now: f64, window: &mut Window, cx: &mut Context<InteractionPanel>) -> SliderPaint {
+    pub(super) fn render(&mut self, palette: NativePalette, now: f64, space: f32, window: &mut Window, cx: &mut Context<InteractionPanel>) -> SliderPaint {
         // A clipped parent may skip the aperture altogether on this frame.
         self.visible.set(false);
         let focused = self.focus.is_focused(window);
@@ -277,8 +294,7 @@ impl ThinkingSlider {
             && !cx.has_active_drag() && self.hover.observed.get();
         if self.hover.sample(hovered, now, contrast || cx.reduce_motion()) { window.request_animation_frame(); }
         let colors = palette.slider_colors();
-        let thumb = pixel_thumb(palette, self.hover.displayed)
-            .alpha(if enabled || contrast { 1. } else { 0.55 });
+
         let pos = self.display_position();
         let input = PointerInput { panel: cx.weak_entity(), state: self.state.clone(), origin: self.origin(), gesture: self.gesture.clone(),
             visible: self.visible.clone() };
@@ -286,40 +302,44 @@ impl ThinkingSlider {
         let target = pos.map(|i| ruler.fraction(i));
         let (fraction, moving) = glide(&mut self.glide, target, now, contrast || cx.reduce_motion());
         if moving { window.request_animation_frame(); }
-        let trail = target.zip(fraction).map_or(0., |(a,b)| ((a - b).abs() * 4.).min(1.));
-        let animate = enabled && !contrast && !cx.reduce_motion() && window.is_visible() && window.is_window_active();
-        let glow = Glow::new(&self.scale, fraction, self.hover.displayed.max(trail), animate.then_some(now));
-        let bar = ruler.rail(self.indicator(rgb(colors.readout), cx), palette, thumb, fraction, glow);
+        // The host has already gated enabled on the active, visible window.
+        let cursor = fraction.map(|x| Filament::new(&self.scale, x, self.hover.displayed, enabled && !contrast));
+        self.bursts.retain(|b| enabled && !contrast && !cx.reduce_motion() && b.alive(now));
+        let bar = ruler.rail(self.indicator(rgb(colors.readout), cx), palette, cursor, now, self.bursts.clone())
+            .h(rail_height(space));
         let state_id = self.state.entity_id();
         let origin = input.origin;
-        let track = div().id("thinking-slider-slot").relative().w(relative(ruler.width()))
+        // The pointer slot spans every label cell, including the outside halves
+        // of the end stops. Only the inner indicator sets the numeric range.
+        let track = div().id("thinking-slider-slot").relative().w_full().flex().justify_center()
             .when(enabled, |d| d.cursor_pointer().on_hover(cx.listener(move |panel, over: &bool, _, cx| {
                 if let Some(slider) = panel.thinking_slider.as_ref().filter(|slider| slider.accepts_origin(origin))
                     && slider.hover.observed.replace(*over) != *over { cx.notify(); }
             })))
-            .child(bar)
+            .child(div().w(relative(ruler.width())).child(bar))
             // Paint the pointer layer last so its bubble listener runs before
             // the Indicator's default mouse focus, keeping the editor's IME.
             .children(enabled.then(|| input.clone().canvas()));
         let track = Aperture { track: track.into_any_element(), input, focus: self.focus.clone() };
         // While masked, keep the path of the actual focus without adding a Tab stop.
-        let face = slider_face(div().id(("backend-thinking-slider", state_id)), palette, true)
+        let face = slider_face(div().id(("backend-thinking-slider", state_id)), palette)
             .when(!enabled && self.focus.is_focused(window), |face| face.track_focus(&self.focus).tab_stop(false));
         slider_paint(face, &self.scale, palette, pos, track)
     }
 
-    pub(super) fn paint_copy(scale: &ThinkingScale, palette: NativePalette) -> SliderPaint {
+    pub(super) fn paint_copy(scale: &ThinkingScale, palette: NativePalette, space: f32) -> SliderPaint {
         let ruler = Ruler::new(scale);
         let pos = scale.desired.or(scale.current);
         let fraction = pos.map(|i| ruler.fraction(i));
-        let bar = ruler.rail(div(), palette, pixel_thumb(palette, 0.), fraction, Glow::new(scale, fraction, 0., None));
+        let bar = ruler.rail(div(), palette, fraction.map(|x| Filament::new(scale, x, 0., false)), 0., Vec::new()).h(rail_height(space));
         let track = div().w(relative(ruler.width())).child(bar);
-        slider_paint(slider_face(div(), palette, true), scale, palette, pos, track)
+        slider_paint(slider_face(div(), palette), scale, palette, pos, track)
     }
 }
 
 // Rail endpoints and the centres of the first and last label cells coincide.
 // Keep the SliderIndicator measured over that rail; the labels are paint only.
+#[derive(Clone, Copy)]
 struct Ruler(usize);
 
 fn glide(pose: &mut Option<pion_ui::animation::ScalarTransition>, target: Option<f32>, now: f64, immediate: bool) -> (Option<f32>, bool) {
@@ -352,102 +372,38 @@ impl Ruler {
     fn fraction(&self, position: usize) -> f32 {
         if self.0 <= 1 { 0.5 } else { position as f32 / (self.0 - 1) as f32 }
     }
-
-    fn rail<E: Styled + ParentElement + FluentBuilder>(&self, element: E, palette: NativePalette, thumb: Rgba,
-        fraction: Option<f32>, glow: Glow,
-    ) -> E {
-        let colors = palette.slider_colors();
-        let contrast = palette == NativePalette::Contrast;
-        let track = rgb(colors.track);
-        let tick = if contrast { thumb } else { track.blend(thumb.alpha(0.35)) };
-        // Square stops and a stepped thumb share the original measured rail.
-        // The illuminated thumb follows the same glide as the physical light.
-        element.relative().w_full().h(px(36.))
-            .when(self.0 > 1, |rail| rail.child(div().absolute().left_0().w_full()
-                .top(relative(0.5)).mt(px(-2.)).h(px(4.)).bg(track)
-                .when_some(fraction, |track, x| track.child(div().h_full().w(relative(x))
-                    .bg(if contrast { thumb } else { track_fill(palette) })))))
-            .children((0..self.0).map(|i| div().absolute().left(relative(self.fraction(i))).ml(px(-2.))
-                .top(relative(0.5)).mt(px(-4.)).w(px(4.)).h(px(8.))
-                .bg(if fraction.is_some_and(|p| (self.fraction(i) - p).abs() < 0.001) { thumb } else { tick })))
-            .when_some(fraction, |rail, x| rail
-                .when(!contrast, |rail| rail.child(canvas(move |bounds, window, _| {
-                    let mut p = bounds.center();
-                    p.x = bounds.left() + bounds.size.width * x;
-                    glow.measure(p, window)
-                }, |_, sparks, window, _| {
-                    if !sparks.is_empty() { window.request_animation_frame(); }
-                    for spark in sparks { spark.paint(window); }
-                }).absolute().inset_0().size_full()))
-                .child(div().absolute().left(relative(x)).top(relative(0.5))
-                    .w(px(14.)).h(px(16.)).ml(px(-7.)).mt(px(-8.))
-                    .child(div().absolute().left(px(2.)).top_0().w(px(10.)).h_full().bg(thumb))
-                    .child(div().absolute().left_0().top(px(2.)).w_full().h(px(12.)).bg(thumb))
-                    .child(div().absolute().left(px(5.)).top(px(4.)).w(px(4.)).h(px(8.))
-                        .bg(if contrast { rgb(colors.core) } else { rgb(0xfff5da) }))))
-    }
 }
 
 #[derive(Clone, Copy)]
-struct Glow {
-    strength: f32,
-    hover: f32,
-    seconds: Option<f64>,
-}
+struct Filament { x: f32, level: f32, hover: f32, lamp: bool }
 
-impl Glow {
-    fn new(scale: &ThinkingScale, fraction: Option<f32>, hover: f32, seconds: Option<f64>) -> Self {
-        // Use the actual ruler order, even for models with a subset of levels.
-        let off = scale.levels.first().is_some_and(|(_, level)| level == "off");
-        let floor = if off { 0. } else { 0.2 };
-        let strength = if scale.levels.len() == 1 && off { 0. }
-            else { floor + (1. - floor) * fraction.unwrap_or_default() };
-        Self { strength, hover, seconds }
+impl Filament {
+    fn new(scale: &ThinkingScale, x: f32, hover: f32, lamp: bool) -> Self {
+        let off = scale.levels.first().is_some_and(|(_, name)| name == "off");
+        let level = if scale.levels.len() == 1 { if off { 0. } else { 0.5 } }
+            else if off { x } else { 0.25 + x * 0.75 };
+        Self { x, level, hover, lamp }
     }
 
-    fn count(self) -> usize { (self.strength * 20.).round() as usize }
+    fn center(self, bounds: Bounds<Pixels>) -> Point<Pixels> {
+        gpui::point(bounds.left() + bounds.size.width * self.x, bounds.center().y)
+    }
 
-    fn power(self) -> f32 { 0.65 + 0.85 * self.strength + 0.45 * self.hover }
-
-    fn measure(self, center: Point<Pixels>, window: &Window) -> Vec<crate::controls::ember::Pixel> {
-        crate::controls::content_glass::light(window, center, None, 12., self.power(), [1., 0.22, 0.025]);
-        let Some(seconds) = self.seconds else { return Vec::new(); };
-        (0..self.count()).map(|i| {
-            let (offset, side, heat) = spark(i, seconds);
-            let tint = rgb(crate::theme::SIGNAL_ORANGE).blend(rgb(0xffefb3).alpha(heat * 0.85));
-            let ink = tint.opacity(heat * 0.78);
-            crate::controls::ember::Pixel::measure(window, center + offset, side, ink, self.power() * heat)
-        }).collect()
+    fn height(self) -> f32 { 16. + self.level * 10. + self.hover * 3. }
+    fn heat(self) -> f32 { (self.level * 5.).min(1.) }
+    fn power(self) -> f32 {
+        // Share a quieter envelope across the finite lights and the foreground bloom.
+        if self.lamp { self.heat() * (0.32 + self.level * 0.24 + self.hover * 0.14) } else { 0. }
+    }
+    fn ink(self) -> Rgba {
+        rgb(0x999590).blend(rgb(crate::theme::SIGNAL_ORANGE).alpha(self.heat()))
+            .blend(rgb(0xffdaa2).alpha(self.hover * 0.55))
     }
 }
 
-// Staggered arcs fan out from the thumb. Hot, broad flecks taper to small
-// embers as they rise, with both endpoints dark before the next cycle.
-fn spark(i: usize, seconds: f64) -> (Point<Pixels>, f32, f32) {
-    let seed = i as f32 * 2.39996;
-    let age = (seconds / (1.05 + 0.12 * (i % 5) as f64) + i as f64 * 0.618034).fract() as f32;
-    let side = if i % 2 == 0 { -1. } else { 1. };
-    let bloom = (age * std::f32::consts::PI).sin().max(0.);
-    let spread = 14. + 9. * seed.cos();
-    let x = side * (8. + spread * age + 4. * bloom + 2. * (seed + 6. * age).sin());
-    let y = 8. - 23. * age - (3. + 5. * seed.sin()) * bloom;
-    let size = if i % 3 == 0 { 5. } else { 3. };
-    let heat = bloom * (0.85 + 0.15 * (seed + age * 12.).cos());
-    (gpui::point(px(x), px(y)), size, heat)
-}
-
-fn pixel_thumb(palette: NativePalette, hover: f32) -> Rgba {
-    if palette == NativePalette::Contrast { return rgb(palette.slider_colors().fill); }
-    rgb(0xff782e).blend(rgb(0xffd89b).alpha(hover * 0.85))
-}
-
-fn track_fill(palette: NativePalette) -> Rgba {
-    rgb(if palette.is_light() { 0x81786f } else { 0x716a62 })
-}
-
-fn slider_face<E: Styled + ParentElement + FluentBuilder>(element: E, palette: NativePalette, raised: bool) -> E {
-    element.relative().w_full().min_w_0().px(px(12.)).py(px(8.)).flex().flex_col().text_color(picker_ink(palette))
-        .when(raised && palette != NativePalette::Contrast, |face| face.child(surface(SurfaceLevel::Raised, 10.)))
+fn slider_face<E: Styled + ParentElement + FluentBuilder>(element: E, palette: NativePalette) -> E {
+    element.relative().w_full().min_w_0().px(px(12.)).py(px(FACE_PADDING)).flex().flex_col().text_color(picker_ink(palette))
+        .when(palette != NativePalette::Contrast, |face| face.child(floating(10., 0., true)))
 }
 
 fn slider_paint<E: ParentElement + IntoElement>(face: E, scale: &ThinkingScale, palette: NativePalette,
@@ -455,6 +411,8 @@ fn slider_paint<E: ParentElement + IntoElement>(face: E, scale: &ThinkingScale, 
 ) -> SliderPaint {
     let muted = picker_muted(palette);
     let mark = rgb(palette.slider_colors().readout);
+    let selected = if palette == NativePalette::Contrast { mark }
+        else { rgb(pion_raytrace_lab::ui_material::UI_GOLD_SRGB) };
     let readout = |label: &'static str, index: Option<usize>, color| {
         index.and_then(|i| scale.levels.get(i)).map(|(_, name)| {
             div().min_w_0().flex().items_center().gap(px(6.))
@@ -463,13 +421,13 @@ fn slider_paint<E: ParentElement + IntoElement>(face: E, scale: &ThinkingScale, 
                     .text_color(color).child(name.clone()))
         })
     };
-    let element = face.child(div().w_full().min_w_0().h(px(29.)).line_height(px(29.))
+    let element = face.child(div().w_full().min_w_0().h(px(READOUT_HEIGHT)).line_height(px(READOUT_HEIGHT))
         .flex().items_center().justify_between().gap_2().overflow_hidden()
         .children(readout("当前", scale.current, mark)))
         .child(div().w_full().flex().justify_center().child(track))
-        .child(div().w_full().flex().text_size(px(17.)).line_height(px(24.)).text_color(muted)
+        .child(div().w_full().flex().text_size(px(21.)).line_height(px(LABEL_HEIGHT)).text_color(muted)
             .children(scale.levels.iter().enumerate().map(|(i, (_, name))| div().flex_1().min_w_0().text_center().truncate()
-                .when(pos == Some(i), |d| d.font_weight(FontWeight::SEMIBOLD).text_color(mark)
+                .when(pos == Some(i), |d| d.font_weight(FontWeight::SEMIBOLD).text_color(selected)
                     .when(palette == NativePalette::Contrast, |d| d.underline()))
                 .child(name.clone()))))
         .into_any_element();
@@ -641,6 +599,18 @@ impl Element for Aperture {
 
 fn position(value: f64, count: usize) -> Option<usize> {
     (value.is_finite() && value.fract() == 0. && value >= 0. && value < count as f64).then_some(value as usize)
+}
+
+impl InteractionPanel {
+    /// The readonly search slot keeps focus after opening or dragging the slider.
+    pub(crate) fn thinking_key(&mut self, opening: ModelSearch, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model_search.as_ref().map(|(_, s)| *s) != Some(opening) { return; }
+        let Some(slider) = &self.thinking_slider else { return; };
+        if slider.gesture.get().is_none()
+            && let Some(next) = keyboard_position(key, slider.selected(), slider.scale.levels.len()) {
+            self.emit_thinking_slider(slider.origin(), next, window, cx);
+        }
+    }
 }
 
 fn keyboard_position(key: &str, current: Option<usize>, count: usize) -> Option<usize> {

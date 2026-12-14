@@ -8,15 +8,17 @@
 
 ## 光追开发窗口（Linux Wayland）
 
-常规材质下，GPUI 默认使用[「黎明海面（程序生成）」](../native/raytrace/src/shaders/dawn_procedural.wgsl)。太阳辉光与雾带由着色器在像素格上直接生成，无额外 Bloom pass。在「设置 → 外观」修改「方块种子」并点击「应用」可更换排列，默认种子为 `619`。旧曲线／粒子／体积雾场景、静态地平线、传统点阵、内置位图版与内置 SVG 版均已退役。Rust 启动读取旧背景偏好时将已知退役选项解释为程序化黎明，保留已保存的有效种子，启动时不写回文件。
+常规材质下，GPUI 默认使用[「黎明海面」](../native/raytrace/src/shaders/dawn_procedural.wgsl)。太阳辉光与雾带由着色器在像素格上直接生成，无额外 Bloom pass。种子缺省为 `619`，外观页省去种子编辑。旧曲线／粒子／体积雾场景、静态地平线、传统点阵、内置位图版与内置 SVG 版均已退役。Rust 启动读取旧背景偏好时将已知退役选项解释为程序化黎明，保留已保存的有效种子，启动时不写回文件。
 
-导入时在「设置 → 外观」选「SVG 背景」，输入本机 `.svg` 文件的完整绝对路径后点击「应用」，沿用 `svg` 偏好。颜色、透明度、图形大小和动效由 SVG 定义；完整画布居中等比适配窗口，无裁切、拉伸或自动像素化。现有背景附件与有限后壁供玻璃透射和倒角反射，彩色 SVG 无 HDR 亮部提升。
+在「设置 → 外观 → 背景」还可选择赛博废墟、工业核心、奥术环城与废墟圣环，点击预览卡片即切换并保存。四景使用 [Rust 像素绘制](../native/raytrace/src/landscape/) 和 [WGSL 动效](../native/raytrace/src/shaders/landscape.wgsl)，沿原背景时钟与玻璃合成，运行时无需原图或视频。
+
+导入时在「设置 → 外观 → 背景」填写本机 SVG 文件的完整绝对路径，按回车或点击「SVG 背景」卡片切换，沿用 `svg` 偏好。颜色、透明度、图形大小和动效由 SVG 定义；完整画布居中等比适配窗口，无裁切、拉伸或自动像素化。现有背景附件与有限后壁供玻璃透射和倒角反射，彩色 SVG 无 HDR 亮部提升。
 
 独立 SVG 沿 XML/usvg 读取及栅格能力处理。支持 SVG XML 的内联 SMIL 子集：`animate` 数值透明度和几何属性、`animateTransform` 平移／缩放／旋转，可用 `values`／`keyTimes` 或 `from`／`to`，支持线性／离散插值、时间偏移及有限／无限重复。无脚本、外部资源引用、复杂运动或 CSS 动画运行时；读入失败或遇到不支持的内容时在外观页明确报错。SVG 宿主时钟仅在明确暂停或减少动效时冻结，强制色彩使用黑底高对比路径。栅格化沿现有 GPUI 后台执行器，至多一个任务在途。
 
 Oneiron 首页显示当前项目的近期会话，沿原会话入口打开；单排居中导航统一使用「对话」，状态栏、抽屉和输入行共用四角切边实测玻璃，输入行复用原编辑器。
 
-GPUI 的 `--background-mode` 仅接受 `dots` 或 `media`，旧 `scene` 参数报错。默认 `dots` 使用外观设置中的程序化黎明或本机 SVG，跳过已配置的本地媒体及其 helper。非 probe 的 `media` 必须从 CLI 或 `native/gpui/dev-runtime.local.json` 显式取得一张图片或一个视频，缺源即报错。CLI 图片／视频自动选择 `media`，可覆盖另一种本地配置源；与显式 `dots` 同传报错。`--probe-only` 跳过壁纸、媒体、helper、字体与 renderer 初始化，不要求媒体源，仍拒绝同传 CLI 媒体路径或 helper。
+GPUI 的 `--background-mode` 仅接受 `dots` 或 `media`，旧 `scene` 参数报错。默认 `dots` 使用外观设置中的内置程序背景或本机 SVG，跳过已配置的本地媒体及其 helper。非 probe 的 `media` 必须从 CLI 或 `native/gpui/dev-runtime.local.json` 显式取得一张图片或一个视频，缺源即报错。CLI 图片／视频自动选择 `media`，可覆盖另一种本地配置源；与显式 `dots` 同传报错。`--probe-only` 跳过壁纸、媒体、helper、字体与 renderer 初始化，不要求媒体源，仍拒绝同传 CLI 媒体路径或 helper。
 
 临时图片示例：`node scripts/dev-native.mjs --background-image /absolute/path/to/image.png`，也可配置绝对路径 `backgroundImage` 后显式选择 `media`。图片按内容识别 PNG/JPEG、居中等比铺满，玻璃共读该图。视频示例：`node scripts/dev-native.mjs --background-video /absolute/path/clip.mp4 --ffmpeg /absolute/path/ffmpeg --ffprobe /absolute/path/ffprobe`，也可配置 `backgroundVideo`、`ffmpegPath`、`ffprobePath` 后显式选择 `media`。图片与视频互斥；视频限明确 SDR BT.709/sRGB、固定尺寸无旋转的本地 flat 容器，静音一次播放，EOF 保末帧；默认曝光 EV 0。媒体只作本机开发资源，无上传或捆绑。
 
@@ -40,8 +42,8 @@ Oneiron Composer 的四枚橙色切角灯仅调整 Z：取 3000 实际正面与�
 
 显式 `PION_FRAME_PROFILE=gpu` 在同一设备启用 GPU 分段诊断，默认关闭，并保留独立的 1714×1382 宿主 CPU 采样。仅在适配器支持时申请 `TIMESTAMP_QUERY`，按既有帧异步读取；强制色彩或功能不支持时注明无样本。日志 `[pion-raytrace] gpu pass_intervals_only` 按物理尺寸、背景运动标志和实际执行阶段分组，输出毫秒（ms）P50/P95、样本数与未执行项。正常约每 5 秒汇总，不额外绘制空闲帧。现行阶段：
 
-- **背景**（`dot_background`）：全视口绘制程序化黎明或本机 SVG。图片／视频作为独立纹理采样，上传未单列 GPU 计时。旧曲线／粒子背景光栅、雾平流／合成／深度积分和点阵 Bloom 已退出。
-- **壁纸磨砂**（`frost_pyramid`）：为当帧背景生成低通 mip 链，供玻璃磨砂透射及后壁倒影采样；程序化黎明同样使用。
+- **背景**（`dot_background`）：全视口绘制内置程序背景或本机 SVG。图片／视频作为独立纹理采样，上传未单列 GPU 计时。旧曲线／粒子背景光栅、雾平流／合成／深度积分和点阵 Bloom 已退出。
+- **壁纸磨砂**（`frost_pyramid`）：为当帧背景生成低通 mip 链，供玻璃磨砂透射及后壁倒影采样；各款内置背景共用。
 - **正文磨砂**（`transcript_frost`）：悬浮 Composer 需要磨砂时另建一条链，把当帧重放正文和壁纸一同纳入过滤。
 - **玻璃光学**（`lens_optics`）：唯一 Screen 配方执行固定屏幕采样核及轻量反射。
 - **最终合成**（`resolve`）：将光学结果与显示 AA、锐化、涂层等处理写入当前目标。
@@ -70,7 +72,7 @@ Wayland 首次布局直接准备完整工作区；在首帧绘制时，窗口线
 
 看终端阶段日志：`Cargo: ready` 和 `Node backend: ready` 表示构建产物已就绪（`cache hit` 表示复用）；`high-contrast GPUI frame submitted` 或 `shared glass/GPUI frame submitted` 分别标记高对比或常规材质首个完整帧的提交。`warning:` / `WARN` 是告警；若出现 `error:` / `ERROR`、`graphics stopped`、`startup failed` 或启动非零退出，保留首条具体错误及前后的阶段日志。隔离冷暖样本与关闭耗时见[启动收据](native/history/gpui-dev-startup-cold-warm.md)。
 
-启动器会读取当前工作树 Git 忽略的 `native/gpui/dev-runtime.local.json`，Rust 缓存路径 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 须为绝对路径，显式环境变量优先。媒体与外观路径也须为绝对路径：本地 `backgroundVideo`、`ffmpegPath`、`ffprobePath` 分别对应 `--background-video`、`--ffmpeg`、`--ffprobe`，视频与图片互斥；`uiPreferences` 对应 `--ui-preferences`。锁定依赖经授权恢复到持久隔离缓存 `$HOME/.cache/pion/gpui-migration/rust/`，本机配置已指向其 cargo-home/target，复用已装 Rust 工具链。构建保持离线并关闭 rustup 自动安装；缓存缺失或配置损坏会报错，需单独准备依赖，不自动联网补装。缓存被清理后须另行获准恢复并更新本机配置。
+启动器会读取当前工作树 Git 忽略的 `native/gpui/dev-runtime.local.json`，Rust 缓存路径 `CARGO_HOME`、`RUSTUP_HOME`、`CARGO_TARGET_DIR` 须为绝对路径，显式环境变量优先。媒体与外观路径也须为绝对路径：本地 `backgroundVideo`、`ffmpegPath`、`ffprobePath` 分别对应 `--background-video`、`--ffmpeg`、`--ffprobe`，视频与图片互斥；`uiPreferences` 对应 `--ui-preferences`。按当前工作树的 `Cargo.lock` 准备缓存，复用已装 Rust 工具链。构建保持离线并关闭 rustup 自动安装；缓存缺失或配置损坏会报错，需单独准备依赖，不自动联网补装。缓存被清理后须另行获准恢复并更新本机配置。
 
 GPUI 开发 profile 对应用、GPUI 核心、现成组件、前景编码、布局库及 WGPU API/core/HAL 定向使用 `opt-level=2`，覆盖逐帧命令校验、编码和提交；原 UI/光追优化保留，开发断言与溢出检查沿 dev 默认开启。依赖版本、shader、渲染尺度、采样和帧时钟保持；首次会重编译受影响构件，后续复用同一离线增量缓存。同源码实窗 CPU 对照及验证边界见[开发热路径记录](native/history/gpui-dev-profile-optimization.md)。
 
@@ -94,9 +96,9 @@ CARGO_HOME="$r/cargo" RUSTUP_HOME="$HOME/.rustup" CARGO_TARGET_DIR="$r/target" \
 
 `native/ui/` 提供纯 color/material/ValueRange/ScalarRamp/effects/Tidal/Bezier/Track/Arc，库无 IO、timer 或 GPU；旧 GPUI renderer、Slider 和 gizmo 已退出。[库说明](../native/ui/README.md)与[历史性能记录](gpui-ui-background-reset.md#背景性能优化)分账。
 
-「设置 → 外观 → 启动动画」可开关首页开场。点击聚拢、驻留、消散中的一段，选择方向、拖动速度滑杆看单段循环；「组合预览」从头连播，也可暂停和继续。「保存开场」写入当前工作树的 `native/gpui/ui-preferences.local.json`（显式路径沿 `--ui-preferences`），下次启动采用。点击开场或按 Esc、空格、Enter 跳过。开场从首个完整帧呈现确认后计时，冷编译仍在此前。减少动效或强制色彩下直接进首页，设置内静态展示徽标；显式媒体和 `startup-once` 探针保持原流程。
+「设置 → 外观 → 启动动画」可开关首页开场。点击聚拢、驻留、消散中的一段，选择方向、拖动速度滑杆看单段循环；「组合预览」从头连播，也可暂停和继续。「保存开场」写入当前工作树的 `native/gpui/ui-preferences.local.json`（显式路径沿 `--ui-preferences`），下次启动采用。点击开场或按 Esc、空格、Enter 跳过。开场从首个完整帧呈现确认后计时，冷编译仍在此前。启动时三段各播一次，默认共 3.95 秒；会话列表并行加载。消散粒子按窗口或预览画布的实际宽高飞出边界。减少动效或强制色彩下直接进首页，设置内静态展示徽标；显式媒体和 `startup-once` 探针保持原流程。
 
-F12 直达「设置 → 外观 → 画面参数」，再次按 F12 返回工作区。主题、启动动画、背景和画面参数共用一个滚动区，侧栏保持原分类。「场景」「玻璃」「渲染」分别折叠，默认展开「渲染」。选择全局或具体对象后只显示适用参数，单项可恢复默认或继承。滑杆支持方向键、Home／End，拖动即时预览，松开确认；右键、Esc、窗口失焦、尺寸变化或离页回滚。Delete 清除局部覆盖或可重置的全局字段。确认值沿原工作树偏好保存，显式 0、稀疏继承和未知字段保留。
+F12 直达「设置 → 外观 → 画面参数」，再次按 F12 返回工作区。启动动画、背景、页面字体、输入框和画面参数可分别折叠，共用一个滚动区，默认展开背景。折叠保留编辑内容，F12 展开并定位到画面参数。侧栏保持原分类。「场景」「玻璃」「渲染」分别折叠，默认展开「渲染」。选择全局或具体对象后只显示适用参数，单项可恢复默认或继承。滑杆支持方向键、Home／End，拖动即时预览，松开确认；右键、Esc、窗口失焦、尺寸变化或离页回滚。Delete 清除局部覆盖或可重置的全局字段。确认值沿原工作树偏好保存，显式 0、稀疏继承和未知字段保留。
 
 `PION_NATIVE_REDUCED_MOTION` 显式设置时严格接受 `0`/`1`；启用后冻结动效。GPU 完成未知时保留原资源；剪贴板及系统输入各守独立授权。`cosmic-text` 0.19 只使用运行时系统字体，无字体捆绑、上传或联网；G7 发行许可/构件保门。
 
@@ -324,11 +326,13 @@ AI 提问等待设置独立保存到 `userData/pion-questions.json`，默认 10 
 
 ## 使用总览与账期筛选
 
-工具栏“使用总览”与`/stats`共用全局长期本地账本，不绑定当前项目或有限运行统计。面板打开/刷新完整采集固定SDK会话根，后台默认低频串行补录，可在设置→会话关闭；采集无文件/行/记录数人为上限。账本仅元信息/哈希，按真实session/entry及已核验lineage去重，删除/迁移等待源 capture，迁移另等已发布目标的 capture，普通统计失败保原账本并提示，实际删除或迁移按文件事务回执报告；复制/分叉保源，SDK 创建成功后采集源与副本，统计失败仅 warning 并保成功路径与所属选择接管；关闭UI不解除真实FS pending。普通 sync/unlink/采集及已收口 FD close 错误仅本次失败，后续可显式重读，该 FD 无 close 重试，真实 pending 继续等待；自有锁在事务实际结束（含失败）后核身份清理，他者/未知 wx 锁与坏源保持原样。目录身份只核账本直接目录及固定 SDK 根/会话桶，省去文件系统根祖先巡检；JSON 必需字段/回执继续校验，未知字段与旧 checksum 原样保留，无 checksum 强校验或新写入；alias 恢复原身份及回执一致性后可清冲突标记。未变后台采集跳过正文及重复 overview 聚合，dirty 提交前仍验证聚合，显式总览沿请求投影。
+「统计 → 全局统计」与「设置 → 使用总览」共用全局长期本地账本，不绑定当前项目或有限运行统计。面板打开/刷新完整采集固定SDK会话根，后台默认低频串行补录，可在设置 → 使用总览关闭；采集无文件/行/记录数人为上限。账本仅元信息/哈希，按真实session/entry及已核验lineage去重，删除/迁移等待源 capture，迁移另等已发布目标的 capture，普通统计失败保原账本并提示，实际删除或迁移按文件事务回执报告；复制/分叉保源，SDK 创建成功后采集源与副本，统计失败仅 warning 并保成功路径与所属选择接管；关闭UI不解除真实FS pending。账本仍是 JSON，`pion-usage-ledger.json.lock` 是可复用的空文件。切换前先退出共用此 profile 的旧版进程，保留该文件即可。新版通过 `node:sqlite` 持系统写锁，进程退出自动释放；遇到活跃写者时显示已保存的统计和采集时间，稍后点「采集并刷新」。非空或非普通锁文件、损坏账本均保留并报错。目录身份只核账本直接目录及固定 SDK 根/会话桶，省去文件系统根祖先巡检；JSON 必需字段/回执继续校验，未知字段与旧 checksum 原样保留，无 checksum 强校验或新写入；alias 恢复原身份及回执一致性后可清冲突标记。未变后台采集跳过正文及重复 overview 聚合，dirty 提交前仍验证聚合，显式总览沿请求投影。
 
 年、账期月、日期筛选互斥。年/日用UTC自然年/日，月起始日1–31本地记住，短月截月末，区间为UTC半开边界；先全历史去重再筛，不从近30日倒推。费用/Token/项目/模型/每日明细同步，候选和coverage保全局，旧成功金额只配其返回period标签。详见[使用总览与长期本地账本](feature-contracts.md#使用总览与长期本地账本)，费用仅SDK估算，不是账单。
 
 ## 运行统计与排队消息
+
+原生 `RunStore.onInvalidated` 将更新合并为每 160 ms 至多一次的唤醒。`agent-service.ts` 收到后按当前选择读取 `activeNativeMetrics()`，省去缓存整条运行记录。完整订阅和完成通知仍按所属运行取值。
 
 统计条优先展示 `dispatching` / `running` / `ending` 的运行，没有执行中记录时展示最近实际派发的记录。统计查询使用 `metricsOnly`：主进程和 renderer 都在限制条数之前排除 `queued` 及未派发就丢弃的记录，避免队列占满窗口或把统计切成零；默认运行/恢复查询不变。记录按实际启动或派发时间排序，排队消息只有派发后才进入统计窗口。
 
@@ -410,7 +414,7 @@ RPC `prompt` / `steer` / `followUp` 的返回值表示输入接受、排队或�
 
 renderer 以最终助手内容为准，真正空 final 会移除旧 streaming 草稿。验证按相关 cwd 检查实际在途，互不牵连的项目继续可用。
 
-会话可从首条用户消息开始持久化，不应等待助手回复才承认会话文件。分支回退仍保留独立 `usage`、`context_edit`、retain-none 压缩边界、真实退出屏障与路径隔离；`process-exit.ts` 对私有 `RpcClient.process` 的适配须随锁定 SDK 复核，`stop-for-history.ts` 只保有界等待入口；写入许可仍取真实 stop/exit/stdio 屏障。
+会话可从首条用户消息开始持久化，不应等待助手回复才承认会话文件。分支回退仍保留独立 `usage`、`context_edit`、retain-none 压缩边界、真实退出屏障与路径隔离；`process-exit.ts` 对私有 `RpcClient.process` 的适配须随锁定 SDK 复核，`stopWithProcessExit` 提供有界等待入口；写入许可仍取真实 stop/exit/stdio 屏障。
 
 ### 提供商升级注意事项
 
@@ -546,9 +550,12 @@ P7 显式迁移、五叶 Dock/冻结分页收藏排序/显示偏好与阅读、�
 
 ## 当前目录入口
 
-- `native/gpui/`：GPUI 窗口、对话/侧栏与原生业务协议；`native/raytrace/`、`native/gpui-wgpu/`：光追材料与宿主合成。
+- [GPUI 窗口与业务模块](../native/gpui/README.md#当前源码组织) · [渲染与平台适配](../native/README.md) · [帧采样](#渲染性能采样)
+- [运行事件](../src/main/agent/agent-bridge/run-events.ts) 更新 `RunStore`，Bridge 保留队列、检查点与监听器。撤销前的真实退出屏障在 [process-exit.ts](../src/main/process-exit.ts)。
 - `src/host/`：Node sidecar、runtime、策略管道与 `native/{business,conversation,media,system,migration}/`；复用 `src/main/` 的领域服务与 `src/shared/` 协议。`src/main/` 目录名保留，当前无 Electron 主窗入口。
 - `scripts/`：开发启动、构建与独立候选维护工具；`tests/unit/` 与 `tests/native/` 分别定位 Node 后端和原生入口回归。
+
+根目录 `art/` 是 Git 忽略的本机原件和演示媒体。开场取 [Rust 百合](../native/gpui/src/opening/mark.rs)，像素城市取 [场景定义](../native/raytrace/src/landscape/scenes.rs)。界面优先使用已安装的 `Fusion Pixel 10px Mono zh-Hans`，缺失用系统字体；代码优先 Maple Mono，缺失用系统等宽字体。均可在「设置 → 外观」指定字体名或本机绝对路径。
 
 ### 切换前目录结构（历史快照）
 
@@ -570,9 +577,7 @@ src/
 │   ├── agent/            # Agent RPC 桥接、Oneiron 扩展与 wire 映射
 │   │   ├── agent-bridge.ts       # IPC facade
 │   │   ├── backend-pool.ts       # 后台实例池与 FIFO 淘汰
-│   │   ├── backend-events.ts     # RPC 状态迁移
 │   │   ├── message-revert.ts     # 独占写入的 SDK 会话分支回退
-│   │   ├── stop-for-history.ts   # 回退前确认 SDK 子进程真实退出
 │   │   ├── pending-requests.ts   # 权限、扩展 UI 与认证请求队列
 │   │   ├── queue-projection.ts   # Pi 原始队列与 Oneiron 本地队列投影
 │   │   ├── provider-auth-ui.ts   # 提供商认证交互适配

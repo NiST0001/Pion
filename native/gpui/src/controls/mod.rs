@@ -1,3 +1,4 @@
+pub(crate) mod appearance;
 pub(crate) mod content_glass;
 mod corner_lights;
 pub(crate) mod ember;
@@ -24,12 +25,18 @@ pub(crate) struct StatusHint(pub gpui::SharedString, pub bool);
 impl gpui::Render for StatusHint {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         const CORNER: f32 = 11.;
-        let glass = if self.1 { None } else { crate::glass_window::RootView::deferred_layer(window, cx, CORNER, false) };
+        let glass = if self.1 { None } else { crate::glass_window::RootView::deferred_layer(window, cx, CORNER, None) };
         let (title, detail) = self.0.split_once(" · ").map_or((self.0.as_ref(), None), |(a, b)| (a, Some(b)));
         // GPUI lays out tooltips at min-content. Give the wrapping pass a definite
         // inner width so its final line count also determines the glass height.
+        // The tooltip is mounted outside the workspace's text-style stack.
+        let mut style = window.text_style();
+        if let Some((family, fallback)) = crate::glass_window::RootView::workspace_fonts(window, cx) {
+            style.font_family = family;
+            style.font_fallbacks = Some(fallback);
+        }
         let natural = |text: &str, size: f32, weight| {
-            let mut style = window.text_style();
+            let mut style = style.clone();
             style.font_weight = weight;
             window.text_system().shape_text(text.to_owned().into(), px(size), &[style.to_run(text.len())], None, None)
                 .unwrap_or_default().iter().map(|line| line.size(px(size)).width).fold(px(0.), gpui::Pixels::max)
@@ -37,13 +44,15 @@ impl gpui::Render for StatusHint {
         let title_width = natural(title, 15., gpui::FontWeight::SEMIBOLD);
         let detail_width = detail.map_or(px(0.), |s| natural(s, 13., gpui::FontWeight::NORMAL));
         let width = (title_width.max(detail_width) + px(32.)).min(px(380.)).min((window.viewport_size().width - px(24.)).max(px(0.)));
-        gpui_base::Tooltip::new("workspace-tooltip").relative().w(width).max_h(window.viewport_size().height).overflow_hidden()
+        let mut tip = gpui_base::Tooltip::new("workspace-tooltip").font_family(style.font_family);
+        tip.text_style().font_fallbacks = style.font_fallbacks;
+        tip.relative().w(width).max_h(window.viewport_size().height).overflow_hidden()
             .rounded(px(CORNER)).px(px(13.)).py(px(9.)).flex().flex_col().gap(px(3.)).whitespace_normal()
             .when(self.1, |tip| tip.bg(rgb(0x000000)).border_1().border_color(rgb(0xffffff)))
             .children(glass)
             .text_color(rgb(if self.1 { 0xffffff } else { 0xffede0 })).text_size(px(15.)).line_height(px(20.))
             .child(div().w_full().min_w_0().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).child(title.to_owned()))
-            .when_some(detail, |tip, detail| tip.child(div().w_full().min_w_0().flex_none().text_size(px(13.)).line_height(px(18.))
+            .when_some(detail, |tip, detail| tip.child(div().w_full().min_w_0().flex_none().font_weight(gpui::FontWeight::NORMAL).text_size(px(13.)).line_height(px(18.))
                 .text_color(rgb(if self.1 { 0xffffff } else { 0xd9d0c5 })).child(detail.to_owned())))
     }
 }

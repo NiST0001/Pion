@@ -28,6 +28,7 @@ pub struct ToolActivityCall {
     pub call_id: String,
     pub name: String,
     pub path: Option<String>,
+    pub parameters: Option<String>,
     pub result_entry_id: Option<String>,
     pub status: ToolStatus,
     /// Inert text from the matching tool receipt.
@@ -36,12 +37,20 @@ pub struct ToolActivityCall {
     pub summary_truncated: bool,
 }
 
+impl ToolActivityCall {
+    /// A counted history preview can be resolved by a matching live final or by disclosure.
+    pub fn has_deferred_text(&self) -> bool {
+        self.summary_truncated && self.summary.as_deref().is_some_and(|s| s.starts_with("输出已省略（"))
+    }
+}
+
 impl From<&crate::history_projection::ToolCallReceipt> for ToolActivityCall {
     fn from(receipt: &crate::history_projection::ToolCallReceipt) -> Self {
         Self {
             call_id: receipt.call_id.clone(),
             name: receipt.name.clone(),
             path: receipt.path.clone(),
+            parameters: receipt.parameters.clone(),
             result_entry_id: receipt.result_entry_id.clone(),
             status: ToolStatus::from_result(receipt.is_error),
             summary: receipt.result.clone(),

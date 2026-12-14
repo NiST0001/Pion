@@ -121,11 +121,14 @@ fn lens_face(relative_xy: vec2f, shape: LensShape) -> LensFace {
     if (p.x < shape.left || d > 0.0) { return LensFace(z - shape.edge, LENS_VIEW, false); }
     if (shape.edge <= 0.0 || d <= -shape.edge) { return LensFace(z, LENS_VIEW, true); }
 
-    let x = clamp(1.0 + d / shape.edge, 0.0, 1.0);
+    return lens_roll(z, shape.edge, d, lens_signed_gradient(p, shape) / shape.scale);
+}
+
+fn lens_roll(z: f32, edge: f32, d: f32, gradient: vec2f) -> LensFace {
+    let x = clamp(1.0 + d / edge, 0.0, 1.0);
     let y = sqrt(sqrt((1.0 - x) * (1.0 + x) * (1.0 + x * x)));
-    let gradient = lens_signed_gradient(p, shape);
-    let n = normalize(vec3f((gradient / shape.scale) * (x * x * x), y * y * y));
-    return LensFace(z - shape.edge + shape.edge * y, n, true);
+    let n = normalize(vec3f(gradient * (x * x * x), y * y * y));
+    return LensFace(z - edge + edge * y, n, true);
 }
 
 // Project a footprint along one axis onto the other. For a rounded

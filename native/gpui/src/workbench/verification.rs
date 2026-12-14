@@ -47,7 +47,7 @@ fn belongs(value: &Value, target: &ConversationTarget) -> bool {
 fn row(value: &Value, target: &ConversationTarget) -> Option<Row> {
     if !belongs(value, target) { return None; }
     let id = text(&value["id"]).filter(|s| !s.trim().is_empty())?;
-    let revision = value["revision"].as_u64().filter(|n| *n <= 9_007_199_254_740_991)?;
+    let revision = value["revision"].as_u64().filter(|n| *n <= crate::agent_wire::SAFE_INTEGER)?;
     let state = text(&value["state"])?;
     if !matches!(state.as_str(), "queued" | "running" | "passed" | "failed" | "cancelled" | "interrupted" | "infrastructure-error") { return None; }
     let entries = value["steps"].as_array()?;

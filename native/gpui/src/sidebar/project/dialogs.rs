@@ -255,7 +255,30 @@ impl SidebarView {
         if !visible {
             rows = rows.child(note(if archive.query.is_empty() { "暂无归档会话" } else { "没有匹配的归档" }));
         }
+        // The diagnostic tree has no business row menu. Its sample actions stay local to this dialog.
+        let selected = self.tree.selected().filter(|key| !self.tree.is_archived(key))
+            .and_then(|key| self.tree.session(key));
         div().flex().flex_col().min_h(px(0.)).gap(px(8.))
+            .when_some(selected, |body, session| {
+                let key = session.key.clone();
+                let favorite = self.tree.is_favorite(&key);
+                let text = if favorite { "取消收藏" } else { "收藏样本" };
+                let star = self.dialog_button(modal, "sample-star", text, cx, move |this, _, cx| {
+                    if this.tree.selected() == Some(&key) && this.tree.is_favorite(&key) == favorite {
+                        this.tree.toggle_favorite(&key);
+                        cx.notify();
+                    }
+                }).child(text);
+                let key = session.key.clone();
+                let archive = self.dialog_button(modal, "sample-archive", "归档样本", cx, move |this, window, cx| {
+                    if this.tree.selected() != Some(&key) { return; }
+                    this.tree.set_archived(&key, true);
+                    if let Some(modal) = this.project.modal.current.as_ref() { window.focus(&modal.close, cx); }
+                    cx.notify();
+                }).child("归档样本");
+                body.child(div().flex_none().flex().items_center().gap(px(8.))
+                    .child(label(session.name.clone()).flex_1()).child(star).child(archive))
+            })
             .child(div().flex_none().rounded(px(5.))
                 .when(self.forced_colors, |search| search.border_1().border_color(rgba(0xffffffff)))
                 .px(px(8.)).h(px(ROW)).flex().items_center().child(Input::new(&archive.input)))

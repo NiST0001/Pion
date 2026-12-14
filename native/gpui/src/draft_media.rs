@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 // Receipt numbers originate in JavaScript and retain its exact integer range.
-const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as MAX_SAFE_INTEGER;
 
 const ATTACHMENT_FIELDS: &[&str] = &["id", "name", "mimeType", "width", "height", "byteLength"];
 const REFERENCE_FIELDS: &[&str] = &["id", "name", "path", "mimeType", "byteLength"];

@@ -18,7 +18,7 @@ impl Workspace {
 
     pub(super) fn can_choose_thinking(&self, selection: &Selection) -> bool {
         if let Some(status) = self.model_runtime_status(selection) {
-            return status.can_choose_thinking();
+            return status.can_choose_thinking;
         }
         // With no runtime the picker may show its static page, without a slider.
         self.observed_model_backend(selection).is_none()

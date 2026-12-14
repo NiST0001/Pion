@@ -79,7 +79,7 @@ fn published_status(p: &Value, target: &ConversationTarget) -> bool {
     (if p["phase"] == "accepted" { valid_leaf(&p["leafId"]) && p.as_object().is_some_and(|o| o.len() == 4) }
         else { p.get("leafId").is_none() && p.as_object().is_some_and(|o| o.len() == 3) })
         && p["draft"].as_object().is_some_and(|o| o.len() == 3) && p["draft"]["present"] == true
-        && p["draft"]["revision"].as_u64().is_some_and(|r| (1..=9_007_199_254_740_991).contains(&r))
+        && p["draft"]["revision"].as_u64().is_some_and(|r| (1..=crate::agent_wire::SAFE_INTEGER).contains(&r))
         && DraftKey::parse(&p["draft"]["key"]).is_some_and(|key| key.cwd == target.cwd
             && key.session_path == target.session_path && key.session_id == target.session_id && key.local_draft_id.is_none())
 }

@@ -160,6 +160,32 @@ describe('RunStore standalone SDK usage', () => {
 })
 
 describe('RunStore', () => {
+  it('signals native changes without snapshots and isolates stored, returned and observed runs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-signals-')); roots.push(root)
+    const store = new RunStore(join(root, 'runs.json'))
+    await store.load()
+    const run = store.create(operation())
+    const signal = vi.fn()
+    const off = store.onInvalidated(signal)
+    const clones = vi.spyOn(globalThis, 'structuredClone')
+    let retained!: RunOperation
+    try {
+      store.update(run.id, edit => { retained = edit; edit.state = 'running' }, 'discard')
+      expect(clones).toHaveBeenCalledTimes(2)
+      expect(signal.mock.calls).toEqual([[]])
+    } finally { clones.mockRestore(); off() }
+    retained.state = 'interrupted'
+    expect(store.get(run.id)?.state).toBe('running')
+    const unsubscribe = store.onChanged(snapshot => { snapshot.state = 'interrupted' })
+    const result = store.update(run.id, edit => { edit.state = 'completed' })!
+    expect(result.state).toBe('completed')
+    result.state = 'interrupted'
+    expect(store.get(run.id)?.state).toBe('completed')
+    expect(signal).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    await store.shutdown()
+  })
+
   it('preserves malformed source bytes until an explicit load succeeds after repair', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pion-runs-')); roots.push(root)
     const file = join(root, 'runs.json')

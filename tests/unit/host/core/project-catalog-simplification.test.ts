@@ -156,6 +156,36 @@ it.each([false, true])('packs 3000 ready rows into real byte-sized pages (stream
   } finally { catalog.retire() }
 })
 
+it('drains results published during a page break while one source stays pending', async () => {
+  const gates = Array.from({ length: 12 }, () => deferred<void>())
+  const slow = deferred<void>()
+  const catalog = createNativeProjectCatalog({ listProjects: async () => ['/slow', '/fast'].map(project),
+    readWorktrees: async () => null, listSessions: async () => [],
+    async *streamSessions(cwd) {
+      if (cwd === '/slow') { await slow.promise; return }
+      for (const [index, gate] of gates.entries()) {
+        await gate.promise
+        yield session(cwd, String(index))
+      }
+    } })
+  try {
+    let page = await catalog.request(params(1, 0), guard)
+    const rows = [...page.items]
+    for (const gate of gates) {
+      gate.resolve()
+      await new Promise<void>(done => setImmediate(done))
+      page = await catalog.request(params(1, page.nextOffset!), guard)
+      rows.push(...page.items)
+    }
+    slow.resolve()
+    while (page.nextOffset !== null) {
+      page = await catalog.request(params(1, page.nextOffset), guard)
+      rows.push(...page.items)
+    }
+    expect(rows.filter(row => row.kind === 'session').map(row => row.id)).toEqual(gates.map((_, i) => String(i)))
+  } finally { slow.resolve(); gates.forEach(gate => gate.resolve()); catalog.retire(); await catalog.drain() }
+})
+
 it('keeps emitted metadata and marks only a failed stream source unavailable', async () => {
   const catalog = createNativeProjectCatalog({ listProjects: async () => ['/a', '/b'].map(project),
     readWorktrees: async () => null, listSessions: async () => [],

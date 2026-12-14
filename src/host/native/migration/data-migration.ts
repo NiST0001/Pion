@@ -14,7 +14,7 @@ import { validateCapabilityPreferences } from '../../../main/capability-settings
 import { validateUsageLedgerDocument } from '../../../main/usage-ledger-store'
 import { validateQuestionSettings } from '../../../shared/question-settings'
 import { validateSubagentSettings } from '../../../shared/subagents'
-import { validateSessionOrganization } from '../../../shared/session-organization'
+import { FOLDER_FIELDS, PLACEMENT_FIELDS, validateSessionOrganization } from '../../../shared/session-organization'
 import {
   MIGRATION_CONFIG_FILES, MIGRATION_NATIVE_FILES, type MigrationConfigFile, type MigrationBundle, type MigrationExportIntent,
   type MigrationImportIntent, type MigrationManifest, type MigrationReceipt, type MigrationInspection,
@@ -180,8 +180,8 @@ export function createNativeDataMigration(ports: NativeDataMigrationPorts = {}) 
     if (name === 'pion-session-organization.json') {
       const known = pick(value, ['version', 'revision', 'folders', 'sessions'])
       if (!Array.isArray(known.folders) || !Array.isArray(known.sessions)) throw new Error('Invalid organization arrays')
-      known.folders = known.folders.map((entry) => pick(entry, ['id', 'cwd', 'name', 'parentId', 'collapsed', 'order']))
-      known.sessions = known.sessions.map((entry) => pick(entry, ['cwd', 'path', 'folderId', 'archived', 'title', 'order']))
+      known.folders = known.folders.map((entry) => pick(entry, FOLDER_FIELDS))
+      known.sessions = known.sessions.map((entry) => pick(entry, PLACEMENT_FIELDS))
       validateSessionOrganization(known); return
     }
     const validator = ports.validators?.[name] ?? DEFAULT_VALIDATORS[name]

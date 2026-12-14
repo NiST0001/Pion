@@ -28,6 +28,6 @@ ComputerUse 的 helper、Bridge、runtime 与维护入口已退出，无 `option
 
 当前应用源码按功能归组：`gpui/src/settings/` 持模型、认证、能力、用量及插件页，`workbench/` 持 Git、会话、任务与验证，`layout/` 持显示和 Dock，`terminal/` 持终端状态，`system/` 持系统回执和文件选择。物理文件省去阶段前缀，库导出和协议身份保持兼容。
 
-`glass_window/` 分持帧接线、宿主时钟、重放布局与根绘制；`backend_workspace/` 分持聊天投影、队列操作、媒体和 owner pump，原 owner 留在各根模块。Node 的 `main/agent/agent-bridge/` 分持显示／历史／会话投影、来源、命令与检查点；PTY 共用 `host/native/system/node-pty-loader.mjs`，脚本仅持准备与 CLI。实现和验证见[结构与复用收敛](../docs/native/history/gpui-structure-reuse-cleanup.md)。
+[GPUI 源码组织](gpui/README.md#当前源码组织)列出窗口、聊天、侧栏、草稿与设置的入口；原状态仍由各根模块持有。Node 的 `main/agent/agent-bridge/` 分持显示／历史／会话投影、来源、运行事件、命令与检查点；PTY 共用 `host/native/system/node-pty-loader.mjs`，脚本仅持准备与 CLI。实现和验证见[结构与复用收敛](../docs/native/history/gpui-structure-reuse-cleanup.md)。
 
 开发、退役与交付边界见 [GPUI 切换台账](../docs/native/gpui-transition-ledger.md)；更多原生文档见 [原生文档索引](../docs/native/README.md)；光追背景历史及所属快照见 [背景记录](../docs/gpui-ui-background-reset.md)。

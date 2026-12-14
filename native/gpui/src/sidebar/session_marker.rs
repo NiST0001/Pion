@@ -15,6 +15,10 @@ use super::{SidebarView, session_list::card::CardFace};
 
 pub(super) const MARK_BOX: f32 = 20.;
 pub(super) const ROW_INSET: f32 = 3.;
+pub(super) const UNREAD_INK: u32 = 0x79dcff;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum DocumentSignal { Pending, Unread, Running }
 
 const FADE_IN: f64 = 0.16;
 const FADE_OUT: f64 = 0.085;
@@ -432,27 +436,54 @@ impl SidebarView {
                 }
             },
         );
-        let ink = rgb(if self.forced_colors { 0xffffff } else { 0xd3c7be });
-        let label_mark = canvas(|_, _, _| (), move |slot, _, window, _| {
-            if let Some(open) = disclosure {
-                let rotation = (open.clamp(0., 1.) - 1.) * std::f32::consts::FRAC_PI_2;
-                let scale = if group_inset.is_some() { 0.85 } else { 1. };
-                paint_icon(ControlIcon::ChevronDown, slot, rotation, [scale; 2], window);
-            } else if session {
-                let center = crate::p4_models::panel_style::projected_icon(slot).center() + point(px(2.), px(0.));
-                let rect = |x, y, w, h| bounds(center + point(px(x), px(y)), size(px(w), px(h)));
-                // A small document glyph, separate from the selection cue.
-                for (x, y, w, h) in [(-5., -6., 10., 1.), (-5., -5., 1., 10.), (4., -5., 1., 10.),
-                    (-5., 5., 10., 1.), (-2., -2., 4., 1.), (-2., 1., 4., 1.)] {
-                    window.paint_quad(fill(rect(x, y, w, h), ink));
-                }
-            }
-        }).size(px(MARK_BOX)).flex_none();
         button.relative().when(measure, |button| button.child(marker.absolute().inset_0().size_full()))
             .when(show_marker && !tilt, |button| button.on_hover(move |_, _, cx| {
                 let _ = hover_owner.update(cx, |_, cx| cx.notify());
             }))
-            .child(label_mark)
+            .when_some(disclosure, |button, open| button.child(canvas(|_, _, _| (), move |slot, _, window, _| {
+                let rotation = (open.clamp(0., 1.) - 1.) * std::f32::consts::FRAC_PI_2;
+                let scale = if group_inset.is_some() { 0.85 } else { 1. };
+                paint_icon(ControlIcon::ChevronDown, slot, rotation, [scale; 2], window);
+            }).size(px(MARK_BOX)).flex_none()))
+    }
+
+    pub(super) fn session_document(&self, signal: Option<DocumentSignal>, in_target: bool) -> impl IntoElement + use<> {
+        use DocumentSignal::*;
+        let forced = self.forced_colors;
+        let (color, light) = match signal {
+            Some(Pending) => (0xff3730, Some([1., 0.013, 0.008])),
+            Some(Unread) => (UNREAD_INK, Some([0.14, 0.66, 1.])),
+            Some(Running) => (0xff8725, Some([1., 0.23, 0.025])),
+            None => (0xd3c7be, None),
+        };
+        let light = light.filter(|_| in_target && self.ui_lights && !forced);
+        let tick = (signal == Some(Running) && light.is_some() && self.running && !self.reduced && !self.session_marks_blocked)
+            .then(|| self.shared.clone());
+        let power = if tick.is_some() { 1.25 + 0.55 * (self.now * std::f64::consts::TAU / 1.8).cos() as f32 } else { 1.65 };
+        let ink = rgb(if forced { 0xffffff } else { color }).opacity(if light.is_some() { 0.6 } else { 1. });
+        // In monochrome, emphasize the outline, the text, or both using just the six strokes.
+        let outline = px(if forced && matches!(signal, Some(Pending | Running)) { 1. } else { 0.5 });
+        let lines = px(if forced && matches!(signal, Some(Unread | Running)) { 1. } else { 0.5 });
+        canvas(move |slot, window, _| {
+            // One set of projected centerlines for both the sharp ink and the finite lamps.
+            let b = crate::p4_models::panel_style::projected_icon(slot);
+            let at = |x: f32, y: f32| b.origin + point(b.size.width * (x / MARK_BOX), b.size.height * (y / MARK_BOX));
+            let strokes = [(7.5, 4.5, 16.5, 4.5, outline), (7.5, 5.5, 7.5, 14.5, outline), (16.5, 5.5, 16.5, 14.5, outline),
+                (7.5, 15.5, 16.5, 15.5, outline), (10.5, 8.5, 13.5, 8.5, lines), (10.5, 11.5, 13.5, 11.5, lines)]
+                .map(|(x, y, u, v, half)| (at(x, y), at(u, v), half));
+            if let Some(light) = light && strokes.iter().any(|&(a, b, half)|
+                Bounds::from_corners(a, b).dilate(half).intersects(&window.content_mask().bounds)) {
+                for (start, end, _) in strokes {
+                    content_glass::light(window, start, Some(end), 1.4, power, light);
+                }
+                if let Some(shared) = &tick { shared.borrow_mut().session_hover_tick = true; }
+            }
+            strokes
+        }, move |_, strokes, window, _| {
+            for (start, end, half) in strokes {
+                window.paint_quad(fill(Bounds::from_corners(start, end).dilate(half), ink));
+            }
+        }).size(px(MARK_BOX)).flex_none()
     }
 }
 

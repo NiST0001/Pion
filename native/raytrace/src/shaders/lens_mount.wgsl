@@ -59,6 +59,18 @@ fn lens_topbar_source_raise() -> f32 {
     return lens_shape(bar).edge;
 }
 
+// Resolve and flat Screen receivers share the measured lamp boxes. Include
+// the underline's rise, footprint expansion and the original rounding slack.
+fn lens_span_misses(bounds: vec4f, spot: vec2f, margin: f32, mount_reach: vec2f) -> bool {
+    if (any(bounds.xy > bounds.zw)) { return true; }
+    if (margin < 1.0e30) {
+        let scale = max(max(abs(bounds.xy),abs(bounds.zw)),vec2f(margin));
+        let reach = vec2f(margin) + mount_reach + (scale*9.536743e-7 + vec2f(1.0e-37));
+        return any(spot < bounds.xy-reach) || any(spot > bounds.zw+reach);
+    }
+    return false;
+}
+
 fn lens_mounted_light(light: UiLight) -> LensMount {
     if (light.shape.x != 2.25) { return LensMount(light,false); }
     let index = ui_style.indices.y;

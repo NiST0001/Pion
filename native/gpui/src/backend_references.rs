@@ -20,7 +20,7 @@ use crate::{
     inline_trigger::{self, InlineTrigger},
 };
 
-const SAFE: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as SAFE;
 const LIST_LIMIT: usize = 40;
 const STALE: &str = "stale inline reference intent";
 

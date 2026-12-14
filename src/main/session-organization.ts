@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 import {
-  applyValidatedSessionOrganizationChange,
+  applyValidatedSessionOrganizationChange, FOLDER_FIELDS, PLACEMENT_FIELDS,
   validateSessionOrganization,
   validateSessionOrganizationChange,
   type SessionOrganization
@@ -41,8 +41,8 @@ export class SessionOrganizationStore {
     }
     const value = validateSessionOrganization({
       ...select(stored, ['version', 'revision', 'folders', 'sessions']) as object,
-      folders: Array.isArray(stored?.folders) ? stored.folders.map(entry => select(entry, ['id', 'cwd', 'name', 'parentId', 'collapsed', 'order'])) : stored?.folders,
-      sessions: Array.isArray(stored?.sessions) ? stored.sessions.map(entry => select(entry, ['cwd', 'path', 'folderId', 'archived', 'title', 'order'])) : stored?.sessions
+      folders: Array.isArray(stored?.folders) ? stored.folders.map(entry => select(entry, FOLDER_FIELDS)) : stored?.folders,
+      sessions: Array.isArray(stored?.sessions) ? stored.sessions.map(entry => select(entry, PLACEMENT_FIELDS)) : stored?.sessions
     })
     return { value, stored }
   }
@@ -75,8 +75,8 @@ export class SessionOrganizationStore {
         Object.fromEntries(Object.entries(entry ?? {}).filter(([key]) => !known.includes(key)))
       await writeAtomicJson(path, {
         ...stored, ...next,
-        folders: next.folders.map(entry => ({ ...extensions(folders.get(entry.id), ['id', 'cwd', 'name', 'parentId', 'collapsed', 'order']), ...entry })),
-        sessions: next.sessions.map(entry => ({ ...extensions(sessions.get(JSON.stringify([entry.cwd, entry.path])), ['cwd', 'path', 'folderId', 'archived', 'title', 'order']), ...entry }))
+        folders: next.folders.map(entry => ({ ...extensions(folders.get(entry.id), FOLDER_FIELDS), ...entry })),
+        sessions: next.sessions.map(entry => ({ ...extensions(sessions.get(JSON.stringify([entry.cwd, entry.path])), PLACEMENT_FIELDS), ...entry }))
       }, assertCurrent)
       return next
     })

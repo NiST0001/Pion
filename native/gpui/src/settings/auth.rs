@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use crate::agent_wire::{AgentMethod, Response};
 
-const MAX: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as MAX;
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

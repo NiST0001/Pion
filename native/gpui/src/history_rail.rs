@@ -17,7 +17,7 @@ const PREVIEW_HEIGHT: f32 = 112.;
 const PREVIEW_WIDTH: f32 = 280.;
 // Shared by the transcript layout and its absolute navigation sibling. Keep
 // this column reserved while the index loads or the rail is temporarily inert.
-pub(super) const GUTTER_WIDTH: f32 = 60.;
+pub(crate) const GUTTER_WIDTH: f32 = 60.;
 const TRACK_WIDTH: f32 = 48.;
 const SLOT_PAD_X: f32 = 1.;
 const PREVIEW_LEFT: f32 = GAP + TRACK_WIDTH + GAP;
@@ -29,6 +29,17 @@ const HOVER_EXTRA: f32 = 20.;
 fn hover_profile(distance: usize) -> f32 {
     [1., 0.44, 0.22, 0.10, 0.04].get(distance).copied().unwrap_or(0.)
 }
+
+fn neighbor_profile(active: Option<usize>, index: usize) -> f32 {
+    // Only the current mark grows wider. Its light falls off on both sides.
+    match active.map(|i| i.abs_diff(index)) {
+        Some(1) => 0.18,
+        Some(2) => 0.08,
+        Some(3) => 0.03,
+        _ => 0.,
+    }
+}
+
 const MAX_SLOT_GAP: f32 = 4.;
 // Match controls/corner_lights.rs (linear RGB). Use one existing capsule per mark.
 const ORANGE: [f32; 3] = [1., 0.23, 0.025];
@@ -526,14 +537,14 @@ impl Rail {
             .flex().flex_col().gap(px(gap));
         for (slot, mark) in shown.iter().enumerate() {
             let focus = model.focus.entry(mark.entry_id.clone()).or_insert_with(|| cx.focus_handle().tab_stop(true)).clone();
-            let nearby = active.is_some_and(|i| i.abs_diff(start + slot) == 1);
+            let nearby = neighbor_profile(active, start + slot);
             let active = Some(start + slot) == active;
             let pose = if effect_visible {
                 let target = preview.map_or(0., |i| hover_profile(i.abs_diff(slot)));
                 let motion = model.motion.entry(mark.entry_id.clone()).or_insert_with(|| MarkMotion::new(now, active));
                 let (mut pose, animated) = motion.sample(now, target, active, immediate, snap_current);
-                let (neighbor, fading) = motion.neighbor.sample(now, if nearby { 1. } else { 0. }, 0.14, immediate || snap_current);
-                pose.power += CURRENT_POWER * 0.18 * neighbor;
+                let (neighbor, fading) = motion.neighbor.sample(now, nearby, 0.14, immediate || snap_current);
+                pose.power += CURRENT_POWER * neighbor;
                 moving |= animated || fading;
                 if forced { pose.without_light() } else { pose }
             } else {
@@ -756,6 +767,25 @@ mod tests {
         assert_eq!((7..15).filter(|&i| group_separator(i, 15)).collect::<Vec<_>>(), vec![9]);
         assert!(!(0..5).any(|i| group_separator(i, 5)));
         assert!(!group_separator(0, 0));
+    }
+
+    #[test]
+    fn neighbor_lights_fade_three_marks_each_way_and_reverse_from_the_visible_level() {
+        let levels = |active| std::array::from_fn(|index| neighbor_profile(active, index));
+        assert_eq!(levels(Some(4)), [0., 0.03, 0.08, 0.18, 0., 0.18, 0.08, 0.03, 0.]);
+        assert_eq!(levels(Some(0)), [0., 0.18, 0.08, 0.03, 0., 0., 0., 0., 0.]);
+        assert_eq!(levels(None), [0.; 9]);
+
+        let start = Instant::now();
+        let mut motion = MarkMotion::new(start, false);
+        let mut light = |ms, active| motion.neighbor.sample(start + std::time::Duration::from_millis(ms),
+            neighbor_profile(Some(active), 5), 0.14, ms == 0);
+        assert_eq!(light(0, 2), (0.03, false));
+        light(10, 4);
+        let (shown, moving) = light(80, 4);
+        assert!(moving && (0.03..0.18).contains(&shown));
+        assert_eq!(light(85, 2), (shown, true));
+        assert_eq!(light(230, 2), (0.03, false));
     }
 
     #[test]

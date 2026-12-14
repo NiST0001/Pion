@@ -14,6 +14,7 @@ mod frame_clock;
 mod graphics_frame;
 mod graphics_settings;
 mod history_bottom_style;
+mod keyboard;
 mod oneiron_home;
 mod page_motion;
 pub(crate) mod project_picker;
@@ -408,7 +409,7 @@ impl RootView {
     pub(super) fn topbar_window_control_allowed(owner: &Entity<TopbarView>, window: &Window, cx: &App) -> bool {
         Self::for_window(window, cx).is_some_and(|root| {
             let root = root.read(cx);
-            root.topbar == *owner && root.context_page.is_none() && root.window_control_allowed(window, cx)
+            root.topbar == *owner && !root.modal_context() && root.window_control_allowed(window, cx)
         })
     }
 
@@ -416,13 +417,19 @@ impl RootView {
     // workspace and editor owners to avoid reentering the calling sidebar.
     pub(super) fn project_action_blocked(owner:&Entity<SidebarView>, window:&mut Window, cx:&mut App, admit:bool) -> bool {
         let Some(root)=Self::for_window(window,cx) else { return true; };
-        root.update(cx, |root,cx| root.sidebar!=*owner || root.settings_open || root.context_page.is_some() || root.project_modal.is_some() || root.graphics.borrow().closing
+        root.update(cx, |root,cx| root.sidebar!=*owner || root.settings_open || root.modal_context() || root.archive_composing(window, cx) || root.project_modal.is_some() || root.graphics.borrow().closing
             || root.dock.resizing() || cx.has_active_drag()
             || !window.is_visible() || !window.is_window_active() || gpui_base::active_focus_trap(window,cx).is_some()
             || root.content.update(cx,|view,cx| view.navigation_blocked(window,cx,admit)))
     }
 
-    pub(crate) fn deferred_layer(window: &Window, cx: &App, corner: f32, menu: bool) -> Option<impl IntoElement + use<>> {
+    pub(crate) fn workspace_fonts(window: &Window, cx: &App) -> Option<(gpui::SharedString, gpui::FontFallbacks)> {
+        let root = Self::for_window(window, cx)?;
+        let root = root.read(cx);
+        Some((root.ui_font.clone(), root.emoji_fonts.clone()))
+    }
+
+    pub(crate) fn deferred_layer(window: &Window, cx: &App, corner: f32, menu: Option<pion_raytrace_lab::glass_surface::GlassPose>) -> Option<impl IntoElement + use<>> {
         let root = Self::for_window(window, cx)?;
         let graphics = root.read(cx).graphics.borrow();
         graphics.collect_content_glass(window).then(|| graphics.deferred_glass.layer(corner, menu))
@@ -446,7 +453,7 @@ impl RootView {
     pub(crate) fn row_task_history(owner: &Entity<SidebarView>, window: &Window, cx: &App, cwd: &str, route: &str) -> Option<RowTaskHistory> {
         let root = Self::for_window(window, cx)?;
         let root = root.read(cx);
-        if root.sidebar != *owner || !root.chat_pane_visible(window) || root.context_page.is_some() { return None; }
+        if root.sidebar != *owner || !root.chat_pane_visible(window) || root.modal_context() { return None; }
         root.resolve_row_task_history(cwd, route).map(|(source, _, _)| source)
     }
 
@@ -459,7 +466,7 @@ impl RootView {
     }
 
     fn owns_tab_keys(&self, window: &Window, cx: &App) -> bool {
-        if self.context_page.is_some() || self.project_modal.is_some() || self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx)
+        if self.modal_context() || self.project_modal.is_some() || self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx)
             || self.workbench_child_open(cx) || gpui_base::active_focus_trap(window, cx).is_some() { return false; }
         // The editor is focused during construction. GPUI's context_stack()
         // indexes the last *rendered* dispatch tree; the first layout has none.
@@ -483,7 +490,7 @@ impl RootView {
     }
 
     fn tab_input_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
-        self.graphics.borrow().closing || self.context_page.is_some() || !window.is_visible() || !window.is_window_active()
+        self.graphics.borrow().closing || self.modal_context() || self.archive_composing(window, cx) || !window.is_visible() || !window.is_window_active()
             || self.project_modal.is_some() || self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx)
             || self.workbench_child_open(cx) || cx.has_active_drag() || gpui_base::active_focus_trap(window, cx).is_some()
             || self.sidebar.update(cx, |v,cx| v.project_composing(window,cx,admit))
@@ -503,6 +510,7 @@ impl RootView {
         if self.topbar != *owner || self.topbar_navigation_blocked(window, cx, false) { return; }
         let oneiron = self.graphics.borrow().oneiron;
         if !oneiron && matches!(nav, OneironNav::Home | OneironNav::Bot) { return; }
+        if !self.leave_archive(window, cx) { return; }
         if nav == OneironNav::Settings {
             self.set_settings_page(!self.settings_open, window, cx);
         } else {
@@ -526,7 +534,7 @@ impl RootView {
     }
 
     fn set_settings_page(&mut self, settings: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open == settings { return; }
+        if self.settings_open == settings || !self.leave_archive(window, cx) { return; }
         self.settings_open = settings;
         self.sidebar.update(cx, |view, cx| view.set_settings(settings, window, cx));
         if settings { self.graphics.borrow().sidebar.borrow_mut().section = 0; }
@@ -585,6 +593,7 @@ impl RootView {
             || self.tab_input_blocked(window, cx, false)
             || self.sidebar.read(cx).bot_target()
             || self.sidebar.read(cx).active_session().as_deref() != Some(intent.route.as_str())
+            || !self.leave_archive(window, cx)
             || !self.backend.as_ref().is_some_and(|backend| backend.project_cwd() == intent.cwd.as_str())
         { return; }
         self.topbar.update(cx, |view, cx| view.select(TabId::Chat, window, cx));
@@ -717,9 +726,28 @@ impl RootView {
         }
     }
 
+    fn modal_context(&self) -> bool {
+        self.context_page.is_some_and(|page| page != Destination::Archive)
+    }
+
+    fn archive_composing(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.context_page == Some(Destination::Archive) && self.backend.as_ref().and_then(|b| b.workbench())
+            .is_some_and(|view| view.update(cx, |view, cx| view.settings_composing(window, cx)))
+    }
+
+    fn leave_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.context_page != Some(Destination::Archive) || self.set_context_page(None, window, cx)
+    }
+
+    pub(crate) fn return_from_archive(window: &mut Window, cx: &mut App) {
+        if let Some(root) = Self::for_window(window, cx) {
+            root.update(cx, |root, cx| root.leave_archive(window, cx));
+        }
+    }
+
     fn set_context_page(&mut self, page: Option<Destination>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if page == self.context_page || !self.workbench_overlay_clear(window, cx) || self.workbench_child_open(cx)
-            || (page.is_some() && (self.context_page.is_some() || !self.backend_visible(window, cx)
+        if page == self.context_page || self.archive_composing(window, cx) || !self.workbench_overlay_clear(window, cx) || self.workbench_child_open(cx)
+            || (page.is_some() && (self.modal_context() || !self.backend_visible(window, cx)
                 || self.backend.as_ref().is_none_or(|b| b.workbench().is_none() || !b.workbench_scope(true).active)
                 || self.sidebar.update(cx, |view, cx| view.project_composing(window, cx, true))
                 || !self.content.update(cx, |view, cx| view.can_open_settings(window, cx))))
@@ -740,12 +768,20 @@ impl RootView {
 
     fn open_sidebar_organizer(&mut self, intent: &crate::sidebar::organizer::OrganizerIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use crate::sidebar::organizer::OrganizerPage;
+        let archive = intent.page == OrganizerPage::Archive;
+        if archive && self.context_page == Some(Destination::Archive) { return self.leave_archive(window, cx); }
+        if archive && self.topbar.read(cx).selected_tab() != TabId::Chat {
+            self.navigate_topbar(&self.topbar.clone(), OneironNav::Tab(TabId::Chat), window, cx);
+            if !self.backend_visible(window, cx) { return false; }
+            if let Some(backend) = &mut self.backend { backend.set_active(true, cx); }
+        }
         let Some(view) = self.backend.as_ref().filter(|backend| backend.admits_sidebar_organizer(intent))
             .and_then(|backend| backend.workbench()).cloned() else { return false; };
-        if !self.set_context_page(Some(Destination::Organizer), window, cx) { return false; }
+        let page = if archive { Destination::Archive } else { Destination::Organizer };
+        if !self.set_context_page(Some(page), window, cx) { return false; }
+        if archive { return true; }
         view.update(cx, |view, cx| match (intent.page, intent.path.as_deref(), intent.row.as_ref()) {
             (OrganizerPage::SelectedSession, Some(_), Some(row)) => view.open_row_organizer(row, window, cx),
-            (OrganizerPage::Archive, None, None) => view.open_archive(cx),
             (OrganizerPage::NewFolder, None, None) => view.focus_folder_name(window, cx),
             (OrganizerPage::SelectedSession, Some(path), None) => view.select_organizer_session(path, cx),
             _ => {},
@@ -760,6 +796,7 @@ impl RootView {
     }
 
     fn start_session_menu(&mut self, intent: &crate::sidebar::organizer::SessionMenuIntent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.leave_archive(window, cx) { return; }
         let background_discard = intent.operation == crate::sidebar::organizer::SessionMenuOperation::DiscardLocalDraft
             && self.backend.as_ref().is_some_and(|backend| backend.is_background_draft_discard(intent));
         let exposed = self.session_menu_exposed(window, cx)
@@ -884,7 +921,8 @@ impl RootView {
         // The status drawer, including slash completion, belongs to the
         // floating Composer and contributes its single measured silhouette.
         let composer_top = graphics.bounds.borrow().as_ref().map(|composer| composer.bounds.top());
-        let slot = history_bottom_style::slot(offer.clip, composer_top, None);
+        let requests = graphics.deferred_glass.requests.face.get().and_then(replay_layout::popup_replay_bounds);
+        let slot = history_bottom_style::slot(offer.clip, composer_top, requests);
         let now = graphics.started.elapsed().as_secs_f64();
         let forced = graphics.preferences.forced_colors;
         let immediate = graphics.preferences.reduced_motion || forced;
@@ -957,7 +995,7 @@ impl RootView {
     }
 
     fn can_dock(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
-        !self.settings_open && !self.tab_input_blocked(window,cx,admit)
+        self.context_page.is_none() && !self.settings_open && !self.tab_input_blocked(window,cx,admit)
     }
 
     pub(super) fn start_divider(&mut self, path: u8, focus: &FocusHandle, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1057,6 +1095,7 @@ impl RootView {
         if self.settings_open || self.dock.resizing()
             || self.graphics.borrow().sidebar.borrow().settings_request == Some(true)
             || self.tab_input_blocked(window, cx, true) { return; }
+        if !self.leave_archive(window, cx) { return; }
         // Sidebar owns the Settings-flight exclusion and flips the latest chat target.
         if self.sidebar.update(cx, |view, cx| view.toggle_chat_mode(window, cx)) {
             self.dock.set_home(false);
@@ -1114,152 +1153,6 @@ impl RootView {
         !picker.is_busy() && !picker.closing()
     }
 
-    fn cancel_keyword(&mut self, cx: &mut Context<Self>) {
-        if self.backend.as_mut().is_some_and(|b| b.cancel_keyword()) {
-            self.content.update(cx, |view, cx| view.set_keyword(None, cx));
-            cx.notify();
-        }
-    }
-
-    fn keyword_key(&mut self, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let escape = key.key == "escape" && !key.modifiers.modified();
-        let step = keyword_step(key);
-        if (escape || step.is_some()) && self.history_bottom_allowed(window, cx)
-            && !self.content.update(cx, |view, cx| view.backend_draft_has_preedit(window, cx)) {
-            if let Some(previous) = step {
-                if let Some(backend) = &mut self.backend { backend.step_keyword(previous); }
-                cx.notify();
-            } else {
-                self.cancel_keyword(cx);
-            }
-            return true;
-        }
-        self.cancel_keyword(cx);
-        false
-    }
-
-    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified()
-            && self.sidebar.update(cx, |view, cx| view.exit_sorting(cx)) {
-            cx.stop_propagation();
-            window.prevent_default();
-            return;
-        }
-        if self.sidebar.read(cx).row_menu_open()
-            && let Some(consume) = self.sidebar.update(cx, |view, cx| view.row_menu_key(event, window, cx)) {
-            if consume {
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-            return;
-        }
-        let key = event.keystroke.key.as_str(); let mods = event.keystroke.modifiers;
-        let f12 = key == "f12" && !mods.modified() && !mods.shift && !mods.function;
-        if self.sidebar.read(cx).project_dialog_open() || self.media_dialog_open(cx) || self.workbench_child_open(cx) {
-            if f12 { cx.stop_propagation(); }
-            return; // Dialog or child viewer owns its own key path.
-        }
-        if f12 {
-            cx.stop_propagation();
-            if event.is_held || self.topbar_navigation_blocked(window, cx, true) { return; }
-            let appearance = crate::sidebar::destination_section(Destination::Appearance);
-            if self.settings_open && self.graphics.borrow().sidebar.borrow().section == appearance && self.graphics_settings.read(cx).shortcut_open() {
-                self.set_settings_page(false, window, cx);
-            } else {
-                self.panel_search_focus = self.content.read(cx).model_search_focus(window, cx)
-                    .filter(|(_, focus)| focus.is_focused(window));
-                self.set_settings_page(true, window, cx);
-                self.graphics.borrow().sidebar.borrow_mut().section = appearance;
-                self.graphics_settings.update(cx, |view, cx| view.reveal(cx));
-                window.focus(&self.panel_focus, cx);
-            }
-            window.refresh();
-            return;
-        }
-        if self.opening_editor.read(cx).dragging() {
-            if key == "escape" || key == "tab" { self.cancel_opening_drag(cx); }
-            if key != "tab" { cx.stop_propagation(); return; }
-        }
-        if self.graphics.borrow().slider.is_some() {
-            if key == "escape" || key == "tab" {
-                self.graphics.borrow_mut().cancel_panel();
-                window.refresh();
-            }
-            if key != "tab" { cx.stop_propagation(); return; }
-        }
-        if gpui_base::active_focus_trap(window, cx).is_some() { return; }
-        if key == "escape" && self.graphics_settings.read(cx).picking() { return; }
-        if key == "tab" && !mods.modified() && !mods.shift && !mods.function && self.panel_focus.is_focused(window)
-            && self.settings_open && self.graphics_settings.read(cx).shortcut_open() {
-            let focus = self.graphics_settings.read(cx).target_focus().clone();
-            window.focus(&focus, cx);
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
-        }
-        if self.settings_open && key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input {
-            if !self.topbar_navigation_blocked(window, cx, !event.is_held) {
-                window.prevent_default();
-                cx.stop_propagation();
-                if !event.is_held { self.set_settings_page(false, window, cx); }
-            }
-            return;
-        }
-        if self.context_page.is_some() {
-            if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.is_held && !event.prefer_character_input
-                && self.set_context_page(None, window, cx)
-            { cx.stop_propagation(); }
-            return;
-        }
-        if self.dock.resizing() {
-            if key=="escape" { self.cancel_divider(); cx.notify(); window.refresh(); }
-            cx.stop_propagation(); return;
-        }
-        if self.content.update(cx, |view, cx| view.model_search_key(event, window, cx)) { return; }
-        if matches!(key, "up" | "down" | "enter" | "tab" | "escape")
-            && self.content.update(cx, |view, cx| view.slash_key(event, window, cx)) { return; }
-        if key == "escape" && !mods.modified() && !mods.shift && !mods.function && !event.prefer_character_input
-            && !event.is_held && self.resume_drawer_allowed(window, cx)
-            && (self.content.read(cx).owns_text_focus(window, cx)
-                || window.context_stack().iter().any(|context| context.contains(crate::backend_interactions::RESUME_KEYS)))
-            && self.content.read(cx).command_drawer_current(window, cx)
-            && !self.content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
-            && self.backend.as_mut().is_some_and(|backend| backend.cancel_resume_drawer(&self.content, window, cx)) {
-            window.prevent_default();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-        if is_chat_mode_chord(&event.keystroke) {
-            self.chat_mode_key(event, window, cx);
-            return;
-        }
-        if self.sidebar.read(cx).project_input_focused(window,cx) { return; }
-        if window.focused(cx).is_some() && window.context_stack().iter().any(|c| c.contains(dock_view::DOCK_CONTROL_KEYS)) && key=="tab" {
-            if !mods.modified() && !mods.function { if mods.shift { window.focus_prev(cx); } else { window.focus_next(cx); } cx.stop_propagation(); }
-            return;
-        }
-        if mods.alt && mods.shift && !mods.platform && !mods.control && !mods.function && !event.is_held && !event.prefer_character_input {
-            let edge=match key { "left"=>Some(Edge::Left), "right"=>Some(Edge::Right), "up"=>Some(Edge::Top), "down"=>Some(Edge::Bottom), _=>None };
-            if let Some(edge)=edge && !self.content.read(cx).owns_text_focus(window,cx) && self.can_dock(window,cx,true)
-                && self.dock.split_selected(edge) {
-                self.sync_chat_page(window, cx);
-                cx.stop_propagation(); cx.notify(); window.refresh(); return;
-            }
-        }
-        if event.prefer_character_input || !self.owns_tab_keys(window, cx) { return; }
-        let tab = workspace_tab_press(&event.keystroke, window)
-            && !self.content.read(cx).owns_text_focus(window, cx)
-            && self.workspace_tab_scope(window, cx);
-        let digit = mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
-            && matches!(key.as_bytes(), [b'1'..=b'9']);
-        let escape = key == "escape" && !mods.modified() && !mods.shift && !mods.function;
-        if !(tab || digit || escape) { return; }
-        // Check the live marked range and latched preedit before any
-        // shortcut can cancel a press, switch pages, or move focus.
-        let blocked = self.topbar_navigation_blocked(window, cx, !event.is_held);
-        dispatch_topbar_shortcut(&self.topbar, event, tab, blocked, window, cx);
-    }
     fn cancel_opening_drag(&self, cx: &mut App) {
         if self.opening_editor.read(cx).dragging() {
             self.opening_editor.update(cx, |editor, cx| editor.slide(SliderInput::Cancel, cx));
@@ -1409,6 +1302,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
         cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(pion_native_dev::emoji::FONT)])
             .expect("register embedded Noto Color Emoji");
         gpui_base::init(cx); init_workspace_keys(cx); cx.set_reduce_motion(preferences.reduced_motion);
+        content_glass::install(cx);
         // Use the pre-close decision and one explicit quit after positive receipts.
         // GPUI clears windows before awaiting on_app_quit (200 ms; no quit veto there).
         cx.set_quit_mode(gpui::QuitMode::Explicit);
@@ -1439,6 +1333,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             graphics_frame::register(window, cx, &window_state, &app_registration, startup_probe);
             let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame));
             window_state.borrow_mut().history_preview_glass = content.read(cx).history_preview_glass();
+            window_state.borrow_mut().deferred_glass.requests = content.read(cx).requests.clone();
             let opening_editor = cx.new(|cx| opening::Editor::new(opening_config, cx));
             let graphics_settings = content.update(cx, |view, cx| {
                 view.appearance.opening = Some(opening_editor.clone().into());
@@ -1469,8 +1364,11 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     Ok(source) => (source, None),
                     Err(error) => (PreparedBackground::empty_svg(), Some(error)),
                 };
+                if let Some(image) = source.svg_preview() {
+                    font_editor.update(cx, |editor, _| editor.set_svg_preview(image, window));
+                }
                 let mut state = window_state.borrow_mut();
-                state.static_wallpaper = !settings.is_dawn_procedural();
+                state.static_wallpaper = !settings.uses_shader_clock();
                 state.svg = source.take_playback().map(SvgFrames::new);
                 state.pending_wallpaper = Some(source);
                 error
@@ -1584,27 +1482,32 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     if owner != &this.content || !this.settings_open || !window.is_window_active()
                         || this.graphics.borrow().closing
                         || crate::sidebar::section_title(this.graphics.borrow().sidebar.borrow().section) != "外观" { return; }
-                    let mut settings = settings.clone();
-                    let reuse_dawn = {
+                    let reuse = {
                         let state = this.graphics.borrow();
-                        // Applying an SVG leaves the last applied seed intact, even with a seed draft.
-                        if !settings.is_dawn_procedural() { settings.dawn_seed = state.wallpaper_settings.dawn_seed; }
-                        !state.preferences.forced_colors && state.oneiron && state.wallpaper_settings.is_dawn_procedural()
-                            && settings.is_dawn_procedural()
+                        !state.preferences.forced_colors && state.oneiron && settings.uses_shader_clock()
+                            && state.wallpaper_settings == *settings
                     };
-                    let result = if reuse_dawn {
-                        this.graphics.borrow_mut().apply_wallpaper(&settings, None)
+                    let mut preview = None;
+                    let result = if reuse {
+                        this.graphics.borrow_mut().apply_wallpaper(settings, None)
                     } else {
-                        prepare_background(&settings, || cx.svg_renderer()).and_then(|source| {
-                            this.graphics.borrow_mut().apply_wallpaper(&settings, Some(source))
+                        prepare_background(settings, || cx.svg_renderer()).and_then(|source| {
+                            preview = source.svg_preview();
+                            this.graphics.borrow_mut().apply_wallpaper(settings, Some(source))
                         })
                     };
-                    let status = Some(match result {
-                        Ok(()) if this.graphics.borrow().preferences.forced_colors => "背景已保存，高对比模式下隐藏".to_owned(),
-                        Ok(()) => "背景已应用".to_owned(),
-                        Err(error) => error,
+                    let state = this.graphics.borrow();
+                    let status = match result {
+                        Ok(()) if state.preferences.forced_colors => Some("背景已保存，高对比模式下隐藏".to_owned()),
+                        Ok(()) => None,
+                        Err(error) => Some(error),
+                    };
+                    let editor = owner.read(cx).wallpaper_editor.clone();
+                    editor.update(cx, |editor, cx| {
+                        if let Some(image) = preview { editor.set_svg_preview(image, window); }
+                        editor.adopt(&state.wallpaper_settings.source, cx);
+                        editor.set_status(status, cx);
                     });
-                    this.content.update(cx, |view, cx| view.set_wallpaper_status(status, cx));
                     cx.notify();
                     window.refresh();
                 }).detach();
@@ -1760,10 +1663,10 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     }).detach();
                     cx.subscribe_in(view, window, |this: &mut RootView, view, event: &SessionOpenIntent, window, cx| {
                         let exposed = this.workbench_input_allowed(window, cx) && !this.workbench_child_open(cx);
-                        if let Some(backend) = &mut this.backend {
-                            let before = backend.workbench_selection_revision();
-                            backend.open_workbench_archive(event, &view.read(cx).scope().clone(), exposed, &this.content, window, cx);
-                            if backend.workbench_selection_revision() != before { this.set_context_page(None, window, cx); }
+                        if this.context_page == Some(Destination::Archive) && !this.archive_composing(window, cx)
+                            && let Some(backend) = &mut this.backend
+                            && backend.open_workbench_archive(event, &view.read(cx).scope().clone(), exposed, &this.content, window, cx) {
+                            this.leave_archive(window, cx);
                         }
                         cx.notify();
                     }).detach();
@@ -2115,218 +2018,4 @@ async fn wait_for_owner_pump(mut timer: Pin<&mut impl Future<Output = ()>>,
 mod model_focus_tests;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::Render;
-
-    #[test]
-    fn history_wake_keeps_timer_priority_and_falls_back_on_disconnect() {
-        fn once(timer: impl Future<Output = ()>, wake: &mut Option<HistoryWakeReceiver>) -> Poll<bool> {
-            let timer = pin!(timer);
-            let wait = wait_for_owner_pump(timer, wake);
-            pin!(wait).poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-        }
-        let mut owner = pion_native_dev::read_only_owner::ReadOnlyOwner::new_interactive(1);
-        let mut wake = Some(owner.attach_history_wake().unwrap());
-        let worker = owner.history_wake_notifier().unwrap();
-        for _ in 0..1000 {
-            worker.notify();
-            assert_eq!(once(std::future::pending(), &mut wake), Poll::Ready(false));
-        }
-        assert_eq!(once(std::future::ready(()), &mut wake), Poll::Ready(true));
-        assert_eq!(once(std::future::pending(), &mut wake), Poll::Pending);
-        worker.notify();
-        assert_eq!(once(std::future::ready(()), &mut wake), Poll::Ready(true));
-        assert_eq!(once(std::future::pending(), &mut wake), Poll::Pending);
-        worker.notify();
-        assert_eq!(once(std::future::pending(), &mut wake), Poll::Ready(false));
-        drop(owner);
-        worker.notify();
-        assert_eq!(once(std::future::pending(), &mut wake), Poll::Pending);
-        assert!(wake.is_none());
-        assert_eq!(once(std::future::ready(()), &mut wake), Poll::Ready(true));
-    }
-
-    #[test]
-    fn chat_binding_keeps_the_source_draft_until_the_backend_adopts_a_route() {
-        use crate::draft_media::DraftMedia;
-        use serde_json::json;
-
-        const A: &str = "session:/fixture/a.jsonl\0a";
-        const B: &str = "session:/fixture/b.jsonl\0b";
-        const C: &str = "session:/fixture/c.jsonl\0c";
-        gpui_platform::headless().run(|cx| {
-            gpui_base::init(cx);
-            let mut entities = None;
-            let win = cx.open_window(WindowOptions::default(), |window, cx| {
-                let page = cx.new(|cx| {
-                    let mut view = MainView::new(window, cx, Default::default(), Default::default(),
-                        Picker::default(), false, Default::default());
-                    view.enable_backend_composer(window, cx);
-                    view
-                });
-                let rail = cx.new(|cx| {
-                    let mut view = SidebarView::new(window, cx, Default::default(), false);
-                    view.start_in_sessions();
-                    view.set_backend_sessions("/fixture", [A, B, C].into_iter().map(|r| (r.into(), r.into())).collect());
-                    view
-                });
-                entities = Some((page.clone(), rail));
-                cx.new(|cx| gpui_base::Root::new(page, window, cx))
-            }).unwrap();
-            let (page, rail) = entities.unwrap();
-            win.update(cx, |_, window, cx| {
-                let dock = DockHandle::default();
-                sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
-                let media = DraftMedia::parse(&json!([{"id":"attachment-0a0529ec-99dd-4049-a3ba-bba56991caa1",
-                    "name":"image.png","mimeType":"image/png","width":1,"height":1,"byteLength":16}]), &json!([])).unwrap();
-                let source = page.read(cx).backend_draft_entity(A, cx).unwrap();
-                let original = page.update(cx, |view, cx| {
-                    let empty = view.backend_draft_receipt(A, cx).unwrap();
-                    view.restore_backend_draft(A, &empty, "原稿 📝", &media, window, cx).unwrap()
-                });
-                for highlight in [Some(B), None, Some(C)] {
-                    rail.update(cx, |view, _| { view.select_backend_route(highlight); });
-                    assert_eq!(rail.read(cx).active_session().as_deref(), highlight);
-                    sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
-                    assert_eq!(page.read(cx).backend_draft_entity(A, cx), Some(source));
-                    assert_eq!(page.read(cx).backend_draft_receipt(A, cx), Some(original.clone()));
-                    assert!(page.read(cx).backend_draft_entity(B, cx).is_none());
-                    assert!(page.read(cx).backend_draft_entity(C, cx).is_none());
-                }
-                sync_chat_page(&page, &rail, &dock, Some(C), window, cx);
-                assert_ne!(page.read(cx).backend_draft_entity(C, cx).unwrap(), source);
-                sync_chat_page(&page, &rail, &dock, Some(A), window, cx);
-                assert_eq!(page.read(cx).backend_draft_entity(A, cx), Some(source));
-                assert_eq!(page.read(cx).backend_draft_receipt(A, cx), Some(original));
-                assert_eq!(page.read(cx).backend_media(A, cx), Some(media));
-            }).unwrap();
-            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
-        });
-    }
-
-    #[test]
-    fn hidden_terminal_checks_only_rendered_workspace_descendants() {
-        struct FocusTree(FocusHandle, FocusHandle, FocusHandle);
-        impl Render for FocusTree {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().track_focus(&self.0)
-                    .child(div().track_focus(&self.1))
-                    .child(div().key_context(dock_view::TERMINAL_PANE_KEYS).child(div().track_focus(&self.2)))
-            }
-        }
-        gpui_platform::headless().run(|cx| {
-            let win = cx.open_window(WindowOptions::default(), |window, cx| cx.new(|cx| {
-                let tree = FocusTree(cx.focus_handle(), cx.focus_handle(), cx.focus_handle());
-                window.focus(&tree.1, cx);
-                assert!(!terminal_has_workspace_focus(&tree.0, window, cx));
-                tree
-            })).unwrap();
-            win.update(cx, |tree, window, cx| {
-                for (handle, expected) in [(&tree.0, false), (&tree.1, false), (&tree.2, true)] {
-                    window.focus(handle, cx);
-                    assert_eq!(terminal_has_workspace_focus(&tree.0, window, cx), expected);
-                }
-            }).unwrap();
-            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
-        });
-    }
-
-    #[test]
-    fn workspace_tab_keys_outrank_root_and_preserve_textarea_in_the_real_keymap() {
-        gpui_platform::headless().run(|cx| {
-            gpui_base::init(cx);
-            let keymap = cx.key_bindings();
-            let resolve = |key: &'static str, path: &[&str]| {
-                let stroke = gpui::Keystroke::parse(key).unwrap();
-                let contexts: Vec<_> = path.iter().map(|name| gpui::KeyContext::parse(name).unwrap()).collect();
-                let (bindings, pending) = keymap.borrow().bindings_for_input(&[stroke], &contexts);
-                assert!(!pending);
-                bindings.into_iter().map(|binding| binding.action().name()).collect::<Vec<_>>()
-            };
-            let textarea = ["Root", "PionGlassWorkspace PionGlassTabKeys", "Input"];
-            let baseline = resolve("tab", &textarea);
-            assert!(baseline[0].ends_with("IndentInline"));
-            let foreign_input = ["Root", WORKSPACE_KEYS, "Input"];
-            let outer_input = ["Root", "Input"];
-            let other_ctrl_keys = ["ctrl-shift-tab", "ctrl-alt-tab", "ctrl-1", "ctrl-9"];
-            let other_baseline = other_ctrl_keys.map(|key| resolve(key, &textarea));
-            assert!(resolve("ctrl-tab", &textarea).is_empty());
-            // A focused workspace reserves the chord before raw capture, even
-            // against an action bound deeper in its Input context.
-            cx.bind_keys([gpui::KeyBinding::new("ctrl-tab", gpui_base::input::IndentInline, Some("Input"))]);
-            // A context-free fallback is resolved at the focused depth.
-            // Register it early so the scene reservation wins at equal depth.
-            cx.bind_keys([
-                gpui::KeyBinding::new("tab", gpui_base::input::IndentInline, None),
-                gpui::KeyBinding::new("shift-tab", gpui_base::input::OutdentInline, None),
-            ]);
-            init_workspace_keys(cx);
-            assert!(resolve("ctrl-tab", &textarea).is_empty());
-            let project_search = ["Root", WORKSPACE_KEYS, "PionProjectSearch", "Input"];
-            assert!(resolve("ctrl-tab", &project_search).is_empty());
-            assert_eq!(resolve("tab", &project_search), resolve("tab", &foreign_input));
-            assert!(!resolve("ctrl-tab", &foreign_input).is_empty());
-            assert!(!resolve("ctrl-tab", &outer_input).is_empty());
-            assert!(resolve("ctrl-tab", &[]).is_empty());
-            assert_eq!(other_ctrl_keys.map(|key| resolve(key, &textarea)), other_baseline);
-            let scene = ["Root", "PionGlassWorkspace PionGlassTabKeys"];
-            let terminal = ["Root", "PionGlassWorkspace PionGlassTabKeys", "PionTerminal"];
-            let terminal_without_shell_focus = ["Root", WORKSPACE_KEYS, "PionTerminal"];
-            assert_eq!(resolve("tab", &textarea)[0], baseline[0]);
-            assert!(resolve("shift-tab", &textarea)[0].ends_with("OutdentInline"));
-            for key in ["tab", "shift-tab"] {
-                assert!(resolve(key, &scene).is_empty());
-                assert!(resolve(key, &terminal).is_empty());
-                assert!(resolve(key, &terminal_without_shell_focus).is_empty());
-                assert!(!resolve(key, &foreign_input).is_empty());
-                assert!(!resolve(key, &["Root"]).is_empty());
-                assert!(!resolve(key, &[]).is_empty()); // No workspace reservation outside its scene.
-            }
-            for key in ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9", "f12"] {
-                assert!(resolve(key, &textarea).is_empty(), "{key} must reach workspace capture");
-            }
-            assert_eq!(resolve("tab", &["Root", "Input"])[0], baseline[0]);
-            assert!(!resolve("shift-enter", &textarea).is_empty());
-            let slash = ["Root", "PionGlassWorkspace PionGlassTabKeys", "PionSlashActive", "Input"];
-            assert!(resolve("tab", &slash).is_empty(), "completion gets raw Tab before navigation");
-            for key in ["up", "down", "enter", "escape"] {
-                assert!(!resolve(key, &textarea).is_empty());
-                assert!(resolve(key, &slash).is_empty(), "visible slash panel owns {key}");
-            }
-            assert_eq!(resolve("shift-enter", &slash), resolve("shift-enter", &textarea));
-            // calloop resets its stop flag when run starts; quit on its first turn.
-            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
-        });
-    }
-
-    #[test]
-    fn keyword_direction_uses_only_plain_n_or_shift_n() {
-        for (chord, step) in [("n", Some(false)), ("shift-n", Some(true)), ("ctrl-n", None),
-            ("alt-n", None), ("escape", None), ("i", None)] {
-            assert_eq!(keyword_step(&gpui::Keystroke::parse(chord).unwrap()), step);
-        }
-    }
-
-    #[test]
-    fn chat_mode_admits_only_a_fresh_exact_binding_press() {
-        let mut event = KeyDownEvent {
-            keystroke: gpui::Keystroke::parse("ctrl-tab").unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        };
-        assert!(is_chat_mode_press(&event));
-        event.is_held = true;
-        assert!(!is_chat_mode_press(&event));
-        event.is_held = false;
-        event.prefer_character_input = true;
-        assert!(!is_chat_mode_press(&event));
-        event.prefer_character_input = false;
-        event.keystroke.modifiers.function = true;
-        assert!(!is_chat_mode_press(&event));
-        for key in ["tab", "shift-tab", "ctrl-shift-tab", "ctrl-alt-tab", "super-ctrl-tab", "ctrl-1"] {
-            event.keystroke = gpui::Keystroke::parse(key).unwrap();
-            assert!(!is_chat_mode_press(&event), "{key}");
-        }
-    }
-}
+mod tests;

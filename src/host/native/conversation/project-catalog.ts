@@ -81,33 +81,38 @@ export function createNativeProjectCatalog(sources: Sources) {
   // Readiness order keeps a large hot bucket from starving other sources.
   async function* merge(streams: AsyncGenerator<Item, void>[], guard: Guard): AsyncGenerator<Item, void> {
     type Ready = { index: number, result: IteratorResult<Item, void> } | { index: number, error: unknown }
-    const waiting = new Map<number, Promise<Ready>>()
+    let remaining = streams.length
     const ready = new Map<number, Ready>()
-    const publish = (value: Ready) => { ready.set(value.index, value); return value }
+    let wake: (() => void) | undefined
+    const publish = (value: Ready) => {
+      ready.set(value.index, value)
+      wake?.()
+      wake = undefined
+    }
     const advance = (index: number) => {
-      const next = streams[index].next().then(
+      void streams[index].next().then(
         result => publish({ index, result }), error => publish({ index, error })
       )
-      waiting.set(index, next)
     }
     streams.forEach((_, index) => advance(index))
     try {
-      while (waiting.size) {
+      while (remaining) {
         // A ready async iterator can cross several promise reactions before
         // advance publishes it. Give that chain one event-loop turn before
         // deciding this source needs a new page; slow sources stay independent.
         if (!ready.size) await setImmediate()
         if (!ready.size) {
           yield boundary
-          await Promise.race(waiting.values())
+          // The consumer can pause at the boundary while a source becomes ready.
+          if (!ready.size) await new Promise<void>(resolve => { wake = resolve })
         }
         check(guard)
         const index = ready.keys().next().value!
         const next = ready.get(index)!
         ready.delete(index)
-        waiting.delete(index)
         if ('error' in next) throw next.error
-        if (!next.result.done) {
+        if (next.result.done) remaining--
+        else {
           advance(index)
           yield next.result.value
         }

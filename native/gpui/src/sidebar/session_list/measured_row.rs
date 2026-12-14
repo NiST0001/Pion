@@ -134,7 +134,6 @@ mod tests {
 }
 
 pub(super) struct PaintedRow {
-    visible: Bounds<Pixels>,
     presentation: Option<AnyElement>,
     button: AnyElement,
     aperture: Option<ContentMask<Pixels>>,
@@ -214,23 +213,11 @@ impl MeasuredRow {
                 AvailableSpace::Definite(px(self.height)));
             child.prepaint_as_root(button_bounds.origin, space, window, cx);
         });
-        PaintedRow { visible, presentation, button: child, aperture }
+        PaintedRow { presentation, button: child, aperture }
     }
 }
 
 impl PaintedRow {
-    // Glass and markers use the full prepainted row. Keep sharp label ink out
-    // of the floating controls, including when only the lower edge is visible.
-    pub(super) fn behind_footer(&mut self, cover: Bounds<Pixels>) {
-        let row = self.visible;
-        if row.intersect(&cover).is_empty() { return; }
-        let mut bounds = row;
-        let above = (cover.top() - row.top()).max(px(0.));
-        let below = (row.bottom() - cover.bottom()).max(px(0.));
-        if below > above { bounds.origin.y = cover.bottom(); }
-        bounds.size.height = above.max(below);
-        self.aperture = Some(ContentMask { bounds });
-    }
 
     pub(super) fn paint(&mut self, window: &mut Window, cx: &mut App) {
         window.with_content_mask(self.aperture.clone(), |window| {

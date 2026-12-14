@@ -194,11 +194,7 @@ impl Element for RowBand {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let cover = self.owner.read(cx).shared.borrow().footer_cover;
-        for child in children {
-            if let Some(cover) = cover { child.behind_footer(cover); }
-            child.paint(window, cx);
-        }
+        for child in children { child.paint(window, cx); }
     }
 }
 

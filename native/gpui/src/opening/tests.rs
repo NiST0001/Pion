@@ -2,7 +2,7 @@ use super::*;
 
 fn snapshot(stage: Stage, direction: Direction, progress: f64) -> Vec<(i32, u32)> {
     let mut result = Vec::new();
-    motion::draw(Frame { stage, direction, progress }, |d| {
+    motion::draw(Frame { stage, direction, progress }, [60.; 2], |d| {
         assert!(d.x.is_finite() && d.y.is_finite() && d.width.is_finite());
         assert!((0.0..=1.0).contains(&d.alpha));
         if progress == 0. || progress == 1. {
@@ -15,12 +15,52 @@ fn snapshot(stage: Stage, direction: Direction, progress: f64) -> Vec<(i32, u32)
     result
 }
 
+/// Isolate GPUI scene construction from the underlying workspace and GPU.
+#[test]
+#[ignore = "explicit headless opening CPU timing"]
+fn opening_draw_cost() {
+    use gpui::{AppContext, Bounds, WindowBounds, WindowOptions, point, prelude::*, px, size};
+    use std::time::Instant;
+
+    struct Probe(Option<Frame>);
+    impl Render for Probe {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            overlay(self.0)
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1714.), px(1382.)));
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        let win = cx.open_window(options, |_, cx| cx.new(|_| Probe(None))).unwrap();
+        cx.update_window(win.into(), |root, window, cx| {
+            let view = root.downcast::<Probe>().ok().unwrap();
+            for stage in [None, Some(Stage::Gather), Some(Stage::Hold), Some(Stage::Dissolve)] {
+                let mut times = Vec::new();
+                for i in -10_i32..100 {
+                    view.update(cx, |v, _| v.0 = stage.map(|stage| Frame {
+                        stage,
+                        direction: Config::default().clips[stage as usize].direction,
+                        progress: f64::from(i.rem_euclid(100)) / 100.,
+                    }));
+                    let start = Instant::now();
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    if i >= 0 { times.push(start.elapsed().as_secs_f64() * 1000.); }
+                }
+                times.sort_by(f64::total_cmp);
+                eprintln!("opening {stage:?} GPUI ms p50={:.3} p95={:.3}", times[49], times[94]);
+            }
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
 #[test]
 fn all_eighteen_modules_join_on_the_same_authored_grid() {
     let full = snapshot(Stage::Gather, Direction::Swirl, 1.);
     assert_eq!(full.len(), 2930);
     assert!(full.windows(2).all(|pair| pair[0].0 != pair[1].0));
-    // Sorted position / sRGB pairs of the approved art/pixel-lily pose.
+    // Sorted position / sRGB pairs of the approved pixel lily.
     assert_eq!(
         full.iter()
             .fold(2166136261u32, |hash, &(i, c)| ((hash ^ i as u32).wrapping_mul(16777619) ^ c).wrapping_mul(16777619)),
@@ -74,20 +114,24 @@ fn opening_background_breaks_into_stable_blocks_and_clears_before_handoff() {
 }
 
 #[test]
-fn startup_waits_only_at_hold_and_preview_can_loop_each_clip() {
+fn startup_runs_once_even_when_frames_are_late_and_preview_loops() {
     let mut c = Config::default();
     let mut p = Player::new(Stage::Gather);
-    let run = |p: &mut Player, ms, waiting, c| p.advance(Duration::from_millis(ms), c, Playback::Startup { waiting });
-    assert_eq!(run(&mut p, 5000, true, c).unwrap().progress, 0.);
-    assert_eq!(run(&mut p, 5750, true, c).unwrap().progress, 0.5);
+    let run = |p: &mut Player, ms, c| p.advance(Duration::from_millis(ms), c, Playback::Startup);
+    assert_eq!(run(&mut p, 5000, c).unwrap().progress, 0.);
+    assert_eq!(run(&mut p, 5750, c).unwrap().progress, 0.5);
     c.clips[0].speed = 2.;
-    assert_eq!(run(&mut p, 6125, true, c).unwrap().stage, Stage::Hold);
-    assert_eq!(run(&mut p, 9000, true, c).unwrap().stage, Stage::Hold);
-    let release = run(&mut p, 9900, false, c).unwrap();
+    assert_eq!(run(&mut p, 6125, c).unwrap().stage, Stage::Hold);
+    let release = run(&mut p, 7375, c).unwrap();
     assert_eq!(release.stage, Stage::Dissolve);
     assert_eq!(release.veil(), 1.);
-    assert_eq!(run(&mut p, 11060, false, c).unwrap().veil(), 0.);
-    assert!(run(&mut p, 11200, false, c).is_none());
+    assert_eq!(run(&mut p, 8555, c).unwrap().veil(), 0.);
+    assert!(run(&mut p, 8576, c).is_none());
+
+    let mut delayed = Player::new(Stage::Gather);
+    run(&mut delayed, 0, c);
+    assert_eq!(run(&mut delayed, 900, c).unwrap().stage, Stage::Hold);
+    assert!(run(&mut delayed, 9000, c).is_none());
     for stage in Stage::ALL {
         let mut single = Player::new(stage);
         single.advance(Duration::ZERO, c, Playback::Single);

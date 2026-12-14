@@ -11,7 +11,7 @@ use crate::chat_state::{ChatScope, Entry, EntryId, HistoryWindow, Role, Thinking
 use crate::history_user_images;
 pub use crate::history_user_images::{ProjectedUserImage, ProjectedUserImages};
 
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 
 /// Pane-local row admission only. Time is monotonic elapsed milliseconds, never
 /// a message timestamp. Membership/geometry is supplied by the owning pane.
@@ -96,6 +96,7 @@ pub struct ToolCallReceipt {
     pub result_entry_id: Option<String>, pub result: Option<String>, pub is_error: Option<bool>,
     /// Optional exact original path; never derived from output, command, or a clipped path.
     pub path: Option<String>,
+    pub parameters: Option<String>,
     pub result_truncated: bool,
 }
 
@@ -110,10 +111,26 @@ pub(crate) fn root_tool(value: &Value) -> bool {
         && value.get("widgetKey").is_none() && value.get("widgetLines").is_none()
 }
 
-pub(crate) fn tool_path<'a>(part: &'a Value, name: &str) -> Option<&'a str> {
-    if !matches!(name, "read" | "edit" | "write") { return None; }
-    part.get("path").or_else(|| part["arguments"].get("path"))
-        .and_then(Value::as_str).filter(|path| nonempty_string(path))
+pub(crate) fn tool_input<'a>(part: &'a Value, name: &str) -> (Option<&'a str>, Option<&'a str>) {
+    let file = matches!(name, "read" | "edit" | "write" | "ls" | "grep" | "find");
+    if !file && !matches!(name, "bash" | "powershell") { return (None, None); }
+    let input = &part["_pionToolInput"];
+    let known = input["version"] == 1;
+    let path = if !file { None } else if known { tool_id(&input["path"]) }
+        else { tool_id(part.get("path").unwrap_or(&part["arguments"]["path"])) };
+    (path, if known { tool_id(&input["parameters"]) } else { None })
+}
+
+/// Preserve the host's narrow input across append receipts and retained page seams.
+pub(crate) fn compact_tool_call(part: &Value) -> Option<Value> {
+    if part["type"] != "toolCall" || !root_tool(part) { return None; }
+    let (id, name) = (tool_id(&part["id"])?, tool_id(&part["name"])?);
+    let mut call = serde_json::json!({"type":"toolCall","id":id,"name":name});
+    let (path, parameters) = tool_input(part, name);
+    if path.is_some() || parameters.is_some() {
+        call["_pionToolInput"] = serde_json::json!({"version":1,"path":path,"parameters":parameters});
+    }
+    Some(call)
 }
 
 /// A stripped content array and SDK details have no preview authority.
@@ -204,11 +221,10 @@ fn collect_tool_receipts_inner<'a>(entries: impl Iterator<Item = &'a Value> + Cl
                     if !seen_calls.insert(call) { ambiguous.insert(call.to_owned()); }
                     let (Some(id), Some(name)) = (id, tool_id(&part["name"])) else { continue; };
                     if repeated_entries.contains(id) { ambiguous.insert(call.to_owned()); continue; }
-                    // Only this narrow path field (or the original SDK path in a
-                    // verified receipt) is allowed through; arguments stay opaque.
-                    let path = include_detail.then(|| tool_path(part, name).map(str::to_owned)).flatten();
+                    let (path, parameters) = if include_detail { tool_input(part, name) } else { (None, None) };
                     calls.push(ToolCallReceipt { entry_id: id.to_owned(), call_id: call.to_owned(), name: name.to_owned(),
-                        result_entry_id: None, result: None, is_error: None, path, result_truncated: false });
+                        result_entry_id: None, result: None, is_error: None, path: path.map(str::to_owned),
+                        parameters: parameters.map(str::to_owned), result_truncated: false });
                 }
             },
             Some("toolResult") if root_tool(message) => {

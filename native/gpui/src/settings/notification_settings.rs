@@ -15,7 +15,7 @@ struct Snapshot {
 }
 impl Snapshot {
     fn parse(value: &Value) -> Option<Self> {
-        let pending = value["pending"].as_u64().filter(|n| *n <= 9_007_199_254_740_991)?;
+        let pending = value["pending"].as_u64().filter(|n| *n <= crate::agent_wire::SAFE_INTEGER)?;
         let configured = value["available"].as_bool()?;
         let close_unknown = value["closeUnknown"].as_bool()?;
         if value["activation"] != "unavailable" || (close_unknown && (!configured || pending == 0)) { return None; }
@@ -57,7 +57,7 @@ impl NotificationSettings {
         let Some(reply) = self.wire.receive(response) else { return false; };
         let expected = self.request.take().and_then(|(_, want)| want);
         let queued = !self.reads.is_empty();
-        let planned = self.reads.settled(!reply.error);
+        let planned = self.reads.settled();
         if reply.current && (!queued || planned || reply.operation == "completion.set") {
             self.data = (!reply.error).then(|| Snapshot::parse(&reply.payload)).flatten()
                 .filter(|snapshot| expected.is_none_or(|want| want == snapshot.enabled));
@@ -70,14 +70,14 @@ impl NotificationSettings {
         if !self.request.as_ref().is_some_and(|(request, _)| request.ticket == ticket) { return false; }
         let (request, want) = self.request.take().unwrap();
         let queued = !self.reads.is_empty();
-        let planned = self.reads.settled(false);
+        let planned = self.reads.settled();
         if self.wire.can_dispatch(&request) && (!queued || planned || want.is_some()) { self.error = Some("通知设置请求未进入传输"); }
         self.wire.rejected(ticket);
         true
     }
     pub(super) fn owner_closed(&mut self, epoch: u64) {
         self.wire.owner_closed(epoch);
-        if !self.wire.busy() { self.request = None; self.reads.settled(false); }
+        if !self.wire.busy() { self.request = None; self.reads.settled(); }
         if self.wire.scope().epoch == epoch {
             self.set_scope(&BusinessScope { active: false, ..self.wire.scope().clone() });
         }

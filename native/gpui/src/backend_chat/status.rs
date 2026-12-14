@@ -13,8 +13,7 @@ pub(super) struct RuntimeStatus {
 }
 
 fn level(value: &Value) -> Option<&'static str> {
-    ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
-        .into_iter().find(|candidate| value.as_str() == Some(*candidate))
+    crate::p4_models::THINKING_LEVELS.into_iter().find(|candidate| value.as_str() == Some(*candidate))
 }
 
 impl RuntimeStatus {
@@ -130,6 +129,7 @@ impl BackendChat {
 
     pub(crate) fn status_model(&self) -> Option<&str> { self.status()?.model.as_deref() }
     pub(crate) fn status_thinking(&self) -> Option<&'static str> { self.status()?.level }
+    pub(crate) fn status_levels(&self) -> &[&'static str] { self.status().map_or(&[], |s| &s.levels) }
 
     pub(crate) fn status_can_mode(&self) -> bool {
         if !self.selected_on_host() { return false; }

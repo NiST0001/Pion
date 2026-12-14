@@ -12,6 +12,7 @@ const MODEL_CARD_GAP: f32 = 8.;
 const PICKER_HEADING_HEIGHT: f32 = 28.;
 const PICKER_GAP: f32 = 6.;
 const COMMAND_PADDING: f32 = 8.;
+const PICKER_CHROME: f32 = 2. * COMMAND_PADDING + PICKER_GAP + PICKER_HEADING_HEIGHT;
 
 pub(super) fn picker_ink(palette: NativePalette) -> Rgba {
     rgb(if palette == NativePalette::Contrast { palette.colors().text }
@@ -82,9 +83,11 @@ pub(super) fn model_card_content(label: &str, palette: NativePalette, current: b
 }
 
 pub(super) fn matches_query(label: &str, query: &str) -> bool {
-    if query.is_empty() { return true; }
-    let label = label.to_lowercase();
-    query.split_whitespace().all(|term| label.contains(term))
+    query.is_empty() || matches_terms(&label.to_lowercase(), query.split_whitespace())
+}
+
+fn matches_terms<'a>(label: &str, mut terms: impl Iterator<Item = &'a str>) -> bool {
+    terms.all(|term| label.contains(term))
 }
 
 #[cfg(test)]
@@ -104,6 +107,7 @@ fn model_keywords_match_across_identity_and_display_name() {
 pub(crate) struct CommandDrawer {
     pub panel: Entity<InteractionPanel>,
     pub interactive: bool,
+    pub viewport_height: f32,
 }
 
 impl CommandDrawer {
@@ -148,7 +152,11 @@ impl PickerSurface {
 
 impl RenderOnce for CommandDrawer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.panel.update(cx, |panel, cx| panel.render_for(Surface::Command(self.interactive), window, cx))
+        self.panel.update(cx, |panel, cx| {
+            // Use this layout's full viewport, even on the first frame or during disclosure.
+            panel.picker_presentation.slider_space = self.viewport_height - PICKER_CHROME;
+            panel.render_for(Surface::Command(self.interactive), window, cx)
+        })
     }
 }
 
@@ -164,6 +172,36 @@ pub(super) struct Body {
 }
 
 pub(super) type ModelCards = Rc<[(WorkspaceAction, SharedString)]>;
+
+fn model_cards(actions: &[(WorkspaceAction, SharedString)], query: &str,
+    labels: &mut Vec<(SharedString, String)>) -> ModelCards {
+    let rows = actions.iter().filter(|(action, _)| action.is_model_row());
+    if query.is_empty() { return rows.cloned().collect(); }
+    let terms: Vec<_> = query.split_whitespace().collect();
+    let mut count = 0;
+    let cards = rows.filter(|(_, label)| {
+        let i = count;
+        count += 1;
+        // A catalog refresh may replace a label at the same slot.
+        if i == labels.len() { labels.push((label.clone(), label.to_lowercase())); }
+        else if labels[i].0 != *label { labels[i] = (label.clone(), label.to_lowercase()); }
+        matches_terms(&labels[i].1, terms.iter().copied())
+    }).cloned().collect();
+    labels.truncate(count);
+    cards
+}
+
+#[test]
+fn model_search_reuses_text_but_takes_fresh_actions_and_replaced_labels() {
+    let row = |id, name: &'static str| (WorkspaceAction::Model(1, ModelAction::Choose(id)), SharedString::from(name));
+    let mut labels = Vec::new();
+    let first = [row(1, "Alpha"), row(2, "Blue Sky")];
+    assert_eq!(&*model_cards(&first, "sky blue", &mut labels), &first[1..]);
+    let next = [row(3, "Blue Sky")];
+    assert_eq!(&*model_cards(&next, "blue", &mut labels), &next);
+    assert_eq!(labels.len(), 1);
+    assert!(model_cards(&next, "alpha", &mut labels).is_empty());
+}
 
 pub(super) fn model_band(cards: ModelCards,
     mut build: impl FnMut(&[(WorkspaceAction, SharedString)], crate::controls::RowGrid, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
@@ -187,17 +225,15 @@ pub(super) struct PickerCopy {
 }
 
 impl PickerCopy {
-    pub(super) fn capture(controls: &WorkspaceControls, query: &str, scale: Option<ThinkingScale>, model_page: bool) -> Self {
-        let cards = if model_page {
-            controls.actions.iter().filter(|(action, label)| action.is_model_row() && matches_query(label, query))
-                .cloned().collect()
-        } else { ModelCards::default() };
+    pub(super) fn capture(controls: &WorkspaceControls, query: &str, scale: Option<ThinkingScale>, model_page: bool,
+        labels: &mut Vec<(SharedString, String)>) -> Self {
+        let cards = if model_page { model_cards(&controls.actions, query, labels) } else { ModelCards::default() };
         Self { label: controls.model_label.clone().unwrap_or_default(), cards,
             refresh: controls.actions.iter().any(|(action, _)| matches!(action, WorkspaceAction::Model(_, ModelAction::Refresh))),
             scale }
     }
 
-    pub(super) fn render(&self, palette: NativePalette) -> Div {
+    pub(super) fn render(&self, palette: NativePalette, slider_space: f32) -> Div {
         // The outgoing pose keeps its finite glass but has no Button, focus,
         // SliderState or mutation handler. Only the destination delivers input.
         let choices = model_band(self.cards.clone(), move |rows, _, _, _| {
@@ -212,7 +248,7 @@ impl PickerCopy {
             .text_color(if palette == NativePalette::Contrast { picker_ink(palette) } else { picker_muted(palette) })
             .child("刷新").into_any_element());
         picker(&self.label, palette, choices, actions,
-            self.scale.as_ref().map(|scale| ThinkingSlider::paint_copy(scale, palette)))
+            self.scale.as_ref().map(|scale| ThinkingSlider::paint_copy(scale, palette, slider_space)))
     }
 }
 
@@ -244,8 +280,7 @@ fn picker(label: &str, palette: NativePalette, choices: AnyElement,
             .child(div().min_w_0().flex_1().truncate().text_size(px(12.)).text_color(picker_muted(palette))
                 .children(error.map(str::to_owned)))
             .children(actions))
-        .children(slider.map(|slider| slider.element))
-        .child(choices)
+        .child(slider.map_or(choices, |slider| slider.element))
 }
 
 impl Body {

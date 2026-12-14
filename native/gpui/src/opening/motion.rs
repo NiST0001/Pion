@@ -92,8 +92,51 @@ impl Tile {
         Pose { x: self.x, y: self.y, age, lift: 0., open: 1., depth: 1. }
     }
 
-    // A continuous heading per tile: no lanes, beams or shared target points.
-    fn stream(&self, clock: f64, direction: Direction) -> Pose {
+    // Aim past the actual clip in grid units. A curved control point inside
+    // the canvas lets each grain turn independently without a common rim.
+    fn depart(&self, direction: Direction, side: f64, [w, h]: [f64; 2], t: f64, start: f64) -> Pose {
+        let age = t - start;
+        if age <= 0. {
+            return self.rest(age);
+        }
+        let duration = (SPLIT - start) * (1. - 0.33 * self.speed - 0.12 * self.life);
+        let u = (age / duration).min(1.);
+        let (x, y) = (self.x, self.y);
+        let (tx, ty) = match direction {
+            Direction::Up => (0.28 * x + 0.67 * w * self.fan, -h - 2.),
+            Direction::Left | Direction::Right | Direction::Wings => {
+                let rise = if direction == Direction::Wings { 0.10 } else { 0. };
+                (side * (w + 2.), 0.25 * y + h * (0.62 * self.fan - rise))
+            }
+            Direction::Swirl | Direction::Radial => {
+                let turn = if direction == Direction::Swirl { 1.9 + 1.5 * self.q } else { 0. };
+                let (dy, dx) = (y.atan2(x) + turn + 1.36 * self.fan).sin_cos();
+                let distance = (((w + 2.).copysign(dx) - x) / dx).min(((h + 2.).copysign(dy) - y) / dy);
+                (x + distance * dx, y + distance * dy)
+            }
+        };
+        let swirl = direction == Direction::Swirl;
+        let bend = if swirl { 0.78 + 0.32 * self.bend } else { 0.23 * self.bend };
+        let lead = if swirl { 0.08 } else { 0.35 + 0.15 * self.grain };
+        let (dx, dy) = (tx - x, ty - y);
+        let cx = (x + lead * dx + bend * dy).clamp(-0.95 * w, 0.95 * w);
+        let cy = (y + lead * dy - bend * dx).clamp(-0.95 * h, 0.95 * h);
+        let lift = smooth(0., 0.32, u);
+        let run = u * smooth(0., 0.22, u);
+        let arc = 2. * run * (1. - run);
+        let flutter = 4. * arc * (self.phase + u * 8.).sin();
+        Pose {
+            x: x + arc * (cx - x) + run * run * dx + flutter * self.fan,
+            y: y + arc * (cy - y) + run * run * dy + flutter * self.bend,
+            age,
+            lift,
+            open: if u < 1. { 1. } else { 0. },
+            depth: 0.87 + 0.13 * (self.phase + u * 5.).sin(),
+        }
+    }
+
+    fn stream(&self, frame: Frame, t: f64, half: [f64; 2]) -> Pose {
+        let direction = frame.direction;
         let (x, y) = (self.x, self.y);
         let up = direction == Direction::Up;
         let wings = direction == Direction::Wings;
@@ -121,6 +164,10 @@ impl Tile {
         })
         .clamp(0., 1.);
         let start = 0.42 + 1.21 * front + 0.82 * self.q;
+        if frame.stage == Stage::Dissolve {
+            return self.depart(direction, sign, half, t, start);
+        }
+        let clock = (END - t) * SPLIT / (END - SPLIT);
         let age = clock - start;
         if age <= 0. {
             return self.rest(age);
@@ -150,12 +197,14 @@ impl Tile {
         }
     }
 
-    fn flight(&self, frame: Frame, t: f64) -> Pose {
-        let inbound = frame.stage == Stage::Gather;
+    fn flight(&self, frame: Frame, t: f64, half: [f64; 2]) -> Pose {
         if frame.direction != Direction::Swirl {
-            return self.stream(if inbound { (END - t) * SPLIT / (END - SPLIT) } else { t }, frame.direction);
+            return self.stream(frame, t, half);
         }
-        let age = if inbound { self.land - t } else { t - self.leave };
+        if frame.stage == Stage::Dissolve {
+            return self.depart(frame.direction, 1., half, t, self.leave);
+        }
+        let age = self.land - t;
         if age <= 0. {
             return self.rest(age);
         }
@@ -170,19 +219,18 @@ impl Tile {
                 depth: 1.,
             };
         }
-        let (dt, dir) = ((SPLIT - t).abs(), if inbound { -1. } else { 1. });
+        let dt = t - SPLIT;
         let (lift, arc) = (smooth(0., 0.66, age), smooth(0., 1.46, age));
         let (q, seed) = (self.q, self.phase);
         let spread = (self.land - SPLIT).min(0.84 + 0.31 * q + 0.14 * seed.sin());
         let open = smooth(0., spread, dt);
         let drift = (1. - open) * arc;
-        let roll = (if inbound { 0.44 } else { -0.42 }) * arc * smooth(2.8, 0.8, dt);
-        let tilt = 1. - (if inbound { 0.28 } else { 0.47 }) * arc * smooth(2.6, 0.7, dt) * (1. - 0.55 * drift);
-        let sweep =
-            if inbound { (7.23 - t) * 1.36 + 2.65 * (1. - q) } else { (t - 1.52) * 1.41 + 3.65 * (1. - q).powf(1.55) };
+        let roll = 0.44 * arc * smooth(2.8, 0.8, dt);
+        let tilt = 1. - 0.28 * arc * smooth(2.6, 0.7, dt) * (1. - 0.55 * drift);
+        let sweep = (7.23 - t) * 1.36 + 2.65 * (1. - q);
         let a = self.angle
-            + arc * (PI * self.fan + dir * sweep * (0.84 + 0.32 * self.speed))
-            + drift * (dir * 0.65 + 0.8 * seed.sin());
+            + arc * (PI * self.fan - sweep * (0.84 + 0.32 * self.speed))
+            + drift * (-0.65 + 0.8 * seed.sin());
         let flutter = (PI * arc).sin();
         let r = self.radius
             + arc * (2. + 49. * q.powf(0.76) - self.radius)
@@ -221,6 +269,33 @@ impl Tile {
     }
 }
 
+#[test]
+fn every_dissolving_tile_reaches_the_viewport_before_retiring() {
+    for half in [[60., 60.], [225., 80.], [73., 152.]] {
+        for direction in Direction::ALL {
+            let frame = Frame { stage: Stage::Dissolve, direction, progress: 0. };
+            for tile in tiles() {
+                // Locate the last visible instant, including for letters and stamens.
+                let (mut lo, mut hi) = (0., SPLIT);
+                for _ in 0..14 {
+                    let t = (lo + hi) * 0.5;
+                    if tile.flight(frame, t, half).open == 1. { lo = t; } else { hi = t; }
+                }
+                let p = tile.flight(frame, lo, half);
+                let reached = match direction {
+                    Direction::Left => -p.x >= half[0],
+                    Direction::Right => p.x >= half[0],
+                    Direction::Wings => p.x.abs() >= half[0],
+                    Direction::Up => -p.y >= half[1],
+                    _ => p.x.abs() >= half[0] || p.y.abs() >= half[1],
+                };
+                assert!(reached, "{direction:?} ended at ({}, {}) in {half:?}", p.x, p.y);
+                assert_eq!(tile.flight(frame, hi, half).open, 0.);
+            }
+        }
+    }
+}
+
 pub(super) struct Dot {
     pub x: f64,
     pub y: f64,
@@ -231,7 +306,7 @@ pub(super) struct Dot {
     pub glow: Option<(u32, f64, f64, f64)>,
 }
 
-pub(super) fn draw(frame: Frame, mut paint: impl FnMut(Dot)) {
+pub(super) fn draw(frame: Frame, half: [f64; 2], mut paint: impl FnMut(Dot)) {
     let hold = frame.stage == Stage::Hold;
     let t = match frame.stage {
         Stage::Gather => SPLIT + (END - SPLIT) * frame.progress,
@@ -239,7 +314,7 @@ pub(super) fn draw(frame: Frame, mut paint: impl FnMut(Dot)) {
         Stage::Hold => END * frame.progress / 3.,
     };
     for p in tiles() {
-        let f = if hold { p.rest(-1.) } else { p.flight(frame, t) };
+        let f = if hold { p.rest(-1.) } else { p.flight(frame, t, half) };
         if f.open <= 0. {
             continue;
         }
@@ -262,7 +337,7 @@ pub(super) fn draw(frame: Frame, mut paint: impl FnMut(Dot)) {
             alpha = (1. + f.lift * ((0.42 + 0.56 * twinkle) * f.depth - 1.)) * f.open;
             color = mix(color, p.light, f.lift);
             if p.grain > 0.66 || p.hot {
-                let tail = p.flight(frame, (t - 0.012).max(if frame.stage == Stage::Gather { SPLIT } else { 0. }));
+                let tail = p.flight(frame, (t - 0.012).max(if frame.stage == Stage::Gather { SPLIT } else { 0. }), half);
                 paint(Dot {
                     x: tail.x,
                     y: tail.y,

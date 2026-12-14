@@ -16,11 +16,12 @@ const TRANSCRIPT_RAISED: f32 = 4.0;
 const BODY_RAISED: f32 = 5.0;
 const BODY_TRANSCRIPT_RAISED: f32 = 6.0;
 const DIVIDER: f32 = 7.0;
+const STAR: f32 = 8.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 struct Patch {
-    center: [f32; 4], // world x/y/z; corner radius, circle roll cap, or card chamfer
+    center: [f32; 4], // world x/y/z; corner radius, roll cap or chamfer
     half: [f32; 4],   // world XYZ half extents and kind
     clip: [f32; 4],   // world low x/y, high x/y; independent of the authored shape
 }
@@ -38,11 +39,23 @@ impl ChatGlass {
     /// Semantic seats keep transcript glass behind the Composer, even when
     /// their authored front depths coincide with Composer-local cards.
     pub(super) fn optical_layers(&self) -> Vec<(u32, f32, [f32; 4])> {
+        self.layers().collect()
+    }
+
+    /// The unread strip and its expanded panel share one foreground seat.
+    /// Match the surviving material, independent of tilt and Popup tail order.
+    pub(super) fn sidebar_layers(&self) -> impl Iterator<Item = (f32, [f32; 4])> + '_ {
+        let material = GlassPose::default().sidebar_overlay().0 >> 24;
+        self.layers().zip(&self.poses).filter_map(move |((rank, depth, bounds), &pose)|
+            (rank == 5 && pose >> 24 == material).then_some((depth, bounds)))
+    }
+
+    fn layers(&self) -> impl Iterator<Item = (u32, f32, [f32; 4])> + '_ {
         self.patches.iter().map(|p| {
             let rank = match p.half[3] {
                 TRANSCRIPT_RAISED | BODY_TRANSCRIPT_RAISED => 2,
                 BODY_RAISED => 2,
-                MOUNTED => 4,
+                MOUNTED | STAR => 4,
                 FOREGROUND if p.center[2] + p.half[2] > 0.495 => 5,
                 FOREGROUND => 4,
                 _ => 1,
@@ -53,7 +66,7 @@ impl ChatGlass {
                 (p.center[0] + p.half[0]).min(p.clip[2]),
                 (p.center[1] + p.half[1]).min(p.clip[3]),
             ])
-        }).collect()
+        })
     }
 
     pub(super) fn new(surfaces: &[ChatGlassSurface], sidebar_lens: Option<ChatGlassSurface>) -> Result<Self, String> {
@@ -165,6 +178,10 @@ impl ChatGlass {
             } else if let Some(front) = front_z {
                 let half_z = MOUNTED_MAX_HALF_Z.min(half[0]).min(half[1])
                     .min((front - scene::GLASS_FRONT_Z) * 0.5);
+                // CPU and shader group by the exact bits of center.z + half.z.
+                // At a rounding tie, trim thickness by one ULP so tilting a
+                // narrow strip cannot split it off its panel's replay layer.
+                let half_z = if (front - half_z) + half_z == front { half_z } else { half_z.next_down() };
                 (front - half_z, half_z, corner)
             } else {
                 // Keep the front seat and thickness while chat_shape stretches
@@ -177,9 +194,11 @@ impl ChatGlass {
             };
             // Index after clip culling, in the same order as the optical owners.
             let pose = if front_z.is_some() || kind == SESSION_CARD {
-                poses.iter().find(|(face, _)| *face == input).map_or(0, |(_, pose)| pose.0)
-            } else { 0 };
-            packed.push(pose);
+                poses.iter().find(|(face, _)| *face == input).map(|(_, pose)| *pose).unwrap_or_default()
+            } else { GlassPose::default() };
+            // One coplanar inlay replaces the plate only at its covered taps.
+            let (kind, packed_pose) = if pose == GlassPose::STAR { (STAR, 0) } else { (kind, pose.0) };
+            packed.push(packed_pose);
             patches.push(Patch {
                 center: [center[0], center[1], z, profile],
                 half: [half[0], half[1], half_z, kind],
@@ -342,6 +361,24 @@ mod tests {
                     assert_eq!(ChatGlass::with_cards(&[], &[], &[card], None).unwrap().count(), count, "{clip:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tilting_unread_strip_and_panel_keep_one_exact_replay_depth() {
+        let face = |height, y| ChatGlassSurface {
+            surface: GlassSurface { x: 20., y, width: 360., height, viewport_width: 1920.,
+                viewport_height: 1080., corner_radius: 16. },
+            clip: [0., 0., 400., 1080.],
+        };
+        let panel = face(266., 700.);
+        for step in 0..=1000 {
+            let y = step as f32 * 0.001;
+            let strip = face(40. + (0.48 - 40. * (1. - (0.19 * y).cos())), 980.);
+            let pose = GlassPose::new([0., y], 1., false).sidebar_overlay();
+            let glass = ChatGlass::with_body_scopes(&[], &[], &[(strip, 0.54, false), (panel, 0.54, false)],
+                &[], &[], &[(strip, pose), (panel, pose)]).unwrap();
+            assert!(glass.sidebar_layers().map(|(z, _)| z).eq([0.54, 0.54]), "tilt {y}");
         }
     }
 

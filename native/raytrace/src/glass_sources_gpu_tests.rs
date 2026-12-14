@@ -56,8 +56,12 @@ fn source_draw(r: &mut Renderer, probe: &Probe, popup: Option<u32>, inks: &[wgpu
 fn source_draw_crops(r: &mut Renderer, probe: &Probe, popup: Option<u32>, inks: &[wgpu::RenderPipeline; 3],
     [lower, bar, foreground]: [[u32; 4]; 3]) -> Vec<u8> {
     let mut calls = Vec::new();
-    r.render_into_with_glass_sources(false, false, &probe.target, &probe.view,
-        Some(lower), Some(bar), popup.map(|owner| (foreground, owner)), |encoder, view, band| {
+    let mut frame = r.glass_frame();
+    let popup_source = popup.map(|owner| (foreground, owner));
+    assert!(frame.admits_glass_sources(Some(lower), Some(bar), popup_source));
+    assert_eq!(frame.transcript_guide_view().is_some(), frame.plan.overlap);
+    frame.render_into_with_sidebar_source(false, false, &probe.target, &probe.view,
+        Some(lower), Some(bar), popup_source, None, |encoder, view, band| {
             calls.push(band);
             let (rect, pipeline) = match band { 1 => (lower, &inks[0]), 2 => (bar, &inks[1]),
                 4 => (foreground, &inks[2]), _ => panic!("unknown source {band}") };
@@ -74,6 +78,9 @@ fn source_draw_crops(r: &mut Renderer, probe: &Probe, popup: Option<u32>, inks: 
         }).unwrap();
     assert_eq!(calls, if popup.is_some() { vec![1, 2, 4] } else { vec![1, 2] });
     assert!(r.last_optical_passes[2], "source paint must reach the shared lens transaction");
+    source_pixels(r, probe)
+}
+fn source_pixels(r: &Renderer, probe: &Probe) -> Vec<u8> {
     let n = (W * H) as usize;
     readback(r, 48*n, |encoder, dst| {
         {
@@ -187,6 +194,126 @@ fn model_card_frost_covers_replayed_image_and_retires_sharp_ink() {
 }
 
 #[test]
+#[ignore = "explicit offscreen hardware Vulkan sidebar ink regression"]
+fn sidebar_list_ink_reaches_both_frost_faces_and_retires_in_air() {
+    use crate::glass_surface::GlassPose;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    r.set_glass_surface(slab(64., 30., 52., 58.)).unwrap();
+    r.set_svg_dot_background(W, H, &media_at(W, H, |_, _| [0, 0, 0, 255]), crate::dot_matrix::DotAnimation::Dawn).unwrap();
+    let probe = Probe::new(&r);
+    let stroke = ink_pipeline(&r, [1., 1., 1.]);
+    let panel = ChatGlassSurface { surface: slab(4., 16., 48., 40.), clip: [0., 0., 56., 96.] };
+    let menu = ChatGlassSurface { surface: slab(64., 28., 48., 46.), clip: [64., 28., 112., 74.] };
+    let rect = [4, 16, 48, 72];
+    for (standalone, combined) in [(false, false), (true, false), (false, true)] {
+        // A lone unread layer paints and restores the wall itself. The next
+        // seat count changes both input/output parity and the replay atlas.
+        r.set_composer_visible(!standalone);
+        r.set_glass_panels(None, (!standalone).then(|| slab(64., 0., 52., 18.))).unwrap();
+        let pose = GlassPose::new([0.4, -0.3], 1., false).sidebar_overlay();
+        // A projected 40.449364px strip on a 1080px viewport hits a rounding
+        // tie when reconstructing front Z. Preserve that ratio on this target.
+        let height = if combined { 40.449364 * H as f32 / 1080. } else { 24. };
+        let strip = ChatGlassSurface { surface: GlassSurface { corner_radius: 1.,
+            ..slab(4., 76. - height * 0.5, 48., height) }, ..panel };
+        let mut fronts = vec![(strip, 0.54, false), (panel, 0.54, false)];
+        if combined { fronts.push((menu, 0.62, false)); }
+        r.set_posed_layout_glass(&[], &[], &fronts, &[], &[], &[(panel, pose), (strip, pose)]).unwrap();
+        assert!(r.admits_sidebar_source(rect, 48*72*8));
+        if standalone { assert_eq!(r.layer_plan().seats(&r, true).len(), 1); }
+        let popup = combined.then(|| (POPUP, r.foreground_transcript_owner(3).unwrap()));
+        let mut bands = Vec::new();
+        r.render_into_with_sidebar_source(false, false, &probe.target, &probe.view,
+            combined.then_some([64, 30, 52, 58]), combined.then_some([64, 0, 52, 18]), popup,
+            Some(rect), |encoder, view, band| {
+                bands.push(band);
+                if band == 8 {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, depth_slice: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], ..Default::default()
+                    });
+                    pass.set_pipeline(&stroke);
+                    pass.set_scissor_rect(26, 16, 4, 72);
+                    pass.draw(0..3, 0..1);
+                }
+                Ok(())
+            }).unwrap();
+        assert_eq!(bands, if combined { vec![1, 2, 8, 4] } else { vec![8] });
+        assert!(r.transcript_planes().is_some());
+        let raw = source_pixels(&r, &probe);
+        for y in [36, 76] {
+            let center = pixel(&raw, 1, 28, y)[0];
+            let spread = pixel(&raw, 1, 32, y)[0];
+            assert!(center < 0.95 && center > spread && spread > 0.015, "unread Frost at {y}: {center}, {spread}");
+            assert_eq!(pixel(&raw, 0, 28, y)[3].fract(), 4. / 256.);
+        }
+        assert!(pixel(&raw, 1, 28, 60)[0] < 0.01);
+        assert_eq!(pixel(&raw, 0, 28, 60)[3].fract(), 0.);
+        let clear = probe.draw(&mut r, "sidebar replay retirement");
+        assert!(clear.hdr[index(28, 36)][0] < 0.01 && !r.had_transcript_source());
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit offscreen hardware Vulkan neutral glass regression"]
+fn unread_and_menu_frost_preserve_color_through_resolve() {
+    use crate::glass_surface::GlassPose;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: true, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    // Put a colour step under the top bevel so flat blur cannot pass for refraction.
+    let split = media_at(W, H, |x, y| if x < 54 && y >= 20 { [220, 35, 75, 255] } else { [20, 100, 230, 255] });
+    r.update_media_background(1, 1, W, H, &split).unwrap();
+    edit(&mut r, Control::EdgeWidth, 0.02);
+    // The two silhouettes share one AA pixel without overlapping. Keep the
+    // Composer clear to isolate any global coating leaking onto neutral taps.
+    r.set_glass_surface(slab(98.6, 20., 22., 56.)).unwrap();
+    let pane = ChatGlassSurface { surface: slab(8., 20., 90.4, 56.), clip: [0., 0., 128., 96.] };
+    let composer = crate::appearance::UI_TARGETS.iter().position(|&(id, _)| id == 3000).unwrap();
+    edit(&mut r, Control::Target, composer as f32);
+    for (control, value) in [(Control::Opacity, 0.), (Control::GlassBrightness, 1.),
+        (Control::BackgroundBlur, 0.), (Control::ReflectionStrength, 0.)] { edit(&mut r, control, value); }
+    edit(&mut r, Control::Target, 0.);
+    let probe = Probe::new(&r);
+    for (pose, z, sigma) in [(GlassPose::default().sidebar_overlay(), 0.54, 5_f32),
+        (GlassPose::default().context_menu(), 0.62, 9.)] {
+        let front = [(pane, z, false)];
+        r.set_posed_layout_glass(&[], &[], &front, &[], &[], &[]).unwrap();
+        for (control, value) in [(Control::Opacity, 0.), (Control::GlassBrightness, 1.),
+            (Control::BackgroundBlur, (sigma / 32.).sqrt()), (Control::ReflectionStrength, 0.)] {
+            edit(&mut r, control, value);
+        }
+        let reference = probe.draw(&mut r, "untinted Frost reference");
+        r.set_posed_layout_glass(&[], &[], &front, &[], &[], &[(pane, pose)]).unwrap();
+        for (control, value) in [(Control::Opacity, 1.), (Control::GlassBrightness, 0.3),
+            (Control::BackgroundBlur, 1.)] { edit(&mut r, control, value); }
+        let actual = probe.draw(&mut r, "neutral overlay under dark global glass");
+        assert!(r.frame.layered.is_none());
+        assert_eq!(actual.hdr[index(98, 48)][3], -4.5);
+        assert_eq!(actual.guide[index(54, 48)][3], 3100.);
+        assert!(actual.hdr[index(25, 48)][0] - actual.hdr[index(80, 48)][0] > 0.6);
+        let rim = index(25, 20);
+        assert!(reference.guide[rim][1].abs() > 0.1);
+        assert!((actual.hdr[rim][0] - reference.hdr[rim][0]).abs() < 0.003,
+            "{pose:?} bevel must refract as finite glass: {} vs {}", actual.hdr[rim][0], reference.hdr[rim][0]);
+        for x in (40..68).chain([25, 80, 98]) {
+            let i = index(x, 48);
+            for c in 0..3 {
+                assert!((actual.hdr[i][c] - reference.hdr[i][c]).abs() < 0.003, "{pose:?} HDR at {x}/{c}");
+                assert!(actual.rgba[4*i+c].abs_diff(reference.rgba[4*i+c]) <= 1, "{pose:?} resolve at {x}/{c}");
+            }
+        }
+        edit(&mut r, Control::ReflectionStrength, 4.);
+        let lit = probe.draw(&mut r, "neutral glass bevel reflection");
+        assert!(lit.reflected[rim][2] > actual.reflected[rim][2], "{pose:?} missing bevel reflection");
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
 #[ignore = "explicit offscreen hardware Vulkan popup stack regression"]
 fn tooltip_preserves_full_panel_frost_and_sharp_ink_removal() {
     use crate::glass_surface::GlassPose;
@@ -196,7 +323,7 @@ fn tooltip_preserves_full_panel_frost_and_sharp_ink_removal() {
     r.set_glass_panels(None, Some(slab(8., 0., 112., 18.))).unwrap();
     r.set_svg_dot_background(W, H, &media_at(W, H, |_, _| [0, 0, 0, 255]), crate::dot_matrix::DotAnimation::Dawn).unwrap();
     let probe = Probe::new(&r);
-    let stripes = source_pipeline(&r, "vec4f(vec3f(f32((u32(p.x) / 3u) % 2u)), 1.)");
+    let stripes = source_pipeline(&r, "vec4f(f32((u32(p.x) / 3u) % 2u), 0.8, 0.1, 1.)");
     let inks = [ink_pipeline(&r, [0.; 3]), ink_pipeline(&r, [0.; 3]), stripes];
     let panel = ChatGlassSurface { surface: slab(64., 28., 48., 46.), clip: [64., 28., 112., 74.] };
     let tip = ChatGlassSurface { surface: slab(72., 34., 32., 14.), ..panel };
@@ -208,8 +335,30 @@ fn tooltip_preserves_full_panel_frost_and_sharp_ink_removal() {
         assert_eq!(pixel(&raw, 0, 86, 40)[3], 3100. + 104. / 256.);
         for x in 80..98 {
             assert_eq!(pixel(&raw, 0, x, 57)[3], owner as f32 + 104. / 256.);
-            let gray = pixel(&raw, 1, x, 57)[0];
-            assert!((0.21..0.68).contains(&gray), "sharp stripe at {x}: {gray}");
+            let red = pixel(&raw, 1, x, 57)[0];
+            assert!((0.21..0.68).contains(&red), "sharp stripe at {x}: {red}");
+        }
+        if pose == GlassPose::default().context_menu() {
+            assert!(pixel(&raw, 1, 88, 52)[1] > 0.72, "menu darkened the replayed color");
+        }
+    }
+    // The request stack, picker and context menu retain their replay
+    // beneath a raised action or a tilting option.
+    let button = ChatGlassSurface { surface: slab(72., 51., 32., 12.), ..panel };
+    let tilt = GlassPose::new([0.8, -0.6], 1., false);
+    for (base, child) in [
+        (tilt.selection_card(), tilt),
+        (GlassPose::default().selection_card(), tilt.selection_card()),
+        (GlassPose::default().context_menu(), tilt.context_menu()),
+    ] {
+        r.set_posed_layout_glass(&[], &[], &[(button, 0.65, false), (panel, 0.62, false)],
+            &[], &[], &[(panel, base), (button, child)]).unwrap();
+        let owner = r.foreground_transcript_owner(2).unwrap();
+        let raw = source_draw(&mut r, &probe, Some(owner), &inks);
+        for (y, id) in [(42, owner), (57, 3100)] {
+            assert_eq!(pixel(&raw, 0, 86, y)[3], id as f32 + 104. / 256.);
+            let green = pixel(&raw, 1, 86, y)[1];
+            assert!(green > 0.25, "lost panel ink under layer {id}: {green}");
         }
     }
     finish_hardware_fixture(&r, &errors);
@@ -237,11 +386,12 @@ fn glass_sources_overlap_preserves_composer_popup_topbar_and_retirement() {
         assert!(r.admits_glass_sources(Some(LOWER), Some(BAR), Some((POPUP, owner))));
         let all = source_draw(&mut r, &probe, Some(owner), &inks);
         let accepted_crop=r.frame.transcript.as_ref().unwrap().crop.clone();
-        let binding = r.frame.transcript.as_ref().unwrap().optical_binding().clone();
+        let groups = r.frame.transcript.as_ref().unwrap().groups.clone();
+        assert!(!groups.is_empty());
         let input = r.frame.layered.as_ref().unwrap().input.clone();
         let repeated=source_draw(&mut r,&probe,Some(owner),&inks);
         assert_eq!(all,repeated,"same-frame source repaint must retain every optical plane");
-        assert_eq!(&binding, r.frame.transcript.as_ref().unwrap().optical_binding());
+        assert_eq!(groups, r.frame.transcript.as_ref().unwrap().groups);
         assert_eq!(input, r.frame.layered.as_ref().unwrap().input);
         assert_eq!(accepted_crop,r.frame.transcript.as_ref().unwrap().crop,
             "same-size admitted source must reuse its allocation");

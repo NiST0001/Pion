@@ -80,7 +80,7 @@ pub fn valid_ack(value: &Value) -> bool {
         && value["contextDigest"].as_str().is_some_and(digest) && value["textSha256"].as_str().is_some_and(digest)
         && value["textBytes"].as_u64().is_some_and(|n| n > 0)
 }
-fn safe_id(n: u64) -> bool { n > 0 && n <= 9_007_199_254_740_991 }
+fn safe_id(n: u64) -> bool { n > 0 && n <= crate::agent_wire::SAFE_INTEGER }
 fn uuid(v: &str) -> bool {
     let b = v.as_bytes();
     b.len() == 36 && b.iter().enumerate().all(|(i, c)| {

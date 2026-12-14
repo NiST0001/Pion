@@ -69,14 +69,14 @@ impl ModelsPanel {
         let indices: Vec<_> = rows.iter().enumerate()
             .filter_map(|(i, row)| row.search.contains(query).then_some(i)).collect();
         let mut body = div().w_full().flex_none().flex().flex_col().gap_3()
-            .child(div().text_size(px(16.)).child(format!("模型 · {} 项", indices.len())));
+            .child(div().text_size(px(18.)).child(format!("模型 · {} 项", indices.len())));
         if snapshot.catalog.is_none() {
             body = body.child(panel_style::settings_hint("本地模型目录读取失败，请刷新重试。", p));
         }
         let owner = cx.weak_entity();
         let enabled = editable && snapshot.availability == "available" && snapshot.backend_id.is_some();
         // The same visible-row band, selection semantics and glass feedback as providers.
-        body.child(RowBand::squares(indices.len(), 184., 12., move |visible, _, window, cx| {
+        body.child(RowBand::squares(indices.len(), 208., 12., move |visible, _, window, cx| {
             owner.update(cx, |view, cx| {
                 indices[visible].iter().map(|&index| {
                     let row = &rows[index];
@@ -84,14 +84,14 @@ impl ModelsPanel {
                     let label = format!("{}，{}，{}，{status}", row.name, row.identity, row.details.join("，"));
                     let ink = if row.selected { p.selection_ink() } else { c.text };
                     let enabled = enabled && row.args.is_some() && !row.selected;
-                    let button = provider_cards::selection_card(view.selection_button(row.key.clone(), label,
+                    let button = panel_style::selection_card(view.selection_button(row.key.clone(), label,
                         "setModel", row.args.clone().unwrap_or(Value::Null), enabled, cx), row.selected, p)
-                        .child(div().text_size(px(12.)).text_color(rgb(if row.selected { ink } else { c.muted })).child(status))
-                        .child(div().w_full().text_left().whitespace_normal().line_clamp(2).text_size(px(17.))
-                            .line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)).child(row.name.clone()))
+                        .child(div().text_size(px(14.)).text_color(rgb(if row.selected { ink } else { c.muted })).child(status))
+                        .child(div().w_full().text_left().whitespace_normal().line_clamp(2).text_size(px(19.))
+                            .line_height(px(23.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)).child(row.name.clone()))
                         .child(div().w_full().text_left().whitespace_normal().line_clamp(2)
-                            .text_size(px(12.)).line_height(px(15.)).text_color(rgb(c.muted)).child(row.identity.clone()))
-                        .child(div().w_full().flex().flex_col().text_size(px(11.)).line_height(px(14.)).text_color(rgb(c.muted))
+                            .text_size(px(14.)).line_height(px(18.)).text_color(rgb(c.muted)).child(row.identity.clone()))
+                        .child(div().w_full().flex().flex_col().text_size(px(13.)).line_height(px(16.)).text_color(rgb(c.muted))
                             .children(row.details.iter().map(|detail| div().w_full().truncate().child(detail.clone()))));
                     panel_style::selection_feedback(button, row.key.clone(), generation, enabled, 15., p, window, cx).into_any_element()
                 }).collect()

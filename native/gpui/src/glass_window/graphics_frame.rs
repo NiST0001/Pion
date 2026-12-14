@@ -292,7 +292,13 @@ impl GraphicsState {
                 if let Some(panel) = project {
                     poses.push((normalize_patch(panel), GlassPose::default().selection_card()));
                 }
-                for menu in [overlays[2], deferred.menu.get()].into_iter().flatten() {
+                if let Some(panel) = deferred.requests.face.get() {
+                    poses.push((normalize_patch(panel), deferred.requests.pose.get().selection_card()));
+                }
+                if let Some(panel) = deferred.menu.get() {
+                    poses.push((normalize_patch(panel), deferred.menu_pose.get()));
+                }
+                if let Some(menu) = overlays[2] {
                     poses.push((normalize_patch(menu), GlassPose::default().context_menu()));
                 }
                 let (normal_front, transcript) = layout_foreground(layers, budget.raised, overlays_front);
@@ -319,6 +325,7 @@ impl GraphicsState {
                         .copied().chain(self.dock_close_lights.get().into_iter().flatten())
                         .map(move |light| UiLight { viewport, ..light }).chain(corners)
                 }, |lights| renderer.set_ui_lights(lights))?;
+                let mut renderer = renderer.glass_frame();
                 // Query dirty state after all producer updates. Renderer owns optical,
                 // display, and capture invalidation; a moving lamp is still dirty.
                 let source = measured.filter(|face| face.over_transcript && composer_active && !forced)
@@ -339,8 +346,16 @@ impl GraphicsState {
                 let bar_source = topbar.replay_crop.filter(|_| self.oneiron && !forced)
                     .and_then(|bounds| frame.add_topbar_glass(bounds, self.scale,
                         |rect, _| renderer.admits_glass_sources(source, Some(rect), foreground_source)));
+                // Both unread faces share one seat. Crop their projected, clipped
+                // union, independent of the popup and its own foreground labels.
+                let sidebar_source = layers.iter().filter_map(|&(face, level)| {
+                    (level == crate::controls::content_glass::SurfaceLevel::SidebarOverlay)
+                        .then(|| popup_replay_bounds(face)).flatten()
+                }).reduce(|a, b| a.union(&b)).and_then(|bounds| frame.add_sidebar_glass(bounds, self.scale,
+                    |rect, bytes| renderer.admits_sidebar_source(rect, bytes)));
+                let replay = source.is_some() || bar_source.is_some() || foreground_source.is_some() || sidebar_source.is_some();
                 // Never replay a resolved status-tick cache containing an old transcript.
-                let dirty = source.is_some() || bar_source.is_some() || foreground_source.is_some() || renderer.had_transcript_source() || renderer.needs_frame(moving);
+                let dirty = replay || renderer.had_transcript_source() || renderer.needs_frame(moving);
                 let cacheable = !dirty && !self.lights_need_prepaint && self.static_wallpaper && self.status_animating && !forced
                     && !self.page_animating && !sidebar.animating && !topbar.animating
                     && !control.needs_frame()
@@ -349,9 +364,9 @@ impl GraphicsState {
                 let composited_guide = renderer.transcript_guide_view();
                 let (context, target, view) = (frame.context, frame.target, frame.view);
                 let reused = self.underlay.draw(&context.device, &context.queue, target, view, cacheable, dirty,
-                    |target, view| if source.is_some() || bar_source.is_some() || foreground_source.is_some() {
-                        renderer.render_into_with_glass_sources(moving, forced, target, view,
-                            source, bar_source, foreground_source, |encoder, source, band| {
+                    |target, view| if replay {
+                        renderer.render_into_with_sidebar_source(moving, forced, target, view,
+                            source, bar_source, foreground_source, sidebar_source, |encoder, source, band| {
                                 if let Some(guide) = &composited_guide {
                                     frame.paint_transcript_source_for_composited(band, encoder, source, guide,
                                         if band == 4 { 3 } else { 0 }).map_err(|e| format!("{e:#}"))

@@ -12,10 +12,6 @@ const snapshotId = (value: unknown): value is string => typeof value === 'string
 export const isNativeDisplayPath = (value: unknown): value is string => typeof value === 'string'
   && !/[\u0000-\u001f]/.test(value) && isAbsolute(value) && resolve(value) === value
 
-export function parseNativeDisplayFavoriteSetParams(raw: unknown): NativeDisplayFavoriteSetParams {
-  const parsed = parseDesktopJson(raw)
-  return validateNativeDisplayFavoriteSetParams(parsed.ok ? parsed.value : undefined)
-}
 export function validateNativeDisplayFavoriteSetParams(v: unknown): NativeDisplayFavoriteSetParams {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.favorite.set parameters')
   const p = v as Record<string, unknown>

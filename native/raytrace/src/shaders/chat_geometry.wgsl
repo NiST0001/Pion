@@ -42,15 +42,27 @@ const CHAT_TRANSCRIPT_RAISED: f32 = 4.0;
 const CHAT_BODY_RAISED: f32 = 5.0;
 const CHAT_BODY_TRANSCRIPT_RAISED: f32 = 6.0;
 const CHAT_DIVIDER: f32 = 7.0;
+const CHAT_STAR: f32 = 8.0;
 const CHAT_SCOPE_COUNT: u32 = 2u;
 struct ChatPatch { center: vec4f, half: vec4f, clip: vec4f }
+
+// GlassPose's high byte selects the material independently of the depth seat.
+const CHAT_MENU_FROST: f32 = 4.0;
+const CHAT_SIDEBAR_FROST: f32 = 5.0;
+fn chat_neutral_frost(material: f32) -> bool {
+    return material == CHAT_MENU_FROST || material == CHAT_SIDEBAR_FROST;
+}
+fn chat_packed_pose(index: u32) -> u32 {
+    return u.chat_poses[index / 4u][index % 4u];
+}
 
 fn chat_foreground_start() -> u32 {
     return u.reserved1.y;
 }
 
 fn chat_raised_kind(slab: ChatPatch) -> bool {
-    return slab.half.w >= CHAT_FOREGROUND && slab.half.w <= CHAT_BODY_TRANSCRIPT_RAISED;
+    return (slab.half.w >= CHAT_FOREGROUND && slab.half.w <= CHAT_BODY_TRANSCRIPT_RAISED) ||
+        slab.half.w == CHAT_STAR;
 }
 
 // The projected finite 3000 silhouette is a subtractive clip for transcript
@@ -139,6 +151,10 @@ fn chat_shape(slab: ChatPatch) -> LensShape {
     // limits the real roll; for cards the lane is the octagon's corner cut.
     let cap = select(slab.half.x, slab.center.w, mounted);
     let roll = min(min(edge, cap), min(slab.half.x, min(slab.half.y, slab.half.z)));
+    if (slab.half.w == CHAT_STAR) {
+        let radius = min(slab.half.x, slab.half.y);
+        return LensShape(slab.half.xyz, vec2f(1.0), 0.0, min(roll, 0.20 * radius), -slab.half.x, false);
+    }
     let corner = select(slab.center.w, slab.half.x, mounted);
     let chamfered = slab.half.w == CHAT_SESSION_CARD;
     // Inverse-scale the outline so only the L4 roll widens in screen XY.

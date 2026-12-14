@@ -276,7 +276,7 @@ impl Tree {
         let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == project) else { return false; };
         let mut next: HashMap<_, _> = facts.into_iter().map(|(route, running, updated, tokens)|
             (Rc::<str>::from(route), SessionFacts { running, updated: updated.filter(|n| n.is_finite()),
-                tokens: tokens.filter(|n| *n <= 9_007_199_254_740_991) })).collect();
+                tokens: tokens.filter(|n| *n <= crate::agent_wire::SAFE_INTEGER) })).collect();
         let listed: HashSet<_> = backend.sessions.iter().chain(&backend.drafts).map(|row| match &row.key {
             SessionKey::Backend { route, .. } => route.as_ref(),
             SessionKey::Local { path, .. } => path.as_ref(),

@@ -118,7 +118,7 @@ impl Frame {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Playback {
-    Startup { waiting: bool },
+    Startup,
     Sequence,
     Single,
 }
@@ -138,8 +138,7 @@ impl Player {
         Frame { stage: self.stage, progress: self.progress, direction: config.clips[self.stage as usize].direction }
     }
 
-    /// Retain fractional phase on speed changes. Only the initial home load can
-    /// extend Hold, and only at the dark end of a sweep.
+    /// Retain fractional phase on speed changes. Only settings previews loop.
     pub(crate) fn advance(&mut self, now: Duration, config: Config, playback: Playback) -> Option<Frame> {
         let mut dt = self.last.replace(now).map_or(0., |last| now.saturating_sub(last).as_secs_f64());
         if matches!(playback, Playback::Sequence) {
@@ -154,9 +153,7 @@ impl Player {
             }
             dt -= remaining;
             self.progress = 0.;
-            if matches!(playback, Playback::Single)
-                || (self.stage == Stage::Hold && matches!(playback, Playback::Startup { waiting: true }))
-            {
+            if matches!(playback, Playback::Single) {
                 self.progress = (dt / duration).fract();
                 break;
             }

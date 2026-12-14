@@ -68,12 +68,16 @@ fn tool_disclosure_reads_one_result_without_replacing_the_window() {
         "toolCallId":"call","content":[],"isError":false,"_pionToolSummary":"输出已省略（1 段文本）"}});
     let rows = json!([{"type":"message","id":"user","message":{"role":"user","content":"u"}},
         {"type":"message","id":"assistant","message":{"role":"assistant","content":[
-            {"type":"toolCall","id":"call","name":"read"}],"stopReason":"toolUse"}},result]);
+            {"type":"toolCall","id":"call","name":"read","_pionToolInput":{"version":1,"path":"src/main.rs",
+                "parameters":"起始行 7 · 上限 20"}}],"stopReason":"toolUse"}},result]);
     chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: 1, ticket: initial.ticket,
         method: Method::HistoryPage, result: Ok(json!({"target":initial.params["target"],"sourceRevision":"r1",
             "page":{"start":1,"end":4,"total":4,"leafId":"result","entries":rows,"toolResults":[],"mode":"build"}})) }));
     let source = |chat: &BackendChat| {
         let group = &chat.tool_activity_groups()[0];
+        assert_eq!(group.calls[0].path.as_deref(), Some("src/main.rs"));
+        assert_eq!(group.calls[0].parameters.as_deref(), Some("起始行 7 · 上限 20"));
+        assert_eq!(group.summary.read_paths, 1);
         chat.output_detail(group, &group.calls[0]).unwrap()
     };
     let OutputDetail::Deferred(key) = source(&chat) else { panic!() };

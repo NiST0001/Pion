@@ -24,6 +24,24 @@ function fixture() {
 const catalog = { refresh: true, offset: 0, limit: 8, query: '', filter: 'all', snapshotId: null }
 
 describe('native P5 plugin domain', () => {
+  it('pages a filtered catalog and drops installed matches on a failed installed refresh', async () => {
+    const f = fixture()
+    f.manager.getCatalog.mockResolvedValue([item, { ...item, name: 'Second', source: 'npm:second' }])
+    const first = await f.call('catalog', { ...catalog, query: 'PLAIN', limit: 1 })
+    const local = { ...catalog, refresh: false, snapshotId: first.snapshotId, limit: 1 }
+    const next = await f.call('catalog', { ...local, query: 'plain', offset: 1 })
+    expect(next.items.map((i: typeof item) => i.source)).toEqual(['npm:second'])
+    expect((await f.call('catalog', { ...local, query: 'Second' })).total).toBe(1)
+    await f.call('installed', { offset: 0, limit: 8 })
+    const filter = { ...catalog, refresh: false, filter: 'installed' }
+    const installed = await f.call('catalog', filter)
+    expect(installed.total).toBe(1)
+    f.manager.getInstalled.mockRejectedValueOnce(new Error('read failed'))
+    await f.call('installed', { offset: 0, limit: 8 })
+    expect((await f.call('catalog', { ...filter, snapshotId: installed.snapshotId })).total).toBe(0)
+    expect(f.manager.getCatalog).toHaveBeenCalledTimes(1)
+  })
+
   it('snapshot and construction are inert; explicit reads keep installed unknown until success', async () => {
     const f = fixture()
     expect(await f.call('snapshot', {})).toMatchObject({ kind: 'snapshot', scope: null, installedState: { state: 'unknown' } })
@@ -141,9 +159,19 @@ describe('native P5 plugin domain', () => {
     expect(page.items[0].source).toBe('npm:item-0')
   })
 
+  it('extra request fields do not change the global package scope or manager arguments', async () => {
+    const f = fixture()
+    const snapshot = await f.call('snapshot', { extra: true })
+    expect(snapshot).not.toHaveProperty('extra')
+    expect(f.getScope).not.toHaveBeenCalled()
+    await f.call('prepare', { action: 'install', source: item.source, cwd: '/project' })
+    expect(f.manager.install).toHaveBeenCalledWith(item.source, expect.any(Function))
+    expect(f.getScope).toHaveBeenCalledWith()
+  })
+
   it.each([
-    ['snapshot', { extra: true }], ['catalog', { ...catalog, limit: 0 }],
-    ['apply', { ticket: 't', confirmed: false }], ['prepare', { action: 'install', source: 'npm:x', cwd: '/project' }]
+    ['snapshot', null], ['catalog', { ...catalog, limit: 0 }],
+    ['apply', { ticket: 't', confirmed: false }], ['prepare', { action: 'install', cwd: '/project' }]
   ])('rejects invalid %s input before service dispatch', (operation, input) => {
     expect(() => parseNativePluginInput(operation as any, input)).toThrow('plugins.invalid-input')
   })

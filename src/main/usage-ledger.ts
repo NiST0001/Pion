@@ -19,6 +19,7 @@ interface Collection {
   discovered: string[]
   successful: Set<string>
   unavailable: number
+  discoveryIncomplete: boolean
   failed: boolean
 }
 interface AliasProof {
@@ -286,7 +287,7 @@ async function verifySources(proofs: AliasProof[]): Promise<void> {
   for (const proof of proofs) await checkFile(proof)
 }
 
-function overview(data: LedgerDocument, collection: Collection, pendingFailure: boolean, query?: UsageOverviewQuery, resolution = resolveLineage(data)): UsageOverview {
+function overview(data: LedgerDocument, collection: Collection, unverifiedSources: number, query?: UsageOverviewQuery, resolution = resolveLineage(data)): UsageOverview {
   const totals = zeroUsage()
   const byProject = new Map<string, UsageOverview['byProject'][number]>()
   const byModel = new Map<string, UsageOverview['byModel'][number]>()
@@ -343,10 +344,10 @@ function overview(data: LedgerDocument, collection: Collection, pendingFailure: 
     firstRecordAt = firstRecordAt === null ? receipt.at : Math.min(firstRecordAt, receipt.at)
   }
   const warnings = new Set<UsageOverviewWarning>()
-  const aliasConflict = data.sessions.some(session => session.aliases.some(alias => alias.conflict))
-  if (collection.failed || pendingFailure || resolution.conflicts.size || aliasConflict) warnings.add('collection-failed')
+  const hasConflicts = resolution.conflicts.size > 0 || data.sessions.some(session => session.aliases.some(alias => alias.conflict))
+  if (collection.failed || hasConflicts) warnings.add('collection-failed')
   if (resolution.unresolved.size) warnings.add('unresolved-lineage')
-  if (collection.failed || pendingFailure || collection.unavailable || resolution.unresolved.size || aliasConflict) warnings.add('incomplete-history')
+  if (collection.failed || unverifiedSources || collection.unavailable || resolution.unresolved.size || hasConflicts) warnings.add('incomplete-history')
   const aliases = new Map(data.sessions.flatMap(session => session.aliases.map(alias => [alias.path, session.id] as const)))
   let collectedSessions = 0
   for (const path of collection.successful) {
@@ -361,7 +362,10 @@ function overview(data: LedgerDocument, collection: Collection, pendingFailure: 
     byProject: [...byProject.values()].sort((a, b) => b.usage.costUsd - a.usage.costUsd || a.cwd.localeCompare(b.cwd)),
     byModel: [...byModel.values()].sort((a, b) => b.usage.costUsd - a.usage.costUsd), daily: [...daily.values()].sort((a, b) => a.date.localeCompare(b.date)),
     coverage: { discoveredSessions: collection.discovered.length, collectedSessions, unavailableSessions: collection.unavailable,
-      unresolvedSessions: resolution.unresolved.size, limitReached: false }, warnings: [...warnings]
+      unresolvedSessions: resolution.unresolved.size, limitReached: false,
+      ...(collection.discoveryIncomplete && { discoveryIncomplete: true }),
+      ...(unverifiedSources && { unverifiedSources }),
+      ...(hasConflicts && { hasConflicts: true }) }, warnings: [...warnings]
   }
 }
 
@@ -370,7 +374,7 @@ export class UsageLedger implements UsageLedgerCollector {
   private readonly store: UsageLedgerStore
   private readonly root: string
   private tail: Promise<unknown> = Promise.resolve()
-  private overviewPending: Promise<{ data: LedgerDocument; collection: Collection; pendingFailure: boolean }> | undefined
+  private overviewPending: Promise<{ data: LedgerDocument; collection: Collection; unverifiedSources: number }> | undefined
   private overviewQueries = new Map<string, Promise<UsageOverview>>()
   private dirty = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -515,7 +519,8 @@ export class UsageLedger implements UsageLedgerCollector {
         return directories
       }
       const scan = paths ? { paths: [...new Set(paths)], failed: false } : await discover(this.root, directoryProofs, yieldWork, shouldContinue)
-      const collection: Collection = { discovered: scan.paths, successful: new Set(), unavailable: 0, failed: scan.failed }
+      const collection: Collection = { discovered: scan.paths, successful: new Set(), unavailable: 0,
+        discoveryIncomplete: scan.failed, failed: scan.failed }
       let dirty = data.revision === 0
       const proofs = new Map<string, AliasProof>()
       const ordered = scan.paths.slice().sort()
@@ -578,10 +583,26 @@ export class UsageLedger implements UsageLedgerCollector {
       if (required && (scan.failed || collection.failed || collection.unavailable > 0 || collection.successful.size !== scan.paths.length
         || [...proofs.values()].some(proof => !resolution!.resolved.has(proof.id)))) throw unavailable()
       // Unchanged captures reuse receipts; only new durable data needs aggregate validation.
-      if (dirty) overview(data, collection, false, undefined, resolution)
+      if (dirty) overview(data, collection, 0, undefined, resolution)
       return { dirty, value: collection }
     }, async () => { await verifySources(sources); await assertCurrent?.() }, required)
     return { data: result.data, collection: result.value }
+  }
+
+  /** Display can still filter the last published revision while another writer owns the lock. */
+  async getDisplayOverview(query?: UsageOverviewQuery): Promise<UsageOverview> {
+    const selection = validateUsageOverviewQuery(query)
+    try {
+      return await this.getOverview(selection)
+    } catch (error) {
+      if (!(error instanceof UsageLedgerError) || error.code !== 'ledger-locked') throw error
+      return this.enqueue(async () => {
+        const data = await this.store.readPublished()
+        const saved = overview(data, { discovered: [], successful: new Set(), unavailable: 0, discoveryIncomplete: false, failed: false }, 0, selection)
+        saved.warnings.push('ledger-locked')
+        return saved
+      })
+    }
   }
 
   getOverview(query?: UsageOverviewQuery): Promise<UsageOverview> {
@@ -594,7 +615,9 @@ export class UsageLedger implements UsageLedgerCollector {
       this.foregroundRequests++
       const operation = this.enqueue(async () => {
         const snapshot = await this.collect()
-        return { ...snapshot, pendingFailure: this.failures.size > 0 }
+        // Each unavailable file in this scan already has one entry in failures.
+        // Older failures outside this scan are gaps in history, not a failed refresh.
+        return { ...snapshot, unverifiedSources: this.failures.size - snapshot.collection.unavailable }
       })
       // Queries share actual collection/FD closes, never another query's projection.
       this.overviewPending = operation.finally(() => {
@@ -603,7 +626,7 @@ export class UsageLedger implements UsageLedgerCollector {
         this.foregroundRequests--
       })
     }
-    const result = this.overviewPending.then(({ data, collection, pendingFailure }) => overview(data, collection, pendingFailure, selection))
+    const result = this.overviewPending.then(({ data, collection, unverifiedSources }) => overview(data, collection, unverifiedSources, selection))
     this.overviewQueries.set(key, result)
     return result
   }

@@ -74,6 +74,43 @@ fn selection_frost_keeps_model_reflection_and_hover_highlight() {
 }
 
 #[test]
+#[ignore = "explicit headless screen-glass readback on a hardware Vulkan GPU"]
+fn thinking_star_keeps_four_tips_and_exposes_the_plate_around_them() {
+    use crate::glass_surface::{ChatGlassSurface, GlassPose};
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    let probe = Probe::new(&r);
+    let clip = [0., 0., VIEWPORT[0], VIEWPORT[1]];
+    let plate = ChatGlassSurface { surface: slab(6., 3., 85., 59.), clip };
+    let star = ChatGlassSurface { surface: slab(23.5, 7.5, 50., 50.), clip };
+    for layered in [false, true] {
+        r.set_composer_visible(layered);
+        r.set_oneiron_layout_glass(&[], &[(plate, 0.36)], &[]).unwrap();
+        let seats = r.layered_seats().len();
+        r.set_posed_layout_glass(&[], &[], &[(plate, 0.36, false), (star, 0.36, false)],
+            &[], &[], &[(star, GlassPose::STAR)]).unwrap();
+        assert_eq!(r.layered_seats().len(), seats);
+        let frame = probe.draw(&mut r, "four-point thinking star");
+        finite(&frame);
+        let guide = |x: i32, y: i32| frame.guide[at((48 + x) as u32, (32 + y) as u32)];
+        for (x, y) in [(0, 0), (18, 0), (-18, 0), (0, 18), (0, -18)] {
+            let sample = guide(x, y);
+            assert_eq!(sample[3].floor(), 3101., "missing inlay at {x},{y}");
+            if (x, y) != (0, 0) { assert!(sample[0].hypot(sample[1]) > 0.01); }
+        }
+        for y in -24_i32..=24 {
+            for x in -24_i32..=24 {
+                if x * x + y * y >= 20 * 20 || (x.abs() >= 9 && y.abs() >= 9) {
+                    assert_eq!(guide(x, y)[3].floor(), 3100., "expected bare plate at {x},{y}");
+                }
+            }
+        }
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
 fn thinking_thumb_disc_stays_dim_at_high_ui_and_reflection_exposure() {
     use crate::glass_surface::ChatGlassSurface;

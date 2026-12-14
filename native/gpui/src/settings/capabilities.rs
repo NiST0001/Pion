@@ -34,7 +34,7 @@ impl ModeChanged {
     }
 }
 const CATEGORIES: [&str; 5] = ["read", "write", "shell", "network", "external"];
-const SAFE: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as SAFE;
 #[derive(Clone)]
 struct Item { id: String, group: String, label: String, desired: bool, available: bool }
 struct Snapshot { revision: u64, catalogue: String, items: Vec<Item>, application: String }
@@ -252,7 +252,7 @@ impl CapabilitiesPanel {
         let Some(reply) = self.state.receive(response) else { return false; };
         let pending = self.pending.take();
         let args = pending.as_ref().map(|p| &p.params["args"]).unwrap_or(&Value::Null);
-        let plan_current = self.reads.settled(!reply.error);
+        let plan_current = self.reads.settled();
         if reply.current && (plan_current || !matches!(reply.operation.as_str(), "snapshot" | "policy.get" | "trust.get" | "question.get" | "mode.get")) {
             if reply.operation != "policy.get" { self.error = None; }
             if reply.operation_completed() {
@@ -322,14 +322,14 @@ impl CapabilitiesPanel {
         let current = self.state.can_dispatch(p);
         let mutation = !matches!(p.params["operation"].as_str(), Some("snapshot" | "policy.get" | "trust.get" | "question.get" | "mode.get"));
         self.pending = None; self.state.rejected(ticket);
-        let plan_current = self.reads.settled(false);
+        let plan_current = self.reads.settled();
         if current && (plan_current || mutation) { self.error = Some("请求未进入传输"); }
         self.pump(cx); cx.notify();
     }
     pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         self.notifications.owner_closed(epoch);
         self.state.owner_closed(epoch);
-        if !self.state.busy() { self.pending = None; self.reads.settled(false); }
+        if !self.state.busy() { self.pending = None; self.reads.settled(); }
         if self.state.scope().epoch == epoch {
             self.set_scope(BusinessScope { active: false, ..self.state.scope().clone() }, cx);
             self.error = Some("连接已关闭");
@@ -354,7 +354,7 @@ impl CapabilitiesPanel {
     }
     fn command(&self, window: &mut Window, id: &'static str, label: &'static str, operation: &'static str,
         args: Value, cx: &mut Context<Self>) -> panel_style::Projected<gpui_base::Button> {
-        let button = self.action(id, label, operation, args, cx).h(px(36.)).text_size(px(14.)).rounded_full();
+        let button = self.action(id, label, operation, args, cx).h(px(36.)).text_size(px(16.)).rounded_full();
         panel_style::card_feedback(button, id.into(), Rc::as_ptr(&self.stamp) as usize as u64,
             self.can_act(operation), 18., self.palette, window, cx)
     }
@@ -377,7 +377,7 @@ impl Render for CapabilitiesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette.colors();
         let scroller = div().id("p4-capabilities").size_full().min_h_0().flex().flex_col().overflow_y_scroll()
-            .text_color(rgb(c.text)).text_size(px(12.));
+            .text_color(rgb(c.text)).text_size(px(14.));
         let (title, detail) = match self.page {
             CapabilitiesPage::Tools => ("工具与能力", "管理工具、技能和扩展的可用范围。"),
             CapabilitiesPage::Security => ("项目安全", "查看项目信任状态，调整权限规则。"),

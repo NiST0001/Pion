@@ -14,6 +14,7 @@ mod capture;
 mod gpu_timings;
 mod image_background;
 pub mod dot_matrix;
+pub mod landscape;
 pub mod preferences;
 pub mod renderer;
 pub mod scene;

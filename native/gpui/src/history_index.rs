@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::chat_state::ChatScope;
 use crate::history_projection::HistoryCursor;
 
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 // The reader supplies a display snippet of at most 160 UTF-16 units. Oversized
 // snippets reject the entire projection; identities and text are never clipped.
 const SNIPPET_UNITS: usize = 160;

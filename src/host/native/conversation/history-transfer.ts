@@ -119,11 +119,6 @@ export function* scanHistoryFingerprints(branch: readonly SessionEntry[],
 
 /** Restart at the affected user turn, so already-rendered file/tool groups and
  * turn-ending receipts are replaced together, including append-only suffixes. */
-export function historyTransferPrefix(previous: readonly string[], current: readonly string[],
-  branch: readonly SessionEntry[]): number {
-  return finishHistory(scanHistoryPrefix(previous, current, branch))
-}
-
 export function* scanHistoryPrefix(previous: readonly string[], current: readonly string[],
   branch: readonly SessionEntry[]): Generator<void, number> {
   if (previous === current) return current.length

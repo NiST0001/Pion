@@ -11,14 +11,16 @@ pub(super) type Leaf = Rc<RefCell<Reveal>>;
 /// Sorted, disjoint UTF-8 ranges in the rendered label, independent of styling and links.
 pub(super) type InlineCodeRanges = Rc<[Range<usize>]>;
 
+// Budgets count independent fades, not UTF-8 bytes or styled fragments.
 const FRAME_BUDGET: usize = 64;
 const LEAF_ACTIVE_LIMIT: usize = 256;
+const HISTORY_STEPS: usize = 16;
 // A little more than one 60 Hz frame, with room for about 60 history starts.
 const LOOKAHEAD: f64 = 0.024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cadence {
-    spacing: f64, // seconds between scalar starts
+    spacing: f64, // seconds between fade starts
 }
 
 impl Cadence {
@@ -77,9 +79,21 @@ impl Reveal {
         // the clip. A clipped prefix must not hold up the visible transcript.
         self.cursor = self.cursor.max(visible.start);
         let start = self.cursor;
-        for (offset, ch) in text[start..visible.end.max(start)].char_indices() {
-            if *budget == 0 || self.active.len() >= LEAF_ACTIVE_LIMIT || *tail >= now + LOOKAHEAD { break; }
-            let end = start + offset + ch.len_utf8();
+        if start >= visible.end { return waiting; }
+        // History can count the frame since its visible paint. Live additions
+        // still start on this tick and retain their individual scalar fades.
+        *tail = tail.max(if live { now } else { painted_at });
+        let mut chars = text[start..visible.end].chars();
+        // Keep short labels staggered; share one fade across at most four
+        // scalars on a full page without growing the frame's highlight list.
+        let stride = if live { 1 } else {
+            chars.clone().take(4 * HISTORY_STEPS).count().div_ceil(HISTORY_STEPS)
+        };
+        while self.cursor < visible.end && *budget > 0 && self.active.len() < LEAF_ACTIVE_LIMIT
+            && *tail < now + LOOKAHEAD
+        {
+            let _ = chars.nth(stride - 1);
+            let end = visible.end - chars.as_str().len();
             self.active.push((self.cursor..end, *tail, cadence));
             self.cursor = end;
             *tail += cadence.spacing;
@@ -159,7 +173,7 @@ impl PaintReceipts {
     pub(super) fn clear(&self) { self.0.borrow_mut().clear(); }
     pub(super) fn advance(&self, now: f64) {
         let mut budget = FRAME_BUDGET;
-        let mut tail = now;
+        let mut tail = now - LOOKAHEAD;
         // Only new admissions wait for the preceding visible prefix to paint
         // with ink. Drain stale receipts so the next paint can recheck the clip.
         // Later leaves still project and expire fades on the host clock.
@@ -423,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn history_and_live_use_the_same_fade_window_in_scalars() {
+    fn history_and_live_use_the_same_fade_window_in_runs() {
         assert_eq!(Cadence::HISTORY.spacing, 0.0004);
         assert_eq!(Cadence::LIVE.spacing, 0.0008);
         assert!((Cadence::HISTORY.duration() - 0.072).abs() < f64::EPSILON);
@@ -460,10 +474,10 @@ mod tests {
         let receipts = PaintReceipts::default();
         let text: SharedString = "中".repeat(1600).into();
         let visible = 300..text.len();
-        for (live, min_scalars) in [(false, 1200), (true, 600)] {
+        for (live, frames, min_scalars) in [(false, 12, 1500), (true, 30, 600)] {
             let state = Leaf::default();
             let mut previous = visible.start;
-            for frame in 0..=30 {
+            for frame in 0..=frames {
                 let painted_at = f64::from(frame) / 60.;
                 let now = f64::from(frame + 1) / 60.;
                 receipts.0.borrow_mut().push(Receipt {
@@ -472,12 +486,16 @@ mod tests {
                 receipts.advance(now);
                 let leaf = state.borrow();
                 assert!(leaf.cursor <= visible.end && text.is_char_boundary(leaf.cursor));
-                assert!((leaf.cursor - previous) / 3 <= FRAME_BUDGET);
+                let stride = if live { 1 } else { 4 };
+                assert!((leaf.cursor - previous) / 3 <= FRAME_BUDGET * stride);
+                assert!(leaf.active.iter().all(|(range, _, _)| text[range.clone()].chars().count() <= stride));
+                assert!(leaf.active.iter().filter(|(range, _, _)| range.start >= previous).count() <= FRAME_BUDGET);
                 assert!(leaf.active.len() <= LEAF_ACTIVE_LIMIT);
                 assert!(leaf.active.iter().all(|(range, start, _)| range.start >= visible.start && *start < now + LOOKAHEAD));
                 previous = leaf.cursor;
             }
             assert!((previous - visible.start) / 3 >= min_scalars);
+            if !live { assert_eq!(state.borrow().revealed_end(0.2), visible.end); }
         }
     }
 
@@ -492,7 +510,7 @@ mod tests {
         ]);
         receipts.advance(0.);
         assert_eq!(first.borrow().cursor, 0);
-        paint(0.);
+        paint(0.016);
         receipts.advance(0.016);
         assert_eq!(first.borrow().cursor, 1);
         assert_eq!(second.borrow().cursor, 0);
@@ -528,7 +546,7 @@ mod tests {
         // The first character painted with ink, but the expanded clip exposes
         // two more scalars. The trailing z remains outside the clip.
         assert_eq!(first.borrow().revealed_end(0.032), 1);
-        paint(8, 0.032);
+        paint(8, 0.048);
         receipts.advance(0.048);
         assert_eq!(first.borrow().cursor, 8);
         assert_eq!(second.borrow().cursor, 0);
@@ -543,6 +561,6 @@ mod tests {
         paint(8, 0.064);
         receipts.advance(0.080);
         assert_eq!(first.borrow().cursor, 8);
-        assert_eq!(second.borrow().active[0], (0..1, 0.080, Cadence::HISTORY));
+        assert_eq!(second.borrow().active[0], (0..1, 0.064, Cadence::HISTORY));
     }
 }

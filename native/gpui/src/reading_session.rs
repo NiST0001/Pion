@@ -489,7 +489,7 @@ impl ReadingSession {
             return;
         }
         let Some(placement) = v.pending_placement.take() else { return; };
-        let Some(token) = self.tickets.get().checked_add(1).filter(|token| *token <= 9_007_199_254_740_991)
+        let Some(token) = self.tickets.get().checked_add(1).filter(|token| *token <= crate::agent_wire::SAFE_INTEGER)
             else { v.finish(false); return; };
         self.tickets.set(token);
         let accepted = content.update(cx, |view, cx| view.queue_history_reading_placement(route, token, v.gesture, placement, cx));

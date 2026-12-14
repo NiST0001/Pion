@@ -36,7 +36,7 @@ impl RootView {
     }
 
     pub(super) fn open_project_picker(&mut self, event: &OpenProjectPicker, window: &mut Window, cx: &mut Context<Self>) {
-        if self.project_modal.is_some() || !self.project_picker_shell(window, cx) || !self.workbench_overlay_clear(window, cx)
+        if !self.leave_archive(window, cx) || self.project_modal.is_some() || !self.project_picker_shell(window, cx) || !self.workbench_overlay_clear(window, cx)
             || self.content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
         let Some(backend) = self.backend.as_mut().filter(|b| b.project_picker_available() && !b.project_picker.pending()) else { return; };
         let modal = ProjectModal { trap: cx.focus_handle(), close: cx.focus_handle(), opener: event.0.clone(), chooser: None, remove: None, composer: None };

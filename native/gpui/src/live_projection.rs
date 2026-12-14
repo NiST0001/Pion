@@ -7,13 +7,13 @@
 //! A new selection requires fresh state verification, including A→B→A. The
 //! explicit rebind path preserves same-backend associations only after that receipt.
 use std::collections::{BTreeMap, BTreeSet};
-use crate::history_projection::{collect_tool_receipts, root_tool, tool_id, tool_path, tool_detail, tool_summary, ToolCallReceipt};
+use crate::history_projection::{collect_tool_receipts, compact_tool_call, root_tool, tool_id, tool_input, tool_detail, tool_summary, ToolCallReceipt};
 use crate::tool_activity::{ToolActivityCall, ToolStatus};
 use serde_json::Value;
 use crate::chat_state::{ChatScope, ChatState, Entry, EntryId, Frozen, Role, ThinkingSummary};
 use crate::conversation_time::{MessageTime, TurnTiming};
 
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 
 /// Separate, display-only append receipts. The native host annotation is minted
 /// only after the real SDK append object/manager/branch check. Local live row IDs
@@ -74,13 +74,7 @@ impl LiveToolReceipts {
         let narrow = match message["role"].as_str() {
             Some("assistant") => {
                 let Some(parts) = message["content"].as_array() else { return Ok(()); };
-                let parts: Vec<_> = parts.iter().filter(|part| part["type"] == "toolCall" && root_tool(part))
-                    .filter_map(|part| {
-                        let id = tool_id(&part["id"])?;
-                        let name = tool_id(&part["name"]);
-                        let path = name.and_then(|name| tool_path(part, name));
-                        Some(serde_json::json!({"type":"toolCall","id":id,"name":name,"path":path}))
-                    }).collect();
+                let parts: Vec<_> = parts.iter().filter_map(compact_tool_call).collect();
                 serde_json::json!({"role":"assistant","content":parts})
             },
             Some("toolResult") => {
@@ -159,6 +153,8 @@ pub struct LiveProjection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Execution {
     name: String,
+    path: Option<String>,
+    parameters: Option<String>,
     ended: bool,
     updates: usize,
     is_error: Option<bool>,
@@ -277,8 +273,8 @@ impl LiveProjection {
         (calls, conflicts)
     }
 
-    /// Prefer a real SDK result (including empty or redacted content) over a
-    /// transient execution report. No lifecycle or idle hint supplies success.
+    /// SDK identity/status and correlated display text come from separate
+    /// events. A metadata-only append must not erase an observed tool final.
     pub fn display_tool_call(&self, receipt: &ToolCallReceipt) -> Option<ToolActivityCall> {
         if self.conflicting_claims.contains(&receipt.call_id) || self.tools.conflicts.contains(&receipt.call_id) {
             return None;
@@ -286,8 +282,16 @@ impl LiveProjection {
         let mut call = ToolActivityCall::from(receipt);
         if let Some(execution) = self.execution.get(&receipt.call_id) {
             let execution = execution.as_ref().filter(|execution| execution.name == receipt.name)?;
+            if call.path.is_none() { call.path.clone_from(&execution.path); }
+            if call.parameters.is_none() { call.parameters.clone_from(&execution.parameters); }
             if call.result_entry_id.is_some() {
                 if receipt.is_error.zip(execution.is_error).is_some_and(|(a, b)| a != b) { return None; }
+                if execution.ended && execution.is_error.is_some() && receipt.is_error == execution.is_error
+                    && (call.summary.is_none() || (call.has_deferred_text()
+                        && !execution.truncated && execution.summary.is_some())) {
+                    call.summary.clone_from(&execution.summary);
+                    call.summary_truncated = execution.truncated;
+                }
             } else {
                 call.status = if execution.ended { ToolStatus::from_result(execution.is_error) } else { ToolStatus::Running };
                 if !execution.ended && execution.updates > 0 {
@@ -318,7 +322,9 @@ impl LiveProjection {
             return;
         }
         let (summary, truncated) = if ended && !snapshot { tool_detail(event) } else if ended { tool_summary(event) } else { (None, false) };
-        let next = Execution { name: name.to_owned(), ended, updates: usize::from(!started && !ended), is_error, summary, truncated };
+        let (path, parameters) = if started && !snapshot { tool_input(event, name) } else { (None, None) };
+        let next = Execution { name: name.to_owned(), ended, updates: usize::from(!started && !ended), is_error, summary, truncated,
+            path: path.map(str::to_owned), parameters: parameters.map(str::to_owned) };
         if let Some(slot) = self.execution.get_mut(id) {
             let Some(prior) = slot else { return; };
             if prior.name != name || (started && !snapshot)
@@ -328,7 +334,10 @@ impl LiveProjection {
             } else if !started && !ended && !snapshot && !prior.ended {
                 prior.updates += 1;
             } else if ended && !prior.ended {
-                *slot = Some(next);
+                prior.ended = true;
+                prior.is_error = next.is_error;
+                prior.summary = next.summary;
+                prior.truncated = next.truncated;
             } else if ended {
                 prior.is_error = prior.is_error.or(is_error);
                 if prior.summary.is_none() && next.summary.is_some() {
@@ -768,14 +777,33 @@ mod tests {
             "content":[{"type":"toolCall","id":"call","name":"write"}]}))).unwrap();
         assert_eq!(chat.entries()[0].id, EntryId::Sdk("assistant-sdk".into()));
         let execution = |kind| json!({"type":kind,"toolName":"write","toolCallId":"call"});
-        display.observe_execution(&execution("tool_execution_start"), false);
+        let mut start = execution("tool_execution_start");
+        start["_pionToolInput"] = json!({"version":1,"path":"notes.md","parameters":"写入字节 63"});
+        display.observe_execution(&start, false);
+        let running = display.display_tool_call(&display.tool_calls().0[0].1).unwrap();
+        assert_eq!(running.path.as_deref(), Some("notes.md"));
+        assert_eq!(running.status, ToolStatus::Running);
         display.observe_execution(&execution("tool_execution_update"), false);
         display.observe_execution(&execution("tool_execution_update"), true);
         assert_eq!(display.execution["call"].as_ref().unwrap().updates, 1);
-        accept(&mut display, &mut chat, 3, json!({"type":"tool_execution_end","toolCallId":"call",
-            "result":{"content":[{"type":"text","text":"original error"}]},"isError":true})).unwrap();
+        accept(&mut display, &mut chat, 3, json!({"type":"tool_execution_end","toolCallId":"call","toolName":"write",
+            "result":{"content":[]},"isError":true,"_pionToolOutput":{"version":1,"text":"write failed","omitted":false}})).unwrap();
         accept(&mut display, &mut chat, 4, json!({"type":"message_end","message":{"role":"toolResult",
             "toolCallId":"call","content":[{"type":"text","text":"original error"}]}})).unwrap();
+        accept(&mut display, &mut chat, 5, receipt("result-sdk", json!({"role":"toolResult",
+            "toolCallId":"call","isError":true,"content":[]}))).unwrap();
+        let done = display.display_tool_call(&display.tool_calls().0[0].1).unwrap();
+        assert_eq!(done.path.as_deref(), Some("notes.md"));
+        assert_eq!(done.parameters.as_deref(), Some("写入字节 63"));
+        assert_eq!(done.summary.as_deref(), Some("write failed"));
+        assert_eq!(done.result_entry_id.as_deref(), Some("result-sdk"));
+        let mut persisted = display.tool_calls().0.remove(0).1;
+        persisted.result = Some("输出已省略（1 段文本）".into());
+        persisted.result_truncated = true;
+        assert_eq!(display.display_tool_call(&persisted).unwrap().summary, done.summary);
+        persisted.result = Some("无输出".into());
+        persisted.result_truncated = false;
+        assert_eq!(display.display_tool_call(&persisted).unwrap().summary.as_deref(), Some("无输出"));
         assert_eq!(chat.entries().len(), 1);
     }
     fn setup() -> (LiveProjection, ChatState) {

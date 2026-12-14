@@ -16,7 +16,7 @@ pub(super) struct Metadata {
 impl Metadata {
     pub fn valid(&self) -> bool {
         !self.terminal_id.is_empty()
-            && self.terminal_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') && self.sequence <= 9_007_199_254_740_991
+            && self.terminal_id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') && self.sequence <= crate::agent_wire::SAFE_INTEGER
             && !self.cwd.is_empty()
             && [&self.terminal_id, &self.cwd, &self.shell].iter().all(|v| !v.chars().any(char::is_control))
     }
@@ -80,7 +80,7 @@ impl Vt {
     pub fn resize(&mut self, size: Size) { if self.size != size { self.term.resize(size); self.size = size; } }
     pub fn output(&mut self, output: Output) -> bool {
         if output.terminal_id != self.meta.terminal_id || output.sequence < self.sequence
-            || output.sequence > 9_007_199_254_740_991
+            || output.sequence > crate::agent_wire::SAFE_INTEGER
             || output.cursor.as_ref().is_some_and(|v| v.is_empty() || !v.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')) { return false; }
         // A private cursor freezes `after` until the final page. All chunks of
         // that immutable replay share one true source sequence.

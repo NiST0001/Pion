@@ -60,22 +60,28 @@ pub(crate) fn replay_batches<const N: usize>(
     };
     let crops = Crops::new(scissors);
     let projections = crate::projected_text::Projections::read(&scene.quads);
+    let panels = projections.panels();
     source_batches(scene, barriers).filter_map(move |batch| {
-        let mask = crops.for_batch(scene, &batch, glyph_radius, &projections);
+        let mask = crops.for_batch(scene, &batch, glyph_radius, &projections, &panels);
         (mask != 0).then_some((batch, mask))
     })
 }
 
 /// Split at actual sorted Scene marker quads, before culling any drawing.
 /// Each segment retires its delta once: Lower takes the union of source 1/2,
-/// including while nested in Topbar. Composer chrome after Lower END stays sharp.
+/// including while nested in Topbar. Sidebar shares digit 1, with its own
+/// end marker before the panel's labels. Chrome following each scope stays sharp.
 /// This also works when only Popup was admitted; no admitted-source slot is guessed.
 pub(crate) fn composited_segments(
     scene: &Scene, outer: [usize; 2], retired: u32,
 ) -> anyhow::Result<Vec<([usize; 2], u32)>> {
-    use super::{BEGIN, END, TOPBAR_BEGIN, TOPBAR_END};
+    use super::{BEGIN, END, SIDEBAR_BEGIN, SIDEBAR_END, TOPBAR_BEGIN, TOPBAR_END};
     let mut scopes = Vec::new();
-    for (tags, mask) in [([BEGIN, END], retired & 3), ([TOPBAR_BEGIN, TOPBAR_END], retired & 2)] {
+    for (tags, mask) in [
+        ([BEGIN, END], retired & 3),
+        ([TOPBAR_BEGIN, TOPBAR_END], retired & 2),
+        ([SIDEBAR_BEGIN, SIDEBAR_END], retired & 1),
+    ] {
         if mask == 0 { continue; }
         let mut pair = [None; 2];
         for (i, quad) in scene.quads.iter().enumerate() {
@@ -116,7 +122,7 @@ mod event_tests {
     #[test]
     fn scene_events_keep_original_markers_and_reject_ambiguity() {
         let (mut scene, span) = super::super::tests::overlapping_sources_scene(false);
-        let outer = span.foreground.as_ref().unwrap().barriers;
+        let outer = span.crops[2].as_ref().unwrap().barriers;
         assert_eq!(composited_segments(&scene, outer, 3).unwrap(),
             vec![([0, 1], 0), ([1, 2], 2), ([2, 4], 3), ([4, 6], 2), ([6, 8], 0)]);
         assert_eq!(composited_segments(&scene, outer, 1).unwrap(),
@@ -221,14 +227,15 @@ impl<const N: usize> Crops<N> {
         hits
     }
 
-    fn for_batch(&self, scene: &Scene, batch: &PrimitiveBatch, glyph_radius: f32, projections: &crate::projected_text::Projections) -> u8 {
+    fn for_batch(&self, scene: &Scene, batch: &PrimitiveBatch, glyph_radius: f32,
+        projections: &crate::projected_text::Projections, panels: &crate::projected_text::Projections) -> u8 {
         // Geometry alone suffices for these proofs. Do not narrow the GPU
         // masks, assume any alpha/atlas contents, or use an optical silhouette:
         // the complete admitted rectangle may provide donors for the lens.
         match batch {
-            PrimitiveBatch::Quads(r) => self.any(scene.quads[r.clone()].iter().map(|p| envelope(p.bounds, EDGE, EDGE))),
+            PrimitiveBatch::Quads(r) => self.any(scene.quads[r.clone()].iter().map(|p| envelope(panels.geometry(p.order, p.bounds, p.content_mask.bounds).0, EDGE, EDGE))),
             PrimitiveBatch::Underlines(r) => self.any(scene.underlines[r.clone()].iter().map(|p| envelope(projections.geometry(p.order, p.bounds, p.content_mask.bounds).0, EDGE, EDGE))),
-            PrimitiveBatch::PolychromeSprites { range, .. } => self.any(scene.polychrome_sprites[range.clone()].iter().map(|p| envelope(p.bounds, EDGE, EDGE))),
+            PrimitiveBatch::PolychromeSprites { range, .. } => self.any(scene.polychrome_sprites[range.clone()].iter().map(|p| envelope(panels.geometry(p.order, p.bounds, p.content_mask.bounds).0, EDGE, EDGE))),
             PrimitiveBatch::Shadows(r) => self.any(scene.shadows[r.clone()].iter().map(|p| {
                 // Match vs_shadow's inset geometry and 3-sigma Gaussian tail.
                 if p.inset != 0 {

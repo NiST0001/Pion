@@ -5,7 +5,7 @@ use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventE
 use gpui_base::{Button, input::{InputBase, InputEvent, InputState, Textarea, TextareaState}};
 use pion_native_dev::p4_models::panel_style;
 use serde_json::{json, Value};
-use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessReply, BusinessRequest, BusinessScope}, conversation_state::ConversationTarget, theme::NativePalette};
+use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessReply, BusinessRequest, BusinessScope, PanelReadQueue}, conversation_state::ConversationTarget, theme::NativePalette};
 
 const CARD_RADIUS: f32 = 12.;
 fn button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, palette: NativePalette) -> Button {
@@ -17,6 +17,13 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, 
         .focus_visible(move |style| style.border_1().border_color(rgb(c.accent)).underline()).child(label)
 }
 
+#[path = "sessions/archive.rs"]
+mod archive;
+#[path = "sessions/archive_browser.rs"]
+mod archive_browser;
+#[path = "sessions/tree.rs"]
+mod tree;
+use tree::Member;
 #[path = "../session_drag.rs"]
 pub(crate) mod session_drag;
 #[path = "../session_takeover.rs"]
@@ -25,7 +32,7 @@ use session_drag::{DragState, Landing, SessionDrag};
 
 use crate::{controls::primary_activation, sidebar::organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement, RowOrganizerAction, RowOrganizerIntent}};
 
-const SAFE: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as SAFE;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Item { Folder(String), Session(String) }
 impl Item {
@@ -38,10 +45,8 @@ impl Item {
         change
     }
 }
-#[derive(Clone)]
 struct Folder { id: String, name: String, parent: Option<String>, collapsed: bool, order: Option<u64> }
-#[derive(Clone)]
-struct Session { path: String, title: String, folder: Option<String>, archived: bool, order: Option<u64>, identity: Option<String>, temporary: bool, deleting: bool, discovered: bool }
+struct Session { path: String, title: String, folder: Option<String>, archive_folder: Option<String>, archived: bool, order: Option<u64>, identity: Option<String>, temporary: bool, deleting: bool, discovered: bool }
 impl Session {
     fn archive_change(&self, cwd: &str) -> Value {
         let mut change = json!({"type":"setSession","cwd":cwd,"path":self.path,"archived":!self.archived});
@@ -49,8 +54,14 @@ impl Session {
         change
     }
 }
-#[derive(Clone)]
-struct Snapshot { cwd: String, revision: u64, folders: Vec<Folder>, sessions: Vec<Session>, mutations: BTreeSet<String>, destinations: Vec<(String, String)>, members: Rc<Value>, organizer: OrganizerProjection }
+struct Snapshot {
+    cwd: String, revision: u64, folders: Vec<Folder>, sessions: Vec<Session>,
+    mutations: BTreeSet<String>, destinations: Vec<(String, String)>, members: Rc<Value>,
+    organizer: OrganizerProjection,
+    tree: std::cell::OnceCell<tree::Tree>,
+    archive_folders: BTreeMap<String, Folder>,
+    archive: std::cell::RefCell<Option<archive_browser::Rows>>,
+}
 fn text(value: &Value) -> Option<String> { value.as_str().filter(|s| !s.is_empty() && !s.contains('\0')).map(str::to_owned) }
 fn optional_text(value: &Value, key: &str) -> Option<Option<String>> {
     if value.get(key).is_none() { Some(None) } else { Some(Some(text(&value[key])?)) }
@@ -79,10 +90,10 @@ impl Snapshot {
         if unsupported != &expected { return None; }
         let organization = &value["organization"];
         let revision = organization["revision"].as_u64().filter(|n| *n <= SAFE)?;
-        let mut ids = BTreeSet::new(); let mut folders = Vec::new();
+        let mut ids = BTreeMap::new(); let mut folders = Vec::new();
         for f in organization["folders"].as_array()? {
             let id = text(&f["id"])?;
-            if f["cwd"].as_str()? != cwd || !ids.insert(id.clone()) { return None; }
+            if f["cwd"].as_str()? != cwd || ids.insert(id.clone(), optional_bool(f, "archiveOnly")?).is_some() { return None; }
             folders.push(Folder { id, name: text(&f["name"])?, parent: optional_text(f, "parentId")?,
                 collapsed: optional_bool(f, "collapsed")?, order: optional_order(f)? });
         }
@@ -94,14 +105,18 @@ impl Snapshot {
                 if checked.contains(id) { break; }
                 if !visiting.insert(id) { return None; }
                 current = by_id.get(id)?.parent.as_deref();
+                if current.is_some_and(|parent| ids.get(parent) != ids.get(id)) { return None; }
             }
             checked.extend(visiting);
         }
+        let (folders, archived): (Vec<_>, Vec<_>) = folders.into_iter().partition(|f| !ids[&f.id]);
+        let archive_folders: BTreeMap<_, _> = archived.into_iter().map(|f| (f.id.clone(), f)).collect();
         let mut placements = BTreeMap::new();
         for p in organization["sessions"].as_array()? {
             let path = text(&p["path"])?;
             if p["cwd"].as_str()? != cwd || placements.insert(path, p).is_some() { return None; }
-            if optional_text(p, "folderId")?.is_some_and(|id| !ids.contains(&id)) { return None; }
+            if optional_text(p, "folderId")?.is_some_and(|id| ids.get(&id) != Some(&false)) { return None; }
+            if optional_text(p, "archiveFolderId")?.is_some_and(|id| p["archived"] != true || !archive_folders.contains_key(&id)) { return None; }
             optional_bool(p, "archived")?; optional_order(p)?;
             if p.get("title").is_some() && !p["title"].is_string() { return None; }
         }
@@ -112,7 +127,7 @@ impl Snapshot {
             if s["cwd"].as_str()? != cwd || !paths.insert(path.clone()) { return None; }
             let p = placements.get(&path).copied().unwrap_or(&absent);
             let title = p["title"].as_str().or_else(|| s["title"].as_str()).unwrap_or(&path).to_owned();
-            sessions.push(Session { path, title, folder: optional_text(p, "folderId")?, archived: optional_bool(p, "archived")?, order: optional_order(p)?,
+            sessions.push(Session { path, title, folder: optional_text(p, "folderId")?, archive_folder: optional_text(p, "archiveFolderId")?, archived: optional_bool(p, "archived")?, order: optional_order(p)?,
                 identity: optional_text(s, "id")?.or(optional_text(s, "sessionId")?), temporary: optional_bool(s, "temporary")?, deleting: optional_bool(s, "deleting")?, discovered: true });
         }
         let mut organizer = OrganizerProjection { epoch, cwd: cwd.into(), revision, archived_paths: BTreeSet::new(),
@@ -125,7 +140,7 @@ impl Snapshot {
             });
             if !paths.contains(&path) && p["archived"] == true {
                 sessions.push(Session { title: p["title"].as_str().unwrap_or(&path).to_owned(), path,
-                    folder: optional_text(p, "folderId")?, archived: true, order: optional_order(p)?,
+                    folder: optional_text(p, "folderId")?, archive_folder: optional_text(p, "archiveFolderId")?, archived: true, order: optional_order(p)?,
                     identity: None, temporary: false, deleting: false, discovered: false });
             }
         }
@@ -138,43 +153,24 @@ impl Snapshot {
                 destinations.push((path, title));
             }
         }
-        let mut snapshot = Self { cwd: cwd.into(), revision, folders, sessions, mutations, destinations, members: Rc::new(Value::Null), organizer };
+        let mut snapshot = Self { cwd: cwd.into(), revision, folders, sessions, mutations, destinations, members: Rc::new(Value::Null),
+            organizer, tree: Default::default(), archive_folders, archive: Default::default() };
         snapshot.members = Rc::new(snapshot.build_members());
         Some(snapshot)
     }
-    fn siblings(&self, parent: Option<&str>) -> Vec<Item> {
-        let mut entries = Vec::new();
-        // Same natural order as the shared organization projection.
-        for s in &self.sessions { if !s.archived && s.folder.as_deref() == parent { entries.push((Item::Session(s.path.clone()), s.order)); } }
-        for f in &self.folders { if f.parent.as_deref() == parent { entries.push((Item::Folder(f.id.clone()), f.order)); } }
-        entries.sort_by_key(|(_, rank)| rank.unwrap_or(u64::MAX));
-        entries.into_iter().map(|(item, _)| item).collect()
+
+    fn create_folder(&self, name: &str, parent: Option<&str>, archive: bool) -> Option<Value> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+        let mut change = json!({"type":"createFolder","cwd":self.cwd,"id":format!("native-folder-{}", now.as_nanos()),"name":name});
+        if let Some(id) = parent { change["parentId"] = json!(id); }
+        if archive { change["archiveOnly"] = json!(true); }
+        Some(change)
     }
-    fn parent(&self, item: &Item) -> Option<Option<String>> { match item {
-        Item::Folder(id) => Some(self.folders.iter().find(|f| &f.id == id)?.parent.clone()),
-        Item::Session(path) => Some(self.sessions.iter().find(|s| &s.path == path)?.folder.clone()),
-    } }
-    /// Explicit stack preserves nested order; hidden descendants keep their stable
-    /// identity in the snapshot and return with the same key after expansion.
-    fn visible(&self) -> Vec<(Item, usize)> {
-        let mut result = Vec::new();
-        let mut stack: Vec<_> = self.siblings(None).into_iter().rev().map(|item| (item, 0)).collect();
-        while let Some((item, depth)) = stack.pop() {
-            if let Item::Folder(id) = &item {
-                if self.folders.iter().find(|f| &f.id == id).is_some_and(|f| !f.collapsed) {
-                    stack.extend(self.siblings(Some(id)).into_iter().rev().map(|item| (item, depth + 1)));
-                }
-            }
-            result.push((item, depth));
-        }
-        result
-    }
-}
-impl Snapshot {
+
     fn selectable(&self, item: &Item) -> Option<(Option<String>, bool)> {
         match item {
-            Item::Folder(id) => self.folders.iter().find(|row| &row.id == id).map(|_| (None, true)),
-            Item::Session(path) => self.sessions.iter().find(|row| &row.path == path)
+            Item::Folder(id) => self.folder(id).map(|_| (None, true)),
+            Item::Session(path) => self.session(path)
                 .map(|row| (row.identity.clone(), row.discovered)),
         }
     }
@@ -183,9 +179,9 @@ impl Snapshot {
             && target.session_path.as_ref().is_some_and(|path| self.active_source(Some(&Item::Session(path.clone())), target))
     }
     fn active_source(&self, item: Option<&Item>, target: &ConversationTarget) -> bool {
-        self.sessions.iter().any(|row| item == Some(&Item::Session(row.path.clone()))
-            && target.session_path.as_deref() == Some(&row.path) && row.identity.is_some()
-            && row.identity == target.session_id && row.discovered && !row.temporary && !row.deleting)
+        let Some(Item::Session(path)) = item else { return false; };
+        target.session_path.as_ref() == Some(path) && self.session(path).is_some_and(|row|
+            row.identity.is_some() && row.identity == target.session_id && row.discovered && !row.temporary && !row.deleting)
     }
 }
 
@@ -325,14 +321,16 @@ enum OrganizerOpen {
 
 pub struct RustSessionsPanel {
     state: BusinessPanelState, palette: NativePalette,
-    snapshots: BTreeMap<(u64, String), Snapshot>, input: Entity<TextareaState>,
+    snapshots: BTreeMap<(u64, String), Rc<Snapshot>>, input: Entity<TextareaState>,
+    pub(crate) scroll: gpui::ScrollHandle,
+    browser: archive_browser::Browser, archive_name: Entity<InputState>,
     archive_query: Entity<InputState>, archive_search: String, _archive_subscription: gpui::Subscription,
     writable: bool, source_scope: Option<BusinessScope>, result: Option<SessionOperationReceipt>, result_scope: Option<BusinessScope>,
     open_pending: bool,
     slash_clone: Option<SlashClone>, clone_flight: Option<u64>,
     rewind: Option<RewindDisplay>,
     selected: Option<Item>, destination: Option<String>, migration_destination: Option<String>, confirmation: Option<Confirmation>,
-    show_archived: bool, notice: Option<String>, pending_ticket: Option<(u64, u64)>,
+    show_archived: bool, notice: Option<String>, reads: PanelReadQueue, pending: Option<BusinessRequest>,
     fork_points: Option<ForkPoints>, selected_entry: Option<String>,
     drag: DragState,
     organizer_selection: Option<ConversationTarget>,
@@ -347,23 +345,30 @@ impl RustSessionsPanel {
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.state.can_dispatch(request) }
     pub fn new(tickets: Rc<Cell<u64>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("新文件夹或所选项的新名称").auto_grow(1, 2));
-        let archive_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索归档"));
+        let archive_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索已归档会话的名称或路径"));
         let subscription = cx.subscribe(&archive_query, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.archive_search = input.read(cx).value().trim().to_lowercase(); cx.notify();
+                this.archive_search = input.read(cx).value().trim().to_lowercase();
+                this.confirmation = None;
+                this.scroll.set_offset(Default::default());
+                cx.notify();
             }
         });
         Self { state: BusinessPanelState::new("sessions", tickets), palette: NativePalette::default(), snapshots: BTreeMap::new(), input,
+            scroll: gpui::ScrollHandle::new(), browser: Default::default(), archive_name: cx.new(|cx| InputState::new(window, cx).placeholder("文件夹名称")),
             archive_query, archive_search: String::new(), _archive_subscription: subscription,
             writable: false, source_scope: None, result: None, result_scope: None, open_pending: false, slash_clone: None, clone_flight: None, rewind: None,
-            selected: None, destination: None, migration_destination: None, confirmation: None, show_archived: false, notice: None, pending_ticket: None,
+            selected: None, destination: None, migration_destination: None, confirmation: None, show_archived: false, notice: None,
+            reads: PanelReadQueue::new(), pending: None,
             fork_points: None, selected_entry: None, drag: DragState::default(), organizer_selection: None, organizer_row: None }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         let old = self.state.scope();
         if old != &scope {
+            self.reads.retire();
+            if !scope.active { self.show_archived = false; }
             let same_tree = old.epoch == scope.epoch && old.target.as_ref().map(|t| &t.cwd) == scope.target.as_ref().map(|t| &t.cwd);
-            if !same_tree { self.selected = None; self.destination = None; self.writable = false; }
+            if !same_tree { self.selected = None; self.destination = None; self.writable = false; self.browser = Default::default(); }
             self.organizer_selection = None;
             self.organizer_row = None;
             self.slash_clone = None;
@@ -374,7 +379,7 @@ impl RustSessionsPanel {
         self.state.set_scope(scope); cx.notify();
     }
     pub fn set_palette(&mut self, palette: NativePalette, cx: &mut Context<Self>) { self.palette = palette; cx.notify(); }
-    fn current(&self) -> Option<&Snapshot> {
+    fn current(&self) -> Option<&Rc<Snapshot>> {
         let target = self.state.scope().target.as_ref()?;
         self.snapshots.get(&(self.state.scope().epoch, target.cwd.clone()))
     }
@@ -382,11 +387,15 @@ impl RustSessionsPanel {
     /// Explicit sidebar routes may use these on the same resident entity.
     pub fn open_archive(&mut self, cx: &mut Context<Self>) {
         self.show_archived = true;
+        self.browser.reset_action();
+        self.confirmation = None;
         self.organizer_selection = None;
-        if self.current().is_none() && !self.state.busy() { self.refresh(cx); }
+        self.organizer_row = None;
+        self.refresh(cx);
         cx.notify();
     }
     pub fn focus_folder_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_archived = false;
         self.destination = None;
         self.confirmation = None;
         self.organizer_selection = None;
@@ -401,6 +410,7 @@ impl RustSessionsPanel {
         let scope = self.state.scope();
         let Some(target) = scope.target.as_ref().filter(|target| scope.active
             && target.session_path.as_deref() == Some(path) && target.session_id.is_some()).cloned() else { return; };
+        self.show_archived = false;
         self.confirmation = None;
         self.organizer_selection = None;
         if !self.select_organizer_target(&target) {
@@ -412,6 +422,7 @@ impl RustSessionsPanel {
     }
     pub(crate) fn open_row_organizer(&mut self, intent: &RowOrganizerIntent, window: &mut Window, cx: &mut Context<Self>) {
         if !row_organizer_scope(intent, self.state.scope()) { return; }
+        self.show_archived = false;
         self.confirmation = None;
         self.organizer_selection = None;
         if let Some(ticket) = self.command_snapshot(cx) {
@@ -423,6 +434,7 @@ impl RustSessionsPanel {
     }
 
     pub(crate) fn prepare_migration(&mut self, destination: String, cx: &mut Context<Self>) {
+        self.show_archived = false;
         self.organizer_selection = None;
         if let Some(ticket) = self.command_snapshot(cx) {
             self.organizer_row = Some((ticket, OrganizerOpen::Migrate(destination)));
@@ -437,7 +449,7 @@ impl RustSessionsPanel {
             return;
         }
         let Some(snapshot) = self.current() else { return; };
-        let Some(row) = snapshot.sessions.iter().find(|row| Some(&row.path) == intent.target.session_path.as_ref()) else { return; };
+        let Some(row) = intent.target.session_path.as_deref().and_then(|path| snapshot.session(path)) else { return; };
         use RowOrganizerAction::*;
         if row.archived {
             self.notice = Some("目标会话已归档；原设置已保留。".into());
@@ -467,11 +479,11 @@ impl RustSessionsPanel {
 
     fn select_organizer_target(&mut self, target: &ConversationTarget) -> bool {
         let Some(path) = target.session_path.as_ref() else { return false; };
-        let Some(archived) = self.current().and_then(|snapshot| snapshot.sessions.iter()
-            .find(|row| &row.path == path && row.identity == target.session_id && row.discovered && !row.temporary && !row.deleting)
-            .map(|row| row.archived)) else { return false; };
+        if !self.current().is_some_and(|snapshot| snapshot.sessions.iter().any(|row|
+            &row.path == path && row.identity == target.session_id && row.discovered && !row.temporary && !row.deleting)) {
+            return false;
+        }
         self.selected = Some(Item::Session(path.clone()));
-        if archived { self.show_archived = true; }
         true
     }
     pub fn owns_explicit_open(&self, event: &SessionOperationReceipt) -> bool {
@@ -538,14 +550,25 @@ impl RustSessionsPanel {
     }
 
     pub fn command_snapshot(&mut self, cx: &mut Context<Self>) -> Option<u64> {
-        let Some(request) = self.state.request("snapshot", json!({})) else {
+        // Row commands need their own immediate ticket. Archive navigation can
+        // wait behind any submitted operation, keeping only the latest visit.
+        if !self.state.scope().active || (self.state.busy() && !self.show_archived) {
             cx.notify(); return None;
-        };
-        let ticket = request.ticket;
-        self.pending_ticket = Some((ticket, self.state.scope().epoch));
+        }
+        self.reads.restart([("snapshot", json!({}))]);
+        self.pump_reads(cx)
+    }
+    fn pump_reads(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        let request = self.reads.next(&mut self.state)?;
         // Keep the previous projection visible; only a verified snapshot re-arms writes.
-        self.drag.retire(); self.writable = false; self.source_scope = None;
-        self.confirmation = None; cx.emit(request); cx.notify(); Some(ticket)
+        self.writable = false; self.source_scope = None;
+        Some(self.submit(request, cx))
+    }
+    fn submit(&mut self, request: BusinessRequest, cx: &mut Context<Self>) -> u64 {
+        let ticket = request.ticket;
+        self.pending = Some(request.clone());
+        self.drag.retire(); self.confirmation = None;
+        cx.emit(request); cx.notify(); ticket
     }
     pub(crate) fn clone_present(&self) -> bool {
         self.slash_clone.as_ref().is_some_and(|clone| &clone.scope == self.state.scope())
@@ -630,22 +653,26 @@ impl RustSessionsPanel {
         if self.clone_flight == Some(response.ticket) {
             self.clone_flight = None;
             self.receive_clone(reply, response);
-            cx.notify();
-            return;
+        } else if let Some(request) = self.pending.take() {
+            self.receive_organizer(request, reply, response, cx);
         }
-        self.pending_ticket = None;
+        self.pump_reads(cx);
+        cx.notify();
+    }
+    fn receive_organizer(&mut self, request: BusinessRequest, reply: BusinessReply, response: &Response, cx: &mut Context<Self>) {
         let row = self.organizer_row.take().filter(|(ticket, _)| *ticket == response.ticket);
+        if reply.operation == "snapshot" && !self.reads.settled() { return; }
         // Only the host owns mutation/FD isolation. A settled RPC error supplies
         // a diagnostic, not a receipt about what changed on disk.
         if let Some(error) = reply_error(&reply, response) {
             self.notice = Some(error.into());
             if reply.operation == "forkPoints" { self.fork_points = None; self.selected_entry = None; }
-            cx.notify(); return;
+            return;
         }
         if ["copy", "fork", "rename", "delete", "migrate"].contains(&reply.operation.as_str()) {
             let Some(phase) = MutationPhase::read(&reply) else {
                 if reply.current { self.notice = Some(INVALID_MUTATION_RECEIPT.into()); }
-                cx.notify(); return;
+                return;
             };
             let current = reply.current && reply.payload["displayCurrent"] == true
                 && reply.payload["selectionEpoch"] == self.state.scope().epoch
@@ -664,31 +691,43 @@ impl RustSessionsPanel {
                     self.result_scope = current.then(|| self.state.scope().clone());
                 }
             } else { cx.emit(receipt); }
-            cx.notify(); return;
+            return;
         }
-        if !reply.current { cx.notify(); return; }
+        // A committed archive edit also advances the original tree's revision
+        // after navigation. Publish it without reopening or arming that editor.
+        let Some(cwd) = request.params["target"]["cwd"].as_str() else { return; };
+        let key = (response.connection_epoch, cwd.to_owned());
+        if !reply.current {
+            let change = &request.params["args"]["change"];
+            let archive_edit = change["archived"].is_boolean() || change.get("archiveFolderId").is_some()
+                || change["archiveOnly"] == true || change["id"].as_str().is_some_and(|id|
+                    self.snapshots.get(&key).is_some_and(|snapshot| snapshot.archive_folders.contains_key(id)));
+            if reply.error || reply.operation != "patch" || !archive_edit { return; }
+        }
         if reply.operation == "forkPoints" {
             self.fork_points = ForkPoints::parse(&reply.payload);
             self.selected_entry = None;
             if self.fork_points.is_none() { self.notice = Some("真实 entry 读取失败；分叉与撤销保持停用。".into()); }
             else { self.notice = None; }
-            cx.notify(); return;
+            return;
         }
-        self.writable = false;
-        let Some(cwd) = self.state.scope().target.as_ref().map(|t| t.cwd.clone()) else { return; };
-        let key = (self.state.scope().epoch, cwd.clone());
-        match Snapshot::parse_for_owner(&reply.payload, &cwd, key.0) {
+        match Snapshot::parse_for_owner(&reply.payload, cwd, key.0) {
             Some(snapshot) if self.snapshots.get(&key).is_none_or(|old| old.revision <= snapshot.revision) => {
+                cx.emit(snapshot.organizer.clone());
+                if !reply.current {
+                    self.snapshots.insert(key, Rc::new(snapshot));
+                    return;
+                }
+                self.browser.sync(&snapshot, self.snapshots.get(&key).map(Rc::as_ref));
                 self.drag.sync(self.state.scope(), &snapshot);
                 if self.selected.as_ref().is_some_and(|item| snapshot.selectable(item).is_none()
                     || self.snapshots.get(&key).is_some_and(|old| old.selectable(item) != snapshot.selectable(item))) {
                     self.selected = None; self.confirmation = None;
                 }
                 if self.destination.as_ref().is_some_and(|id| !snapshot.folders.iter().any(|row| &row.id == id)) { self.destination = None; }
-                cx.emit(snapshot.organizer.clone());
                 self.snapshots.retain(|(epoch, _), _| *epoch == key.0);
                 if self.snapshots.len() >= 8 && !self.snapshots.contains_key(&key) { self.snapshots.pop_first(); }
-                self.snapshots.insert(key, snapshot); self.notice = None; self.writable = true;
+                self.snapshots.insert(key, Rc::new(snapshot)); self.notice = None; self.writable = true;
                 if let Some(target) = self.organizer_selection.take() {
                     if !self.select_organizer_target(&target) { self.notice = Some("当前会话尚未出现在已核验列表中。".into()); }
                 }
@@ -708,9 +747,9 @@ impl RustSessionsPanel {
                     None => {}
                 }
             },
-            _ => self.notice = Some("整理回执无效；原列表保留。".into()),
+            _ if reply.current => self.notice = Some("整理回执无效；原列表保留。".into()),
+            _ => {}
         }
-        cx.notify();
     }
     /// Only the transport's positive non-admission receipt drains this request.
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
@@ -720,22 +759,27 @@ impl RustSessionsPanel {
             if let Some(clone) = &mut self.slash_clone {
                 clone.phase = ClonePhase::Notice("请求未提交；原会话与草稿保留。".into());
             }
-            cx.notify();
-            return;
+        } else {
+            let Some(request) = self.pending.take_if(|r| r.ticket == ticket) else { return; };
+            let current = self.state.can_dispatch(&request);
+            self.state.rejected(ticket);
+            self.organizer_row = None;
+            let planned = request.params["operation"] != "snapshot" || self.reads.settled();
+            if current && planned { self.notice = Some("请求未提交；原列表保留。".into()); }
         }
-        if self.pending_ticket.is_none_or(|(own, _)| own != ticket) { return; }
-        self.state.rejected(ticket); self.pending_ticket = None;
-        if self.organizer_row.as_ref().is_some_and(|(own, _)| *own == ticket) { self.organizer_row = None; }
-        self.notice = Some("请求未提交；原列表保留。".into()); cx.notify();
+        self.pump_reads(cx);
+        cx.notify();
     }
     pub fn closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         self.state.owner_closed(epoch);
-        if self.pending_ticket.is_some_and(|(_, own_epoch)| own_epoch == epoch) { self.pending_ticket = None; }
-        if self.state.scope().epoch == epoch {
-            let mut scope = self.state.scope().clone(); scope.active = false; self.state.set_scope(scope);
-            self.confirmation = None; self.organizer_row = None; self.drag.retire();
-            self.clone_flight = None; self.slash_clone = None;
+        if !self.state.busy() {
+            self.pending = None; self.clone_flight = None;
+            self.reads.settled();
         }
+        if self.state.scope().epoch == epoch {
+            self.set_scope(BusinessScope { active: false, ..self.state.scope().clone() }, cx);
+        }
+        self.pump_reads(cx);
         cx.notify();
     }
     fn patch(&mut self, change: Value, confirm: bool, cx: &mut Context<Self>) {
@@ -744,9 +788,8 @@ impl RustSessionsPanel {
         let revision = snapshot.revision;
         if confirm { self.confirmation = Some(Confirmation { scope: self.state.scope().clone(), revision, change, operation: "patch" }); cx.notify(); return; }
         if let Some(request) = self.state.request("patch", json!({"expectedRevision":revision,"change":change})) {
-            self.drag.retire(); self.writable = false;
-            self.pending_ticket = Some((request.ticket, self.state.scope().epoch));
-            self.confirmation = None; cx.emit(request); cx.notify();
+            self.writable = false;
+            self.submit(request, cx);
         }
     }
     fn drop_item(&mut self, drag: &SessionDrag, landing: Landing, cx: &mut Context<Self>) {
@@ -759,9 +802,7 @@ impl RustSessionsPanel {
     fn source_request(&mut self, operation: &'static str, args: Value, cx: &mut Context<Self>) {
         if !self.writable || self.source_scope.as_ref() != Some(self.state.scope()) { return; }
         if let Some(request) = self.state.request(operation, args) {
-            self.drag.retire();
-            self.pending_ticket = Some((request.ticket, self.state.scope().epoch));
-            self.confirmation = None; cx.emit(request); cx.notify();
+            self.submit(request, cx);
         }
     }
     fn source_confirm(&mut self, operation: &'static str, name: Option<String>, cx: &mut Context<Self>) {
@@ -794,10 +835,8 @@ impl RustSessionsPanel {
         if name.trim().is_empty() || name.contains('\0') { return; }
         let Some(snapshot) = self.current() else { return; };
         let change = if create {
-            let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return; };
-            // Display-only folder key; collision is rejected by the original Store.
-            let mut value = json!({"type":"createFolder","cwd":snapshot.cwd,"id":format!("native-folder-{}", now.as_nanos()),"name":name});
-            if let Some(id) = &self.destination { value["parentId"] = json!(id); } value
+            let Some(change) = snapshot.create_folder(&name, self.destination.as_deref(), false) else { return; };
+            change
         } else { match &self.selected {
             Some(Item::Folder(id)) => json!({"type":"renameFolder","id":id,"name":name}),
             Some(Item::Session(_)) => { self.source_confirm("rename", Some(name), cx); return; },
@@ -883,6 +922,7 @@ fn confirmation_controls(prompt: String, confirm: Button, cancel: Button, stacke
 }
 impl Render for RustSessionsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.show_archived { return panel_style::scroll_body(px(0.), self.archive_page(window, cx)); }
         let c = self.palette.colors();
         let high_contrast = self.palette == NativePalette::Contrast;
         let mut panel = div().w_full().flex().flex_col().gap_2().p_2().rounded(px(CARD_RADIUS))
@@ -943,10 +983,14 @@ impl Render for RustSessionsPanel {
                 } else { this.drag.clear(drag); cx.notify(); }
             })));
         let mut rows = div().flex().flex_col().gap_1();
-        for (item, depth) in snapshot.visible() {
-            let (label, collapsed) = match &item {
-                Item::Folder(id) => { let f = snapshot.folders.iter().find(|f| &f.id == id).unwrap(); (format!("{} {}", if f.collapsed { "▸" } else { "▾" }, f.name), Some((id.clone(), f.collapsed))) },
-                Item::Session(path) => (snapshot.sessions.iter().find(|s| &s.path == path).unwrap().title.clone(), None),
+        for &(member, depth) in &snapshot.tree().visible {
+            let item = snapshot.item(member);
+            let (label, collapsed) = match member {
+                Member::Folder(i) => {
+                    let f = &snapshot.folders[i];
+                    (format!("{} {}", if f.collapsed { "▸" } else { "▾" }, f.name), Some((f.id.clone(), f.collapsed)))
+                }
+                Member::Session(i) => (snapshot.sessions[i].title.clone(), None),
             };
             let selected = self.selected.as_ref() == Some(&item);
             let key = item.key(); let selected_item = item.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
@@ -1016,35 +1060,6 @@ impl Render for RustSessionsPanel {
             }
             rows = rows.child(row);
         }
-        panel = panel.child(button("sessions-archive-toggle", if self.show_archived { "收起归档" } else { "显示归档" }, self.palette)
-            .on_click(cx.listener(|this, _, _, cx| { this.show_archived = !this.show_archived; cx.notify(); })));
-        if self.show_archived {
-            panel = panel.child(panel_style::input(&self.archive_query, self.palette, cx));
-            for session in snapshot.sessions.iter().filter(|s| s.archived && (self.archive_search.is_empty()
-                || s.title.to_lowercase().contains(&self.archive_search) || s.path.to_lowercase().contains(&self.archive_search))) {
-                let path = session.path.clone(); let item = Item::Session(path.clone()); let scope = self.state.scope().clone();
-                let selected = self.selected.as_ref() == Some(&item);
-                let mut row = div().id(gpui::SharedString::from(format!("sessions-archived-{path}"))).flex().gap_2()
-                    .child(button(format!("sessions-archived-select-{path}"), format!("{}归档 · {}", if selected { "● " } else { "" }, session.title), self.palette)
-                        .on_click(cx.listener(move |this, _, _, cx| { if this.state.scope() == &scope && this.current().is_some_and(|s| s.selectable(&item).is_some()) {
-                            this.organizer_selection = None;
-                            this.selected = Some(item.clone()); this.confirmation = None; cx.notify();
-                        } })));
-                if let Some(id) = session.identity.as_ref().filter(|_| session.discovered && !session.temporary && !session.deleting) {
-                    let intent = SessionOpenIntent { scope: self.state.scope().clone(), target: ConversationTarget {
-                        cwd: snapshot.cwd.clone(), session_path: Some(path.clone()), session_id: Some(id.clone()),
-                    } };
-                    row = row.child(button(format!("sessions-archived-open-{path}"), "打开归档", self.palette)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.show_archived && this.state.scope() == &intent.scope && !this.state.busy()
-                                && this.current().is_some_and(|s| s.sessions.iter().any(|row| row.archived && row.discovered
-                                    && !row.temporary && !row.deleting && Some(&row.path) == intent.target.session_path.as_ref()
-                                    && row.identity == intent.target.session_id)) { cx.emit(intent.clone()); }
-                        })));
-                }
-                panel = panel.child(row);
-            }
-        }
         panel = panel.child(rows).child(div().flex().flex_wrap().gap_2()
             .child(button("sessions-rename", "明确改名", self.palette).on_click(cx.listener(|this, _, window, cx| this.name(false, window, cx))))
             .child(button("sessions-up", "上移", self.palette).on_click(cx.listener(|this, _, _, cx| this.reorder(false, cx))))
@@ -1060,7 +1075,7 @@ impl Render for RustSessionsPanel {
         panel = panel.child(button("sessions-move", "归类所选项…", self.palette).on_click(cx.listener(|this, _, _, cx| this.move_selected(cx))));
         match &self.selected {
             Some(Item::Session(path)) => {
-                if let Some(session) = snapshot.sessions.iter().find(|s| &s.path == path) {
+                if let Some(session) = snapshot.session(path) {
                     let change = session.archive_change(&snapshot.cwd);
                     let selected = self.selected.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
                     panel = panel.child(button("sessions-archive", if session.archived { "恢复所选归档…" } else { "归档所选会话…" }, self.palette)
@@ -1241,9 +1256,219 @@ mod tests {
     fn projects_only_discovered_real_rows_and_keeps_archive_folder() {
         let snapshot = Snapshot::parse(&payload(), "/work").unwrap();
         assert_eq!(snapshot.revision, 4); assert_eq!(snapshot.sessions[0].folder.as_deref(), Some("f"));
-        assert_eq!(snapshot.visible(), vec![(Item::Session("/real-b.jsonl".into()), 0), (Item::Folder("f".into()), 0)]);
+        assert_eq!(snapshot.tree().visible.iter().map(|&(row, depth)| (snapshot.item(row), depth)).collect::<Vec<_>>(), vec![(Item::Session("/real-b.jsonl".into()), 0), (Item::Folder("f".into()), 0)]);
         assert!(snapshot.sessions[0].archived);
     }
+    #[test]
+    fn archive_search_matches_saved_titles_and_paths_but_only_real_rows_open() {
+        let mut value = payload();
+        value["sessions"][0]["sessionId"] = json!("a");
+        value["organization"]["sessions"][0]["title"] = json!("Project A");
+        value["organization"]["sessions"].as_array_mut().unwrap().push(json!({
+            "cwd":"/work", "path":"/OLD.jsonl", "title":"Saved", "archived":true
+        }));
+        let mut snapshot = Snapshot::parse(&value, "/work").unwrap();
+        assert_eq!(snapshot.archive_rows(None, "").as_ref(), &[0, 2]);
+        assert_eq!(snapshot.archive_rows(None, "project").as_ref(), &[0]);
+        assert_eq!(snapshot.archive_rows(None, "old.jsonl").as_ref(), &[2]);
+        let matched = snapshot.archive_rows(None, "real-b");
+        assert!(matched.is_empty());
+        assert!(Rc::ptr_eq(&matched, &snapshot.archive_rows(None, "real-b")));
+        assert_eq!(snapshot.sessions[0].archive_id().map(String::as_str), Some("a"));
+        assert!(snapshot.sessions[2].archive_id().is_none());
+        snapshot.sessions[0].deleting = true;
+        assert!(snapshot.sessions[0].archive_id().is_none());
+    }
+
+    #[test]
+    fn archive_folders_are_separate_from_sidebar_and_search_crosses_directories() {
+        let mut value = payload();
+        let org = &mut value["organization"];
+        org["folders"].as_array_mut().unwrap().extend([
+            json!({"id":"x","cwd":"/work","name":"X","archiveOnly":true}),
+            json!({"id":"y","cwd":"/work","name":"Y","archiveOnly":true,"parentId":"x"}),
+        ]);
+        org["sessions"][0]["archiveFolderId"] = json!("y");
+        let snapshot = Snapshot::parse(&value, "/work").unwrap();
+        assert_eq!(snapshot.organizer.layout.folders.len(), 1);
+        assert!(snapshot.folder("x").is_none());
+        assert!(snapshot.archive_rows(None, "").is_empty());
+        assert_eq!(snapshot.archive_rows(Some("y"), "").as_ref(), &[0]);
+        assert_eq!(snapshot.archive_rows(None, "real-a").as_ref(), &[0]);
+        assert_eq!(snapshot.sessions[0].folder.as_deref(), Some("f"));
+        assert_eq!(snapshot.archive_location(Some("y")), "已归档 / X / Y");
+        value["organization"]["folders"][2]["parentId"] = json!("f");
+        assert!(Snapshot::parse(&value, "/work").is_none());
+    }
+
+    #[test]
+    fn archive_restore_waits_for_confirmation_and_committed_snapshot() {
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let tickets = Rc::new(Cell::new(0));
+            cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                let pane = cx.new(|cx| RustSessionsPanel::new(tickets.clone(), window, cx));
+                pane.update(cx, |view, cx| {
+                    let scope = BusinessScope { target: Some(ConversationTarget::new_session("/work".into())),
+                        epoch: 9, selection: 4, active: true };
+                    let reply = |value: Value| Response { connection_epoch: 9, ticket: tickets.get(), id: 1,
+                        method: pion_native_dev::agent_wire::AgentMethod::BusinessRequest,
+                        result: Ok(json!({"payload":value})) };
+                    view.set_scope(scope.clone(), cx);
+                    view.open_archive(cx);
+                    let mut source = payload();
+                    source["organization"]["folders"].as_array_mut().unwrap().push(
+                        json!({"id":"x","cwd":"/work","name":"Inbox","archiveOnly":true}));
+                    view.receive(&reply(source.clone()), cx);
+                    view.start_edit(archive_browser::Action::Move(Item::Session("/real-a.jsonl".into())), window, cx);
+                    view.visit(Some("x".into()), cx);
+                    view.save_edit(window, cx);
+                    assert_eq!(view.pending.as_ref().unwrap().params["args"], json!({"expectedRevision":4,
+                        "change":{"type":"setSession","cwd":"/work","path":"/real-a.jsonl","archiveFolderId":"x"}}));
+                    source["organization"]["revision"] = json!(5);
+                    source["organization"]["sessions"][0]["archiveFolderId"] = json!("x");
+                    view.receive(&reply(source.clone()), cx);
+                    let first = tickets.get();
+                    let change = view.current().unwrap().sessions[0].archive_change("/work");
+                    assert_eq!(change, json!({"type":"setSession","cwd":"/work","path":"/real-a.jsonl","archived":false}));
+                    let restore = Confirmation { scope, revision: 5, change, operation: "patch" };
+                    view.restore_archive(&restore, false, cx);
+                    assert!(view.confirmation.as_ref() == Some(&restore));
+                    assert_eq!(tickets.get(), first);
+                    view.restore_archive(&restore, true, cx);
+                    assert_eq!(tickets.get(), first + 1);
+                    assert_eq!(view.current().unwrap().archive_rows(Some("x"), "").as_ref(), &[0]);
+                    let mut saved = source;
+                    saved["organization"]["revision"] = json!(6);
+                    saved["organization"]["sessions"][0].as_object_mut().unwrap().remove("archiveFolderId");
+                    saved["organization"]["sessions"][0]["archived"] = json!(false);
+                    view.receive(&reply(saved), cx);
+                    let snapshot = view.current().unwrap();
+                    assert!(snapshot.archive_rows(Some("x"), "").is_empty());
+                    assert!(!snapshot.sessions[0].archived);
+                    assert_eq!(snapshot.sessions[0].folder.as_deref(), Some("f"));
+                    assert!(view.show_archived);
+                    view.focus_folder_name(window, cx);
+                    assert!(!view.show_archived);
+                });
+                cx.new(|cx| gpui_base::Root::new(pane, window, cx))
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
+    #[test]
+    fn archive_rows_scroll_in_the_workbench_and_only_the_mounted_query_holds_ime() {
+        use gpui::{AnyWindowHandle, PlatformInput, ScrollDelta, ScrollEvent, ScrollHandle, point};
+        struct Page(Entity<RustSessionsPanel>, ScrollHandle);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().id("business-sessions-scroll").w(px(560.)).h(px(360.)).overflow_y_scroll()
+                    .track_scroll(&self.1).child(self.0.clone())
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let scroll = ScrollHandle::new();
+            let mut panel = None;
+            let win = cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                let pane = cx.new(|cx| RustSessionsPanel::new(Rc::new(Cell::new(0)), window, cx));
+                pane.update(cx, |view, cx| {
+                    let mut value = payload();
+                    value["organization"]["sessions"] = Value::Array((0..24).map(|i| json!({
+                        "cwd":"/work", "path":format!("/archive-{i}.jsonl"), "archived":true
+                    })).collect());
+                    view.set_scope(BusinessScope { target: Some(ConversationTarget::new_session("/work".into())),
+                        epoch: 9, selection: 4, active: true }, cx);
+                    view.open_archive(cx);
+                    view.receive(&Response { connection_epoch: 9, ticket: 1, id: 1,
+                        method: pion_native_dev::agent_wire::AgentMethod::BusinessRequest,
+                        result: Ok(json!({"payload":value})) }, cx);
+                });
+                panel = Some(pane.clone());
+                let page = cx.new(|_| Page(pane, scroll.clone()));
+                cx.new(|cx| gpui_base::Root::new(page, window, cx))
+            }).unwrap();
+            let panel = panel.unwrap();
+            AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                window.refresh(); window.draw(cx).clear(cx);
+                assert!(scroll.max_offset().y > px(800.));
+                window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: point(px(100.), px(280.)),
+                    delta: ScrollDelta::Lines(point(0., -2.)), ..Default::default() }), cx);
+                window.refresh(); window.draw(cx).clear(cx);
+                assert!(scroll.offset().y < px(0.));
+                let query = panel.read(cx).archive_query.clone();
+                query.focus_handle(cx).focus(window, cx);
+                query.update(cx, |input, cx| input.replace_and_mark_text_in_range(None, "海", None, window, cx));
+                panel.update(cx, |view, cx| {
+                    assert!(view.archive_composing(window, cx));
+                    view.set_scope(BusinessScope { active: false, ..view.state.scope().clone() }, cx);
+                    assert!(!view.archive_composing(window, cx));
+                });
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+    }
+
+    #[test]
+    fn archive_reentry_waits_for_the_real_flight_and_publishes_late_restores() {
+        let published = Rc::new(Cell::new(None));
+        let observed = published.clone();
+        gpui_platform::headless().run(move |cx| {
+            gpui_base::init(cx);
+            let tickets = Rc::new(Cell::new(0));
+            cx.open_window(gpui::WindowOptions::default(), |window, cx| {
+                let pane = cx.new(|cx| RustSessionsPanel::new(tickets.clone(), window, cx));
+                cx.subscribe(&pane, move |_, event: &OrganizerProjection, _| {
+                    observed.set(Some((event.epoch, event.revision, event.archived_paths.is_empty())));
+                }).detach();
+                pane.update(cx, |view, cx| {
+                    let scope = BusinessScope { target: Some(ConversationTarget::new_session("/work".into())),
+                        epoch: 9, selection: 4, active: true };
+                    let inactive = BusinessScope { active: false, ..scope.clone() };
+                    let reply = |value: Value| Response { connection_epoch: 9, ticket: tickets.get(), id: 1,
+                        method: pion_native_dev::agent_wire::AgentMethod::BusinessRequest,
+                        result: Ok(json!({"payload":value})) };
+                    view.set_scope(scope.clone(), cx);
+                    view.open_archive(cx);
+                    let first = reply(payload());
+                    view.set_scope(inactive.clone(), cx);
+                    view.set_scope(scope.clone(), cx);
+                    view.open_archive(cx);
+                    view.open_archive(cx);
+                    assert_eq!(tickets.get(), first.ticket);
+                    view.receive(&first, cx);
+                    assert!(view.current().is_none());
+                    assert_eq!(tickets.get(), first.ticket + 1);
+                    view.receive(&reply(payload()), cx);
+                    let change = view.current().unwrap().sessions[0].archive_change("/work");
+                    view.patch(change, false, cx);
+                    let mut saved = payload();
+                    saved["organization"]["revision"] = json!(5);
+                    saved["organization"]["sessions"][0]["archived"] = json!(false);
+                    let commit = reply(saved);
+                    view.set_scope(inactive, cx);
+                    view.receive(&commit, cx);
+                    assert_eq!(tickets.get(), commit.ticket);
+                    assert!(view.current().unwrap().archive_rows(None, "").is_empty());
+                    assert!(!view.writable && !view.show_archived);
+                    view.set_scope(scope, cx);
+                    view.open_archive(cx);
+                    assert_eq!(tickets.get(), commit.ticket + 1, "a cached visit still requests a fresh snapshot");
+                    let mut failure = reply(payload());
+                    failure.result = Err("offline".into());
+                    view.receive(&failure, cx);
+                    assert_eq!(view.notice.as_deref(), Some("offline"));
+                    assert_eq!(tickets.get(), failure.ticket);
+                    assert!(!view.state.busy() && view.reads.is_empty());
+                });
+                cx.new(|cx| gpui_base::Root::new(pane, window, cx))
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+        });
+        assert_eq!(published.get(), Some((9, 5, true)));
+    }
+
     #[test]
     fn project_picker_migration_waits_for_a_matching_snapshot_then_confirmation() {
         gpui_platform::headless().run(|cx| {

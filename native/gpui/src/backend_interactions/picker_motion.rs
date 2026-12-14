@@ -51,8 +51,10 @@ pub(super) struct Presentation {
     ghost: Option<(ModelSearchKind, PickerCopy, Pixels)>,
     page_offsets: [Pixels; 2],
     snapshot_dirty: bool,
+    search_labels: Vec<(SharedString, String)>,
     grid: Option<(crate::controls::RowGrid, Pixels)>,
     pub(super) cursor: Option<usize>,
+    pub(super) slider_space: f32,
 }
 
 impl InteractionPanel {
@@ -148,6 +150,7 @@ impl Presentation {
         self.retire_scroll();
         self.motion = Motion::default();
         self.last = None;
+        self.search_labels.clear();
         self.cursor = None;
         self.grid = None;
         self.ghost = None;
@@ -175,7 +178,7 @@ impl Presentation {
 
     pub(super) fn capture(&mut self, page: ModelSearchKind, controls: &WorkspaceControls, query: &str, scale: Option<&ThinkingScale>) -> ModelCards {
         if self.snapshot_dirty || self.last.as_ref().is_none_or(|(old, _)| *old != page) {
-            self.last = Some((page, PickerCopy::capture(controls, query, scale.cloned(), page == ModelSearchKind::Model)));
+            self.last = Some((page, PickerCopy::capture(controls, query, scale.cloned(), page == ModelSearchKind::Model, &mut self.search_labels)));
             self.snapshot_dirty = false;
         }
         self.last.as_ref().unwrap().1.cards.clone()
@@ -198,7 +201,7 @@ impl Presentation {
             // The native viewport moves both siblings vertically. Pin the
             // passive copy to its old Y; only the target affects the extent.
             pages = pages.child(div().absolute().left_0().top_0().w_full().child(Aperture {
-                child: ghost.render(palette).into_any_element(), offset: outgoing,
+                child: ghost.render(palette, self.slider_space).into_any_element(), offset: outgoing,
                 frozen_y: wheel.map(|scroll| (scroll.native(), *y)), fresh: None,
             }));
         }

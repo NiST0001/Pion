@@ -1,7 +1,6 @@
 import { EventEmitter } from 'node:events'
 import type { RpcClient } from '@earendil-works/pi-coding-agent'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { stopForHistory } from '../../../src/main/agent/stop-for-history'
 import { prepareProcessStart, stopWithProcessExit, stopWithProcessExitBarrier } from '../../../src/main/process-exit'
 
 class MockChild extends EventEmitter {
@@ -55,10 +54,8 @@ function expectClean(child: MockChild) {
   expect(vi.getTimerCount()).toBe(0)
 }
 
-describe.each([
-  { label: 'history', stopForHistory },
-  { label: 'shared', stopForHistory: (client: RpcClient) => stopWithProcessExit(client, true) }
-])('$label private SDK process adapter', ({ stopForHistory }) => {
+describe('shared private SDK process adapter', () => {
+  const stopForHistory = (client: RpcClient) => stopWithProcessExit(client, true)
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => {
     try { expect(vi.getTimerCount()).toBe(0) } finally { vi.useRealTimers() }

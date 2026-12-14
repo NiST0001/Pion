@@ -5,6 +5,7 @@ import { UsageLedgerError } from '../../../src/main/usage-ledger-store'
 
 const io = vi.hoisted(() => ({ open: vi.fn(), lstat: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), unlink: vi.fn(), rename: vi.fn() }))
 vi.mock('node:fs/promises', () => io)
+vi.mock('node:sqlite', () => ({ DatabaseSync: class { exec() {} close() {} } }))
 
 const owner = { id: 'session-id', cwd: '/project' }
 const bytes = Buffer.from(JSON.stringify({ type: 'session', version: 3, ...owner, timestamp: '2026-01-01T00:00:00Z' }) + '\n')
@@ -72,11 +73,9 @@ describe('session source explicit close uncertainty', () => {
   it('propagates a required capture source unknown through the actual store cause', async () => {
     const failure = Object.assign(new Error('source close'), { closeUnknown: true })
     const handle = source(async () => { throw failure })
-    const lock = { stat: vi.fn().mockResolvedValue(stat), close: vi.fn().mockResolvedValue(undefined) }
     io.mkdir.mockResolvedValue(undefined)
-    io.lstat.mockImplementation(async (path: string) => path === '/sessions/source.jsonl' || path.endsWith('.lock') ? stat : directory)
+    io.lstat.mockImplementation(async (path: string) => path === '/sessions/source.jsonl' ? stat : path.endsWith('.lock') ? { ...stat, size: 0n } : directory)
     io.open.mockImplementation(async (path: string) => {
-      if (path.endsWith('.lock')) return lock
       if (path === '/sessions/source.jsonl') return handle
       throw missing
     })
@@ -90,6 +89,6 @@ describe('session source explicit close uncertainty', () => {
     expect(error.cause).toMatchObject({ closeUnknown: true, cause: failure })
     await expect(ledger.captureSession('/sessions/source.jsonl')).rejects.toMatchObject({ cause: error.cause })
     expect(handle.close).toHaveBeenCalledTimes(1)
-    expect(io.unlink.mock.calls).toEqual([['/profile/ledger.lock'], ['/profile/ledger.lock']])
+    expect(io.unlink).not.toHaveBeenCalled()
   })
 })

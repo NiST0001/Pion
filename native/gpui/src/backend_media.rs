@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::{backend_chat::Selection, draft_media::{DraftMedia, reference_path}};
 
-const SAFE: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as SAFE;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MediaContext {

@@ -45,9 +45,9 @@ impl CapabilitiesPanel {
         let on = snapshot.items.iter().filter(|item| item.desired).count();
         let summary = div().flex().flex_wrap().items_center().justify_between().gap_2()
             .child(div().flex().items_center().gap_2()
-                .child(div().text_size(px(25.)).font_weight(FontWeight::SEMIBOLD).child(on.to_string()))
+                .child(div().text_size(px(27.)).font_weight(FontWeight::SEMIBOLD).child(on.to_string()))
                 .child(panel_style::settings_hint(&format!("/ {total} 项已开启"), palette)))
-            .child(div().flex().items_center().gap_2().text_size(px(14.))
+            .child(div().flex().items_center().gap_2().text_size(px(16.))
                 .child(div().size(px(6.)).rounded_full().bg(rgb(accent)))
                 .child(if self.caps_fresh { snapshot.application.clone() } else { "上次读取的配置".into() }));
         let mut presets = div().w_full().flex().flex_wrap().gap(px(8.));
@@ -58,7 +58,7 @@ impl CapabilitiesPanel {
             let id = ElementId::from(format!("caps-{preset}"));
             let button = self.change_action(id.clone(), label, json!({"type":"preset", "preset":preset}), cx)
                 .disabled(!enabled).flex_grow(1.).min_w_0().h(px(44.)).rounded(px(11.))
-                .flex().items_center().justify_center().text_size(px(15.))
+                .flex().items_center().justify_center().text_size(px(17.))
                 .font_weight(FontWeight::SEMIBOLD).accessibility_label(format!("{label}，{detail}，立即批量保存"));
             presets = presets.child(div().relative().flex_grow(1.).w(px(200.)).max_w(relative(1.)).rounded(px(11.))
                 .flex().child(panel_style::selection_feedback(button, id, stamp, enabled, 11., palette, window, cx)));
@@ -74,7 +74,7 @@ impl CapabilitiesPanel {
                 let id = ElementId::from("caps-mcp-fold");
                 let open = self.mcp.open;
                 let toggle = controls::button(id.clone(), title, palette)
-                    .w_full().h(px(60.)).px_5().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD)
+                    .w_full().h(px(60.)).px_5().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD)
                     .aria_expanded(open).cursor_pointer().gap_3()
                     .child(panel_style::settings_hint(&format!("已开启 {checked} / {count}"), palette).flex_1().text_right())
                     .child(if open { "▾" } else { "›" })
@@ -104,7 +104,7 @@ impl CapabilitiesPanel {
                         let id = ElementId::from(format!("mcp-server-{key}"));
                         let count = children.iter().filter(|item| item.desired).count();
                         let toggle = controls::button(id.clone(), format!("{}  {name}   {count} / {}", if expanded { "▾" } else { "›" }, children.len()), palette)
-                            .h(px(44.)).flex_1().min_w_0().text_size(px(17.)).justify_start().aria_expanded(expanded)
+                            .h(px(44.)).flex_1().min_w_0().text_size(px(19.)).justify_start().aria_expanded(expanded)
                             .on_click(cx.listener(move |panel, _, _, cx| {
                                 panel.servers.entry(key.clone()).or_insert_with(|| pion_ui::animation::Disclosure::new(false))
                                     .toggle(cx.reduce_motion() || panel.palette == NativePalette::Contrast);
@@ -135,7 +135,7 @@ impl CapabilitiesPanel {
                 continue;
             }
             let heading = div().flex().items_center().justify_between().flex_wrap().gap_2()
-                .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(panel_style::settings_hint(&format!("已开启 {checked} / {count}"), palette));
             let grid = div().w_full().min_w_0().flex().flex_wrap().gap(px(6.))
                 .children(items.map(|item| self.tool_button(item, enabled, window, cx)));
@@ -156,12 +156,12 @@ impl CapabilitiesPanel {
         let contrast = palette == NativePalette::Contrast;
         let active = if contrast { c.text } else if palette.is_light() { 0xb3480c } else { SIGNAL_ORANGE };
         let label = div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-            .child(div().text_size(px(15.)).line_height(px(21.)).whitespace_normal()
+            .child(div().text_size(px(17.)).line_height(px(23.)).whitespace_normal()
                 .font_weight(if checked { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(rgb(if checked { active } else { c.muted }))
                 .when(contrast && checked, |d| d.child("✓ ")).child(item.label.clone()))
             .when_some(if item.available { tool_summary(&item.id) } else { Some("当前不可用") }, |d, text|
-                d.child(div().text_size(px(14.)).line_height(px(19.)).text_color(rgb(c.muted)).child(text)));
+                d.child(div().text_size(px(16.)).line_height(px(21.)).text_color(rgb(c.muted)).child(text)));
         let stamp = self.stamp.clone();
         let generation = Rc::as_ptr(&stamp) as usize as u64;
         let key = item.id.clone();

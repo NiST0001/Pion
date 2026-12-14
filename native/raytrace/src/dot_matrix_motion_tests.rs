@@ -1,4 +1,4 @@
-//! Opt-in Dawn regressions using only test-owned GPU resources.
+//! Opt-in wallpaper regressions using only test-owned GPU resources.
 use crate::dot_matrix::DotMatrix;
 use pion_ui::color::{linear_to_srgb, srgb_to_linear};
 use std::{fs::{self, File}, io::Write, ops::Range, path::{Path, PathBuf}, sync::mpsc};
@@ -37,7 +37,7 @@ fn offscreen_draw<'a>(device: &'a wgpu::Device, queue: &'a wgpu::Queue, (width, 
     -> impl Fn(&DotMatrix, f64) -> Vec<u8> + 'a {
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("dawn-motion target"), size,
+        label: Some("wallpaper target"), size,
         mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
@@ -48,7 +48,7 @@ fn offscreen_draw<'a>(device: &'a wgpu::Device, queue: &'a wgpu::Queue, (width, 
     let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_row_bytes = row_bytes.div_ceil(alignment) * alignment;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("dawn-motion readback"), size: u64::from(padded_row_bytes) * u64::from(height),
+        label: Some("wallpaper readback"), size: u64::from(padded_row_bytes) * u64::from(height),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -464,7 +464,7 @@ fn assert_open_water_ripples(frames: [&[u8]; 3], (cols, rows): (Range<usize>, Ra
         "expected adjacent open-water rows to exchange light above 2 sRGB codes at multiple depths: column counts {exchanges:?}");
 }
 
-fn write_dawn_preview(path: &Path, frame: &[u8], (width, height): (u32, u32),
+fn write_preview(path: &Path, frame: &[u8], (width, height): (u32, u32),
     crop: Option<(Range<usize>, Range<usize>)>) {
     let (x, y) = crop.unwrap_or((0..width as usize, 0..height as usize));
     let (out_w, out_h) = (x.len(), y.len());
@@ -475,12 +475,12 @@ fn write_dawn_preview(path: &Path, frame: &[u8], (width, height): (u32, u32),
         }));
     }
     let mut file = File::create_new(path)
-        .unwrap_or_else(|err| panic!("create new Dawn PPM {}: {err}", path.display()));
-    writeln!(file, "P6\n{out_w} {out_h}\n255").expect("write Dawn PPM header");
-    file.write_all(&rgb).expect("write Dawn PPM pixels");
+        .unwrap_or_else(|err| panic!("create new wallpaper PPM {}: {err}", path.display()));
+    writeln!(file, "P6\n{out_w} {out_h}\n255").expect("write wallpaper PPM header");
+    file.write_all(&rgb).expect("write wallpaper PPM pixels");
 }
 
-fn dawn_capture_dir(env: &str) -> Option<PathBuf> {
+fn capture_dir(env: &str) -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os(env)?);
     assert!(fs::read_dir(&dir).unwrap_or_else(|err| panic!("read {env} {}: {err}", dir.display())).next().is_none(),
         "{env} must be empty");
@@ -489,9 +489,145 @@ fn dawn_capture_dir(env: &str) -> Option<PathBuf> {
 
 #[test]
 #[ignore = "offscreen Vulkan readback; run explicitly"]
+fn wallpaper_gallery_matches_the_five_live_shaders() {
+    use crate::{dot_matrix::WallpaperGallery, landscape::Landscape};
+    let dir = capture_dir("PION_GALLERY_TEST_DIR");
+    let (device, queue) = vulkan_device();
+    let gpu = device.clone();
+    let read = WallpaperGallery::prepare(&device, 42).submit(&queue, move |index| {
+        gpu.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None }).map(|_| ()).map_err(|e| e.to_string())
+    });
+    let frames = read().unwrap();
+    let draw = offscreen_draw(&device, &queue, WallpaperGallery::SIZE);
+    assert_eq!(frames.len(), WallpaperGallery::FRAME_BYTES * (1 + Landscape::ALL.len()));
+    for (scene, bgra) in std::iter::once(None).chain(Landscape::ALL.map(Some)).zip(frames.chunks_exact(WallpaperGallery::FRAME_BYTES)) {
+        let dots = match scene {
+            None => DotMatrix::new_dawn_procedural(&device, 42),
+            Some(scene) => DotMatrix::new_landscape(&device, &queue, scene),
+        };
+        let source = draw(&dots, 0.);
+        for (a, b) in source.chunks_exact(PIXEL_BYTES).zip(bgra.chunks_exact(4)) {
+            assert_eq!(b[3], 255);
+            for (linear, code) in linear_rgb(a).into_iter().zip(b[..3].iter().rev()) {
+                let expected = (255. * linear_to_srgb(linear)).round() as u8;
+                assert!(expected.abs_diff(*code) <= 2, "{scene:?} {expected} vs {code}");
+            }
+        }
+        if let Some(dir) = &dir {
+            let (w, h) = WallpaperGallery::SIZE;
+            let mut file = File::create_new(dir.join(format!("{}.ppm", scene.map_or("dawn", Landscape::key)))).unwrap();
+            writeln!(file, "P6\n{w} {h}\n255").unwrap();
+            file.write_all(&bgra.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect::<Vec<_>>()).unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "offscreen Vulkan readback; run explicitly"]
+fn four_landscapes_animate_and_loop() {
+    use crate::landscape::Landscape;
+    let dir = capture_dir("PION_LANDSCAPE_TEST_DIR");
+    let (device, queue) = vulkan_device();
+    let size = (1100, 620);
+    let draw = offscreen_draw(&device, &queue, size);
+    for scene in Landscape::ALL {
+        let mut dots = DotMatrix::new_landscape(&device, &queue, scene);
+        let first = draw(&dots, 0.0);
+        dots.accept(size, 0.0);
+        assert!(!dots.dirty(size, 0.0) && dots.dirty(size, 1.0));
+        assert!(first == draw(&dots, 256.0), "{scene:?} loop");
+        let next = draw(&dots, 1.0);
+        let mut moving = 0;
+        for (a, b) in first.chunks_exact(PIXEL_BYTES).zip(next.chunks_exact(PIXEL_BYTES)) {
+            assert!(lane_bits(&a[6..]) == 0x3c00 && a[..6].chunks_exact(2).all(|c| lane_bits(c) <= 0x3c00));
+            moving += usize::from((luma_code(a) - luma_code(b)).abs() > 4.0);
+        }
+        assert!(moving > 5000, "{scene:?}: {moving} pixels changed");
+        // Also require localized motion in the water, furnace, canopy or sigil.
+        let region = match scene {
+            Landscape::Trail => (630..918, 453..497),
+            Landscape::Foundry => (706..768, 210..312),
+            Landscape::Watch => (240..471, 41..145),
+            Landscape::Sanctum => (648..752, 178..306),
+        };
+        let changed = |frame: &[u8], area: (Range<usize>, Range<usize>), threshold: f32| {
+            frame_pixels(&first, size.0 as usize, area.clone()).zip(frame_pixels(frame, size.0 as usize, area))
+                .filter(|(a, b)| (luma_code(a) - luma_code(b)).abs() > threshold).count()
+        };
+        assert!(changed(&next, region, 12.0) > 100, "{scene:?} focal motion");
+        // Sample both shins through to the soles, below the free hem.
+        let (legs, rows) = match scene {
+            Landscape::Trail => ([275, 290], 350..401),
+            Landscape::Foundry => ([317, 324], 445..464),
+            Landscape::Watch => ([346, 357], 409..418),
+            Landscape::Sanctum => ([289, 301], 433..467),
+        };
+        for x in legs {
+            assert_eq!(changed(&next, (x..x + 1, rows.clone()), 0.0), 0, "{scene:?} stance at {x}");
+        }
+        // Sample the left limit too: a wrapped clock alone can hide a jump in a path seed.
+        let seam = changed(&draw(&dots, 255.9999), (0..1100, 0..620), 12.0);
+        assert!(seam < 128, "{scene:?} loop discontinuity: {seam} pixels");
+        match scene {
+            Landscape::Trail | Landscape::Sanctum => {
+                if scene == Landscape::Trail {
+                    // Both strokes stay bright throughout a full display fault interval.
+                    for tick in 1..32 {
+                        let sample = draw(&dots, f64::from(tick) * 0.25);
+                        for arm in [(189..205, 343..347), (195..199, 337..353)] {
+                            assert!(frame_pixels(&sample, size.0 as usize, arm.clone()).all(|p| luma_code(p) > 180.0),
+                                "unlit cross at tick {tick}: {arm:?}");
+                            assert_eq!(changed(&sample, arm, 8.0), 0, "cross at tick {tick}");
+                        }
+                    }
+                }
+                let (axis, bank) = if scene == Landscape::Trail { (834, 440) } else { (699, 506) };
+                assert!(changed(&next, (545..902, bank - 4..bank + 4), 42.0) > 200, "{scene:?} waterline");
+                // Moving bands: fewer than 5% of horizontal neighbors break sharply.
+                let rows = bank + 7..bank + 56;
+                let cols = axis - 112..axis + 112;
+                let left = frame_pixels(&next, size.0 as usize, (cols.start..cols.end - 1, rows.clone()));
+                let right = frame_pixels(&next, size.0 as usize, (cols.start + 1..cols.end, rows.clone()));
+                let breaks = left.zip(right).filter(|(a, b)| (luma_code(a) - luma_code(b)).abs() > 24.0).count();
+                assert!(breaks * 20 < cols.len() * rows.len(), "{scene:?} fragmented reflection: {breaks}");
+                assert!(changed(&next, (axis - 48..axis + 48, rows), 32.0) > 250, "{scene:?} still reflection");
+            }
+            Landscape::Watch => {
+                // Leaves cross the dark wall well below the canopy. Both the leaf
+                // stencils and the scenery must double in whole square cells.
+                assert!(changed(&next, (0..235, 310..548), 40.0) > 24, "no falling leaves");
+                let large = offscreen_draw(&device, &queue, (2200, 1240))(&dots, 0.0);
+                for (i, pixel) in large.chunks_exact(PIXEL_BYTES).enumerate() {
+                    assert_eq!(pixel, frame_pixel(&first, size.0, i % 2200 / 2, i / 4400), "2x cell at {i}");
+                }
+            }
+            Landscape::Foundry => {
+                // Sample an entire interval without pinning a particular flicker time.
+                let (mut dim, mut torn) = (0, 0);
+                for tick in 1..32 {
+                    let sample = draw(&dots, f64::from(tick) * 0.25);
+                    dim += usize::from(changed(&sample, (263..281, 90..100), 47.0) > 90);
+                    torn += usize::from(changed(&sample, (885..905, 510..518), 47.0) > 20);
+                    // Allow the soft ambient bounce, but no scan-line jumps on either foreground panel.
+                    assert_eq!(changed(&sample, (176..270, 305..371), 8.0), 0, "A-07 at tick {tick}");
+                    assert_eq!(changed(&sample, (180..207, 412..432), 8.0), 0, "document at tick {tick}");
+                }
+                assert!((1..=3).contains(&dim) && (1..=2).contains(&torn), "lamp: {dim}, right display: {torn}");
+            }
+        }
+        if let Some(path) = &dir {
+            for (i, frame) in [&first, &next].into_iter().enumerate() {
+                write_preview(&path.join(format!("{}-{i}.ppm", scene.key())), frame, size, None);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "offscreen Vulkan readback; run explicitly"]
 fn dawn_procedural_moves_light_and_preserves_composition() {
-    let motion_dir = dawn_capture_dir("PION_DAWN_TEST_MOTION_DIR");
-    let cloud_dir = dawn_capture_dir("PION_DAWN_TEST_CLOUD_DIR");
+    let motion_dir = capture_dir("PION_DAWN_TEST_MOTION_DIR");
+    let cloud_dir = capture_dir("PION_DAWN_TEST_CLOUD_DIR");
     let (device, queue) = vulkan_device();
     let mut dots = DotMatrix::new_dawn_procedural(&device, 619);
     let landscape = (WIDTH, HEIGHT);
@@ -595,7 +731,7 @@ fn dawn_procedural_moves_light_and_preserves_composition() {
     assert_seeded_mist(&initial, &reseeded, pitch, [origin_x, origin_y]);
     for (env, frame) in [("PION_DAWN_TEST_PPM", &initial), ("PION_DAWN_TEST_VARIANT_PPM", &reseeded)] {
         if let Some(path) = std::env::var_os(env) {
-            write_dawn_preview(Path::new(&path), frame, landscape, None);
+            write_preview(Path::new(&path), frame, landscape, None);
         }
     }
     assert!(dots.set_dawn_procedural_seed(0).expect("select seed zero"));
@@ -617,7 +753,7 @@ fn dawn_procedural_moves_light_and_preserves_composition() {
         if let Some(dir) = dir {
             for i in 0..42 {
                 let frame = draw(&dots, f64::from(i) / fps);
-                write_dawn_preview(&dir.join(format!("frame-{i:03}.ppm")), &frame, landscape, Some(crop.clone()));
+                write_preview(&dir.join(format!("frame-{i:03}.ppm")), &frame, landscape, Some(crop.clone()));
             }
         }
     }
@@ -625,6 +761,6 @@ fn dawn_procedural_moves_light_and_preserves_composition() {
         let ultrawide = (3440, 1440);
         let frame = offscreen_draw(&device, &queue, ultrawide)(&dots, 0.0);
         assert_dawn_frame(&frame, ultrawide);
-        write_dawn_preview(Path::new(&path), &frame, ultrawide, None);
+        write_preview(Path::new(&path), &frame, ultrawide, None);
     }
 }

@@ -336,7 +336,7 @@ impl PreferencesPanel {
             return false;
         };
         let pending = self.pending.take();
-        let plan = self.reads.settled(!reply.error);
+        let plan = self.reads.settled();
         let saved_display = !reply.error && confirmed_display_write(&reply.operation, pending.as_ref(), self.flight_epoch, self.scope.epoch);
         if (reply.current || saved_display)
             && (plan
@@ -449,7 +449,7 @@ impl PreferencesPanel {
             .is_some_and(|p| self.state.can_dispatch(p));
         self.pending = None;
         self.state.rejected(ticket);
-        if self.reads.settled(false) && current {
+        if self.reads.settled() && current {
             self.error = Some("请求未进入传输，编辑已保留。");
         }
         self.pump(cx);
@@ -460,7 +460,7 @@ impl PreferencesPanel {
         self.state.owner_closed(epoch);
         if self.pending.is_some() && self.flight_epoch == epoch {
             self.pending = None;
-            self.reads.settled(false);
+            self.reads.settled();
         }
         if self.scope.epoch == epoch {
             self.scope.active = false;

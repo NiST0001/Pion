@@ -56,7 +56,8 @@ fn paint(frame: Frame, preview: bool, bounds: Bounds<Pixels>, window: &mut Windo
     let cx = (f32::from(centre.x) * scale).round() / scale;
     let cy = (f32::from(centre.y) * scale).round() / scale;
     window.paint_layer(bounds, |window| {
-        motion::draw(frame, |dot| {
+        let half = [bounds.size.width, bounds.size.height].map(|s| f64::from(s.as_f32() * 0.5 / cell));
+        motion::draw(frame, half, |dot| {
             let x = cx + dot.x as f32 * cell;
             let y = cy + dot.y as f32 * cell;
             if let Some((color, radius, power, shift)) = dot.glow {

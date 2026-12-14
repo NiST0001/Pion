@@ -67,8 +67,10 @@ export interface NativeHistoryPageResponse {
    * verified toolResult rows may carry `_pionFileChange` (NativeCapturedFileChange).
    * The private Agent pipe may also serialize `_pionUserImages` (NativeUserImages)
    * on verified, currently selected user rows. It never carries original bytes.
+   * Ordinary toolCall parts can include `_pionToolInput` (NativeToolInput).
    * Verified ordinary toolResult messages may also carry exact `toolName` and
-   * `_pionToolSummary` (NativeToolSummary). Their content shell carries no output.
+   * `_pionToolSummary` (NativeToolSummary). On disclosure or full transfer the
+   * verified text travels in `_pionToolOutput`, outside the empty content shell.
    * Selected toolResult rows may carry `_pionToolImages` (NativeToolImages)
    * outside that shell, sharing the derived-image budget with user rows.
    */

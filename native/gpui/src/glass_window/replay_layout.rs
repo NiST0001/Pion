@@ -97,31 +97,43 @@ pub(super) fn single_popup<const N: usize>(patches: [Option<ChatGlassSurface>; N
 /// The tooltip still sits above the panel optically and is painted last.
 #[derive(Clone, Default)]
 pub(super) struct DeferredGlass {
+    pub requests: crate::composer_view::RequestGlass,
     pub menu: OverlayGlass,
+    pub menu_pose: Rc<std::cell::Cell<GlassPose>>,
     pub tooltip: OverlayGlass,
     closing: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl DeferredGlass {
     pub fn clear(&self) {
+        self.requests.face.set(None);
+        self.requests.close.set(None);
         self.menu.set(None);
         self.tooltip.set(None);
         self.closing.set(None);
     }
 
-    pub fn owner<const N: usize>(&self, popups: [Option<ChatGlassSurface>; N]) -> Option<ChatGlassSurface> {
-        self.menu.get().or_else(|| single_popup(popups)).or_else(|| self.tooltip.get())
+    pub fn owner(&self, popups: [Option<ChatGlassSurface>; 5]) -> Option<ChatGlassSurface> {
+        // Requests take priority over the small return button, but yield
+        // to a real menu, preview or dialog painted over the conversation.
+        self.menu.get().or_else(|| {
+            if let [None, None, None, None, bottom] = popups {
+                self.requests.face.get().or(bottom)
+            } else { single_popup(popups) }
+        }).or_else(|| self.tooltip.get())
     }
 
-    pub fn layer(&self, corner: f32, menu: bool) -> impl IntoElement + use<> {
-        let face = if menu { self.menu.clone() } else { self.tooltip.clone() };
+    pub fn layer(&self, corner: f32, menu: Option<GlassPose>) -> impl IntoElement + use<> {
+        let face = if menu.is_some() { self.menu.clone() } else { self.tooltip.clone() };
+        let pose = self.menu_pose.clone();
         let stack = self.clone();
         canvas(move |bounds, window, _| {
+            if let Some(material) = menu { pose.set(material); }
             face.set(crate::chat_view::measure_local_glass(bounds, window, |w, h| corner.min(w.min(h) * 0.5)));
         }, move |_, _, window, _| {
             if let Some(bounds) = stack.closing.take() {
                 gpui_wgpu::paint_foreground_glass_barrier(window, bounds, true);
-            } else if !menu && let Some(bounds) = stack.tooltip.get().and_then(popup_replay_bounds) {
+            } else if menu.is_none() && let Some(bounds) = stack.tooltip.get().and_then(popup_replay_bounds) {
                 gpui_wgpu::paint_tooltip_cover(window, bounds);
             }
         }).absolute().inset_0().size_full()
@@ -129,15 +141,15 @@ impl DeferredGlass {
 }
 
 pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Option<ChatGlassSurface>; 5],
-    deferred: &DeferredGlass) -> [(Option<ChatGlassSurface>, f32); 8] {
+    deferred: &DeferredGlass) -> [(Option<ChatGlassSurface>, f32); 9] {
     let [project, media, menu, preview, bottom] = popups;
     let mut faces = [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62), (bottom, 0.62),
-        (deferred.menu.get(), 0.62), (deferred.tooltip.get(), 0.68)];
+        (deferred.requests.face.get(), 0.62), (deferred.menu.get(), 0.62), (deferred.tooltip.get(), 0.68)];
     // The renderer takes the last descriptor as replay owner. Z, not packing
     // order, still puts the tooltip above the menu and its raised controls.
-    if deferred.tooltip.get().is_some() && let Some(owner) = deferred.owner(popups)
+    if (deferred.tooltip.get().is_some() || deferred.requests.face.get().is_some()) && let Some(owner) = deferred.owner(popups)
         && let Some(index) = faces[1..].iter().position(|(face, _)| *face == Some(owner)) {
-        faces.swap(index + 1, 7);
+        faces.swap(index + 1, 8);
     }
     faces
 }
@@ -225,17 +237,19 @@ fn topbar_replay_bounds(bar: &TopbarShared) -> Option<Bounds<Pixels>> {
     (t < edge && l < r && t < b).then(|| Bounds::new(gpui::point(l, t), size(r - l, b - t)))
 }
 
-pub(super) fn popup_replay_barrier<const N: usize>(glasses: [&OverlayGlass; N], deferred: &DeferredGlass,
-    bar: TopbarState, end: bool) -> impl IntoElement + use<N> {
+pub(super) fn popup_replay_barrier(glasses: [&OverlayGlass; 5], deferred: &DeferredGlass,
+    bar: TopbarState, end: bool) -> impl IntoElement + use<> {
     let glasses = glasses.map(Rc::clone);
     let deferred = deferred.clone();
     canvas(|_, _, _| (), move |_, _, window, _| {
         let popups = glasses.each_ref().map(|glass| glass.get());
-        let late = deferred.menu.get().is_some() || (single_popup(popups).is_none() && deferred.tooltip.get().is_some());
-        if late && end { return; }
         let owner = deferred.owner(popups);
         if let Some(bounds) = owner.and_then(popup_replay_bounds) {
-            let bounds = topbar_replay_bounds(&bar.borrow()).map_or(bounds, |crop| bounds.union(&crop));
+            let inline = deferred.requests.face.get() == owner && deferred.menu.get().is_none();
+            let late = deferred.menu.get().is_some() || (!inline && single_popup(popups).is_none() && deferred.tooltip.get().is_some());
+            if (inline || late) && end { return; }
+            let bounds = if inline { bounds } else { topbar_replay_bounds(&bar.borrow()).map_or(bounds, |crop| bounds.union(&crop)) };
+            if inline { deferred.requests.close.set(Some(bounds)); }
             if late { deferred.closing.set(Some(bounds)); }
             gpui_wgpu::paint_foreground_glass_barrier(window, bounds, end);
         }
@@ -309,7 +323,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let tip = self.0.clone();
                 gpui_base::Tooltip::new("tip").relative().w(px(132.)).h(px(38.))
-                    .child(tip.layer(11., false))
+                    .child(tip.layer(11., None))
                     .child(canvas(|_, _, _| (), move |_, _, _, _| {
                         assert!(tip.closing.get().is_none(), "tooltip label must stay sharp");
                     }).size_full())
@@ -325,9 +339,10 @@ mod tests {
                 let show = self.show;
                 let menu = self.menu;
                 let stack = tip.clone();
+                let empty = OverlayGlass::default();
                 div().relative().size_full()
-                    .child(popup_replay_barrier([&self.dialog], &tip, bar.clone(), false))
-                    .child(popup_replay_barrier([&self.dialog], &tip, bar, true))
+                    .child(popup_replay_barrier([&self.dialog, &empty, &empty, &empty, &empty], &tip, bar.clone(), false))
+                    .child(popup_replay_barrier([&self.dialog, &empty, &empty, &empty, &empty], &tip, bar, true))
                     .child(canvas(move |_, window, _| {
                         if show {
                             window.set_tooltip(AnyTooltip { view: view.clone().into(),
@@ -339,7 +354,7 @@ mod tests {
                     }).size_full())
                     .when(menu, |d| d.child(gpui::deferred(gpui::anchored()
                         .position(point(px(30.), px(40.))).snap_to_window().child(div().relative().w(px(192.)).h(px(52.))
-                        .child(stack.layer(16., true))
+                        .child(stack.layer(16., Some(GlassPose::default().context_menu())))
                         .child(canvas(|_, _, _| (), move |_, _, _, _| {
                             assert!(stack.closing.get().is_none(), "menu closes replay before its label");
                         }).size_full())))))
@@ -387,6 +402,24 @@ mod tests {
             }).unwrap();
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
+    }
+
+    #[test]
+    fn request_layer_yields_to_real_dialogs_and_keeps_its_ink_under_a_tooltip() {
+        let stack = DeferredGlass::default();
+        let face = |y| ChatGlassSurface { surface: GlassSurface {
+            x: 160., y, width: 580., height: 260., corner_radius: 18., viewport_width: 900., viewport_height: 680.,
+        }, clip: [0., 91., 900., 620.] };
+        let request = face(240.);
+        stack.requests.face.set(Some(request));
+        stack.tooltip.set(Some(face(210.)));
+        let overlays = [None, None, None, None, Some(face(130.))];
+        assert_eq!(stack.owner(overlays), Some(request));
+        let (normal, _) = layout_foreground(&[], 0, foreground_faces(None, overlays, &stack));
+        assert_eq!(normal.last(), Some((request, 0.62, false)));
+        assert_eq!(stack.owner([Some(face(100.)), None, None, None, None]), Some(face(100.)));
+        stack.clear();
+        assert!(stack.requests.face.get().is_none());
     }
 
     #[test]

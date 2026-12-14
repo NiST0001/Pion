@@ -130,7 +130,8 @@ fn upward_topbar_segment_shares_corner_standoff_and_measured_lip_with_direct_sou
     assert!(compact(include_str!("shaders/lens_screen.wgsl")).contains("letmount=lens_mounted_light(ui_lights[id]);"));
     let core = compact(include_str!("shaders/lens_core.wgsl"));
     assert!(core.contains("letmount=lens_mounted_light(ui_lights[i]);"));
-    assert!(core.contains("vec2f(margin)+mount_reach"));
+    assert!(core.contains("lens_span_misses("));
+    assert!(mount.contains("vec2f(margin)+mount_reach"));
     // No extra ABI lane or second source: the existing quarter-kind preserves
     // upward direction, profile, power and clipping through the shared mount.
     let light = UiLight::graded_segment(9044, [140., 90.], [188., 90.], [1280., 720.],

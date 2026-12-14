@@ -39,6 +39,28 @@ fn pointer_projects_the_control_and_retires_back_to_the_exact_footprint() {
 }
 
 #[test]
+fn panel_carries_actions_and_their_scroll_clip_on_the_same_plane() {
+    let mut plate = face(200., 360.);
+    plate.surface.y = 120.;
+    let mut button = face(218., 40.);
+    button.surface.width = 324.;
+    button.surface.y = 450.;
+    button.clip = [200., 120., 560., 480.];
+    for point in [point(px(200.), px(120.)), point(px(540.), px(468.))] {
+        let (target, pose) = project(plate, point, 1., false);
+        let mount = PanelProjection { source: face_bounds(plate), target: face_bounds(target), pose };
+        let action = mount.mount(button);
+        let projected = face_bounds(action);
+        let rx = (projected.left() - mount.target.left()) / mount.target.size.width;
+        let ry = (projected.top() - mount.target.top()) / mount.target.size.height;
+        assert!((rx - 18. / 360.).abs() < 0.00001 && (ry - 330. / 360.).abs() < 0.00001);
+        assert_eq!(action.clip[3], f32::from(mount.target.bottom()));
+        assert!(projected.bottom() > mount.target.bottom());
+        assert_ne!(pose.selection_card(), pose.context_menu());
+    }
+}
+
+#[test]
 fn setting_row_keeps_projected_labels_inset_even_when_scrolled() {
     let mut row = face(20., 40.);
     row.surface.y = 20.;
@@ -99,14 +121,11 @@ fn over_capacity_fallback_keeps_parents_and_large_visible_layers_in_order() {
 }
 
 #[test]
-fn unread_strip_and_panel_keep_graphite_glass_at_rest() {
-    struct Footer(Frame);
-    impl Render for Footer {
+fn menu_hover_keeps_the_untinted_blur_above_the_popup() {
+    struct Menu(Frame);
+    impl Render for Menu {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-            collect(div().size_full().flex().flex_col()
-                .child(div().relative().w(px(300.)).h(px(240.)).child(sidebar_overlay(16., 0.)))
-                .child(div().relative().w(px(284.)).h(px(40.)).child(sidebar_overlay(20., 0.))),
-                self.0.clone(), true)
+            collect(div().relative().w(px(192.)).h(px(40.)).child(menu_item(12., 1.)), self.0.clone(), true)
         }
     }
     gpui_platform::headless().run(|cx| {
@@ -114,16 +133,14 @@ fn unread_strip_and_panel_keep_graphite_glass_at_rest() {
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(
             point(px(0.), px(0.)), size(px(420.), px(640.)),
         ))), ..Default::default() };
-        let win = cx.open_window(options, |_, cx| cx.new(|_| Footer(frame.clone()))).unwrap();
+        let win = cx.open_window(options, |_, cx| cx.new(|_| Menu(frame.clone()))).unwrap();
         AnyWindowHandle::from(win).update(cx, |_, window, cx| {
             window.draw(cx).clear(cx);
             let f = frame.borrow();
-            assert_eq!(f.surfaces.len(), 2);
-            assert_eq!(f.poses.len(), 2);
-            for (patch, level) in &f.surfaces {
-                assert_eq!(level.depth(), Some(0.54));
-                assert!(f.poses.contains(&(*patch, GlassPose::default().sidebar_overlay())));
-            }
+            let (face, pose) = f.poses[0];
+            assert_eq!(f.surfaces, [(face, SurfaceLevel::PopupRaised)]);
+            assert!(pose.lifted());
+            assert_eq!(pose, pose.context_menu());
         }).unwrap();
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });
@@ -144,7 +161,7 @@ impl Render for Conversation {
             &ChatGlassFrame::new(false), self.forced, false, gpui::WeakEntity::new_invalid(),
         ));
         let drawers = div().w_full().flex().gap_2().flex_none().children(self.drawers.iter().map(|panel|
-            div().w(px(260.)).child(CommandDrawer { panel: panel.clone(), interactive: false })));
+            div().w(px(260.)).child(CommandDrawer { panel: panel.clone(), interactive: false, viewport_height: 260. })));
         collect(div().size_full().flex().flex_col().children(history).child(drawers), self.frame.clone(), !self.forced)
     }
 }
@@ -170,7 +187,7 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
                     }), cx);
                     if thinking {
                         panel.set_thinking_scale(Some(ThinkingScale { token: 1, snapshot: "fixture".into(),
-                            levels: vec![(0, "Low".into()), (1, "High".into())], current: Some(0), desired: None,
+                            levels: vec![(0, "Low".into()), (1, "High".into())], current: Some(0), desired: None, confirmed: None,
                         }), cx);
                     }
                 });
@@ -199,7 +216,7 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
             assert!(radii(SurfaceLevel::TranscriptRaised).is_empty(), "cold loading has no history glass");
             assert!(frame.borrow().lights.is_empty());
             frame.borrow_mut().lighting = true;
-            assert_eq!(radii(SurfaceLevel::Raised), [10., 10.]);
+            assert_eq!(radii(SurfaceLevel::Raised), [0., 10., 10.]);
             view.update(cx, |fixture, cx| {
                 fixture.chat.set_backend_chat(false, "fixture", vec![BackendRow {
                     render_key: Some(1), sdk_id: Some("assistant".into()), latest_page: true, user: false,
@@ -210,10 +227,9 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
             });
             draw(window, cx);
             assert_eq!(radii(SurfaceLevel::TranscriptRaised), [4., 8.], "inline registration and real Markdown block");
-            assert_eq!(radii(SurfaceLevel::Raised), [10., 10.], "actual model card and thinking slider");
-            assert_eq!(frame.borrow().lights.len(), 1);
-            assert!(frame.borrow().lights[0].power >= 0.65);
-            assert!(matches!(frame.borrow().lights[0].shape, pion_raytrace_lab::ui_material::UiLightShape::Disc { radius: 6. }));
+            assert_eq!(radii(SurfaceLevel::Raised), [0., 10., 10.], "model, thinking plate and star inlay");
+            assert!(frame.borrow().poses.iter().any(|(_, pose)| *pose == GlassPose::STAR));
+            assert!(frame.borrow().lights.is_empty(), "passive drawers retain the glass, not live emitters");
 
             for (show_transcript, forced) in [(false, false), (true, true), (true, false)] {
                 view.update(cx, |fixture, cx| {
@@ -223,9 +239,9 @@ fn real_history_code_is_scoped_but_model_and_thinking_keep_ordinary_raised() {
                     cx.notify();
                 });
                 draw(window, cx);
-                assert_eq!(frame.borrow().lights.len(), usize::from(!forced));
+                assert!(frame.borrow().lights.is_empty());
                 assert_eq!(radii(SurfaceLevel::TranscriptRaised).as_slice(), if show_transcript && !forced { &[4., 8.][..] } else { &[] });
-                assert_eq!(radii(SurfaceLevel::Raised).as_slice(), if !forced { &[10., 10.][..] } else { &[] });
+                assert_eq!(radii(SurfaceLevel::Raised).as_slice(), if !forced { &[0., 10., 10.][..] } else { &[] });
             }
         }).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
@@ -276,6 +292,69 @@ impl Render for Probe {
                 move |_, window, _| *seen.current.borrow_mut() = current(window)
             }, |_, _, _, _| {}).absolute().inset_0().size_full()), self.frame.clone(), self.enabled)
     }
+}
+
+#[test]
+fn shared_picker_keeps_a_fixed_plate_and_mounts_only_visible_deferred_options() {
+    use crate::p4_models::panel_style::{PanelPicker, PickerChoice, PickerView};
+    use gpui::{FocusHandle, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    #[derive(Default)]
+    struct Plate(Cell<Option<Bounds<Pixels>>>);
+    impl gpui::Global for Plate {}
+    struct Picker(PanelPicker<()>, FocusHandle);
+    impl Render for Picker {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.0.render(PickerView {
+                kind: (), id: "month", title: "UTC 月账期".into(), enabled: true, focus: &self.1,
+                choices: (1..=30).map(|n| PickerChoice { label: format!("2026-{n:02}"), value: n }).collect(),
+                palette: Default::default(), group: |_| None,
+            }, |p| Some(&mut p.0), |_| {}, |p, _, cx| { p.0.retire(); cx.notify(); }, window, cx)
+        }
+    }
+    struct Host(Entity<Picker>, Frame);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            collect(div().size_full().child(self.0.clone()), self.1.clone(), true)
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        install(cx);
+        cx.set_global(Plate::default());
+        cx.global_mut::<PanelGlass>().picker = |window, _, _| Some(picker_glass(window, canvas(
+            |bounds, _, cx| cx.global::<Plate>().0.set(Some(bounds)), |_, _, _, _| {},
+        ).absolute().inset_0().size_full().into_any_element()));
+        let frame = Frame::default();
+        let win = cx.open_window(WindowOptions::default(), |window, cx| {
+            let picker = cx.new(|cx| Picker(Default::default(), cx.focus_handle()));
+            let host = cx.new(|_| Host(picker, frame.clone()));
+            cx.new(|cx| gpui_base::Root::new(host, window, cx))
+        }).unwrap();
+        AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+            let click = |position, window: &mut Window, cx: &mut App| {
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            };
+            click(point(px(16.), px(15.)), window, cx);
+            let plate = cx.global::<Plate>().0.take().expect("picker popup");
+            let first = {
+                let f = frame.borrow();
+                let rows: Vec<_> = f.surfaces.iter().filter(|(_, l)| *l == SurfaceLevel::PopupRaised).collect();
+                assert!((2..=7).contains(&rows.len()), "{rows:?}");
+                assert!(rows.iter().all(|(row, _)| plate.contains(&face_bounds(*row).center())));
+                assert!(f.poses.iter().all(|(_, p)| *p == GlassPose::default().selection_card()));
+                face_bounds(rows[0].0).center()
+            };
+            click(first, window, cx);
+            assert!(cx.global::<Plate>().0.get().is_none());
+            assert!(frame.borrow().surfaces.iter().all(|(_, l)| *l != SurfaceLevel::PopupRaised));
+        }).unwrap();
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
 }
 
 #[test]

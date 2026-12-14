@@ -13,8 +13,11 @@ pub fn project_label(source: Bounds<Pixels>, target: Bounds<Pixels>) {
 
 /// Canvas icons bypass glyph batching. Use the same logical transform before
 /// emitting their paths, quads and lights, keeping the original hit box.
-pub fn projected_icon(mut bounds: Bounds<Pixels>) -> Bounds<Pixels> {
-    let Some((source, target)) = FACE.get() else { return bounds; };
+pub fn projected_icon(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    FACE.get().map_or(bounds, |(source, target)| project_bounds(bounds, source, target))
+}
+
+pub fn project_bounds(mut bounds: Bounds<Pixels>, source: Bounds<Pixels>, target: Bounds<Pixels>) -> Bounds<Pixels> {
     let sx = target.size.width / source.size.width;
     let sy = target.size.height / source.size.height;
     bounds.origin.x = target.left() + (bounds.left() - source.left()) * sx;
@@ -63,10 +66,17 @@ impl Projected<gpui_base::Button> {
 
 impl<E: IntoElement> IntoElement for Projected<E> {
     type Element = LabelScope;
-    fn into_element(self) -> LabelScope { LabelScope(self.0.into_any_element()) }
+    fn into_element(self) -> LabelScope { LabelScope(self.0.into_any_element(), false) }
 }
 
-pub struct LabelScope(AnyElement);
+impl<E: IntoElement> Projected<E> {
+    /// Include colour sprites and their local clips in the same measured projection.
+    pub fn with_images(self) -> impl IntoElement {
+        LabelScope(self.0.into_any_element(), true)
+    }
+}
+
+pub struct LabelScope(AnyElement, bool);
 impl IntoElement for LabelScope {
     type Element = Self;
     fn into_element(self) -> Self { self }
@@ -90,7 +100,12 @@ impl Element for LabelScope {
         _: Bounds<Pixels>, _: &mut (), projected: &mut Option<Projection>, window: &mut Window, cx: &mut App) {
         let parent = FACE.replace(*projected);
         if let Some((source, target)) = *projected {
-            gpui_wgpu::paint_projected_text(window, source, target, |window| self.0.paint(window, cx));
+            let draw = |window: &mut Window| self.0.paint(window, cx);
+            if self.1 {
+                gpui_wgpu::paint_projected_panel(window, source, target, draw);
+            } else {
+                gpui_wgpu::paint_projected_text(window, source, target, draw);
+            }
         } else {
             self.0.paint(window, cx);
         }

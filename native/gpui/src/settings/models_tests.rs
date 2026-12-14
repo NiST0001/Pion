@@ -23,6 +23,7 @@ fn click_filtered_card(page: ModelsPage) {
         gpui_base::init(cx);
         cx.set_global(Cards::default());
         cx.set_global(panel_style::PanelGlass {
+            picker: |_, _, _| None,
             regular: |_, _| div().absolute().inset_0().into_any_element(),
             menu: |_, _, _| None,
             menu_item: |_, _| unreachable!(),
@@ -144,7 +145,7 @@ fn fixture() -> Snapshot {
         "catalogAvailability":"unavailable","providersAvailability":"unavailable","subagentModelsAvailability":"available",
         "pagination":{"snapshotId":"owned-page","provider":null,"providerOffset":0,"providerTotal":0,"modelOffset":4,
             "modelTotal":5,"catalogModelTotal":0,"runtimeModelTotal":5,"subagentModelTotal":0,"pageSize":2},
-        "thinkingLevels":LEVELS,"selected":{"provider":"exact-provider","id":"family/model","transport":"exact-api"},"thinking":"max",
+        "thinkingLevels":THINKING_LEVELS,"selected":{"provider":"exact-provider","id":"family/model","transport":"exact-api"},"thinking":"max",
         "subagents":{"maxParallel":3,"timeoutMinutes":10,"maxTurns":24,"maxResultChars":16000},"subagentModels":[]
     })).unwrap()
 }

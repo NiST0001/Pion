@@ -165,7 +165,8 @@ fn closed_tool_turn_is_shared_across_seams_and_duplicate_ids_stay_ambiguous() {
         cache.project(page.cursor, "v".into()).unwrap().0
     };
     let call = |id| json!({"type":"message","id":id,"message":{"role":"assistant",
-        "content":[{"type":"toolCall","name":"edit","id":"c"}]}});
+        "content":[{"type":"toolCall","name":"edit","id":"c",
+            "_pionToolInput":{"version":1,"path":"foo","parameters":"替换项 2"}}]}});
     let user = |id| json!({"type":"message","id":id,"message":{"role":"user"}});
     let left = supply(&mut cache, 1, &[user("u"), call("a")]);
     assert_eq!(left.tool_calls[0].result_entry_id, None);
@@ -174,6 +175,8 @@ fn closed_tool_turn_is_shared_across_seams_and_duplicate_ids_stay_ambiguous() {
         "_pionFileChange":{"version":1,"userEntryId":"u","path":"foo","kind":"edit",
             "additions":1,"deletions":0,"diff":"+line","omittedLines":0}}}), user("next")]);
     assert_eq!(joined.tool_calls[0].result_entry_id.as_deref(), Some("r"));
+    assert_eq!(joined.tool_calls[0].path.as_deref(), Some("foo"));
+    assert_eq!(joined.tool_calls[0].parameters.as_deref(), Some("替换项 2"));
     assert!(joined.turn_file_changes[0].closed_by_user);
     let closed = cache.turns[&1].clone();
     let older = supply(&mut cache, 0, &[user("prior")]);

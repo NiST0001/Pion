@@ -1,10 +1,10 @@
+import { objectRecord as record } from './object-record'
 import type { ImageContent } from '../../../shared/types'
 import { IMAGE_GENERATION_TOOL_NAME, generatedImageModelInfo } from '../../../shared/image-generation'
 import type { NativeToolImages } from '../../../shared/desktop-protocol/native-tool-images'
 import { isNativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
 import type { HistoryToolLink } from './history-file-changes'
 
-const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const privateKey = /^(?:_?pion.*(?:source|receipt|private)|source|private|parentToolCallId|widgetKey|widgetLines)$/i
 const privateRecord = (value: Record<string, unknown>) => Object.keys(value).some(key => privateKey.test(key))
 

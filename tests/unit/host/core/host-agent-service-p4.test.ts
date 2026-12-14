@@ -1,5 +1,6 @@
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { RpcClient } from '@earendil-works/pi-coding-agent'
@@ -240,6 +241,24 @@ it.each(['A→B→A', 'view epoch', 'view ABA', 'client'] as const)('rejects a l
     if (change !== 'A→B→A') await read()
     expect(h.client.getAvailableModels).toHaveBeenCalledTimes(2)
   } finally { receipt.resolve(); await h.close() }
+})
+
+it('forwards the saved period and collection time when another usage writer is active', async () => {
+  const { paths, service } = await open()
+  const path = join(paths.userData, 'pion-usage-ledger.json')
+  const collectedAt = Date.parse('2026-06-01T10:00:00Z')
+  try {
+    await mkdir(paths.userData, { recursive: true })
+    await writeFile(path, JSON.stringify({ data: { version: 1, revision: 7, collectedAt, sessions: [] } }))
+    const writer = new DatabaseSync(path + '.lock')
+    try {
+      writer.exec('BEGIN IMMEDIATE')
+      await expect(service.request(wire({ domain: 'usage', operation: 'overview', target: null,
+        args: { month: '2026-06' }, intentRevision: 1 }))).resolves.toMatchObject({
+        payload: { scope: 'global', overview: { revision: 7, collectedAt, period: { month: '2026-06' }, warnings: ['ledger-locked'] } }
+      })
+    } finally { writer.close() }
+  } finally { await service.shutdown() }
 })
 
 it.each([true, false])('applies the persisted interactive background preference %s after successful startup', async enabled => {

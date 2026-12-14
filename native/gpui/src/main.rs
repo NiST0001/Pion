@@ -70,7 +70,7 @@ mod p4_sessions;
 #[path = "settings/panel_controls.rs"]
 mod workbench_controls;
 #[cfg(target_os = "linux")]
-use pion_native_dev::{business_wire, p4_capabilities, p4_git, p4_models, p4_tasks, p4_usage, theme};
+use pion_native_dev::{agent_wire, business_wire, p4_capabilities, p4_git, p4_models, p4_tasks, p4_usage, theme};
 #[cfg(target_os = "linux")]
 mod backend_favorites;
 #[cfg(target_os = "linux")]

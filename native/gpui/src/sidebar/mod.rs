@@ -41,6 +41,7 @@ pub struct SidebarShared {
     pub(crate) pending_jump: Option<pending_navigation::PendingJump>,
     /// Explicit shell/picker gate; the Dialog's own focus trap is allowed.
     pub project_dialog_blocked: bool,
+    pub archive_open: bool,
     pub section: usize,
     pub(crate) settings_business: bool,
     pub(crate) settings_section_request: Option<usize>,
@@ -816,7 +817,7 @@ impl Render for SidebarView {
         let forced = self.forced_colors;
         let layout = FooterLayout::new(height);
         let reveal = self.pending.reveal(self.now, layout.footer_top());
-        let pending = self.render_pending(layout, width, height, reveal, cx);
+        let pending = self.render_pending(layout, width, height, reveal, window, cx);
         // Only the tail scrolls out of the way. The viewport continues behind the footer.
         let session_bottom = if pending.is_some() { height } else { layout.content_bottom };
         let tail = if pending.is_some() { height - layout.footer_top() + reveal } else { 0. };
@@ -864,7 +865,7 @@ impl Render for SidebarView {
             if let Some(group) = group {
                 choices = choices.child(div().relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
                     .w_full().flex_shrink_0().pt(px(if visible_index == 0 { 4. } else { 18. })).pb(px(6.)).pl(px(14.))
-                    .text_size(px(14.)).font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(17.)).font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(if forced { 0xffffff } else { 0xc6baac }))
                     .opacity(pose.opacity).child(group));
             }
@@ -875,8 +876,8 @@ impl Render for SidebarView {
             let id: gpui::ElementId = if searching { format!("settings-hit-{visible_index}-{title}").into() }
                 else { ("settings-section", index).into() };
             let button = Button::new(id.clone()).relative().left(px(pose.offset[0])).top(px(pose.offset[1]))
-                .w_full().min_w(px(0.)).h(px(42.)).flex_shrink_0().px(px(14.)).rounded(px(11.))
-                .border_0().justify_start().text_size(px(17.)).text_color(ink)
+                .w_full().min_w(px(0.)).h(px(46.)).flex_shrink_0().px(px(14.)).rounded(px(11.))
+                .border_0().justify_start().text_size(px(20.)).text_color(ink)
                 .opacity(pose.opacity).whitespace_nowrap()
                 .when(selected, |b| b.font_weight(gpui::FontWeight::SEMIBOLD))
                 .disabled(!enabled).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)));
@@ -903,9 +904,23 @@ impl Render for SidebarView {
                 .child(self.settings_scroll.vertical_viewport("sidebar-settings-scroll", !self.running)
                     .flex_1().min_h_0().w_full().child(choices))
         });
+        // Only the scrolling list belongs to the unread glass. The trigger,
+        // expanded rows and their labels are sharp foreground on both faces.
+        let replay = self.oneiron && !forced && pending.is_some() && session.is_some();
+        let marker = |end| {
+            let shared = self.shared.clone();
+            canvas(|_, _, _| (), move |_, _, window, _| {
+                if let Some(bounds) = shared.borrow().footer_cover {
+                    gpui_wgpu::paint_sidebar_glass_barrier(window, bounds.dilate(px(8.)), end);
+                }
+            }).absolute().inset_0().size_full()
+        };
         root.track_focus(&self.focus).tab_stop(false).relative().w(px(width)).h_full().flex_shrink_0().overflow_hidden()
             .child(row_prepaint)
-            .children(session).children(settings)
+            .children(replay.then(|| marker(false)))
+            .children(session)
+            .children(replay.then(|| marker(true)))
+            .children(settings)
             .child(drag)
             .children(pending)
     }

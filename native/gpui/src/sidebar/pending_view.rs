@@ -1,13 +1,20 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, ScrollHandle, Stateful, Window, div, prelude::*, px, rgb};
 use gpui_base::Button;
 use pion_ui::{animation::ScalarTransition, sidebar::SidebarMode};
 
-use super::{FooterLayout, SidebarView, pending_navigation::PendingRow};
+use super::{FooterLayout, SidebarView, pending_navigation::PendingRow, session_marker::UNREAD_INK};
 use crate::controls::{SmoothScrollHandle, content_glass, primary_activation};
 
+#[derive(Default)]
+struct Markers {
+    routes: BTreeSet<String>,
+    paths: BTreeSet<String>,
+}
+
 pub(super) struct PendingView {
+    markers: BTreeMap<String, Markers>,
     rows: Vec<PendingRow>,
     open: bool,
     slide: ScalarTransition,
@@ -16,6 +23,7 @@ pub(super) struct PendingView {
     list: FocusHandle,
     scroll: SmoothScrollHandle,
     fades: BTreeMap<u64, ScalarTransition>,
+    hovering_list: bool,
     focus: BTreeMap<u64, FocusHandle>,
 }
 
@@ -25,28 +33,34 @@ impl PendingView {
     }
 
     pub(super) fn new(cx: &mut Context<SidebarView>) -> Self {
-        Self { rows: Vec::new(), open: false, slide: ScalarTransition::new(0.),
+        Self { markers: BTreeMap::new(), rows: Vec::new(), open: false, slide: ScalarTransition::new(0.),
             completed: SmoothScrollHandle::new(ScrollHandle::new()), trigger: cx.focus_handle(), list: cx.focus_handle(),
-            scroll: SmoothScrollHandle::new(ScrollHandle::new()), fades: BTreeMap::new(), focus: BTreeMap::new() }
+            scroll: SmoothScrollHandle::new(ScrollHandle::new()), fades: BTreeMap::new(), hovering_list: false, focus: BTreeMap::new() }
     }
 }
 
 impl SidebarView {
-    pub(crate) fn set_pending_rows(&mut self, rows: Vec<PendingRow>, _verified: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_pending_rows(&mut self, rows: Vec<PendingRow>, cx: &mut Context<Self>) {
         if self.pending.rows == rows { return; }
-        self.pending.fades.retain(|token, _| *token == 0
-            || rows.iter().any(|row| row.group.token == *token && row.jump.is_some() && row.unavailable.is_empty()));
-        self.pending.focus.retain(|token, _| rows.iter().any(|row| row.group.token == *token));
+        let mut tokens = BTreeMap::new();
+        self.pending.markers.clear();
         for row in &rows {
+            tokens.insert(row.group.token, row.jump.is_some() && row.unavailable.is_empty());
             self.pending.focus.entry(row.group.token).or_insert_with(|| cx.focus_handle());
+            let scope = &row.group.scope;
+            let markers = self.pending.markers.entry(scope.cwd.clone()).or_default();
+            if let Some(route) = &row.route { markers.routes.insert(route.clone()); }
+            else { markers.paths.insert(scope.path.clone()); }
         }
+        self.pending.fades.retain(|token, _| *token == 0 || tokens.get(token) == Some(&true));
+        self.pending.focus.retain(|token, _| tokens.contains_key(token));
         self.pending.rows = rows;
         cx.notify();
     }
 
     pub(super) fn has_pending_marker(&self, project: &str, route: &str, path: Option<&str>) -> bool {
-        self.pending.rows.iter().any(|row| row.group.scope.cwd == project &&
-            row.route.as_deref().map_or_else(|| path == Some(row.group.scope.path.as_str()), |key| key == route))
+        self.pending.markers.get(project).is_some_and(|m|
+            m.routes.contains(route) || path.is_some_and(|path| m.paths.contains(path)))
     }
 
     pub(super) fn archived_pending_count(&self) -> usize {
@@ -86,6 +100,10 @@ impl SidebarView {
 
     fn dismiss_pending(&mut self) {
         self.pending.open = false;
+        if self.pending.hovering_list {
+            self.pending.hovering_list = false;
+            self.pending.fades.remove(&0);
+        }
         self.pending.slide.retarget(self.now, 0., if self.reduced { 0. } else { 0.17 });
         self.pending.completed.cancel();
         self.pending.fades.retain(|key, _| *key == 0);
@@ -113,7 +131,14 @@ impl SidebarView {
         window.refresh();
     }
 
-    pub(super) fn render_pending(&mut self, layout: FooterLayout, width: f32, height: f32, reveal: f32, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn footer_hover(&mut self, list: bool, over: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !over && self.pending.hovering_list != list { return; }
+        self.pending.hovering_list = list && over;
+        self.pending_hover(0, over, window, cx);
+    }
+
+    pub(super) fn render_pending(&mut self, layout: FooterLayout, width: f32, height: f32, reveal: f32,
+        window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if !self.tree.is_backend() || self.motion.mode() != SidebarMode::Sessions || layout.footer_height < 22. { return None; }
         let count = self.pending.rows.len();
         let unread = self.unread.as_ref().map_or(0, |s| s.count);
@@ -134,10 +159,27 @@ impl SidebarView {
         let forced = self.forced_colors;
         let completed_keys = footer_list_visible(open, reveal).then(|| entries.clone().map(|(path, e)|
             self.unread_target(path, e.generation).map(|(key, _)| key)).collect::<Vec<_>>());
+        // Prepaint visits the trigger first. Both faces read the same pointer
+        // relative to the visible pair, while list items keep local feedback.
+        let extension = if completed_keys.is_some() { reveal + 6. } else { 0. };
+        let anchor = (extension > 0.).then(|| std::rc::Rc::new(std::cell::OnceCell::new()));
+        let footer_gain = self.pending.fades.get_mut(&0).map_or(0., |fade| fade.sample(now));
+        let surface = |radius, gain, paired: bool| {
+            let anchor = if paired { anchor.clone() } else { None };
+            content_glass::sidebar_overlay(window, radius, if self.reduced { 0. } else { gain }, move |bounds| {
+                let Some(anchor) = anchor else { return bounds; };
+                *anchor.get_or_init(|| {
+                    let mut area = bounds;
+                    area.origin.y -= px(extension);
+                    area.size.height += px(extension);
+                    area
+                })
+            })
+        };
         let mut visual = |key, button: Button, radius| {
-            let gain = self.pending.fades.get_mut(&key).map_or(0., |fade| fade.sample(now));
+            let gain = if key == 0 { footer_gain } else { self.pending.fades.get_mut(&key).map_or(0., |fade| fade.sample(now)) };
             if forced { button.bg(rgb(0).blend(rgb(0xffffff).opacity(gain * 0.25))) }
-            else { button.relative().child(content_glass::sidebar_overlay(radius, if self.reduced { 0. } else { gain }))
+            else { button.relative().child(surface(radius, gain, key == 0))
                 .when(self.reduced && gain > 0., |b| b.underline()) }
         };
         let ink = rgb(if self.forced_colors { 0xffffff } else { 0xe8f4f5 });
@@ -180,7 +222,7 @@ impl SidebarView {
             .child(div().id("pending-trigger-hit").absolute().left(px(super::session_list::project_left(width)))
                 .right(px(9.)).top(px(top)).block_mouse_except_scroll()
                 .h(px(layout.footer_height))
-                .when(!disabled, |d| d.on_hover(cx.listener(|this, over, window, cx| this.pending_hover(0, *over, window, cx)))
+                .when(!disabled, |d| d.on_hover(cx.listener(|this, over, window, cx| this.footer_hover(false, *over, window, cx)))
                     .on_mouse_move(cx.listener(|this, _, window, _| {
                         if !this.reduced && !this.forced_colors { window.refresh(); }
                     }))
@@ -195,7 +237,7 @@ impl SidebarView {
                     .track_focus(&self.pending.trigger).aria_expanded(open)
                     .accessibility_label(format!("{tip}，左键跳转，空消息时展开或收起，右键展开或收起消息"))
                     .text_size(px(14.)).text_color(ink).focus_visible(|s| s.border_2().border_color(rgb(0xffffff)))
-                    .child(div().flex_none().whitespace_nowrap().text_color(rgb(if forced { 0xffffff } else { 0xff873c })).child(format!("未读 {unread}")))
+                    .child(div().flex_none().whitespace_nowrap().text_color(rgb(if forced { 0xffffff } else { UNREAD_INK })).child(format!("未读 {unread}")))
                     .child(div().flex_1().min_w_0().truncate().child(preview))
                     .when(count > 0, |b| b.child(div().flex_none().whitespace_nowrap().text_color(rgb(if forced { 0xffffff } else { 0xff6760 })).child(format!("待 {count}"))))
                     .child(if open { "⌄" } else { "⌃" })
@@ -279,13 +321,15 @@ impl SidebarView {
                 .child(div().pl_2().text_size(px(14.)).text_color(rgb(if forced { 0xffffff } else { color })).child(title))
                 .child(rows);
             region = region.child(div().id("pending-list").absolute().bottom(px(height - top + 6.)).left(px(6.)).right(px(6.))
-                .h(px(reveal)).min_h_0().overflow_hidden().occlude()
+                .h(px(reveal)).min_h_0().when(reveal < full, |d| d.overflow_hidden()).occlude()
+                .on_hover(cx.listener(|this, over, window, cx| this.footer_hover(true, *over, window, cx)))
                 .track_focus(&self.pending.list).tab_stop(false)
                 .child(div().relative().w_full().h(px(full)).min_h_0().flex_none().flex().gap_1().p_2().rounded(px(16.))
                     .when(forced, |d| d.bg(rgb(0x000000)))
-                    .when(!forced, |d| d.child(content_glass::sidebar_overlay(16., 0.)))
-                    .child(column(format!("已完成 · {unread}"), 0xff873c, completed))
-                    .child(column(format!("待处理 · {count}"), 0xff6760, items))));
+                    .when(!forced, |d| d.child(surface(16., footer_gain, true)))
+                    .child(column(format!("已完成 · {unread}"), UNREAD_INK, completed))
+                    .child(column(format!("待处理 · {count}"), 0xff6760, items))
+                    .map(crate::p4_models::panel_style::Projected)));
         }
         Some(region)
     }
@@ -317,6 +361,70 @@ fn footer_row(title: &str, meta: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{FooterAction, footer_list_visible, footer_primary_action};
+
+    #[test]
+    fn unread_strip_and_panel_share_tilt_but_keep_their_hit_slots() {
+        use super::*;
+        use gpui::{Bounds, MouseMoveEvent, PlatformInput, WindowBounds, WindowOptions, point, size};
+        use content_glass::{Frame, SurfaceLevel, collect};
+        use pion_raytrace_lab::glass_surface::GlassPose;
+
+        struct Host(gpui::Entity<SidebarView>, Frame);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                collect(self.0.clone(), self.1.clone(), true)
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            let frame = Frame::default();
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(0.), px(0.)), size(px(1000.), px(800.)),
+            ))), ..Default::default() };
+            let handle = cx.open_window(options, |win, cx| {
+                let sidebar = cx.new(|cx| {
+                    let mut view = SidebarView::new(win, cx, Default::default(), false);
+                    view.start_in_sessions();
+                    view.set_shell_style(true, 0., cx);
+                    view.set_backend_sessions("/fixture", vec![("route".into(), "Session".into())]);
+                    view.pending.open = true;
+                    view.pending.slide = ScalarTransition::new(1.);
+                    view
+                });
+                cx.new(|_| Host(sidebar, frame.clone()))
+            }).unwrap();
+            let sidebar = handle.read(cx).unwrap().0.clone();
+            let slots = sidebar.read(cx).shared.borrow().footer_cover.unwrap();
+            let mut previous = None;
+            for (x, y, gain, reduced) in [(90., 770., 0., false), (90., 770., 1., false),
+                (300., 520., 1., false), (90., 770., 1., true)] {
+                sidebar.update(cx, |view, cx| {
+                    view.pending.fades.insert(0, ScalarTransition::new(gain));
+                    view.reduced = reduced;
+                    cx.notify();
+                });
+                cx.update_window(handle.into(), |_, window, cx| {
+                    window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(x), px(y)), ..Default::default()
+                    }), cx);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                }).unwrap();
+                assert_eq!(sidebar.read(cx).shared.borrow().footer_cover, Some(slots));
+                let f = frame.borrow();
+                let faces: Vec<_> = f.surfaces.iter().filter(|(_, layer)| *layer == SurfaceLevel::SidebarOverlay)
+                    .map(|(face, _)| f.poses.iter().find(|(p, _)| p == face).unwrap().1).collect();
+                assert_eq!(faces.len(), 2);
+                assert_eq!(faces[0], faces[1]);
+                if gain > 0. && !reduced {
+                    assert!(faces[0].lifted());
+                    assert_ne!(previous, Some(faces[0]));
+                    previous = Some(faces[0]);
+                } else { assert_eq!(faces[0], GlassPose::default().sidebar_overlay()); }
+            }
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 
     #[test]
     fn empty_footer_toggles_while_existing_targets_keep_navigation_priority() {

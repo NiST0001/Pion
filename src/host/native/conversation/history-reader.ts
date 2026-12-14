@@ -1,3 +1,4 @@
+import { objectRecord as record } from './object-record'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
@@ -9,6 +10,7 @@ import type { NativeP4PersistedTaskDisplay } from '../../../shared/desktop-proto
 import type { TurnTiming } from '../../../shared/conversation-timing'
 import { IMAGE_GENERATION_TOOL_NAME } from '../../../shared/image-generation'
 import { validateNativeHistoryParams } from '../../../shared/desktop-protocol/native-history'
+import { NATIVE_TOOL_INPUT } from '../../../shared/desktop-protocol/native-tool-summary'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
 import { historyLiveEvidence, scanHistoryLiveEvidence, type HistoryLiveIndex } from './history-live-evidence'
 import { HistoryPublication, historyPublications, scanHistoryFingerprints, scanHistoryPrefix, scopedHistoryGuards } from './history-transfer'
@@ -19,7 +21,7 @@ import { assistantErrorKind, historyAssistantErrors } from './assistant-error'
 import { historyImageField, type HistoryJpegEncoder } from './history-user-images'
 import type { HistoryAssistantImagePrivacy } from './history-tool-images'
 import { captureHistoryFileChange, markFileChangeHistoryPage, scanHistoryTools, type HistoryToolLink } from './history-file-changes'
-import { historyToolSummary, privateToolDisplay } from './tool-summary'
+import { historyToolInput, historyToolSummary, privateToolDisplay } from './tool-summary'
 import type {
   NativeHistoryIndexParams, NativeHistoryIndexResponse, NativeHistoryPageParams,
   NativeHistoryPageResponse, NativeHistoryResponses, NativeHistoryTarget
@@ -37,7 +39,6 @@ export class NativeHistoryReadError extends Error {
 const fail = (): never => { throw new NativeHistoryReadError() }
 // An ordinary append invalidates this attempt, not the connection's reader.
 class HistorySourceChanged extends NativeHistoryReadError {}
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const text = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
 const clock = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Number.isFinite(new Date(v).getTime())
 const stamp = (s: BigIntStats): string => [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(':')
@@ -118,8 +119,8 @@ function visible(entry: SessionEntry, timing?: TurnTiming | null, displaySummary
         }
       } else if (message.role === 'assistant' && part.type === 'toolCall') {
         if (!text(part.id) || !text(part.name) || (context && (privateToolDisplay(original) || privateToolDisplay(part)))) continue
-        // Actual SDK call identity only; arguments, details and images stay local.
-        parts.push({ type: 'toolCall', id: part.id, name: part.name })
+        const input = historyToolInput(original, part)
+        parts.push({ type: 'toolCall', id: part.id, name: part.name, ...(input && { [NATIVE_TOOL_INPUT]: input }) })
       }
     }
   } else return fail()

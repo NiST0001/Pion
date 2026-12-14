@@ -609,7 +609,7 @@ impl Render for PluginsPanel {
                 let installed = item.installed.filter(|_| badges);
                 let (badge, color) = origin(&item.source);
                 let mut row = panel_style::settings_card(&item.name, &item.description, self.palette, cx)
-                    .child(div().text_size(px(15.)).font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(div().text_size(px(17.)).font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(gpui::rgb(if self.palette == NativePalette::Contrast { 0xffffff } else { color })).child(badge))
                     .child(panel_style::settings_hint(&format!("{} · {}", item.r#type, item.source), self.palette))
                     .when_some(installed, |row, installed| row.child(if installed { "已安装" } else { "未安装" }));

@@ -16,7 +16,7 @@ pub fn valid_params(method:AgentMethod,p:&Value)->bool {
     }
     let keys:&[&str]=match method {AgentMethod::TextAppend=>&["target","id","sequence","text"],AgentMethod::TextRead|AgentMethod::TextFinish=>&["target","id","sequence"],AgentMethod::TextRelease=>&["target","id"],_=>return false};
     exact(p,keys)&&crate::agent_wire::conversation_target(&p["target"],true)&&p["id"].as_str().is_some_and(valid_id)
-        && (method==AgentMethod::TextRelease||p["sequence"].as_u64().is_some_and(|v|v<=9_007_199_254_740_991))
+        && (method==AgentMethod::TextRelease||p["sequence"].as_u64().is_some_and(|v|v<=crate::agent_wire::SAFE_INTEGER))
         && (method!=AgentMethod::TextAppend||p["text"].as_str().is_some_and(|s|!s.is_empty()))
 }
 pub fn original_admission(method:AgentMethod,p:&Value)->Result<(),&'static str> {

@@ -8,7 +8,7 @@ pub(crate) mod clipboard_image;
 #[cfg(test)]
 #[path = "receipts_tests.rs"]
 mod tests;
-const MAX_TICKET: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as MAX_TICKET;
 
 /// Rust-local one-shot adoption fence, never a server authorization or wire DTO.
 #[derive(Clone, Debug, PartialEq, Eq)]

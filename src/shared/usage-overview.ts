@@ -27,6 +27,7 @@ export interface UsageDayTotals {
 export type UsageOverviewWarning =
   | 'incomplete-history'
   | 'unresolved-lineage'
+  | 'ledger-locked'
   | 'collection-failed'
 
 /** Durable, deduplicated local ledger. Not a provider invoice or context usage. */
@@ -51,6 +52,10 @@ export interface UsageOverview {
     collectedSessions: number
     unavailableSessions: number
     unresolvedSessions: number
+    /** Previously unreadable sources absent from the latest scan. */
+    unverifiedSources?: number
+    discoveryIncomplete?: boolean
+    hasConflicts?: boolean
     /** Compatibility field; collection no longer has a configured capacity limit. */
     limitReached: false
   }

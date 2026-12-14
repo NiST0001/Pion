@@ -4,7 +4,7 @@
 
 旧 GPUI 背景 renderer、Slider 和 F12/gizmo 已退出。历史性能与验收收据保留于[背景记录](../../docs/gpui-ui-background-reset.md)，各自限定原快照。Ramp 收据限所属历史快照，本轮导向面与透明度已获纯库定向回归，宿主体积背景已有离线构件及所属 surface 截图收据，参考外观继续待验；最终目标依赖、许可和构件沿 G7 审查。
 
-主要接口：`color` 提供 sRGB/线性 RGB 与饱和度，`material` 提供纯材质计算，`ValueRange` 提供有限值约束；`ScalarRamp` 提供 2–8 个稳定 ID 节点、固定位置 0/1 且值可调的端点，以及内部节点增删和位置调整，支持 Linear、Smooth、Constant 插值，`from_parts` 验证持久化节点、稳定 ID、next_id 与插值；光追宿主复用场景原六条曲线及其稳定 ID；源扩散曲线已退休；`effects` 组合曲线、粒子、雾、光源及亮度数学；额外辉光 API 已退出，场景自发光源与受光雾保留。曲线使用共享 `Arc<CurveTrack>`，显式活动秒数驱动采样，`BezierSpline` 保留主形编辑数据。
+主要接口：`color` 提供 sRGB/线性 RGB 与饱和度，`material` 提供纯材质计算，`ValueRange` 提供有限值约束；`ScalarRamp` 提供 2–8 个稳定 ID 节点、固定位置 0/1 且值可调的端点，以及内部节点增删和位置调整，支持 Linear、Smooth、Constant 插值，`from_parts` 验证持久化节点、稳定 ID、next_id 与插值；光追宿主复用场景原六条曲线及其稳定 ID；源扩散曲线已退休；`effects` 组合曲线、粒子、雾、光源及亮度数学；`effects::motion::bump` 提供在指定半径平滑衰减至零的权重，供曲线和状态栏波形共用；额外辉光 API 已退出，场景自发光源与受光雾保留。曲线使用共享 `Arc<CurveTrack>`，显式活动秒数驱动采样，`BezierSpline` 保留主形编辑数据。
 
 `animation::Disclosure` 让各处折展共用同一显示进度，满程展开 135ms、收起 85ms，中途反向按剩余行程缩时。`animation` 另提供宿主时钟驱动的 `ScalarTransition` 与 `ButtonMotion`：悬浮轻放大/90° 旋转、平滑重定向和真实选择始末生成 `ButtonFrame`，附件按压与快击压扁已退出；选择期十字转至180°并保持，真实结束后归0，hover 不干扰选择姿态；`active` 指示宿主是否需要继续采样。时间以秒为单位，倒退或非有限时间沿上次值；减少动效与强制色彩通过采样参数显式传入。模块只计算数值，选择器与帧调度由宿主持有。
 

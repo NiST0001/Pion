@@ -582,7 +582,7 @@ impl GitPanel {
     pub(super) fn review_workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let s = self.status.as_ref()?;
         let muted = review_ink(self.palette, true);
-        let mut body = div().flex().flex_col().flex_none().gap(px(9.)).min_w_0();
+        let mut body = div().w_full().flex().flex_col().flex_grow(1.).flex_shrink_0().gap(px(9.)).min_w_0();
         let conflict = s.files.iter().any(|file| file.conflicted);
         let operation = s.operation.as_deref().filter(|op| *op != "none");
         let branch = match (s.branch.as_deref(), s.head.as_deref()) {
@@ -612,22 +612,25 @@ impl GitPanel {
         }
         let tree = self.review_tree(s, window, cx);
         let detail = self.review_detail(s, window, cx);
-        body = body.child(div().flex().flex_wrap().items_start().gap(px(8.)).min_w_0()
+        // Stretch both panes to the remaining height. Wrapped panes keep their own
+        // minimum reading area; the page handles overflow on short docks.
+        body = body.child(div().w_full().flex().flex_wrap().flex_grow(1.).flex_shrink_0().gap(px(8.)).min_w_0()
             .child(tree.w(px(218.)).max_w(fraction(1.)).flex_grow(1.))
             .children(detail.map(|detail| detail.w(px(320.)).max_w(fraction(1.)).flex_grow(3.))));
         let staged = s.files.iter().filter(|file| file.staged && !file.conflicted).count();
         if staged > 0 && s.mutations_enabled && !s.truncated {
-            body = body.child(stack().child(self.review_rule()).child(title(format!("提交 · {staged} 个暂存文件")))
-                .child(panel_style::input(&self.message, self.palette, cx))
-                .child(actions().child(self.review_button("review-propose-commit", "提交暂存区…", false, false,
-                    window, cx, |this, window, cx| this.review_proposal(window, cx, |this, cx| this.propose("commit", None, cx))))));
+            body = body.child(self.review_rule()).child(actions()
+                .child(title(format!("提交 · {staged} 个暂存文件")))
+                .child(panel_style::input(&self.message, self.palette, cx).w(px(220.)).max_w(fraction(1.)).flex_grow(1.))
+                .child(self.review_button("review-propose-commit", "提交暂存区…", false, false,
+                    window, cx, |this, window, cx| this.review_proposal(window, cx, |this, cx| this.propose("commit", None, cx)))));
         }
         Some(body)
     }
 
     fn review_tree(&self, s: &Status, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let muted = review_ink(self.palette, true);
-        let mut list = div().id("review-file-tree").flex().flex_col().min_w_0().max_h(px(310.))
+        let mut list = div().id("review-file-tree").flex().flex_col().min_w_0().h(px(120.)).flex_shrink_0().flex_grow(1.)
             .overflow_y_scroll().track_scroll(&self.review.tree_scroll);
         for group in Group::ALL {
             let mut files: Vec<_> = s.files.iter().filter(|file| group.includes(file)).collect();
@@ -860,7 +863,7 @@ impl GitPanel {
     fn review_diff(&self, s: &Status, d: &Diff, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let muted = review_ink(self.palette, true);
         let pick = self.review_selection_enabled(s, d);
-        let mut body = div().flex().flex_col().min_w_0().gap(px(5.));
+        let mut body = div().flex().flex_col().flex_grow(1.).min_w_0().gap(px(5.));
         if d.binary { return body.child("二进制文件 · 无文本预览"); }
         if d.truncated { body = body.child("差异预览已截断 · 预览只读"); }
         if d.lines.is_empty() {
@@ -884,8 +887,8 @@ impl GitPanel {
         } else if !d.truncated {
             body = body.child(div().text_color(muted).child("此差异仅供查看；整块和行操作未启用。"));
         }
-        // Only the viewport is capped. A wrapped change owns its entire measured height.
-        let mut list = div().id("review-diff-rows").w_full().flex_none().max_h(px(360.)).min_w_0().overflow_y_scroll()
+        // Size the viewport from the pane, independent of wrapped source line heights.
+        let mut list = div().id("review-diff-rows").w_full().h(px(144.)).flex_shrink_0().flex_grow(1.).min_w_0().overflow_y_scroll()
             .track_scroll(&self.review.diff_scroll).flex().flex_col().gap(px(1.));
         list = list.child(div().flex_none().text_color(muted).text_size(px(14.)).child("旧行 / 新行"));
         let largest = d.lines.iter().filter_map(|line| line.old_line.max(line.new_line)).max().unwrap_or(0);

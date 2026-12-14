@@ -181,12 +181,8 @@ import type {
   SessionCompletedListener,
   ToolPermissionRequestedListener
 } from './types'
-import {
-  addTokenUsage,
-  normalizeTokenUsage,
-  pathExists,
-  promptPreview
-} from './utils'
+import { pathExists, promptPreview } from './utils'
+import { trackRunEvent } from './agent-bridge/run-events'
 
 import { NATIVE_USER_APPEND_ENTRY, NATIVE_USER_APPEND_ENV, nativeUserAppendStart } from '../../host/native/conversation/history-live-evidence'
 
@@ -703,7 +699,8 @@ export class AgentBridge {
       autoOpenExternal: !this.host?.nativeProviderAuth,
       sourceObserver: () => this.nativeAuthObserver?.()
     })
-    this.runStore.onChanged((run) => {  this.scheduleRunTelemetry(run) })
+    if (this.host?.nativeScopedEvents === true) this.runStore.onInvalidated(() => this.scheduleRunTelemetry())
+    else this.runStore.onChanged(run => this.scheduleRunTelemetry(run))
   }
 
   configureQuestionSettings(store: QuestionSettingsStore): void {
@@ -1394,11 +1391,15 @@ export class AgentBridge {
       return this.nativeMetrics(backend, info.info.sessionId)
   }
 
-  private scheduleRunTelemetry(run: RunOperation): void {
-    this.pendingTelemetryPushes.set(run.id, run)
+  private scheduleRunTelemetry(run?: RunOperation): void {
+    if (run) this.pendingTelemetryPushes.set(run.id, run)
     if (this.telemetryPushTimer) return
     this.telemetryPushTimer = setTimeout(() => {
       this.telemetryPushTimer = null
+      if (this.host?.nativeScopedEvents === true) {
+        this.win?.webContents.send(RUN_TELEMETRY_CHANNEL)
+        return
+      }
       const update: RunTelemetryUpdate = { runs: [...this.pendingTelemetryPushes.values()] }
       this.pendingTelemetryPushes.clear()
       this.win?.webContents.send(RUN_TELEMETRY_CHANNEL, update)
@@ -2237,284 +2238,36 @@ export class AgentBridge {
     for (const id of ids) if (id) this.runStore.bindSession(id, path, sessionId)
   }
 
-  private trackNestedToolUsage(backend: BackendRecord, event: unknown, type: string, parentId: string): void {
-    if (this.backendPool.get(backend.key) !== backend) return
-    const tool = event as { toolCallId?: unknown; toolName?: unknown; isError?: unknown; result?: { usage?: unknown; isError?: unknown } }
-    if (typeof tool.toolCallId !== 'string' || !tool.toolCallId
-      || typeof tool.toolName !== 'string') return
-    const receipts = backend.nativeToolReceipts
-    if (!receipts) return
-    if (type === 'tool_execution_start') {
-      if (receipts.has(tool.toolCallId) || !this.prepareToolReceipt(backend, tool.toolCallId)) return
-      const parent = receipts.get(parentId)
-      const root = parent && receipts.get(parent.rootId)
-      if (!parent || !root || parent.state !== 'running' || root.state !== 'running') return
-      const source = this.runStore.get(parent.runId)
-      if (!backend.usageBackendId || parent.backendId !== backend.usageBackendId
-        || root.backendId !== backend.usageBackendId || source?.usageBackendId !== backend.usageBackendId) return
-      receipts.set(tool.toolCallId, { runId: parent.runId, backendId: parent.backendId, parentId,
-        rootId: parent.rootId, name: tool.toolName, state: 'running', usageConsumed: false })
-      return
-    }
-    if (type !== 'tool_execution_end') return
-    const receipt = receipts.get(tool.toolCallId)
-    if (!receipt || receipt.parentId !== parentId || receipt.name !== tool.toolName
-      || receipt.state === 'ended' || receipt.usageConsumed) return
-    receipt.state = 'ended'
-    receipt.usageConsumed = true
-    const source = this.runStore.get(receipt.runId)
-    if (!backend.usageBackendId || receipt.backendId !== backend.usageBackendId
-      || source?.usageBackendId !== backend.usageBackendId) return
-    if (backend.activeRunId === receipt.runId && (tool.isError === true || tool.result?.isError === true)) {
-      this.interruptOwnedTurn(backend, receipt.runId)
-    }
-    // SDK 1.0.4 codemode only aggregates models.* usage, not executeTool's
-    // child sessions. Only known independent child/codemode usage is charged.
-    // This finite run window is neither context occupancy nor a full bill.
-    if (receipt.name !== 'pion_subagents' && receipt.name !== 'codemode') return
-    const usage = normalizeTokenUsage(tool.result?.usage)
-    if (usage) this.runStore.update(receipt.runId, (run) => {
-      if (run.usageBackendId === backend.usageBackendId) run.usage = addTokenUsage(run.usage, usage)
-    })
-  }
-
   private trackBackendEvent(backend: BackendRecord, event: unknown, type: string | undefined): void {
     if (!type) return
-    const parentToolCallId = (event as { parentToolCallId?: unknown }).parentToolCallId
-    if (typeof parentToolCallId === 'string' && parentToolCallId.length > 0) {
-      this.trackNestedToolUsage(backend, event, type, parentToolCallId)
-      return
-    }
-    if (type === 'entry_appended') {
-
-      this.runStore.recordUsageEntry({ cwd: backend.cwd, sessionPath: backend.sessionPath, backendId: backend.usageBackendId }, event)
-      return
-    }
-    if (type === 'agent_start') {
-      // Local queued messages are not dispatched by Pi. dispatchPrompt reserves
-      // the precise ledger ID before writing the RPC command.
-      if (!backend.activeRunId) return
-      this.runStore.update(backend.activeRunId, (run) => {
-        run.state = 'running'
-        run.agentStartedAt ??= Date.now()
-        run.interruptedAt = undefined
-        run.error = undefined
-      })
-      return
-    }
-
-    // Manual compaction can happen after the run has settled. Invalidate the
-    // displayed session's latest usage, never another project's latest run.
-    // A root final belongs only to its captured start, even after settlement.
-    // Timing rows are a prunable display window, not proof of once-only billing.
-    const finalTool = type === 'tool_execution_end'
-      ? event as { toolCallId?: unknown; toolName?: unknown }
-      : undefined
-    const finalReceipt = typeof finalTool?.toolCallId === 'string'
-      ? backend.nativeToolReceipts?.get(finalTool.toolCallId)
-      : undefined
-    if (finalTool && (this.backendPool.get(backend.key) !== backend || !finalReceipt
-      || finalReceipt.parentId || finalReceipt.name !== finalTool.toolName
-      || finalReceipt.state !== 'running' || finalReceipt.usageConsumed
-      || finalReceipt.backendId !== backend.usageBackendId)) return
-    const runId = finalTool ? finalReceipt?.runId : backend.activeRunId ?? (type === 'compaction_end' && backend.sessionPath
-      ? this.runStore.list({ sessionPath: backend.sessionPath, cwd: backend.cwd, limit: 1 })[0]?.id
-      : undefined)
-    if (!runId) return
-    const now = Date.now()
-
-    if (type === 'message_update') {
-      const usage = normalizeTokenUsage((event as { usage?: unknown }).usage)
-      if (!usage) return
-      this.runStore.update(runId, (run) => {
-        run.liveUsage = usage
-        const contextTokens = usage.input + usage.cacheRead + usage.cacheWrite
-        if (contextTokens <= 0) return
-        run.contextUsagePending = false
-        run.contextTokens = contextTokens
-        run.contextPressure = run.contextWindow && run.contextWindow > 0
-          ? contextTokens / run.contextWindow
-          : undefined
-      })
-      return
-    }
-
-    if (type === 'message_end') {
-      const message = (event as { message?: Record<string, unknown> }).message
-      if (message?.role !== 'assistant') return
-      const usage = normalizeTokenUsage(message.usage)
-      if (!usage) return
-      this.runStore.update(runId, (run) => {
-        run.usage = addTokenUsage(run.usage, usage)
-        run.liveUsage = undefined
-        const contextTokens = usage.input + usage.cacheRead + usage.cacheWrite
-        if (contextTokens <= 0) return
-        run.contextUsagePending = false
-        run.contextTokens = contextTokens
-        run.contextPressure = run.contextWindow && run.contextWindow > 0
-          ? contextTokens / run.contextWindow
-          : undefined
-      })
-      return
-    }
-
-    if (type === 'tool_execution_start') {
-      const tool = event as { toolCallId?: unknown; toolName?: unknown }
-      if (typeof tool.toolCallId !== 'string' || !tool.toolCallId || typeof tool.toolName !== 'string'
-        || this.backendPool.get(backend.key) !== backend) return
-      // Completed objects may be reclaimed only after their IDs are archived.
-      // Replay/late input stays rejected even after timing rows are evicted.
-      const receipts = backend.nativeToolReceipts ??= new Map()
-      const previous = receipts.get(tool.toolCallId)
-      if (previous && (previous.runId !== runId || previous.backendId !== backend.usageBackendId
-        || previous.name !== tool.toolName || previous.parentId || previous.state === 'ended')) return
-      if (!previous && !this.prepareToolReceipt(backend, tool.toolCallId)) return
-      this.runStore.update(runId, (run) => {
-        if (tool.toolCallId && !receipts.has(tool.toolCallId as string)
-          && backend.usageBackendId && run.usageBackendId === backend.usageBackendId) {
-
-          receipts.set(tool.toolCallId as string, { runId, backendId: backend.usageBackendId, rootId: tool.toolCallId as string,
-            name: tool.toolName as string, state: 'running', usageConsumed: false,  })
-        }
-        const existing = run.tools.find((candidate) => candidate.toolCallId === tool.toolCallId)
-        if (existing) {
-          existing.name = tool.toolName as string
-          existing.state = 'running'
-          existing.startedAt = now
-          existing.endedAt = undefined
-          existing.durationMs = undefined
-          return
-        }
-        run.tools.push({
-          toolCallId: tool.toolCallId as string,
-          name: tool.toolName as string,
-          state: 'running',
-          startedAt: now
-        })
-      })
-      return
-    }
-
-    if (type === 'tool_execution_end') {
-      const tool = event as { toolCallId?: unknown; toolName?: unknown; isError?: unknown; result?: { usage?: unknown } }
-      if (typeof tool.toolCallId !== 'string') return
-      // Missing/pruned source runs must never be reconstructed or reassigned.
-      if (!finalReceipt) return
-      finalReceipt.state = 'ended'
-      finalReceipt.usageConsumed = true
-      if (!backend.usageBackendId || this.runStore.get(runId)?.usageBackendId !== finalReceipt.backendId) return
-      if (tool.isError === true || (tool.result as { isError?: unknown } | undefined)?.isError === true) {
-        this.interruptOwnedTurn(backend, runId)
+    const completed = trackRunEvent({
+      store: this.runStore,
+      current: () => this.backendPool.get(backend.key) === backend,
+      prepareReceipt: id => this.prepareToolReceipt(backend, id),
+      interrupt: runId => this.interruptOwnedTurn(backend, runId)
+    }, backend, event, type)
+    if (!completed) return
+    const refreshPromise = this.refreshRunCheckpoint(backend)
+    const previousCompletion = backend.runCompletionPromise
+    const ownCompletion = refreshPromise.then(
+      () => undefined,
+      (error) => {
+        console.error('[oneiron] run checkpoint refresh failed:', error)
       }
-      this.runStore.update(runId, (run) => {
-        if (run.usageBackendId !== finalReceipt.backendId) return
-        let timing = run.tools.find((candidate) => candidate.toolCallId === tool.toolCallId)
-        if (!timing) {
-          timing = {
-            toolCallId: tool.toolCallId as string,
-            name: typeof tool.toolName === 'string' ? tool.toolName : 'unknown',
-            state: 'running',
-            startedAt: now
-          }
-          run.tools.push(timing)
+    ).then(async () => {
+      for (const listener of this.runCompletedListeners) {
+        try {
+          await listener(completed)
+        } catch (error) {
+          console.error('[oneiron] run completion listener failed:', error)
         }
-        // Codemode's SDK final usage aggregates its models.* calls; subagents
-        // reports child usage. Charged failures count too, not progress/nested rows.
-        // Runtime totals remain separate from the complete SDK usage ledger.
-        if (tool.toolName === 'pion_subagents' || tool.toolName === 'codemode') {
-          const usage = normalizeTokenUsage(tool.result?.usage)
-          if (usage) run.usage = addTokenUsage(run.usage, usage)
-        }
-        timing.state = tool.isError ? 'failed' : 'completed'
-        timing.isError = Boolean(tool.isError)
-        timing.endedAt = now
-        timing.durationMs = Math.max(0, now - timing.startedAt)
-      })
-      return
-    }
-
-    if (type === 'compaction_end') {
-      const compaction = event as {
-        reason?: unknown
-        aborted?: unknown
-        willRetry?: unknown
-        errorMessage?: unknown
       }
-      this.runStore.update(runId, (run) => {
-        const error = typeof compaction.errorMessage === 'string' ? compaction.errorMessage : undefined
-        if (!compaction.aborted && !error) {
-          // RPC supplies no post-compaction token count. Do not reuse the
-          // pre-compaction request usage or present an invented 0% value.
-          run.contextTokens = undefined
-          run.contextPressure = undefined
-          run.contextUsagePending = true
-          run.liveUsage = undefined
-        }
-        run.compactions.push({
-          id: randomUUID(),
-          reason: typeof compaction.reason === 'string' ? compaction.reason : 'unknown',
-          state: compaction.aborted ? 'aborted' : error ? 'failed' : 'completed',
-          endedAt: now,
-          willRetry: Boolean(compaction.willRetry),
-          error
-        })
-        if (compaction.reason !== 'manual' && (compaction.aborted || error)) {
-          run.error = error ?? '自动上下文压缩已中止，运行未继续。'
-        }
-      })
-      return
-    }
-
-    if (type === 'agent_end') {
-      const end = event as { messages?: Array<Record<string, unknown>>; willRetry?: boolean }
-      if (end.willRetry) return
-      const assistant = [...(end.messages ?? [])].reverse().find((message) => message.role === 'assistant')
-      const stopReason = typeof assistant?.stopReason === 'string' ? assistant.stopReason : undefined
-      this.runStore.update(runId, (run) => {
-        run.state = 'ending'
-        run.agentEndedAt = now
-        run.stopReason = stopReason
-        if (typeof assistant?.errorMessage === 'string') run.error = assistant.errorMessage
-      })
-      return
-    }
-
-    if (type === 'agent_settled') {
-      const terminal = backend.completionState ?? 'interrupted'
-      const completed = this.runStore.update(runId, (run) => {
-        run.state = terminal
-        if (terminal === 'interrupted') run.interruptedAt = now
-        run.settledAt = now
-        run.liveUsage = undefined
-        run.tools = run.tools.map((tool) => tool.state === 'running'
-          ? { ...tool, state: 'interrupted', endedAt: now, durationMs: Math.max(0, now - tool.startedAt) }
-          : tool)
-      })
-      backend.activeRunId = undefined
-      if (terminal === 'completed' && completed) {
-        const refreshPromise = this.refreshRunCheckpoint(backend)
-        const previousCompletion = backend.runCompletionPromise
-        const ownCompletion = refreshPromise.then(
-          () => undefined,
-          (error) => {
-            console.error('[oneiron] run checkpoint refresh failed:', error)
-          }
-        ).then(async () => {
-          for (const listener of this.runCompletedListeners) {
-            try {
-              await listener(completed)
-            } catch (error) {
-              console.error('[oneiron] run completion listener failed:', error)
-            }
-          }
-        })
-        const completionPromise = previousCompletion
-          ? Promise.allSettled([previousCompletion, ownCompletion]).then(() => undefined)
-          : ownCompletion
-        backend.runCompletionPromise = completionPromise
-        this.pushRunningSessionPaths()
-      }
-    }
+    })
+    const completionPromise = previousCompletion
+      ? Promise.allSettled([previousCompletion, ownCompletion]).then(() => undefined)
+      : ownCompletion
+    backend.runCompletionPromise = completionPromise
+    this.pushRunningSessionPaths()
   }
 
   /** Legacy queued records may already carry a dispatch attempt for this run. */

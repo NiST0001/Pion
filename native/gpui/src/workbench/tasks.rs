@@ -86,7 +86,7 @@ fn string(v: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 fn number(v: &Value) -> Option<u64> {
-    v.as_u64().filter(|n| *n <= 9_007_199_254_740_991)
+    v.as_u64().filter(|n| *n <= crate::agent_wire::SAFE_INTEGER)
 }
 pub fn tasks(v: &Value) -> Option<Vec<Task>> {
     let values = v.as_array()?;

@@ -40,7 +40,8 @@ pub(crate) fn envelope(t: f32) -> f32 {
     let edge = (t/0.10).min((1.0-t)/0.10).clamp(0.0, 1.0);
     edge*edge*(3.0-2.0*edge)
 }
-pub(crate) fn bump(distance: f32, radius: f32) -> f32 {
+/// Unit peak with a smooth taper to zero at the given positive radius.
+pub fn bump(distance: f32, radius: f32) -> f32 {
     (1.0-(distance/radius).powi(2)).max(0.0).powi(3)
 }
 

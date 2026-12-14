@@ -974,7 +974,7 @@ fn drawer_follows_private_turns_without_rail_and_retires_old_actions() {
     let tool = |key, owner, call: &str| BackendRow {
         tool_group: Some(Rc::new(tool_group_view::Group::new(tool_group_view::Scope {
             epoch: 1, selection: 1, source: None, leaf: None,
-        }, vec![tool_group_view::Call { id: Some(call.into()), name: "read".into(), path: None,
+        }, vec![tool_group_view::Call { id: Some(call.into()), name: "read".into(), path: None, parameters: None,
             status: tool_group_view::Status::Success, detail: tool_group_view::Detail::Unavailable, images: None, image_source: None }])
             .with_user_key(owner))), ..row(key, false, None)
     };
@@ -1104,6 +1104,70 @@ fn history_extension_preserves_the_painted_row_during_growth_and_reversal() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn divider_reflow_keeps_visible_messages_on_every_drag_frame() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                for following in [false, true] {
+                    let mut history = fixture((0..12).map(|i| BackendRow {
+                        text: if i == 0 || (following && i == 10) { "Long message before the anchor. ".repeat(130) }
+                            else { format!("Message {i}") },
+                        ..row(i, true, Some(i.to_string()))
+                    }).collect::<Vec<_>>().into());
+                    history.top_inset = px(91.);
+                    history.scroll.showed_rows.set(true);
+                    history.viewport.borrow_mut().synthetic_layout = true;
+                    history.viewport.borrow_mut().following = following;
+                    let cache = history.scroll.measurements.clone();
+                    let clearance = px(80.);
+                    let mut offset = {
+                        let mut ms = measured_window(&history, window, cx);
+                        for i in 0..history.rows.len() {
+                            ms.set_measured(i, history.measure_row(i, px(588.), window, cx));
+                        }
+                        let y = if following { px(480.) - history.occupied_height(ms.extent(), clearance) }
+                            else { -ms.tops()[1] - px(8.) };
+                        *cache.borrow_mut() = ms;
+                        point(px(0.), y)
+                    };
+                    for width in [300., 740., 320., 600.] {
+                        let viewport = rect(0., 0., width, 480.);
+                        let clip = history_reading_clip(viewport, viewport, history.top_inset, clearance);
+                        let admitted = history.occupied_height(cache.borrow_mut().extent(), clearance);
+                        let snapped = window.pixel_snap_point(offset);
+                        let bounds = Bounds::new(snapped, size(px(width), admitted));
+                        history.scroll.handle.set_offset(offset);
+                        let elements = window.with_absolute_element_offset(offset, |window| {
+                            history.prepaint_rows(bounds, snapped, viewport, viewport, clip, clearance, offset, window, cx)
+                        });
+                        let mut ms = cache.borrow_mut();
+                        let actual = history.occupied_height(ms.extent(), clearance);
+                        assert!((actual - admitted).abs() > viewport.size.height, "fixture must rewrap by a screen");
+                        offset = history.scroll.handle.offset();
+                        let expected = if following { viewport.size.height - actual } else { -ms.tops()[1] - px(8.) };
+                        assert!((offset.y - expected).abs() <= px(1.), "width {width}, follow {following}: {offset:?} vs {expected:?}");
+                        let visible = HistoryRowsAt { measurements: &ms, origin: history.row_origin(window.pixel_snap_point(offset)),
+                            width: px(width - 12.), delta: point(px(0.), px(0.)) };
+                        let count = (0..history.rows.len()).filter(|&i| history_row_intersects(visible.bounds(i), viewport)).count();
+                        assert!(count > 0);
+                        assert_eq!(elements.len(), count, "no missing visible rows on drag");
+                        let state = history.viewport.borrow();
+                        assert_eq!(state.following, following);
+                        assert!(state.measured.is_none() && !state.reading_painted);
+                    }
+                }
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(Default::default(), |_, cx| cx.new(|_| Probe)).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
 }
@@ -1286,7 +1350,7 @@ fn restore_trials_keep_geometry_frozen_and_use_the_correct_clearance_reference()
                 let old = point(px(0.), px(-5.25));
                 window.with_absolute_element_offset(old, |window| {
                     let layouts = HistoryLayouts { measurements: &ms, origin: point(px(0.), window.pixel_snap(old.y)),
-                        width: px(100.), snapped_offset: window.pixel_snap_point(old), jump_step: None };
+                        width: px(100.), snapped_offset: window.pixel_snap_point(old), jump_step: None, reflow: None };
                     let frozen = layouts.bounds(0, window);
                     let resolve = |target, clip, max, window: &mut Window| history.resolve_reading_placement(
                         &target, &layouts, viewport, clip, old, px(max), window);

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::backend_chat::Selection;
 
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 const METHOD: AgentMethod = AgentMethod::ConversationSend;
 const RENAME_DISPLAY: &str = "已提交会话名称。";
 const COPIED: &str = "已复制最后一条助手正文。";
@@ -146,7 +146,7 @@ impl Command {
         Ok(Some(match name.to_ascii_lowercase().as_str() {
             "model" if arg.is_empty() || (!arg.chars().any(slash_space)
                 && arg.split_once('/').is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())) => Self::Model(optional()),
-            "thinking" if matches!(arg, "" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") => Self::Thinking(optional()),
+            "thinking" if arg.is_empty() || crate::p4_models::THINKING_LEVELS.contains(&arg) => Self::Thinking(optional()),
             "fork" if arg.is_empty() => Self::Fork,
             "tree" | "scoped-models" | "llama" | "bug" | "import" | "reload" | "share" => {
                 let verb = pion_native_dev::conversation_state::desktop_command_name(raw).ok_or(invalid)?;

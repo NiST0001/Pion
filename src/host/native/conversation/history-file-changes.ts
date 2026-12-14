@@ -1,3 +1,4 @@
+import { objectRecord as record } from './object-record'
 import { isAbsolute, relative, resolve } from 'node:path'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import type { WireEntry } from '../../../shared/types'
@@ -10,11 +11,10 @@ const nonText = new Set(`png jpg jpeg gif webp bmp ico svg avif heic heif tif ti
 mp4 webm mov mkv avi m4v mpeg mpg wmv flv 3gp mp3 wav ogg flac aac m4a aiff opus mid midi
 pdf doc docx xls xlsx ppt pptx odt ods odp zip gz tgz bz2 xz 7z rar tar zst exe dll so dylib bin wasm o obj a lib class jar
 woff woff2 ttf otf eot db sqlite sqlite3 blend fbx glb`.split(/\s+/))
-const sensitivePath = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.git|\.ssh|\.gnupg|\.aws|\.npmrc|\.netrc|\.pypirc|\.docker|\.config|auth\.json|id_(?:rsa|ed25519)|[^\\/]*(?:password|secret|credential|token)[^\\/]*)(?:[\\/]|$)|\.(?:pem|key|p12|pfx|jks|kdbx)$/i
+export const sensitivePath = /(?:^|[\\/])(?:\.env(?:\.[^\\/]*)?|\.git|\.ssh|\.gnupg|\.aws|\.npmrc|\.netrc|\.pypirc|\.docker|\.config|auth\.json|id_(?:rsa|ed25519)|[^\\/]*(?:password|secret|credential|token)[^\\/]*)(?:[\\/]|$)|\.(?:pem|key|p12|pfx|jks|kdbx)$/i
 // Conservative display exclusions for known credential and media forms. This
 // is not a general-purpose secret detector. Never send a clipped unsafe prefix.
-const unsafeText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\uD800-\uDFFF\uFFFD\p{Bidi_Control}]|-----BEGIN[ -]|\b(?:sk[-_][\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[\w-]+|Bearer[\t ]+\S+)|(?:api[_ -]?key|access[_ -]?key|authorization|password|passwd|secret|(?:access|refresh|auth)[_ -]?token|client[_ -]?secret|private[_ -]?key|token)["']?\s*[:=]\s*\S|:\/\/[^\s/@]+:[^\s/@]+@|data:[^\s,]{0,128},|<svg\b|[A-Za-z0-9+/]{96,}={0,2}/iu
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+export const unsafeText = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\uD800-\uDFFF\uFFFD\p{Bidi_Control}]|-----BEGIN[ -]|\b(?:sk[-_][\w-]{8,}|gh[pousr]_[\w-]{8,}|github_pat_[\w-]{8,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[\w-]+|Bearer[\t ]+\S+)|(?:api[_ -]?key|access[_ -]?key|authorization|password|passwd|secret|(?:access|refresh|auth)[_ -]?token|client[_ -]?secret|private[_ -]?key|token)["']?\s*[:=]\s*\S|:\/\/[^\s/@]+:[^\s/@]+@|data:[^\s,]{0,128},|<svg\b|[A-Za-z0-9+/]{96,}={0,2}/iu
 const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
 const nested = (r: Record<string, unknown>) => r.parentToolCallId != null || r.widgetKey !== undefined || r.widgetLines !== undefined
 const captures = new WeakMap<object, NativeCapturedFileChange>()

@@ -10,7 +10,7 @@ fn optional_keys(v: &Value, keys: &[&str]) -> bool {
     v.as_object().is_some_and(|o| o.keys().all(|k| keys.contains(&k.as_str())))
 }
 fn count(v: &Value) -> Result<u64, &'static str> {
-    v.as_u64().filter(|v| *v <= 9_007_199_254_740_991).ok_or("display count")
+    v.as_u64().filter(|v| *v <= crate::agent_wire::SAFE_INTEGER).ok_or("display count")
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum DockNode {

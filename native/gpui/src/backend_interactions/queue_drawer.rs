@@ -42,7 +42,7 @@ pub(crate) fn status(count: Option<usize>) -> Option<SharedString> {
 struct QueueDrag { revision: u64, token: u64 }
 
 pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<Div>>,
-    mut row_buttons: BTreeMap<u64, Vec<QueueRowButton>>, palette: NativePalette, interactive: bool,
+    mut row_buttons: BTreeMap<u64, QueueRowButtons>, palette: NativePalette, interactive: bool,
     cx: &mut Context<InteractionPanel>) -> Div {
     let revision = controls.revision;
     let detail = controls.queue_detail.as_ref();
@@ -55,9 +55,8 @@ pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<
             .children(actions)
             .children(detail.rows.iter().enumerate().map(|(i, (line, tokens))| {
                 let label = div().flex_1().min_w_0().child(format!("{}. {}", i + 1, line));
-                let buttons = tokens.iter().filter_map(|token| row_buttons.remove(token)).flatten();
-                let target = tokens.iter().copied().find(|t| controls.actions.iter().any(|(a, _)|
-                    *a == WorkspaceAction::QueueRow(QueueOperation::Remove, *t)));
+                let target = tokens.iter().copied().find(|t| row_buttons.get(t).is_some_and(|row| row.removable));
+                let buttons = tokens.iter().filter_map(|token| row_buttons.remove(token)).flat_map(|row| row.buttons);
                 let row = div().w_full().flex_none().flex().flex_wrap().items_center().gap_2().p_2();
                 let row = row.when_some(target.filter(|_| interactive), |row, token| {
                     row.on_drop(cx.listener(move |_, drag: &QueueDrag, _, cx| {

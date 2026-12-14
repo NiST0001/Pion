@@ -123,15 +123,16 @@ impl Workspace {
     /// Ordinary archive navigation must use the exact discovered identity and
     /// the canonical select/history/trust path. It does not spend an effect.
     pub(crate) fn open_workbench_archive(&mut self, event: &SessionOpenIntent, scope: &BusinessScope,
-        exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+        exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> bool {
         let current = self.chat.selection();
         if &event.scope != scope || !scope.active || !exposed || !window.is_visible() || !window.is_window_active()
             || cx.has_active_drag() || !self.chat.draft_selection_ready() || scope.epoch != self.chat.epoch()
             || current.is_none_or(|s| s.revision != scope.selection || Some(&s.target) != scope.target.as_ref())
-            || content.update(cx, |view, cx| view.navigation_blocked(window, cx, false)) { return; }
+            || content.update(cx, |view, cx| view.navigation_blocked(window, cx, false)) { return false; }
         if let Some(route) = self.chat.discovered_workbench_route(&event.target).map(str::to_owned) {
-            self.select(Some(&route), cx);
-        } else { self.workbench_notice("未找到该归档会话的确切身份；请刷新会话列表。"); }
+            self.retire_session_menu();
+            self.select_intent(Some(&route), false, true, cx)
+        } else { self.workbench_notice("未找到该归档会话的确切身份；请刷新会话列表。"); false }
     }
 
     /// Call only on the pane's explicit result Open. False proves no take
@@ -308,15 +309,7 @@ impl Workspace {
     pub(super) fn finish_workbench_selection(&mut self, source: &Selection, next: Selection, cx: &mut App) -> Result<(), &'static str> {
         let switched = source.target.cwd != next.target.cwd;
         self.workbench_navigation.finish_commit(self.chat.commit_workbench_selection(source, next))?;
-        self.retire_inline_references(cx);
-        self.retire_queue_actions();
-        self.reading.retire(&mut self.chat);
-        self.reset_history_navigation();
-        self.placement = None;
-        self.media.retire();
-        self.removed = None;
-        self.retire_command_display();
-        self.notice = None;
+        self.retire_selection_display(cx);
         if switched {
             self.rows.clear();
             self.recovered_drafts = Some(self.chat.workbench_local_drafts().map(str::to_owned).collect());

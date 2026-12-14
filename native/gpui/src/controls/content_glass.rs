@@ -5,7 +5,26 @@ use gpui::{AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Inspect
     IntoElement, LayoutId, Pixels, RenderOnce, Styled, Window, WindowId, canvas};
 use pion_raytrace_lab::glass_surface::{ChatGlassSurface, GlassPose, GlassSurface};
 
-use crate::chat_view::measure_local_glass;
+use crate::{chat_view::measure_local_glass, p4_models::panel_style::{PanelGlass, PanelLight, PickerGlass}};
+
+/// Library panels (including the standalone graphics settings) mount the
+/// window's usual optical surfaces, even when business services are absent.
+pub(crate) fn install(cx: &mut App) {
+    if cx.try_global::<PanelGlass>().is_some() { return; }
+    cx.set_global(PanelLight(light));
+    cx.set_global(PanelGlass {
+        regular: |radius, lift| floating(radius, lift, false).into_any_element(),
+        selection: |radius, lift| selection_card(radius, lift, false).into_any_element(),
+        menu: |window, cx, radius| crate::glass_window::RootView::deferred_layer(
+            window, cx, radius, Some(GlassPose::default().context_menu())).map(IntoElement::into_any_element),
+        menu_item: |radius, lift| menu_item(radius, lift).into_any_element(),
+        picker: |window, cx, radius| {
+            let plate = crate::glass_window::RootView::deferred_layer(
+                window, cx, radius, Some(GlassPose::default().selection_card()))?;
+            Some(picker_glass(window, plate.into_any_element()))
+        },
+    });
+}
 
 pub(crate) const MAX_LAYERS: usize = gpui_wgpu::UnderlayFrame::MAX_GLASS_LAYERS;
 
@@ -79,6 +98,7 @@ struct Lease {
     generation: u64,
     transcript: bool,
     under_topbar: bool,
+    panel: Option<PanelProjection>,
 }
 
 impl Lease {
@@ -86,13 +106,14 @@ impl Lease {
         let mut snapshot = frame.borrow_mut();
         snapshot.retire();
         Self { window: window.window_handle().window_id(), window_address: window,
-            frame: Rc::downgrade(frame), generation: snapshot.generation, transcript: false, under_topbar: false }
+            frame: Rc::downgrade(frame), generation: snapshot.generation, transcript: false, under_topbar: false, panel: None }
     }
 
     fn deferred(mut self) -> Self {
         // Layout may itself run inside virtualized prepaint. Only an active
         // prepaint scope, never a saved lease, proves in-flow topbar ancestry.
         self.under_topbar = false;
+        self.panel = None;
         self
     }
 
@@ -101,7 +122,7 @@ impl Lease {
     }
 
     fn register(&self, bounds: Bounds<Pixels>, level: SurfaceLevel, radius: f32, window: &Window) {
-        self.register_control(bounds, Surface { level, radius, lift: 0., composer: false, selection: false }, window);
+        self.register_control(bounds, bounds, Surface { level, radius, lift: 0., composer: false, material: None }, window);
     }
 
     fn control_level(&self, level: SurfaceLevel, composer: bool) -> SurfaceLevel {
@@ -115,28 +136,35 @@ impl Lease {
         }
     }
 
-    fn register_control(&self, bounds: Bounds<Pixels>, control: Surface, window: &Window) {
-        let Surface { level, radius, lift, composer, selection } = control;
-        if !self.belongs_to(window) { return; }
-        let Some(frame) = self.frame.upgrade() else { return; };
+    fn active_frame(&self, window: &Window) -> Option<Frame> {
+        if !self.belongs_to(window) { return None; }
+        let frame = self.frame.upgrade()?;
+        let snapshot = frame.borrow();
+        let active = snapshot.generation == self.generation && snapshot.accepting;
+        drop(snapshot);
+        active.then_some(frame)
+    }
+
+    fn register_control(&self, bounds: Bounds<Pixels>, anchor: Bounds<Pixels>, control: Surface, window: &Window) {
+        let Surface { level, radius, lift, composer, material } = control;
+        let Some(frame) = self.active_frame(window) else { return; };
         let mut snapshot = frame.borrow_mut();
-        if snapshot.generation != self.generation || !snapshot.accepting { return; }
         let Some(face) = measure_local_glass(bounds, window, |_, _| 0.) else { return; };
         let face = ChatGlassSurface { surface: GlassSurface {
             corner_radius: radius.max(0.).min(face.surface.width.min(face.surface.height) * 0.5), ..face.surface
         }, ..face };
         let level = self.control_level(level, composer);
-        if lift == 0. && !composer && !selection { return snapshot.push(face, level); }
-        let (face, pose) = project(face, window.mouse_position(), lift, composer);
-        let pose = match level {
-            SurfaceLevel::SidebarOverlay => pose.sidebar_overlay(),
-            _ if selection => pose.selection_card(),
-            _ => pose,
-        };
+        if lift == 0. && !composer && material.is_none() && self.panel.is_none() { return snapshot.push(face, level); }
+        let (mut face, mut pose) = project_from(face, anchor, window.mouse_position(), lift, composer);
+        if let Some(panel) = self.panel {
+            // Compose a button's own lift before the common panel projection.
+            // Resting labels already live inside the panel's paint span.
+            face = panel.mount(face);
+            pose = panel.pose;
+        }
+        let pose = material.map_or(pose, |apply| apply(pose));
         if lift > 0. {
-            let s = face.surface;
-            crate::p4_models::panel_style::project_label(bounds, gpui::bounds(
-                gpui::point(gpui::px(s.x), gpui::px(s.y)), gpui::size(gpui::px(s.width), gpui::px(s.height))));
+            crate::p4_models::panel_style::project_label(bounds, face_bounds(face));
         }
         snapshot.push(face, level);
         snapshot.pending_poses.push((face, pose));
@@ -168,6 +196,16 @@ impl Drop for ScopeGuard {
 
 fn current(window: &Window) -> Option<Lease> {
     CURRENT.with(|slot| slot.borrow().as_ref().filter(|lease| lease.belongs_to(window)).cloned())
+}
+
+/// Coplanar detail on a Composer control. Its measured clip and the plate
+/// share a Raised seat, so the gaps show the original glass without a new pass.
+pub(crate) fn star(bounds: Bounds<Pixels>, window: &Window) {
+    let Some(frame) = current(window).and_then(|lease| lease.active_frame(window)) else { return; };
+    let Some(face) = measure_local_glass(bounds, window, |_, _| 0.) else { return; };
+    let mut snapshot = frame.borrow_mut();
+    snapshot.push(face, SurfaceLevel::Raised);
+    snapshot.pending_poses.push((face, GlassPose::STAR));
 }
 
 /// Measured foreground lights share the window's normal light table and crop.
@@ -206,16 +244,22 @@ pub(crate) fn register(bounds: Bounds<Pixels>, level: SurfaceLevel, radius: f32,
 }
 
 #[derive(Clone, Copy, gpui::IntoElement)]
-struct Surface { level: SurfaceLevel, radius: f32, lift: f32, composer: bool, selection: bool }
+struct Surface { level: SurfaceLevel, radius: f32, lift: f32, composer: bool, material: Option<fn(GlassPose) -> GlassPose> }
 
 impl RenderOnce for Surface {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        self.layer(current(window), std::convert::identity)
+    }
+}
+
+impl Surface {
+    fn layer<F: FnOnce(Bounds<Pixels>) -> Bounds<Pixels> + 'static>(self, lease: Option<Lease>, anchor: F) -> impl IntoElement + use<F> {
         // GPUI Deferred lays out its child under the collector, then takes it
         // out of the tree and prepaints it later (including gpui-base Popup).
-        let lease = current(window).map(Lease::deferred);
+        let lease = lease.map(Lease::deferred);
         canvas(move |bounds, window, _| {
             if let Some(lease) = current(window).or(lease) {
-                lease.register_control(bounds, self, window);
+                lease.register_control(bounds, anchor(bounds), self, window);
             }
         }, move |bounds, _, window, _| {
             if self.lift > 0. { paint_lift(bounds, self.radius, self.lift, window); }
@@ -224,37 +268,98 @@ impl RenderOnce for Surface {
 }
 
 pub(crate) fn surface(level: SurfaceLevel, radius: f32) -> impl IntoElement + use<> {
-    Surface { level, radius, lift: 0., composer: false, selection: false }
+    Surface { level, radius, lift: 0., composer: false, material: None }
 }
 
 /// The button keeps its layout and hit box; its label follows the projected face.
 pub(crate) fn floating(radius: f32, lift: f32, composer: bool) -> impl IntoElement + use<> {
-    Surface { level: SurfaceLevel::Raised, radius, lift, composer, selection: false }
+    Surface { level: SurfaceLevel::Raised, radius, lift, composer, material: None }
 }
 
-pub(crate) fn sidebar_overlay(radius: f32, lift: f32) -> impl IntoElement + use<> {
-    Surface { level: SurfaceLevel::SidebarOverlay, radius, lift, composer: false, selection: true }
+pub(crate) fn sidebar_overlay<F: FnOnce(Bounds<Pixels>) -> Bounds<Pixels> + 'static>(
+    window: &Window, radius: f32, lift: f32, anchor: F,
+) -> impl IntoElement + use<F> {
+    Surface { level: SurfaceLevel::SidebarOverlay, radius, lift, composer: false, material: Some(GlassPose::sidebar_overlay) }.layer(current(window), anchor)
+}
+
+fn picker_glass(window: &Window, plate: AnyElement) -> PickerGlass {
+    // UniformList creates its rows during deferred prepaint, after the
+    // collector's layout scope. Carry the same lease as the plate.
+    let lease = current(window);
+    PickerGlass { plate, option: Rc::new(move |radius, lift| {
+        Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: Some(GlassPose::selection_card) }
+            .layer(lease.clone(), std::convert::identity).into_any_element()
+    }) }
+}
+
+pub(crate) fn menu_item(radius: f32, lift: f32) -> impl IntoElement + use<> {
+    Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: Some(GlassPose::context_menu) }
 }
 
 pub(crate) fn popup_button(radius: f32, lift: f32) -> impl IntoElement + use<> {
-    Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, selection: false }
+    Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: None }
 }
 
 pub(crate) fn selection_card(radius: f32, lift: f32, composer: bool) -> impl IntoElement + use<> {
-    Surface { level: SurfaceLevel::Raised, radius, lift, composer, selection: true }
+    Surface { level: SurfaceLevel::Raised, radius, lift, composer, material: Some(GlassPose::selection_card) }
 }
 
-pub(crate) fn project(mut face: ChatGlassSurface, pointer: gpui::Point<Pixels>, lift: f32, model: bool) -> (ChatGlassSurface, GlassPose) {
+fn face_bounds(face: ChatGlassSurface) -> Bounds<Pixels> {
+    let s = face.surface;
+    gpui::bounds(gpui::point(gpui::px(s.x), gpui::px(s.y)), gpui::size(gpui::px(s.width), gpui::px(s.height)))
+}
+
+pub(crate) fn project(face: ChatGlassSurface, pointer: gpui::Point<Pixels>, lift: f32, model: bool) -> (ChatGlassSurface, GlassPose) {
+    project_from(face, face_bounds(face), pointer, lift, model)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PanelProjection {
+    source: Bounds<Pixels>,
+    target: Bounds<Pixels>,
+    pub pose: GlassPose,
+}
+
+impl PanelProjection {
+    pub fn new(face: ChatGlassSurface, window: &Window, lift: f32) -> (ChatGlassSurface, Self) {
+        let (target, pose) = project(face, window.mouse_position(), lift, false);
+        (target, Self { source: face_bounds(face), target: face_bounds(target), pose })
+    }
+
+    fn mount(self, mut face: ChatGlassSurface) -> ChatGlassSurface {
+        let map = |b| crate::p4_models::panel_style::project_bounds(b, self.source, self.target);
+        let rect = map(face_bounds(face));
+        let s = &mut face.surface;
+        (s.x, s.y, s.width, s.height) = (rect.left().into(), rect.top().into(), rect.size.width.into(), rect.size.height.into());
+        s.corner_radius = s.corner_radius.min(s.width.min(s.height) * 0.5);
+        let [l, t, r, b] = face.clip.map(gpui::px);
+        let clip = map(Bounds::from_corners(gpui::point(l, t), gpui::point(r, b)).intersect(&self.source));
+        face.clip = [clip.left(), clip.top(), clip.right(), clip.bottom()].map(f32::from);
+        face
+    }
+
+    pub fn prepaint(self, window: &mut Window, child: impl FnOnce(&mut Window)) {
+        let scoped = current(window).map(|mut lease| { lease.panel = Some(self); lease });
+        let _scope = ScopeGuard::enter(scoped);
+        child(window);
+    }
+
+    pub fn paint(self, window: &mut Window, child: impl FnOnce(&mut Window)) {
+        gpui_wgpu::paint_projected_panel(window, self.source, self.target, child);
+    }
+}
+
+fn project_from(mut face: ChatGlassSurface, anchor: Bounds<Pixels>, pointer: gpui::Point<Pixels>, lift: f32, model: bool) -> (ChatGlassSurface, GlassPose) {
     let s = &mut face.surface;
     let original = *s;
-    let axis = |p: Pixels, origin: f32, extent: f32| {
-        let t = (2. * (f32::from(p) - origin) / extent - 1.).clamp(-1., 1.) * lift;
+    let axis = |p: Pixels, origin: Pixels, span: Pixels, extent: f32| {
+        let t = (2. * (p - origin) / span - 1.).clamp(-1., 1.) * lift;
         // Orthographic foreshortening of a plane with slope 0.19 * t.
         let delta = (extent.min(160.) * 0.012 * lift - extent * (1. - (0.19 * t).cos())).max(-5.);
         (t, delta)
     };
-    let (x, dw) = axis(pointer.x, s.x, s.width);
-    let (y, dh) = axis(pointer.y, s.y, s.height);
+    let (x, dw) = axis(pointer.x, anchor.left(), anchor.size.width, s.width);
+    let (y, dh) = axis(pointer.y, anchor.top(), anchor.size.height, s.height);
     // Use the room around fully visible controls. A real scrolling cut
     // stays fixed and never pulls a partially visible row into the viewport.
     let project_axis = |origin: f32, span: f32, shift: f32, delta: f32, lo: f32, hi: f32| {
@@ -287,8 +392,8 @@ pub(crate) fn paint_lift(bounds: Bounds<Pixels>, radius: f32, lift: f32, window:
 
 pub(crate) fn register_floating(bounds: Bounds<Pixels>, radius: f32, lift: f32, window: &Window) {
     if let Some(lease) = current(window) {
-        lease.register_control(bounds, Surface {
-            level: SurfaceLevel::Raised, radius, lift, composer: false, selection: false,
+        lease.register_control(bounds, bounds, Surface {
+            level: SurfaceLevel::Raised, radius, lift, composer: false, material: None,
         }, window);
     }
 }

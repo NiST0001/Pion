@@ -1111,6 +1111,13 @@ fn screen_light_attenuation_tracks_source_ids_across_packed_blocks_and_count_rou
     let probe = Probe::new(&r);
     let base = probe.draw(&mut r, "attenuation default zero, seventeen records");
     finite(&base);
+    let spans = std::mem::take(&mut r.ui_light_spans);
+    assert_eq!(spans.width, 5);
+    r.frame.lens_valid = false;
+    let full = probe.draw(&mut r, "same lights without span rejection");
+    assert_eq!(full.bytes, base.bytes);
+    assert_eq!(full.rgba, base.rgba);
+    r.ui_light_spans = spans;
     let i = at(320, 160);
     assert_eq!(base.guide[i][..2], [0., 0.]);
     // The receiver lies directly below the source at a real 100 logical px

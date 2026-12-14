@@ -64,6 +64,7 @@ fn dock_cards_wrap_and_expand_in_place_without_changing_the_snapshot() {
         impl gpui::Global for MenuFace {}
         cx.set_global(MenuFace::default());
         cx.set_global(panel_style::PanelGlass {
+            picker: |_, _, _| None,
             regular: |_, _| div().absolute().into_any_element(),
             selection: |_, _| unreachable!(),
             menu: |_, _, radius| {

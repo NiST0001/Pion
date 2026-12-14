@@ -28,8 +28,8 @@ pub(crate) fn navigation(value: &Value, target: &Value, expected: Route) -> bool
     let Some(v) = value.as_object() else { return false; };
     if v.keys().any(|k| !["kind", "target", "ownerId", "intentRevision", "argument", "authIntent"].contains(&k.as_str())) { return false; }
     Route::parse(value["kind"].as_str().unwrap_or("")) == Some(expected) && value["target"] == *target
-        && value["ownerId"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
-        && value["intentRevision"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991)
+        && value["ownerId"].as_u64().is_some_and(|n| n <= crate::agent_wire::SAFE_INTEGER)
+        && value["intentRevision"].as_u64().is_some_and(|n| n <= crate::agent_wire::SAFE_INTEGER)
         && value.get("authIntent").is_none_or(|v| expected == Route::Auth && matches!(v.as_str(), Some("login" | "logout")))
         && value.get("argument").is_none_or(|v| v.as_str().is_some_and(|s| !s.chars().any(char::is_control)))
 }

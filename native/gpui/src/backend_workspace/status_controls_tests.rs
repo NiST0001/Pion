@@ -298,8 +298,13 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         assert!(workspace.models.completed_search().is_none());
         assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft.clone()));
 
+        // Refresh belongs to the model page. Both pages share its outstanding read.
+        assert!(!displayed(workspace).iter().any(|(action, _)| *action == ModelAction::Refresh));
+        workspace.handle_session_control(&model, view, window, cx);
         action(workspace, view, ModelAction::Refresh, window, cx);
         let ticket = workspace.chat.tickets().get();
+        workspace.handle_session_control(&thinking, view, window, cx);
+        assert!(workspace.models.pending() && workspace.models.thinking_scale().is_some());
         workspace.handle_session_control(&model, view, window, cx);
         assert_eq!(workspace.chat.tickets().get(), ticket);
         let pending_refresh = displayed(workspace);
@@ -310,7 +315,7 @@ fn workspace_status_pages_share_pending_reads_and_keep_writes_single() {
         workspace.project_chat(&view, A, cx);
         let search = panel.read(cx).model_search(A).unwrap();
         assert_eq!(search.kind, ModelSearchKind::Model);
-        assert_eq!(workspace.models.controls().unwrap().0, "选择会话模型\n模型元数据读取失败，可手动刷新。");
+        assert_eq!(workspace.models.controls().unwrap().0, "选择会话模型\n模型元数据读取失败，请重试。");
         assert_eq!(displayed(workspace), pending_refresh);
         assert!(workspace.model_action_selection().is_some());
         assert!(workspace.models.choices_enabled()); // No prerequisite Refresh after failure.

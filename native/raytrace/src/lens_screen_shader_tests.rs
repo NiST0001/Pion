@@ -37,7 +37,10 @@ fn light_attenuation_uses_trailing_metadata_and_real_distance_once_after_transfe
     assert!(reflection.contains("ui_light_distance_gain(u.look.y"));
     assert!(reflection.contains("if (attenuation != 0.0 || reflection_controls.y != 0.0)"));
     assert!(reflection.contains("if (u.look.y != 0.0 || reflection_controls.y != 0.0)"));
-    assert!(reflection.contains("id < count;"));
+    assert!(reflection.contains("let count = min(ui_material.indices.w, arrayLength(&ui_lights))"));
+    assert!(reflection.contains("end += min(stride, count - begin)"));
+    assert!(reflection.contains("var id = begin; id < end;"));
+    assert!(reflection.contains("all(normal.xy == vec2f(0.0)) && hit.owner != 3003u"));
     let direct = include_str!("shaders/lens_core.wgsl");
     assert!(!direct.contains("ui_light_distance_gain("));
     assert!(!direct.contains("ui_light_attenuation("));

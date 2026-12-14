@@ -41,8 +41,29 @@ fn chat_primitive(slab: ChatPatch, shape: LensShape, material: u32, id: u32) -> 
     return Primitive(vec4f(slab.center.xyz, shape.corner), vec4f(slab.half.xyz, shape.edge), vec4u(2u, material, 0u, id));
 }
 
+// One finite patch: four circular cuts leave pointed cusps at 0.75R.
+// Return the outward XY gradient and side distance for the usual L4 roll.
+fn chat_star_profile(slab: ChatPatch, xy: vec2f) -> vec3f {
+    let radius = min(slab.half.x, slab.half.y);
+    let p = (xy - slab.center.xy) / radius;
+    if (any(abs(p) > vec2f(0.75))) { return vec3f(0.0, 0.0, radius); }
+    let q = vec2f(0.90) - abs(p);
+    let cut = length(vec2f(0.90, 0.15));
+    let outward = normalize(q) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+    return vec3f(outward, (cut - length(q)) * radius);
+}
+
+fn chat_surface_face(slab: ChatPatch, shape: LensShape, xy: vec2f) -> LensFace {
+    if (slab.half.w != CHAT_STAR) { return lens_face(xy - slab.center.xy, shape); }
+    let profile = chat_star_profile(slab, xy);
+    let z = shape.half_size.z;
+    if (profile.z > 0.0) { return LensFace(z - shape.edge, LENS_VIEW, false); }
+    if (profile.z <= -shape.edge) { return LensFace(z, LENS_VIEW, true); }
+    return lens_roll(z, shape.edge, profile.z, profile.xy);
+}
+
 fn chat_face(slab: ChatPatch, shape: LensShape, xy: vec2f) -> LensFace {
-    var face = lens_face(xy - slab.center.xy, shape);
+    var face = chat_surface_face(slab, shape, xy);
     face.covered = face.covered && all(xy >= slab.clip.xy) && all(xy < slab.clip.zw) && !chat_in_scope(slab, xy);
     return face;
 }
@@ -85,7 +106,8 @@ fn chat_lens_hit(xy: vec2f, half_px: f32, candidates: ChatMask) -> ChatHit {
         if (any(lo >= hi) || any(hi <= slab.center.xy - slab.half.xy) ||
             any(lo >= slab.center.xy + slab.half.xy)) { continue; }
         let shape = chat_shape(slab);
-        let kind = lens_coverage_kind(slab.center.xy, shape, lo, hi);
+        // A nonconvex inlay never retires the underlying face by its AABB.
+        let kind = select(lens_coverage_kind(slab.center.xy, shape, lo, hi), 1u, slab.half.w == CHAT_STAR);
         if (kind == 0u) { continue; }
         var scope_bits = 0u;
         var hidden = false;

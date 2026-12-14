@@ -34,29 +34,40 @@ pub(super) struct State {
     expanded: bool,
     selected: Option<usize>,
     preview: Disclosure,
+    from_height: f32,
+    lines: Vec<(SharedString, u32)>,
 }
 
 #[derive(Clone, Copy)]
 enum Action { Files, Preview(usize) }
 
 impl State {
-    fn activate(&mut self, action: Action, immediate: bool) {
+    fn height(&self, immediate: bool) -> f32 {
+        let target = if self.preview.open { self.lines.len() as f32 * LINE_HEIGHT } else { 0. };
+        if immediate || !self.preview.moving() { return target; }
+        let progress = if self.preview.open { self.preview.amount } else { 1. - self.preview.amount };
+        self.from_height + (target - self.from_height) * progress
+    }
+
+    fn activate(&mut self, action: Action, changes: &TurnFileChanges, immediate: bool) {
         match action {
             Action::Files => {
                 self.expanded = !self.expanded;
                 if !self.expanded && self.selected.is_some_and(|i| i >= INITIAL_FILES) {
-                    self.selected = None;
-                    self.preview.set_open(false, true);
+                    *self = Self::default();
                 }
             }
             Action::Preview(index) => {
-                if self.selected == Some(index) {
-                    self.preview.toggle(immediate);
-                } else {
+                // Rebase the shared fold curve on displayed pixels, including a mid-flight switch.
+                self.from_height = self.height(false);
+                let open = self.selected != Some(index) || !self.preview.open;
+                if self.selected != Some(index) {
+                    self.lines = preview_lines(&changes.files[index]);
                     self.selected = Some(index);
-                    self.preview = Disclosure::default();
-                    self.preview.set_open(true, immediate);
                 }
+                self.preview = Disclosure::new(!open);
+                let target = if open { self.lines.len() as f32 * LINE_HEIGHT } else { 0. };
+                self.preview.set_open(open, immediate || self.from_height == target);
             }
         }
     }
@@ -69,6 +80,7 @@ impl State {
 
 #[derive(Clone)]
 pub(super) struct Controls {
+    pub(super) card: Rc<Card>,
     pub(super) owner: gpui::WeakEntity<MainView>,
     pub(super) current: Rc<dyn Fn() -> bool>,
     pub(super) enabled: bool,
@@ -93,14 +105,15 @@ impl Controls {
                 let _ = this.owner.update(cx, |view, cx| {
                     if !view.workspace_focus_available() || view.backend_draft_has_preedit(window, cx) { return; }
                     cx.stop_propagation();
-                    state.borrow_mut().activate(action, this.immediate);
+                    state.borrow_mut().activate(action, &this.card.changes, this.immediate);
                     cx.notify();
                 });
             })
     }
 }
 
-pub(super) fn render(card: &Card, state: &Rc<RefCell<State>>, frame: &ChatGlassFrame, controls: Controls) -> Div {
+pub(super) fn render(state: &Rc<RefCell<State>>, frame: &ChatGlassFrame, controls: Controls) -> Div {
+    let card = &controls.card;
     let model = &card.changes;
     let scope = &card.scope;
     let key = format!("{}-{}-{}-{}", scope.epoch, scope.selection, scope.window_start, model.user_key);
@@ -132,8 +145,8 @@ pub(super) fn render(card: &Card, state: &Rc<RefCell<State>>, frame: &ChatGlassF
             .child(div().flex_1().min_w_0().truncate().child(path))
             .child(stats(file.additions, file.deletions, forced)));
         if selected {
-            let amount = if controls.immediate { if open { 1. } else { 0. } } else { view.preview.amount };
-            if amount > 0. { card = card.child(preview(file, amount, forced)); }
+            let height = view.height(controls.immediate);
+            if height > 0. { card = card.child(preview(&view.lines, height, forced)); }
         }
     }
     if model.files.len() > INITIAL_FILES {
@@ -163,7 +176,7 @@ fn stats(additions: Option<usize>, deletions: Option<usize>, forced: bool) -> Di
         .child(div().text_color(ink(forced, 0xffaaa5)).child(format!("−{}", stat(deletions))))
 }
 
-fn preview(file: &ChangedFile, amount: f32, forced: bool) -> crate::p4_models::panel_style::CodeText {
+fn preview_lines(file: &ChangedFile) -> Vec<(SharedString, u32)> {
     let mut omitted = file.operations.iter().any(|op| op.partial);
     let mut lines = file.operations.iter().flat_map(|op| {
         op.preview.as_deref().into_iter().flat_map(move |text| {
@@ -174,11 +187,7 @@ fn preview(file: &ChangedFile, amount: f32, forced: bool) -> crate::p4_models::p
             text.split('\n').take(len).enumerate().map(move |(i, text)| (write, i, text))
         })
     }).peekable();
-    let line = |text: SharedString, color| div().min_w_0().h(px(LINE_HEIGHT)).flex_none().truncate()
-        .text_color(ink(forced, color)).child(text);
-    let mut view = div().w_full().flex().flex_col().overflow_hidden().px_2()
-        .line_height(px(LINE_HEIGHT));
-    let mut count = 0;
+    let mut rows = Vec::new();
     for (write, i, text) in lines.by_ref().take(PREVIEW_LINES) {
         let color = if write || text.starts_with('+') { 0x86e3ab }
             else if text.starts_with('-') { 0xffaaa5 } else { FOREGROUND };
@@ -187,16 +196,64 @@ fn preview(file: &ChangedFile, amount: f32, forced: bool) -> crate::p4_models::p
         // Keep terminal/control characters out of the layout. No parsing as Markdown.
         displayed.extend(text[..end].chars().map(|c| if c == '\t' { ' ' } else if c.is_control() { '�' } else { c }));
         if end < text.len() { displayed.push('…'); omitted = true; }
-        view = view.child(line(displayed.into(), color));
-        count += 1;
+        rows.push((displayed.into(), color));
     }
     if omitted || lines.peek().is_some() {
-        view = view.child(line("仅显示部分记录".into(), MUTED));
-        count += 1;
+        rows.push(("仅显示部分记录".into(), MUTED));
     }
-    if count == 0 {
-        view = view.child(line("该工具记录没有可显示的文本差异".into(), MUTED));
-        count = 1;
+    if rows.is_empty() {
+        rows.push(("该工具记录没有可显示的文本差异".into(), MUTED));
     }
-    crate::p4_models::panel_style::CodeText(view.h(px(LINE_HEIGHT * count as f32 * amount)))
+    rows
+}
+
+fn preview(lines: &[(SharedString, u32)], height: f32, forced: bool) -> crate::p4_models::panel_style::CodeText {
+    let body = div().w_full().h(px(height)).flex_none().flex().flex_col().overflow_hidden().px_2()
+        .line_height(px(LINE_HEIGHT)).children(lines.iter().map(|(text, color)|
+            div().min_w_0().h(px(LINE_HEIGHT)).flex_none().truncate()
+                .text_color(ink(forced, *color)).child(text.clone())));
+    crate::p4_models::panel_style::CodeText(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pion_native_dev::turn_file_changes::CapturedFileChange;
+
+    #[test]
+    fn switches_and_reversals_use_visible_height_including_the_omission_row() {
+        let file = |n| ChangedFile { path: format!("{n}"), additions: None, deletions: None,
+            operations: vec![CapturedFileChange { kind: FileChangeKind::Write, call_id: format!("{n}"),
+                additions: n, deletions: 0, partial: false, omitted_lines: 0, preview: Some("x\n".repeat(n).into()) }] };
+        let changes = TurnFileChanges { user_key: 1, tail_key: 2, files: vec![file(30), file(4), file(4)] };
+        let mut view = State::default();
+        let select = |view: &mut State, index| view.activate(Action::Preview(index), &changes, false);
+        select(&mut view, 0);
+        assert_eq!(view.height(false), 0.);
+        view.advance(0.2, false);
+        let tall = (PREVIEW_LINES + 1) as f32 * LINE_HEIGHT;
+        let short = 4. * LINE_HEIGHT;
+        assert_eq!(view.height(false), tall);
+        select(&mut view, 1);
+        assert_eq!(view.height(false), tall);
+        view.advance(0.05, false);
+        let mid = view.height(false);
+        assert!(short < mid && mid < tall);
+        select(&mut view, 0);
+        assert_eq!(view.height(false), mid);
+        view.advance(0.04, false);
+        assert!(view.height(false) > mid);
+        view.activate(Action::Preview(1), &changes, true);
+        select(&mut view, 2);
+        assert_eq!(view.height(false), short);
+        assert!(!view.preview.moving());
+        select(&mut view, 2);
+        view.advance(0.04, false);
+        let closing = view.height(false);
+        assert!(0. < closing && closing < short);
+        select(&mut view, 0);
+        assert_eq!(view.height(false), closing);
+        view.advance(0., true);
+        assert_eq!(view.height(false), tall);
+    }
 }

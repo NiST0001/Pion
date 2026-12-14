@@ -1,13 +1,15 @@
 //! Same-surface rendering around GPUI's main pass, registered per native window.
 use crate::{
     TextOutline, TranscriptGlass, WgpuContext,
-    transcript_glass::{GlassCrop, GlassOwner, GlassSpan, TOPBAR_OWNER, is_full_view},
+    transcript_glass::{GlassCrop, GlassOwner, GlassSpan, SIDEBAR_OWNER, TOPBAR_OWNER, is_full_view},
     wgpu,
 };
 use anyhow::{Context as _, Result, bail};
 use gpui::{Bounds, Pixels, Scene, px};
 use raw_window_handle::RawWindowHandle;
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc};
+
+const REPLAY_BANDS: u32 = (1 << crate::REPLAY_SLOTS) - 1;
 
 /// The callback stage around GPUI's main pass.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,7 +85,10 @@ impl UnderlayFrame<'_> {
         scale: f32,
         admit: impl FnOnce(u64) -> bool,
     ) -> Option<[u32; 4]> {
-        self.set_glass_span(glass, scale, 0, admit)
+        let limit = glass.bounds.size.width.min(glass.bounds.size.height) * 0.5;
+        self.append_glass(glass.bounds, scale, 0, |_, bytes| {
+            glass.chamfer > px(0.) && glass.chamfer <= limit && admit(bytes)
+        })
     }
 
     /// Append an independent foreground source. Failed admission preserves Composer.
@@ -109,62 +114,26 @@ impl UnderlayFrame<'_> {
         self.append_glass(bounds, scale, TOPBAR_OWNER, admit)
     }
 
+    /// Append the sidebar last, or use it alone. `admit` receives its physical
+    /// crop and the total bytes for the original linear atlas and both enlarged
+    /// display snapshots. Replay band 8 directly into the composited HDR layer.
+    pub fn add_sidebar_glass(&mut self, bounds: Bounds<Pixels>, scale: f32,
+        admit: impl FnOnce([u32; 4], u64) -> bool,
+    ) -> Option<[u32; 4]> {
+        self.append_glass(bounds, scale, SIDEBAR_OWNER, admit)
+    }
+
     fn append_glass(&mut self, bounds: Bounds<Pixels>, scale: f32, owner: u32,
         admit: impl FnOnce([u32; 4], u64) -> bool,
     ) -> Option<[u32; 4]> {
         if !self.can_select_glass() { return None; }
+        if owner == 0 { *self.transcript_glass = None; }
         let mut crop = GlassCrop::new(bounds, scale, self.target, owner)?;
         crop.barriers = crop.barriers(self.scene)?;
         let glow = self.text_outline.is_some_and(|o| o.title_glow.is_some());
         if !crop.has_ink(self.scene, crop.barriers, glow) { return None; }
-        let rect = crop.rect();
-        let band = crop.band();
-        let old = self.transcript_glass.as_ref();
-        if old.is_some_and(|span| span.bands() & band != 0 || span.crop.scale != scale) { return None; }
-        let size = |b| old.and_then(|span| span.crops().find(|c| c.band() == b)).map(GlassCrop::size_for_atlas);
-        let atlas = pion_ui::replay_atlas::ReplayAtlas::new_with_foreground(
-            if band == 1 { Some(crop.size_for_atlas()) } else { size(1) },
-            if band == 2 { Some(crop.size_for_atlas()) } else { size(2) },
-            if band == 4 { Some(crop.size_for_atlas()) } else { size(4) },
-        )?;
-        let atlas = atlas.drawer_capacity(self.size.1);
-        if !admit(rect, atlas.bytes) { return None; }
-        let y = |b| match b { 1 => atlas.lower_y, 2 => atlas.topbar_y, _ => atlas.foreground_y }.unwrap();
-        crop.place_at(y(band));
-        if let Some(span) = self.transcript_glass.as_mut() {
-            span.crop.place_at(y(span.crop.band()));
-            if let Some(topbar) = span.topbar.as_mut() { topbar.place_at(y(2)); }
-            if let Some(foreground) = span.foreground.as_mut() { foreground.place_at(y(4)); }
-            if band == 2 { span.topbar = Some(crop); } else { span.foreground = Some(crop); }
-            span.atlas = atlas;
-        } else {
-            *self.transcript_glass = Some(GlassSpan {
-                crop, topbar: None, foreground: None, atlas, attempted: 0, replayed: 0, replay_outline: None, owner: None,
-            });
-        }
-        Some(rect)
-    }
-
-    fn set_glass_span(&mut self, glass: TranscriptGlass, scale: f32, foreground_id: u32,
-        admit: impl FnOnce(u64) -> bool,
-    ) -> Option<[u32; 4]> {
-        if !self.can_select_glass() { return None; }
-        *self.transcript_glass = None;
-        if foreground_id == 0 {
-            let limit = glass.bounds.size.width.min(glass.bounds.size.height) * 0.5;
-            if !(glass.chamfer > px(0.) && glass.chamfer <= limit) { return None; }
-        }
-        let mut crop = GlassCrop::new(glass.bounds, scale, self.target, foreground_id)?;
-        let barriers = crop.barriers(self.scene)?;
-        crop.barriers = barriers;
-        let atlas = crop.atlas(None)?.drawer_capacity(self.size.1);
-        if !crop.has_ink(self.scene, barriers, self.text_outline.is_some_and(|o| o.title_glow.is_some()))
-            || !admit(atlas.bytes) { return None; }
-        let rect = crop.rect();
-        *self.transcript_glass = Some(GlassSpan {
-            crop, topbar: None, foreground: None, atlas, attempted: 0, replayed: 0, replay_outline: None, owner: None,
-        });
-        Some(rect)
+        GlassSpan::admit(self.transcript_glass, crop, self.size.1,
+            self.context.device.limits().max_texture_dimension_2d, admit)
     }
 
     fn can_select_glass(&self) -> bool {
@@ -188,10 +157,10 @@ impl UnderlayFrame<'_> {
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
     ) -> Result<()> {
-        self.paint_transcript_source_for(encoder, view, 1 | 2 | 4)
+        self.paint_transcript_source_for(encoder, view, REPLAY_BANDS)
     }
 
-    /// Replay only the selected admitted sources (1 Composer, 2 Topbar, 4 Foreground).
+    /// Replay only selected sources (1 Composer, 2 Topbar, 4 Foreground, 8 Sidebar).
     /// Each uses its own barriers, crop, and ink. A source is encoded at most once.
     pub fn paint_transcript_source_for(
         &mut self,
@@ -202,8 +171,8 @@ impl UnderlayFrame<'_> {
         self.paint_transcript_source_impl(encoder, view, band, None)
     }
 
-    /// Replay onto a same-frame composited linear base. Popup's original Lower
-    /// and Topbar Scene spans retire only already-composited ink (bits 1/2).
+    /// Replay onto a same-frame composited linear base. Popup retires only
+    /// already-composited ink: Composer and Sidebar share bit 1, Topbar uses 2.
     /// Requires a COPY_SRC | STORAGE_BINDING Rgba16Float target and the full-size
     /// Rgba32Float guide from those completed layers, all on this encoder.
     /// Extra transient image storage is 16 bytes per Popup crop pixel (two
@@ -241,7 +210,7 @@ impl UnderlayFrame<'_> {
             .context("transcript replay is only available during Underlay")?;
         let span = self.transcript_glass.as_mut()
             .context("transcript crop was not admitted")?;
-        anyhow::ensure!(band != 0 && band & !7 == 0, "invalid transcript source mask");
+        anyhow::ensure!(band != 0 && band & !REPLAY_BANDS == 0, "invalid transcript source mask");
         let selected = band & span.bands();
         anyhow::ensure!(selected != 0 && span.attempted & selected == 0, "transcript replay already attempted or absent");
         span.attempted |= selected;

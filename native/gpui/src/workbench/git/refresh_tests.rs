@@ -26,6 +26,59 @@ fn reply(panel: &mut GitPanel, cx: &mut Context<GitPanel>, operation: &str, payl
 }
 
 #[test]
+fn review_panes_use_the_dock_height_and_wrap_in_a_narrow_split() {
+    use gpui::{WindowBounds, bounds, point, size};
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        for (w, h, staged) in [(1150., 1080., false), (1150., 740., true), (410., 610., false)] {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(w), px(h))))),
+                ..Default::default()
+            };
+            let win = cx.open_window(options, |window, cx| cx.new(|cx| {
+                let mut panel = GitPanel::new(Rc::new(Cell::new(0)), window, cx);
+                panel.set_dock(Some((true, false)), cx);
+                panel.set_scope(BusinessScope { target: Some(ConversationTarget::new_session("/fixture".into())),
+                    epoch: 7, selection: 1, active: true }, cx);
+                let mut s: Status = serde_json::from_value(status("layout")).unwrap();
+                for i in 1..60 {
+                    s.files.push(FileRow { path: format!("src/{i}.rs"), ..s.files[0].clone() });
+                }
+                s.total_files = s.files.len();
+                s.files[1].staged = staged;
+                panel.status = Some(s);
+                panel.review.select_file(SelectedFile { group: Group::Unstaged, path: "src/a.rs".into(), side: Some("unstaged") });
+                panel.diff = Some(Diff { path: "src/a.rs".into(), scope: "unstaged".into(),
+                    truncated: false, binary: false, selectable: true, review_receipt: Some("r".into()),
+                    patch_digest: "a".repeat(64), patch_bytes: 300,
+                    lines: (0..90).map(|i| DiffLine { id: i.to_string(), hunk_id: "h".into(),
+                        kind: "add".into(), text: "+abc".into(), old_line: None, new_line: Some(i) }).collect() });
+                panel
+            })).unwrap();
+            win.update(cx, |panel, window, _| {
+                let tree = panel.review.tree_scroll.bounds();
+                let diff = panel.review.diff_scroll.bounds();
+                let outer = panel.review.scroll.max_offset().y;
+                let height = window.viewport_size().height;
+                assert!(panel.review.tree_scroll.max_offset().y > px(0.) && panel.review.diff_scroll.max_offset().y > px(0.),
+                    "independent scrolling: {w}×{h} {tree:?} {diff:?} {outer:?}");
+                if w > 600. {
+                    assert!(tree.right() <= diff.left() && (tree.bottom() - diff.bottom()).abs() <= px(1.));
+                    let footer = if staged { px(100.) } else { px(32.) };
+                    assert!(outer <= px(1.) && height - diff.bottom() < footer,
+                        "fill the dock: {w}×{h} {tree:?} {diff:?} {outer:?}");
+                } else {
+                    assert!(tree.bottom() < diff.top() && diff.size.height >= px(144.));
+                    assert!(diff.bottom() <= height + outer,
+                        "short split: {w}×{h} tree={tree:?} diff={diff:?} height={height:?} outer={outer:?} workspace={:?}", panel.review.scroll.bounds_for_item(1));
+                }
+            }).unwrap();
+        }
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
 fn git_auto_refresh_split_panes_retain_selection_and_retire_old_projects() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);

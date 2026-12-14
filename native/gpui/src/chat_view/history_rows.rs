@@ -330,14 +330,14 @@ impl BackendHistoryRows {
         let states = self.turn_cards.clone();
         let disclosure = state.clone();
         let enabled = !self.blocked && !viewport.borrow().edge_pending;
-        let controls = turn_file_card::Controls { owner: self.link_owner.clone(), enabled,
+        let controls = turn_file_card::Controls { card: card.clone(), owner: self.link_owner.clone(), enabled,
             immediate: !animate, forced: self.forced, current: Rc::new(move || {
                 let viewport = viewport.borrow();
                 viewport.generation == generation && viewport.input_enabled && !viewport.edge_pending
                     && states.borrow().get(&key).is_some_and(|(_, state)| Rc::ptr_eq(state, &disclosure))
             }) };
         div().w_full().flex().flex_col().child(body)
-            .child(turn_file_card::render(card, &state, &self.frame, controls)).into_any_element()
+            .child(turn_file_card::render(&state, &self.frame, controls)).into_any_element()
     }
 }
 

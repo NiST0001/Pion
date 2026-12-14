@@ -38,8 +38,7 @@ impl RootView {
         // charge shader compilation or first-presentation time to the first clip.
         if home && g.error.is_none() {
             if !g.reported_frame { return Some(opening::overlay(None)); }
-            let waiting = self.backend.as_ref().is_some_and(|backend| backend.home_loading());
-            if let Some(frame) = player.advance(g.started.elapsed(), *config, opening::Playback::Startup { waiting }) {
+            if let Some(frame) = player.advance(g.started.elapsed(), *config, opening::Playback::Startup) {
                 return Some(opening::overlay(Some(frame)));
             }
         }
@@ -109,7 +108,7 @@ impl Render for RootView {
             sidebar.settings_business = self.backend.as_ref().and_then(|b| b.workbench()).is_some();
             (sidebar.settings_request.take(), sidebar.settings_section_request.take())
         };
-        let settings_allowed = eligible && self.context_page.is_none() && self.workbench_overlay_clear(window, cx);
+        let settings_allowed = eligible && !self.modal_context() && !self.archive_composing(window, cx) && self.workbench_overlay_clear(window, cx);
         let mut entered = false;
         if let Some(settings) = request.filter(|&s| settings_allowed && s != self.settings_open) {
             // Admission precedes any blur/disable or sidebar flight. A rejected
@@ -129,9 +128,10 @@ impl Render for RootView {
         let (dialog_blocked, project_glass) = {
             let g = self.graphics.borrow();
             let picker = g.picker.borrow();
-            (self.settings_open || self.context_page.is_some() || media_open || project_picker_open || g.closing || picker.is_busy() || picker.closing(), g.project_glass.clone())
+            (self.settings_open || self.modal_context() || media_open || project_picker_open || g.closing || picker.is_busy() || picker.closing(), g.project_glass.clone())
         };
         sidebar.borrow_mut().project_dialog_blocked = dialog_blocked;
+        sidebar.borrow_mut().archive_open = self.context_page == Some(Destination::Archive);
         let marks_blocked = dialog_blocked || gpui_base::active_focus_trap(window, cx).is_some()
             || self.sidebar.read(cx).project_dialog_open();
         let oneiron = self.graphics.borrow().oneiron;
@@ -145,8 +145,8 @@ impl Render for RootView {
         let picker_overlay = self.project_picker_overlay(window, cx);
         if dialog.is_some() || picker_overlay.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         let blocked = media_open || project_picker_open || self.tab_input_blocked(window, cx, false);
-        self.dock.enabled(!blocked && !self.settings_open);
-        let sidebar_structural_blocked = dialog_blocked || self.workbench_child_open(cx) || self.dock.resizing()
+        self.dock.enabled(!blocked && !self.settings_open && self.context_page.is_none());
+        let sidebar_structural_blocked = dialog_blocked || self.archive_composing(window, cx) || self.workbench_child_open(cx) || self.dock.resizing()
             || self.sidebar.read(cx).project_dialog_open()
             || self.sidebar.update(cx, |view, cx| view.project_composing(window, cx, false))
             || self.content.update(cx, |view, cx| view.navigation_blocked(window, cx, false));
@@ -156,8 +156,11 @@ impl Render for RootView {
             !blocked && !marks_blocked && self.backend.as_ref().is_some_and(|backend|
                 !backend.catalog_navigation_pending() && backend.admits_pending_jump(jump, cx)));
         let footer_selecting = pending_jump.is_some();
-        if (chat_requested && sidebar_exposed) || footer_selecting { self.dock.set_home(false); }
-        let window_chrome = (self.backend.is_some() && self.context_page.is_none())
+        if (chat_requested && sidebar_exposed) || footer_selecting {
+            self.leave_archive(window, cx);
+            self.dock.set_home(false);
+        }
+        let window_chrome = (self.backend.is_some() && !self.modal_context())
             .then(|| self.window_control_allowed(window, cx));
         self.topbar.update(cx, |view, cx| {
             view.set_window_chrome(window_chrome, cx);
@@ -214,15 +217,11 @@ impl Render for RootView {
         }
         // The context menu and project dialogs are mutually exclusive and
         // publish into the same measured optical popup slot.
-        // A row menu owns its own focus and captured target. Tab/editor gates
-        // stay with navigation; structural overlays still retire the menu.
-        let menu_blocked = media_open || project_picker_open || marks_blocked || !backend_visible
-            || self.context_page.is_some() || self.graphics.borrow().closing || chat_requested || footer_selecting;
         let history_preview_glass = self.graphics.borrow().history_preview_glass.clone();
         history_preview_glass.set(None);
         let session_menu_glass = self.graphics.borrow().session_menu_glass.clone();
         session_menu_glass.set(None);
-        let row_menu = self.sidebar.update(cx, |view, cx| view.row_menu_overlay(menu_blocked, &session_menu_glass, window, cx));
+        let row_menu = self.sidebar.update(cx, |view, cx| view.row_menu_overlay(&session_menu_glass, window, cx));
         if row_menu.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         self.sync_chat_page(window, cx);
         let auth_visible = self.auth_surface_visible(window, cx);
@@ -252,7 +251,7 @@ impl Render for RootView {
             if !media_visible { view.retire(window, cx); }
             view.render_overlay(window, cx)
         }));
-        let history_overlays_allowed = !marks_blocked && row_menu.is_none()
+        let history_overlays_allowed = self.context_page.is_none() && !marks_blocked && row_menu.is_none()
             && dialog.is_none() && picker_overlay.is_none() && media_overlay.is_none();
         self.content.read(cx).history_preview_allowed().set(history_overlays_allowed);
         let terminal_input = !blocked && window.is_window_active() && !cx.has_active_drag()
@@ -295,6 +294,7 @@ impl Render for RootView {
         let palette = if forced { crate::theme::NativePalette::Contrast } else {
             self.settings_metadata.as_ref().and_then(|m| m.palette()).unwrap_or_default()
         };
+        if appearance { self.schedule_gallery(window, cx); }
         let tuning = appearance && settings_allowed && !self.workbench_child_open(cx);
         self.opening_editor.update(cx, |editor, cx| editor.sync(tuning, palette, cx));
         let mut graphics = self.graphics.borrow_mut();
@@ -358,7 +358,7 @@ impl Render for RootView {
                 _ => "返回对话",
             };
             div().size_full().flex().overflow_hidden()
-                .when(!self.workbench_child_open(cx), |el| el.child(div().p_2().flex_shrink_0().child(
+                .when(page != Destination::Archive && !self.workbench_child_open(cx), |el| el.child(div().p_2().flex_shrink_0().child(
                     crate::workbench_controls::button("context-page-back", back, palette)
                         .disabled(!self.workbench_overlay_clear(window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -378,14 +378,13 @@ impl Render for RootView {
                 let enabled = !blocked && self.workbench_overlay_clear(window, cx);
                 let label = if global { "返回会话统计" } else { "全局统计" };
                 let id = "stats-switch";
-                let switch = crate::workbench_controls::button(id, label, palette).disabled(!enabled)
+                let switch = crate::p4_models::panel_style::action(id, label, enabled, 0, palette, window, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.dock_page_exposed(TabId::Status, window) && this.workbench_overlay_clear(window, cx) {
                             this.global_stats = !global;
                             cx.notify();
                         }
                     }));
-                let switch = crate::p4_models::panel_style::panel_feedback(switch, id.into(), 0, enabled, false, palette, window, cx);
                 div().size_full().flex().flex_col()
                     .child(div().flex().flex_none().justify_end().px_3().pt_2().child(switch))
                     .child(div().flex_1().min_h_0().child(body)).into_any_element()

@@ -303,10 +303,14 @@ impl DockLayout {
         let [a, b] = split_insets(insets, *axis);
         let lo = (first.minimum(a)[i] / span[i]).max(f64::from(MIN_RATIO));
         let hi = (1. - second.minimum(b)[i] / span[i]).min(f64::from(MAX_RATIO));
-        if lo > hi { return None; }
+        // Round inward: an outward f32 step can fail fits() and reset the drag preview.
+        let (mut min, mut max) = (lo as f32, hi as f32);
+        if f64::from(min) < lo { min = min.next_up(); }
+        if f64::from(max) > hi { max = max.next_down(); }
+        if min > max { return None; }
         let mut next = self.clone();
         let Node::Split { ratio: current, .. } = next.0.at_mut(path)? else { return None; };
-        *current = f64::from(ratio).clamp(lo, hi) as f32;
+        *current = ratio.clamp(min, max);
         (next != *self && next.fits(area)).then_some(next)
     }
 
@@ -670,6 +674,17 @@ mod tests {
         assert!(three.fits([536., 354.]));
         assert!(!three.fits([535., 354.]));
         assert!(!three.fits([536., 353.]));
+    }
+
+    #[test]
+    fn resize_clamps_to_the_nearest_feasible_ratio_at_both_edges() {
+        let area = [1400., 640.];
+        let split = DockLayout::default().preview(Memory, Chat, Edge::Right, area).unwrap();
+        let min = (260. + 8.) / f64::from(area[0]); // Pane plus half the divider.
+        let left = split.resized(1, 0., area).unwrap().dividers()[0].ratio;
+        let right = split.resized(1, 1., area).unwrap().dividers()[0].ratio;
+        assert!(f64::from(left) >= min && f64::from(left.next_down()) < min);
+        assert!(f64::from(right) <= 1. - min && f64::from(right.next_up()) > 1. - min);
     }
 
     #[test]

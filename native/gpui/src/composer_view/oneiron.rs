@@ -1,11 +1,12 @@
 //! The Oneiron composer's measured graphite glass face and accessibility contour.
 use std::{cell::Cell, rc::Rc};
-use gpui::{canvas, div, fill, point, px, rgb, size, AnyElement, App, AvailableSpace, Bounds, Div,
-    Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId, LayoutId, PathBuilder,
+use gpui::{canvas, div, point, px, rgb, size, AnyElement, App, AvailableSpace, Bounds, Div,
+    Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, PathBuilder,
     Pixels, Style, Window, prelude::*};
 use gpui_base::input::InputEditorStyle;
 use pion_ui::animation::ScalarTransition;
 use super::ComposerBounds;
+use crate::controls::content_glass::PanelProjection;
 
 pub(super) const EDITOR_HEIGHT: f32 = 58.;
 pub(super) const WIDTH_RATIO: f32 = 0.92;
@@ -106,10 +107,10 @@ fn face(bounds: Bounds<Pixels>, stroke: bool) -> Option<gpui::Path<Pixels>> {
     path.build().ok()
 }
 
-pub(super) fn shell(bounds: ComposerBounds, forced: bool, floating: bool, focus: FocusHandle,
+pub(super) fn shell(bounds: ComposerBounds, forced: bool, floating: bool,
     status: Option<AnyElement>, editor: impl IntoElement) -> Div {
     // Status, expanded details and the editor share one optical surface (3000).
-    // The renderer owns the glass. GPUI paints only the focus or contrast cue.
+    // The text caret and corner lights already indicate focus.
     div().relative().w_full().min_w_0().flex_none().max_h_full().flex().flex_col().overflow_hidden()
         .when(floating, |d| d.block_mouse_except_scroll())
         .child(canvas(move |measured, window, _| {
@@ -124,15 +125,9 @@ pub(super) fn shell(bounds: ComposerBounds, forced: bool, floating: bool, focus:
             *bounds.borrow_mut() = measurement;
             measurement.is_some()
         }, move |measured, admitted, window: &mut Window, _: &mut App| {
-            if !admitted { return; }
-            if forced {
+            if admitted && forced {
                 if let Some(path) = face(measured, false) { window.paint_path(path, rgb(0x000000)); }
                 if let Some(path) = face(measured, true) { window.paint_path(path, rgb(0xffffff)); }
-            } else if focus.is_focused(window) && window.last_input_was_keyboard() && window.is_window_active()
-                && measured.size.width > px(84.) && measured.size.height > px(16.) {
-                // An interior keyboard cue leaves the glass perimeter untouched.
-                window.paint_quad(fill(Bounds::new(point(measured.left() + px(78.), measured.bottom() - px(7.)),
-                    size(px(14.), px(2.))), rgb(0xd6d3d0)));
             }
         }).absolute().inset_0().size_full())
         .children(status)
@@ -153,12 +148,25 @@ fn scrollable_topbar_inset_preserves_the_short_pane_float_threshold() {
     }
 }
 
+pub(super) const REQUEST_WIDTH: f32 = 580.;
+
+#[derive(Clone, Default)]
+pub(crate) struct RequestGlass {
+    pub face: crate::chat_view::OverlayGlass,
+    pub pose: Rc<Cell<pion_raytrace_lab::glass_surface::GlassPose>>,
+    pub close: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
 /// Measure the editor (including its drawer) before laying out the scroller.
 /// Prepaint/hit testing and paint still run back to front, once per child.
 pub(super) struct FloatingConversation {
     pub transcript: AnyElement,
     pub navigation: Option<AnyElement>,
     pub composer: AnyElement,
+    pub requests: Option<AnyElement>,
+    pub request_glass: RequestGlass,
+    pub request_lift: f32,
+    pub reserve_navigation: bool,
     pub clearance: Rc<Cell<Pixels>>,
     pub bounds: ComposerBounds,
     pub topbar_inset: Pixels,
@@ -171,7 +179,7 @@ impl IntoElement for FloatingConversation {
 
 impl Element for FloatingConversation {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<PanelProjection>;
 
     fn id(&self) -> Option<ElementId> { None }
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> { None }
@@ -187,13 +195,35 @@ impl Element for FloatingConversation {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>,
-        _: &mut (), window: &mut Window, cx: &mut App) {
+        _: &mut (), window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         let width = AvailableSpace::Definite(bounds.size.width);
         let composer = self.composer.layout_as_root(size(width, AvailableSpace::Definite(bounds.size.height)), window, cx);
         let uncovered = (bounds.size.height - composer.height).max(px(0.));
+        // Keep the scroller behind both surfaces. Only its tail needs space
+        // for the actual (possibly collapsed) request stack.
+        let mut projection = None;
+        let panel = self.requests.as_mut().map(|panel| {
+            let gutter = if self.reserve_navigation { px(crate::chat_view::history_rail::GUTTER_WIDTH) } else { px(0.) };
+            let lane = (bounds.size.width - gutter).max(px(0.));
+            let w = (lane * WIDTH_RATIO).min(px(REQUEST_WIDTH));
+            let available = (uncovered - self.topbar_inset - px(8.)).max(px(0.));
+            let h = (available * 0.78).min(px(460.));
+            let measured = panel.layout_as_root(size(AvailableSpace::Definite(w), AvailableSpace::Definite(h)), window, cx);
+            let origin = point(bounds.left() + gutter + (lane - measured.width) * 0.5,
+                bounds.top() + uncovered - px(8.) - measured.height);
+            self.request_glass.face.set(crate::chat_view::measure_local_glass(Bounds::new(origin, measured),
+                window, |w, h| 18_f32.min(w.min(h) * 0.5)).map(|face| {
+                    let (face, mount) = PanelProjection::new(face, window, self.request_lift);
+                    self.request_glass.pose.set(mount.pose);
+                    projection = (self.request_lift > 0.).then_some(mount);
+                    face
+                }));
+            (origin, measured.height + px(8.))
+        });
+        let covered = composer.height + panel.map_or(px(0.), |(_, height)| height);
         let floats = history_floats(uncovered, self.topbar_inset);
-        self.clearance.set(if floats { composer.height + px(8.) } else { px(0.) });
-        let history_height = if floats { bounds.size.height } else { uncovered };
+        self.clearance.set(if floats { covered + px(8.) } else { px(0.) });
+        let history_height = if floats { bounds.size.height } else { (bounds.size.height - covered).max(px(0.)) };
         self.transcript.prepaint_as_root(bounds.origin, size(width, AvailableSpace::Definite(history_height)), window, cx);
         // The navigation lane measures the whole pane, including when the
         // body falls back to non-overlapping layout in a short pane.
@@ -201,11 +231,16 @@ impl Element for FloatingConversation {
             navigation.prepaint_as_root(bounds.origin, size(width, AvailableSpace::Definite(bounds.size.height)), window, cx);
         }
         self.composer.prepaint_at(point(bounds.left(), bounds.top() + uncovered), window, cx);
+        if let (Some(requests), Some((origin, _))) = (&mut self.requests, panel) {
+            let mut child = |window: &mut Window| { requests.prepaint_at(origin, window, cx); };
+            if let Some(mount) = projection { mount.prepaint(window, child); } else { child(window); }
+        }
         if let Some(face) = self.bounds.borrow_mut().as_mut() { face.over_transcript = floats; }
+        projection
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (),
-        _: &mut (), window: &mut Window, cx: &mut App) {
+        projection: &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
         let measured = *self.bounds.borrow();
         let mut underlay = |window: &mut Window| {
             self.transcript.paint(window, cx);
@@ -219,5 +254,15 @@ impl Element for FloatingConversation {
             underlay(window);
         }
         self.composer.paint(window, cx);
+        if let Some(requests) = &mut self.requests {
+            if let Some(bounds) = self.request_glass.close.take() {
+                gpui_wgpu::paint_foreground_glass_barrier(window, bounds, true);
+            }
+            if let Some(mount) = *projection {
+                mount.paint(window, |window| requests.paint(window, cx));
+            } else {
+                requests.paint(window, cx);
+            }
+        }
     }
 }

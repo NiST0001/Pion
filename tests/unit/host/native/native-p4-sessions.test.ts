@@ -86,6 +86,19 @@ describe('native P4 metadata sessions domain', () => {
     expect(f.state().folders[0]).toEqual({ id: 'foreign', cwd: other, name: 'Other' })
     expect(f.state().sessions[0]).toEqual({ cwd, path, folderId: 'one', archived: true, title: 'Saved' })
   })
+  it('moves archived metadata even for a missing source, while retaining the sidebar position', async () => {
+    const original = { cwd, path: second, folderId: 'f', archived: true, order: 7 }
+    const f = fixture({ version: 1, revision: 2, folders: [{ id: 'f', cwd, name: 'Side' }], sessions: [original] })
+    f.listSessions.mockResolvedValue([{ cwd, path }])
+    const save = (revision: number, change: unknown) => f.domain.execute('patch',
+      parseNativeP4SessionsArgs('patch', patch(revision, change)), context())
+    await save(2, { type: 'createFolder', id: 'a', name: 'A', cwd, archiveOnly: true })
+    await save(3, { type: 'setSession', cwd, path: second, archiveFolderId: 'a' })
+    expect(f.state().sessions[0]).toEqual({ ...original, archiveFolderId: 'a' })
+    await expect(save(4, { type: 'setSession', cwd, path, archiveFolderId: 'a' })).rejects.toThrow()
+    await save(4, { type: 'setSession', cwd, path: second, archived: false })
+    expect(f.state().sessions[0]).toEqual({ ...original, archived: false })
+  })
   it('rejects cross-worktree, invented session paths, bad graphs and stale revisions before save', async () => {
     const f = fixture({ version: 1, revision: 2, folders: [
       { id: 'root', cwd, name: 'Root' }, { id: 'child', cwd, name: 'Child', parentId: 'root' },

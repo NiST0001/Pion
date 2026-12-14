@@ -3,6 +3,7 @@ export interface SessionFolder {
   id: string
   cwd: string
   name: string
+  archiveOnly?: boolean
   parentId?: string
   collapsed?: boolean
   order?: number
@@ -12,6 +13,7 @@ export interface SessionPlacement {
   cwd: string
   path: string
   folderId?: string
+  archiveFolderId?: string
   archived?: boolean
   title?: string
   order?: number
@@ -31,14 +33,14 @@ export function sessionOrganizationItemKey(item: SessionOrganizationItem): strin
 }
 
 export type SessionOrganizationChange =
-  | { type: 'createFolder'; id: string; cwd: string; name: string; parentId?: string }
+  | { type: 'createFolder'; id: string; cwd: string; name: string; parentId?: string; archiveOnly?: boolean }
   | { type: 'renameFolder'; id: string; name: string }
   | { type: 'moveFolder'; id: string; parentId?: string }
   | { type: 'reorderFolders'; cwd: string; parentId?: string; ids: string[] }
   | { type: 'reorderItems'; cwd: string; parentId?: string; expectedRevision: number; items: SessionOrganizationItem[] }
   | { type: 'deleteFolder'; id: string }
   | { type: 'setFolderCollapsed'; id: string; collapsed: boolean }
-  | { type: 'setSession'; cwd: string; path: string; folderId?: string | null; archived?: boolean; title?: string }
+  | { type: 'setSession'; cwd: string; path: string; folderId?: string | null; archiveFolderId?: string | null; archived?: boolean; title?: string }
 
 export function sessionPlacementKey(cwd: string, path: string): string {
   return JSON.stringify([cwd, path])
@@ -95,10 +97,14 @@ function items<T>(value: unknown, parse: (item: unknown) => T): T[] {
   return Array.from(value, parse)
 }
 
+export const FOLDER_FIELDS = ['id', 'cwd', 'name', 'parentId', 'collapsed', 'order', 'archiveOnly']
+export const PLACEMENT_FIELDS = ['cwd', 'path', 'folderId', 'archived', 'title', 'order', 'archiveFolderId']
+
 function folder(value: unknown): SessionFolder {
-  const raw = fields(value, ['id', 'cwd', 'name', 'parentId', 'collapsed', 'order'])
+  const raw = fields(value, FOLDER_FIELDS)
   return {
     id: text(raw.id), cwd: text(raw.cwd), name: text(raw.name),
+    ...('archiveOnly' in raw ? { archiveOnly: bool(raw.archiveOnly) } : {}),
     ...('parentId' in raw ? { parentId: text(raw.parentId) } : {}),
     ...('collapsed' in raw ? { collapsed: bool(raw.collapsed) } : {}),
     ...('order' in raw ? { order: nonnegativeInteger(raw.order) } : {})
@@ -106,10 +112,11 @@ function folder(value: unknown): SessionFolder {
 }
 
 function placement(value: unknown): SessionPlacement {
-  const raw = fields(value, ['cwd', 'path', 'folderId', 'archived', 'title', 'order'])
+  const raw = fields(value, PLACEMENT_FIELDS)
   return {
     cwd: text(raw.cwd), path: text(raw.path),
     ...('folderId' in raw ? { folderId: text(raw.folderId) } : {}),
+    ...('archiveFolderId' in raw ? { archiveFolderId: text(raw.archiveFolderId) } : {}),
     ...('archived' in raw ? { archived: bool(raw.archived) } : {}),
     ...('title' in raw ? { title: text(raw.title, true) } : {}),
     ...('order' in raw ? { order: nonnegativeInteger(raw.order) } : {})
@@ -132,9 +139,9 @@ function assertOrganizationGraph({ folders, sessions }: SessionOrganization): vo
     if (byId.has(entry.id)) return invalid()
     byId.set(entry.id, entry)
   }
-  const assertFolder = (id: string, cwd: string): SessionFolder => {
+  const assertFolder = (id: string, cwd: string, archiveOnly = false): SessionFolder => {
     const entry = byId.get(id)
-    if (!entry || entry.cwd !== cwd) return invalid()
+    if (!entry || entry.cwd !== cwd || !!entry.archiveOnly !== archiveOnly) return invalid()
     return entry
   }
   // Iterative walking also handles deeply nested user-created folders.
@@ -145,7 +152,7 @@ function assertOrganizationGraph({ folders, sessions }: SessionOrganization): vo
     while (current && !checked.has(current.id)) {
       if (visiting.has(current.id)) return invalid()
       visiting.add(current.id)
-      current = current.parentId === undefined ? undefined : assertFolder(current.parentId, current.cwd)
+      current = current.parentId === undefined ? undefined : assertFolder(current.parentId, current.cwd, current.archiveOnly)
     }
     for (const id of visiting) checked.add(id)
   }
@@ -155,6 +162,10 @@ function assertOrganizationGraph({ folders, sessions }: SessionOrganization): vo
     if (keys.has(key)) return invalid()
     keys.add(key)
     if (entry.folderId !== undefined) assertFolder(entry.folderId, entry.cwd)
+    if (entry.archiveFolderId !== undefined) {
+      if (!entry.archived) return invalid()
+      assertFolder(entry.archiveFolderId, entry.cwd, true)
+    }
   }
 }
 
@@ -175,7 +186,7 @@ export function orderedSessionOrganizationItems(organization: SessionOrganizatio
     base.push({ item: { kind: 'session', path }, order: entry?.order })
   }
   for (const entry of organization.folders) {
-    if (entry.cwd === cwd && entry.parentId === parentId) base.push({ item: { kind: 'folder', id: entry.id }, order: entry.order })
+    if (!entry.archiveOnly && entry.cwd === cwd && entry.parentId === parentId) base.push({ item: { kind: 'folder', id: entry.id }, order: entry.order })
   }
   return sortSessionOrganizationItems(base)
 }
@@ -185,8 +196,10 @@ export function validateSessionOrganizationChange(value: unknown): SessionOrgani
   const type = Object.hasOwn(input, 'type') ? input.type : undefined
   switch (type) {
     case 'createFolder': {
-      const raw = fields(value, ['type', 'id', 'cwd', 'name', 'parentId'])
-      return { type, id: text(raw.id), cwd: text(raw.cwd), name: text(raw.name), ...('parentId' in raw ? { parentId: text(raw.parentId) } : {}) }
+      const raw = fields(value, ['type', 'id', 'cwd', 'name', 'parentId', 'archiveOnly'])
+      return { type, id: text(raw.id), cwd: text(raw.cwd), name: text(raw.name),
+        ...('parentId' in raw ? { parentId: text(raw.parentId) } : {}),
+        ...('archiveOnly' in raw ? { archiveOnly: bool(raw.archiveOnly) } : {}) }
     }
     case 'renameFolder': {
       const raw = fields(value, ['type', 'id', 'name'])
@@ -217,10 +230,11 @@ export function validateSessionOrganizationChange(value: unknown): SessionOrgani
       return { type, id: text(raw.id), collapsed: bool(raw.collapsed) }
     }
     case 'setSession': {
-      const raw = fields(value, ['type', 'cwd', 'path', 'folderId', 'archived', 'title'])
+      const raw = fields(value, ['type', 'cwd', 'path', 'folderId', 'archived', 'title', 'archiveFolderId'])
       return {
         type, cwd: text(raw.cwd), path: text(raw.path),
         ...('folderId' in raw ? { folderId: raw.folderId === null ? null : text(raw.folderId) } : {}),
+        ...('archiveFolderId' in raw ? { archiveFolderId: raw.archiveFolderId === null ? null : text(raw.archiveFolderId) } : {}),
         ...('archived' in raw ? { archived: bool(raw.archived) } : {}),
         ...('title' in raw ? { title: text(raw.title, true) } : {})
       }
@@ -247,12 +261,15 @@ export function applyValidatedSessionOrganizationChange(value: SessionOrganizati
       else entry.folderId = change.folderId
     }
     if ('archived' in change) entry.archived = change.archived
+    if (change.archived === false || change.archiveFolderId === null) delete entry.archiveFolderId
+    else if (change.archiveFolderId !== undefined) entry.archiveFolderId = change.archiveFolderId
     if ('title' in change) entry.title = change.title
   } else if (change.type === 'createFolder') {
-    result.folders.push({ id: change.id, cwd: change.cwd, name: change.name, ...('parentId' in change ? { parentId: change.parentId } : {}) })
+    const { type, ...folder } = change
+    result.folders.push(folder)
   } else if (change.type === 'reorderFolders') {
-    if (change.parentId !== undefined && !result.folders.some((entry) => entry.id === change.parentId && entry.cwd === change.cwd)) return invalid()
-    const siblings = result.folders.filter((entry) => entry.cwd === change.cwd && entry.parentId === change.parentId)
+    if (change.parentId !== undefined && !result.folders.some((entry) => !entry.archiveOnly && entry.id === change.parentId && entry.cwd === change.cwd)) return invalid()
+    const siblings = result.folders.filter((entry) => !entry.archiveOnly && entry.cwd === change.cwd && entry.parentId === change.parentId)
     const byId = new Map(siblings.map((entry) => [entry.id, entry]))
     if (change.ids.length !== siblings.length || change.ids.some((id) => !byId.has(id))) return invalid()
     // Legacy folder-only sorting reuses the group's folder ranks, leaving session slots intact.
@@ -266,8 +283,8 @@ export function applyValidatedSessionOrganizationChange(value: SessionOrganizati
     result.folders = result.folders.map((entry) => byId.has(entry.id) ? byId.get(change.ids[index++])! : entry)
   } else if (change.type === 'reorderItems') {
     if (change.expectedRevision !== result.revision) return invalid()
-    if (change.parentId !== undefined && !result.folders.some((entry) => entry.id === change.parentId && entry.cwd === change.cwd)) return invalid()
-    const siblings = new Map(result.folders.filter((entry) => entry.cwd === change.cwd && entry.parentId === change.parentId).map((entry) => [entry.id, entry]))
+    if (change.parentId !== undefined && !result.folders.some((entry) => !entry.archiveOnly && entry.id === change.parentId && entry.cwd === change.cwd)) return invalid()
+    const siblings = new Map(result.folders.filter((entry) => !entry.archiveOnly && entry.cwd === change.cwd && entry.parentId === change.parentId).map((entry) => [entry.id, entry]))
     const placements = new Map(result.sessions.filter((entry) => entry.cwd === change.cwd).map((entry) => [entry.path, entry]))
     const knownPaths = new Set(result.sessions.map((entry) => entry.path))
     const folderRefs = change.items.filter((item) => item.kind === 'folder')
@@ -309,11 +326,12 @@ export function applyValidatedSessionOrganizationChange(value: SessionOrganizati
           if (entry.parentId === undefined) delete child.parentId
           else child.parentId = entry.parentId
         }
+        const key = entry.archiveOnly ? 'archiveFolderId' : 'folderId'
         for (const session of result.sessions) {
-          if (session.folderId !== entry.id) continue
-          delete session.order
-          if (entry.parentId === undefined) delete session.folderId
-          else session.folderId = entry.parentId
+          if (session[key] !== entry.id) continue
+          if (!entry.archiveOnly) delete session.order
+          if (entry.parentId === undefined) delete session[key]
+          else session[key] = entry.parentId
         }
         break
     }

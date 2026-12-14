@@ -147,7 +147,7 @@ mod tests {
         reads.restart([("about", json!({}))]);
         assert!(reads.next(&mut state).is_none());
         state.rejected(first.ticket);
-        assert!(!reads.settled(false));
+        assert!(!reads.settled());
         assert_eq!(reads.next(&mut state).unwrap().params["operation"], "about");
     }
 }

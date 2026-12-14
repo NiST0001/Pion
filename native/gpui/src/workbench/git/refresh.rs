@@ -24,7 +24,7 @@ impl Refresh {
     }
 
     pub(super) fn settled(&mut self) -> bool {
-        let current = self.reads.settled(true);
+        let current = self.reads.settled();
         if current && self.reads.is_empty() { self.last = Some(Instant::now()); }
         current
     }

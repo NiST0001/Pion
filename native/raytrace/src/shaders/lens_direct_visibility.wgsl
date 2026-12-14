@@ -8,7 +8,8 @@ fn direct_pane(slab: ChatPatch, spot: vec2f, lo: vec2f, hi: vec2f, plane: f32) -
     var pane: DirectPane;
     // The mounted sidebar lens is a legacy optical receiver, not a popup.
     let front = slab.center.z + slab.half.z;
-    if (!chat_raised_kind(slab) || front <= plane || front >= LENS_CAMERA_Z) { return pane; }
+    // The inlay's underlying plate owns occlusion, including between arcs.
+    if (!chat_raised_kind(slab) || slab.half.w == CHAT_STAR || front <= plane || front >= LENS_CAMERA_Z) { return pane; }
     var shape = chat_shape(slab);
     let lip = front - shape.edge;
     if (plane > lip && shape.edge > 0.0) {

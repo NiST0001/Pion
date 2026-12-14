@@ -33,8 +33,7 @@ impl BackendChat {
     }
 
     pub(crate) fn output_detail(&self, group: &ToolActivityGroup, call: &ToolActivityCall) -> Option<OutputDetail> {
-        let text = call.summary_truncated && call.summary.as_deref().is_some_and(|s| s.starts_with("输出已省略（"));
-        if !text && self.history()?.history_tool_images(group, call).is_none() { return None; }
+        if !call.has_deferred_text() && self.history()?.history_tool_images(group, call).is_none() { return None; }
         let source = self.output_source(group, call)?;
         match self.outputs.ready.get(&source) {
             Some(output) => output.text.clone().map(OutputDetail::Text),

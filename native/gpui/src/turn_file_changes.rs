@@ -77,7 +77,7 @@ fn read_change(message: &Value) -> Option<FileChangeReceipt> {
     let path = change["path"].as_str().filter(|path| !path.trim().is_empty()
         && !path.chars().any(char::is_control) && text_path(path))?;
     let kind = FileChangeKind::parse(change["kind"].as_str()?)?;
-    let count = |key: &str| usize::try_from(change[key].as_u64().filter(|n| *n <= 9_007_199_254_740_991)?).ok();
+    let count = |key: &str| usize::try_from(change[key].as_u64().filter(|n| *n <= crate::agent_wire::SAFE_INTEGER)?).ok();
     let additions = count("additions")?;
     let deletions = count("deletions")?;
     let omitted_lines = count("omittedLines")?;

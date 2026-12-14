@@ -51,6 +51,15 @@ it('sets only the captured backend and does not refresh a different active sessi
   expect(h.push).not.toHaveBeenCalled()
 })
 
+function taskHistoryFixture(branch: readonly { id?: string }[]) {
+  const getBranch = vi.fn(() => [...branch])
+  const appendEntry = vi.fn()
+  const manager = { getBranch, appendEntry, getLeafId: () => branch.at(-1)?.id ?? null, getEntryCount: () => branch.length }
+  const resolveListedSessionSource = vi.fn(async (path: string) => ({ path, manager }))
+  const bridge = Object.assign(Object.create(AgentBridge.prototype), { resolveListedSessionSource }) as AgentBridge
+  return { bridge, getBranch, appendEntry, resolveListedSessionSource }
+}
+
 it('archives nested task commits in their user turn without inventing duplicate tool rows', async () => {
   const task = { id: 1, subject: 'Nested plan', status: 'completed' }
   const branch = [
@@ -58,10 +67,7 @@ it('archives nested task commits in their user turn without inventing duplicate 
     { type: 'custom', id: 'commit', customType: 'pion-task-state', data: { native: 'pion', tasks: [task], nextId: 2 } },
     { type: 'message', id: 'legacy-result', message: { role: 'toolResult', toolName: 'pion_task', details: { tasks: [task] } } }
   ]
-  const bridge = Object.assign(Object.create(AgentBridge.prototype), {
-    resolveListedSession: vi.fn(async () => ({ sessionPath: '/project/session.jsonl' })),
-    openCurrentSessionManager: vi.fn(async () => ({ getBranch: () => branch }))
-  }) as AgentBridge
+  const { bridge } = taskHistoryFixture(branch)
   const history = await bridge.getSessionTaskHistory('/project/session.jsonl')
   expect(history).toHaveLength(1)
   expect(history[0]).toMatchObject({ entryId: 'user', prompt: 'Make a plan', tasks: [{ id: 1, title: 'Nested plan', status: 'completed' }] })
@@ -96,13 +102,9 @@ it('archives explicit goal identities across turns alongside legacy plans, using
     user('final-question', 'Question without new tasks')
   ])
   const original = JSON.stringify(branch)
-  const getBranch = vi.fn(() => branch)
-  const appendEntry = vi.fn()
-  const bridge = Object.assign(Object.create(AgentBridge.prototype), {
-    resolveListedSession: vi.fn(async () => ({ sessionPath: '/project/selected.jsonl' })),
-    openCurrentSessionManager: vi.fn(async () => ({ getBranch, appendEntry }))
-  }) as AgentBridge
+  const { bridge, getBranch, appendEntry, resolveListedSessionSource } = taskHistoryFixture(branch)
   const history = await bridge.getSessionTaskHistory('/project/selected.jsonl')
+  expect(resolveListedSessionSource).toHaveBeenCalledWith('/project/selected.jsonl')
   expect(history).toHaveLength(3)
   expect(history[0]).toMatchObject({ entryId: 'legacy-user', ordinal: 1, tasks: [{ id: 1, title: 'Legacy goal', status: 'completed' }] })
   expect(history[1]).toMatchObject({ entryId: 'first-user', ordinal: 2, prompt: 'First native goal', tasks: [{ id: 1, title: 'First goal', status: 'completed' }] })
@@ -129,10 +131,7 @@ it('uses the same task snapshot validation for custom and final tool messages', 
       tasks: [{ id: 1, subject: 'Keep', status: 'completed' }], nextId: 2
     } } }
   ]
-  const bridge = Object.assign(Object.create(AgentBridge.prototype), {
-    resolveListedSession: vi.fn(async () => ({ sessionPath: '/project/session.jsonl' })),
-    openCurrentSessionManager: vi.fn(async () => ({ getBranch: () => branch }))
-  }) as AgentBridge
+  const { bridge } = taskHistoryFixture(branch)
   const history = await bridge.getSessionTaskHistory('/project/session.jsonl')
   expect(history).toHaveLength(1)
   expect(history[0]).toMatchObject({ key: 'user', tasks: [{ id: 1, title: 'Keep', status: 'completed' }] })
@@ -275,7 +274,7 @@ describe('completed native receipt recycling', () => {
     expect(h.run.usage.total).toBe(801 * 15)
   })
 
-  it('preserves every receipt and denies fresh sources when completion publication fails', () => {
+  it('preserves receipts and deduplicates fresh usage in memory when archive publication fails', () => {
     const h = recyclingHarness()
     for (let i = 0; i < 384; i++) {
       const root = { toolCallId: `done-${i}`, toolName: 'read' }
@@ -286,26 +285,33 @@ describe('completed native receipt recycling', () => {
     vi.mocked(h.archive.remember).mockImplementation(() => { throw new Error('index unavailable') })
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      h.emit('tool_execution_start', { toolCallId: 'new', toolName: 'pion_subagents' })
-      expect([...h.backend.nativeToolReceipts!]).toEqual(original)
-      expect(h.backend.nativeToolReceipts!.has('new')).toBe(false)
+      const root = { toolCallId: 'new', toolName: 'pion_subagents' }
+      h.emit('tool_execution_start', root)
+      expect([...h.backend.nativeToolReceipts!]).toEqual([...original, ['new', expect.objectContaining({ state: 'running' })]])
+      for (let i = 0; i < 2; i++) {
+        h.emit('tool_execution_end', { ...root, result: { usage: nativeUsage } })
+        h.emit('tool_execution_start', root)
+      }
+      expect(h.run.usage.total).toBe(15)
+      expect(h.archive.remember).toHaveBeenCalledTimes(1)
       expect(log).toHaveBeenCalledTimes(1)
     } finally { log.mockRestore() }
   })
 
-  it('keeps a capacity-denied start sealed after running records finish and capacity is reclaimed', () => {
+  it('retains active sources beyond the former cap and reclaims only completed siblings', () => {
     const h = recyclingHarness()
     for (let i = 0; i < 512; i++) h.emit('tool_execution_start', { toolCallId: `busy-${i}`, toolName: 'read' })
-    const denied = { toolCallId: 'denied', toolName: 'codemode' }
-    h.emit('tool_execution_start', denied)
-    expect(h.backend.nativeToolReceipts!.has('denied')).toBe(false)
+    const root = { toolCallId: 'still-active', toolName: 'codemode' }
+    h.emit('tool_execution_start', root)
+    expect(h.backend.nativeToolReceipts!.size).toBe(513)
     for (let i = 0; i < 512; i++) h.emit('tool_execution_end', { toolCallId: `busy-${i}`, toolName: 'read' })
     h.emit('tool_execution_start', { toolCallId: 'fresh', toolName: 'read' })
-    expect(h.backend.nativeToolReceipts!.size).toBe(1)
-    h.emit('tool_execution_start', denied)
-    h.emit('tool_execution_end', { ...denied, result: { usage: nativeUsage } })
-    expect(h.backend.nativeToolReceipts!.has('denied')).toBe(false)
-    expect(h.run.usage.total).toBe(0)
+    expect([...h.backend.nativeToolReceipts!.keys()]).toEqual(['still-active', 'fresh'])
+    expect(h.archived.size).toBe(512)
+    h.emit('tool_execution_start', { toolCallId: 'busy-0', toolName: 'read' })
+    expect(h.backend.nativeToolReceipts!.has('busy-0')).toBe(false)
+    h.emit('tool_execution_end', { ...root, result: { usage: nativeUsage } })
+    expect(h.run.usage.total).toBe(15)
   })
 })
 
@@ -417,7 +423,7 @@ describe('native root tool billing', () => {
     expect(h.run.usage.total).toBe(0)
   })
 
-  it('bounds backend receipts and run timing while retaining replay protection at saturation', () => {
+  it('keeps complete timing and once-only nested billing without a SQLite archive', () => {
     const h = billingHarness()
     h.emit('tool_execution_start', { toolCallId: 'root', toolName: 'codemode' })
     for (let index = 0; index < 520; index++) {
@@ -425,23 +431,23 @@ describe('native root tool billing', () => {
       h.emit('tool_execution_start', child)
       h.emit('tool_execution_end', { ...child, result: { usage: nativeUsage } })
     }
-    expect(h.backend.nativeToolReceipts?.size).toBe(512)
-    expect(h.run.usage.total).toBe(511 * 15)
+    expect(h.backend.nativeToolReceipts?.size).toBe(521)
+    expect(h.run.usage.total).toBe(520 * 15)
     const replay = { toolCallId: 'child-0', parentToolCallId: 'root', toolName: 'pion_subagents' }
     h.emit('tool_execution_start', replay)
     h.emit('tool_execution_end', { ...replay, result: { usage: nativeUsage } })
-    expect(h.run.usage.total).toBe(511 * 15)
+    expect(h.run.usage.total).toBe(520 * 15)
     for (let index = 0; index < 90; index++) {
       h.emit('tool_execution_start', { toolCallId: `timing-${index}`, toolName: 'read' })
       h.emit('tool_execution_end', { toolCallId: `timing-${index}`, toolName: 'read' })
     }
-    expect(h.run.tools).toHaveLength(80)
-    expect(h.backend.nativeToolReceipts?.size).toBe(512)
+    expect(h.run.tools).toHaveLength(91)
+    expect(h.backend.nativeToolReceipts?.size).toBe(611)
     const rootEnd = { toolCallId: 'root', toolName: 'codemode', result: { usage: nativeUsage } }
     h.emit('tool_execution_end', rootEnd)
     h.emit('tool_execution_end', rootEnd)
-    expect(h.run.usage.total).toBe(512 * 15)
-    expect(h.run.tools).toHaveLength(80)
+    expect(h.run.usage.total).toBe(521 * 15)
+    expect(h.run.tools).toHaveLength(91)
   })
 
   it.each(['codemode', 'pion_subagents'])('fails closed for %s end-only roots even with a final timing row', (toolName) => {
@@ -467,41 +473,39 @@ describe('native root tool billing', () => {
     expect(h.backend.nativeToolReceipts?.get(root.toolCallId)?.usageConsumed).toBe(true)
   })
 
-  it.each(['codemode', 'pion_subagents'])('denies new %s billing at receipt saturation through timing eviction and cross-run replay', (toolName) => {
+  it.each(['codemode', 'pion_subagents'])('bills %s past both former limits once and rejects cross-run replay', (toolName) => {
     const h = billingHarness()
-    // Completed roots occupy the bounded proof window permanently.
     for (let index = 0; index < 512; index++) {
       const root = { toolCallId: `captured-${index}`, toolName: 'read' }
       h.emit('tool_execution_start', root)
       h.emit('tool_execution_end', root)
     }
-    const unproven = { toolCallId: 'saturated-root', toolName }
-    const end = { ...unproven, result: { usage: nativeUsage } }
-    h.emit('tool_execution_start', unproven)
+    const root = { toolCallId: 'later-root', toolName }
+    const end = { ...root, result: { usage: nativeUsage } }
+    h.emit('tool_execution_start', root)
     h.emit('tool_execution_end', end)
-    expect(h.backend.nativeToolReceipts?.has(unproven.toolCallId)).toBe(false)
-    expect(h.run.usage.total).toBe(0)
-    expect(h.run.tools.some((tool) => tool.toolCallId === unproven.toolCallId)).toBe(true)
+    expect(h.backend.nativeToolReceipts?.get(root.toolCallId)).toMatchObject({ runId: 'run', usageConsumed: true })
+    expect(h.run.usage.total).toBe(15)
     for (let index = 0; index < 81; index++) {
-      h.emit('tool_execution_start', { toolCallId: `uncaptured-${index}`, toolName: 'read' })
+      h.emit('tool_execution_start', { toolCallId: `active-${index}`, toolName: 'read' })
     }
-    expect(h.run.tools).toHaveLength(80)
-    expect(h.run.tools.some((tool) => tool.toolCallId === unproven.toolCallId)).toBe(false)
-    h.emit('tool_execution_start', unproven)
+    expect(h.run.tools).toHaveLength(594)
+    expect(h.run.tools[512]).toMatchObject({ toolCallId: root.toolCallId, state: 'completed' })
+    h.emit('tool_execution_start', root)
     h.emit('tool_execution_end', end)
-    // Even a previously captured final whose timing was pruned remains consumed.
     h.emit('tool_execution_start', { toolCallId: 'captured-0', toolName: 'read' })
     h.emit('tool_execution_end', { toolCallId: 'captured-0', toolName: 'read' })
-    const next = { ...h.run, tools: [], usage: { ...h.run.usage } }
+    const next = { ...h.run, tools: [], usage: { ...h.run.usage, total: 0, costUsd: 0 } }
     h.runs.set('next', next)
     h.backend.activeRunId = 'next'
-    h.emit('tool_execution_start', unproven)
+    h.emit('tool_execution_start', root)
     h.emit('tool_execution_end', end)
     h.emit('tool_execution_start', { toolCallId: 'captured-0', toolName: 'read' })
     h.emit('tool_execution_end', { toolCallId: 'captured-0', toolName: 'read' })
-    expect(h.run.usage.total).toBe(0)
+    expect(h.run.usage.total).toBe(15)
     expect(next.usage.total).toBe(0)
-    expect(h.backend.nativeToolReceipts?.size).toBe(512)
+    expect(next.tools).toEqual([])
+    expect(h.backend.nativeToolReceipts?.size).toBe(594)
     expect(h.backend.nativeToolReceipts?.get('captured-0')).toMatchObject({ runId: 'run', state: 'ended', usageConsumed: true })
   })
 
@@ -525,18 +529,13 @@ describe('native root tool billing', () => {
     expect(h.runs.size).toBe(scenario === 'pruned' ? 1 : 2)
   })
 
-  it('retains once-only proof after the captured root final timing is evicted', () => {
+  it('retains once-only proof independently of a missing timing row', () => {
     const h = billingHarness()
     const root = { toolCallId: 'paid-root', toolName: 'codemode' }
     const end = { ...root, result: { usage: nativeUsage } }
     h.emit('tool_execution_start', root)
     h.emit('tool_execution_end', end)
-    for (let index = 0; index < 81; index++) {
-      const tool = { toolCallId: `other-${index}`, toolName: 'read' }
-      h.emit('tool_execution_start', tool)
-      h.emit('tool_execution_end', tool)
-    }
-    expect(h.run.tools.some((tool) => tool.toolCallId === root.toolCallId)).toBe(false)
+    expect(h.run.tools.pop()?.toolCallId).toBe(root.toolCallId)
     h.emit('tool_execution_start', root)
     h.emit('tool_execution_end', end)
     const next = { ...h.run, tools: [], usage: { ...h.run.usage, total: 0, costUsd: 0 } }

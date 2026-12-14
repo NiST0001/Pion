@@ -9,7 +9,7 @@ use pion_native_dev::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 const INVALID: &str = "invalid reading metadata";
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]

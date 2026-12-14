@@ -36,11 +36,39 @@ impl SvgFrames {
     }
 }
 
+/// Only the settings gallery needs these stills. Build the plates and both
+/// pipelines off the UI thread; submit the recorded work on the window queue.
+impl super::RootView {
+    pub(super) fn schedule_gallery(&self, window: &mut Window, cx: &mut gpui::Context<Self>) {
+        use pion_raytrace_lab::dot_matrix::WallpaperGallery;
+        let editor = &self.content.read(cx).wallpaper_editor;
+        if editor.read(cx).previews_started { return; }
+        let state = self.graphics.borrow();
+        let Some(device) = state.gpu_device.clone() else { return; };
+        let seed = state.wallpaper_settings.dawn_seed;
+        editor.clone().update(cx, |editor, _| editor.previews_started = true);
+        cx.spawn_in(window, async move |this, cx| {
+            let gallery = cx.background_executor().spawn(async move { WallpaperGallery::prepare(&device, seed) }).await;
+            let Ok(Some(read)) = this.update_in(cx, |root, _, _| {
+                let state = root.graphics.borrow();
+                if state.closing { return None; }
+                Some(state.renderer.as_ref()?.submit_wallpaper_gallery(gallery))
+            }) else { return; };
+            let frames = cx.background_executor().spawn(async move { read() }).await;
+            let _ = this.update_in(cx, |root, _, cx| {
+                let editor = root.content.read(cx).wallpaper_editor.clone();
+                editor.update(cx, |editor, cx| editor.show_gallery(frames, cx));
+            });
+        }).detach();
+    }
+}
+
 pub(super) fn install_wallpaper(renderer: &mut Renderer, source: &PreparedBackground,
     settings: &WallpaperSettings,
 ) -> Result<(), String> {
     match source {
         PreparedBackground::DawnProcedural => renderer.set_dawn_procedural_background(settings.dawn_seed),
+        PreparedBackground::Landscape(scene) => renderer.set_landscape_background(*scene),
         // Dawn is the renderer's retained full-color SVG sampling mode, not a preset here.
         PreparedBackground::Svg { raster, .. } =>
             renderer.set_svg_dot_background(raster.width, raster.height, &raster.rgba, DotAnimation::Dawn),
@@ -52,7 +80,7 @@ impl GraphicsState {
         settings.validate()?;
         self.settle_clock();
         if self.preferences.forced_colors {
-            // Keep explicit Apply and its preference write, without installing a hidden GPU background.
+            // Save the chosen wallpaper without installing a hidden GPU background.
             if let Some(video) = &mut self.video { video.finish_blocking()?; }
             self.pending_wallpaper = None;
             self.svg = None;
@@ -67,11 +95,8 @@ impl GraphicsState {
                 self.pending_wallpaper = Some(source);
             }
         } else {
-            // Only an installed or pending procedural Dawn has no host pixels to replace.
-            debug_assert!(self.oneiron && self.wallpaper_settings.is_dawn_procedural() && settings.is_dawn_procedural());
-            if let Some(renderer) = &mut self.renderer && settings.dawn_seed != self.wallpaper_settings.dawn_seed {
-                renderer.set_dawn_procedural_seed(settings.dawn_seed)?;
-            }
+            // The selected shader and its source are already installed.
+            debug_assert!(self.oneiron && settings.uses_shader_clock() && self.wallpaper_settings == *settings);
         }
         if !self.oneiron { self.content_glass.borrow_mut().retire(); }
         self.oneiron = true;
@@ -82,7 +107,7 @@ impl GraphicsState {
         self.wallpaper_settings = settings.clone();
         self.settle_svg_clock();
         // Authored SVG frames advance via the host playback, outside the shader clock.
-        self.static_wallpaper = !settings.is_dawn_procedural();
+        self.static_wallpaper = !settings.uses_shader_clock();
         self.underlay = AcceptedUnderlay::default();
         self.ui_store.save_wallpaper(settings)
             .map_err(|error| format!("背景已应用，保存失败：{error}"))

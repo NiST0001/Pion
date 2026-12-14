@@ -27,12 +27,14 @@ pub struct ChatGlassSurface {
     pub clip: [f32; 4],
 }
 
-/// Optical pose of a measured control. Each component occupies one byte
-/// in the Screen uniform: signed XY slope, unsigned elevation and card material flags.
+/// Optical pose of a measured control. Ordinary faces pack signed XY slope,
+/// unsigned elevation and material flags. The fixed star selects a dedicated profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GlassPose(pub(crate) u32);
 
 impl GlassPose {
+    pub const STAR: Self = Self(1 << 31);
+
     pub fn lifted(self) -> bool { self.0.to_le_bytes()[2] != 0 }
 
     /// Stronger Frost is independent of the card's position in the replay stack.

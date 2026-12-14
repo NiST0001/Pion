@@ -128,18 +128,8 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
     for (var batch = 0u; end < count; batch++) {
         let begin = end;
         end = begin + min(stride,count-begin);
-        if (span != 0u && batch < 4u) {
-            let bounds = ui_style.light_span_bounds[batch];
-            if (any(bounds.xy > bounds.zw)) { continue; } // Empty before footprint expansion.
-            let margin = max(aperture,0.5*pixel_width);
-            // Match lens_light_aabb's outward arithmetic, with slack for rounding
-            // and denorm flushing. Bounds are < 1e20; huge footprints bypass culling.
-            if (margin < 1.0e30) {
-                let scale = max(max(abs(bounds.xy),abs(bounds.zw)),vec2f(margin));
-                let reach = vec2f(margin) + mount_reach + (scale*9.536743e-7 + vec2f(1.0e-37));
-                if (any(spot < bounds.xy-reach) || any(spot > bounds.zw+reach)) { continue; }
-            }
-        }
+        if (span != 0u && batch < 4u &&
+            lens_span_misses(ui_style.light_span_bounds[batch], spot, pane_reach, mount_reach)) { continue; }
         for (var i = begin; i < end; i++) {
             let mount = lens_mounted_light(ui_lights[i]);
             let light = mount.light;

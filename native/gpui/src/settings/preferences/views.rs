@@ -27,7 +27,7 @@ impl PreferencesPanel {
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &Context<Self>) -> Button {
         let stamp = self.stamp.clone();
         controls::button(id, label, self.palette).disabled(!enabled)
-            .text_size(px(14.)).font_weight(gpui::FontWeight::MEDIUM)
+            .h(px(38.)).text_size(px(17.)).font_weight(gpui::FontWeight::MEDIUM)
             .when(selected, |b| b.text_color(rgb(self.palette.selection_ink()))
                 .styles(|s| s.disabled(|d| d.opacity(1.))))
             .on_click(cx.listener(move |panel, _, window, cx| {
@@ -383,12 +383,11 @@ impl PreferencesPanel {
             .child(behavior)
             .child(tools)
     }
-    fn appearance_view(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
+    fn appearance_view(&self) -> Div {
         div().w_full().min_w_0().flex().flex_col().gap_4()
             .when_some(self.appearance_extra.as_ref(), |body, editors|
                 body.children(editors.opening.clone())
-                    .child(card("背景", "", p, cx).child(editors.wallpaper.clone()))
+                    .child(editors.wallpaper.clone())
                     .children(editors.graphics.clone()))
     }
     fn about_view(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -536,14 +535,14 @@ impl Render for PreferencesPanel {
         let content = match self.page {
             PreferencesPage::General => self.general_view(window, cx),
             PreferencesPage::Session => self.session_view(window, cx),
-            PreferencesPage::Appearance => self.appearance_view(window, cx),
+            PreferencesPage::Appearance => self.appearance_view(),
             PreferencesPage::About => self.about_view(window, cx),
             PreferencesPage::Diagnostics => self.diagnostics_view(cx),
         };
         let mut body = panel_style::settings_page(self.palette)
             .child(header(title, detail, self.palette).child(refresh));
         if self.preview_about.is_some() {
-            body = body.child(hint("本地诊断预览；主题与业务偏好仅供查看，背景沿本地预览设置应用。", self.palette));
+            body = body.child(hint("本地诊断预览；主题与业务偏好仅供查看，点击背景预览即可切换。", self.palette));
         }
         if let Some(error) = self.error {
             body =

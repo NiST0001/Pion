@@ -3,7 +3,7 @@
 //! navigation indicators. All effects are emitted as intents; this entity has no transport.
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, rc::Rc, time::Instant};
 use gpui::{div, prelude::*, px, rgb, AnyElement, App, Bounds, ClickEvent, Context, Element, ElementId, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyboardButton, Keystroke, LayoutId, MouseButton, Pixels, SharedString, Window};
-use gpui_base::{Button, input::{Input, InputBase, Textarea, TextareaState}};
+use gpui_base::{Button, input::{InputBase, Textarea, TextareaState}};
 use pion_native_dev::{agent_wire::{validate_request, AgentMethod, AgentMode, Response}, theme::NativePalette};
 use pion_ui::animation::ScalarTransition;
 use crate::controls::content_glass::{surface as layer_surface, SurfaceLevel};
@@ -15,6 +15,7 @@ use crate::{backend_auth::{AuthAction, TextChallenge}, backend_models::{ModelAct
 use crate::sidebar::pending_navigation::{PendingKind, PendingNavigation};
 
 mod auth_input;
+mod auth_layout;
 mod command_drawer;
 mod picker_motion;
 #[cfg(all(test, target_os = "linux"))]
@@ -90,7 +91,7 @@ impl ButtonFrame<'_> {
         } else { rgb(c.text) };
         let focus = if model_glass { command_drawer::picker_mark(self.palette) } else { rgb(c.accent) };
         let base = if high_contrast { rgb(c.panel) } else { gpui::rgba(0) };
-        // Permission/question actions already sit on the Raised card face.
+        // Permission and question actions sit on one measured request stack.
         let card_control = matches!(id, "interaction-toggle" | "deny" | "allow-once" | "choose-option"
             | "return-options" | "confirm-yes" | "confirm-no" | "submit-answer" | "cancel-answer");
         let radius = if glass { 16. } else { 8. };
@@ -113,6 +114,14 @@ impl ButtonFrame<'_> {
             button.w_full().min_w_0().h(px(40.)).child(div().min_w_0().w_full().flex().flex_col().items_start()
                 .child(div().w_full().truncate().child(name.to_owned()))
                 .child(div().w_full().truncate().text_color(rgb(c.muted)).child(path.to_owned())))
+        } else if card_control {
+            let title = id == "interaction-toggle";
+            let emphasized = matches!(id, "allow-once" | "submit-answer" | "confirm-yes")
+                || id == "choose-option" && label.starts_with('●');
+            button.w_full().min_w_0().h_auto().min_h(px(40.)).py(px(6.)).justify_start().whitespace_normal()
+                .text_size(px(if title { 21. } else { 18. })).line_height(px(if title { 29. } else { 26. }))
+                .when(!high_contrast && emphasized, |b| b.text_color(rgb(c.accent)))
+                .child(div().w_full().min_w_0().whitespace_normal().child(label))
         } else if model_card {
             command_drawer::model_card_layout(button)
         } else if model_action {
@@ -121,8 +130,12 @@ impl ButtonFrame<'_> {
             button.child(label)
         };
         let surface = |button: Button, lift: f32| {
-            if high_contrast || model_card || (lift == 0. && (card_control || model_action)) { return button; }
-            button.relative().child(crate::controls::content_glass::floating(radius, lift, false))
+            if high_contrast || model_card || (lift == 0. && (id == "interaction-toggle" || model_action)) { return button; }
+            if card_control {
+                button.relative().child(crate::controls::content_glass::popup_button(radius, lift))
+            } else {
+                button.relative().child(crate::controls::content_glass::floating(radius, lift, false))
+            }
         };
         if disabled || !self.active { return surface(button, 0.); }
         button = button.cursor_pointer();
@@ -485,8 +498,11 @@ fn explicit_click(event: &ClickEvent) -> bool {
         || matches!(event, ClickEvent::Touch(_))
 }
 
-// Keep the queue body's existing element interface.
-type QueueRowButton = DrawerButton;
+#[derive(Default)]
+struct QueueRowButtons {
+    buttons: Vec<DrawerButton>,
+    removable: bool,
+}
 
 // Deliberately lacks Debug so question answers are not printed with the intent.
 pub struct InteractionRequest {
@@ -738,7 +754,7 @@ impl InteractionPanel {
     pub(crate) fn set_thinking_scale(&mut self, scale: Option<ThinkingScale>, cx: &mut Context<Self>) {
         let changed = self.thinking_scale != scale;
         let slider_changed = if let Some(scale) = &scale {
-            self.thinking_slider.as_mut().is_some_and(|slider| slider.publish(scale))
+            self.thinking_slider.as_mut().is_some_and(|slider| slider.publish(scale, self.started.elapsed().as_secs_f64()))
         } else {
             self.thinking_slider.take().is_some()
         };
@@ -1086,7 +1102,7 @@ impl InteractionPanel {
             return;
         }
         let Some(tickets) = &self.tickets else { return; };
-        let Some(ticket) = tickets.get().checked_add(1).filter(|t| *t <= 9_007_199_254_740_991) else { return; };
+        let Some(ticket) = tickets.get().checked_add(1).filter(|t| *t <= crate::agent_wire::SAFE_INTEGER) else { return; };
         if self.model.pending.contains_key(&ticket) { return; }
         let selection = self.model.scope.as_ref().unwrap().selection;
         tickets.set(ticket);
@@ -1176,7 +1192,7 @@ impl InteractionPanel {
                     && self.controls.as_ref().is_some_and(|controls| controls.thinking_choices_enabled(scale));
                 let slider = self.thinking_slider.get_or_insert_with(|| ThinkingSlider::new(scale.clone(), self.command_generation, enabled, cx));
                 slider.reproject(scale, enabled, cx);
-                Some(slider.render(palette, now, window, cx))
+                Some(slider.render(palette, now, self.picker_presentation.slider_space, window, cx))
             } else {
                 self.thinking_slider = None;
                 None
@@ -1209,12 +1225,12 @@ impl InteractionPanel {
             let mut commands = command_drawer::Body::default();
             let mut queue_actions = div().id("backend-queue-controls").flex().flex_wrap().gap_2();
             let mut has_queue = false;
-            let mut queue_row_buttons = BTreeMap::<u64, Vec<_>>::new();
-            let mut auth_submit_button = None;
+            let mut queue_row_buttons = BTreeMap::<u64, QueueRowButtons>::new();
+            let mut auth_layout = auth_layout::Layout::default();
             let auth_submit = (external && input_active && self.auth_editor.is_some()).then(||
                 (WorkspaceAction::SubmitAuthText, SharedString::from("提交本次认证回复")));
             let build_button = move |buttons: &mut ButtonFrame<'_>, action: &WorkspaceAction, label: &SharedString,
-                revision: u64, disabled: bool, focus: Option<&FocusHandle>, cx: &mut Context<Self>| {
+                revision: u64, disabled: bool, focus: Option<&FocusHandle>, window: &mut Window, cx: &mut Context<Self>| {
                 let auth = action.is_auth();
                 let submit_text = *action == WorkspaceAction::SubmitAuthText;
                 let check_ime = auth || action.is_queue() || action.is_command_drawer();
@@ -1269,8 +1285,12 @@ impl InteractionPanel {
                 let click_visible = visible.clone();
                 let key_target = picker_target.clone();
                 let pointer_target = picker_target.clone();
-                let button = buttons.button(hover_button_key.as_ref().unwrap_or(&button_key), activation, id, 0, label.clone(), disabled)
-                    .when_some(focus, |button, focus| button.track_focus(focus))
+                let button = if auth {
+                    auth_layout::button(*action, &button_key.id, label, revision, !disabled, palette, window, cx)
+                } else {
+                    buttons.button(hover_button_key.as_ref().unwrap_or(&button_key), activation, id, 0, label.clone(), disabled)
+                };
+                let button = button.when_some(focus, |button, focus| button.track_focus(focus))
                     .when(id == "backend-model-option", |button| {
                         let hint = command_drawer::model_accessibility_label(label);
                         button.child(command_drawer::model_card_content(label, palette, current_model))
@@ -1422,20 +1442,23 @@ impl InteractionPanel {
                     && !matches!(action, WorkspaceAction::Model(_, ModelAction::Close)),
             }).chain(auth_submit.iter()) {
                 let mut button = build_button(&mut buttons, action, label, controls.revision_for(*action),
-                    blocked || !controls.action_enabled(*action), None, cx);
+                    blocked || !controls.action_enabled(*action), None, window, cx);
                 if !external {
                     button.needs_retire |= self.workspace_key_press.is_some_and(|(a, pressed, _)| a == button.hover_key.1 && pressed == *action)
                         || self.picker_press.as_ref().is_some_and(|(target, _)| target.request.action == *action);
                     if command_only {
                         commands.push(*action, button.into_any_element());
                     } else if let Some(token) = action.queue_row_token() {
-                        queue_row_buttons.entry(token).or_default().push(button);
+                        let row = queue_row_buttons.entry(token).or_default();
+                        row.removable |= matches!(action, WorkspaceAction::QueueRow(QueueOperation::Remove, _));
+                        row.buttons.push(button);
                     } else {
                         has_queue = true;
                         queue_actions = queue_actions.child(button);
                     }
-                } else if *action == WorkspaceAction::SubmitAuthText { auth_submit_button = Some(button.child); }
-                else {
+                } else if action.is_auth() {
+                    auth_layout.push(*action, label, button.child);
+                } else {
                     has_actions = true;
                     actions = actions.child(button.child);
                 }
@@ -1469,7 +1492,7 @@ impl InteractionPanel {
                                 let index = action.model_row_index().unwrap();
                                 let handle = focus.remove(&index).unwrap_or_else(|| cx.focus_handle());
                                 let disabled = blocked || !controls.action_enabled(*action);
-                                let button = build_button(&mut buttons, action, label, revision, disabled, Some(&handle), cx);
+                                let button = build_button(&mut buttons, action, label, revision, disabled, Some(&handle), window, cx);
                                 focuses.insert(index, handle);
                                 button.into_any_element()
                             }).collect();
@@ -1491,19 +1514,8 @@ impl InteractionPanel {
             if let Some(label) = controls.recovery_notice() {
                 panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text)).child(label.clone()));
             }
-            if let Some(label) = &controls.auth_label {
-                panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text))
-                    .children(label.lines().map(|line| div().child(line.to_owned()))));
-            }
-            if let Some(code) = self.auth_device_code.as_ref().filter(|_| input_active && controls.auth_label.is_some()) {
-                panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text))
-                    .child("设备代码：").child(code.clone()));
-            }
-            if let (Some(editor), Some(submit)) = (&self.auth_editor, auth_submit_button) {
-                panel = panel.child(div().id("backend-auth-text-controls").w_full().flex().flex_col().gap_1()
-                    .child(Input::new(&editor.input))
-                    .child(submit));
-            }
+            let code = self.auth_device_code.as_ref().filter(|_| input_active && controls.auth_label.is_some());
+            panel = panel.children(auth_layout.render(controls.auth_label.as_ref(), code, self.auth_editor.as_ref(), palette, cx));
             if has_actions { panel = panel.child(actions); }
         }
         if !external { return panel; }
@@ -1554,10 +1566,9 @@ impl InteractionPanel {
             let title = if key.kind == InteractionKind::Permissions { format!("工具权限 · {}", field(&v, "toolName")) } else { field(&v, "title").to_string() };
             let toggle = key.clone();
             let escape = key.clone();
-            let mut view = div().id(format!("interaction-card-{}-{:?}-{}-{}-{scope_generation}-{input_generation}", key.epoch, key.kind, key.id, card.incarnation)).w_full().flex().flex_col().gap_2().p_3()
+            let mut view = div().id(format!("interaction-card-{}-{:?}-{}-{}-{scope_generation}-{input_generation}", key.epoch, key.kind, key.id, card.incarnation)).w_full().flex().flex_col().min_w_0().gap(px(6.)).p(px(16.)).text_size(px(18.)).line_height(px(26.))
                 .relative().rounded(px(CARD_RADIUS)).text_color(rgb(c.text))
                 .when(palette == NativePalette::Contrast, |d| d.bg(rgb(c.panel)).border_1().border_color(rgb(c.border)))
-                .when(palette != NativePalette::Contrast, |d| d.child(layer_surface(SurfaceLevel::Raised, CARD_RADIUS)))
                 .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" && this.accepts_input(activation, window)
                         && this.model.current(&escape, activation) && this.model.cards[&escape].expanded {
@@ -1570,7 +1581,7 @@ impl InteractionPanel {
                         cx.stop_propagation(); cx.notify();
                     }
                 }))
-                .child(buttons.button(&key, activation, "interaction-toggle", 0, format!("{} ● {}", if card.expanded { "▾" } else { "▸" }, title), !input_active).map(Projected)
+                .child(buttons.button(&key, activation, "interaction-toggle", 0, format!("{}  {}", if card.expanded { "▾" } else { "▸" }, title), !input_active).map(Projected)
                     .on_click(cx.listener(move |this, event, window, cx| {
                         if !crate::controls::primary_activation(event) || !this.accepts_input(activation, window)
                             || !this.model.current(&toggle, activation) { return; }
@@ -1585,8 +1596,16 @@ impl InteractionPanel {
             if let Some(error) = card.error.filter(|_| !unknown) { view = view.child(div().text_color(rgb(c.warm)).child(error)); }
             if !card.expanded { panel = panel.child(view); continue; }
             let body = if key.kind == InteractionKind::Permissions { format!("{}\n{}", field(&v, "summary"), field(&v, "detail")) } else { field(&v, "message").to_string() };
-            view = view.child(div().text_size(px(12.)).child(body));
-            if let Some(deadline) = v.get("timeoutAt").and_then(Value::as_f64) { view = view.child(div().text_size(px(11.)).text_color(rgb(c.muted)).child(format!("原请求截止时间（Unix ms）：{deadline}"))); }
+            if !body.trim().is_empty() {
+                view = view.child(div().w_full().min_w_0().px_3().py_1().whitespace_normal().child(body));
+            }
+            if let Some(deadline) = v.get("timeoutAt").and_then(Value::as_i64) {
+                let time = chrono::DateTime::from_timestamp_millis(deadline)
+                    .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
+                    .unwrap_or_else(|| deadline.to_string());
+                view = view.child(div().px_3().text_size(px(15.)).line_height(px(22.)).text_color(rgb(c.muted))
+                    .child(format!("截止时间 · {time}")));
+            }
             if key.kind == InteractionKind::Permissions {
                 if let Some(risks) = v["risks"].as_array() { for risk in risks { if let Some(text) = risk.as_str() { view = view.child(div().text_color(rgb(c.warm)).child(text.to_string())); } } }
                 for (label, resolution) in [("拒绝", "deny"), ("仅这一次", "allow-once")] {
@@ -1616,7 +1635,7 @@ impl InteractionPanel {
                     let contrast = palette == NativePalette::Contrast;
                     view = view.child(InputBase::new("interaction-answer").relative().w_full().p_2().rounded(px(8.)).border_0()
                         .when(contrast, |field| field.bg(rgb(c.surface)).border_1().border_color(rgb(c.border)))
-                        .when(!contrast, |field| field.child(layer_surface(SurfaceLevel::Raised, 8.)))
+                        .when(!contrast, |field| field.child(layer_surface(SurfaceLevel::PopupRaised, 8.)))
                         .focused(input.focus_handle(cx).is_focused(window))
                         .styles(|styles| styles.focused(|style| style.border_1().border_color(rgb(c.accent))
                             .when(contrast, |style| style.border_2())))
@@ -1653,7 +1672,7 @@ impl InteractionPanel {
                     .on_click(cx.listener(move |this, event, w, cx| {
                         if explicit_click(event) { this.dispatch(&k, activation, json!({"cancelled":true}), w, cx); }
                     })));
-                view = view.child(div().text_size(px(11.)).text_color(rgb(c.muted)).child("答案将进入模型上下文及会话历史。请勿提供密码或密钥；回答后仍沿工具权限检查。"));
+                view = view.child(div().px_3().text_size(px(15.)).line_height(px(22.)).text_color(rgb(c.muted)).child("答案将进入模型上下文及会话历史。请勿提供密码或密钥；回答后仍沿工具权限检查。"));
             }
             panel = panel.child(view);
         }

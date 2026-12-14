@@ -1,3 +1,4 @@
+import { objectRecord as record } from './object-record'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
 import { NATIVE_ATTACHMENT_PREVIEW_MIME_TYPES } from '../../../shared/desktop-protocol/native-attachment-preview'
 import { isNativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
@@ -13,7 +14,6 @@ import { historyRedacted } from './history-branch'
 import type { HistoryCheckpoint } from './history-work'
 
 export type HistoryJpegEncoder = Parameters<typeof deriveNativeAttachmentThumbnail>[3]
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const privateSource = (v: Record<string, unknown>) => ['widgetKey', 'widgetLines', 'source', 'private',
   'parentToolCallId', 'toolCallId', 'toolName'].some(key => Object.hasOwn(v, key))
 const inlineBytes = /^[A-Za-z0-9+/]+={0,2}$/

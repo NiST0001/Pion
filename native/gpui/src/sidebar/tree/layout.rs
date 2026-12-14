@@ -14,11 +14,21 @@ pub(crate) struct SidebarLayout {
     pub(super) branches: BTreeMap<String, BTreeMap<String, usize>>,
     closed_projects: BTreeSet<String>,
     closed_branches: BTreeSet<String>,
-    tools_closed: bool,
     favorites_closed: bool,
 }
 
 impl EventEmitter<SidebarLayout> for SidebarView {}
+
+#[test]
+fn legacy_tools_fold_is_ignored_without_losing_tree_or_favorites() {
+    let layout: SidebarLayout = serde_json::from_value(json!({
+        "tools_closed": true, "favorites_closed": true, "closed_projects": ["/work"]
+    })).unwrap();
+    let saved = json!(layout);
+    assert!(saved.get("tools_closed").is_none());
+    assert_eq!(saved["favorites_closed"], true);
+    assert_eq!(saved["closed_projects"], json!(["/work"]));
+}
 
 const FOLD_DELAY: Duration = Duration::from_secs(3);
 
@@ -142,7 +152,6 @@ impl Tree {
 
 impl SidebarView {
     pub(crate) fn restore_layout(&mut self, layout: SidebarLayout) {
-        self.project.quick_open = !layout.tools_closed;
         self.project.favorites_open = !layout.favorites_closed;
         self.tree.restore_layout(layout);
     }
@@ -156,7 +165,6 @@ impl SidebarView {
 
     pub(in crate::sidebar) fn defer_layout_fold(&mut self) {
         if !self.tree.is_backend() { return; }
-        self.tree.layout.tools_closed = !self.project.quick_open;
         self.tree.layout.favorites_closed = !self.project.favorites_open;
         self.tree.folds.layout = true;
         self.tree.folds.last = Some(Instant::now());

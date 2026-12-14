@@ -293,15 +293,7 @@ impl Workspace {
         match &result {
             Ok(selection) => {
                 self.retire_recovery_display(cx);
-                self.retire_inline_references(cx);
-                self.retire_queue_actions();
-                self.reading.retire(&mut self.chat);
-                self.reset_history_navigation();
-                self.placement = None;
-                self.media.retire();
-                self.removed = None;
-                self.retire_command_display();
-                self.notice = None;
+                self.retire_selection_display(cx);
                 if previous_cwd != self.chat.cwd() {
                     self.rows.clear();
                     // The one-shot startup journal scan is scoped to the old cwd.

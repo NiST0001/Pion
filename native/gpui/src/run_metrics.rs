@@ -1,5 +1,5 @@
 //! Two views of the same scoped sample: last model context and retained run totals.
-use crate::{p4_models::panel_style as style, p4_usage::{count, grouped}, theme::NativePalette};
+use crate::{p4_models::panel_style as style, p4_usage::{charts, count, grouped}, theme::NativePalette};
 use gpui::{AnyElement, App, Div, FontWeight, div, prelude::*, px, relative, rgb};
 use serde_json::Value;
 
@@ -89,19 +89,15 @@ impl Summary {
             if self.duration && let Some(ms) = m["durationMs"].as_f64() {
                 detail.push_str(&format!(" · {}", grouped(pion_native_dev::conversation_time::duration_label(ms))));
             }
-            for (title, description, data) in [("当前轮次", detail, &m["current"]),
-                ("已保留运行累计", format!("{} 次运行 · 排除未派发的队列消息", count(&m["count"])), &m["total"])] {
-                let mut grid = div().flex().flex_wrap().gap_3();
-                for (key, name) in [("total", "总 Tokens"), ("input", "输入"), ("output", "输出"),
-                    ("cacheRead", "缓存读取"), ("cacheWrite", "缓存写入"), ("reasoning", "推理")] {
-                    let Some(n) = data[key].as_u64() else { continue; };
-                    grid = grid.child(div().flex().flex_col().min_w_0().flex_basis(px(130.)).flex_grow(1.)
-                        .child(style::settings_hint(name, p)).child(div().text_size(px(21.)).font_weight(FontWeight::SEMIBOLD)
-                            .when(key == "total", |d| d.text_color(rgb(p.selection_ink()))).child(grouped(n))));
-                }
-                body = body.child(style::settings_card(title, &description, p, cx).child(grid)
-                    .when_some(data["costUsd"].as_f64().filter(|_| self.cost), |d, cost| d.child(style::settings_hint(&format!("SDK 估算费用  ${}", grouped(format_args!("{cost:.5}"))), p))));
+            let mut samples = div().w_full().min_w_0().flex().flex_wrap().items_start().gap_3();
+            for (id, title, description, data) in [("run-tokens", "当前轮次", detail, &m["current"]),
+                ("retained-tokens", "已保留运行累计", format!("{} 次运行 · 排除未派发的队列消息", count(&m["count"])), &m["total"])] {
+                let cost = data["costUsd"].as_f64().filter(|_| self.cost)
+                    .map(|cost| format!("${}", grouped(format_args!("{cost:.5}"))));
+                samples = samples.child(style::settings_card(title, &description, p, cx).flex_basis(px(400.)).flex_grow(1.)
+                    .child(charts::token_summary(id, data, cost, p)));
             }
+            body = body.child(samples);
         } else { body = body.child(style::settings_hint("当前会话暂无运行记录。", p)); }
         div().id("session-metrics").size_full().flex().flex_col().overflow_y_scroll().child(body).into_any_element()
     }

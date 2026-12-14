@@ -22,14 +22,14 @@ pub(crate) enum FavoriteStatus {
 
 pub(crate) enum FavoriteIntent {
     Reload,
-    Set { route: String, cwd: String, path: String, session_id: String, snapshot: String, favorite: bool },
+    Set { cwd: String, path: String, snapshot: String, favorite: bool },
 }
 
 #[derive(Default)]
 pub(super) struct BackendFavoritesView {
     projection: FavoritesProjection,
     targets: HashMap<String, String>,
-    intent: Option<FavoriteIntent>,
+    reload_requested: bool,
 }
 
 impl SidebarView {
@@ -45,25 +45,25 @@ impl SidebarView {
     }
 
     pub(crate) fn take_favorite_intent(&mut self) -> Option<FavoriteIntent> {
-        self.backend_favorites.intent.take().filter(|intent| match intent {
-            FavoriteIntent::Reload => self.tree.is_backend(),
-            FavoriteIntent::Set { route, cwd, path, session_id, snapshot, .. } => {
-                let state = &self.backend_favorites;
-                self.tree.backend_project() == Some(cwd.as_str())
-                    && state.projection.writable_snapshot.as_ref() == Some(snapshot)
-                    && state.targets.get(route) == Some(path)
-                    && !self.tree.backend_path_archived(cwd, path)
-                    && self.project.row_targets.get(route).is_some_and(|target| target.cwd == *cwd
-                        && target.session_path.as_ref() == Some(path) && target.session_id.as_ref() == Some(session_id))
-            }
-        })
+        // Writes originate from the row menu; this list only retries a failed read.
+        (std::mem::take(&mut self.backend_favorites.reload_requested) && self.tree.is_backend())
+            .then_some(FavoriteIntent::Reload)
     }
 
     pub(super) fn favorite_status(&self) -> FavoriteStatus { self.backend_favorites.projection.status }
 
+    pub(super) fn has_project_favorites(&self) -> bool {
+        !self.backend_favorites.projection.paths.is_empty()
+    }
+
     pub(super) fn is_project_favorite(&self, key: &SessionKey) -> bool {
         if !self.tree.is_backend() { return self.tree.is_favorite(key); }
         self.favorite_path(key).is_some_and(|path| self.backend_favorites.projection.paths.contains(path))
+    }
+
+    pub(super) fn favorite_visible(&self, key: &SessionKey) -> bool {
+        self.project.favorites_open && !self.tree.is_archived(key) && self.is_project_favorite(key)
+            && self.tree.session(key).is_some_and(|s| s.matches(&self.project.query))
     }
 
     fn favorite_path(&self, key: &SessionKey) -> Option<&str> {
@@ -74,28 +74,13 @@ impl SidebarView {
     }
 
     pub(super) fn can_star(&self, key: &SessionKey) -> bool {
-        self.backend_favorites.intent.is_none() && self.backend_favorites.projection.writable_snapshot.is_some()
+        !self.backend_favorites.reload_requested && self.backend_favorites.projection.writable_snapshot.is_some()
             && self.favorite_path(key).is_some()
     }
 
-    pub(super) fn activate_star(&mut self, key: &SessionKey, favorite: bool) {
-        if self.tree.session(key).is_none() || self.tree.is_archived(key)
-            || self.is_project_favorite(key) == favorite { return; }
-        if !self.tree.is_backend() {
-            self.tree.toggle_favorite(key);
-        } else if self.can_star(key) && let SessionKey::Backend { project, route } = key {
-            let Some(path) = self.favorite_path(key) else { return; };
-            let Some(session_id) = self.project.row_targets.get(route.as_ref())
-                .filter(|target| target.cwd == project.as_ref() && target.session_path.as_deref() == Some(path))
-                .and_then(|target| target.session_id.clone()) else { return; };
-            self.backend_favorites.intent = Some(FavoriteIntent::Set { route: route.to_string(), cwd: project.to_string(),
-                path: path.to_owned(), session_id, snapshot: self.backend_favorites.projection.writable_snapshot.clone().unwrap(), favorite });
-        }
-    }
-
     pub(super) fn reload_favorites(&mut self) {
-        if self.tree.is_backend() && self.favorite_status() == FavoriteStatus::Failed && self.backend_favorites.intent.is_none() {
-            self.backend_favorites.intent = Some(FavoriteIntent::Reload);
+        if self.tree.is_backend() && self.favorite_status() == FavoriteStatus::Failed {
+            self.backend_favorites.reload_requested = true;
         }
     }
 }

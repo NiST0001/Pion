@@ -206,7 +206,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   // Cold construction only: the explicit Models snapshot opens credential-blind metadata.
   const catalog = createNativeModelCatalog({ agentDir: sdk.agentDir, fixedPaths: paths.catalogSdkPaths })
   const usageDomain = createNativeP4UsageDomain({ ledger: {
-    getOverview: query => ledger.getOverview(query),
+    getOverview: query => ledger.getDisplayOverview(query),
     setBackgroundCollectionEnabled: enabled => { owner.assertCurrent(); ledger.setBackgroundCollectionEnabled(enabled) }
   }, settings: {
     load: () => settings.load(),
@@ -290,7 +290,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     isDestroyed: () => !owner.isCurrent,
     webContents: { id: 1, mainFrame: frame, isDestroyed: () => !owner.isCurrent,
       send(channel: string, ...args: unknown[]) {
-        // The old payload includes prompts. Reuse only its batched wakeup.
+        // Native telemetry is a batched wakeup. Sample the current backend now.
         if (channel === IPC_EVENTS.AgentRunTelemetry && owner.isCurrent && !readOnly && !nativeDocumentClosed) {
           const sample = bridge.activeNativeMetrics()
           if (sample) publish(channel, sample)

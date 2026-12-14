@@ -1212,6 +1212,7 @@ fn combine_tool_receipts(disk: &ToolCallReceipt, live: &ToolCallReceipt) -> Opti
     let mut result = if disk.result_entry_id.is_none() && live.result_entry_id.is_some() { live.clone() } else { disk.clone() };
     result.entry_id.clone_from(&disk.entry_id);
     result.path = disk.path.clone().or_else(|| live.path.clone());
+    result.parameters = disk.parameters.clone().or_else(|| live.parameters.clone());
     Some(result)
 }
 

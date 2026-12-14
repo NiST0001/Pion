@@ -8,7 +8,7 @@ use gpui_base::{animation::ease_out_cubic, input::{Input, InputState}, motion::I
 mod picker;
 #[path = "panel_style/projected.rs"]
 mod projected;
-pub use projected::{Projected, project_label, projected_icon};
+pub use projected::{Projected, project_bounds, project_label, projected_icon};
 pub use picker::{PanelPicker, PickerChoice, PickerView};
 
 pub fn slider_track(palette: NativePalette, fraction: Option<f32>, fill: gpui::Rgba) -> Div {
@@ -23,7 +23,7 @@ pub fn slider_track(palette: NativePalette, fraction: Option<f32>, fill: gpui::R
 pub fn settings_page(palette: NativePalette) -> Div {
     div().w_full().min_w_0().max_w(px(1040.)).self_center().flex().flex_col()
         .gap(px(18.)).px(px(24.)).pt(px(26.)).pb(px(40.))
-        .text_size(px(15.)).text_color(rgb(palette.colors().text))
+        .text_size(px(18.)).text_color(rgb(palette.colors().text))
 }
 
 fn heading(title: &str, detail: &str, palette: NativePalette, size: f32) -> Div {
@@ -36,12 +36,12 @@ fn heading(title: &str, detail: &str, palette: NativePalette, size: f32) -> Div 
 /// Trailing actions share the title row and wrap in narrow panes.
 pub fn settings_header(title: &str, detail: &str, palette: NativePalette) -> Div {
     div().w_full().flex().flex_wrap().items_center().justify_between().gap_2().pb_1()
-        .child(heading(title, "", palette, 27.).id(format!("settings-heading-{title}")).aria_description(detail.to_owned()))
+        .child(heading(title, "", palette, 30.).id(format!("settings-heading-{title}")).aria_description(detail.to_owned()))
 }
 
 /// Raised optical card; callers append their existing controls with `.child(...)`.
 pub fn settings_card(title: &str, detail: &str, palette: NativePalette, cx: &App) -> Div {
-    settings_surface(palette, cx).child(heading(title, detail, palette, 19.))
+    settings_surface(palette, cx).child(heading(title, detail, palette, 22.))
 }
 
 pub fn settings_surface(palette: NativePalette, cx: &App) -> Div {
@@ -54,7 +54,7 @@ pub fn settings_surface(palette: NativePalette, cx: &App) -> Div {
 pub fn settings_row(label: &str, detail: &str, palette: NativePalette) -> Div {
     div().w_full().min_w_0().flex().flex_wrap().items_center().justify_between().gap_3().py(px(5.))
         .child(div().flex().flex_col().gap(px(3.)).flex_grow(1.).min_w_0()
-            .child(div().text_size(px(16.)).line_height(px(22.)).font_weight(FontWeight::MEDIUM)
+            .child(div().text_size(px(19.)).line_height(px(27.)).font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(palette.colors().text)).child(label.to_owned()))
             .when(!detail.is_empty(), |d| d.child(settings_hint(detail, palette))))
 }
@@ -69,16 +69,22 @@ pub fn action(
 ) -> Projected<gpui_base::Button> {
     let id = id.into();
     let button = super::controls::button(id.clone(), label, palette).disabled(!enabled)
-        .h(px(36.)).px_4().rounded_full().text_size(px(16.))
+        .h(px(40.)).px_4().rounded_full().text_size(px(18.))
         .when(enabled, |b| b.cursor_pointer());
-    card_feedback(button, id, generation, enabled, 18., palette, window, cx)
+    card_feedback(button, id, generation, enabled, 20., palette, window, cx)
 }
 
 pub fn settings_hint(text: &str, palette: NativePalette) -> Div {
-    div().text_size(px(16.)).line_height(px(23.)).text_color(rgb(palette.colors().muted)).child(text.to_owned())
+    div().text_size(px(18.)).line_height(px(26.)).text_color(rgb(palette.colors().muted)).child(text.to_owned())
+}
+
+pub struct PickerGlass {
+    pub plate: AnyElement,
+    pub option: std::rc::Rc<dyn Fn(f32, f32) -> AnyElement>,
 }
 
 pub struct PanelGlass {
+    pub picker: fn(&Window, &App, f32) -> Option<PickerGlass>,
     pub regular: fn(f32, f32) -> AnyElement,
     pub selection: fn(f32, f32) -> AnyElement,
     pub menu: fn(&Window, &App, f32) -> Option<AnyElement>,
@@ -131,7 +137,7 @@ pub fn input_with(state: &gpui::Entity<InputState>, palette: NativePalette, glas
     let c = palette.colors();
     raised_with(div().w_full().px_2().py_1().flex_shrink_0(), palette, c.surface, 8., glass)
         .when(palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(c.border)))
-        .text_color(rgb(c.text)).child(Input::new(state))
+        .text_size(px(18.)).text_color(rgb(c.text)).child(Input::new(state))
 }
 
 /// Reserved for persistent selection and explicit drop targets.
@@ -206,6 +212,13 @@ pub fn panel_feedback<E: Styled + StatefulInteractiveElement + ParentElement>(
 
 pub fn floating<E: Styled + ParentElement>(element: E, radius: f32, lift: f32, cx: &App) -> E {
     element.relative().children(cx.try_global::<PanelGlass>().map(|glass| (glass.regular)(radius, lift)))
+}
+
+/// Shared geometry and selection semantics for settings grids.
+pub fn selection_card(button: gpui_base::Button, selected: bool, palette: NativePalette) -> gpui_base::Button {
+    button.aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+        .size_full().min_w_0().rounded(px(15.)).p_3().flex().flex_col().items_start().justify_between()
+        .when(palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(palette.colors().text)))
 }
 
 /// Shared persistent strong Frost for grid choices, including read-only entries.

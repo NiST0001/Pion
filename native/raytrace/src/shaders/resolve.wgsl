@@ -21,7 +21,7 @@ struct Uniforms {
 // 0 = protected bevel/mixed footprint, 1 = exterior, 2..5 = flat structural owner.
 // 6..261 = flat chat owners; 3100..3355 are their frame-local guide IDs.
 // Negative keys are also protected: [-2,-1] = joined rail, -3 = veto.
-// [-5,-4] carries mixed Oneiron composer coverage; reflection alpha has transient coverage.
+// [-5,-4] carries mixed Oneiron composer coverage; reflection alpha has transient coat coverage.
 @group(0) @binding(1) var hdr: texture_2d<f32>;
 @group(0) @binding(2) var guide: texture_2d<f32>;
 @group(0) @binding(3) var reflection: texture_2d<f32>;
@@ -292,7 +292,10 @@ fn composer_coat_donor(q: vec2i, key: f32) -> vec3f {
     }
     let id = guide_material_id(q);
     if (id == 3000.0) { return vec3f(1.0,0.0,1.0); }
-    if (id >= f32(CHAT_GUIDE_BASE) && id < f32(CHAT_GUIDE_BASE + CHAT_CAPACITY)) { return vec3f(0.0,1.0,0.0); }
+    if (id >= f32(CHAT_GUIDE_BASE) && id < f32(CHAT_GUIDE_BASE + CHAT_CAPACITY)) {
+        let material = f32(chat_packed_pose(u32(id) - CHAT_GUIDE_BASE) >> 24u);
+        return vec3f(0.0, select(1.0, 0.0, chat_neutral_frost(material)), 0.0);
+    }
     if (id >= 3001.0 && id <= 3003.0) { return vec3f(0.0,0.0,-1.0); }
     return vec3f(0.0);
 }
@@ -342,8 +345,7 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
     }
     let reuse_center = reuse && key > 1.0 && all(guide_extent == vec2u(last+vec2i(1))) && all(vec2f(guide_p) == p);
     if (id >= f32(CHAT_GUIDE_BASE) && id < f32(CHAT_GUIDE_BASE + CHAT_CAPACITY)) {
-        let index = u32(id) - CHAT_GUIDE_BASE;
-        if ((u.chat_poses[index / 4u][index % 4u] >> 24u) != 0u) { return mapped; }
+        if ((chat_packed_pose(u32(id) - CHAT_GUIDE_BASE) >> 24u) != 0u) { return mapped; }
         let coating = bitcast<vec4f>(u.reserved0[0]);
         let opacity = clamp(coating.a,0.0,1.0);
         if (opacity <= 0.0) { return mapped; }

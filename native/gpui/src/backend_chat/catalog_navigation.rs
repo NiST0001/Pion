@@ -202,7 +202,7 @@ impl BackendChat {
         if !self.rows.iter().any(|row| row.route == next.route && row.target == next.target) {
             self.rows.push(SessionRow { route: next.route.clone(), label: flight.label.clone(), target: next.target.clone(),
                 registered: false, mtime: None, total_tokens: None });
-            self.route_catalog_revision = self.route_catalog_revision.saturating_add(1);
+            self.routes_changed();
         }
         self.catalog_only = Some(next.target.clone());
         self.selected = Some(next.clone());
@@ -316,16 +316,20 @@ mod tests {
         ]);
         chat.accept_list(&value).unwrap();
         let revision = chat.route_catalog_revision();
+        let original = chat.pending_row("/start", "/sdk/a.jsonl").unwrap().route.clone();
+        assert!(chat.pending_row("/other", "/sdk/a.jsonl").is_none());
         let b = chat.ordinary_catalog_route(&target("/start", "b")).unwrap().to_owned();
         let visibility = chat.visibility;
         chat.open_session_row(&b).unwrap();
         assert_eq!(chat.visibility, visibility);
         assert_eq!(chat.route(), Some(b.as_str()));
         assert_eq!(chat.explicit_open, Some(chat.selection_revision()));
+        value[0]["name"] = json!("Renamed");
         value[0]["sidebarRevision"] = json!(2);
         value[1]["sidebarRevision"] = json!(2);
         chat.accept_list(&value).unwrap();
         assert_eq!(chat.route_catalog_revision(), revision);
+        assert_eq!(chat.pending_row("/start", "/sdk/a.jsonl").unwrap().label, "Renamed");
         assert_eq!(chat.list_revision, Some(2));
         assert_eq!(chat.route(), Some(b.as_str()));
         value[0]["id"] = json!("replacement");
@@ -333,6 +337,7 @@ mod tests {
         value[1]["sidebarRevision"] = json!(3);
         chat.accept_list(&value).unwrap();
         assert_eq!(chat.route_catalog_revision(), revision + 1);
+        assert_ne!(chat.pending_row("/start", "/sdk/a.jsonl").unwrap().route, original);
         assert!(chat.ordinary_catalog_route(&target("/start", "a")).is_none());
         assert_eq!(chat.route(), Some(b.as_str()));
     }

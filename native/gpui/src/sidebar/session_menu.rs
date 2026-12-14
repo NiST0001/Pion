@@ -77,6 +77,7 @@ struct Item { action: Action, focus: FocusHandle, hover: ScalarTransition }
 
 pub(super) struct RowMenu {
     row: Row,
+    from_favorites: bool,
     source: Option<Source>,
     history: Option<RowTaskHistory>,
     selection: Option<(u64, ConversationTarget)>,
@@ -90,7 +91,7 @@ impl SidebarView {
     fn row_menu_allowed(&mut self, window: &Window, cx: &gpui::App) -> bool {
         self.mounted && !self.panel_open
             && (self.motion.mode() == super::SidebarMode::Sessions || self.motion.destination() == super::SidebarMode::Sessions) && !self.project_dialog_open()
-            && window.is_visible() && window.is_window_active() && !cx.has_active_drag()
+            && self.row_window_presented(window) && !cx.has_active_drag()
     }
 
     pub(super) fn row_menu_candidate(&self, row: &Row) -> bool {
@@ -111,8 +112,11 @@ impl SidebarView {
             .then_some((project, route, target, host.is_some()))
     }
 
-    fn row_menu_source(&self, row: &Row) -> Option<Source> {
-        if !self.tree.target_contains(row, &self.project.query) { return None; }
+    fn row_menu_source(&self, row: &Row, from_favorites: bool) -> Option<Source> {
+        if from_favorites {
+            let Row::Session { key, .. } = row else { return None; };
+            if !self.favorite_visible(key) { return None; }
+        } else if !self.tree.target_contains(row, &self.project.query) { return None; }
         let (project, route, target, registered) = self.row_menu_identity(row)?;
         let (epoch, cwd) = self.project.row_owner.as_ref()?;
         Some(Source { epoch: *epoch, workspace: cwd.clone(), route: route.to_owned(),
@@ -120,9 +124,17 @@ impl SidebarView {
     }
 
     pub(super) fn open_row_menu(&mut self, row: &Row, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.open_menu_at(row, false, anchor, window, cx)
+    }
+
+    pub(super) fn open_favorite_menu(&mut self, row: &Row, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu_at(row, true, anchor, window, cx);
+    }
+
+    fn open_menu_at(&mut self, row: &Row, from_favorites: bool, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.project.retire_press();
         if !self.row_menu_allowed(window, cx) { return false; }
-        let source = self.row_menu_source(row);
+        let source = self.row_menu_source(row, from_favorites);
         let mut history = None;
         let mut available = Vec::new();
         let mut background_draft = false;
@@ -139,7 +151,7 @@ impl SidebarView {
                 available = actions(favorite, history.is_some());
             }
         }
-        if self.can_sort(row) && self.row_is_action_target(row) {
+        if !from_favorites && self.can_sort(row) && self.row_is_action_target(row) {
             available.insert(usize::from(!available.is_empty()), Action::Sort(!self.sorting.enabled));
         }
         if available.is_empty() { return false; }
@@ -150,7 +162,7 @@ impl SidebarView {
             .map(|action| Item { action, focus: cx.focus_handle(), hover: ScalarTransition::new(0.) }).collect();
         if !preserve_focus { window.focus(&items[0].focus, cx); }
         self.session_scroll.cancel();
-        self.row_menu = Some(RowMenu { row: row.clone(), source, history, selection, anchor, restore, preserve_focus, items });
+        self.row_menu = Some(RowMenu { row: row.clone(), from_favorites, source, history, selection, anchor, restore, preserve_focus, items });
         cx.notify();
         window.refresh();
         true
@@ -215,7 +227,7 @@ impl SidebarView {
 
     fn menu_source_current(&self, menu: &RowMenu) -> bool {
         match &menu.source {
-            Some(expected) => self.row_menu_source(&menu.row).is_some_and(|source| source.same_row(expected)),
+            Some(expected) => self.row_menu_source(&menu.row, menu.from_favorites).is_some_and(|source| source.same_row(expected)),
             None => self.can_sort(&menu.row) && self.row_is_action_target(&menu.row),
         }
     }
@@ -233,7 +245,7 @@ impl SidebarView {
         else { frame.child(overlay_glass_layer(glass, CORNER)) }
     }
 
-    pub(crate) fn row_menu_overlay(&mut self, _blocked: bool, glass: &OverlayGlass, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn row_menu_overlay(&mut self, glass: &OverlayGlass, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         glass.set(None);
         let allowed = self.row_menu_allowed(window, cx);
         let menu = self.row_menu.as_ref()?;
@@ -285,7 +297,7 @@ impl SidebarView {
                 .when(forced, |b| b.bg(rgba(0xffffff00 | (gain * 84.).round() as u32)))
                 .when(!forced && self.reduced && gain > 0., |b| b.underline())
                 .when(!forced && !self.reduced && gain > 0., |b| b.relative()
-                    .child(crate::controls::content_glass::popup_button(5., gain)))
+                    .child(crate::controls::content_glass::menu_item(5., gain)))
                 .focus_visible(|style| style.underline()).child(label).map(crate::p4_models::panel_style::Projected)
                 .on_hover(cx.listener(move |this, over: &bool, window, cx| {
                     let Some(menu) = this.row_menu.as_mut().filter(|menu| menu.items[0].focus == hover_owner) else { return; };

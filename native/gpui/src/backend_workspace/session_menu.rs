@@ -152,8 +152,7 @@ impl Workspace {
                 let favorite = desired.unwrap_or_else(|| !view.paths.contains(path));
                 let intent = view.writable_snapshot.filter(|_| view.status == FavoriteStatus::Ready
                     && view.paths.contains(path) != favorite).map(|snapshot| FavoriteIntent::Set {
-                    route: selected.route, cwd: selected.target.cwd.clone(), path: path.clone(),
-                    session_id: selected.target.session_id.as_ref().unwrap().clone(), snapshot, favorite,
+                    cwd: selected.target.cwd.clone(), path: path.clone(), snapshot, favorite,
                 });
                 self.session_menu = None;
                 if let Some(intent) = intent {

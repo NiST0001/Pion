@@ -86,6 +86,7 @@ function normalizeRun(value: unknown): RunOperation | null {
 export class RunStore {
   private readonly runs = new Map<string, RunOperation>()
   private readonly listeners = new Set<(run: RunOperation) => void>()
+  private readonly invalidations = new Set<() => void>()
   readonly filePath: string
   private readonly usageReceipts = new Map<string, number>()
   // Older ledgers discarded IDs through this timestamp. Never advance it for new receipts.
@@ -204,6 +205,12 @@ export class RunStore {
     return () => this.listeners.delete(listener)
   }
 
+  /** Native metrics are sampled at delivery, not at each token delta. */
+  onInvalidated(listener: () => void): () => void {
+    this.invalidations.add(listener)
+    return () => this.invalidations.delete(listener)
+  }
+
   create(run: RunOperation): RunOperation {
     this.assertWritable()
     const normalized = normalizeRun(run)
@@ -286,7 +293,9 @@ export class RunStore {
       && (run.state === 'queued' || ACTIVE_STATES.has(run.state)))
   }
 
-  update(id: string, mutate: (run: RunOperation) => void): RunOperation | null {
+  update(id: string, mutate: (run: RunOperation) => void, result: 'discard'): void
+  update(id: string, mutate: (run: RunOperation) => void): RunOperation | null
+  update(id: string, mutate: (run: RunOperation) => void, result?: 'discard'): RunOperation | null | void {
     this.assertWritable()
     const current = this.runs.get(id)
     if (!current) return null
@@ -297,7 +306,7 @@ export class RunStore {
     const stored = cloneRun(run)
     this.runs.set(id, stored)
     this.changed(stored)
-    return cloneRun(stored)
+    if (result !== 'discard') return cloneRun(stored)
   }
 
   /** Account SDK standalone usage, never streaming/context occupancy. The SDK JSONL
@@ -359,9 +368,12 @@ export class RunStore {
   }
 
   private changed(run: RunOperation): void {
-    const snapshot = cloneRun(run)
     this.scheduleWrite()
-    for (const listener of this.listeners) listener(snapshot)
+    for (const invalidate of this.invalidations) invalidate()
+    if (this.listeners.size) {
+      const snapshot = cloneRun(run)
+      for (const listener of this.listeners) listener(snapshot)
+    }
   }
 
   private scheduleWrite(): void {

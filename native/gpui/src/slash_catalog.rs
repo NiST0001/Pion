@@ -8,12 +8,38 @@ pub(crate) struct Command {
     pub name: &'static str,
     pub description: &'static str,
     pub source: &'static str,
+    pub level: Option<&'static str>,
+}
+
+impl Command {
+    pub fn key(self) -> &'static str { self.level.unwrap_or(self.name) }
+
+    pub fn text(self) -> String {
+        match self.level {
+            Some(level) => format!("/thinking {level}"),
+            None => format!("/{}", self.name),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Trigger {
     pub token: Range<usize>,
     pub prefix: String,
+    pub levels: bool,
+}
+
+impl Trigger {
+    pub fn rows(&self, levels: &[&'static str]) -> Vec<Command> {
+        let mut rows: Vec<_> = matching(&self.prefix).collect();
+        if self.levels {
+            let prefix = self.prefix.strip_prefix("thinking ").unwrap_or_default();
+            rows.extend(levels.iter().filter(|level| level.starts_with(prefix)).map(|&level| Command {
+                name: "thinking", description: "切换思考等级", source: "builtin", level: Some(level),
+            }));
+        }
+        rows
+    }
 }
 
 const COUNT: usize = 32;
@@ -35,6 +61,7 @@ const fn parse_catalog(mut ts: &'static [u8]) -> [Command; COUNT] {
         name: "",
         description: "",
         source: "",
+        level: None,
     }; COUNT];
     let mut i = 0;
     loop {
@@ -69,6 +96,7 @@ const fn parse_catalog(mut ts: &'static [u8]) -> [Command; COUNT] {
             name,
             description,
             source,
+            level: None,
         };
         i += 1;
     }
@@ -155,6 +183,20 @@ pub(crate) fn trigger(text: &str, selection: Range<usize>) -> Option<Trigger> {
     let name_start = token_start + 1;
     let token_end = name_start + name.bytes().take_while(|&byte| slug_byte(byte)).count();
     let caret = selection.start;
+    let thinking = text[name_start..token_end].eq_ignore_ascii_case("thinking");
+    if thinking && caret > token_end {
+        let argument = text[token_end..].trim_start_matches(horizontal_space);
+        let start = text.len() - argument.len();
+        let end = start + argument.bytes().take_while(|&b| slug_byte(b)).count();
+        if start == token_end || !(start..=end).contains(&caret) || !text[end..].trim().is_empty() {
+            return None;
+        }
+        return Some(Trigger {
+            token: token_start..end,
+            prefix: format!("thinking {}", text[start..caret].to_ascii_lowercase()),
+            levels: true,
+        });
+    }
     if !(name_start..=token_end).contains(&caret)
         || text[token_end..].chars().next().is_some_and(|ch| !ch.is_whitespace())
     {
@@ -163,6 +205,7 @@ pub(crate) fn trigger(text: &str, selection: Range<usize>) -> Option<Trigger> {
     Some(Trigger {
         token: token_start..token_end,
         prefix: text[name_start..caret].to_ascii_lowercase(),
+        levels: thinking && caret == token_end && caret == text.len(),
     })
 }
 
@@ -230,6 +273,24 @@ mod tests {
         assert_eq!(bare.token, 0..1);
         assert!(bare.prefix.is_empty());
         assert_eq!(trigger("/A-9", 4..4).unwrap().prefix, "a-9");
+    }
+
+    #[test]
+    fn thinking_offers_only_runtime_levels_and_replaces_one_argument() {
+        let rows = |draft: &str| trigger(draft, draft.len()..draft.len()).unwrap()
+            .rows(&["off", "medium", "high"]).into_iter().map(Command::text).collect::<Vec<_>>();
+        assert_eq!(rows("/thinking"), ["/thinking", "/thinking off", "/thinking medium", "/thinking high"]);
+        assert_eq!(rows("/thinking "), ["/thinking off", "/thinking medium", "/thinking high"]);
+        assert_eq!(rows("/thinking m"), ["/thinking medium"]);
+        assert!(rows("/thinking x").is_empty());
+        let mut text = "  /Thinking  HIgh ".to_owned();
+        let hit = trigger(&text, 15..15).unwrap();
+        let item = hit.rows(&["off", "high"])[0];
+        text.replace_range(hit.token, &item.text());
+        assert_eq!(text, "  /thinking high ");
+        for draft in ["/thinking h extra", "/thinking\nh", "/model h", "/thinking @"] {
+            assert!(trigger(draft, draft.len()..draft.len()).is_none());
+        }
     }
 
     #[test]

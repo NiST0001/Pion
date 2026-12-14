@@ -31,6 +31,7 @@ pub(crate) struct Call {
     pub id: Option<String>,
     pub name: String,
     pub path: Option<String>,
+    pub parameters: Option<String>,
     pub status: Status,
     pub detail: Detail,
     pub images: Option<ToolStrip>,
@@ -154,7 +155,7 @@ impl Group {
     // state is scoped to the exact SDK owner/call/result tuple.
     fn same_calls(&self, other: &Self) -> bool {
         self.calls.len() == other.calls.len() && self.calls.iter().zip(&other.calls).all(|(a, b)| {
-            a.id == b.id && a.name == b.name && a.path == b.path && a.status == b.status && a.detail == b.detail
+            a.id == b.id && a.name == b.name && a.path == b.path && a.parameters == b.parameters && a.status == b.status && a.detail == b.detail
                 && a.images.as_ref().and_then(ToolStrip::inline_result) == b.images.as_ref().and_then(ToolStrip::inline_result)
         })
     }
@@ -489,6 +490,7 @@ fn detail_body(call: &Call, has_images: bool, forced: bool) -> Div {
     div().w_full().min_w_0().pl(px(26.)).pr_2().flex().flex_col().whitespace_normal().text_color(ink(forced, FOREGROUND))
         .child(div().w_full().font_weight(gpui::FontWeight::SEMIBOLD).child(phase))
         .when_some(call.path.as_deref(), |d, path| d.child(div().w_full().child(format!("目标 · {}", safe_text(path)))))
+        .when_some(call.parameters.as_deref(), |d, parameters| d.child(div().w_full().child(safe_text(parameters))))
         .when(body.is_some() || has_images, |d| d.child(div().mt_1().text_color(ink(forced, MUTED))
             .child(if call.status == Status::Running { "执行进度" } else { "输出" })))
         .when_some(body, |detail, body| detail.children(body.split('\n').map(|line| {
@@ -507,7 +509,7 @@ fn same_call_ids_reconcile_within_their_real_user_turn() {
         user: false, text: String::new(), latest_page: true, sdk_id: None, render_key: None,
         message_time: None, turn_time: None, turn_files: None, user_images: None, reasoning_summary: None,
         tool_group: Some(Rc::new(Group::new(Scope { epoch: 1, selection: 1, source: None, leaf: None },
-            vec![Call { id: Some("shared-call".into()), name: "bash".into(), path: None,
+            vec![Call { id: Some("shared-call".into()), name: "bash".into(), path: None, parameters: None,
                 status: Status::Success, detail: Detail::Unavailable, images: None, image_source: None }])
             .with_user_key(Some(user_key)))),
     };
@@ -538,7 +540,7 @@ fn occurrence_reuses_call_identity_only_within_the_admitted_source() {
         message_time: None, turn_time: None, turn_files: None, user_images: None, reasoning_summary: None,
         tool_group: Some(Rc::new(Group::new(
             Scope { epoch: 1, selection: 1, source, leaf: Some(Rc::from("leaf")) },
-            vec![Call { id: Some("call".into()), name: "bash".into(), path: None,
+            vec![Call { id: Some("call".into()), name: "bash".into(), path: None, parameters: None,
                 status, detail: Detail::Unavailable, images: None, image_source: None }],
         ))),
     };

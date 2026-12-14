@@ -102,7 +102,7 @@ impl DraftCatalog {
         }
         if self.pending.is_some() { return Ok(None); }
         let Some(snapshot) = self.snapshot.as_mut() else { return Ok(None); };
-        let Some(ticket) = tickets.get().checked_add(1).filter(|ticket| *ticket <= 9_007_199_254_740_991) else {
+        let Some(ticket) = tickets.get().checked_add(1).filter(|ticket| *ticket <= crate::agent_wire::SAFE_INTEGER) else {
             self.retire();
             return Err("draft catalog ticket space exhausted");
         };

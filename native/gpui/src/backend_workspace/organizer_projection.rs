@@ -12,7 +12,7 @@ use serde_json::json;
 use std::collections::VecDeque;
 
 const FILE: &str = "pion-session-organization.json";
-const SAFE: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as SAFE;
 
 #[derive(Default)]
 pub(super) struct SidebarOrganizer {
@@ -85,6 +85,8 @@ struct StoreFolder {
     parent_id: Option<String>,
     #[serde(default)]
     collapsed: bool,
+    #[serde(default)]
+    archive_only: bool,
     #[serde(default, deserialize_with = "present")]
     order: Option<u64>,
 }
@@ -96,6 +98,8 @@ struct StorePlacement {
     path: String,
     #[serde(default, deserialize_with = "present")]
     folder_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    archive_folder_id: Option<String>,
     #[serde(default)]
     archived: bool,
     #[serde(default, rename = "title", deserialize_with = "present")]
@@ -126,7 +130,7 @@ impl InitialOrganization {
             let mut visiting = BTreeSet::new();
             let mut current = Some(f.id.as_str());
             while let Some(id) = current {
-                let node = folders.get(id).filter(|node| node.cwd == f.cwd)?;
+                let node = folders.get(id).filter(|node| node.cwd == f.cwd && node.archive_only == f.archive_only)?;
                 if checked.contains(id) { break; }
                 if !visiting.insert(id) { return None; }
                 current = node.parent_id.as_deref();
@@ -137,14 +141,16 @@ impl InitialOrganization {
         for p in data.sessions {
             if !text(&p.cwd) || !text(&p.path) || p.cwd.contains('\0') || p.path.contains('\0')
                 || p.order.is_some_and(|n| n > SAFE)
-                || p.folder_id.as_deref().is_some_and(|id| folders.get(id).is_none_or(|f| f.cwd != p.cwd)) { return None; }
+                || p.folder_id.as_deref().is_some_and(|id| folders.get(id).is_none_or(|f| f.cwd != p.cwd || f.archive_only))
+                || p.archive_folder_id.as_deref().is_some_and(|id| !p.archived || folders.get(id).is_none_or(|f| f.cwd != p.cwd || !f.archive_only))
+            { return None; }
             let worktree = worktrees.entry(p.cwd).or_default();
             if p.archived { worktree.archive.insert(p.path.clone()); }
             if worktree.layout.placements.insert(p.path, OrganizerPlacement { folder: p.folder_id, order: p.order }).is_some() {
                 return None;
             }
         }
-        for f in data.folders {
+        for f in data.folders.into_iter().filter(|f| !f.archive_only) {
             worktrees.entry(f.cwd).or_default().layout.folders.push(OrganizerFolder {
                 id: f.id, name: f.name, parent: f.parent_id, order: f.order, collapsed: f.collapsed,
             });
@@ -177,14 +183,16 @@ mod tests {
         assert!(InitialOrganization::read(&root).is_none());
         let json = br#"{"version":1,"revision":4,"folders":[
             {"id":"parent","cwd":"/work","name":"Parent","collapsed":true},
-            {"id":"child","cwd":"/work","name":"Child","parentId":"parent","order":3}],
-            "sessions":[{"cwd":"/work","path":"/example.jsonl","folderId":"child","archived":true,"order":7},
+            {"id":"child","cwd":"/work","name":"Child","parentId":"parent","order":3},
+            {"id":"archive","cwd":"/work","name":"Archive","archiveOnly":true}],
+            "sessions":[{"cwd":"/work","path":"/example.jsonl","folderId":"child","archiveFolderId":"archive","archived":true,"order":7},
                         {"cwd":"/work-other","path":"/example.jsonl","archived":false}]}"#;
         fs::write(&path, json).unwrap();
         let org = InitialOrganization::read(&root).unwrap();
         let restored = org.projection(2, "/work");
         assert_eq!((restored.epoch, restored.revision), (2, 4));
         assert!(restored.archived_paths.contains("/example.jsonl"));
+        assert_eq!(restored.layout.folders.len(), 2);
         assert!(restored.layout.folders[0].collapsed);
         assert_eq!(restored.layout.folders[1].parent.as_deref(), Some("parent"));
         assert_eq!(restored.layout.placements["/example.jsonl"].order, Some(7));

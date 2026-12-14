@@ -81,6 +81,19 @@ fn settings_headless_mount_navigation_reads_and_input_gate() {
                 draw!();
                 assert_eq!(requests.borrow().len(), settled, "{page:?}: settled reads stay quiet");
             }
+            // Like the shell, change destinations before activating the selected scope.
+            requests.borrow_mut().clear();
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_scope(BusinessScope { active: false, ..scope.clone() }, cx);
+                p.set_destination(Some(Destination::Archive), cx);
+                p.set_scope(scope.clone(), cx);
+            }));
+            draw!();
+            assert_eq!(requests.borrow().len(), 1);
+            let archive = requests.borrow()[0].clone();
+            assert_eq!(archive.params["domain"], "sessions");
+            assert_eq!(archive.params["operation"], "snapshot");
+            step!(|cx| assert!(workbench.read(cx).accepts(&archive, cx)));
             requests.borrow_mut().clear();
             step!(|cx| workbench.update(cx, |p, cx| {
                 p.set_destination(None, cx);
@@ -131,6 +144,21 @@ fn settings_headless_mount_navigation_reads_and_input_gate() {
                 p.rejected(overview.ticket, cx);
             }));
             assert_eq!(requests.borrow().len(), 2);
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_dock(None, false, true, cx);
+                p.set_dock(None, false, true, cx);
+            }));
+            assert_eq!(requests.borrow().len(), 3);
+            let reopened = requests.borrow()[2].clone();
+            assert_eq!(reopened.params["operation"], "settings");
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.receive(&Response { id: reopened.ticket, ticket: reopened.ticket, connection_epoch: 7,
+                    method: reopened.method, result: Ok(serde_json::json!({"payload":{
+                        "backgroundCollectionEnabled":true,"startDay":1
+                    }})) }, cx);
+            }));
+            assert_eq!(requests.borrow().len(), 4);
+            assert_eq!(requests.borrow()[3].params["operation"], "overview");
             step!(|cx| cx.quit());
         }).detach();
     });

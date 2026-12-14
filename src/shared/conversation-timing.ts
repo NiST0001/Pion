@@ -7,11 +7,6 @@ export interface TurnTiming {
   outcome: 'completed' | 'failed' | 'aborted' | 'ended'
 }
 
-/** A source conflict is an explicit display tombstone; absent old data is not. */
-export function mergeTurnTiming(current: TurnTiming | null | undefined, incoming: TurnTiming | null | undefined): TurnTiming | null | undefined {
-  return current === null || incoming === null ? null : current ?? incoming
-}
-
 export interface TurnTimingRecord extends TurnTiming {
   version: 1
   userEntryId: string

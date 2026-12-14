@@ -99,11 +99,11 @@ pub(crate) fn append_light_attenuations(lights: &mut Vec<GpuUiLight>, attenuatio
     }
 }
 
-/// Bounds for the exact effective GPU light table. Resolve spans and small
-/// The remaining style index lane stays reserved.
+/// Shared direct/flat-reflection bounds of the effective GPU light table.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct UiLightSpans {
     pub(crate) width: u32,
+    pub(crate) max_pixel: f32,
     pub(crate) bounds: [[f32; 4]; 4],
 }
 
@@ -119,6 +119,7 @@ impl UiLightSpans {
         if u32::try_from(lights.len()).is_err() {
             return Self::default();
         }
+        let mut max_pixel = 0.0_f32;
         let mut bounds = [Self::EMPTY; 4];
         let width = lights.len().div_ceil(bounds.len());
         for (span, lights) in bounds.iter_mut().zip(lights.chunks(width)) {
@@ -126,6 +127,7 @@ impl UiLightSpans {
                 let [r, g, b, power] = light.color;
                 // Match lens_light_enabled. Disabled slots still occupy their original indices.
                 if !(power > 0.0 && (r > 0.0 || g > 0.0 || b > 0.0)) { continue; }
+                max_pixel = max_pixel.max(light.shape[3]);
                 let [lx, ly, hx, hy] = light.params;
                 if !light.params.into_iter().all(|v| v.abs() < UI_LIGHT_GPU_LIMIT) || lx > hx || ly > hy {
                     return Self::default();
@@ -133,7 +135,7 @@ impl UiLightSpans {
                 *span = [span[0].min(lx), span[1].min(ly), span[2].max(hx), span[3].max(hy)];
             }
         }
-        Self { width: width as u32, bounds }
+        Self { width: width as u32, max_pixel, bounds }
     }
 
 
@@ -593,6 +595,10 @@ mod tests {
         assert_eq!(spans.width, 3);
         assert_eq!(spans.bounds, [UiLightSpans::EMPTY, visible.params, visible.params, tail.params]);
         assert_ne!(visible.params, disc.gpu().unwrap().params);
+        assert_eq!(spans.max_pixel, 1. / 100.);
+        let mut mixed = lights;
+        mixed[9] = UiLight { viewport: [100., 80.], ..disc }.gpu().unwrap();
+        assert_eq!(UiLightSpans::from_gpu(&mixed).max_pixel, 1. / 80.);
 
         lights[5] = tail;
         assert_eq!(UiLightSpans::from_gpu(&lights).bounds[1], [

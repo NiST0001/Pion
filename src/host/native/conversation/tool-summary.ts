@@ -1,10 +1,11 @@
+import { objectRecord as record } from './object-record'
 import { PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../../shared/capabilities'
-import type { NativeToolOutput, NativeToolSummary } from '../../../shared/desktop-protocol/native-tool-summary'
+import type { NativeToolInput, NativeToolOutput, NativeToolSummary } from '../../../shared/desktop-protocol/native-tool-summary'
 import { historyRedacted } from './history-branch'
+import { sensitivePath, unsafeText } from './history-file-changes'
 
 const ordinary = new Set<string>([...PLAN_READ_ONLY_BUILTIN_TOOL_NAMES, 'edit', 'write', 'bash', 'powershell'])
 export const ordinaryToolName = (v: unknown): v is string => typeof v === 'string' && ordinary.has(v)
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
 const identity = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
 export const privateToolDisplay = (v: unknown): boolean => record(v) && (v.parentToolCallId != null
   || ['widgetKey', 'widgetLines', 'source', 'private']
@@ -12,6 +13,46 @@ export const privateToolDisplay = (v: unknown): boolean => record(v) && (v.paren
 
 const GREP_NO_MATCH = 'No matches found'
 const incompleteDisplay = (v: Record<string, unknown>) => Object.hasOwn(v, '_pionLiveTruncatedFields') || Object.hasOwn(v, '_pionDisplayTruncation')
+
+// Read known scalars once at the source. In particular, never serialize a
+// write body, replacement text, shell environment or a whole argument object.
+function toolInput(name: string, args: unknown): NativeToolInput | undefined {
+  if (!previewInput(args)) return
+  const shell = name === 'bash' || name === 'powershell'
+  const path = !shell && identity(args.path) && !sensitivePath.test(args.path) && !unsafeText.test(args.path)
+    ? args.path : undefined
+  const fields: string[] = []
+  const number = (label: string, value: unknown) => {
+    if (typeof value === 'number' && Number.isFinite(value)) fields.push(`${label} ${value}`)
+  }
+  const text = (label: string, value: unknown) => {
+    if (identity(value) && !unsafeText.test(value)) fields.push(`${label} · ${value}`)
+  }
+  if (shell) {
+    text('命令', args.command)
+    number('超时（秒）', args.timeout)
+  } else if (name === 'edit') {
+    if (Array.isArray(args.edits)) number('替换项', args.edits.length)
+  } else if (name === 'write') {
+    if (typeof args.content === 'string') number('写入字节', Buffer.byteLength(args.content))
+  } else {
+    if (name === 'read') number('起始行', args.offset)
+    if (name === 'find' || name === 'grep') text('匹配', args.pattern)
+    if (name === 'grep') {
+      text('文件', args.glob)
+      number('上下文行数', args.context)
+      if (args.ignoreCase === true) fields.push('忽略大小写')
+      if (args.literal === true) fields.push('字面匹配')
+    }
+    number('上限', args.limit)
+  }
+  if (path || fields.length) return { version: 1, path, parameters: fields.join(' · ') || undefined }
+}
+
+export function historyToolInput(assistant: object, part: Record<string, unknown>): NativeToolInput | undefined {
+  if (privateToolDisplay(assistant) || privateToolDisplay(part) || incompleteDisplay(part) || !ordinaryToolName(part.name)) return
+  return toolInput(part.name, part.arguments)
+}
 
 function grepInput(args: unknown): boolean {
   if (!record(args) || !Object.hasOwn(args, 'pattern') || typeof args.pattern !== 'string') return false
@@ -44,14 +85,16 @@ function summarizeToolOutput(result: Record<string, unknown>, grep: boolean, isE
   if (!Array.isArray(content)) return
   let count = 0, incompleteParts = false
   for (const part of content) {
-    if (!record(part) || privateToolDisplay(part) || part.binary === true || part.type !== 'text') return
+    if (!record(part) || privateToolDisplay(part) || part.binary === true) return
     if (historyRedacted(part)) { incompleteParts = true; continue }
+    if (part.type === 'image') continue
+    if (part.type !== 'text') return
     if (typeof part.text !== 'string') return
     if (part.text.length) count++
     if (incompleteDisplay(part)) incompleteParts = true
   }
   if (incomplete || incompleteParts) return '输出已省略'
-  if (!count) return '无输出'
+  if (!count) return content.some(part => part.type === 'image') ? undefined : '无输出'
   if (grep && !isError && result.details === undefined && content.length === 1) {
     const [part] = content
     if (part.text === GREP_NO_MATCH && Object.hasOwn(part, 'type') && Object.hasOwn(part, 'text')
@@ -60,17 +103,20 @@ function summarizeToolOutput(result: Record<string, unknown>, grep: boolean, isE
   return `输出已省略（${count} 段文本）`
 }
 
-function previewInput(_name: string, args: unknown, _cwd: string): boolean {
-  return record(args) && !privateToolDisplay(args) && args.binary !== true
+function previewInput(args: unknown): args is Record<string, unknown> {
+  return record(args) && !privateToolDisplay(args) && !historyRedacted(args) && !incompleteDisplay(args) && args.binary !== true
 }
 
-function previewOutput(_name: string, result: Record<string, unknown>, _isError: boolean): NativeToolOutput | undefined {
+// Called only after summarizeToolOutput has checked every part. A normal
+// details object (diff, timings, etc.) says nothing about text truncation.
+function previewOutput(result: Record<string, unknown>): NativeToolOutput | undefined {
   const { content, details } = result
-  if (!Array.isArray(content) || content.some(part => !record(part) || historyRedacted(part)
-    || privateToolDisplay(part) || part.type !== 'text' || typeof part.text !== 'string')) return
-  const part = { text: content.map(part => part.text).join('\n') }
-  const truncated = record(details) && Object.keys(details).length > 0
-  const normalized = part.text.replace(/\x1b\[[0-9;:]{0,64}m/g, '').replace(/\r\n?/g, '\n')
+  const body = typeof content === 'string' ? content : Array.isArray(content)
+    ? content.filter(part => part.type === 'text').map(part => part.text).join('\n') : ''
+  const truncated = record(details) && (details.truncated === true
+    || record(details.truncation) && details.truncation.truncated === true
+    || details.linesTruncated === true || !!(details.matchLimitReached || details.entryLimitReached || details.resultLimitReached))
+  const normalized = body.replace(/\x1b\[[0-9;:]{0,64}m/g, '').replace(/\r\n?/g, '\n')
   const text = normalized.replace(/[\p{Cf}\u2028\u2029]/gu, '').replace(/\t/g, '    ')
   if (!text.trim()) return
   return { version: 1, text, omitted: truncated }
@@ -78,12 +124,7 @@ function previewOutput(_name: string, result: Record<string, unknown>, _isError:
 
 interface ToolDisplay { text: NativeToolSummary; output?: NativeToolOutput }
 interface HistorySummary extends ToolDisplay { toolName: string }
-const historySummaries = new WeakMap<object, ReadonlyMap<object, HistorySummary>>()
-export const historyToolSummaries = (page: object) => historySummaries.get(page)
-export function attachHistoryToolSummaries(page: object, rows: ReadonlyMap<object, HistorySummary>): void {
-  if (rows.size) historySummaries.set(page, rows)
-}
-export function historyToolSummary(link: { name: string; call: Record<string, unknown>; result: Record<string, unknown>; assistant?: Record<string, unknown> }, cwd: string, includeOutput = true): HistorySummary | undefined {
+export function historyToolSummary(link: { name: string; call: Record<string, unknown>; result: Record<string, unknown>; assistant?: Record<string, unknown> }, _cwd: string, includeOutput = true): HistorySummary | undefined {
   if (!ordinaryToolName(link.name) || historyRedacted(link.assistant) || historyRedacted(link.call)
     || privateToolDisplay(link.call) || privateToolDisplay(link.call.arguments)
     || link.result.role !== 'toolResult' || typeof link.result.isError !== 'boolean') return
@@ -91,12 +132,12 @@ export function historyToolSummary(link: { name: string; call: Record<string, un
     link.name === 'grep' && !incompleteDisplay(link.call) && grepInput(link.call.arguments), link.result.isError)
   if (text !== undefined) {
     const output = includeOutput && text.startsWith('输出已省略（') && !privateToolDisplay(link.assistant) && !incompleteDisplay(link.call)
-      && previewInput(link.name, link.call.arguments, cwd) ? previewOutput(link.name, link.result, link.result.isError) : undefined
+      && previewInput(link.call.arguments) ? previewOutput(link.result) : undefined
     return { toolName: link.name, text, output }
   }
 }
 
-const liveSummaries = new WeakMap<object, ToolDisplay>()
+const liveSummaries = new WeakMap<object, Partial<ToolDisplay> & { input?: NativeToolInput }>()
 export const liveToolSummary = (event: object) => liveSummaries.get(event)
 
 interface Selection {
@@ -134,7 +175,12 @@ export function createLiveToolSummaries() {
         calls.set(toolCallId, calls.has(toolCallId) || !ordinaryToolName(toolName) || privateToolDisplay(event)
           || privateToolDisplay(event.args) || Object.hasOwn(event, 'role') ? null
           : { name: toolName, grep: toolName === 'grep' && !incompleteDisplay(event) && grepInput(event.args),
-            preview: !incompleteDisplay(event) && previewInput(toolName, event.args, selection.target.cwd) })
+            preview: !incompleteDisplay(event) && previewInput(event.args) })
+        const call = calls.get(toolCallId)
+        if (call?.preview) {
+          const input = toolInput(call.name, event.args)
+          if (input) liveSummaries.set(event, { input })
+        }
       } else if (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
         const call = calls.get(toolCallId)
         const name = call?.name
@@ -151,7 +197,7 @@ export function createLiveToolSummaries() {
         const summary = summarizeToolOutput(payload, call?.grep === true, event.isError, incompleteDisplay(event))
         if (summary !== undefined) {
           const output = summary.startsWith('输出已省略（') && call?.preview
-            ? previewOutput(name, payload, event.isError) : undefined
+            ? previewOutput(payload) : undefined
           liveSummaries.set(event, { text: summary, output })
         }
       }

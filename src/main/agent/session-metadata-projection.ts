@@ -13,12 +13,21 @@ export class MetadataLine {
   constructor(private readonly bytes: Buffer) {}
   private space() { while (this.offset < this.bytes.length && this.bytes[this.offset] <= 32) this.offset++ }
   private stringEnd() {
+    const bytes = this.bytes
     let end = this.offset
     for (;;) {
-      end = this.bytes.indexOf(34, end + 1)
+      // Keys and quoted source code have short runs. Walk escapes directly
+      // here; use native byte search for long text and base64 payloads.
+      const stop = Math.min(end + 64, bytes.length - 1)
+      while (end < stop) {
+        const byte = bytes[++end]
+        if (byte === 34) return end + 1
+        if (byte === 92) end++
+      }
+      end = bytes.indexOf(34, end + 1)
       if (end < 0) throw new Error('metadata string')
       let slash = end - 1
-      while (this.bytes[slash] === 92) slash--
+      while (bytes[slash] === 92) slash--
       if ((end - slash) % 2 === 1) return end + 1
     }
   }
@@ -233,8 +242,9 @@ export async function scanMetadataLines(
   handle: { read(buffer: Buffer, offset: number, length: number, position: null): Promise<{ bytesRead: number }> },
   consume: (line: Buffer) => void, yieldRead?: () => Promise<void>
 ): Promise<{ bytes: number; complete: boolean }> {
-  const chunk = Buffer.alloc(64 * 1024)
-  let pending: Buffer[] = [], pendingBytes = 0, bytes = 0
+  let chunk = Buffer.allocUnsafe(256 * 1024)
+  const pending: Buffer[] = []
+  let pendingBytes = 0, bytes = 0
   for (;;) {
     const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
     if (!bytesRead) break
@@ -245,9 +255,16 @@ export async function scanMetadataLines(
       const segment = data.subarray(start, end)
       const line = pendingBytes ? Buffer.concat([...pending, segment], pendingBytes + segment.length) : segment
       if (line.length && line.some(byte => byte > 32)) consume(line)
-      pending = []; pendingBytes = 0; start = end + 1
+      pending.length = 0; pendingBytes = 0; start = end + 1
     }
-    if (start < data.length) { pending.push(Buffer.from(data.subarray(start))); pendingBytes += data.length - start }
+    if (start < data.length) {
+      // A whole block inside one giant line can move directly to the join.
+      if (!start && bytesRead === chunk.length) {
+        pending.push(chunk)
+        chunk = Buffer.allocUnsafe(chunk.length)
+      } else pending.push(Buffer.from(data.subarray(start)))
+      pendingBytes += data.length - start
+    }
     await yieldRead?.()
   }
   if (pendingBytes) consume(Buffer.concat(pending, pendingBytes))

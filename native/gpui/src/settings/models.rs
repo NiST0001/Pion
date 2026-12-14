@@ -14,7 +14,7 @@ use panel_style::{PanelPicker, PickerChoice, PickerView};
 #[path = "panel_controls.rs"]
 mod controls;
 
-const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 #[derive(Clone, Deserialize)]
 struct Model { provider: String, id: String, transport: String, name: Option<String>, #[serde(default)] visible: bool, #[serde(default)] reasoning: bool }
@@ -41,7 +41,7 @@ struct Subagents {
     default_model: Option<Submodel>, default_thinking_level: Option<String>,
     max_parallel: u64, timeout_minutes: u64, max_turns: u64, max_result_chars: u64,
 }
-const MAX_NUMBER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as MAX_NUMBER;
 const LIMIT_FIELDS: [(&str, &str, u64, u64); 4] = [
     ("maxParallel", "并发", 1, MAX_NUMBER), ("timeoutMinutes", "超时（分钟）", 1, 0x7fff_ffff / 60_000),
     ("maxTurns", "轮次", 1, MAX_NUMBER), ("maxResultChars", "结果字符数", 1, MAX_NUMBER),
@@ -57,7 +57,7 @@ impl Subagents {
     fn limits(&self) -> [u64; 4] { [self.max_parallel, self.timeout_minutes, self.max_turns, self.max_result_chars] }
     fn valid(&self) -> bool {
         self.limits().into_iter().zip(LIMIT_FIELDS).all(|(value, (_, _, min, max))| (min..=max).contains(&value))
-            && self.default_thinking_level.as_deref().is_none_or(|level| LEVELS.contains(&level))
+            && self.default_thinking_level.as_deref().is_none_or(|level| THINKING_LEVELS.contains(&level))
             && self.default_model.as_ref().is_none_or(|m| identity(&m.provider) && identity(&m.id))
     }
 }
@@ -119,7 +119,7 @@ fn valid_snapshot(s: &Snapshot) -> bool {
         && (p.model_offset == 0 || p.model_offset < p.model_total)
         && [p.provider_offset, p.provider_total, p.model_offset, p.model_total,
             p.catalog_model_total, p.runtime_model_total, p.subagent_model_total, p.page_size]
-            .into_iter().all(|value| value as u128 <= 9_007_199_254_740_991)
+            .into_iter().all(|value| value as u128 <= u128::from(MAX_NUMBER))
         && p.model_total == p.runtime_model_total.max(p.catalog_model_total).max(p.subagent_model_total)
         && s.providers.len() == row_count(p.provider_total, p.provider_offset)
         && s.providers.iter().all(|p| identity(&p.id) && (p.configured.is_boolean() || p.configured == "unknown"))
@@ -281,7 +281,7 @@ impl ModelsPanel {
         if let Some(reply) = self.state.receive(response) {
             let pending = self.pending.take();
             let is_read = matches!(reply.operation.as_str(), "snapshot" | "pageSnapshot");
-            let current_plan = !is_read || self.reads.settled(reply.current && !reply.error);
+            let current_plan = !is_read || self.reads.settled();
             if reply.current && current_plan {
                 self.error = None;
                 if reply.error { self.error = Some("操作失败，已保留原设置；可重新选择或刷新"); }
@@ -338,13 +338,13 @@ impl ModelsPanel {
         let is_read = self.pending.as_ref().is_some_and(|p| matches!(p.params["operation"].as_str(), Some("snapshot" | "pageSnapshot")));
         self.pending = None;
         self.state.rejected(ticket);
-        if is_read { self.reads.settled(false); }
+        if is_read { self.reads.settled(); }
         if current { self.error = Some("请求未进入传输，可显式重试"); }
         self.pump_reads(cx); cx.notify();
     }
     pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
         self.state.owner_closed(epoch);
-        if !self.state.busy() { self.pending = None; self.reads.settled(false); }
+        if !self.state.busy() { self.pending = None; self.reads.settled(); }
         if self.state.scope().epoch == epoch {
             self.set_scope(BusinessScope { active: false, ..self.state.scope().clone() }, cx);
             self.error = Some("所属连接已关闭");
@@ -460,7 +460,7 @@ impl Render for ModelsPanel {
             .child(panel_style::settings_header(title, "本机配置与模型目录", self.palette).child(refresh))
             .children(self.header.as_ref().filter(|_| self.page == ModelsPage::Providers).map(|header| div().flex_shrink_0().child(header())));
         if let Some(error) = self.error {
-            body = body.child(div().text_size(px(12.)).text_color(rgb(c.muted)).child(error));
+            body = body.child(div().text_size(px(14.)).text_color(rgb(c.muted)).child(error));
         }
         let mut query = String::new();
         if let Some((input, value)) = self.directory_search(window, cx) {
@@ -488,14 +488,14 @@ impl Render for ModelsPanel {
             let defaults = panel_style::settings_card("默认模型与思考", "", self.palette, cx);
             let Some(settings) = &snapshot.subagents else {
                 self.limits = None;
-                return finish(body.child(div().text_size(px(12.)).text_color(rgb(c.muted))
+                return finish(body.child(div().text_size(px(14.)).text_color(rgb(c.muted))
                     .child("子代理设置读取不可用 · 保留原配置，可显式刷新重读")));
             };
             if snapshot.subagent_models_availability != "available" { body = body.child("子模型目录暂时不可用，保留已保存的默认值。"); }
             let title = settings.default_model.as_ref().map(|m| format!("子模型：{}/{}", m.provider, m.id)).unwrap_or_else(|| "子模型：继承父模型".into());
             let defaults = defaults.child(self.picker(Picker::Submodel, "p4-submodel", title, snapshot.submodel_choices(), editable && snapshot.subagent_models_availability == "available", window, cx));
             let mut levels = vec![Choice { label: "明确继承父思考等级".into(), value: Value::Null }];
-            for level in LEVELS { levels.push(Choice { label: level.into(), value: json!(level) }); }
+            for level in THINKING_LEVELS { levels.push(Choice { label: level.into(), value: json!(level) }); }
             let defaults = defaults.child(self.picker(Picker::Subthinking, "p4-subthinking", format!("子代理思考：{}", settings.default_thinking_level.as_deref().unwrap_or("继承父级")), levels.into(), editable, window, cx));
             body = body.child(defaults);
             let mut limits = panel_style::settings_card("执行限制", "", self.palette, cx);

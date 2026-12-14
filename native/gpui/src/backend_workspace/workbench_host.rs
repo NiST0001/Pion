@@ -127,7 +127,6 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn workbench_selection_revision(&self) -> u64 { self.chat.selection_revision() }
 
     pub(crate) fn sidebar_task_history(&self, cwd: &str, route: &str) -> Option<(Entity<BusinessWorkbench>, ConversationTarget, String)> {
         if self.rewind_pending() || self.workbench_destination_pending() { return None; }

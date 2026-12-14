@@ -10,6 +10,12 @@ pub const UI_TARGETS: &[(u64, &str)] = &[
     (400,"侧栏底环"), (9000,"顶栏线"),
 ];
 
+/// Preserve the stored ID table and its original panel indices.
+pub fn visible_targets() -> impl Iterator<Item = (usize, u64, &'static str)> {
+    UI_TARGETS.iter().enumerate().filter_map(|(index, &(id, name))|
+        (!matches!(id, 100..=103 | 200..=202 | 250 | 400)).then_some((index, id, name)))
+}
+
 macro_rules! keys {
     ($($control:ident => $key:literal),+ $(,)?) => {
         impl Control {

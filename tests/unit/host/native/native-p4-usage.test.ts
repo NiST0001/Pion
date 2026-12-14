@@ -17,7 +17,8 @@ function overview(): UsageOverview {
     // Deliberately not the all-time amount. Adapter must delegate the full-history projection.
     daily: [{ date: '2024-02-29', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, reasoning: 0, total: 2, costUsd: 1 } }],
     availableYears: ['2024', '2023'], availableMonths: ['2024-02'], availableDates: ['2024-02-29'],
-    coverage: { discoveredSessions: 10, collectedSessions: 7, unavailableSessions: 3, unresolvedSessions: 1, limitReached: false },
+    coverage: { discoveredSessions: 10, collectedSessions: 7, unavailableSessions: 3, unresolvedSessions: 1, limitReached: false,
+      unverifiedSources: 1, discoveryIncomplete: true, hasConflicts: true },
     warnings: ['incomplete-history', 'unresolved-lineage'] }
 }
 function harness() {

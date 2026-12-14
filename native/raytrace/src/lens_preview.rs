@@ -282,32 +282,23 @@ impl FrostFrame {
     pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, p: &FrostPipelines,
         writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) {
-        // One interval covers seed through the final reduction (or just seed for one mip).
-        // Each pass reads the previous mip and writes a disjoint subresource.
-        let seed_writes = writes.as_ref().map(|writes| wgpu::ComputePassTimestampWrites {
-            query_set: writes.query_set,
-            beginning_of_pass_write_index: writes.beginning_of_pass_write_index,
-            end_of_pass_write_index: if self.reductions.is_empty() { writes.end_of_pass_write_index } else { None },
+        self.encode_from(encoder, p, &self.source, writes);
+    }
+
+    pub(super) fn encode_from(&self, encoder: &mut wgpu::CommandEncoder, p: &FrostPipelines,
+        source: &wgpu::BindGroup, writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
+    ) {
+        // Dispatches have separate texture-usage scopes. Keep the entire
+        // chain in one pass; each reduction reads only the preceding mip.
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("lens frost pyramid"), timestamp_writes: writes,
         });
-        let mut seed = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("lens frost seed"), timestamp_writes: seed_writes,
-        });
-        seed.set_pipeline(if self.replay_source { &p.seed_replay } else { &p.seed });
-        seed.set_bind_group(0, &self.source, &[]);
-        seed.dispatch_workgroups(self.base_size.0.div_ceil(8), self.base_size.1.div_ceil(4), self.layers);
-        drop(seed);
-        for (i, &(size, ref group)) in self.reductions.iter().enumerate() {
-            let end_writes = if i + 1 == self.reductions.len() {
-                writes.as_ref().map(|writes| wgpu::ComputePassTimestampWrites {
-                    query_set: writes.query_set,
-                    beginning_of_pass_write_index: None,
-                    end_of_pass_write_index: writes.end_of_pass_write_index,
-                })
-            } else { None };
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("lens frost reduction"), timestamp_writes: end_writes,
-            });
-            pass.set_pipeline(&p.reduce);
+        pass.set_pipeline(if self.replay_source { &p.seed_replay } else { &p.seed });
+        pass.set_bind_group(0, source, &[]);
+        pass.dispatch_workgroups(self.base_size.0.div_ceil(8), self.base_size.1.div_ceil(4), self.layers);
+        if self.reductions.is_empty() { return; }
+        pass.set_pipeline(&p.reduce);
+        for (size, group) in &self.reductions {
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(size.0.div_ceil(8), size.1.div_ceil(8), self.layers);
         }

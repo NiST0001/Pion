@@ -1,6 +1,6 @@
 # Local GPUI wgpu fork
 
-可点击玻璃的 `Projected` 在预绘中取控件原尺寸与同帧玻璃投影。抬升时 `projected_text.rs` 用一对透明 Scene 标记传递原始浮点缩放和物理像素位移，仅处理两者之间且与控件相交的单色／LCD 字形实例与下划线。主绘制、重放与裁剪判定共用投影，局部省略裁剪跟随，外层滚动视口保持。复用原图集与实例矩阵，无新纹理或渲染阶段。离屏像素用例：`headless_projected_label_tracks_both_edges_and_its_clip`。
+可点击玻璃的 `Projected` 在预绘中取控件原尺寸与同帧玻璃投影。抬升时 `projected_text.rs` 用一对透明 Scene 标记传递原始浮点缩放和物理像素位移，普通控件处理标记之间的单色／LCD 字形实例与下划线。权限与提问面板的 `paint_projected_panel` 沿同一机制带动选区、光标等矩形及彩色字形，子按钮的字形采用已合成的局部投影一次。主绘制、重放与裁剪判定共用投影，局部省略裁剪跟随，外层滚动视口保持。复用原图集与实例矩阵，无新纹理或渲染阶段。离屏像素用例：`headless_projected_label_tracks_both_edges_and_its_clip`。
 
 直角无边框的同色透明渐变在 GPUI quad 片元合成前对 alpha 做静态亚灰阶抖动，幅度 ±0.5/255；按屏幕像素定位，用宽度错开叠层，线性解码重放跳过。Linux 无窗口读回复用原 `read_pixels` 字节路径，显式运行 `cargo test --offline --locked --manifest-path native/gpui/Cargo.toml -p gpui-pre-wgpu --lib -- headless_sidebar_fade --ignored`，核对列均值、噪声幅度和逐帧一致性。
 
@@ -13,6 +13,8 @@ Local patch: native thread-local per-window registration invokes the same callba
 Wallpaper and media stay behind the glass, with the unblurred image shown center-cover. A single positive-weight low-pass backdrop pyramid provides Gaussian-like reconstruction for transmission, with an exact unblurred lookup at zero blur. Media is decoded from sRGB before filtering, and bright wallpaper pixels stay in the backdrop. Finite UI lamps contribute analytical GGX reflections on the nearest glass. A bevel can also sample the finite rear plane where its unoccluded reflected ray intersects it; flat glass has no wallpaper reflection. Direct lamp coverage is composited in the foreground at final target resolution after glass filters, sharing exposure and one output transfer before GPUI text. There is no screen-wide bloom or glass history. See the [renderer contract](../raytrace/README.md) and the [separate evidence record](../../docs/native/gpui-glass-composer.md).
 
 Oneiron 悬浮 Composer 在 `Underlay` 按原物理分辨率，将有序标记间的实际 GPUI 正文绘制段局部重放到当帧曝光前的线性壁纸上。正文与壁纸共用玻璃 3000 的 Frost、透射 T 与涂层，一次 lens、一次 resolve。反射与直视灯沿原路径，编辑与控件后绘。GPUI 正文绘制前后的两张显示裁剪只用于移除重复锐利墨迹：HDR/guide 核当帧接收面与重放覆盖；Composer 穿过 Raised 时仍沿 3000 正文源，按实际覆盖扣除锐利墨迹，R 的 alpha 保留同像素内其他临时玻璃的绘制份额。三张裁剪合计 16 B/px、至多 16 MiB，连同按磨砂需要分配的同规格 Frost mip 链计入原图像门。无全帧拷贝或 CPU 读回；目标或标记未获准入时沿普通绘制。详见 [Composer 契约](../../docs/native/gpui-glass-composer.md#当前契约状态与编辑行共用-composer-玻璃)。
+
+未读条和展开面板只重放侧栏列表起止标记内的墨迹（band 8），共用投影后的局部裁剪。侧栏在原光学 atlas 之外直接进入分层 Frost；显示快照对追加局部行，按实际分配宽高和每像素 8 B 计费。与 Composer 分居不同屏幕区域，按对应绘制段复用 Lower 覆盖计数。Popup 重放对该段去重，保留后画的面板自字。
 
 模型、思考等级与斜杠命令内容位于 Composer 内，沿 3000 原重放源。前景菜单和二级对话框沿同一局部重放链；宿主用各自的开始／结束绘制标记围住浮层。每帧至多选择一个 Popup 源，按所属玻璃 ID 与像素覆盖控制 Frost 采样及锐利墨迹去重。提示覆盖面板时保留整块面板重放，`paint_tooltip_cover` 仅裁剪较早绘制的清晰文字，重放保原墨迹。模型卡和思考页可在 Composer 内叠有限 Raised，沿原源复用多层透射；局部 popup 的未重放份额保留普通绘制。历史新玻璃由宿主标记并沿实际 Composer 轮廓让位，普通控件的所属保持。原 16 MiB 裁剪与 1 GiB 总预算、一次 lens／resolve 保持。限定验证及新叠层像素记录见[叠层内容玻璃](../../docs/native/history/gpui-layered-content-glass.md)，历史离线测试依赖缺口见[工作区记录](../../docs/native/history/gpui-workspace-interaction-glass-polish.md)，当前纯回归与可选夹具边界见[结构收敛](../../docs/native/history/gpui-structure-reuse-cleanup.md)。
 

@@ -18,14 +18,15 @@ npm run build  # 仅构建 Rust 开发目标及 Node 服务，不启动窗口
 - 在侧栏选择项目和会话；提供商与模型在「设置」配置。会话状态栏也可打开模型与思考等级选择器。
 - **Enter** 发送（运行中沿原引导语义），**Tab** 排队，**Shift+Enter** 换行。支持图片、文件和 `@` 引用；历史跳转条用于定位，回底按钮用于恢复跟随。
 - 输入 `/` 查看命令。普通子代理、任务历史和 `/verify` 保留；独立 `/agents` 工作流已退役，旧数据原地保留。
-- 内置 [Noto Color Emoji](native/gpui/fonts/OFL.txt)（OFL-1.1）。在「设置 → 外观 → Emoji 字体」填写字体名或本机文件绝对路径，留空应用恢复内置字体。
+- 内置 [Noto Color Emoji](native/gpui/fonts/OFL.txt)（OFL-1.1）。在「设置 → 外观 → 页面字体 → Emoji 字体」填写字体名或本机文件绝对路径，留空应用恢复内置字体。
 - 开场时点击或按 Esc 即可跳过。在「设置 → 外观 → 启动动画」分别选择聚拢、驻留、消散的方向和速度，点「组合预览」查看全程，再点「保存开场」。也可关闭「启动时播放」。
-- 终端依赖可用的 Node ABI `node-pty`。主题、背景、场景、玻璃与渲染选项位于「设置 → 外观」，F12 可直达画面参数。
+- 在「设置 → 外观 → 背景」点击预览卡片即可切换并保存。默认是黎明海面，另有[四款像素动态背景](native/raytrace/src/landscape/)和本机 SVG。首次使用 SVG 时，填写本机文件绝对路径并按回车。
+- 终端依赖可用的 Node ABI `node-pty`。主题、场景、玻璃与渲染选项位于「设置 → 外观」，F12 可直达画面参数。
 
 ## 文档
 
 - [GPUI 切换台账](docs/native/gpui-transition-ledger.md)：旧功能映射、有意退役与待验收项。
-- [开发与构建](docs/development.md) · [功能约束](docs/feature-contracts.md) · [开发约定](AGENTS.md)
+- [开发与构建](docs/development.md) · [源码导航](docs/development.md#当前目录入口) · [功能约束](docs/feature-contracts.md) · [开发约定](AGENTS.md)
 - [文档索引](docs/README.md) · [原生文档与历史收据](docs/native/README.md)
 
 切换前 Electron 界面留档：[深色](docs/images/screenshot-dark.png) · [浅色](docs/images/screenshot-light.png)。

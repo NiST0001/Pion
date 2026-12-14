@@ -5,7 +5,7 @@ mod tests;
 use std::{cell::Cell, collections::{BTreeMap, VecDeque}, rc::Rc};
 use serde_json::{json, Value};
 use crate::{agent_wire::{AgentMethod, Response}, conversation_state::ConversationTarget};
-const MAX: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER as MAX;
 
 /// Latest explicit read intent. Retired transport keeps its real slot until settlement.
 #[derive(Default)]
@@ -32,7 +32,7 @@ impl PanelReadQueue {
         Some(request)
     }
     /// Settlement releases only the completed flight; explicit later reads stay queued.
-    pub fn settled(&mut self, _ok: bool) -> bool {
+    pub fn settled(&mut self) -> bool {
         self.flight.take() == Some(self.generation)
     }
     pub fn retire(&mut self) {

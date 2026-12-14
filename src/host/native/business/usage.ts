@@ -35,7 +35,8 @@ function aggregates(v: UsageOverview): UsageOverview {
     daily: v.daily.map(d => ({ date: d.date, usage: usage(d.usage) })),
     coverage: { discoveredSessions: v.coverage.discoveredSessions, collectedSessions: v.coverage.collectedSessions,
       unavailableSessions: v.coverage.unavailableSessions, unresolvedSessions: v.coverage.unresolvedSessions,
-      limitReached: v.coverage.limitReached }, warnings: v.warnings.slice() }
+      unverifiedSources: v.coverage.unverifiedSources, discoveryIncomplete: v.coverage.discoveryIncomplete,
+      hasConflicts: v.coverage.hasConflicts, limitReached: v.coverage.limitReached }, warnings: v.warnings.slice() }
 }
 
 /** No constructor I/O, new Store, SDK, timers or scans. Every overview call is an explicit UI intent. */

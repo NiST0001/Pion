@@ -81,8 +81,6 @@ impl PendingNavigation {
         }
     }
 
-    pub fn verified(&self) -> bool { self.permissions.is_some() && self.questions.is_some() }
-
     pub fn groups(&self) -> impl Iterator<Item = &PendingGroup> { self.groups.values() }
 
     pub fn jump(&self, group: &PendingGroup) -> Option<PendingJump> {
@@ -144,14 +142,14 @@ mod tests {
         let b = row("other", "/work/b");
         let mut nav = PendingNavigation::default();
         nav.replace(Permission, &[a.clone(), b.clone(), b.clone()]);
-        assert!(!nav.verified());
+        assert!(nav.questions.is_none());
         let a_jump = nav.jump(nav.groups().next().unwrap()).unwrap();
         let b_jump = nav.jump(nav.groups().nth(1).unwrap()).unwrap();
         let mut auth = row("auth", "/work/auth");
         auth["source"] = json!("provider-auth");
         auth["secret"] = json!(true);
         nav.replace(Question, &[a.clone(), auth, json!({"id":"unscoped","cwd":"/work/c"})]);
-        assert!(nav.verified());
+        assert!(nav.permissions.is_some() && nav.questions.is_some());
         assert_eq!(nav.groups().count(), 3);
         assert_eq!(nav.groups().next().unwrap().counts, PendingCounts { permissions: 1, questions: 1 });
         nav.replace(Permission, &[]);

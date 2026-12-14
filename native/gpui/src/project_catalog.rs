@@ -9,7 +9,7 @@ use pion_native_dev::{
 };
 use serde_json::{Value, json};
 
-const SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+use crate::agent_wire::SAFE_INTEGER;
 const FAILED: &str = "项目与会话目录读取失败 · 可重新加载";
 const STALE: &str = "项目与会话目录读取失败 · 已保留上次结果，可重新加载";
 const PARTIAL: &str = "部分目录暂不可用 · 可重新加载";

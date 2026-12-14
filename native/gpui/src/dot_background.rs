@@ -1,7 +1,8 @@
-//! Procedural Dawn and explicitly selected local SVG wallpaper.
+//! Procedural wallpapers and explicitly selected local SVG.
 use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}, sync::Arc};
 use gpui::{DevicePixels, SvgRenderer, SvgSize, size};
 use pion_native_dev::svg_source::validate_svg;
+pub(crate) use pion_raytrace_lab::landscape::Landscape;
 
 mod svg_animation;
 pub(crate) mod ui;
@@ -12,6 +13,7 @@ pub(crate) const DEFAULT_DAWN_SEED: u32 = 619;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WallpaperSource {
     DawnProcedural,
+    Landscape(Landscape),
     Svg(PathBuf),
 }
 
@@ -28,7 +30,9 @@ impl Default for WallpaperSettings {
 }
 
 impl WallpaperSettings {
+    #[cfg(test)]
     pub(crate) fn is_dawn_procedural(&self) -> bool { self.source == WallpaperSource::DawnProcedural }
+    pub(crate) fn uses_shader_clock(&self) -> bool { !matches!(self.source, WallpaperSource::Svg(_)) }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
         if let WallpaperSource::Svg(path) = &self.source
@@ -71,13 +75,26 @@ impl SvgPlayback {
 pub(crate) enum PreparedBackground {
     /// Shader-only: no host pixels or canvas binding.
     DawnProcedural,
+    Landscape(Landscape),
     Svg { raster: SvgRaster, playback: Option<Arc<SvgPlayback>> },
 }
 
 impl PreparedBackground {
+    /// Reuse the already-authorized first frame; never reopen an inactive SVG path.
+    pub(crate) fn svg_preview(&self) -> Option<Arc<gpui::RenderImage>> {
+        let Self::Svg { raster, .. } = self else { return None; };
+        let (w, h) = (raster.width, raster.height);
+        let src = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, raster.rgba.as_slice())?;
+        let scale = (512. / w as f32).min(288. / h as f32).min(1.);
+        let mut thumbnail = image::imageops::thumbnail(&src,
+            (w as f32 * scale).round().max(1.) as u32, (h as f32 * scale).round().max(1.) as u32);
+        for pixel in thumbnail.pixels_mut() { pixel.0.swap(0, 2); }
+        Some(Arc::new(gpui::RenderImage::new([image::Frame::new(thumbnail)])))
+    }
+
     pub(crate) fn take_playback(&mut self) -> Option<Arc<SvgPlayback>> {
         match self {
-            Self::DawnProcedural => None,
+            Self::DawnProcedural | Self::Landscape(_) => None,
             Self::Svg { playback, .. } => playback.take(),
         }
     }
@@ -93,6 +110,7 @@ pub(crate) fn prepare_background(settings: &WallpaperSettings, svg_renderer: imp
     settings.validate()?;
     match &settings.source {
         WallpaperSource::DawnProcedural => Ok(PreparedBackground::DawnProcedural),
+        WallpaperSource::Landscape(scene) => Ok(PreparedBackground::Landscape(*scene)),
         WallpaperSource::Svg(path) => prepare_svg(path, svg_renderer),
     }
 }
@@ -152,6 +170,17 @@ mod tests {
     }
 
     #[test]
+    fn landscapes_share_the_shader_clock_without_svg_playback() {
+        for scene in Landscape::ALL {
+            let settings = WallpaperSettings { source: WallpaperSource::Landscape(scene), ..Default::default() };
+            let mut prepared = prepare_background(&settings, || panic!("unexpected SVG request")).unwrap();
+            assert!(settings.uses_shader_clock() && !settings.is_dawn_procedural());
+            assert!(matches!(prepared, PreparedBackground::Landscape(s) if s == scene));
+            assert!(prepared.take_playback().is_none());
+        }
+    }
+
+    #[test]
     fn authored_svg_requires_local_path_and_defers_elements_to_renderer() {
         let settings = |path| WallpaperSettings { source: WallpaperSource::Svg(path), ..Default::default() };
         assert!(settings("/local/wallpaper.SVG".into()).validate().is_ok());
@@ -173,6 +202,9 @@ mod tests {
         let raster = color_raster(3, 1, &[10, 20, 40, 128, 255, 255, 255, 0, 3, 5, 7, 255]).unwrap();
         assert_eq!((raster.width, raster.height), (3, 1));
         assert_eq!(raster.rgba, [40, 20, 10, 128, 0, 0, 0, 0, 7, 5, 3, 255]);
+        let svg = PreparedBackground::Svg { raster, playback: None };
+        let preview = svg.svg_preview().unwrap();
+        assert_eq!(preview.as_bytes(0).unwrap(), [10, 20, 40, 128, 0, 0, 0, 0, 3, 5, 7, 255]);
         assert!(color_raster(1601, 1, &vec![0; 1601 * 4]).is_ok());
         assert!(color_raster(0, 1, &[]).is_err());
         assert!(color_raster(2, 1, &[0; 4]).is_err());

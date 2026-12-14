@@ -13,6 +13,7 @@ mod transcript;
 #[path = "renderer_layered.rs"]
 mod layered;
 use transcript::{ReplayCrops, ReplayFrost, TranscriptFrame, TranscriptPaint};
+pub use layered::GlassFrame;
 #[cfg(test)]
 #[path = "composer_source_tests.rs"]
 mod composer_source_tests;
@@ -96,10 +97,11 @@ struct FrameResources {
     lens_optics: wgpu::BindGroup,
     lens_resolve: wgpu::BindGroup,
     frost: lens::FrostFrame,
-    background_texture: wgpu::Texture,
     background_view: wgpu::TextureView,
     // The native backdrop is accepted only after the normal frame validation and poll.
     background_valid: bool,
+    // Accepted same-frame ink, including sidebar-only frames without an atlas.
+    replay_active: bool,
     transcript: Option<TranscriptFrame>,
     layered: Option<layered::LayeredFrame>,
     hdr: wgpu::Texture,
@@ -542,7 +544,7 @@ impl Renderer {
                 optics.pipelines.alternate_lens = Some(std::mem::replace(&mut optics.pipelines.lens, alternate));
             }
             (frame.lens_optics, frame.lens_resolve) = (optical, resolve);
-            if let Some(layer) = &mut frame.layered { layer.wall = None; layer.direct = None; }
+            if let Some(layer) = &mut frame.layered { layer.invalidate_optics(); }
             if let Some(source) = &mut frame.transcript {
                 source.invalidate_optics();
             }
@@ -578,13 +580,27 @@ impl Renderer {
     }
     pub fn motion_running(&self) -> bool {
         self.optics.is_some() && self.scene.parameters.motion_speed > 0.0
-            && self.dot_matrix.as_ref().is_some_and(DotMatrix::is_dawn_procedural)
+            && self.dot_matrix.as_ref().is_some_and(DotMatrix::is_procedural)
     }
     /// Install a top-down, straight-alpha sRGB SVG raster at device-supported dimensions.
     /// Contains the full composition on the existing finite Z=0 backdrop.
     pub fn set_svg_dot_background(&mut self, width: u32, height: u32, rgba: &[u8],
         _animation: DotAnimation) -> Result<(), String> {
         self.install_dot_background(|device, queue| DotMatrix::new_svg(device, queue, width, height, rgba))
+    }
+    /// Submit only on the window's queue. Offscreen copies never touch the installed wallpaper or its clock.
+    pub fn submit_wallpaper_gallery(&self, gallery: crate::dot_matrix::WallpaperGallery)
+        -> impl FnOnce() -> Result<Vec<u8>, String> + Send + use<> {
+        let device = self.device.clone();
+        let loss = self.device_loss.clone();
+        gallery.submit(&self.queue, move |submission| {
+            let request = wgpu::PollType::Wait { submission_index: Some(submission), timeout: None };
+            device_poll::poll_with_loss(&loss, || device.poll(request))
+                .map(|_| ()).map_err(|error| format!("wallpaper gallery: {error}"))
+        })
+    }
+    pub fn set_landscape_background(&mut self, scene: crate::landscape::Landscape) -> Result<(), String> {
+        self.install_dot_background(|device, queue| Ok(DotMatrix::new_landscape(device, queue, scene)))
     }
     /// Install the asset-free, shader-clock dawn on the existing finite Z=0 backdrop.
     pub fn set_dawn_procedural_background(&mut self, seed: u32) -> Result<(), String> {
@@ -760,16 +776,6 @@ impl Renderer {
             surfaces.first().or(sidebar_lens.as_ref()).map(|s| s.surface.viewport_height)))
     }
 
-    /// Replaces measured glass with ordinary patches and finite foreground slabs.
-    /// Foreground tuples carry world-space front Z; they share the original
-    /// 256-descriptor budget, clip, material and resolve path. Empty lists retire all.
-    /// Invalid depth or geometry leaves the previous snapshot intact.
-    pub fn set_depth_layout_glass(&mut self, surfaces: &[crate::glass_surface::ChatGlassSurface],
-        foreground: &[(crate::glass_surface::ChatGlassSurface, f32)]) -> Result<bool, String> {
-        Ok(self.replace_chat_glass(chat_glass::ChatGlass::with_depth(surfaces, foreground, None)?,
-            surfaces.first().or_else(|| foreground.first().map(|s| &s.0)).map(|s| s.surface.viewport_height)))
-    }
-
     /// Replaces the bounded transient snapshot with octagonal session cards,
     /// ordinary measured surfaces and explicit-depth foreground glass.
     /// Cards paint first and derive the chamfer from the measured size. Submit
@@ -863,7 +869,7 @@ impl Renderer {
             let optics = self.optics.as_mut().expect("optical light buffer");
             optics.ui_lights_buffer = buffer;
             optics.ui_lights_capacity = capacity;
-            if let Some(layer) = &mut optics.frame.layered { layer.wall = None; layer.direct = None; }
+            if let Some(layer) = &mut optics.frame.layered { layer.invalidate_optics(); }
             (optics.frame.lens_optics, optics.frame.lens_resolve) = (lens, resolve);
         }
         self.ui_lights.clear();
@@ -924,9 +930,10 @@ impl Renderer {
 
     /// The host owns the frame, target view and presentation.
     pub fn render_into(&mut self, moving: bool, forced_colors: bool, view: &wgpu::TextureView) -> Result<(), String> {
-        self.render_target(moving, forced_colors, view, None)
+        self.glass_frame().render_into(moving, forced_colors, view)
     }
-    fn render_target(&mut self, moving: bool, forced_colors: bool, view: &wgpu::TextureView, transcript: Option<TranscriptPaint<'_>>) -> Result<(), String> {
+    fn render_target(&mut self, moving: bool, forced_colors: bool, view: &wgpu::TextureView,
+        transcript: Option<TranscriptPaint<'_>>, plan: &layered::Plan) -> Result<(), String> {
         self.check_error()?;
         // Layout can insert glass with the global bevel; reapply per-object appearance
         // when its optical inputs are dirty. A settled display edit does not touch them.
@@ -954,6 +961,7 @@ impl Renderer {
             }
             if let Some(optics) = &mut self.optics {
                 optics.frame.lens_valid = false;
+                optics.frame.replay_active = false;
                 optics.frame.transcript = None;
             }
             self.queue.submit(Some(encoder.finish()));
@@ -967,14 +975,13 @@ impl Renderer {
         }
         let image_background = self.image_background.is_some();
         let dots_active = self.dot_matrix.is_some();
-        // Only admitted local replay reaches here. Bind the native raster and
-        // exact crop atlas before the single lens dispatch.
+        let replay_active = transcript.is_some();
+        let sidebar = transcript.as_ref().is_some_and(|(_, paint)| paint.sidebar.is_some());
         let (crops, foreground_id) = transcript.as_ref().map_or((ReplayCrops::default(), 0), |(crops, paint)| (*crops, paint.foreground_id));
         let transcript_frost = self.replay_frost(crops, foreground_id);
         let foreground_seat = foreground_id.checked_sub(3100)
-            .and_then(|index| self.chat_glass.optical_layers().get(index as usize).copied())
-            .map(|(rank, depth, _)| (rank, depth));
-        let layered_seats = self.layered_seats();
+            .and_then(|index| plan.foreground(index as usize));
+        let layered_seats = plan.seats(self, sidebar);
         let layered_frame = !layered_seats.is_empty();
         if layered_frame {
             let size = self.optics.as_ref().expect("optical frame").frame.size;
@@ -1015,7 +1022,7 @@ impl Renderer {
         if chat_upload { self.chat_glass.upload(&self.queue, &optics.uniform); }
         // The GPUI paint span belongs only to this scene. Refresh it even when all
         // material knobs are static; its departure also restores wallpaper-only HDR.
-        let source_changed = transcript.is_some() || optics.frame.transcript.is_some();
+        let source_changed = replay_active || optics.frame.replay_active;
         let optical_invalid = lens_inputs_invalid(optics.frame.lens_valid, source_changed, background_dirty || frost_dirty,
             // The nearest Base coating also contributes inside Screen transmission.
             // A display-only redraw would keep that optical term stale while static.
@@ -1023,7 +1030,7 @@ impl Renderer {
                 || self.chat_coating() != self.accepted_chat_coating);
         let optics = self.optics.as_ref().expect("optical target");
         // Like media, wallpapers use SDR resolve and the finite rear wall.
-        // Dawn and contained SVG canvases already match the viewport here;
+        // Procedural and contained SVG canvases already match the viewport here;
         // direct sight, Frost and reflection share that raster.
         self.write_uniforms(optics, image_background || dots_active, &lens_slots, crops, foreground_id, transcript_frost);
         // Intermediate post-tone coatings depend on exposure and local tint.
@@ -1141,6 +1148,7 @@ impl Renderer {
         }
         if frost_dirty { optics.frame.frost_valid = true; }
         optics.frame.lens_valid = true;
+        optics.frame.replay_active = replay_active;
         #[cfg(test)]
         {
             self.last_optical_passes = [background_dirty, frost_dirty, lens_dirty];
@@ -1168,7 +1176,7 @@ impl Renderer {
         crops: ReplayCrops, foreground_id: u32, transcript_frost: ReplayFrost) {
 
         let image_mode = u32::from(image_background);
-        let hard_pixels = image_background && self.dot_matrix.as_ref().is_some_and(DotMatrix::is_dawn_procedural);
+        let hard_pixels = image_background && self.dot_matrix.as_ref().is_some_and(DotMatrix::is_procedural);
         let [index_composer, index_attachment, index_rail, index_bar] = slots.indices();
         let lens_input = [if self.composer_visible { index_composer } else { u32::MAX }, 0, 0, image_mode];
         let mut style = GpuUiStyle::new(index_rail, index_bar);
@@ -1432,7 +1440,8 @@ impl FrameResources {
         material: &wgpu::Buffer, lights: &wgpu::Buffer, style: &wgpu::Buffer, buffers: &SceneBuffers,
         size: (u32, u32), media: Option<&wgpu::TextureView>) -> Self {
         use wgpu::TextureUsages as Usage;
-        let background_texture = frame_texture(device, "native backdrop", size, BACKGROUND_FORMAT, Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING | Usage::COPY_SRC);
+        let background_texture = frame_texture(device, "native backdrop", size, BACKGROUND_FORMAT,
+            Usage::RENDER_ATTACHMENT | Usage::TEXTURE_BINDING | Usage::COPY_SRC | Usage::COPY_DST);
         let background_view = background_texture.create_view(&Default::default());
         let source = media.unwrap_or(&background_view);
         let frost = lens::FrostFrame::new(device, &pipelines.frost, size, uniform, lens_input, source);
@@ -1443,7 +1452,8 @@ impl FrameResources {
         let hdr = frame_texture(device, "lens HDR", size, HDR_FORMAT,
             outputs | Usage::RENDER_ATTACHMENT | Usage::COPY_DST | Usage::COPY_SRC);
         let reflected = frame_texture(device, "lens reflected", size, REFLECTED_FORMAT, outputs);
-        let guide = frame_texture(device, "lens guide", size, GUIDE_FORMAT, outputs | Usage::COPY_SRC | Usage::RENDER_ATTACHMENT);
+        let guide = frame_texture(device, "lens guide", size, GUIDE_FORMAT,
+            outputs | Usage::COPY_SRC | Usage::COPY_DST | Usage::RENDER_ATTACHMENT);
         let hv = hdr.create_view(&Default::default());
         let rv = reflected.create_view(&Default::default());
         let gv = guide.create_view(&Default::default());
@@ -1451,8 +1461,8 @@ impl FrameResources {
             lens_input, material, lights, style, &frost);
         let lens_resolve = pipelines.lens.resolve_group(device, uniform, &hv, &gv, &rv,
             lens_input, buffers, material, lights, style);
-        Self { lens_optics, lens_resolve, frost, background_texture, background_view,
-            background_valid: false, transcript: None, layered: None, hdr, hdr_view: hv,
+        Self { lens_optics, lens_resolve, frost, background_view,
+            background_valid: false, replay_active: false, transcript: None, layered: None, hdr, hdr_view: hv,
             #[cfg(test)] reflected,
             reflected_view: rv,
             guide,
@@ -1780,6 +1790,16 @@ mod tests {
         r.apply_panel_edit(PanelEdit::scalar(GlassReflections, 0.0)).unwrap();
         render(&mut r, false);
         assert_eq!(r.last_optical_passes, [true; 3], "switch must not revive invalid Frost");
+
+        r.set_landscape_background(crate::landscape::Landscape::Trail).unwrap();
+        assert!(r.motion_running());
+        render(&mut r, false);
+        assert_eq!(r.last_optical_passes, [true; 3]);
+        render(&mut r, false);
+        assert_eq!(r.last_optical_passes, [false; 3]);
+        r.set_scene_time(r.source_seconds + 1.0);
+        render(&mut r, false);
+        assert_eq!(r.last_optical_passes, [true; 3]);
     }
 
     #[test]

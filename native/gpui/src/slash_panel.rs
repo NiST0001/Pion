@@ -78,6 +78,7 @@ pub(super) struct SlashState {
     generation: u64,
     trigger: Option<Trigger>,
     rows: Vec<Command>,
+    levels: Vec<&'static str>,
     selected: usize,
     scroll: ScrollHandle,
     mounted: Rc<Cell<Option<Mounted>>>,
@@ -128,10 +129,23 @@ impl SlashState {
         changed
     }
 
+    pub(super) fn set_levels(&mut self, levels: &[&'static str]) -> bool {
+        if self.levels == levels { return false; }
+        levels.clone_into(&mut self.levels);
+        if !self.trigger.as_ref().is_some_and(|t| t.levels) { return false; }
+        let trigger = self.trigger.take();
+        self.set_trigger(trigger)
+    }
+
+    fn completing_level(&self, draft: &str) -> bool {
+        self.rows.get(self.selected).is_some_and(|row| row.level.is_some()
+            && !draft.split_whitespace().nth(1).is_some_and(|arg| crate::p4_models::THINKING_LEVELS.contains(&arg)))
+    }
+
     fn set_trigger(&mut self, trigger: Option<Trigger>) -> bool {
         if self.trigger == trigger { return false; }
         self.invalidate();
-        self.rows = trigger.as_ref().map(|t| slash_catalog::matching(&t.prefix).collect()).unwrap_or_default();
+        self.rows = trigger.as_ref().map(|t| t.rows(&self.levels)).unwrap_or_default();
         self.trigger = trigger;
         self.selected = 0;
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -196,8 +210,11 @@ impl ComposerView {
 
     fn complete_slash(&mut self, name: &'static str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(trigger) = self.slash.trigger.clone() else { return false; };
-        if !slash_catalog::matching(&trigger.prefix).any(|cmd| cmd.name == name) { return false; }
-        let replacement = format!("/{name}");
+        let Some(row) = self.slash.rows.iter().find(|row| row.key() == name) else { return false; };
+        let mut replacement = row.text();
+        let offer_levels = name == "thinking" && !self.slash.levels.is_empty()
+            && trigger.token.end == self.editor.input.read(cx).value().len();
+        if offer_levels { replacement.push(' '); }
         let outcome = self.editor.input.update(cx, |input, cx| {
             if !input.is_editable() || !input.focus_handle(cx).is_focused(window) || input.marked_text_range(window, cx).is_some() {
                 return None;
@@ -214,7 +231,8 @@ impl ComposerView {
         let Some(changed) = outcome else { return false; };
         self.editor.scroll.cancel();
         self.slash.dismiss();
-        self.slash.skip_completion_change = changed;
+        self.slash.skip_completion_change = changed && !offer_levels;
+        if offer_levels { self.slash.armed = true; }
         cx.notify();
         true
     }
@@ -273,7 +291,9 @@ impl MainView {
             if !(eligible || requested) || view.slash.trigger.is_none() || !view.slash_available(window, cx) { return false; }
             // Exact typed Enter uses the live draft through the normal submit
             // gate, even before disclosure settles or the rows catch up.
-            if !event.is_held && typed_command(confirm, &view.editor.input.read(cx).value(), view.active_backend_route().is_some()) {
+            let draft = view.editor.input.read(cx).value();
+            if !event.is_held && typed_command(confirm, &draft, view.active_backend_route().is_some())
+                && !view.slash.completing_level(&draft) {
                 view.editor.scroll.cancel();
                 view.submit_editor(event, window, cx);
                 view.slash.held_confirm = confirm;
@@ -314,7 +334,7 @@ impl MainView {
                         }
                         return true;
                     }
-                    let name = view.slash.rows[view.slash.selected].name;
+                    let name = view.slash.rows[view.slash.selected].key();
                     view.complete_slash(name, window, cx);
                     view.slash.held_confirm = confirm;
                 }
@@ -369,7 +389,7 @@ impl MainView {
         let forced = self.forced_colors;
         let immediate = forced || cx.reduce_motion();
         let now = self.picker_frame.0;
-        let (generation, rows, selected, scroll, mounted, visible_selection, label, animating) = self.composer.update(cx, |view, cx| {
+        let (generation, rows, selected, scroll, mounted, visible_selection, label, empty, animating) = self.composer.update(cx, |view, cx| {
             view.sync_slash(false, window, cx);
             let slash = &mut view.slash;
             if !eligible {
@@ -378,17 +398,18 @@ impl MainView {
                 slash.unmount();
                 return None;
             }
-            slash.trigger.as_ref()?;
+            let levels = slash.trigger.as_ref()?.levels;
             let mounted = slash.mounted.take().is_some();
             slash.visible_selection.set(None);
             if !mounted { slash.hovered = None; }
             if immediate || !mounted { slash.hover_fades.clear(); }
             let (mut rows, mut animating) = (Vec::with_capacity(slash.rows.len()), false);
             for &command in &slash.rows {
-                let hovered = slash.hovered == Some(command.name);
+                let key = command.key();
+                let hovered = slash.hovered == Some(key);
                 let gain = if immediate { if hovered { 1. } else { 0. } }
-                    else if hovered || slash.hover_fades.contains_key(command.name) {
-                        let fade = slash.hover_fades.entry(command.name).or_default();
+                    else if hovered || slash.hover_fades.contains_key(key) {
+                        let fade = slash.hover_fades.entry(key).or_default();
                         if hovered != fade.hovered {
                             fade.hovered = hovered;
                             fade.curve = ScalarTransition::new(fade.displayed);
@@ -398,14 +419,15 @@ impl MainView {
                         fade.displayed = gain;
                         let moving = fade.curve.active(now);
                         animating |= moving;
-                        if !moving && !hovered { slash.hover_fades.remove(command.name); }
+                        if !moving && !hovered { slash.hover_fades.remove(key); }
                         gain
                     } else { 0. };
                 rows.push((command, gain));
             }
-            let label = if view.backend_command_admitted { "斜杠命令" } else { LABEL };
+            let label = if levels { "思考等级" } else if view.backend_command_admitted { "斜杠命令" } else { LABEL };
+            let empty = if levels { "暂无匹配的思考等级" } else { "没有匹配的命令" };
             Some((slash.generation, rows, slash.selected, slash.scroll.clone(), slash.mounted.clone(),
-                slash.visible_selection.clone(), label, animating))
+                slash.visible_selection.clone(), label, empty, animating))
         })?;
         let ink = rgb(if forced { 0xffffff } else { 0xf1e9df });
         let soft = rgb(if forced { 0xffffff } else { 0xc6baac });
@@ -413,8 +435,10 @@ impl MainView {
             .overflow_y_scroll().track_scroll(&scroll).text_color(ink)
                 .when(rows.is_empty(), |list| list.child(
                     div().px(px(14.)).h(px(CompletionDetail::ROW_HEIGHT)).flex_none().flex().items_center().text_size(px(14.))
-                        .text_color(soft).child("没有匹配的命令")))
-                .children(rows.into_iter().enumerate().map(|(i, (Command { name, description, source }, gain))| {
+                        .text_color(soft).child(empty)))
+                .children(rows.into_iter().enumerate().map(|(i, (command, gain))| {
+                    let Command { description, source, .. } = command;
+                    let name = command.key();
                     let selected = i == selected;
                     let id = (ElementId::from(("slash-row", generation)), name);
                     let row_witness = Rc::new(Cell::new(None));
@@ -481,7 +505,7 @@ impl MainView {
                         }))
                         .child(div().flex().items_center().justify_between().gap(px(6.))
                             .child(div().min_w(px(0.)).truncate().text_size(px(15.)).line_height(px(18.))
-                                .when(selected, |title| title.underline()).child(format!("/{name}")))
+                                .when(selected, |title| title.underline()).child(command.text()))
                             .child(div().flex_none().text_size(px(11.)).line_height(px(15.)).text_color(soft)
                                 .child(if source == "pion" { "Oneiron" } else { "内置" })))
                         .child(div().truncate().text_size(px(12.)).line_height(px(15.)).text_color(soft).child(description))
@@ -524,6 +548,18 @@ mod tests {
         let submit = handler.find("view.submit_editor(event, window, cx)").unwrap();
         assert!(submit < handler.find("let mounted =").unwrap());
         assert!(!handler.contains("sender_action("));
+    }
+
+    #[test]
+    fn a_partial_level_completes_before_enter_and_a_full_one_submits() {
+        let mut slash = SlashState::default();
+        slash.set_levels(&["off", "high"]);
+        for (text, complete) in [("/thinking", false), ("/thinking ", true), ("/thinking h", true), ("/thinking high", false)] {
+            slash.set_trigger(slash_catalog::trigger(text, text.len()..text.len()));
+            assert_eq!(slash.completing_level(text), complete);
+        }
+        assert!(slash.set_levels(&["low"]));
+        assert!(slash.rows.is_empty());
     }
 
     #[test]

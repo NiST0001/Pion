@@ -540,7 +540,7 @@ fn supervise(child:&mut Child,epoch:u64,pid:u32,commands:Receiver<CommandEntry>,
             }
             let params=if let Some((mime,bytes))=command.clipboard {
                 let prepared=(|| {
-                    if staged.is_some() || sequence>=9_007_199_254_740_991 {return Err("clipboard transfer unavailable");}
+                    if staged.is_some() || sequence>=crate::agent_wire::SAFE_INTEGER {return Err("clipboard transfer unavailable");}
                     let (root,window)=clipboard.as_ref().ok_or("clipboard transfer unavailable")?;
                     if namespace.is_none() {namespace=Some(Namespace::create(root,window)?);}
                     sequence+=1;

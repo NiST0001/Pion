@@ -16,15 +16,15 @@ fn latest_read_plan_survives_old_and_current_failures() {
     reads.restart([("new", json!({})), ("last", json!({}))]);
     assert!(reads.next(&mut state).is_none());
     state.rejected(old.ticket);
-    assert!(!reads.settled(false));
+    assert!(!reads.settled());
     let new = reads.next(&mut state).unwrap();
     assert_eq!(new.params["operation"], "new");
     state.rejected(new.ticket);
-    assert!(reads.settled(false));
+    assert!(reads.settled());
     let last = reads.next(&mut state).unwrap();
     assert_eq!(last.params["operation"], "last");
     state.rejected(last.ticket);
-    assert!(reads.settled(false));
+    assert!(reads.settled());
     assert!(reads.is_empty());
 }
 #[test]

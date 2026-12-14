@@ -17,7 +17,7 @@ fn synthetic_chat_load_hotspots() {
     let keys: BTreeMap<_, _> = entries.iter().enumerate().map(|(i, entry)| (entry.id.clone(), i as u64 + 1)).collect();
     let groups: Vec<_> = entries.iter().enumerate().filter(|(i, _)| i % 2 == 1).map(|(i, entry)| {
         let calls = vec![ToolActivityCall {
-            call_id: format!("synthetic-call-{i}"), name: "read".into(), path: Some("synthetic.txt".into()),
+            call_id: format!("synthetic-call-{i}"), name: "read".into(), path: Some("synthetic.txt".into()), parameters: None,
             result_entry_id: None, status: ToolStatus::Succeeded,
             summary: Some(if i == ROWS - 1 { "x".repeat(LARGE_OUTPUT) } else { "synthetic result".into() }),
             summary_truncated: false,

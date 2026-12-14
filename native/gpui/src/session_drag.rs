@@ -76,8 +76,8 @@ impl Snapshot {
             "sessions":self.sessions.iter().map(|s| json!([s.path,s.identity,s.temporary,s.deleting,s.folder,s.archived,s.order])).collect::<Vec<_>>()})
     }
     pub(super) fn draggable(&self, item: &Item) -> bool { match item {
-        Item::Folder(id) => self.folders.iter().any(|f| &f.id == id),
-        Item::Session(path) => self.sessions.iter().any(|s| &s.path == path && s.discovered && s.identity.is_some() && !s.archived && !s.temporary && !s.deleting),
+        Item::Folder(id) => self.folder(id).is_some(),
+        Item::Session(path) => self.session(path).is_some_and(|s| s.discovered && s.identity.is_some() && !s.archived && !s.temporary && !s.deleting),
     } }
     pub fn drop_change(&self, source: &Item, landing: &Landing) -> Option<Value> {
         if !self.draggable(source) { return None; }
@@ -89,21 +89,22 @@ impl Snapshot {
                 if items.iter().any(|item| !self.draggable(item)) { return None; }
                 let index = items.iter().position(|item| item == source)?; items.remove(index);
                 let target_index = items.iter().position(|item| item == target)?;
-                items.insert(target_index + usize::from(matches!(landing, Landing::After(_))), source.clone());
-                if items == self.siblings(parent.as_deref()) { return None; }
+                let destination = target_index + usize::from(matches!(landing, Landing::After(_)));
+                if destination == index { return None; }
+                items.insert(destination, source.clone());
                 let mut change = Item::reorder(&self.cwd, parent.as_deref(), &items);
                 change["expectedRevision"] = json!(self.revision);
                 Some(change)
             }
             Landing::Into(destination) => {
                 if parent == *destination { return None; }
-                if let Some(id) = destination { if !self.folders.iter().any(|f| &f.id == id) { return None; } }
+                if let Some(id) = destination { if self.folder(id).is_none() { return None; } }
                 Some(match source {
                     Item::Folder(id) => {
                         let mut ancestor = destination.as_deref();
                         while let Some(current) = ancestor {
                             if current == id { return None; }
-                            ancestor = self.folders.iter().find(|f| f.id == current)?.parent.as_deref();
+                            ancestor = self.folder(current)?.parent.as_deref();
                         }
                         let mut change = json!({"type":"moveFolder","id":id});
                         if let Some(parent) = destination { change["parentId"] = json!(parent); } change
@@ -148,6 +149,22 @@ mod tests {
     fn scope() -> BusinessScope { BusinessScope { target: Some(ConversationTarget {
         cwd:"/w".into(),session_path:Some("/a".into()),session_id:Some("a".into()) }),epoch:1,selection:2,active:true } }
     #[test]
+    fn collapsed_rows_keep_ordered_siblings_for_drop_without_exposing_descendants() {
+        let mut snapshot = fixture();
+        snapshot.folders[0].collapsed = true;
+        snapshot.folders[0].order = Some(1);
+        snapshot.sessions[0].folder = Some("f".into());
+        let folder = Item::Folder("f".into());
+        let child = Item::Folder("child".into());
+        let session = Item::Session("/a".into());
+        assert_eq!(snapshot.tree().visible.iter().map(|&(m, d)| (snapshot.item(m), d)).collect::<Vec<_>>(),
+            [(folder, 0), (Item::Session("/b".into()), 0)]);
+        assert_eq!(snapshot.siblings(Some("f")), [session.clone(), child.clone()]);
+        assert!(snapshot.drop_change(&session, &Landing::Before(child.clone())).is_none());
+        assert!(snapshot.drop_change(&session, &Landing::After(child)).is_some());
+    }
+
+    #[test]
     fn mixed_reorder_uses_complete_current_siblings_and_preserves_tree() {
         let snapshot = fixture(); let folder = Item::Folder("f".into()); let a = Item::Session("/a".into());
         let change = snapshot.drop_change(&folder, &Landing::Before(a.clone())).unwrap();
@@ -159,7 +176,7 @@ mod tests {
         assert!(snapshot.drop_change(&a,&Landing::Into(None)).is_none());
         let after = snapshot.drop_change(&a,&Landing::After(folder.clone())).unwrap();
         assert_eq!(after["items"],json!([{"kind":"session","path":"/b"},{"kind":"folder","id":"f"},{"kind":"session","path":"/a"}]));
-        let mut moved = snapshot.clone(); moved.sessions[0].folder = Some("f".into());
+        let mut moved = fixture(); moved.sessions[0].folder = Some("f".into());
         assert!(moved.drop_change(&a,&Landing::Into(None)).unwrap()["folderId"].is_null());
         moved.sessions[0].deleting = true; assert!(moved.drop_change(&a,&Landing::Into(None)).is_none());
         moved.sessions[0].deleting = false; moved.sessions[0].temporary = true;

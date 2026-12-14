@@ -78,7 +78,7 @@ pub(super) struct CompleteTransfer {
     tool_images: BTreeMap<String, ProjectedToolImages>,
 }
 pub(super) fn association_entry(raw: &Value) -> Value {
-    use crate::history_projection::{root_tool, tool_id, tool_path};
+    use crate::history_projection::{compact_tool_call, root_tool, tool_id};
     let mut entry = json!({});
     for key in ["type", "id"] {
         if let Some(value) = raw[key].as_str().filter(|value| text(value)) { entry[key] = json!(value); }
@@ -90,13 +90,8 @@ pub(super) fn association_entry(raw: &Value) -> Value {
     if !root_tool(source) { message["widgetKey"] = Value::Bool(true); }
     match source["role"].as_str() {
         Some("assistant") => {
-            let calls: Vec<_> = source["content"].as_array().into_iter().flatten().filter_map(|part| {
-                if part["type"] != "toolCall" || !root_tool(part) { return None; }
-                let (id, name) = (tool_id(&part["id"])?, tool_id(&part["name"])?);
-                let mut call = json!({"type":"toolCall","id":id,"name":name});
-                if let Some(path) = tool_path(part, name) { call["path"] = json!(path); }
-                Some(call)
-            }).collect();
+            let calls: Vec<_> = source["content"].as_array().into_iter().flatten()
+                .filter_map(compact_tool_call).collect();
             message["content"] = json!(calls);
         }
         Some("toolResult") => {

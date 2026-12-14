@@ -25,7 +25,7 @@ impl Render for Catalog {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let rows = div().w(px(300.)).h(px(124.)).flex().flex_col().occlude()
             .child(PickerSurface::viewport("catalog-test-viewport", &self.picker,
-                CommandDrawer { panel: self.panel.clone(), interactive: true }, true));
+                CommandDrawer { panel: self.panel.clone(), interactive: true, viewport_height: 124. }, true));
         crate::controls::content_glass::collect(rows, self.glass.clone(), true)
     }
 }

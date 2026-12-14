@@ -310,6 +310,12 @@ impl Workspace {
         {
             let intent = self.model_command.take().unwrap();
             content.update(cx, |view, cx| view.clear_backend_command(&intent.selection.route, &intent.draft, window, cx));
+            if self.models.direct_thinking() { self.retire_model_display(); }
+            changed = true;
+        } else if self.model_command.as_ref().is_some_and(|intent| self.chat.selection() == Some(&intent.selection))
+            && let Some(error) = self.models.thinking_command_error() {
+            self.command_notice = Some(error.into());
+            self.retire_model_display();
             changed = true;
         }
         let current = if media_visible && self.media_active(cx) { self.media_context(content, window, cx) } else { None };

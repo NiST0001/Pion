@@ -6,6 +6,19 @@ const preview = (content: string) => new MetadataLine(Buffer.from(`{"type":"mess
 const sdkPrefix = (value: string) => [...value].slice(0, 120).join('').replace(/[\uD800-\uDFFF]/gu, '\uFFFD')
 
 describe('metadata preview decoding', () => {
+  it('skips escaped source quotes across short scans and long byte searches', () => {
+    for (let length = 60; length <= 68; length++) {
+      for (const slash of ['', '\\', '\\\\', '\\\\\\']) {
+        const text = ('x'.repeat(length) + slash + '"中文').repeat(4)
+        const message = { content: [{ type: 'text', text }], role: 'user', timestamp: 73 }
+        const line = Buffer.from(JSON.stringify({ type: 'message', message, id: 'after' }))
+        expect(new MetadataLine(line).project(true)).toMatchObject({
+          id: 'after', message: { content: sdkPrefix(text), role: 'user', timestamp: 73 }
+        })
+      }
+    }
+  })
+
   it('decodes and retains only the visible first-user prefix, including giant hidden and later text blocks', () => {
     const large = 'x'.repeat(2 * 1024 * 1024)
     const first = '中文🙂\\\"\n'.repeat(100) + large

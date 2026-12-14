@@ -187,7 +187,8 @@ fn project_tool_groups(groups: &[ToolActivityGroup], scope: tool_group_view::Sco
                 _ => detail,
             };
             let (image_source, images) = images(group, call);
-            Call { id: Some(call.call_id.clone()), name: call.name.clone(), path: call.path.clone(), status, detail,
+            Call { id: Some(call.call_id.clone()), name: call.name.clone(), path: call.path.clone(),
+                parameters: call.parameters.clone(), status, detail,
                 images, image_source }
         }).collect();
         (!calls.is_empty()).then(|| (group.assistant_key, group.assistant_id.clone(),
@@ -211,7 +212,7 @@ fn tool_projection_preserves_user_keys_and_assistant_slots() {
     ];
     let keys = [91, 42, 103, 28, 205, 76, 309];
     let group = |assistant: usize, user: Option<usize>, call_id: &str| {
-        let calls = vec![ToolActivityCall { call_id: call_id.into(), name: "read".into(), path: None,
+        let calls = vec![ToolActivityCall { call_id: call_id.into(), name: "read".into(), path: None, parameters: None,
             result_entry_id: None, status: ToolStatus::Unconfirmed, summary: None, summary_truncated: false }];
         ToolActivityGroup { assistant_key: keys[assistant], assistant_id: entries[assistant].id.clone(),
             user_key: user.map(|i| keys[i]), user_id: user.map(|i| entries[i].id.clone()),
@@ -603,6 +604,10 @@ impl Workspace {
             self.project_picker.handoff = None;
         }
         let (model, thinking) = selection.map(|s| self.status_captions(s)).unwrap_or_default();
+        let levels = if let Some(s) = selection {
+            self.models.runtime_status(s, self.observed_model_backend(s))
+                .map_or_else(|| self.chat.status_levels(), |runtime| runtime.slash_levels.as_slice())
+        } else { &[] };
         let session_controls = crate::chat_view::SessionControls {
             project,
             can_project: selection.is_some() && self.chat.draft_selection_ready(),
@@ -625,7 +630,7 @@ impl Workspace {
         let reading_rows = if self.active && self.chat.route() == Some(route) { ReadingRows::current(&self.chat) } else { None };
         content.update(cx, |view, cx| {
             view.set_backend_composer_admission(route, admission, cx);
-            view.set_backend_command_admission(route, command_admitted, cx);
+            view.set_backend_command_admission(route, command_admitted, levels, cx);
             if let Some(entity) = draft_entity {
                 view.set_backend_draft_frozen_for(route, entity, freeze_draft, cx);
             }

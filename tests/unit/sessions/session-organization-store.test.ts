@@ -49,6 +49,29 @@ it('round-trips disk extension fields while returning the canonical CAS snapshot
   await expect(store.update({ type: 'deleteFolder', id: 'f' }, undefined, 3)).rejects.toThrow('Organization changed')
 })
 
+it('round-trips nested archive folders without changing the normal parent or rank', async () => {
+  const cwd = '/project'
+  const original = { cwd, path: '/saved', folderId: 'regular', order: 3, archived: true }
+  let disk = JSON.stringify({ version: 1, revision: 1, folders: [{ id: 'regular', name: 'Original', cwd }], sessions: [original] })
+  vi.mocked(readFile).mockImplementation(async () => disk)
+  vi.mocked(writeAtomicJson).mockImplementation(async (_, value) => { disk = JSON.stringify(value) })
+  const store = new SessionOrganizationStore(() => '/organization.json')
+  await store.update({ type: 'createFolder', cwd, id: 'a', name: 'A', archiveOnly: true })
+  await store.update({ type: 'createFolder', cwd, id: 'b', name: 'B', archiveOnly: true, parentId: 'a' })
+  const set = { type: 'setSession', cwd, path: original.path }
+  await store.update({ ...set, archiveFolderId: 'b' })
+  expect((await store.get()).sessions).toEqual([{ ...original, archiveFolderId: 'b' }])
+  await expect(store.update({ ...set, archiveFolderId: 'regular' })).rejects.toThrow()
+  await expect(store.update({ type: 'moveFolder', id: 'a', parentId: 'b' })).rejects.toThrow()
+  await expect(store.update({ type: 'moveFolder', id: 'regular', parentId: 'a' })).rejects.toThrow()
+  await store.update({ type: 'reorderItems', cwd, expectedRevision: 4, items: [{ kind: 'folder', id: 'regular' }] })
+  await store.update({ type: 'deleteFolder', id: 'b' })
+  expect((await store.get()).sessions).toEqual([{ ...original, archiveFolderId: 'a' }])
+  await store.update({ ...set, archived: false })
+  expect((await store.get()).sessions).toEqual([{ ...original, archived: false }])
+  await store.shutdown()
+})
+
 it('allows explicit reread after bad JSON and a settled tagged publication failure', async () => {
   vi.mocked(readFile).mockResolvedValueOnce('{broken')
   const store = new SessionOrganizationStore(() => '/organization.json')

@@ -88,7 +88,7 @@ describe('NativeHistoryReader ordinary Node source', () => {
     const output = 'tool-output-'.repeat(100000)
     const rows = [
       { role: 'user', content: 'question' },
-      { role: 'assistant', content: ['txt', 'img'].map(id => ({ type: 'toolCall', id, name: 'read', arguments: { path: 'file' } })) },
+      { role: 'assistant', content: ['txt', 'img'].map(id => ({ type: 'toolCall', id, name: 'read', arguments: { path: 'file', offset: 25, limit: 10, hidden: 'drop-me' } })) },
       { role: 'toolResult', toolCallId: 'txt', toolName: 'read', isError: false, content: [{ type: 'text', text: output }] },
       { role: 'toolResult', toolCallId: 'img', toolName: 'read', isError: false, content: [{ type: 'image', mimeType: 'image/png', data: image }] }
     ].map((message, i) => ({ type: 'message', id: 'id' + i, parentId: i ? 'id' + (i - 1) : null,
@@ -112,6 +112,12 @@ describe('NativeHistoryReader ordinary Node source', () => {
       expect(ancestry).not.toHaveBeenCalled()
       expect(tools).not.toHaveBeenCalled()
       const window = await read(params)
+      for (const rows of [first, window]) {
+        expect(rows[1].message.content[0]._pionToolInput).toEqual({
+          version: 1, path: 'file', parameters: '起始行 25 · 上限 10'
+        })
+        expect(JSON.stringify(rows)).not.toContain('drop-me')
+      }
       expect(window[2].message._pionToolOutput).toBeUndefined()
       expect(window[2].message._pionToolSummary).toBe('输出已省略（1 段文本）')
       expect(window[3].message._pionToolImages.items[0].thumbnail).toBeNull()

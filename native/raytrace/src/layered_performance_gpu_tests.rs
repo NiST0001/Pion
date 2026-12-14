@@ -1,4 +1,125 @@
 // Opt-in renderer-only receipts, sharing the local source fixture above.
+// Digest the last frame outside the timed loop. Hash actual texels only;
+// fractional-width viewports can leave padding at the end of a row.
+fn workspace_pixels(r: &Renderer, texture: &wgpu::Texture) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let row = texture.width() * texture.format().block_copy_size(None).unwrap();
+    let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let bytes = readback(r, (stride * texture.height()) as usize, |encoder, dst|
+        super::copy_display(encoder, dst, texture, stride));
+    let mut hash = DefaultHasher::new();
+    for pixels in bytes.chunks_exact(stride as usize) { hash.write(&pixels[..row as usize]); }
+    hash.finish()
+}
+
+// Keep the canvas, scene time step and replay ink identical when comparing
+// effects. The wait is for measurement only, outside the production renderer.
+#[test]
+#[ignore = "explicit headless Vulkan moving workspace timings"]
+fn moving_workspace_cost_receipt() {
+    use crate::ui_material::{UiLight, UiLightShape};
+    use std::time::Instant;
+    let options = RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() };
+    let (adapter, mut r, errors) = lens_hardware_fixture_with_options(FORMAT, options);
+    assert!(r.device.features().contains(wgpu::Features::TIMESTAMP_QUERY));
+    r.gpu_timings = Some(crate::gpu_timings::GpuTimings::new(&r.device, &r.queue));
+    r.set_oneiron_ui(true).unwrap();
+    let ink = ink_pipeline(&r, [0.2, 0.08, 0.03]);
+    eprintln!("workspace {:?} warmup=10 samples=40 ms p50/p95", adapter.get_info().name);
+    for (width, height) in [(1280, 720), (1714, 1382), (2560, 1440), (3440, 1440)] {
+        let target = r.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("moving workspace"), size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: FORMAT,
+            view_formats: &[], usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        });
+        let view = target.create_view(&Default::default());
+        let (w, h) = (width as f32, height as f32);
+        let surface = |[x, y, a, b]: [u32; 4]| GlassSurface {
+            x: x as f32, y: y as f32, width: a as f32, height: b as f32, corner_radius: 10.,
+            viewport_width: w, viewport_height: h,
+        };
+        let pane = |rect| {
+            let s = surface(rect);
+            ChatGlassSurface { surface: s, clip: [s.x, s.y, s.x + s.width, s.y + s.height] }
+        };
+        let bar = [360, 0, width - 360, 91];
+        let composer = [400, height - 196, width - 440, 168];
+        let cards: Vec<_> = (0..(height - 136) / 52).map(|i| pane([12, 96 + i * 52, 326, 46])).collect();
+        let body = [pane([384, 60, width - 420, height - 160])];
+        let chips: Vec<_> = (0..6).map(|i| (pane([432 + i * 112, height - 178, 100, 32]), 0.36)).collect();
+        let lamps: Vec<_> = (0..12).map(|i| {
+            let x = 446. + i as f32 * 56.;
+            UiLight { id: 100 + i, center: [x, h - 150.], viewport: [w, h], color: [1., 0.22, 0.03], power: 1.,
+                shape: UiLightShape::Segment { end: [x + 24., h - 150.], stroke: 3. } }
+        }).collect();
+        r.resize(width, height).unwrap();
+        r.set_composer_visible(true);
+        r.set_glass_surface(surface(composer)).unwrap();
+        r.set_glass_panels(None, Some(surface(bar))).unwrap();
+        r.set_dawn_procedural_background(619).unwrap();
+        for (name, moving, chat, replay, reflection, lights) in [
+            ("cached", false, false, false, false, false),
+            ("shell", true, false, false, false, false),
+            ("layers", true, true, false, false, false),
+            ("replay", true, true, true, false, false),
+            ("paused-replay", false, true, true, false, false),
+            ("reflections", true, true, true, true, false),
+            ("lights", true, true, true, false, true),
+            ("lit", true, true, true, true, true),
+            ("arcane-city", true, true, true, false, false),
+        ] {
+            if name == "arcane-city" { r.set_landscape_background(crate::landscape::Landscape::Watch).unwrap(); }
+            edit(&mut r, Control::GlassReflections, u8::from(reflection) as f32);
+            edit(&mut r, Control::UiLights, u8::from(lights) as f32);
+            r.set_ui_lights(&lamps).unwrap();
+            if chat { r.set_oneiron_layout_glass(&body, &chips, &cards).unwrap(); }
+            else { r.set_oneiron_layout_glass(&[], &[], &[]).unwrap(); }
+            let mut samples = Vec::new();
+            for i in 0..50 {
+                if moving { r.set_scene_time(r.source_seconds + 1. / 60.); }
+                let start = Instant::now();
+                if replay {
+                    r.render_into_with_glass_sources(moving, false, &target, &view, Some(composer), Some(bar), None,
+                        |encoder, target, band| {
+                            let [x, y, w, h] = if band == 1 { composer } else { bar };
+                            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: target, resolve_target: None, depth_slice: None,
+                                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                                })], ..Default::default()
+                            });
+                            pass.set_pipeline(&ink);
+                            pass.set_scissor_rect(x, y, w, h);
+                            pass.draw(0..3, 0..1);
+                            Ok(())
+                        }).unwrap();
+                } else { r.render_into(moving, false, &view).unwrap(); }
+                let submit = start.elapsed().as_secs_f64() * 1000.;
+                r.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                let wall = start.elapsed().as_secs_f64() * 1000.;
+                let timer = r.gpu_timings.as_mut().unwrap();
+                timer.poll();
+                let intervals = timer.test_take_intervals();
+                let [(mask, gpu)] = intervals.as_slice() else { panic!("missing GPU timing for {name}"); };
+                // The first frame populates the caches even for a paused backdrop.
+                if i < 10 { continue; }
+                assert_eq!(mask & 8 != 0, moving, "background pass: {name}");
+                assert_eq!(mask & 2 != 0, moving || replay, "optics pass: {name}");
+                samples.push([submit, wall, gpu[3], gpu[0], gpu[1], gpu[2], gpu.iter().sum()]);
+            }
+            let mut row = format!("workspace {width}x{height} {name} layers={}", r.layered_seats().len());
+            for (column, label) in ["submit", "wall", "background", "frost", "optics", "resolve", "gpu"].iter().enumerate() {
+                samples.sort_by(|a, b| a[column].total_cmp(&b[column]));
+                row.push_str(&format!(" {label}={:.3}/{:.3}", samples[19][column], samples[37][column]));
+            }
+            eprintln!("{row}");
+            let pixels = [&target, &r.frame.hdr, &r.frame.guide, &r.frame.reflected].map(|t| workspace_pixels(&r, t));
+            eprintln!("pixels {width}x{height} {name} display/hdr/guide/reflected={pixels:x?}");
+        }
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
 // Vary the real Composer and its replay rect, with both body and picker glass.
 #[test]
 #[ignore = "explicit headless Vulkan drawer cost receipt"]

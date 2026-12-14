@@ -3,7 +3,7 @@
 // indices.w is the coloured light count. Rotation precedes scale around position.xy.
 const UI_EMITTER_PLANE_Z: f32 = 0.495;
 // Mixed Oneiron footprint: HDR alpha = tag minus visible composer area;
-// reflection alpha carries visible transient area. Both are protected from AA.
+// reflection alpha carries transient coat area. Both are protected from AA.
 const COMPOSER_MIX: f32 = -4.0;
 @group(0) @binding(15) var<uniform> ui_material: UiMaterial;
 @group(0) @binding(17) var<storage, read> ui_lights: array<UiLight>;
@@ -27,9 +27,9 @@ fn ui_light_distance_gain(attenuation: f32, offset: vec2f, gap: f32, logical_pix
 
 struct UiAppearance { coating: vec4f, optical: vec4f, extra: vec4f }
 struct UiStyle {
-    // Z: resolve span width (0 = full table). W: certified small-table count + 1 (0 = off).
+    // Z: span width (0 = full table). W: largest active logical pixel, f32 bits.
     indices: vec4u,
-    // Resolve span boxes, or one small-table lamp receiver box at [0].
+    // Same boxes for direct and flat reflected lights.
     light_span_bounds: array<vec4f,4>,
     appearances: array<UiAppearance,4>,
     emission_color: vec4f,

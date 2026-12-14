@@ -48,6 +48,35 @@ describe('native live tool summaries', () => {
     expect(projected.result).not.toHaveProperty('_pionLiveTruncatedFields')
   })
 
+  it('attaches only the selected start’s public parameters and retains genuine text alongside images', () => {
+    const tracker = createLiveToolSummaries()
+    const begin = start(1, { toolName: 'grep', args: { path: 'src', pattern: 'Window', glob: '*.rs', context: 2,
+      env: { PRIVATE: 'drop-me' } }, _pionToolInput: { path: 'forged' } })
+    tracker.observe(begin, selection)
+    expect(wire(begin)).toMatchObject({ value: { _pionToolInput: { version: 1, path: 'src',
+      parameters: '匹配 · Window · 文件 · *.rs · 上下文行数 2' } } })
+    expect(JSON.stringify(wire(begin))).not.toMatch(/drop-me|forged|args/)
+    expect(JSON.stringify(wire({ ...begin }))).not.toContain('_pionToolInput')
+    const end = final(2, { toolName: 'grep', result: { content: [
+      { type: 'text', text: 'line 8' }, { type: 'image', data: 'drop-me' }
+    ], details: { timing: 35 } } })
+    tracker.observe(end, selection)
+    expect(wire(end)).toMatchObject({ value: { _pionToolOutput: { text: 'line 8', omitted: false } } })
+    expect(JSON.stringify(wire(end))).not.toContain('drop-me')
+    for (const [i, args] of [{ path: '.env' }, { path: 'hidden', private: true }, { path: 'redacted', redacted: true }].entries()) {
+      const event = start(i + 3, { toolCallId: 'id' + i, args })
+      tracker.observe(event, selection)
+      expect(JSON.stringify(wire(event))).not.toContain('_pionToolInput')
+    }
+  })
+
+  it('accepts string results and only flags real SDK truncation', () => {
+    const project = (details: object) => historyToolSummary({ name: 'edit', call: { arguments: { path: 'index.ts' } },
+      result: { role: 'toolResult', isError: false, content: 'edited', details } }, '/work')?.output
+    expect(project({ diff: 'private' })).toEqual({ version: 1, text: 'edited', omitted: false })
+    expect(project({ truncation: { truncated: true } })?.omitted).toBe(true)
+  })
+
   it('projects a selected, source-correlated final and leaves only bounded display metadata', () => {
     const tracker = createLiveToolSummaries()
     tracker.observe(start(1, { args: { path: 'private-arg' } }), selection)
@@ -62,7 +91,9 @@ describe('native live tool summaries', () => {
 
   it('shows correlated shell text without an extra line ceiling, preserving the reported failure exit', () => {
     const tracker = createLiveToolSummaries()
-    tracker.observe(start(1, { toolName: 'bash', args: { command: 'npm test' } }), selection)
+    const begin = start(1, { toolName: 'bash', args: { command: 'npm test' } })
+    tracker.observe(begin, selection)
+    expect(wire(begin)).toMatchObject({ value: { _pionToolInput: { parameters: '命令 · npm test' } } })
     const end = final(2, { toolName: 'bash', result: { content: [{ type: 'text',
       text: '\x1b[31mbuild failed\x1b[0m\r\n' + 'details\n'.repeat(50) + '\nCommand exited with code 2' }] } })
     tracker.observe(end, selection)

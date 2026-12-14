@@ -31,7 +31,7 @@ impl Render for DrawerFixture {
                         if block_press { cx.stop_propagation(); }
                     }
                 })
-                .child(CommandDrawer { panel: self.panel.clone(), interactive: self.interactive }))
+                .child(CommandDrawer { panel: self.panel.clone(), interactive: self.interactive, viewport_height: 180. }))
     }
 }
 
@@ -52,23 +52,104 @@ fn touch(phase: TouchPhase, p: Point<Pixels>) -> PlatformInput {
 }
 
 #[test]
-fn pixel_slider_scales_sparks_and_real_light_with_the_displayed_level() {
-    for i in 0..20 {
-        let (offset, size, heat) = spark(i, 0.4);
-        assert!(size >= 3. && offset.y.abs() + px(size / 2.) <= px(18.));
-        assert!((0.0..=1.0).contains(&heat));
-    }
-    assert_eq!(spark(0, 0.).2, 0.);
+fn filament_rises_with_real_levels_and_sleeps_at_off() {
     let scale = ThinkingScale { token: TOKEN, snapshot: "runtime".into(),
         levels: ["off", "low", "high", "max"].into_iter().enumerate().map(|(i, s)| (i, s.into())).collect(),
-        current: Some(0), desired: None };
+        current: Some(0), desired: None, confirmed: None };
     let ruler = Ruler::new(&scale);
-    let counts = [0, 1, 2, 3].map(|i| Glow::new(&scale, Some(ruler.fraction(i)), 0., Some(0.)).count());
-    assert_eq!(counts, [0, 7, 13, 20]);
-    let powers = [0, 1, 2, 3].map(|i| Glow::new(&scale, Some(ruler.fraction(i)), 0., None).power());
-    assert!(powers.windows(2).all(|p| p[0] < p[1]));
-    assert!(pixel_thumb(NativePalette::DivisionDark, 1.).g > pixel_thumb(NativePalette::DivisionDark, 0.).g);
-    assert_eq!(pixel_thumb(NativePalette::Contrast, 1.), rgb(NativePalette::Contrast.slider_colors().fill));
+    let stops = [0, 1, 2, 3].map(|i| Filament::new(&scale, ruler.fraction(i), 0., true));
+    assert_eq!(stops[0].power(), 0.);
+    assert!(stops.windows(2).all(|p| p[0].height() < p[1].height() && p[0].power() < p[1].power()));
+    let hot = Filament::new(&scale, 1., 1., true);
+    assert!(hot.height() < 36. && hot.ink().g > stops[3].ink().g);
+    assert!(hot.power() > stops[3].power() && hot.power() <= 0.71);
+    let bounds = Bounds::new(gpui::point(px(42.), px(0.)), gpui::size(px(90.), px(36.)));
+    assert_eq!(stops[1].center(bounds), gpui::point(px(72.), px(18.)));
+    let only = ThinkingScale { levels: vec![(0, "off".into())], ..scale };
+    assert_eq!(Filament::new(&only, 0.5, 1., true).power(), 0.);
+}
+
+#[test]
+fn dust_advances_toward_the_displayed_star_and_stays_in_the_lit_span() {
+    use star_track::dust;
+    assert_eq!(dust(0., 1.).count(), 0);
+    for span in [11., 180., 870.] {
+        let frame: Vec<_> = dust(span, 0.).collect();
+        assert_eq!(frame, dust(span, 0.).collect::<Vec<_>>());
+        for ((x, y, side, gain), (next, ..)) in frame.into_iter().zip(dust(span, 0.01)) {
+            assert!(x >= side * 0.5 && x + side * 0.5 <= span && next > x);
+            assert!(y.abs() < 16. && (0. ..=1.).contains(&gain));
+        }
+    }
+    // Moving the handle reveals or conceals pixels; it never moves the surviving ones.
+    let full: Vec<_> = dust(540., 3.).collect();
+    let short: Vec<_> = dust(239., 3.).collect();
+    assert!(short.len() >= 2);
+    for (x, y, side, _) in short {
+        assert!(full.iter().any(|&(a, b, c, _)| (a,b,c) == (x,y,side)));
+    }
+    assert_eq!(rail_height(0.), px(36.));
+    assert_eq!(rail_height(240.), px(108.));
+}
+
+#[test]
+fn star_track_measures_live_lights_only_on_the_covered_side_and_retires_them() {
+    use crate::controls::content_glass;
+    use pion_raytrace_lab::{glass_surface::GlassPose, ui_material::UiLightShape};
+    struct Probe(content_glass::Frame, f64, f32);
+    impl Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cursor = Filament { x: self.2, level: self.2, hover: 0., lamp: true };
+            let rail = Ruler(5).rail(div(), NativePalette::default(), Some(cursor), self.1, Vec::new()).h(rail_height(240.));
+            content_glass::collect(div().w(px(400.)).ml(px(50.)).child(rail), self.0.clone(), true)
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        let frame = content_glass::Frame::default();
+        let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(500.), px(128.)));
+        let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(bounds)), ..Default::default() };
+        let win = cx.open_window(options, |_, cx| cx.new(|_| Probe(frame.clone(), 0., 0.5))).unwrap();
+        AnyWindowHandle::from(win).update(cx, |view, window, cx| {
+            let view = view.downcast::<Probe>().ok().unwrap();
+            let draw = |seconds, x, enabled, reduced, window: &mut Window, cx: &mut App| {
+                view.update(cx, |probe, _| { probe.1 = seconds; probe.2 = x; });
+                frame.borrow_mut().lighting = enabled;
+                cx.set_reduce_motion(reduced);
+                window.refresh();
+                window.draw(cx).clear(cx);
+            };
+            draw(0., 0.5, true, false, window, cx);
+            let lit = frame.borrow().lights.clone();
+            let axis = lit.iter().find(|l| matches!(l.shape, UiLightShape::Segment { end, .. } if l.center[1] == end[1])).unwrap();
+            let UiLightShape::Segment { end, stroke } = axis.shape else { unreachable!() };
+            assert_eq!((axis.center[0] - stroke * 0.5, end[0] + stroke * 0.5), (50., 250.));
+            let stops: Vec<_> = lit.iter().filter(|l| matches!(l.shape, UiLightShape::Disc { radius } if radius > 2.))
+                .map(|l| l.center[0]).collect();
+            assert_eq!(stops, [50., 150.]);
+            assert!(lit.iter().all(|l| l.center[0] < 300. && l.power > 0.));
+            let pose = frame.borrow().poses.clone();
+            assert_eq!(pose[0].1, GlassPose::STAR);
+            draw(2.875, 0.5, true, false, window, cx);
+            assert_eq!(frame.borrow().poses, pose, "dust moves without changing the glass");
+            assert_ne!(frame.borrow().lights, lit);
+            draw(2.875, 0.5, false, false, window, cx);
+            assert!(frame.borrow().lights.is_empty());
+            assert_eq!(frame.borrow().poses, pose);
+            draw(2.875, 0.5, true, true, window, cx);
+            assert_eq!(frame.borrow().poses, pose);
+            let fixed = frame.borrow().lights.clone();
+            assert!(fixed.len() < lit.len());
+            draw(4., 0.5, true, true, window, cx);
+            assert_eq!(frame.borrow().lights, fixed);
+            draw(4., 1. / 400., true, false, window, cx);
+            let first = frame.borrow().lights[0];
+            assert_eq!(first.center[0], 50.5);
+            assert!(matches!(first.shape, UiLightShape::Disc { radius: 0.5 }));
+            draw(4., 0., true, false, window, cx);
+            assert!(frame.borrow().lights.is_empty());
+        }).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
 }
 
 #[test]
@@ -95,7 +176,7 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
                 panel.headless_input = true;
                 panel.set_model_search("model-test", Some(ModelSearch { opening: TOKEN, kind: ModelSearchKind::Thinking }), cx);
                 panel.set_thinking_scale(Some(ThinkingScale { token: TOKEN, snapshot: "runtime".into(),
-                    levels: vec![(6, "low".into()), (9, "medium".into()), (2, "high".into())], current: Some(0), desired: None }), cx);
+                    levels: vec![(6, "low".into()), (9, "medium".into()), (2, "high".into())], current: Some(0), desired: None, confirmed: None }), cx);
                 panel.set_controls(Some(WorkspaceControls { revision: REVISION, auth_revision: 0, history_pending: false,
                     model_label: Some("选择思考等级".into()), model_actions_enabled: true, model_choices_enabled: true,
                     resume_label: None, auth_label: None, auth_text: None, queue_detail: None,
@@ -167,11 +248,39 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         redraw(cx);
         let bounds = panel.read(cx).thinking_slider.as_ref().unwrap().state.read(cx).bounds();
         assert!(bounds.size.width > px(100.));
+        assert_eq!(bounds.size.height, px(55.), "short drawer fits the ruler on its first layout");
         let at = |fraction| point(bounds.left() + bounds.size.width * fraction, bounds.center().y);
         let low = at(0.12_f32);
         let middle = at(0.54_f32);
         let high = at(0.89_f32);
-        let outside = at(1.20_f32);
+        let outside = at(1.35_f32);
+
+        // Start on the outside halves of both end stars. The indicator still
+        // maps the first and last centres to the exact min and max values.
+        let left = point(bounds.left() - px(7.), bounds.center().y);
+        let right = point(bounds.right() + px(7.), bounds.center().y);
+        send(cx, down(left));
+        assert_eq!(preview(cx), Some(0));
+        send(cx, up(left));
+        assert!(requests.borrow().is_empty());
+        send(cx, down(left));
+        send(cx, drag(middle));
+        assert_eq!(preview(cx), Some(1));
+        send(cx, up(right));
+        assert_eq!(&*requests.borrow(), &[(REVISION, HIGH)]);
+        project(cx, Some(2), None);
+        redraw(cx);
+        send(cx, down(right));
+        assert_eq!(preview(cx), Some(2));
+        send(cx, up(right));
+        send(cx, touch(TouchPhase::Started, right));
+        send(cx, touch(TouchPhase::Moved, middle));
+        assert_eq!(preview(cx), Some(1));
+        send(cx, touch(TouchPhase::Ended, left));
+        assert_eq!(&*requests.borrow(), &[(REVISION, HIGH), (REVISION, LOW)]);
+        requests.borrow_mut().clear();
+        project(cx, Some(0), None);
+        redraw(cx);
 
         let set_value = a11y(cx, AccessibleAction::SetValue);
         set_value(cx, numeric(0.)); // Already confirmed.
@@ -237,8 +346,17 @@ fn command_drawer_thinking_slider_previews_and_commits_real_gpui_input() {
         send(cx, up(outside)); // release coordinate wins, even past the track's hitbox
         assert_eq!(&*requests.borrow(), &[(REVISION, MIDDLE), (REVISION, HIGH)]);
         requests.borrow_mut().clear();
+        panel.update(cx, |panel, cx| {
+            let mut scale = panel.thinking_scale.clone().unwrap();
+            assert!(panel.thinking_slider.as_ref().unwrap().bursts.is_empty());
+            scale.current = Some(2);
+            scale.confirmed = Some(101);
+            panel.set_thinking_scale(Some(scale.clone()), cx);
+            panel.set_thinking_scale(Some(scale), cx);
+        });
         project(cx, Some(2), None);
         redraw(cx);
+        assert_eq!(panel.read(cx).thinking_slider.as_ref().unwrap().bursts.len(), 1);
 
         send(cx, touch(TouchPhase::Started, low));
         send(cx, touch(TouchPhase::Moved, middle));
