@@ -1,6 +1,11 @@
 use super::*;
 use gpui::{AnyWindowHandle, FocusHandle, WindowBounds, WindowOptions, bounds, size};
 
+use crate::controls::content_glass;
+
+struct RequestLayers(content_glass::Frame);
+impl gpui::Global for RequestLayers {}
+
 struct Page(Entity<MainView>);
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8,6 +13,10 @@ impl Render for Page {
         // page's actual layout; all input and animation gates retain their owners.
         let pane = self.0.read(cx).pane_height;
         let layout = self.0.update(cx, |main, cx| main.layout_page(true, window, cx));
+        let layout = match cx.try_global::<RequestLayers>() {
+            Some(layers) => content_glass::collect(layout, layers.0.clone(), true).into_any_element(),
+            None => layout.into_any_element(),
+        };
         let top = TOPBAR_RESERVE + if pane.is_some() { 32. } else { 0. };
         div().size_full().flex().flex_col().child(div().h(px(top)).flex_none()).child(layout)
             .when_some(pane, |d, height| {
@@ -1163,6 +1172,8 @@ fn request_stack_floats_over_real_history_and_leaves_the_editor_in_place() {
         window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(1150.), px(800.))))),
         ..Default::default()
     }, false, |main, window, cx| {
+        let layers = content_glass::Frame::default();
+        cx.set_global(RequestLayers(layers.clone()));
         let panel = cx.new(|cx| InteractionPanel::new(window, cx));
         main.update(cx, |view, cx| {
             view.set_chat_context(false, "10:/demo/pion/demo/sessions/welcome", CHAT_TAB, window, cx);
@@ -1196,7 +1207,8 @@ fn request_stack_floats_over_real_history_and_leaves_the_editor_in_place() {
         panel.update(cx, |p, cx| {
             p.update_permissions(1, &json!([first, second]), cx);
             p.update_questions(1, &json!([{"id":"q","cwd":"/demo","sessionPath":"/demo/chat",
-                "method":"select","title":"AI 提问","message":"选择一个方案","options":["甲","乙","丙"]}]), cx);
+                "method":"select","title":"AI 提问","message":"选择一个方案",
+                "options":["较长的选项内容".repeat(12),"乙","丙","丁","戊","己","庚","辛","自定义回答…"]}]), cx);
         });
         draw(window, cx);
         assert_eq!(face.get().unwrap().surface.height, stack.height);
@@ -1211,6 +1223,28 @@ fn request_stack_floats_over_real_history_and_leaves_the_editor_in_place() {
         let next = face.get().expect("question follows permission").surface;
         assert!(next.height > stack.height && next.height <= 460.);
         assert_ne!(panel.read(cx).external_scroll_id(window).unwrap(), second_scroll);
+        let viewport = content_glass::visible_bounds(face.get().unwrap()).unwrap();
+        let controls = || {
+            let rows: Vec<_> = layers.borrow().surfaces.iter()
+                .filter(|(_, level)| *level == content_glass::SurfaceLevel::RequestRaised)
+                .filter_map(|(face, _)| content_glass::visible_bounds(*face)).collect();
+            assert!(!rows.is_empty());
+            for row in &rows { assert_eq!(row.intersect(&viewport), *row, "{row:?} exceeds {viewport:?}"); }
+            rows
+        };
+        let before = controls();
+        assert_eq!(viewport.bottom(), editor.top() - px(8.));
+        let history = scroll.offset();
+        window.dispatch_event(gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+            position: viewport.center(), delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1200.))), ..Default::default()
+        }), cx);
+        draw(window, cx);
+        let after = controls();
+        assert_ne!(after, before, "long questions scroll within the panel");
+        let [.., submit, cancel] = after.as_slice() else { panic!("missing question actions") };
+        assert_eq!(submit.top(), cancel.top());
+        assert!(submit.right() < cancel.left() && cancel.bottom() < viewport.bottom());
+        assert_eq!(scroll.offset(), history);
         assert_eq!(bounds.borrow().unwrap().bounds, editor);
         panel.update(cx, |p, cx| p.set_scope("/other".into(), Some("/other/chat".into()), 1, 2, true, cx));
         draw(window, cx);

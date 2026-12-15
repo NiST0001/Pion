@@ -230,13 +230,17 @@ fn watcher(q: vec2f, t: f32) -> vec4f {
     if p.scene == SANCTUM { pose = vec3f(296.0, 467.0, 0.807); }
     let local = (q - pose.xy) / pose.z + vec2f(120.0, 170.0);
     if any(local < vec2f(0.0)) || any(local >= vec2f(175.0, 172.0)) { return vec4f(0.0); }
+    // Trail's long locks move as whole pixel columns. A horizontal warp
+    // can skip a column and separate the thin tips from their highlights.
+    let long_hair = p.scene == TRAIL && local.y < 70.0;
+    let wind_y = select(local.y, 36.0, long_hair);
     let wind = (0.73 * sin(t * 69.0 + local.x * 0.062) +
-                0.27 * sin(t * 102.0 + local.x * 0.109 + local.y * 0.024)) * (1.0 + 0.27 * sin(t * 32.0));
+                0.27 * sin(t * 102.0 + local.x * 0.109 + wind_y * 0.024)) * (1.0 + 0.27 * sin(t * 32.0));
     let loose = smoothstep(8.0, 76.0, 111.0 - local.x);
     let cloth = smoothstep(68.0, 114.0, local.y) * (1.0 - smoothstep(85.0, 145.0, local.x));
     let dx = loose * 4.5 * wind + 3.8 * cloth * sin(local.y * 0.042 - t * 56.0);
     let dy = loose * (6.0 * wind + 3.2 * sin(t * 35.0 + local.x * 0.09));
-    let pt = local + vec2f(dx, dy);
+    let pt = local + select(vec2f(dx, dy), vec2f(0.0, round(0.7 * dy)), long_hair);
     var ink = vec4f(0.0);
     if pt.x >= 0.0 && pt.y >= 0.0 && pt.y < 172.0 {
         ink = sample_plate(pt + vec2f(STAGE.x, 0.0));

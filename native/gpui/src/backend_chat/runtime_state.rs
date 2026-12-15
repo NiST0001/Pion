@@ -137,7 +137,7 @@ impl BackendChat {
             // Retire the older mode projection, keeping its actual wire flight.
             pending.runtime_changed = true;
         }
-        if from_resume && !self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight)) {
+        if from_resume && !self.mode_change_pending() {
             // This exact activation receipt carries Node's confirmed branch mode.
             // Drop any former display value before reusing the status parser.
             self.runtime_mode = None;
@@ -168,8 +168,13 @@ impl BackendChat {
         if !projected && (require_projection || !observe_streaming || !value["liveState"]["events"].is_array()) { return Hydration::Rejected; }
         // A scoped State can still report lifecycle when a cached transcript
         // keeps its own HistoryLive producer fence.
-        if let Some(old) = self.live.as_ref().filter(|old| old.backend == source.backend && old.revision == source.revision) {
+        let previous = self.live.as_ref().filter(|old| old.backend == source.backend);
+        source.compacting_since = previous.and_then(|old| old.compacting_since);
+        if let Some(old) = previous.filter(|old| old.revision == source.revision) {
+            // Lifecycle events win over a racing snapshot of the same revision.
             source.lifecycle = old.lifecycle;
+        } else if observe_streaming && let Some(compacting) = value["isCompacting"].as_bool() {
+            source.set_compacting(compacting);
         }
         if observe_streaming {
             self.streaming = Some(source.lifecycle.unwrap_or(running));
@@ -450,6 +455,63 @@ mod tests {
     }
 
     #[test]
+    fn prepared_draft_switches_use_start_and_setter_receipts_before_the_first_send() {
+        let (mut chat, _, wire) = selected_chat();
+        let route = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+        chat.select_new_draft(route).unwrap();
+        let scope = chat.selection().unwrap().clone();
+        let target = scope.target.wire(scope.revision);
+        let (method, _, select) = wire.borrow_mut().pop_front().unwrap();
+        chat.handle_event(reply(select, method, json!({"phase":"accepted","target":target})));
+        chat.set_trust(TrustStatus::Trusted);
+        chat.admission.policy_ready = true;
+        assert!(chat.advance_draft_start());
+        assert!(chat.current_yolo().is_none() && !chat.can_toggle_subagents());
+        let (method, _, start) = wire.borrow_mut().pop_back().unwrap();
+        assert_eq!(method, Method::ConversationStart);
+        let mut sample = info();
+        sample["messageCount"] = json!(0);
+        sample["yolo"] = json!(false);
+        sample["subagentsEnabled"] = json!(false);
+        chat.handle_event(reply(start, method, json!({"phase":"accepted","target":target,"info":sample})));
+        assert_eq!(chat.slash_mode_backend(), Some(("backend-1", 2)));
+        assert_eq!(chat.current_yolo(), Some(false));
+        assert!(chat.can_toggle_subagents() && chat.can_send());
+
+        for operation in ["yolo.set", "subagents.set"] {
+            let ticket = chat.next_ticket().unwrap();
+            let args = if operation == "yolo.set" { pion_native_dev::p4_capabilities::yolo_set_args("backend-1", true) }
+                else { json!({"expectedBackendId":"backend-1","enabled":true}) };
+            let mut params = json!({"domain":"capabilities","operation":operation,"intentRevision":ticket,"target":target,"args":args});
+            assert!(chat.workbench_request_admitted(&BusinessRequest { ticket, method:Method::BusinessRequest, params:params.clone() }));
+            assert!(!chat.can_send() && !chat.can_toggle_subagents());
+            assert_eq!(chat.status_mode(), Some(ConversationMode::Build));
+            params.as_object_mut().unwrap().remove("args");
+            params["payload"] = json!({"backendId":"backend-1","active":true,"mode":null,"yolo":true,
+                "subagents":operation == "subagents.set"});
+            chat.handle_event(reply(ticket, Method::BusinessRequest, params));
+            assert_eq!(chat.current_yolo(), Some(true));
+            assert_eq!(chat.status_subagents(), Some(operation == "subagents.set"));
+            assert!(chat.can_send());
+        }
+        assert_eq!(chat.selection(), Some(&scope));
+        assert!(chat.session_path().is_none() && chat.live.is_none() && !chat.panel_active());
+
+        chat.choose_draft_mode(&scope, ConversationMode::Plan).unwrap();
+        assert_eq!(chat.current_yolo(), Some(true));
+        assert!(!chat.can_toggle_subagents());
+        assert_eq!(chat.status_subagents(), Some(false));
+        let draft = DraftReceipt { revision: 1, text: "first".into(), attachment_ids: vec![], reference_ids: vec![] };
+        let send = chat.send(route, draft, ConversationMode::Plan).unwrap();
+        chat.handle_event(reply(send, Method::ConversationSend,
+            json!({"phase":"not-sent","target":target,"errorCode":"model-unavailable"})));
+        assert_eq!(chat.current_yolo(), Some(true));
+        chat.choose_draft_mode(&scope, ConversationMode::Build).unwrap();
+        assert!(chat.can_toggle_subagents());
+        assert_eq!(chat.status_subagents(), Some(true));
+    }
+
+    #[test]
     fn stale_state_during_plan_set_keeps_the_actual_mutation_pending() {
         let (mut chat, scope, wire) = selected_chat();
         let resume = chat.resume().unwrap();
@@ -535,6 +597,55 @@ mod tests {
         assert_eq!(chat.status_subagents(), Some(false));
         assert!(chat.status_can_mode() && chat.can_toggle_subagents() && chat.status_can_think());
         assert!(wire.borrow().is_empty());
+    }
+
+    #[test]
+    fn context_compaction_follows_the_selected_producer_not_telemetry_or_busy_state() {
+        let (mut chat, mut sample, wire) = with_metrics();
+        let event = |rev, kind, path: &str| push(rev, "pion:agent-event", json!({
+            "type":kind, "_pionLive":{"backendId":"backend-1","cwd":"/work","sessionPath":path,"revision":rev}
+        }));
+        let path = "/sdk/a.jsonl";
+        let normal = chat.occupancy();
+        chat.handle_event(event(3, "agent_start", path));
+        chat.handle_event(event(4, "compaction_start", "/sdk/b.jsonl"));
+        assert_eq!(chat.occupancy(), normal);
+        chat.handle_event(event(4, "compaction_start", path));
+        let started = chat.occupancy().compacting_since.unwrap();
+        assert!(wire.borrow().is_empty());
+        sample["liveState"]["revision"] = json!(4);
+        sample["isStreaming"] = json!(true);
+        chat.handle_event(push(5, "pion:agent-state", sample.clone()));
+        chat.handle_event(event(6, "agent_end", path));
+        assert_eq!(chat.occupancy().compacting_since, Some(started));
+        sample["liveState"]["revision"] = json!(7);
+        sample["isCompacting"] = json!(true);
+        assert!(chat.hydrate(&sample, true));
+        assert_eq!(chat.occupancy().compacting_since, Some(started));
+        chat.handle_event(event(8, "compaction_end", path));
+        chat.handle_event(event(4, "compaction_start", path));
+        assert_eq!(chat.occupancy(), normal);
+        let (method, _, ticket) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::State);
+        sample["liveState"]["revision"] = json!(8);
+        assert!(chat.hydrate(&sample, true));
+        assert!(chat.occupancy().compacting_since.is_none());
+        sample["isCompacting"] = json!(false);
+        sample["nativeControls"]["metrics"]["pending"] = json!(true);
+        sample["nativeControls"]["metrics"]["sample"] = json!(10);
+        chat.handle_event(reply(ticket, method, sample.clone()));
+        assert_eq!(chat.metrics().unwrap()["pending"], true);
+        assert!(chat.occupancy().compacting_since.is_none());
+
+        // Returning mid-compaction can deliver a snapshot without the start event.
+        sample["liveState"]["revision"] = json!(9);
+        sample["isCompacting"] = json!(true);
+        assert!(chat.hydrate(&sample, true));
+        assert!(chat.occupancy().compacting_since.is_some());
+        sample["liveState"]["backendId"] = json!("replacement");
+        sample["isCompacting"] = json!(false);
+        assert!(chat.hydrate(&sample, true));
+        assert!(chat.occupancy().compacting_since.is_none());
     }
 
     #[test]

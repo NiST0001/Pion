@@ -9,7 +9,7 @@ use gpui::{
 use gpui_base::Button;
 use pion_ui::sidebar::SidebarMode;
 
-use crate::controls::{ControlIcon, content_glass, paint_icon};
+use crate::controls::{ControlIcon, content_glass, ember, paint_icon};
 
 use super::{SidebarView, session_list::card::CardFace};
 
@@ -453,13 +453,13 @@ impl SidebarView {
         let (color, light) = match signal {
             Some(Pending) => (0xff3730, Some([1., 0.013, 0.008])),
             Some(Unread) => (UNREAD_INK, Some([0.14, 0.66, 1.])),
-            Some(Running) => (0xff8725, Some([1., 0.23, 0.025])),
+            Some(Running) => (ember::RUNNING_INK, Some(ember::RUNNING_LIGHT)),
             None => (0xd3c7be, None),
         };
         let light = light.filter(|_| in_target && self.ui_lights && !forced);
         let tick = (signal == Some(Running) && light.is_some() && self.running && !self.reduced && !self.session_marks_blocked)
             .then(|| self.shared.clone());
-        let power = if tick.is_some() { 1.25 + 0.55 * (self.now * std::f64::consts::TAU / 1.8).cos() as f32 } else { 1.65 };
+        let power = if tick.is_some() { 0.7 + 1.1 * ember::RUNNING_PULSE.sample(self.now) } else { 1.65 };
         let ink = rgb(if forced { 0xffffff } else { color }).opacity(if light.is_some() { 0.6 } else { 1. });
         // In monochrome, emphasize the outline, the text, or both using just the six strokes.
         let outline = px(if forced && matches!(signal, Some(Pending | Running)) { 1. } else { 0.5 });

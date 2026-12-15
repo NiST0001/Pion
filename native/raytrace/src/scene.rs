@@ -5,10 +5,10 @@ use crate::ramps::SceneRamps;
 #[path = "glass_shape.rs"]
 pub(crate) mod glass_shape;
 
-pub const GLASS_REFLECTANCE_DEFAULT: f32 = 0.4;
+pub const GLASS_REFLECTANCE_DEFAULT: f32 = 4.0;
 pub const GLASS_REFLECTANCE_MIN: f32 = 0.0;
 pub const GLASS_REFLECTANCE_MAX: f32 = 4.0;
-pub const GLASS_ROUGHNESS_DEFAULT: f32 = 0.1;
+pub const GLASS_ROUGHNESS_DEFAULT: f32 = 0.049_999_997; // F12 tick 0.05
 pub const GLASS_ROUGHNESS_MIN: f32 = 0.0;
 pub const GLASS_ROUGHNESS_MAX: f32 = 0.35;
 pub const GLASS_FULL_THICKNESS: f32 = 0.15;

@@ -5906,9 +5906,9 @@ export class AgentBridge {
   }
 
   /** Pure-memory metadata over an exact existing backend. No ensure/start path. */
-  captureNativeModeControl(target: NativeConversationTarget, assertCurrent: () => void): NativeP4ModeLease | null {
+  captureNativeModeControl(target: NativeConversationTarget, assertCurrent: () => void, expectedBackendId?: string): NativeP4ModeLease | null {
     const scope = this.cachedNativeTaskScope(target, assertCurrent)
-    if (!scope) return null
+    if (!scope || (expectedBackendId !== undefined && scope.backendId !== expectedBackendId)) return null
     const backend = this.existingNativeBackend(target)!
     const client = backend.client, win = this.win, frame = win?.webContents.mainFrame
     const capability = backend.capability, epoch = capability?.epoch
@@ -7024,6 +7024,7 @@ export class AgentBridge {
         || backend.activeRunId || backend.pendingRunIds.length || backend.localFollowUps?.length
         || (this.sessionInfoSnapshots?.get(backend)?.info.messageCount ?? 0) > 0)) return
       this.desiredModes.delete(key)
+      this.yoloSessions.delete(key)
       if (this.activeKey === key) {
         this.activeKey = null
         this.activeSessionPath = undefined

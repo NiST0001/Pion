@@ -679,6 +679,7 @@ fn layered_screen_direct_lamp_is_composed_once_and_transmitted_by_popup() {
     let (_,mut r,errors)=lens_hardware_fixture_with_options(FORMAT,
         RenderOptions {glass_reflections:false,ui_lights:true,..Default::default()});
     setup(&mut r);
+    edit(&mut r, Control::UiBrightness, 1.);
     let constant=media_at(W,H,|_,_|[40,40,40,255]);
     r.set_svg_dot_background(W,H,&constant,crate::dot_matrix::DotAnimation::Dawn).unwrap();
     let pane=ChatGlassSurface {surface:slab(20.,30.,90.,55.),clip:[20.,30.,110.,85.]};

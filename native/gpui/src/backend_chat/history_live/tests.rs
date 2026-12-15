@@ -709,6 +709,27 @@ fn waiting_tail_refresh_keeps_visible_keys_and_accepts_the_next_delta() {
     h.domain_event(1, 1, &event(3, json!({"type":"message_update","_pionLiveMessageId":"next",
         "assistantMessageEvent":{"type":"text_delta","delta":"First"}}))).unwrap();
     assert_eq!(h.entries().last().unwrap().text, "First");
+
+    // The reader scrolls up. Keep both visible replies, not the newer tail.
+    let last = h.render_key(&h.entries().last().unwrap().id);
+    h.domain_event(1, 1, &event(4, json!({"type":"message_end","message":{
+        "role":"assistant","_pionLiveMessageId":"next","_pionNativeEntryId":"e84",
+        "stopReason":"stop","content":"First"}}))).unwrap();
+    let req = h.begin(HistoryAction::RefreshSpan { entry_id: "e1".into(), through: "e84".into() }, 3).unwrap();
+    assert_eq!(req.params["anchorEntryId"], "e1");
+    assert_eq!(req.params["throughEntryId"], "e84");
+    assert!(validate_request(AgentMode::Interactive, req.method, &req.params).is_ok());
+    let mut response = page(&req, 84, 85, 86, json!([]));
+    let value = response.result.as_mut().unwrap();
+    value["sourceRevision"] = json!("manual");
+    value["page"]["start"] = json!(1);
+    value["rowKeys"] = json!((1..85).map(|i| format!("k{i}")).collect::<Vec<_>>());
+    value["page"]["entries"][0]["message"]["content"] = json!("First");
+    assert!(h.receive_preserving(response, Some("e1")), "{:?}", h.error());
+    assert!(h.can_newer());
+    assert_eq!(h.render_key(&ids[1]), Some(keys[1]));
+    assert_eq!(h.render_key(&EntryId::Sdk("e84".into())), last);
+    assert_eq!(h.entries().last().unwrap().text, "First");
 }
 
 #[test]

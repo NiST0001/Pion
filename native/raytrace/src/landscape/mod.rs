@@ -246,6 +246,21 @@ impl Canvas {
 }
 
 #[test]
+fn trail_locks_connect_to_the_head_across_wind_columns() {
+    let plate = Landscape::Trail.plate();
+    let painted = |x, y| plate[idx(W + x, y)][3] == FRONT;
+    let rows: Vec<_> = (8..68).collect();
+    assert!(rows.iter().any(|&y| painted(40, y)));
+    // Adjacent columns can shift by one row relative to one another. A
+    // shared row at rest keeps each lock at least diagonally connected.
+    for x in 0..104 {
+        for lock in rows.split(|&y| !painted(x, y)).filter(|lock| !lock.is_empty()) {
+            assert!(lock.iter().any(|&y| painted(x + 1, y)), "detached tip at {x}, {lock:?}");
+        }
+    }
+}
+
+#[test]
 fn station_sign_is_painted_on_the_wall() {
     // Inspect the underlying paint: a passing maple leaf can cover the letters.
     let plate = Landscape::Watch.plate();

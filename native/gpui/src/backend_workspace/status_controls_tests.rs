@@ -73,7 +73,9 @@ fn settle_models(workspace: &mut Workspace, barrier: u64, cx: &mut App) {
 fn expect_projection(workspace: &mut Workspace, view: &Entity<MainView>, scope: &Selection,
     (can_mode, can_model, can_think): (bool, bool, bool), model: &str, thinking: &str, cx: &mut App,
 ) {
-    assert_eq!(workspace.status_control_admission(&scope.route), (can_mode, can_model, can_think, false));
+    let switches = workspace.chat.status_yolo();
+    let can_switch = switches.is_some() && can_mode;
+    assert_eq!(workspace.status_control_admission(&scope.route), (can_mode, can_model, can_think, can_switch));
     workspace.dirty = true;
     workspace.project_chat(view, &scope.route, cx);
     // set_session_controls returns false for the projection already published
@@ -81,7 +83,8 @@ fn expect_projection(workspace: &mut Workspace, view: &Entity<MainView>, scope: 
     assert!(view.read(cx).backend_draft_receipt(&scope.route, cx).is_some());
     assert!(!view.update(cx, |view, _| view.set_session_controls(&scope.route, SessionControls {
         project: scope.target.cwd.clone(), can_project: true, mode: Some(ConversationMode::Build), model: model.into(), thinking: thinking.into(),
-        can_mode, can_model, can_think, revision: scope.revision, ..SessionControls::default()
+        can_mode, can_model, can_think, yolo: switches, subagents: switches, can_yolo: can_switch, can_subagents: can_switch,
+        revision: scope.revision, ..SessionControls::default()
     })));
 }
 
@@ -225,7 +228,7 @@ for (;;) {"#, pump].concat().replace("assert.equal(count, operations.length);", 
 #[ignore = "isolated Node stdio peer; no real SDK"]
 fn home_prepares_empty_project_once_and_adopts_start_controls() {
     let peer = STATUS_PEER.replace("assert.equal(count, operations.length);", "assert(started); assert.equal(count, 0);")
-        .replace("info: { sessionFile,", "info: { nativeControls: {active:true,mode:'build',selected:models[0],levels:['off','high'],thinking:'off'}, sessionFile,");
+        .replace("info: { sessionFile,", "info: { yolo:false,subagentsEnabled:false,nativeControls: {active:true,mode:'build',selected:models[0],levels:['off','high'],thinking:'off'}, sessionFile,");
     with_status_peer(&peer, |workspace, view, _, window, cx| {
         pump_until(workspace, cx, |w| w.chat.listed());
         assert!(workspace.chat.selection().is_none());
@@ -242,7 +245,16 @@ fn home_prepares_empty_project_once_and_adopts_start_controls() {
         workspace.prepare_home(cx);
         assert!(!workspace.chat.advance_draft_start());
         assert_eq!(workspace.chat.selection(), Some(&selection));
+        assert_eq!(workspace.chat.current_yolo(), Some(false));
+        assert!(workspace.chat.can_toggle_subagents());
         expect_projection(workspace, view, &selection, (true, true, true), "p/one · api", "off", cx);
+        workspace.handle_session_control(&request(&selection, SessionControl::Plan), view, window, cx);
+        assert_eq!(workspace.chat.current_mode(), Some(ConversationMode::Plan));
+        assert!(workspace.status_control_admission(&selection.route).3);
+        assert!(!workspace.chat.can_toggle_subagents());
+        workspace.chat.select_draft(B).unwrap();
+        pump_until(workspace, cx, |w| w.chat.draft_selection_ready());
+        assert!(workspace.chat.current_yolo().is_none() && !workspace.chat.can_toggle_subagents());
     });
 }
 

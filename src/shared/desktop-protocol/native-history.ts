@@ -32,6 +32,8 @@ export interface NativeHistoryPageParams {
   liveProbes?: string[]
   /** Locate this exact selected-branch entry in a fresh source, without old coordinates. */
   anchorEntryId?: string
+  /** Manual reading: keep the last visible SDK row across intervening tool entries. */
+  throughEntryId?: string
   /** Following a live tail: include the first visible row if it is still on this branch. */
   tailFromEntryId?: string
   /** Fixed Node-private snapshot, streamed through the existing page method. */
@@ -151,8 +153,10 @@ export function validateNativeHistoryParams<M extends NativeHistoryMethod>(metho
   if (p.windowed !== undefined && (p.windowed !== true || p.transfer !== undefined || p.snapshotId !== undefined)) {
     throw new Error('Invalid native history window')
   }
-  if ((p.windowKeys !== undefined || p.windowPreview !== undefined || p.toolResult !== undefined || p.tailFromEntryId !== undefined)
+  if ((p.windowKeys !== undefined || p.windowPreview !== undefined || p.toolResult !== undefined
+    || p.tailFromEntryId !== undefined || p.throughEntryId !== undefined)
     && (!page || !p.windowed
+      || (p.throughEntryId !== undefined && (!text(p.throughEntryId) || p.anchorEntryId === undefined))
       || (p.windowKeys !== undefined && (!Array.isArray(p.windowKeys) || !p.windowKeys.every(text)))
       || (p.tailFromEntryId !== undefined && (!text(p.tailFromEntryId) || p.before !== null || p.sourceRevision !== null
         || p.anchorEntryId !== undefined || p.windowPreview !== undefined))
@@ -194,7 +198,7 @@ export function validateNativeHistoryParams<M extends NativeHistoryMethod>(metho
   const { cwd, sessionPath, sessionId, selectionRevision } = p.target
   const result: Record<string, unknown> = { target: { cwd, sessionPath, sessionId, selectionRevision }, sourceRevision: p.sourceRevision }
   if (p.windowed) result.windowed = true
-  const keys = page ? ['before', 'limit', 'context', 'liveProbes', 'anchorEntryId', 'tailFromEntryId', 'windowPreview', 'windowKeys', 'toolResult'] : ['cursor', 'limit', 'snapshotId']
+  const keys = page ? ['before', 'limit', 'context', 'liveProbes', 'anchorEntryId', 'throughEntryId', 'tailFromEntryId', 'windowPreview', 'windowKeys', 'toolResult'] : ['cursor', 'limit', 'snapshotId']
   for (const key of keys) if (p[key] !== undefined) result[key] = p[key]
   if (p.transfer !== undefined) {
     const { snapshotId, offset, baseRevision } = p.transfer as NonNullable<NativeHistoryPageParams['transfer']>

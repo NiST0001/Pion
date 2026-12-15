@@ -96,7 +96,7 @@ fn single_approximation_menu_masks_shared_footprint_without_transmission() {
         viewport_width: viewport[0], viewport_height: viewport[1], corner_radius };
     r.set_oneiron_ui(true).unwrap();
     r.set_glass_surface(bounds(20.0, 24.0, 94.0, 30.0, 6.0)).unwrap();
-    for (c, v) in [(Control::Glass, 1.0), (Control::GlassBrightness, 1.0), (Control::Opacity, 0.0),
+    for (c, v) in [(Control::Glass, 1.0), (Control::GlassBrightness, 1.0), (Control::Opacity, 0.0), (Control::UiBrightness, 1.0),
         (Control::BackgroundBlur, 0.0), (Control::Exposure, 0.0)] { edit(&mut r, c, v); }
     r.update_media_background(345, 1, W, H, &media(|_, _| [32, 32, 32, 255])).unwrap();
     let probe = Probe::with_target(&r, TW, TH);

@@ -1,7 +1,7 @@
 //! The measured rail drives the optical inlay, finite emitters and foreground ink.
 use super::*;
-use crate::controls::{content_glass, ember::Pixel};
-use gpui::{BoxShadow, PathBuilder, fill, linear_color_stop, linear_gradient, point, size};
+use crate::controls::{content_glass, ember::{Pixel, glow, rail_light}};
+use gpui::{PathBuilder, fill, linear_color_stop, linear_gradient, point, size};
 use pion_raytrace_lab::ui_material::{UI_GOLD, UI_GOLD_SRGB};
 use pion_ui::effects::motion::{Cycle, bump};
 use std::f32::consts::TAU;
@@ -92,13 +92,6 @@ impl Stop {
     }
 }
 
-fn glow(window: &mut Window, bounds: Bounds<Pixels>, blur: f32, strength: f32) {
-    window.paint_drop_shadows(bounds, (bounds.size.height * 0.5).into(), &[BoxShadow {
-        color: rgb(crate::theme::SIGNAL_ORANGE).opacity(strength).into(),
-        offset: Default::default(), blur_radius: px(blur * 0.5), spread_radius: px(0.), inset: false,
-    }]);
-}
-
 fn paint_axis(bounds: Bounds<Pixels>, star: Option<Star>, contrast: bool, window: &mut Window) {
     let line = |width, height| Bounds::new(point(bounds.left(), bounds.center().y - px(height * 0.5)), size(width, px(height)));
     let bed = if contrast { rgb(0xffffff) } else { rgb(0xc9c3b9).opacity(0.52) };
@@ -142,16 +135,8 @@ impl Star {
         let power = self.f.power();
         if power <= 0. { return; }
         let c = self.center;
-        let span = (c.x - bounds.left()).as_f32();
-        if has_axis && span > 0. {
-            // Inset the capsule ends by their radius. Even its rounded caps
-            // stay on the covered side of the current (possibly moving) stop.
-            let stroke = 1.75_f32.min(span);
-            let inset = px(stroke * 0.5);
-            let start = point(bounds.left() + inset, c.y);
-            let end = point(c.x - inset, c.y);
-            // At the first fraction of a stop the two caps form a single disc.
-            content_glass::light(window, start, (end.x > start.x).then_some(end), stroke, 1.55 * power, UI_GOLD);
+        if has_axis && c.x > bounds.left() {
+            rail_light(window, point(bounds.left(), c.y), c.x, 1.75, 1.55 * power, UI_GOLD);
         }
         let half = px((self.f.height() * 0.5).min(self.radius * 0.52));
         content_glass::light(window, point(c.x, c.y - half), Some(point(c.x, c.y + half)), 3., 1.9 * power, UI_GOLD);

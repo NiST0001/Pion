@@ -406,7 +406,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reflection_controls_inherit_zero_and_leave_source_gains_unchanged() {
+    fn reflection_controls_inherit_defaults_and_leave_source_gains_unchanged() {
         let mut global = PanelValues::default();
         let mut overrides = UiOverrides::default();
         let gain = LightGain::from_values(&global);
@@ -440,14 +440,14 @@ mod tests {
             assert!(apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::scalar(c, invalid)).is_err());
             assert_eq!(values, before);
         }
-        for quality in [1.0, 2.0, 3.0] {
+        for quality in [3.0, 1.0, 2.0] {
             apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::scalar(c, quality)).unwrap();
             assert!(global_settings_edits(&values).contains(&PanelEdit::scalar(c, quality)));
         }
         assert!(apply_blur_quality(&mut values.blur_quality, &mut values.override_mask, PanelEdit::inherit(c)).unwrap());
-        assert_eq!(values.blur_quality, 2);
+        assert_eq!(values.blur_quality, 3);
         assert!(!global_settings_edits(&values).iter().any(|e| e.control == c));
-        assert_eq!(PanelValues::default().blur_quality, 2);
+        assert_eq!(values, PanelValues::default());
     }
 
     #[test]
@@ -494,11 +494,11 @@ mod tests {
         assert!(!preset.glass);
         assert_eq!(preset.override_mask, 0);
         assert_eq!(preset.glass_color, [0.18, 0.17, 0.155]);
-        assert_eq!(preset.glass_opacity, 0.64);
+        assert_eq!(preset.glass_opacity, global.glass_opacity);
         assert_eq!(preset.background_blur, 0.40);
-        assert_eq!(preset.reflection_strength, 0.14);
-        assert_eq!(preset.reflection_roughness, 0.18);
-        assert_eq!(preset.glass_brightness, 0.90);
+        assert_eq!(preset.reflection_strength, global.reflection_strength);
+        assert_eq!(preset.reflection_roughness, global.reflection_roughness);
+        assert_eq!(preset.glass_brightness, global.glass_brightness);
         assert_eq!(preset.glass_edge_width, global.glass_edge_width);
         assert!(overrides.entries().is_empty());
         for &(id, _) in UI_TARGETS {
@@ -619,20 +619,20 @@ mod tests {
     }
 
     #[test]
-    fn themed_global_snapshot_preserves_missing_zero_and_equal_values() {
+    fn sparse_global_snapshot_preserves_missing_zero_and_equal_values() {
         let overrides = UiOverrides::default();
         let unrelated = PanelValues { exposure: -1.0, ..PanelValues::default() };
         let preset = resolve_element_values(true, 0, &unrelated, &overrides);
         let saved = global_settings_edits(&unrelated);
         assert!(saved.contains(&PanelEdit::scalar(Control::Exposure, -1.0)));
-        assert!(saved.iter().all(|e| !e.control.has_theme_default()));
-        for (c, _) in Control::THEMED_GLASS {
+        assert!(saved.iter().all(|e| !e.control.has_sparse_default()));
+        for &c in appearance::persistent_controls().iter().filter(|c| c.has_sparse_default()) {
             for value in [0.0, 0.25, unrelated.get(c), preset.get(c)] {
                 let mut global = unrelated;
                 let edit = PanelEdit::scalar(c, value);
                 apply_global_appearance_edit(&mut global, edit).unwrap();
                 let saved = global_settings_edits(&global);
-                assert_eq!(saved.iter().copied().filter(|e| e.control.has_theme_default()).collect::<Vec<_>>(), [edit]);
+                assert_eq!(saved.iter().copied().filter(|e| e.control.has_sparse_default()).collect::<Vec<_>>(), [edit]);
                 let mut restored = PanelValues::default();
                 for e in saved.into_iter().filter(|e| appearance::supported(3001, e.control)) {
                     apply_global_appearance_edit(&mut restored, e).unwrap();
@@ -720,7 +720,7 @@ mod tests {
         overrides.set(lamp.id, Control::LightAttenuation, 0.0).unwrap();
         let old = LightGains::new(&global, &overrides);
         let old_lights = old.effective(&lights).unwrap();
-        let attenuation_only = LightGains::new(&PanelValues { light_attenuation: 3.0, ..Default::default() }, &overrides);
+        let attenuation_only = LightGains::new(&PanelValues { ui_brightness: 1.0, light_attenuation: 3.0, ..Default::default() }, &overrides);
         assert!(matches!(attenuation_only.effective(&lights).unwrap(), Cow::Borrowed(_)));
         let old_attenuation = old.attenuations(&lights);
         assert_eq!(old_attenuation, [3.0, 0.0]);
@@ -735,7 +735,7 @@ mod tests {
 
     #[test]
     fn lamp_gains_preserve_order_inheritance_and_raw_validation() {
-        let mut global = PanelValues::default();
+        let mut global = PanelValues { ui_brightness: 1.0, ..PanelValues::default() };
         let mut overrides = UiOverrides::default();
         let tab = UiLight::topbar_tab(80.0, [10.0, 20.0], [160.0, 120.0], 40.0).unwrap();
         let other = UiLight { id: 9_123, ..tab };

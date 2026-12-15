@@ -107,6 +107,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       if (!recovery?.discard) return // A dispatch already took ownership.
       delete old.modelRecovery
       appliedModes.delete(recovery.backendId)
+      yoloApprovedBackends.delete(recovery.backendId)
       await recovery.discard()
     }).catch(error => { console.warn('[oneiron] unused conversation backend cleanup unverified:', error) })
     discarded.add(cleanup)
@@ -541,7 +542,13 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
     async shutdownExternalMutations(): Promise<void> { await Promise.allSettled([...externalMutations.values(), ...discarded]) },
     /** Host-only selected identity; never metadata-create a client. */
     selectedTarget(): NativeConversationTarget | null { owner(); return selected ? { ...(selected.bound ?? selected.intent) } : null },
-    /** Model-only access to a verified allocation. It leaves the draft and other scopes unbound. */
+    /** Start owns the SDK identity until first Send binds the logical draft. */
+    preparedRuntime(target: NativeConversationTarget) {
+      owner()
+      const recovery = recoveryFor(selected, normalize(target))
+      if (recovery?.staged) return { target: recovery.target, backendId: recovery.backendId }
+    },
+    /** Model-only access also includes recovery after a missing-model failure. */
     modelTarget(target: NativeConversationTarget): NativeExistingConversationTarget | undefined {
       owner()
       const recovery = recoveryFor(selected, normalize(target))

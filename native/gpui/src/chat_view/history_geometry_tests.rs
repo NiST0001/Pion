@@ -745,20 +745,23 @@ fn preload_batches_take_nearest_unknown_rows_from_each_side() {
 
     let history = fixture((0..32).map(|i| row(i, false, None)).collect::<Vec<_>>().into());
     ms.sync(&history.rows, &history.merge_index);
-    // Four 114 px slots are visible, with four more in the band on each side.
+    // Four 114 px slots are visible, with three more screens on each side.
     let (top, height) = (ms.tops()[10], px(456.));
     assert!(ms.preload_candidates(top, px(0.), 10..10, true).is_empty());
     assert_eq!(ms.preload_candidates(top, height, 10..14, false), [14, 15]);
-    for expected in [[9, 14, 8, 15], [7, 16, 6, 17]] {
+    for expected in [[9, 14, 8, 15], [7, 16, 6, 17], [5, 18, 4, 19], [3, 20, 2, 21], [1, 22, 0, 23]] {
         let batch = ms.preload_candidates(top, height, 10..14, true);
         assert_eq!(batch, expected);
         for i in batch {
             ms.set_measured(i, px(96.));
         }
     }
+    assert_eq!(ms.preload_candidates(top, height, 10..14, true), [24, 25]);
+    for i in [24, 25] { ms.set_measured(i, px(96.)); }
     assert!(ms.preload_candidates(top, height, 10..14, true).is_empty());
 
-    // The 240 px floor still reaches two rows at either end of a 100 px viewport.
+    // A short viewport still gets the same nearest-first batch budget.
+    ms.invalidate_exact();
     let edge_height = px(100.);
     assert_eq!(ms.preload_candidates(px(0.), edge_height, 0..1, true), [1, 2]);
     let end_top = ms.extent() - edge_height;
@@ -767,21 +770,20 @@ fn preload_batches_take_nearest_unknown_rows_from_each_side() {
 
 #[test]
 fn preload_band_keeps_overlapping_long_rows_and_caps_tall_viewports() {
-    let history = fixture((0..36).map(|i| row(i, false, None)).collect::<Vec<_>>().into());
+    let history = fixture((0..60).map(|i| row(i, false, None)).collect::<Vec<_>>().into());
     let mut ms = HistoryMeasurements::default();
     ms.sync(&history.rows, &history.merge_index);
     ms.set_measured(4, px(1600.));
     ms.invalidate_exact(); // Keep the long height as a hint while requiring fresh layout.
-    for i in [5].into_iter().chain(10..13).chain(22..32) {
+    for i in [5].into_iter().chain(10..13).chain(22..53) {
         ms.set_measured(i, px(96.));
     }
 
     // Row 4 starts 1732 px above the viewport and overlaps both upper bands.
     let top = ms.tops()[6];
-    // The next unknown below is exactly 456 px from the normal viewport's bottom.
-    assert_eq!(ms.preload_candidates(top, px(456.), 6..10, true), [4, 13]);
-    // The tall viewport admits row 32 at 1140 px and leaves row 33 at 1254 px out.
-    assert_eq!(ms.preload_candidates(top, px(1824.), 6..22, true), [4, 32]);
+    assert_eq!(ms.preload_candidates(top, px(456.), 6..10, true), [4, 13, 14]);
+    // A tall viewport admits row 53 at 3534 px but not row 54 at 3648 px.
+    assert_eq!(ms.preload_candidates(top, px(1824.), 6..22, true), [4, 53, 3]);
 }
 
 #[test]
@@ -1108,6 +1110,71 @@ fn history_extension_preserves_the_painted_row_during_growth_and_reversal() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn measuring_a_distant_turn_keeps_the_reading_window_painted() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                let viewport = rect(0., 0., 600., 480.);
+                let clearance = px(120.);
+                let inset = px(91.);
+                let clip = history_reading_clip(viewport, viewport, inset, clearance);
+                for source in ["scroll", "delta", "refresh"] {
+                    let mut history = fixture((0..40).map(|i| BackendRow {
+                        text: if i == 0 { "Long question. ".repeat(240) } else { format!("Reply {i}") },
+                        ..row(i, i == 0, Some(i.to_string()))
+                    }).collect::<Vec<_>>().into());
+                    history.top_inset = inset;
+                    history.scroll.showed_rows.set(true);
+                    let mut ms = measured_window(&history, window, cx);
+                    let anchor = 10;
+                    let relative = px(-8.);
+                    {
+                        let mut state = history.viewport.borrow_mut();
+                        state.synthetic_layout = true;
+                        if source != "scroll" {
+                            ms.set_measured(anchor, history.measure_row(anchor, ms.width, window, cx));
+                            if source == "delta" {
+                                state.merge_placement = Some(MergePlacement { gesture: state.gesture,
+                                    rows: vec![(MergeRowKey::Message(anchor as u64), relative)] });
+                            } else {
+                                state.placement = Some(HistoryPlacement::Preserve {
+                                    entry_id: anchor.to_string(), relative_y: relative,
+                                });
+                            }
+                        }
+                    }
+                    let admitted = history.occupied_height(ms.extent(), clearance);
+                    let offset = point(px(0.), relative - ms.tops()[anchor]);
+                    *history.scroll.measurements.borrow_mut() = ms;
+                    history.scroll.handle.set_offset(offset);
+                    let elements = window.with_absolute_element_offset(offset, |window| {
+                        let snapped = window.pixel_snap_point(offset);
+                        let bounds = Bounds::new(snapped, size(viewport.size.width, admitted));
+                        history.prepaint_rows(bounds, snapped, viewport, viewport, clip, clearance, offset, window, cx)
+                    });
+                    let ms = history.scroll.measurements.borrow();
+                    assert!(ms.exact[0] && ms.heights[0] > viewport.size.height * 2.);
+                    let painted = HistoryRowsAt { measurements: &ms,
+                        origin: history.row_origin(window.pixel_snap_point(history.scroll.handle.offset())),
+                        width: ms.width, delta: Default::default() };
+                    let expected = (0..history.rows.len()).filter(|&i| history_row_intersects(painted.bounds(i), viewport)).count();
+                    assert_eq!(elements.len(), expected, "visible replies skipped on {source}");
+                    assert_eq!(painted.top(anchor) - clip.top(), relative, "reading position moved on {source}");
+                    assert!(!history.viewport.borrow().following);
+                    assert!(!ms.exact[1] && !ms.exact[39], "keep distant rows virtual");
+                }
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(Default::default(), |_, cx| cx.new(|_| Probe)).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
 }

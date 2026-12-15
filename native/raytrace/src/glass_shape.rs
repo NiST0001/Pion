@@ -3,7 +3,7 @@
 //! shape; its magnitude is not generally the Euclidean distance.
 
 pub const GLASS_CORNER_RADIUS: f32 = 0.070;
-pub const GLASS_EDGE_WIDTH: f32 = 0.005;
+pub const GLASS_EDGE_WIDTH: f32 = 0.004;
 
 fn outer_xy(point: [f32; 2], half: [f32; 3], corner: f32) -> f32 {
     let x = point[0].abs() - (half[0] - corner);

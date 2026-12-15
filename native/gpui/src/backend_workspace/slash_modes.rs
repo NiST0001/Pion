@@ -98,8 +98,7 @@ impl SlashModes {
 
 impl Workspace {
     fn slash_mode_ready(&self, selection: &Selection, origin: &Origin) -> bool {
-        self.chat.selection() == Some(selection) && selection.target.session_path.is_some()
-            && self.can_change_mode(selection)
+        self.chat.selection() == Some(selection) && self.can_change_mode(selection)
             && match origin {
                 Origin::Draft { .. } => true,
                 Origin::Status { mode } => self.chat.current_mode() == Some(*mode),
@@ -278,7 +277,8 @@ impl Workspace {
             return;
         }
         let snapshot = (!reply.error).then(|| ModeSnapshot::parse(&reply.payload)).flatten()
-            .filter(|mode| mode.active && mode.backend_id == intent.backend.0 && mode.conversation_mode().is_some());
+            .filter(|mode| mode.active && mode.backend_id == intent.backend.0
+                && (intent.selection.target.session_path.is_none() || mode.conversation_mode().is_some()));
         let Some(snapshot) = snapshot else {
             self.slash_modes.fail(intent, "模式请求失败或响应无效");
             return;
@@ -309,7 +309,7 @@ impl Workspace {
             _ => return,
         };
         let command = intent.command;
-        if snapshot.conversation_mode() != self.chat.current_mode() {
+        if intent.selection.target.session_path.is_some() && snapshot.conversation_mode() != self.chat.current_mode() {
             // A changed source retires the intent; it cannot authorize a write.
             self.chat.adopt_mode_snapshot(&snapshot);
             self.slash_modes.fail(intent, "模式来源已变化");

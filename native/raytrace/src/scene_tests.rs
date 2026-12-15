@@ -22,10 +22,10 @@ fn glass_only_reference_keeps_material_slots_even_when_disabled() {
     let main = *primitive(&scene, 3000);
     assert_eq!(main.data, [ROUNDED_BOX, 0, 0, 3000]);
     assert_eq!(main.a, [0.30, 0.02, GLASS_FRONT_Z - GLASS_FULL_THICKNESS * 0.5, 0.070]);
-    assert_eq!(main.b, [0.16, 0.12, GLASS_FULL_THICKNESS * 0.5, 0.005]);
+    assert_eq!(main.b, [0.16, 0.12, GLASS_FULL_THICKNESS * 0.5, GLASS_EDGE_WIDTH_DEFAULT]);
     let glass = scene.materials[0];
-    assert_eq!(glass.base, [0.94, 0.98, 1.0, 0.1]);
-    assert_eq!(glass.optical, [0.0, 1.0, 1.5, 0.4]);
+    assert_eq!(glass.base, [0.94, 0.98, 1.0, GLASS_ROUGHNESS_DEFAULT]);
+    assert_eq!(glass.optical, [0.0, 1.0, 1.5, GLASS_REFLECTANCE_DEFAULT]);
     assert_eq!(glass.absorption, [0.24, 0.09, 0.04, 0.0]);
     assert_eq!(glass.emission, [0.0; 4]);
     assert!(off.primitives.is_empty() && off.nodes.is_empty());
@@ -108,7 +108,7 @@ fn independent_ui_appearances_preserve_current_and_rest_geometry() {
     assert!(scene.set_pose(0.0, &offsets));
     let before = [primitive(&scene, 3000).a, scene.rest_primitives[0].a];
     assert_ne!(before[0], before[1]);
-    assert_eq!(scene.set_ui_appearance(3000, 0.02, 0.2, 0.4), Ok((true, true)));
+    assert_eq!(scene.set_ui_appearance(3000, 0.02, 0.2, GLASS_REFLECTANCE_DEFAULT), Ok((true, true)));
     assert_eq!(scene.set_ui_appearance(3002, 0.07, 0.3, 3.0), Ok((true, true)));
     assert_eq!(scene.set_ui_appearance(3002, 0.07, 0.3, 3.0), Ok((false, false)));
     assert_eq!([primitive(&scene, 3000).a, scene.rest_primitives[0].a], before);
@@ -270,6 +270,7 @@ fn glass_material_clamps_without_changing_geometry_or_other_lanes() {
     let before = scene.primitives[0];
     assert!(!scene.set_glass_reflectance(f32::NAN));
     assert!(!scene.set_glass_roughness(f32::INFINITY));
+    assert!(scene.set_glass_reflectance(1.0));
     assert!(scene.set_glass_reflectance(5.0));
     assert!(scene.set_glass_roughness(-1.0));
     assert!(!scene.set_glass_reflectance(5.0));

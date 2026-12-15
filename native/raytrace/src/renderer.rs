@@ -1735,7 +1735,7 @@ mod tests {
         render(&mut r, false);
         assert_eq!(r.last_optical_passes, [true; 3]);
         assert!(!r.needs_frame(false));
-        for (control, value) in [(Exposure, 1.0), (Sharpen, 0.0), (AaStrength, 0.5),
+        for (control, value) in [(Exposure, 1.0), (Sharpen, 2.0), (AntiAlias, 1.0), (AaStrength, 0.5),
             (AaThreshold, 0.125), (AaRadius, 1.5), (GlassRed, 0.25), (Opacity, 0.5)] {
             let edit = PanelEdit::scalar(control, value);
             r.apply_panel_edit(edit).unwrap();
@@ -1781,7 +1781,7 @@ mod tests {
         assert_eq!(r.last_optical_passes, [true; 3]);
 
         for (control, value) in [(GlassReflections, 0.0), (UiLights, 0.0),
-            (UiLights, 1.0), (GlassReflections, 1.0), (BlurQuality, 3.0), (BlurQuality, 2.0)] {
+            (UiLights, 1.0), (GlassReflections, 1.0), (BlurQuality, 2.0), (BlurQuality, 3.0)] {
             r.apply_panel_edit(PanelEdit::scalar(control, value)).unwrap();
             render(&mut r, false);
             assert_eq!(r.last_optical_passes, [false, false, true], "{}", control.key());
@@ -1859,12 +1859,13 @@ mod tests {
     #[test]
     fn active_display_defaults() {
         let defaults = crate::panel::PanelValues::default();
-        assert_eq!(defaults.reflection_strength, 0.4);
-        assert_eq!(defaults.reflection_roughness, 0.1);
-        assert_eq!(defaults.background_blur, 0.0);
-        assert_eq!(defaults.glass_opacity, 0.0);
-        assert_eq!(defaults.sharpen, 2.0);
+        let options = RenderOptions::default();
+        assert_eq!(defaults.ui_lights, options.ui_lights);
+        assert_eq!(defaults.glass_reflections, options.glass_reflections);
+        assert_eq!(defaults.anti_alias, AntiAliasing::default().enabled);
         assert_eq!(defaults.glass_edge_width, crate::scene::GLASS_EDGE_WIDTH_DEFAULT);
+        assert_eq!(defaults.reflection_strength, crate::scene::GLASS_REFLECTANCE_DEFAULT);
+        assert_eq!(defaults.reflection_roughness, crate::scene::GLASS_ROUGHNESS_DEFAULT);
     }
 
     #[test]

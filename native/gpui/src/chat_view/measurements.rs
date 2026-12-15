@@ -147,13 +147,13 @@ impl HistoryMeasurements {
         if !self.exact[*span.start()] { return Some(*span.start()); }
         self.gaps.range(span).next().copied()
     }
-    /// One viewport on either side, prepared nearest-first in small batches.
+    /// Three viewports on either side, prepared nearest-first in small batches.
     /// The real visible range remains the only prepaint/reveal admission gate.
     fn preload_candidates(&mut self, top: Pixels, height: Pixels, visible: std::ops::Range<usize>,
         above: bool,
     ) -> Vec<usize> {
         if self.heights.is_empty() || height <= px(0.) { return Vec::new(); }
-        let margin = height.clamp(px(240.), px(1200.));
+        let margin = height.clamp(px(240.), px(1200.)) * 3.;
         let first = self.index_at((top - margin).max(px(0.)));
         let end = self.tops().partition_point(|y| *y < top + height + margin);
         let mut before = (first..visible.start.min(end)).rev().filter(|&i| above && !self.exact[i]);
@@ -442,6 +442,7 @@ impl BackendHistoryRows {
             if settled { window.request_animation_frame(); }
         }
         let settled = settled && !restoring_preload_range;
+        let range = if settled { max } else { history_scroll_max(window.pixel_snap(occupied), viewport.size.height) };
         if current {
             // A dirty layout withholds receipts, not physical input. A wheel
             // up must still be able to interrupt the tail during a live burst.
@@ -458,7 +459,7 @@ impl BackendHistoryRows {
             // receipts. The tail row must have been measured in this pass.
             state.measuring_tail_max = (state.latest_page && !settled && !restoring_preload_range
                 && elements.last().is_some_and(|(i, _)| *i + 1 == self.rows.len()))
-                .then(|| history_scroll_max(window.pixel_snap(occupied), viewport.size.height));
+                .then_some(range);
             if !state.latest_page { state.pending_bottom_input = None; }
             state.following &= latest;
             if state.settle_bottom_input(old_offset.y, max) { self.scroll.smooth.cancel(); }
@@ -472,7 +473,7 @@ impl BackendHistoryRows {
             // Layout has already selected the rows around this SDK anchor.
             // Move their paint origin in the same frame, even if another row
             // changed height and the parent will accept the new extent later.
-            if visible && let Some(y) = self.preserved_origin(state.placement.as_ref(), layouts, viewport, old_offset, max, window) {
+            if paint_visible && let Some(y) = self.preserved_origin(state.placement.as_ref(), layouts, viewport, old_offset, range, window) {
                 offset.y = y;
                 state.placement = None;
             }
@@ -560,7 +561,6 @@ impl BackendHistoryRows {
             if paint_visible && let Some(anchor) = layouts.reflow {
                 // Align prepaint, hit boxes and the next physical scroll in this
                 // frame. Reading receipts still wait for the parent to settle.
-                let range = if settled { max } else { history_scroll_max(window.pixel_snap(occupied), viewport.size.height) };
                 offset.y = match anchor {
                     ReflowAnchor::Tail => -range,
                     ReflowAnchor::Row(i, relative) => Self::placement_y(layouts.bounds(i, window),
@@ -809,6 +809,7 @@ impl BackendHistoryRows {
         let admitted = (device_height.floor()..=device_height.ceil()).contains(&actual);
         let mut jump_step = None;
         let mut layout_height = viewport.size.height;
+        let mut preserve_pivot = None;
         if let Some(i) = target.filter(|_| !seek) {
             let relative = match placement {
                 Some(HistoryPlacement::Keyword { relative_y, .. }) => relative_y.unwrap_or(px(30.)),
@@ -823,6 +824,11 @@ impl BackendHistoryRows {
                     reading_clip.top() - viewport.top() + px((0.38 * f32::from(reading_clip.size.height)).min(260.)),
                 _ => reference - viewport.top(),
             };
+            // Page extensions can anchor either edge. Start at that row if
+            // still in view, never walk from a seam already scrolled away.
+            if matches!(placement, Some(HistoryPlacement::Preserve { .. }))
+                && relative + reference < layout_height && relative + reference + measurements.heights[i] > px(0.)
+            { preserve_pivot = Some(i); }
             // Animate only a measured path in the current window. A cold
             // target keeps its original direct layout/placement, without
             // animating over estimated rows or materializing the whole span.
@@ -870,7 +876,7 @@ impl BackendHistoryRows {
         // A refreshed row above the tail can grow by several screens without
         // a resize. Keep the last message in the layout and align it this frame.
         let follow_tail = state.following && tail;
-        let mut reflow = if (resized || follow_tail) && free && can_measure && self.ready && !self.rows.is_empty() {
+        let mut reflow = if (resized || follow_tail || merge_anchor.is_some()) && free && can_measure && self.ready && !self.rows.is_empty() {
             if follow_tail {
                 Some(ReflowAnchor::Tail)
             } else if let Some((i, y)) = merge_anchor {
@@ -909,11 +915,10 @@ impl BackendHistoryRows {
             .or_else(|| (!tail).then(|| self.merge_index.users_before(read_start + 1).last().copied()).flatten());
         let necessary = anchor_start.map(|anchor|
             anchor.min(read_start).min(restore_relay.unwrap_or(read_start))..=anchor.max(read_start).max(restore_relay.unwrap_or(read_start)));
-        let stable_start = measurements.exact.get(read_start) == Some(&true)
-            || (read_start == previous_start && previous_measured);
-        let compensate = compensate && stable_start && reflow.is_none();
-        // Keep the old top while measuring; the cache can be rebuilt in place.
-        let old_top = measurements.tops().get(read_start).copied();
+        // Lay out the reading edge first, even on first exposure. Measuring
+        // the topbar strip or an earlier turn can move this whole slice.
+        let compensate = compensate && reflow.is_none() && reading_clip.size.height > px(0.);
+        let old_top = measurements.tops.get(read_start).copied();
         let mut elements = Vec::new();
         let mut jump_reflow = false;
         if can_measure {
@@ -922,7 +927,8 @@ impl BackendHistoryRows {
                 // Start on the reply so an extra line still covers the old
                 // upper edge while follow_growth eases in the new height.
                 Some(ReflowAnchor::Tail) => self.rows.len() - 1,
-                None => start,
+                None if compensate => read_start,
+                None => preserve_pivot.unwrap_or(start),
             };
             elements = self.layout_row_window(pivot, paint_top, layout_height, clearance, width, measurements, window, cx);
             jump_reflow = jump_step.is_some() && measurements.extent() != before;
@@ -940,9 +946,8 @@ impl BackendHistoryRows {
         }
         let necessary_pending = necessary.is_some_and(|necessary| measurements.next_gap(necessary).is_some());
         let after = measurements.extent();
-        let tops = &measurements.tops;
-        if compensate && let (Some(old), Some(&new), Some(row)) = (old_top, tops.get(read_start), self.rows.get(read_start))
-            && old != new && let Some(key) = row.merge_key()
+        if compensate && let Some(old) = old_top && measurements.tops[read_start] != old
+            && measurements.exact[read_start] && let Some(key) = self.rows[read_start].merge_key()
             && self.merge_index.unique(key) == Some(read_start)
         {
             // A gap above the reader can finish measuring just after the drag.
@@ -952,8 +957,10 @@ impl BackendHistoryRows {
             let mut state = self.viewport.borrow_mut();
             state.merge_placement = Some(MergePlacement { gesture: state.gesture, rows: vec![(key, relative)] });
         }
-        let layouts = HistoryLayouts { measurements, origin, width, snapped_offset, jump_step, reflow };
         let settled = !seek_waiting && !jump_reflow && after == before && admitted;
+        // Once the parent agrees, merge_offset can try all shared witnesses.
+        if settled && merge_anchor.is_some() && !resized { reflow = None; }
+        let layouts = HistoryLayouts { measurements, origin, width, snapped_offset, jump_step, reflow };
         // GPUI ignores refresh() during prepaint. Let the parent adopt the
         // new extent even with no wheel, token or animation to wake the view.
         if (!settled || necessary_pending) && can_measure { window.request_animation_frame(); }
@@ -1311,7 +1318,7 @@ mod tests {
         assert!(!layout.contains("let start = target.unwrap_or_else"));
         assert!(layout.contains("measurements.next_gap(necessary)"));
         assert!(layout.contains("if (!settled || necessary_pending) && can_measure { window.request_animation_frame(); }"));
-        assert!(layout.contains("start == previous_start && previous_measured"));
+        assert!(layout.contains("None if compensate => read_start"));
         assert!(!layout.contains("preload_candidates("));
         let preload = prepaint.split("for i in measurements.preload_candidates").nth(1).unwrap()
             .split("fn measure_row").next().unwrap();

@@ -739,8 +739,10 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
         readPolicy: (cwd, guard) => bridge.readNativeToolPermissionPolicy(cwd, guard),
         captureModeControl: context => {
           const target = context.target
-          const lease = target ? bridge.captureNativeModeControl(target, context.assertCurrent) : null
-          if (!lease || !target) return null
+          if (!target) return null
+          const draft = target.sessionPath === null ? conversation.preparedRuntime(target) : undefined
+          const lease = bridge.captureNativeModeControl(draft?.target ?? target, context.assertCurrent, draft?.backendId)
+          if (!lease) return null
           const mutate = (kind: 'plan' | 'yolo', enabled: boolean) => conversation.withExternalMutation(target, async laneGuard => {
             const guard = () => { context.assertCurrent(); laneGuard(); lease.assertCurrent() }
             guard()
@@ -754,8 +756,14 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
             guard()
             if (kind === 'plan') conversation.recordBackendMode(backendId, enabled ? 'plan' : 'build')
             else conversation.setBackendYoloApproval(backendId, enabled)
-          })
-          return { ...lease, setPlan: enabled => mutate('plan', enabled), setYolo: enabled => mutate('yolo', enabled) }
+          }, draft?.backendId)
+          // First Send and disposal share the staged backend with this switch.
+          // On an established session the original live control stays independent.
+          const setSubagents = lease.setSubagents
+          return { ...lease, setPlan: enabled => mutate('plan', enabled), setYolo: enabled => mutate('yolo', enabled),
+            setSubagents: draft && setSubagents
+              ? enabled => conversation.withExternalMutation(target, () => setSubagents(enabled), draft.backendId)
+              : setSubagents }
         } }),
       createNativeP4TasksDomain({
         rowHistoryAllowed: target => bridge.getProjectTrust(target.cwd).decision === 'trusted',

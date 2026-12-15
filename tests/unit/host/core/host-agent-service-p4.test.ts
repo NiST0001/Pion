@@ -134,6 +134,8 @@ async function openModelRuntime(kind: 'saved' | 'prepared') {
   const select = (scope: NativeConversationTarget = target, viewEpoch = 1) => request('conversation.select', { target: scope, viewEpoch })
   const models = (operation: string, args: object = {}, scope: NativeConversationTarget = target) =>
     request('business.request', { domain: 'models', operation, target: scope, args, intentRevision: ++intentRevision })
+  const modes = (operation: string, args: object = {}, scope: NativeConversationTarget = target) =>
+    request('business.request', { domain: 'capabilities', operation, target: scope, args, intentRevision: ++intentRevision })
   const send = () => request('conversation.send', { target, message: 'offline fixture', mode: 'build', kind: 'send' })
   const abort = () => request('conversation.abort', { target })
   const modelArgs = { backendId: live.backendId, ...selected }
@@ -143,10 +145,61 @@ async function openModelRuntime(kind: 'saved' | 'prepared') {
     await expect(select()).resolves.toMatchObject({ phase: 'accepted', target })
     const prepare = kind === 'prepared' ? request('conversation.start', { target, mode: 'build' }) : request('conversation.resume', { target })
     await expect(prepare).resolves.toMatchObject({ phase: 'accepted', info: { liveState: { backendId: live.backendId } } })
-    return { actual, target, client, backend, state, sdkStart, sdkAbort, selected, modelArgs, thinkingArgs, models,
+    return { actual, target, client, backend, state, sdkStart, sdkAbort, selected, modelArgs, thinkingArgs, models, modes, bridge: bridge!,
       send, sendEntered, sendReceipt, abort, abortEntered, abortReceipt, select, close }
   } catch (error) { await close(); throw error }
 }
+
+async function prepareSwitches(h: Awaited<ReturnType<typeof openModelRuntime>>) {
+  Object.assign(h.bridge, { activeKey: h.backend.key, activeCwd: h.actual.cwd, activeSessionPath: h.actual.sessionPath })
+  const prompt = vi.fn(async () => 'handled')
+  Object.assign(h.client, { prompt, getCommands: async () => [{ name: 'pion-subagents', source: 'extension',
+    sourceInfo: { path: '<inline:pion-subagents>', source: 'inline', scope: 'temporary', origin: 'top-level' } }] })
+  vi.mocked(AgentBridge.prototype.setYoloMode).mockRestore()
+  await h.bridge['toSessionInfo'](h.backend)
+  return prompt
+}
+
+it('uses the prepared draft backend for both switches and keeps YOLO on through first Send', async () => {
+  const h = await openModelRuntime('prepared')
+  const expectedBackendId = h.modelArgs.backendId
+  try {
+    const prompt = await prepareSwitches(h)
+    const initial = { backendId: expectedBackendId, active: true, yolo: false, subagents: false }
+    await expect(h.modes('mode.get')).resolves.toMatchObject({ target: h.target, payload: initial })
+    await expect(h.modes('plan.set', { expectedBackendId, enabled: true })).resolves.toMatchObject({ payload: { supported: false } })
+    await expect(h.modes('yolo.set', { expectedBackendId: 'old', enabled: true, confirmed: true })).rejects.toThrow('backend-mismatch')
+    await expect(h.modes('yolo.set', { expectedBackendId, enabled: true, confirmed: true }))
+      .resolves.toMatchObject({ target: h.target, payload: { ...initial, yolo: true } })
+    await expect(h.modes('subagents.set', { expectedBackendId, enabled: true }))
+      .resolves.toMatchObject({ target: h.target, payload: { ...initial, yolo: true, subagents: true } })
+    expect(prompt).toHaveBeenCalledExactlyOnceWith('/pion-subagents on')
+    h.sendReceipt.resolve()
+    await expect(h.send()).resolves.toMatchObject({ phase: 'accepted', target: h.actual })
+    await expect(h.modes('mode.get', {}, h.actual)).resolves.toMatchObject({ payload: { ...initial, yolo: true, subagents: true } })
+    expect(h.sdkStart).not.toHaveBeenCalled()
+  } finally { await h.close() }
+})
+
+it('holds the draft during a switch and retires the command on a new unsent selection', async () => {
+  const h = await openModelRuntime('prepared')
+  const entered = deferred<void>(), release = deferred<void>()
+  try {
+    const prompt = await prepareSwitches(h)
+    h.client.getState.mockImplementationOnce(async () => { entered.resolve(); await release.promise; return h.state })
+    const writing = h.modes('subagents.set', { expectedBackendId: h.modelArgs.backendId, enabled: true })
+    await waitForPort(entered.promise, writing)
+    await expect(h.send()).resolves.toMatchObject({ phase: 'not-sent', errorCode: 'operation-pending' })
+    const next = { ...h.target, selectionRevision: 2 }
+    await expect(h.select(next)).resolves.toMatchObject({ phase: 'accepted', target: next })
+    await expect(h.modes('mode.get', {}, next)).resolves.toMatchObject({ payload: { supported: false } })
+    expect(h.bridge['backendPool'].get(h.backend.key)).toBe(h.backend)
+    release.resolve()
+    await expect(writing).rejects.toThrow(/retired|stale-selection/)
+    expect(prompt).not.toHaveBeenCalled()
+    expect(h.sdkStart).not.toHaveBeenCalled()
+  } finally { release.resolve(); await h.close() }
+})
 
 it('composes a saved model setter with actual pending Send and Stop, and permits explicit retry after SDK rejection', async () => {
   const h = await openModelRuntime('saved')

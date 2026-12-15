@@ -27,6 +27,7 @@ fn setup(r: &mut Renderer) {
     for (control, value) in [
         (Control::Glass, 1.), (Control::GlassBrightness, 1.),
         (Control::Opacity, 0.), (Control::ReflectionStrength, 0.),
+        (Control::UiBrightness, 1.), (Control::ReflectionExposure, 0.), (Control::ReflectionAttenuation, 0.),
         (Control::BackgroundBlur, 0.), (Control::GlassDispersion, 0.),
         (Control::AntiAlias, 0.), (Control::Sharpen, 0.), (Control::Exposure, 0.),
         (Control::EdgeWidth, 0.07),

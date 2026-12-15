@@ -63,7 +63,7 @@ mod tests {
         let range = Control::GLASS_DISPERSION_RANGE;
         assert_eq!(dispersion_ior_delta(*range.start()).to_bits(), 0);
         assert_eq!(dispersion_ior_delta(*range.end()), 0.020);
-        assert_eq!(2.0 * dispersion_ior_delta(PanelValues::default().glass_dispersion), 0.020);
+        assert_eq!(2.0 * dispersion_ior_delta(PanelValues::default().glass_dispersion), 0.040);
     }
 
     #[test]
@@ -86,7 +86,7 @@ mod tests {
         style.set_light_spans(spans);
         assert_eq!(style.indices, [17, u32::MAX, 3, 0.01_f32.to_bits()]);
         assert_eq!(style.light_span_bounds, spans.bounds);
-        assert_eq!(style.appearances[0].optical, [0.4, 0.1, 0.0, 1.0]);
+        assert_eq!(style.appearances[0].optical, [GLASS_REFLECTANCE_DEFAULT, GLASS_ROUGHNESS_DEFAULT, 0.0, 1.0]);
         style.appearances[2].extra[0] = 2.0;
         assert_eq!(style.appearances[3].extra, [1.0, 1.0, 0.0, 0.0]);
         assert_eq!(style.emission_color, [1.0; 4]);

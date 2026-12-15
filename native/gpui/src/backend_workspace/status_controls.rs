@@ -78,7 +78,7 @@ impl Workspace {
                     switch_target(request.subagents, self.chat.status_subagents())
                 } else { switch_target(request.yolo, self.chat.current_yolo()) };
                 let Some(enabled) = target else { return; };
-                if !self.can_change_mode(&selection) || selection.target.session_path.is_none()
+                if !self.can_change_mode(&selection)
                     || content.update(cx, |view, cx| view.navigation_blocked(window, cx, true)) { return; }
                 self.retire_other_command_display();
                 self.retire_inline_references(cx);

@@ -79,7 +79,8 @@ export function createNativeP4CapabilitiesDomain(ports: NativeP4CapabilitiesPort
           case 'subagents.set':
           case 'yolo.set':
           case 'plan.set': {
-            const lease = ports.captureModeControl?.(ctx)
+            // Draft Plan is a local choice applied by first Send.
+            const lease = operation === 'plan.set' && !target?.sessionPath ? null : ports.captureModeControl?.(ctx)
             if (!lease) return { supported: false, reason: 'existing-backend-unavailable', operation }
             const mutationArgs = operation === 'mode.get' ? undefined : args as NativeP4ModeMutationArgs
             const readCurrent = () => {

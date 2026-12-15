@@ -407,9 +407,9 @@ fn history_edge_prefetch_distance_keeps_true_bottom_separate() {
     let mut input = HistoryEdgeInput { selection: 1, edge: HistoryEdge::Top, scope: 1,
         direction_generation: 1, anchor: Some(("message".into(), px(-26.))),
         viewport: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(800.), px(700.))),
-        offset: gpui::point(px(0.), px(-950.)), max_y: px(3000.) };
+        offset: gpui::point(px(0.), px(-2100.)), max_y: px(3000.) };
     assert!(input.prefetch_only());
-    input.offset.y = px(-680.);
+    input.offset.y = px(-1390.);
     assert!(!input.prefetch_only(), "extend before the user hits the upper boundary");
     assert!(!history_edge_at(input.offset.y, input.max_y, input.edge));
     input.edge = HistoryEdge::Bottom;

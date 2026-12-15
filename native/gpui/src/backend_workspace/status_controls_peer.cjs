@@ -46,7 +46,7 @@ function request(frame) {
       const sessionFile = `${scope.cwd}/fixture.jsonl`;
       return reply(frame, { phase: 'accepted', target: scope,
         info: { sessionFile, sessionId: 'fixture', messageCount: 0, pendingMessageCount: 0,
-          isStreaming: false, isCompacting: false, liveState: { cwd: scope.cwd, sessionPath: sessionFile, backendId: 'backend-a' } } });
+          isStreaming: false, isCompacting: false, liveState: { cwd: scope.cwd, sessionPath: sessionFile, backendId: 'backend-a', revision: 0 } } });
     }
     case 'business.request': {
       assert(!held);

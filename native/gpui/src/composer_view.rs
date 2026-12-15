@@ -2361,17 +2361,24 @@ impl MainView {
         let mut request_lift = 0.;
         let requests = interactions.map(|(panel, id)| {
             let popup = clearance.is_some();
-            let mut scroll = div().id(id.clone()).w_full().min_w_0().max_h_full().overflow_y_scroll().occlude()
+            let mut scroll = div().id(id.clone()).w_full().min_w_0().overflow_x_hidden().overflow_y_scroll().occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation());
             if popup && !cx.reduce_motion() {
                 (scroll, request_lift) = crate::p4_models::panel_style::feedback(scroll, id,
                     panel.read(cx).input_generation(), true, crate::theme::NativePalette::default(), window, cx);
                 scroll = scroll.on_mouse_move(|_, window, _| window.refresh());
             }
-            div().relative().w_full().max_w(px(oneiron::REQUEST_WIDTH)).min_w_0().max_h_full()
-                .when(!popup && !self.forced_colors, |d| d.child(crate::controls::content_glass::surface(
-                    crate::controls::content_glass::SurfaceLevel::Raised, 18.)))
-                .child(scroll.child(panel)).into_any_element()
+            // Apply the height budget to the scroller itself. A percentage inside
+            // an auto-height plate would let the hit area grow past the glass.
+            let scroll = scroll.child(panel);
+            if popup {
+                scroll.max_h_full().into_any_element()
+            } else {
+                div().relative().w_full().max_w(px(oneiron::REQUEST_WIDTH)).min_w_0().flex_none()
+                    .when(!self.forced_colors, |d| d.child(crate::controls::content_glass::surface(
+                        crate::controls::content_glass::SurfaceLevel::Raised, 18.)))
+                    .child(scroll.max_h(px((content_height * 0.5).min(460.)))).into_any_element()
+            }
         });
         if let Some(clearance) = clearance {
             column = column.child(oneiron::FloatingConversation {
@@ -2384,12 +2391,7 @@ impl MainView {
                 clearance,
             });
         } else {
-            column = column.children(transcript).children(navigation);
-            if let Some(requests) = requests {
-                column = column.child(div().w_full().max_w(px(oneiron::REQUEST_WIDTH)).min_w_0()
-                    .max_h(px((content_height * 0.5).min(460.))).flex_none().child(requests));
-            }
-            column = column.child(composer);
+            column = column.children(transcript).children(navigation).children(requests).child(composer);
         }
         frame.finish(content.pb(px(bottom)).child(column), self.chat_frame.clone())
     }

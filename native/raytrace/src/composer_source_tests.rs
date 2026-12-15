@@ -949,7 +949,7 @@ fn transcript_raised_keeps_optical_donor_under_live_composer_owner() {
     r.set_svg_dot_background(1, 1, &[115, 153, 180, 255], DotAnimation::Dawn).unwrap();
     r.set_oneiron_ui(true).unwrap();
     r.set_glass_surface(surface(28.5, 25.5, 40.0, 30.0, 10.0)).unwrap();
-    for (control,value) in [(Control::GlassBrightness,0.65),(Control::Opacity,0.),
+    for (control,value) in [(Control::UiBrightness,1.),(Control::GlassBrightness,0.65),(Control::Opacity,0.),
         (Control::BackgroundBlur,0.),(Control::GlassDispersion,0.)] {
         r.apply_panel_edit(PanelEdit::scalar(control,value)).unwrap();
     }

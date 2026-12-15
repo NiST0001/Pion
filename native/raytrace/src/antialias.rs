@@ -10,7 +10,7 @@ pub struct AntiAliasing {
 impl Default for AntiAliasing {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             strength: 0.75,
             threshold: 0.0625,
             radius: 1.0,
@@ -87,6 +87,8 @@ mod tests {
     #[test]
     fn toggling_display_aa_preserves_tuning() {
         let mut aa = AntiAliasing::default();
+        assert_eq!(aa.uniform(), [0.0, 0.0625, 1.0, 0.0]);
+        assert!(aa.set_enabled(true));
         assert_eq!(aa.uniform(), [0.75, 0.0625, 1.0, 1.0]);
         assert!(aa.set_enabled(false));
         assert!(!aa.set_enabled(false));

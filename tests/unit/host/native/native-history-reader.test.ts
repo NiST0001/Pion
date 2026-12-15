@@ -165,6 +165,17 @@ describe('NativeHistoryReader ordinary Node source', () => {
     const missing = requireHistoryPage(await reader.page({ ...refresh, tailFromEntryId: 'other-branch' }, () => {}))
     expect(missing.page.start).toBe(rows.length - params.limit)
 
+    // In manual reading, the two replies share one screen. Keep the second
+    // one across the tool run, without pulling in the rest of the branch.
+    const done = entry('done', 'result40', 'assistant', 'Done')
+    branch = [...rows, done, entry('next', 'done')] as unknown as NativeHistorySourceSnapshot['branch']
+    const manual = { ...params, anchorEntryId: 'reply', throughEntryId: 'done' }
+    const reading = requireHistoryPage(await reader.page(manual, () => {}))
+    expect([reading.page.start, reading.page.end]).toEqual([1, 85])
+    expect(reading.page.entries.at(-1)?.id).toBe('done')
+    const moved = requireHistoryPage(await reader.page({ ...manual, throughEntryId: 'other-branch' }, () => {}))
+    expect([moved.page.start, moved.page.end]).toEqual([1, 81])
+
     // A single large message can also displace the visible row before the count limit.
     branch = [rows[0], entry('large', 'question', 'assistant', 'x'.repeat(NATIVE_HISTORY_RESPONSE_BYTES + 1))] as unknown as NativeHistorySourceSnapshot['branch']
     const large = requireHistoryPage(await reader.page(refresh, () => {}))

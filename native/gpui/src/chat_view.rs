@@ -532,10 +532,10 @@ impl EdgeLatch {
     }
 }
 
-// Commit while the user still has a screen of measured content to scroll.
+// Commit while the user still has two screens of measured content to scroll.
 // A window without a visible SDK seam can only advance at the boundary.
 fn extension_distance(height: Pixels, anchored: bool) -> Pixels {
-    if anchored { height.max(px(96.)) } else { px(96.) }
+    if anchored { (height * 2.).max(px(96.)) } else { px(96.) }
 }
 
 fn history_edge_near(offset_y: Pixels, max_y: Pixels, edge: HistoryEdge, distance: Pixels) -> bool {

@@ -201,7 +201,20 @@ impl Pending {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrustStatus { Unavailable, Untrusted, Trusted }
 
-struct LiveSource { backend: String, revision: u64, lifecycle: Option<bool>, active: bool }
+struct LiveSource {
+    backend: String,
+    revision: u64,
+    lifecycle: Option<bool>,
+    active: bool,
+    compacting_since: Option<std::time::Instant>,
+}
+
+impl LiveSource {
+    fn set_compacting(&mut self, compacting: bool) {
+        if compacting { self.compacting_since.get_or_insert_with(std::time::Instant::now); }
+        else { self.compacting_since = None; }
+    }
+}
 
 struct PlanMutation { scope: Selection, backend: String, params: Value, retired: bool }
 
@@ -508,19 +521,24 @@ impl BackendChat {
     }
     pub(crate) fn slash_mode_backend(&self) -> Option<(&str, u64)> {
         if !self.selected_on_host() { return None; }
+        if self.session_path().is_none() { return self.prepared_mode_backend(); }
         let source = self.live.as_ref()?;
         Some((source.backend.as_str(), source.revision))
     }
     pub(crate) fn current_yolo(&self) -> Option<bool> {
-        if !self.selected_on_host() || self.session_path().is_none() || self.verified_runtime_mode().is_none() { return None; }
-        self.runtime_yolo
+        self.current_mode()?;
+        self.status_yolo()
     }
     /// Draft intent is local; established sessions require a verified runtime mode.
     pub fn current_mode(&self) -> Option<ConversationMode> {
-        let scope = self.selection()?;
-        if scope.target.session_path.is_some() {
+        if self.session_path().is_some() {
             return if self.selected_on_host() { self.verified_runtime_mode() } else { None };
         }
+        if self.mode_change_pending() { return None; }
+        self.draft_mode()
+    }
+    fn draft_mode(&self) -> Option<ConversationMode> {
+        let scope = self.selection()?;
         if !self.active || !self.interactive || self.closing || scope.revision != self.revision
             || self.drafts.get(&scope.route) != Some(&scope.target) { return None; }
         self.draft_modes.get(&scope.route).copied()
@@ -1374,18 +1392,22 @@ impl BackendChat {
         let params = &request.params;
         if request.method != Method::BusinessRequest || params["domain"] != "capabilities"
             || !matches!(params["operation"].as_str(), Some("plan.set" | "yolo.set" | "subagents.set")) { return false; }
-        let Some(scope) = self.selected.as_ref().filter(|s| s.target.session_path.is_some()
-            && params["target"] == s.target.wire(s.revision)) else { return false; };
         let Some(backend) = params["args"]["expectedBackendId"].as_str().filter(|id| !id.is_empty()) else { return false; };
+        let Some(scope) = self.selected.as_ref().filter(|s| params["target"] == s.target.wire(s.revision)
+            && (s.target.session_path.is_some() || self.prepared_backend_id() == Some(backend))) else { return false; };
         self.workbench_plan.insert(request.ticket, PlanMutation { scope: scope.clone(), backend: backend.into(), params: params.clone(), retired: false });
         true
     }
     fn owns_plan_mutation(&self, flight: &PlanMutation) -> bool {
         !flight.retired && self.selected.as_ref() == Some(&flight.scope)
-            && self.live.as_ref().is_none_or(|source| source.backend == flight.backend)
+            && if flight.scope.target.session_path.is_none() { self.prepared_backend_id() == Some(&flight.backend) }
+                else { self.live.as_ref().is_none_or(|source| source.backend == flight.backend) }
+    }
+    fn mode_change_pending(&self) -> bool {
+        self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight))
     }
     fn verified_runtime_mode(&self) -> Option<ConversationMode> {
-        if self.workbench_plan.values().any(|flight| self.owns_plan_mutation(flight)) { return None; }
+        if self.mode_change_pending() { return None; }
         self.runtime_mode
     }
     fn finish_workbench_plan(&mut self, response: &Response) -> Option<BackendEvent> {
@@ -1437,9 +1459,9 @@ impl BackendChat {
             selection: scope.revision, target: scope.target, draft });
         debug_assert!(admitted);
         self.sending_route = Some(scope.route);
-        // Even a not-sent receipt can follow runtime preparation or a mode
-        // setter. Retire all pre-invocation idle and mode samples immediately.
-        self.invalidate_idle();
+        // A prepared draft keeps its switches if first Send is rejected.
+        // Bound sessions resample idle and mode after the invocation.
+        if self.session_path().is_some() { self.invalidate_idle(); }
         self.state_ticket = None;
         Ok(ticket)
     }
@@ -2089,15 +2111,20 @@ impl BackendChat {
             if !self.waiting_send() { self.request_status_sample(); }
             return true;
         }
-        // Runtime compaction start/end and SDK boundary append packets are
-        // invalidation hints only. The scoped settled page read owns the actual
-        // marker, physical order and SDK ID, including when the RPC fails.
+        // Start/end drive the meter only. The settled page read still owns
+        // the actual marker, physical order and SDK ID.
         let compaction_append = event_type == Some("entry_appended")
             && value["entry"]["type"].as_str() == Some("compaction");
         // Compaction/queue changes keep the pinned mode; Bridge.send owns
         // steering versus queueing through those transitions.
         if compaction_append || matches!(event_type, Some("compaction_start" | "compaction_end" | "queue_update")) {
-            if self.live.as_ref().is_some_and(|old| source.revision < old.revision) { return false; }
+            let old = self.live.as_mut().unwrap();
+            if source.revision < old.revision { return false; }
+            if matches!(event_type, Some("compaction_start" | "compaction_end")) {
+                old.revision = source.revision;
+                old.lifecycle = None;
+                old.set_compacting(event_type == Some("compaction_start"));
+            }
             self.idle_confirmed = false;
             self.mark_runtime_changed();
             if event_type != Some("queue_update") { self.turn_history_refresh = TurnHistoryRefresh::Needed; }
@@ -2118,7 +2145,9 @@ impl BackendChat {
             {
                 self.last_reply_at = Some(std::time::Instant::now());
             }
-            source.active = self.live.as_ref().is_some_and(|old| old.active);
+            let old = self.live.as_ref().unwrap();
+            source.active = old.active;
+            if lifecycle.is_none() { source.compacting_since = old.compacting_since; }
             self.live = Some(source);
             if let Some(running) = lifecycle {
                 self.streaming = Some(running);
@@ -2233,7 +2262,7 @@ fn mode_receipt(value: &Value, scope: &Selection, ticket: u64, backend: &str) ->
 fn live_source(metadata: &Value) -> Option<LiveSource> {
     let backend = metadata["backendId"].as_str().filter(|id| !id.is_empty())?;
     let revision = metadata["revision"].as_u64().filter(|v| *v <= SAFE_INTEGER)?;
-    Some(LiveSource { backend: backend.to_owned(), revision, lifecycle: None, active: false })
+    Some(LiveSource { backend: backend.to_owned(), revision, lifecycle: None, active: false, compacting_since: None })
 }
 fn resume_backend(scope: &Selection, value: &Value) -> Option<String> {
     let info = &value["info"];

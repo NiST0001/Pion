@@ -150,40 +150,69 @@ impl Canvas {
         ];
         shape(self, &head, grey(hair));
         shape(self, &[(104, 33), (111, 19), (121, 14), (130, 15), (138, 24), (123, 19), (118, 28)], grey(hair + 12));
-        trace(self, &head[1..9], 2, if dark { lit(189, 55) } else { lit(188, 73) });
+        let rim = if dark { lit(189, 55) } else { lit(188, 73) };
+        trace(self, &head[1..9], 2, rim);
         trace(self, &[(109, 18), (120, 12), (127, 12), (132, 17)], 1, lit(hair + 37, 56));
         shape(self, &[(124, 40), (134, 27), (136, 35), (131, 42)], if dark { grey(15) } else { lit(57, 18) });
         trace(self, &[(132, 16), (136, 25), (135, 30)], 1, lit(137, 48));
+        if scene == Landscape::Trail {
+            // Overlap the roots, opening up only at the tips. Trace each lit
+            // edge from the same outline as its lock, all the way to the crown.
+            let lower = [
+                (122, 32), (99, 36), (78, 39), (67, 44), (57, 46), (48, 46), (41, 49), (38, 52),
+                (47, 50), (59, 51), (69, 49), (76, 46), (68, 52), (57, 54), (51, 57), (47, 61),
+                (55, 58), (67, 58), (76, 55), (83, 53), (91, 52), (82, 56), (75, 60), (72, 65),
+                (78, 62), (91, 58), (102, 55), (112, 49), (118, 42),
+            ];
+            shape(self, &lower, grey(hair - 18));
+            trace(self, &lower[2..8], 2, lit(110, 59));
+            trace(self, &lower[11..16], 2, lit(104, 52));
+            trace(self, &[(57, 56), (67, 55), (79, 49), (88, 48)], 1, lit(78, 16));
+
+            let middle = [
+                (126, 25), (107, 31), (95, 33), (75, 33), (66, 32), (58, 33), (48, 39), (42, 41),
+                (35, 40), (43, 44), (51, 43), (65, 39), (75, 42), (87, 46), (97, 47), (110, 43), (118, 37),
+            ];
+            shape(self, &middle, grey(hair - 7));
+            trace(self, &middle[3..9], 2, lit(137, 70));
+            shape(self, &[
+                (48, 48), (59, 46), (72, 41), (78, 41), (93, 45), (105, 42), (114, 38),
+                (103, 45), (93, 47), (78, 44), (71, 44), (59, 48),
+            ], grey(hair + 2));
+
+            let crown = [
+                (117, 21), head[1], (97, 28), (91, 29), (83, 28), (73, 25), (66, 24), (58, 25),
+                (51, 29), (47, 33), (54, 30), (61, 29), (69, 30), (78, 34), (85, 37), (95, 39),
+                (104, 37), (113, 32), (124, 20),
+            ];
+            shape(self, &crown, grey(hair));
+            shape(self, &[
+                (130, 16), (117, 19), (102, 29), (92, 31), (85, 31), (73, 28), (68, 28),
+                (80, 32), (92, 35), (102, 34), (111, 30), (123, 20),
+            ], grey(hair + 13));
+            trace(self, &crown[1..9], 2, rim);
+            trace(self, &[(60, 36), (69, 36), (77, 38), (87, 42), (96, 42), (104, 40), (114, 34)], 2, lit(76, 16));
+            trace(self, &[(71, 28), (82, 31), (90, 32), (97, 32), (106, 28)], 1, lit(96, 19));
+            return;
+        }
+
         trace(self, &[(99, 43), (111, 38), (122, 30), (116, 39), (108, 43)], 3, grey(hair - 10));
         trace(self, &[(106, 25), (96, 31), (83, 29)], 2, lit(136, 58));
-        let long = scene == Landscape::Trail;
-        if long {
-            for k in 0..3 {
-                trace(
-                    self,
-                    &[(109, 38 + k * 3), (89 - k * 3, 50), (83 - k * 4, 57 + k), (84 - k * 5, 65 + k)],
-                    1,
-                    lit(128, 87),
-                );
-            }
-            trace(self, &[(110, 33), (86, 34), (72, 29), (66, 29), (57, 34)], 1, lit(139, 65));
-        }
-        let locks = if long { 7 } else { 3 };
-        for i in (0..locks).rev() {
-            let len = if long { [48, 58, 63, 72, 59, 43, 53][i as usize] } else { 14 + self.dice(i, 132, 19) };
-            let top = 23 + if long { 4 * i } else { 3 * i };
+        for i in (0..3).rev() {
+            let len = 14 + self.dice(i, 132, 19);
+            let top = 23 + 3 * i;
             for dx in 0..=len {
                 let f = dx as f32 / len as f32;
                 let y = top as f32
-                    + (if long { 13. } else { 8. }) * f
+                    + 8. * f
                     + (f * 9.1 + i as f32 * 1.29).sin() * (1. + 4. * f)
                     + f.powi(6) * 5.;
                 let w = (1.5 + (1. - f) * 5.5) as i32;
                 let x = W + 110 - dx;
                 self.rect(x, y as i32, 1, w, grey(hair + 7 * (i % 2)));
-                if i == 0 || dx > len / 4 || (i == 3 && dx > 6) {
+                if i == 0 || dx > len / 4 {
                     let shade = if dark { lit(43, 58) } else { lit(148 + 5 * i, 89) };
-                    self.rect(x, y as i32, 1, if long && i % 2 == 0 && f > 0.4 { 2 } else { 1 }, shade);
+                    self.rect(x, y as i32, 1, 1, shade);
                 }
             }
         }

@@ -465,6 +465,15 @@ export class NativeHistoryReader {
       ...(transfer ? { transfer: { snapshotId: transfer.id, baseRevision: transfer.baseRevision, prefix: transfer.prefix,
         offset: context ? 0 : start, next: context ? 0 : end, total: snapshot.branch.length, done: !context && end === total } } : {})
     })
+    // Many physical tool entries can sit between two adjacent bubbles.
+    // Resolve both ends on this branch and extend only to the visible reply.
+    if (anchor !== undefined && p.throughEntryId !== undefined) {
+      const through = derived?.positions.get(p.throughEntryId)
+      if (through !== undefined && through >= upper) {
+        lower = anchor
+        upper = through + 1
+      }
+    }
     const seed = responseFor([], upper, upper)
     const evidence = new Map(seed.liveMatches?.map(match => [match.entryId, match.inputId]))
     const liveCost = (index: number) => {

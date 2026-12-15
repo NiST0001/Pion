@@ -272,7 +272,11 @@ impl Workspace {
         match anchor {
             Some((entry_id, relative_y)) if !following => {
                 let selection = self.chat.selection_revision();
-                let action = HistoryAction::Refresh { entry_id: entry_id.clone() };
+                let action = match view.history_anchor(&route, HistoryEdge::Bottom) {
+                    Some((through, _)) if through != entry_id && self.chat.history().is_some_and(|b| !b.is_complete_mode()) =>
+                        HistoryAction::RefreshSpan { entry_id: entry_id.clone(), through },
+                    _ => HistoryAction::Refresh { entry_id: entry_id.clone() },
+                };
                 let Ok(ticket) = self.chat.read_history(action, Some(&entry_id)) else { return false; };
                 self.page.insert(ticket, PageFlight { route, selection, viewport: Some(viewport),
                     placement: HistoryPlacement::Preserve { entry_id, relative_y }, guard: PageGuard::Jump(gesture) });

@@ -162,7 +162,7 @@ fn p4_plan_chat() -> (BackendChat, Selection) {
     chat.revision = scope.revision;
     chat.selected = Some(scope.clone());
     chat.admission.selected = true;
-    chat.live = Some(LiveSource { backend: "backend-1".into(), revision: 1, lifecycle: None, active: true });
+    chat.live = Some(LiveSource { backend: "backend-1".into(), revision: 1, lifecycle: None, active: true, compacting_since: None });
     chat.runtime_mode = Some(ConversationMode::Build);
     chat.idle_confirmed = true;
     (chat, scope)

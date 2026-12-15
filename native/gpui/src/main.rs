@@ -211,33 +211,26 @@ fn wayland_preflight() -> Result<(), String> {
 const GLASS_REFLECTIONS_ENV: &str = "PION_NATIVE_GLASS_REFLECTIONS";
 const UI_LIGHTS_ENV: &str = "PION_NATIVE_UI_LIGHTS";
 
-// Temporary GPUI performance comparison; authored appearance stays untouched.
-fn lighting_switch(_name: &str, value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
-    match value {
-        None => Ok(false),
-        Some(value) if value == "0" => Ok(false),
-        Some(value) if value == "1" => Ok(true),
-        Some(_) => Ok(false),
-    }
-}
-
-fn launch_render_options(probe: bool, read: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<RenderOptions, String> {
-    let mut render_options = RenderOptions::default();
+fn launch_render_options(probe: bool, read: impl Fn(&str) -> Option<std::ffi::OsString>) -> RenderOptions {
+    let mut options = RenderOptions::default();
     if !probe {
-        render_options.glass_reflections = lighting_switch(GLASS_REFLECTIONS_ENV, read(GLASS_REFLECTIONS_ENV).as_deref())?;
-        render_options.ui_lights = lighting_switch(UI_LIGHTS_ENV, read(UI_LIGHTS_ENV).as_deref())?;
+        let flag = |name, default| match read(name).as_deref() {
+            Some(value) if value == "0" => false,
+            Some(value) if value == "1" => true,
+            _ => default,
+        };
+        options.glass_reflections = flag(GLASS_REFLECTIONS_ENV, options.glass_reflections);
+        options.ui_lights = flag(UI_LIGHTS_ENV, options.ui_lights);
     }
-    Ok(render_options)
+    options
 }
 
 fn run() -> Result<(), String> {
     let DevArguments { node, entry, probe, background_image, background_video, background_mode, ui_preferences, read_only_paths, read_only_cwd, interactive } = arguments()?;
     let preferences = if probe { Preferences::default() } else { Preferences::from_env()? };
     if !cfg!(target_os = "linux") { return Err("This initial development launcher currently supports Linux Wayland only".into()); }
-    let render_options = launch_render_options(probe, |name| std::env::var_os(name))?;
+    let render_options = launch_render_options(probe, |name| std::env::var_os(name));
     if !probe {
-        eprintln!("[oneiron-native] lighting comparison: ui_lights={} glass_reflections={} (preferences unchanged)",
-            render_options.ui_lights, render_options.glass_reflections);
         #[cfg(target_os = "linux")]
         wayland_preflight()?;
     }
@@ -279,33 +272,28 @@ mod arguments_tests {
     use super::*;
 
     #[test]
-    fn window_and_probe_share_glass_with_independent_lighting_defaults() {
-        for (reflection, reflected) in [(None, false), (Some("0"), false), (Some("1"), true)] {
-            for (lights, lit) in [(None, false), (Some("0"), false), (Some("1"), true)] {
+    fn window_and_probe_share_defaults_with_independent_window_overrides() {
+        let cases = [(None, true), (Some("0"), false), (Some("1"), true)];
+        for (reflection, reflected) in cases {
+            for (lights, lit) in cases {
                 let options = launch_render_options(false, |name| match name {
                     GLASS_REFLECTIONS_ENV => reflection.map(Into::into),
                     UI_LIGHTS_ENV => lights.map(Into::into),
                     _ => panic!("unexpected render option environment key: {name}"),
-                }).unwrap();
+                });
                 assert_eq!(options.glass_reflections, reflected);
                 assert_eq!(options.ui_lights, lit);
                 assert_eq!(options.render_scale, 1.0);
             }
         }
-        let probe = launch_render_options(true, |_| panic!("probe read render option environment")).unwrap();
+        let probe = launch_render_options(true, |_| panic!("probe read render option environment"));
         assert!(probe.glass_reflections && probe.ui_lights);
     }
 
     #[test]
     fn lighting_switches_use_default_for_invalid_environment() {
-        use std::ffi::OsStr;
-        for name in [GLASS_REFLECTIONS_ENV, UI_LIGHTS_ENV] {
-            assert!(!lighting_switch(name, None).unwrap());
-            assert!(!lighting_switch(name, Some(OsStr::new("0"))).unwrap());
-            assert!(lighting_switch(name, Some(OsStr::new("1"))).unwrap());
-            for invalid in ["", "2", "01", " 1", "true"] {
-                assert!(!lighting_switch(name, Some(OsStr::new(invalid))).unwrap());
-            }
+        for invalid in ["", "2", "01", " 1", "true"] {
+            assert_eq!(launch_render_options(false, |_| Some(invalid.into())), RenderOptions::default());
         }
     }
 

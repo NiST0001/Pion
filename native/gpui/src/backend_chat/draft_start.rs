@@ -13,6 +13,7 @@ pub(super) struct PreparedDraft {
     selection: u64,
     target: ConversationTarget,
     backend: String,
+    revision: Option<u64>,
 }
 
 impl PreparedDraft {
@@ -33,6 +34,7 @@ impl PreparedDraft {
             target: ConversationTarget { cwd: scope.target.cwd.clone(), session_path: Some(path),
                 session_id: Some(info["sessionId"].as_str()?.to_owned()) },
             backend: info["liveState"]["backendId"].as_str()?.to_owned(),
+            revision: info["liveState"]["revision"].as_u64(),
         };
         prepared.matches(info).then_some(prepared)
     }
@@ -99,6 +101,12 @@ impl BackendChat {
 
     pub(crate) fn prepared_backend_id(&self) -> Option<&str> {
         Some(self.prepared_draft()?.backend.as_str())
+    }
+
+    pub(super) fn prepared_mode_backend(&self) -> Option<(&str, u64)> {
+        let draft = self.prepared_draft()?;
+        if !self.runtime_status.as_ref()?.active { return None; }
+        Some((&draft.backend, draft.revision?))
     }
 
     pub(crate) fn can_retry_draft_start(&self) -> bool {
@@ -176,6 +184,7 @@ impl BackendChat {
         if current && self.prepared_draft().is_some() {
             // Status only. No transcript, queue, route or journal promotion.
             self.runtime_status = value.and_then(|v| RuntimeStatus::parse(&v["info"]));
+            self.runtime_yolo = value.and_then(|v| v["info"]["yolo"].as_bool());
         }
     }
 }

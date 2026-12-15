@@ -70,18 +70,20 @@ impl BackendChat {
     }
 
     pub(crate) fn occupancy(&self) -> crate::run_metrics::Occupancy {
-        crate::run_metrics::Occupancy::from_sample(self.metrics(), self.status().and_then(|s| s.capacity))
+        let mut context = crate::run_metrics::Occupancy::from_sample(self.metrics(), self.status().and_then(|s| s.capacity));
+        context.compacting_since = self.live.as_ref().filter(|_| self.selected_on_host()).and_then(|s| s.compacting_since);
+        context
     }
 
     pub(crate) fn status_mode(&self) -> Option<ConversationMode> {
-        if self.session_path().is_none() { return self.current_mode(); }
+        if self.session_path().is_none() { return self.draft_mode(); }
         if self.slash_mode_backend().is_none() { return None; }
         // Keep the last verified display while the setter blocks admission.
         self.runtime_mode.or_else(|| self.status().and_then(|status| status.mode))
     }
 
     pub(crate) fn status_subagents(&self) -> Option<bool> {
-        self.session_path()?;
+        self.slash_mode_backend()?;
         self.status()?.subagents.map(|on| on && self.status_mode() == Some(ConversationMode::Build))
     }
 
@@ -91,7 +93,6 @@ impl BackendChat {
     }
 
     pub(crate) fn status_yolo(&self) -> Option<bool> {
-        self.session_path()?;
         self.slash_mode_backend()?;
         self.runtime_yolo
     }
@@ -115,13 +116,16 @@ impl BackendChat {
     }
 
     fn cache_mode_snapshot(&mut self, snapshot: &ModeSnapshot) -> bool {
-        let Some(mode) = snapshot.conversation_mode() else { return false; };
-        // A mode read admitted before this result could sample the old value.
+        // Build/Plan on a draft is local until first Send. Its SDK snapshot
+        // can still confirm both switches independently of a branch mode.
+        if self.session_path().is_some() {
+            let Some(mode) = snapshot.conversation_mode() else { return false; };
+            self.runtime_mode = Some(mode);
+        }
         self.mode_ticket = None;
-        self.runtime_mode = Some(mode);
         self.runtime_yolo = Some(snapshot.yolo);
         if let Some(status) = &mut self.runtime_status {
-            status.mode = Some(mode);
+            status.mode = snapshot.conversation_mode();
             if let Some(enabled) = snapshot.subagents { status.subagents = Some(enabled); }
         }
         true
@@ -135,7 +139,7 @@ impl BackendChat {
         if !self.selected_on_host() { return false; }
         let Some(scope) = self.selection() else { return false; };
         if scope.target.session_path.is_none() {
-            return self.drafts.get(&scope.route) == Some(&scope.target);
+            return !self.waiting_send() && self.current_mode().is_some();
         }
         self.slash_mode_backend().is_some() && self.current_mode().is_some()
             && self.status().is_some_and(|s| s.active && s.mode == self.current_mode())
@@ -165,7 +169,7 @@ mod tests {
         chat.revision = 1;
         chat.selected = Some(scope.clone());
         chat.admission.selected = true;
-        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true });
+        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true, compacting_since: None });
         chat.runtime_mode = Some(ConversationMode::Build);
         chat.runtime_status = RuntimeStatus::parse(&json!({"nativeControls":{"active":true,"mode":"build"}, "subagentsEnabled":true}));
         let sample = json!({"backendId":"backend","cwd":"/work","sessionPath":"/sdk/session","sessionId":"session","sample":9,"used":17});
@@ -192,7 +196,7 @@ mod tests {
         assert!(chat.metrics().is_none());
         assert!(!chat.can_toggle_subagents());
         assert!(!chat.status_can_mode());
-        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true });
+        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true, compacting_since: None });
         chat.admission.selected = false;
         assert!(!chat.status_can_mode());
     }

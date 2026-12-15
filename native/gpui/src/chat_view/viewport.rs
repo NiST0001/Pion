@@ -183,7 +183,7 @@ impl HistoryViewport {
         let anchor = match edge { HistoryEdge::Top => &measured.top, HistoryEdge::Bottom => &measured.bottom };
         let height = measured.viewport.size.height;
         let distance = if self.edge_prefetched { extension_distance(height, anchor.is_some()) }
-            else { (height * 2.).max(px(96.)) };
+            else { (height * 4.).max(px(96.)) };
         if !self.input_enabled || !measured.ready || !measured.matches_scroll(handle)
             || !history_edge_near(measured.offset.y, measured.max_y, edge, distance) { return None; }
         Some(HistoryEdgeInput { selection, edge, anchor: anchor.clone(), scope: self.gesture.scope,

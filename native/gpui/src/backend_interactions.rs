@@ -1673,19 +1673,20 @@ impl InteractionPanel {
                 view = view.child(div().px_3().text_size(px(15.)).line_height(px(22.)).text_color(rgb(c.muted))
                     .child(format!("截止 {time}")));
             }
+            let mut actions = crate::p4_models::panel_style::actions().w_full();
+            let slot = |button: Projected<Button>| div().min_w_0().flex_basis(px(112.)).flex_grow(1.).child(button);
             if key.kind == InteractionKind::Permissions {
                 let risks = permission::risks(v);
                 if !risks.is_empty() {
                     view = view.child(div().px_3().text_color(rgb(c.warm)).child(risks));
                 }
-                let mut actions = div().w_full().flex().gap_2();
                 for (label, resolution) in [("拒绝", "deny"), ("允许一次", "allow-once")] {
                     let k = key.clone();
                     let button = buttons.button(&key, activation, resolution, 0, label, locked || !has_tickets).map(Projected)
                         .on_click(cx.listener(move |this, event, window, cx| {
                             if explicit_click(event) { this.dispatch(&k, activation, json!(resolution), window, cx); }
                         }));
-                    actions = actions.child(div().flex_1().min_w_0().child(button));
+                    actions = actions.child(slot(button));
                 }
                 view = view.child(actions);
             } else {
@@ -1729,22 +1730,25 @@ impl InteractionPanel {
                 }
                 if field(v, "method") == "confirm" {
                     for (label, confirmed) in [("确认", true), ("否", false)] { let k = key.clone();
-                        view = view.child(buttons.button(&key, activation, if confirmed { "confirm-yes" } else { "confirm-no" }, 0, label, locked || !has_tickets).map(Projected)
+                        let button = buttons.button(&key, activation, if confirmed { "confirm-yes" } else { "confirm-no" }, 0, label, locked || !has_tickets).map(Projected)
                             .on_click(cx.listener(move |this, event, w, cx| {
                                 if explicit_click(event) { this.dispatch(&k, activation, json!({"confirmed":confirmed}), w, cx); }
-                            })));
+                            }));
+                        actions = actions.child(slot(button));
                     }
                 } else { let k = key.clone();
-                    view = view.child(buttons.button(&key, activation, "submit-answer", 0, "发送答案", locked || !has_tickets).map(Projected)
+                    let button = buttons.button(&key, activation, "submit-answer", 0, "发送答案", locked || !has_tickets).map(Projected)
                         .on_click(cx.listener(move |this, event, w, cx| {
                             if explicit_click(event) { this.submit(&k, activation, w, cx); }
-                        })));
+                        }));
+                    actions = actions.child(slot(button));
                 }
                 let k = key.clone();
-                view = view.child(buttons.button(&key, activation, "cancel-answer", 0, "取消提问", locked || !has_tickets).map(Projected)
+                let cancel = buttons.button(&key, activation, "cancel-answer", 0, "取消提问", locked || !has_tickets).map(Projected)
                     .on_click(cx.listener(move |this, event, w, cx| {
                         if explicit_click(event) { this.dispatch(&k, activation, json!({"cancelled":true}), w, cx); }
-                    })));
+                    }));
+                view = view.child(actions.child(slot(cancel)));
                 view = view.child(div().px_3().text_size(px(15.)).line_height(px(22.)).text_color(rgb(c.muted)).child("答案将进入模型上下文及会话历史。请勿提供密码或密钥；回答后仍沿工具权限检查。"));
             }
             panel = panel.child(view);

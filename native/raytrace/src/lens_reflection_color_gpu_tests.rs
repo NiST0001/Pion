@@ -26,7 +26,9 @@ fn setup(r: &mut Renderer) {
         surface: card, clip: [24., 35., 154., 89.],
     }]).unwrap();
     r.set_ui_lights(&[]).unwrap();
+    // Measure gains relative to neutral light and reflection, independent of the installation preset.
     for (control, value) in [
+        (Control::UiBrightness, 1.), (Control::ReflectionExposure, 0.), (Control::ReflectionAttenuation, 0.),
         (Control::Glass, 1.), (Control::GlassBrightness, 1.),
         (Control::Opacity, 0.), (Control::ReflectionStrength, 0.4),
         (Control::ReflectionRoughness, 0.1), (Control::BackgroundBlur, 0.),
@@ -1281,18 +1283,18 @@ fn screen_light_exposure_scales_reflection_and_direct_but_preserves_background()
 fn screen_reflection_parameters_scale_seventeen_lamps_independently_of_source_parameters() {
     let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
         RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
+    let defaults = r.settings_snapshot(false);
+    for control in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
+        assert_eq!(r.panel_values(false).get(control), crate::panel::PanelValues::default().get(control));
+        assert!(!defaults.globals.iter().any(|e| e.control == control));
+    }
     setup(&mut r);
     r.update_media_background(96, 1, WIDTH, HEIGHT,
         &media_at(WIDTH, HEIGHT, |_, _| [0, 0, 0, 255])).unwrap();
     r.set_ui_lights(&parameter_lamps()).unwrap();
     let probe = Probe::new(&r);
-    let base = probe.draw(&mut r, "reflection parameters absent, seventeen lamps");
+    let base = probe.draw(&mut r, "neutral reflection, seventeen lamps");
     finite(&base);
-    let legacy = r.settings_snapshot(false);
-    for control in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
-        assert_eq!(r.panel_values(false).get(control), 0.);
-        assert!(!legacy.globals.iter().any(|e| e.control == control));
-    }
     // Both colored records illuminate the same flat receiver, directly below
     // their finite segments at a real 100 logical px mount-plane gap.
     let i = at(320, 160);
@@ -1426,9 +1428,9 @@ fn screen_environment_reflection_parameters_inherit_per_material_without_tinting
     r.update_media_background(97, 1, WIDTH, HEIGHT, &media_at(WIDTH, HEIGHT, |x, y|
         if (x / 32 + y / 32) % 2 == 0 { [96, 48, 24, 255] } else { [24, 64, 112, 255] })).unwrap();
     let probe = Probe::new(&r);
-    let base = probe.draw(&mut r, "colored environment reflection defaults");
+    let base = probe.draw(&mut r, "colored environment neutral reflection");
     finite(&base);
-    let legacy = r.settings_snapshot(false);
+    let neutral = r.settings_snapshot(false);
     let composer = at(310, 175);
     let card = at(90, 62);
     assert_eq!(base.guide[composer][3].floor(), 3000.);
@@ -1471,8 +1473,10 @@ fn screen_environment_reflection_parameters_inherit_per_material_without_tinting
     assert_eq!(probe.draw(&mut r, "Composer Defaults resumes both global fields").bytes, inherited.bytes);
     for control in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
         r.apply_panel_edit(PanelEdit::inherit(control)).unwrap();
+        assert_eq!(r.panel_values(false).get(control), crate::panel::PanelValues::default().get(control));
     }
-    assert_eq!(probe.draw(&mut r, "global reflection inheritance restores legacy output").bytes, base.bytes);
+    r.restore_settings(&neutral).unwrap();
+    assert_eq!(probe.draw(&mut r, "explicit neutral reflection restored").bytes, base.bytes);
     for control in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
         for value in [-50., 50.] {
             edit(&mut r, control, value);
@@ -1503,11 +1507,11 @@ fn screen_environment_reflection_parameters_inherit_per_material_without_tinting
     edit(&mut r, Control::Defaults, 0.);
     let defaults = r.settings_snapshot(false);
     for control in [Control::ReflectionExposure, Control::ReflectionAttenuation] {
-        assert_eq!(r.panel_values(false).get(control), 0.);
+        assert_eq!(r.panel_values(false).get(control), crate::panel::PanelValues::default().get(control));
         assert!(!defaults.globals.iter().any(|e| e.control == control));
     }
-    r.restore_settings(&legacy).unwrap();
+    r.restore_settings(&neutral).unwrap();
     reflections(&mut r, true);
-    assert_eq!(probe.draw(&mut r, "legacy snapshot restores environment reflection").bytes, base.bytes);
+    assert_eq!(probe.draw(&mut r, "neutral snapshot restores environment reflection").bytes, base.bytes);
     finish_hardware_fixture(&r, &errors);
 }
