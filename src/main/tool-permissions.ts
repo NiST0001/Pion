@@ -40,7 +40,7 @@ const CATEGORIES: ToolPermissionCategory[] = ['read', 'write', 'shell', 'network
 export function permissionExecutionCategories(toolName: string, value: unknown, _cwd: string, toolInfo?: { sourceInfo?: { source?: string } }): ToolPermissionCategory[] {
   const input = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   const native = toolInfo?.sourceInfo?.source === 'builtin'
-  if (toolName === 'pion_task' || toolName === 'pion_ask_user' || toolName === 'pion_subagents') return []
+  if (toolName === 'oneiron_task' || toolName === 'oneiron_ask_user' || toolName === 'oneiron_subagents') return []
   if (toolName === 'codemode' || toolName === 'mcp' || toolName === 'mcpScript' || toolName.startsWith('mcp__')) return ['read', 'write', 'shell', 'network', 'external']
   if (native && ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(toolName)) return ['network', 'read', 'external']
   if (native && toolName === 'tool_search') return ['read', 'external']
@@ -48,7 +48,14 @@ export function permissionExecutionCategories(toolName: string, value: unknown, 
   if (toolInfo?.sourceInfo?.source && !native && ['read', 'grep', 'find', 'ls', 'write', 'edit', 'bash', 'powershell'].includes(toolName)) {
     return ['read', 'write', 'shell', 'network', 'external']
   }
-  if (toolName === 'pion_generate_image') {
+  if (toolName === 'oneiron_creation') {
+    if (input.op === 'home' || input.op === 'open' || input.op === 'providers' || input.op === 'proxies.list'
+      || input.op === 'frames.analyze' || input.op === 'mix.analyze' || input.op === 'compare') return ['read', 'external']
+    if (input.op === 'providers.models') return ['network', 'read', 'external']
+    if (input.op === 'generate.status') return ['network', 'read', 'write', 'external']
+    return ['write', 'read', 'external']
+  }
+  if (toolName === 'oneiron_generate_image') {
     const refs = input.referenced_image_paths
     return refs === undefined || (Array.isArray(refs) && refs.length === 0) ? ['network', 'write'] : ['network', 'write', 'read']
   }
@@ -192,7 +199,7 @@ const DENIED_TOOL_PERMISSION_RULES: ToolPermissionRules = {
   read: 'deny', write: 'deny', shell: 'deny', network: 'deny', external: 'deny'
 }
 
-/** Persistent project-scoped policy consumed by Pion and its global Pi gate extension. */
+/** Persistent project-scoped policy consumed by Oneiron and its global Pi gate extension. */
 export class ToolPermissionStore {
   private data: ToolPermissionFile = { version: 1, projects: {} }
   private loaded = false
@@ -498,7 +505,7 @@ const MAX_IMAGE_REQUEST_DIMENSION = ${MAX_IMAGE_REQUEST_DIMENSION};
 const MAX_IMAGE_REQUEST_PIXELS = ${MAX_IMAGE_REQUEST_PIXELS};
 const MARKER = "__PION_TOOL_PERMISSION__:";
 const CHECKPOINT_MARKER = "__PION_RUN_CHECKPOINT__";
-const CHECKPOINT_READ_ONLY = new Set(["read", "grep", "find", "ls", "pion_task", "pion_ask_user"]);
+const CHECKPOINT_READ_ONLY = new Set(["read", "grep", "find", "ls", "oneiron_task", "oneiron_ask_user"]);
 const DEFAULTS = ${JSON.stringify(DEFAULT_TOOL_PERMISSION_RULES)};
 const DENIED = ${JSON.stringify(DENIED_TOOL_PERMISSION_RULES)};
 const parsePermissionFile = ${parsePermissionFile.toString()};
@@ -509,7 +516,7 @@ const permissionExecutionCategories = ${permissionExecutionCategories.toString()
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const WRITE_TOOLS = new Set(["write", "edit"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
-const PION_INTERNAL_TOOLS = new Set(["pion_task", "pion_ask_user", "pion_subagents"]);
+const ONEIRON_INTERNAL_TOOLS = new Set(["oneiron_task", "oneiron_ask_user", "oneiron_subagents"]);
 const NETWORK_TOOL = /(web|http|fetch|browser|search|crawl|url|download|upload|request|api)/i;
 const NETWORK_COMMAND = /(^|[;&|\s])(curl|wget|ssh|scp|sftp|rsync|telnet|nc|ncat|ftp|gh\s+api|git\s+(clone|fetch|pull|push)|npm\s+(install|publish|view)|pnpm\s+(add|install)|yarn\s+(add|install)|pip\s+install|cargo\s+install|docker\s+pull|kubectl\s+)/i;
 const DESTRUCTIVE_COMMAND = /(\brm\s+[^\n]*(?:-r|-f|--recursive|--force)|\bsudo\b|\b(?:chmod|chown)\b|\bmkfs\b|\bdd\s+[^\n]*\bof=|\b(?:shutdown|reboot|poweroff)\b|\bgit\s+(?:reset\s+--hard|clean\s+-[^\n]*f|checkout\s+--)|:\s*>\s*\/dev\/sd)/i;
@@ -705,6 +712,13 @@ function classify(event, ctx) {
   const risks = [];
   const paths = path ? [path] : [];
   if (references) paths.push(...references.riskPaths.map((reference) => resolve(root, reference)));
+  if (toolName === "oneiron_creation") {
+    const files = input.op === "assets.import" ? input.args?.paths
+      : input.op === "proxies.relink" && Array.isArray(input.args?.links) ? input.args.links.map(link => link?.path)
+      : input.op === "assets.relink" ? [input.args?.path]
+      : ["render", "pack", "captions.import", "captions.export", "exchange.import", "exchange.export"].includes(input.op) ? [input.args?.file] : [];
+    if (Array.isArray(files)) for (const file of files) if (typeof file === "string") paths.push(resolve(root, file));
+  }
   for (const candidate of paths) {
     const canonicalPath = canonical(candidate);
     // Retain the policy's worktree boundary; the image reader separately
@@ -761,7 +775,8 @@ function classify(event, ctx) {
 
 async function checkpointGate(event, ctx) {
   // Delegated tools re-enter this gate individually with the parent's context.
-  if (event.toolName === "pion_subagents" || CHECKPOINT_READ_ONLY.has(event.toolName)) return;
+  if (event.toolName === "oneiron_subagents" || CHECKPOINT_READ_ONLY.has(event.toolName)) return;
+  if (event.toolName === "oneiron_creation" && ["home", "open", "providers", "providers.models", "compare", "proxies.list", "frames.analyze", "mix.analyze"].includes(event.input?.op)) return;
   // Native discovery loads schemas, not the discovered tools' side effects.
   if (event.toolName === "tool_search" && isNativeTool(event.toolName)) return;
   if (!ctx.hasUI) return;
@@ -777,7 +792,7 @@ async function gate(event, ctx) {
   const signal = subagentSignal ?? ctx.signal;
   const abortReason = subagentSignal ? "子代理已中止" : "工具调用已中止";
   if (signal?.aborted) return { block: true, reason: abortReason };
-  const internal = PION_INTERNAL_TOOLS.has(event.toolName);
+  const internal = ONEIRON_INTERNAL_TOOLS.has(event.toolName);
   const request = internal ? undefined : classify(event, ctx);
   if (process.env.PION_POLICY_OWNER_REQUIRED === "1") {
     // The actual execute wrapper consumes this first-party intent. Approval

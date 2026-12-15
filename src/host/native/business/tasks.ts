@@ -49,6 +49,10 @@ function summary(s: SubagentSessionSummary): SubagentSessionSummary {
     name: s.name, status: s.status, revision: s.revision, truncated: s.truncated,
     retentionRemainingMs: s.retentionRemainingMs }
 }
+function childDetail(detail: SubagentSessionSnapshot): SubagentSessionSnapshot {
+  return { ...summary(detail), rows: detail.rows.map(row => ({ id: row.id, kind: row.kind,
+    text: row.text, toolName: row.toolName, state: row.state })) }
+}
 function childMatches(s: SubagentSessionSummary, scope: NativeP4TaskScope) {
   return s.cwd === scope.cwd && s.parentSessionPath === scope.sessionPath && s.parentSessionId === scope.sessionId && s.backendId === scope.backendId
 }
@@ -82,6 +86,20 @@ export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusi
       const args = parseNativeP4TaskArgs(operation, raw)
       const check = () => { context.assertCurrent(); if (retired) throw new Error('Tasks owner retired') }
       check()
+      // The sidebar spans worktrees. Its only source is this window's retained
+      // display cache, independent of the currently selected SDK conversation.
+      if (operation === 'subagent.sidebar') {
+        const list = ports.getSubagentSessions(context.ownerId)
+        const sessions = list.sessions.filter(s => s.parentSessionPath).map(summary)
+        const selected = sessions.find(s => s.id === args.id && s.backendId === args.backendId
+          && s.runtimeId === args.runtimeId && s.parentToolCallId === args.parentToolCallId)
+        const detail = selected && selected.revision !== args.revision
+          ? ports.getSubagentSession(selected.id, selected.backendId, context.ownerId) : null
+        check()
+        return { revision: list.revision, sessions, readOnly: true,
+          ...(detail && selected && detail.runtimeId === selected.runtimeId && detail.revision === selected.revision
+            && detail.parentToolCallId === selected.parentToolCallId ? { session: childDetail(detail) } : {}) }
+      }
       if (operation === 'edit') {
         if (!ports.editTask || !args.change || !args.backendId || !context.target) throw new Error('Task target unavailable')
         await ports.editTask(context, args.backendId, args.change)
@@ -140,8 +158,7 @@ export function createNativeP4TasksDomain(ports: NativeP4TasksPorts): NativeBusi
       recheck()
       if (!detail || !childMatches(detail, scope) || detail.runtimeId !== listed.runtimeId || detail.revision !== listed.revision
         || detail.parentToolCallId !== listed.parentToolCallId) return unavailable('not-retained')
-      return { scope, readOnly: true, session: { ...summary(detail), rows: detail.rows.map(row => ({ id: row.id, kind: row.kind,
-        text: row.text, toolName: row.toolName, state: row.state })) } }
+      return { scope, readOnly: true, session: childDetail(detail) }
     }
   }
 }

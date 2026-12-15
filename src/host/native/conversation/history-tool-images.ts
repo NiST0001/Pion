@@ -1,6 +1,6 @@
 import { objectRecord as record } from './object-record'
 import type { ImageContent } from '../../../shared/types'
-import { IMAGE_GENERATION_TOOL_NAME, generatedImageModelInfo } from '../../../shared/image-generation'
+import { isImageGenerationHistory, generatedImageModelInfo } from '../../../shared/image-generation'
 import type { NativeToolImages } from '../../../shared/desktop-protocol/native-tool-images'
 import { isNativeAttachmentMimeType } from '../../../shared/desktop-protocol/native-attachments'
 import type { HistoryToolLink } from './history-file-changes'
@@ -27,14 +27,14 @@ export function historyToolImageCandidates(link: HistoryToolLink, assistantPriva
 } | undefined {
   const { assistantEntryId, assistant, name, call, result } = link
   if (result.isError !== false || !Array.isArray(result.content)
-    || (name !== IMAGE_GENERATION_TOOL_NAME && !result.content.some(part => record(part) && part.type === 'image'))
+    || (!isImageGenerationHistory(name) && !result.content.some(part => record(part) && part.type === 'image'))
     || privateRecord(call) || privateRecord(result) || (record(result.details) && privateRecord(result.details))
     || result.content.some(part => !record(part) || privateRecord(part)) || assistantIsPrivate(assistant, assistantPrivacy)) return
   const candidates: Array<{ item: Extract<NativeToolImages, { kind: 'inline' }>['items'][number]; image: ImageContent }> = []
   // A name or serialized imageGeneration detail never grants access to the
   // generated-image store. Likewise a copied generated receipt is not inline media.
   const generated = record(result.details) && Object.hasOwn(result.details, 'imageGeneration')
-  if (name === IMAGE_GENERATION_TOOL_NAME) {
+  if (isImageGenerationHistory(name)) {
     if (!generated || !record(result.details) || !generatedImageModelInfo(result.details.imageGeneration)) return
     return { receipt: { version: 1, kind: 'generated-unavailable', assistantEntryId }, candidates }
   }

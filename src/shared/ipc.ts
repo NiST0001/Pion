@@ -12,6 +12,8 @@ export const IPC_EVENTS = {
   VerificationRuns: 'pion:verification-runs',
   VerificationLog: 'pion:verification-log',
   GitSnapshot: 'pion:git-snapshot',
+  CreationProjectChanged: 'pion:creation-project-changed',
+  CreationRenderProgress: 'pion:creation-render-progress',
   AgentSessions: 'pion:agent-sessions',
   AgentRunningSessions: 'pion:agent-running-sessions',
   AgentUnreadSessions: 'pion:agent-unread-sessions',

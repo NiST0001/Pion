@@ -27,6 +27,15 @@ use tree::Tree;
 pub(crate) mod favorites;
 pub(crate) mod organizer;
 
+// Card geometry and ink extend behind 3003. Interaction and direct lamps
+// use only the portion below the chrome.
+fn below_topbar(mut bounds: gpui::Bounds<gpui::Pixels>, inset: f32) -> gpui::Bounds<gpui::Pixels> {
+    let top = bounds.top().max(px(inset));
+    bounds.size.height = (bounds.bottom() - top).max(px(0.));
+    bounds.origin.y = top;
+    bounds
+}
+
 #[derive(Default)]
 pub struct SidebarShared {
     pub animating: bool,
@@ -38,6 +47,7 @@ pub struct SidebarShared {
     pub settings_request: Option<bool>,
     /// Latest explicit activation. The highlight is a separate projection.
     pub(crate) request_chat: Option<SidebarChatRequest>,
+    pub(crate) request_child: Option<Rc<crate::child_sessions::Key>>,
     pub(crate) pending_jump: Option<pending_navigation::PendingJump>,
     /// Explicit shell/picker gate; the Dialog's own focus trap is allowed.
     pub project_dialog_blocked: bool,
@@ -45,6 +55,11 @@ pub struct SidebarShared {
     pub section: usize,
     pub(crate) settings_business: bool,
     pub(crate) settings_section_request: Option<usize>,
+}
+impl SidebarShared {
+    pub(crate) fn chat_requested(&self) -> bool {
+        self.request_chat.is_some() || self.request_child.is_some()
+    }
 }
 pub type SidebarState = Rc<RefCell<SidebarShared>>;
 
@@ -70,9 +85,9 @@ pub(crate) struct SidebarChatRequest {
     pub(crate) route: Option<String>,
 }
 
-fn legacy_chat_route(tree: &Tree, key: &SessionKey) -> bool {
+fn active_chat_route(tree: &Tree, key: &SessionKey) -> bool {
     match key {
-        SessionKey::Backend { project, route } => tree.has_legacy_route(project, route),
+        SessionKey::Backend { project, .. } => tree.backend_project() == Some(project.as_ref()) && tree.session(key).is_some(),
         SessionKey::Local { .. } => true,
     }
 }
@@ -114,19 +129,19 @@ impl FooterLayout {
 use crate::business_workbench::Destination;
 const SECTIONS: [&str; 3] = ["通用", "外观", "关于"];
 // Keep stored/host section indices independent from the visual grouping.
-const BUSINESS_SECTIONS: [(&str, Destination); 11] = [
+const BUSINESS_SECTIONS: [(&str, Destination); 12] = [
     ("模型", Destination::Models), ("工具与能力", Destination::Capabilities),
     ("插件", Destination::Plugins), ("使用总览", Destination::Usage),
     ("提供商", Destination::Providers), ("会话", Destination::Session),
     ("子代理", Destination::Subagents), ("项目安全", Destination::Security),
     ("AI 提问", Destination::Questions), ("通知", Destination::Notifications),
-    ("诊断", Destination::Diagnostics),
+    ("诊断", Destination::Diagnostics), ("创作", Destination::Creation),
 ];
 const LOCAL_SETTINGS_ORDER: [(usize, Option<&str>); 3] = [
     (0, None), (1, None), (2, None),
 ];
-const BUSINESS_SETTINGS_ORDER: [(usize, Option<&str>); 14] = [
-    (0, Some("基础偏好")), (1, None), (8, None),
+const BUSINESS_SETTINGS_ORDER: [(usize, Option<&str>); 15] = [
+    (0, Some("基础偏好")), (1, None), (8, None), (14, None),
     (3, Some("模型与代理")), (7, None), (9, None),
     (4, Some("工具与安全")), (10, None), (11, None), (12, None),
     (5, Some("管理与信息")), (6, None), (13, None), (2, None),
@@ -188,7 +203,6 @@ pub struct SidebarView {
     motion: SidebarMotion,
     pending: pending_view::PendingView,
     unread: Option<footer_unread::UnreadSummary>,
-    running_paths: Option<std::rc::Rc<std::collections::BTreeSet<String>>>,
     clock: MotionClock,
     started: Instant,
     now: f64,
@@ -229,7 +243,7 @@ impl SidebarView {
             settings_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             display_preferences: Default::default(),
             motion: SidebarMotion::new(SidebarMode::Sessions),
-            pending: pending_view::PendingView::new(cx), unread: None, running_paths: None,
+            pending: pending_view::PendingView::new(cx), unread: None,
             clock: MotionClock::default(), started: Instant::now(), now: 0.0,
             forced_colors, reduced: false, panel_open: false, running: false }
     }
@@ -239,42 +253,36 @@ impl SidebarView {
         self.bot_chat = false;
     }
 
-    /// Update the active worktree's host rows without replacing the project tree.
-    /// Call with an empty list before results arrive. Same-scope refreshes preserve
-    /// folds, drafts, and surviving selection. Allocated `local-draft:*` routes
-    /// carry saved titles for the corresponding UUID cards.
-    /// The host publishes list readiness and replacement session facts in the
-    /// same turn and schedules repaint.
-    pub fn set_backend_sessions(&mut self, project: &str, sessions: Vec<(String, String)>) {
-        let scope_changed = self.tree.backend_project() != Some(project);
-        self.tree.set_backend_sessions(project, sessions);
-        self.retire_missing_chat_request(scope_changed, None);
-        if scope_changed {
-            self.backend_favorites = Default::default();
-            self.project.retire_press();
-            self.session_scroll.cancel();
-            self.session_fades.clear();
-            self.hover_last = None;
-            self.fold_last = None;
+
+    pub(crate) fn project_children(&mut self, children: &crate::child_sessions::ChildSessions, cx: &mut Context<Self>) {
+        if self.tree.set_children(children) {
+            self.retire_invalid_row_press();
+            cx.notify();
         }
+    }
+
+    pub(crate) fn set_backend_scope(&mut self, project: &str) {
+        if !self.tree.set_backend_scope(project) { return; }
+        self.project.retire_press();
+        self.retire_missing_chat_request(true, None);
         self.retire_invalid_row_press();
     }
 
-    /// Publish active list readiness, including an authoritative empty result.
-    /// Call after setting rows, even when only readiness changed. `false` permits
-    /// independent catalog fallback; an ordinary refresh failure should preserve
-    /// the host's last known successful snapshot and readiness.
-    pub(crate) fn set_backend_sessions_listed(&mut self, cwd: &str, listed: bool) -> bool {
-        let changed = self.tree.set_backend_sessions_listed(cwd, listed);
-        if changed {
+    pub(crate) fn set_pending_alias(&mut self, alias: Option<(&str, &str)>) {
+        if self.tree.set_pending_alias(alias) {
             self.retire_missing_chat_request(false, None);
             self.retire_invalid_row_press();
         }
-        changed
     }
 
-    /// Publish a stable read-only directory and exact-worktree organizer snapshots.
-    /// The active host retains its own list, draft, and mutation authority.
+    #[cfg(test)]
+    pub fn set_backend_sessions(&mut self, project: &str, sessions: Vec<(String, String)>) {
+        self.set_backend_scope(project);
+        self.tree.set_backend_sessions(project, sessions);
+        self.retire_missing_chat_request(false, None);
+        self.retire_invalid_row_press();
+    }
+
     #[cfg(test)]
     pub(crate) fn set_project_catalog(&mut self, catalog: &crate::project_catalog::ProjectCatalog,
         organizations: &std::collections::BTreeMap<String, organizer::SidebarOrganizerProjection>,
@@ -296,12 +304,12 @@ impl SidebarView {
         let mut shared = self.shared.borrow_mut();
         let Some(request) = &mut shared.request_chat else { return; };
         let key = &request.key;
-        let legacy = legacy_chat_route(&self.tree, key);
+        let active = active_chat_route(&self.tree, key);
         let retired = match &request.catalog {
-            None => !legacy || self.tree.session(key).is_none() || scope_changed,
+            None => !active || self.tree.session(key).is_none() || scope_changed,
             Some((target, _)) => {
                 let active_row_removed = request.route.is_some() && self.tree.backend_project() == Some(target.cwd.as_str())
-                    && !legacy && self.tree.session(key).is_none();
+                    && !active && self.tree.session(key).is_none();
                 // A partial directory can omit this row without disproving it.
                 // A positive replacement at the same path still retires it.
                 active_row_removed || catalog.is_some_and(|catalog| self.tree.catalog_target(key) != Some(target)
@@ -311,7 +319,7 @@ impl SidebarView {
             }
         };
         if retired { shared.request_chat = None; }
-        else if !legacy { request.route = None; }
+        else if !active { request.route = None; }
     }
 
     /// Capture identity at activation, after the caller's actual hit/focus checks.
@@ -323,10 +331,12 @@ impl SidebarView {
     fn activate_session(&mut self, key: &SessionKey, extend: bool) -> bool {
         let Some(row) = self.tree.session(key) else { return false; };
         let catalog = self.tree.catalog_target(key).map(|target| (target.clone(), row.name.to_string()));
-        let route = legacy_chat_route(&self.tree, key).then(|| session_route(key));
+        let route = active_chat_route(&self.tree, key).then(|| session_route(key));
         if catalog.is_none() && route.is_none() { return false; }
         self.tree.select_row(key.clone(), extend);
-        self.shared.borrow_mut().request_chat = Some(SidebarChatRequest { key: key.clone(), catalog, route, latest: None });
+        let mut shared = self.shared.borrow_mut();
+        shared.request_child = None;
+        shared.request_chat = Some(SidebarChatRequest { key: key.clone(), catalog, route, latest: None });
         true
     }
 
@@ -371,10 +381,10 @@ impl SidebarView {
         }
     }
 
-    /// Highlighted legacy route in the active worktree (or preview).
+    /// Highlighted active route in the active worktree (or preview).
     /// Backend chat has its own selection; the highlight does not bind it.
     pub fn active_session(&self) -> Option<String> {
-        self.tree.selected().filter(|key| legacy_chat_route(&self.tree, key)).map(session_route)
+        self.tree.selected().filter(|key| active_chat_route(&self.tree, key)).map(session_route)
     }
 
     pub(super) fn set_shell_style(&mut self, oneiron: bool, top_inset: f32, cx: &mut Context<Self>) {
@@ -395,6 +405,10 @@ impl SidebarView {
             shared.session_hover_tick &= self.session_fades.moving();
         }
         cx.notify();
+    }
+
+    pub(super) fn show_sessions(&self) -> bool {
+        self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions
     }
 
     fn rail_height(&self, window: &Window) -> f32 {
@@ -436,6 +450,7 @@ impl SidebarView {
             shared.lights.clear();
             shared.pending_jump = None;
             shared.request_chat = None;
+            shared.request_child = None;
         }
         cx.notify();
     }
@@ -482,7 +497,7 @@ impl SidebarView {
                 && (mode != SidebarMode::Sessions || !marks_blocked));
         }
         let pending_motion = self.advance_pending(window, cx);
-        let list = running && !marks_blocked && (self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions);
+        let list = running && !marks_blocked && self.show_sessions();
         let tool_motion = self.project.advance_feedback(self.now, self.oneiron && list && !self.reduced);
         if self.sorting.enabled && (!self.project.query.is_empty() || self.tree.status_filter_active()
             || !self.session_order_manual() || self.motion.target() != SidebarMode::Sessions) {
@@ -592,10 +607,11 @@ mod tests {
         const A: &str = "session:/fixture/a.jsonl\0a";
         const B_PATH: &str = "/fixture/b.jsonl";
         const C_PATH: &str = "/fixture/c.jsonl";
-        let mut catalog = ProjectCatalog { projects: vec![CatalogProject { cwd: CWD.into(), name: "Project".into(),
+        let mut catalog = ProjectCatalog { standalone: Default::default(), projects: vec![CatalogProject { cwd: CWD.into(), name: "Project".into(),
             topology_unavailable: false, branches: vec![CatalogBranch { cwd: OTHER.into(), name: "linked".into(),
                 unavailable: false, sessions: [(B_PATH, "b"), (C_PATH, "c")].into_iter().map(|(path, id)| CatalogSession {
                     target: ConversationTarget { cwd: OTHER.into(), session_path: Some(path.into()), session_id: Some(id.into()) },
+                    route: crate::backend_chat::session_route(path, id), registered: false,
                     label: "Shared title".into(), mtime: None, tokens: None,
                 }).collect() }] }] };
         let key = |path, id| SessionKey::Backend { project: Rc::from(OTHER), route: Rc::from(format!("session:{path}\0{id}")) };
@@ -638,6 +654,7 @@ mod tests {
                 view.set_project_catalog(&catalog, &Default::default());
                 assert!(view.shared.borrow().request_chat.is_some());
                 c.target.session_id = Some("replacement".into());
+                c.route = crate::backend_chat::session_route(C_PATH, "replacement");
                 let replacement = c.target.clone();
                 catalog.projects[0].branches[0].sessions.push(c);
                 view.set_project_catalog(&catalog, &Default::default());
@@ -660,6 +677,19 @@ mod tests {
                 assert!(view.shared.borrow().request_chat.is_none());
                 assert!(!view.row_is_action_target(&row));
                 assert!(!view.request_session_chat(&replacement_key));
+
+                // The saved index and unread jump both retain the original UUID route.
+                let draft = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+                let branch = &mut catalog.projects[0].branches[0];
+                let mut saved = branch.sessions[0].clone();
+                saved.target.session_path = Some(C_PATH.into());
+                saved.target.session_id = Some("c".into());
+                saved.route = draft.into();
+                branch.sessions.push(saved);
+                view.set_project_catalog(&catalog, &Default::default());
+                view.set_backend_scope(OTHER);
+                assert!(view.open_completion(C_PATH, 9));
+                assert_eq!(view.shared.borrow().request_chat.as_ref().unwrap().route.as_deref(), Some(draft));
             }).unwrap();
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
@@ -817,7 +847,9 @@ impl Render for SidebarView {
         let forced = self.forced_colors;
         let layout = FooterLayout::new(height);
         let reveal = self.pending.reveal(self.now, layout.footer_top());
-        let pending = self.render_pending(layout, width, height, reveal, window, cx);
+        let inset = px(self.top_inset);
+        let pending = self.render_pending(layout, width, height, reveal, window, cx)
+            .map(|panel| panel.top(inset));
         // Only the tail scrolls out of the way. The viewport continues behind the footer.
         let session_bottom = if pending.is_some() { height } else { layout.content_bottom };
         let tail = if pending.is_some() { height - layout.footer_top() + reveal } else { 0. };
@@ -834,22 +866,22 @@ impl Render for SidebarView {
             shared.footer_cover = None;
             shared.session_hover_tick = false;
         }, |_, _, _, _| {}).absolute().inset_0().size_full();
-        let show_session = self.motion.mode() == SidebarMode::Sessions || self.motion.destination() == SidebarMode::Sessions;
-        let session_content = (show_session && session_bottom > layout.content_top)
+        let session_content = (self.show_sessions() && session_bottom > layout.content_top)
             .then(|| self.render_session_list(width, extent, tail, window, cx));
         if session_content.is_none() { self.row_press = None; }
         let drag = self.drag_layer(window, cx);
-        let region = |bottom: f32| div().absolute().left(px(0.0)).right(px(0.0)).top(px(layout.content_top))
-            .h(px(bottom - layout.content_top));
-        let scroll_region = |id: &'static str, mode, handle: &SmoothScrollHandle, content: gpui::Div| {
-            let blocked = !self.running || (self.motion.mode() != mode && self.motion.destination() != mode)
-                || (mode == SidebarMode::Sessions && self.session_marks_blocked);
-            let cancel = handle.clone();
-            region(session_bottom).capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
-                .child(handle.vertical_viewport(id, blocked).size_full().child(content))
-        };
-        let session = session_content.map(|content|
-            scroll_region("sidebar-sessions-scroll", SidebarMode::Sessions, &self.session_scroll, content));
+        let top = inset + px(layout.content_top);
+        let region = |bottom: f32, behind: gpui::Pixels| div().absolute().left_0().right_0().top(top - behind)
+            .h(px(bottom - layout.content_top) + behind);
+        let session = session_content.map(|content| {
+            // Move the whole initial gap inside the scroll range. Keep the same
+            // first-row position, maximum offset and floating footer seat.
+            let behind = if self.oneiron && !forced && inset > px(0.) { top } else { px(0.) };
+            let cancel = self.session_scroll.clone();
+            region(session_bottom, behind).capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
+                .child(self.session_scroll.vertical_viewport("sidebar-sessions-scroll", !self.running || self.session_marks_blocked)
+                    .size_full().child(content.pt(behind)))
+        });
         let show_settings = self.motion.mode() == SidebarMode::Settings || self.motion.destination() == SidebarMode::Settings;
         let section = self.shared.borrow().section;
         let mut choices = div().text_color(rgb(if forced { 0xffffff } else { 0xd3c7be })).flex().flex_col().w_full().px(px(12.)).pb(px(20.)).gap(px(4.));
@@ -898,7 +930,7 @@ impl Render for SidebarView {
         let settings = show_settings.then(|| {
             let palette = if forced { crate::theme::NativePalette::Contrast } else { crate::theme::NativePalette::DivisionDark };
             let cancel = self.settings_scroll.clone();
-            region(layout.content_bottom).flex().flex_col().gap_2()
+            region(layout.content_bottom, px(0.)).flex().flex_col().gap_2()
                 .child(div().px_3().flex_none().child(crate::p4_models::panel_style::input(&self.settings_search, palette, cx)))
                 .capture_key_down(move |_: &KeyDownEvent, _, _| cancel.cancel())
                 .child(self.settings_scroll.vertical_viewport("sidebar-settings-scroll", !self.running)

@@ -72,6 +72,30 @@ fn assert_retained(rail: &history_rail::Projection, ticket: u64) {
 }
 
 #[test]
+fn short_window_fill_requires_new_physical_progress_and_stops_at_the_first_entry() {
+    let mut b = HistoryBrowser::new_windowed(browser("a", SELECTION).target().clone(), 1, SELECTION).unwrap();
+    let reply = |read: &HistoryRequest, start, end, entries: Vec<Value>| Response {
+        connection_epoch: 1, id: read.ticket, ticket: read.ticket, method: read.method,
+        result: Ok(json!({"target":read.params["target"], "sourceRevision":"frozen",
+            "page":{"start":start,"end":end,"total":121,"leafId":TAIL,"mode":"build","entries":entries,"toolResults":[]}})),
+    };
+    let first = b.begin(HistoryAction::Latest, ROOT).unwrap();
+    assert!(b.receive(reply(&first, 120, 121, vec![sdk_user(TAIL)])));
+    for (ticket, start) in [(11, 80), (12, 40), (13, 0)] {
+        let input = HistoryEdgeInput::measured_top_for_test(TAIL);
+        let step = PageStep { edge: input.edge, from: b.cursor().unwrap().clone() };
+        let guard = PageGuard::Edge(input, step);
+        assert!(guard.fill_edge(&b).is_none(), "old measurements alone cannot advance the branch");
+        let read = b.begin(HistoryAction::ExtendOlder, ticket).unwrap();
+        let entries = (start..start + 40).map(|i| if i == 41 { sdk_user(MIDDLE) }
+            else { json!({"type":"custom","id":format!("activity-{i}")}) }).collect();
+        assert!(b.receive_preserving(reply(&read, start, start + 40, entries), Some(TAIL)));
+        assert_eq!(b.entries().len(), if start == 80 { 1 } else { 2 });
+        assert_eq!(guard.fill_edge(&b).is_some(), start > 0);
+    }
+}
+
+#[test]
 fn cold_context_projects_the_whole_early_index_then_adopts_full_data_under_the_same_display_ticket() {
     let (front, work) = early(&[(FIRST, 0), (MIDDLE, 1), (TAIL, 3)]);
     let nav = navigation(SELECTION);

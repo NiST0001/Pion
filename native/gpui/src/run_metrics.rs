@@ -2,7 +2,7 @@
 use crate::{controls::ember, p4_models::panel_style as style, p4_usage::{charts, count, grouped}, theme::NativePalette};
 use gpui::{AnyElement, App, Div, FontWeight, canvas, div, fill, point, prelude::*, px, relative, rgb};
 use serde_json::Value;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Occupancy {
@@ -82,12 +82,12 @@ fn compaction_glow(since: Instant, fraction: Option<f32>, track: u32) -> impl In
         } else { 0.65 };
         if span.is_some() {
             ember::rail_light(window, point(bounds.left(), bounds.center().y), bounds.right(),
-                2., 0.08 + 0.28 * pulse, ember::RUNNING_LIGHT);
+                2., 0.015 + 0.055 * pulse, ember::RUNNING_LIGHT);
         }
         Some(pulse)
     }, move |bounds, pulse, window, _| {
         let Some(pulse) = pulse else { return; };
-        ember::glow(window, bounds, 7., 0.10 + 0.48 * pulse);
+        ember::glow(window, bounds, 4., 0.02 + 0.10 * pulse);
         let orange = rgb(ember::RUNNING_INK);
         let face = if span.is_some() {
             fill(bounds, orange.opacity(pulse))
@@ -108,8 +108,31 @@ pub(crate) struct Summary {
     pub palette: NativePalette,
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+pub(crate) fn live_second(sample: &Value) -> Option<u64> {
+    let start = sample["runningSince"].as_u64().or_else(|| sample["totalRunningSince"].as_u64())?;
+    Some(now_ms().checked_sub(start)? / 1000)
+}
+
+fn durations(sample: &Value, now: u64) -> (String, String) {
+    let elapsed = |field: &str| now.checked_sub(sample[field].as_u64()?);
+    let label = |ms: u64| grouped(pion_native_dev::conversation_time::duration_label(ms as f64));
+    let current = elapsed("runningSince").or_else(|| sample["durationMs"].as_u64()).map_or_else(|| "—".into(), label);
+    let total = match (sample["timedCount"].as_u64(), sample["finishedDurationMs"].as_u64()) {
+        (Some(n), Some(ms)) if n > 0 => {
+            let time = label(ms + elapsed("totalRunningSince").unwrap_or_default());
+            if Some(n) == sample["count"].as_u64() { time } else { format!("{time}（已知部分）") }
+        }
+        _ => "—".into(),
+    };
+    (current, total)
+}
+
 impl Summary {
-    pub fn render(&self, cx: &App) -> AnyElement {
+    pub fn render(&self, window: &mut gpui::Window, cx: &mut App) -> AnyElement {
         let p = self.palette;
         let title = if self.context.compacting_since.is_some() { "上下文压缩中" } else { "上下文占用" };
         let mut body = style::settings_page(p).flex_none()
@@ -122,12 +145,16 @@ impl Summary {
                 Some("interrupted") => "中断", Some("discarded") => "已忽略", _ => "最近运行",
             };
             let mut detail = format!("{state} · 工具 {} 次 · 压缩 {} 次", count(&m["tools"]), count(&m["compactions"]));
-            if self.duration && let Some(ms) = m["durationMs"].as_f64() {
-                detail.push_str(&format!(" · {}", grouped(pion_native_dev::conversation_time::duration_label(ms))));
+            let mut cumulative = format!("{} 次运行", count(&m["count"]));
+            if self.duration {
+                let (current, total) = durations(m, now_ms());
+                detail.push_str(&format!(" · 运行时间 {current}"));
+                cumulative.push_str(&format!(" · 累计运行时间 {total}"));
             }
+            cumulative.push_str(" · 排除未派发的队列消息");
             let mut samples = div().w_full().min_w_0().flex().flex_wrap().items_start().gap_3();
             for (id, title, description, data) in [("run-tokens", "当前轮次", detail, &m["current"]),
-                ("retained-tokens", "已保留运行累计", format!("{} 次运行 · 排除未派发的队列消息", count(&m["count"])), &m["total"])] {
+                ("retained-tokens", "已保留运行累计", cumulative, &m["total"])] {
                 let cost = data["costUsd"].as_f64().filter(|_| self.cost)
                     .map(|cost| format!("${}", grouped(format_args!("{cost:.5}"))));
                 samples = samples.child(style::settings_card(title, &description, p, cx).flex_basis(px(400.)).flex_grow(1.)
@@ -135,7 +162,9 @@ impl Summary {
             }
             body = body.child(samples);
         } else { body = body.child(style::settings_hint("当前会话暂无运行记录。", p)); }
-        div().id("session-metrics").size_full().flex().flex_col().overflow_y_scroll().child(body).into_any_element()
+        let scroll = window.use_state(cx, |_, _| crate::controls::SmoothScrollHandle::default());
+        style::scroll_viewport("session-metrics", scroll.read(cx), p, cx)
+            .size_full().flex().flex_col().child(body).into_any_element()
     }
 }
 
@@ -143,6 +172,16 @@ impl Summary {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn live_time_advances_both_labels_and_stops_at_the_recorded_end() {
+        let sample = json!({"count":4,"timedCount":3,"finishedDurationMs":58000,"runningSince":2000,"totalRunningSince":1000});
+        assert_eq!(durations(&sample, 4000), ("2秒".into(), "1分1秒（已知部分）".into()));
+        let done = json!({"count":2,"timedCount":2,"finishedDurationMs":61000,"durationMs":2000});
+        assert_eq!(durations(&done, 8000), ("2秒".into(), "1分1秒".into()));
+        assert_eq!(live_second(&done), None);
+        assert_eq!(durations(&Value::Null, 0), ("—".into(), "—".into()));
+    }
+
     #[test]
     fn compaction_lights_follow_measured_usage_in_both_meters() {
         use crate::controls::content_glass;
@@ -181,6 +220,7 @@ mod tests {
                 let length = |l: &pion_raytrace_lab::ui_material::UiLight| {
                     let UiLightShape::Segment { end, stroke } = l.shape else { unreachable!() };
                     assert_eq!(l.color, ember::RUNNING_LIGHT);
+                    assert!((0.015..=0.07).contains(&l.power));
                     end[0] - l.center[0] + stroke
                 };
                 let more = draw(Occupancy { used: Some(800), ..active }, p, true, window, cx);
@@ -192,6 +232,49 @@ mod tests {
                 assert!(draw(usage, p, true, window, cx).is_empty());
             }).unwrap();
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn session_stats_keep_the_scroll_offset_across_clock_updates() {
+        use crate::controls::content_glass;
+        use gpui::{AnyWindowHandle, Context, PlatformInput, ScrollDelta, ScrollEvent, Window, size};
+
+        struct Stats(Summary, content_glass::Frame);
+        impl Render for Stats {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                content_glass::collect(self.0.render(window, cx), self.1.clone(), true)
+            }
+        }
+        gpui_platform::headless().run(|cx| {
+            let frame = content_glass::Frame::default();
+            frame.borrow_mut().lighting = true;
+            let window = cx.open_window(gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(gpui::bounds(point(px(0.), px(0.)), size(px(440.), px(320.))))),
+                ..Default::default()
+            }, |_, cx| cx.new(|_| Stats(Summary {
+                sample: Some(json!({"state":"running","durationMs":1000})), duration: true,
+                context: Occupancy { used: Some(50), capacity: Some(100), compacting_since: Some(Instant::now()), pending: false },
+                ..Default::default()
+            }, frame.clone()))).unwrap();
+            AnyWindowHandle::from(window).update(cx, |view, window, cx| {
+                let meter_y = |window: &mut Window, cx: &mut App| {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    frame.borrow().lights[0].center[1]
+                };
+                let top = meter_y(window, cx);
+                window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(40.), px(90.)), delta: ScrollDelta::Pixels(point(px(0.), px(-24.))), ..Default::default()
+                }), cx);
+                assert_eq!(meter_y(window, cx), top - 24.);
+                view.downcast::<Stats>().unwrap().update(cx, |stats, cx| {
+                    stats.0.sample.as_mut().unwrap()["durationMs"] = json!(2000);
+                    cx.notify();
+                });
+                assert_eq!(meter_y(window, cx), top - 24.);
+            }).unwrap();
+            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
     }
 

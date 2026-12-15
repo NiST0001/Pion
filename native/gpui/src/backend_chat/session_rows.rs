@@ -1,111 +1,102 @@
 use super::*;
 
 impl BackendChat {
-    pub(super) fn routes_changed(&mut self) {
-        self.route_catalog_revision = self.route_catalog_revision.saturating_add(1);
-        self.rows_by_path.take();
-    }
-
-    /// Index only on demand. Titles can change without a new route revision.
-    pub(crate) fn pending_row(&self, cwd: &str, path: &str) -> Option<&SessionRow> {
-        let key = |&i: &usize| {
-            let target = &self.rows[i].target;
-            (target.cwd.as_str(), target.session_path.as_deref())
-        };
-        let indices = self.rows_by_path.get_or_init(|| {
-            let mut indices: Vec<_> = (0..self.rows.len()).collect();
-            indices.sort_by_key(key);
-            indices
-        });
-        // Match the last registered occurrence, as in the former path map.
-        let target = (cwd, Some(path));
-        let end = indices.partition_point(|i| key(i) <= target);
-        let i = indices.get(end.checked_sub(1)?)?;
-        (key(i) == target).then(|| &self.rows[*i])
+    pub(crate) fn tick_catalog(&mut self) -> bool {
+        self.catalog.tick(&mut self.owner.borrow_mut(), &self.tickets, self.interactive)
     }
 
     pub(super) fn session_name_changed(&mut self, event: &Value) -> bool {
         let source = &event["_pionLive"];
         if source["cwd"] != self.cwd { return false; }
-        // Only the pinned producer can update a row directly. A background
-        // session's name comes from discovery, without selecting its route.
+        // Only the pinned producer can name an exact target directly.
         if let Some(scope) = self.selected.as_ref()
             && self.slash_mode_backend().is_some_and(|(backend, _)| source["backendId"] == backend)
             && source["sessionPath"].as_str() == scope.target.session_path.as_deref()
             && let Some(label) = event["name"].as_str().and_then(session_label)
+            && let Some(mut row) = self.catalog.session(&scope.target).cloned()
         {
-            let target = &scope.target;
-            if let Some(row) = self.rows.iter_mut().find(|row| row.target == *target) {
-                row.label = label;
-                return true;
-            }
+            row.label = label;
+            self.catalog.put_session(row);
+            return true;
         }
         self.refresh_list().is_ok()
     }
 
     pub(super) fn adopt_row(&mut self, route: &str, target: ConversationTarget) {
-        self.routes_changed();
-        if let Some(row) = self.rows.iter_mut().find(|row| row.target == target) {
-            // Discovery won the race. Use its label and retire the superseded route.
-            let previous = std::mem::replace(&mut row.route, route.to_owned());
-            if previous != route && self.selected.as_ref().is_none_or(|s| s.route != previous) {
-                if let Some(retired) = self.history.remove(&previous) { self.drop_history(retired); }
-            }
+        let row = if let Some(mut row) = self.catalog.session(&target).cloned() {
+            if row.route == route { return; }
+            if self.selected.as_ref().is_none_or(|s| s.route != row.route)
+                && let Some(retired) = self.history.remove(&row.route) { self.drop_history(retired); }
+            row.route = route.to_owned();
+            row
         } else {
             self.undiscovered.insert(route.to_owned());
-            self.rows.insert(0, SessionRow { route: route.to_owned(), target, label: "新会话".into(), registered: false, mtime: None, total_tokens: None });
-        }
+            SessionRow { route: route.to_owned(), target, label: "新会话".into(), registered: false, mtime: None, tokens: None }
+        };
+        self.catalog.put_session(row);
     }
+
     #[cfg(test)]
     pub(super) fn accept_list(&mut self, value: &Value) -> Result<(), &'static str> {
         self.accept_list_inner(value, false)
     }
 
+    /// After initial registration, pushes and GETs share the worktree's
+    /// revision order. A pending GET can still carry an older title.
+    pub(super) fn accept_session_push(&mut self, value: &Value, waiting: bool) -> Option<BackendEvent> {
+        if !self.available() { return None; }
+        let cwd = value["cwd"].as_str().or_else(|| value.as_array()?.first()?["projectCwd"].as_str())?;
+        if cwd == self.cwd && !self.listed { return None; }
+        self.apply_list(cwd, value, waiting).ok().map(|_| BackendEvent::Changed)
+    }
+
     pub(super) fn accept_list_inner(&mut self, value: &Value, sidebar_open_waiting: bool) -> Result<(), &'static str> {
-        let mut rows = session_rows(value, &self.cwd).ok_or("invalid session list")?;
-        if let Some(revision) = sidebar_revision(value) {
-            if self.list_revision.is_some_and(|previous| revision < previous) { return Ok(()); }
-            self.list_revision = Some(revision);
+        self.apply_list(&self.cwd.clone(), value, sidebar_open_waiting)
+    }
+
+    fn apply_list(&mut self, cwd: &str, value: &Value, sidebar_open_waiting: bool) -> Result<(), &'static str> {
+        let revision = sidebar_revision(value);
+        if let Some(revision) = revision && self.list_revisions.get(cwd).is_some_and(|&last| revision < last) {
+            return Ok(());
         }
+        let mut rows = session_rows(value, cwd).ok_or("invalid session list")?;
+        if let Some(revision) = revision { self.list_revisions.insert(cwd.into(), revision); }
+        let active = cwd == self.cwd;
+        let allocated: std::collections::HashMap<_, _> = self.drafts.iter().filter(|(_, target)|
+            target.cwd == cwd && target.session_path.is_some()).map(|(route, target)| (target, route)).collect();
         for row in &mut rows {
-            if let Some((route, _)) = self.drafts.iter().find(|(_, target)| *target == &row.target) {
-                row.route.clone_from(route);
-            }
+            if let Some(route) = allocated.get(&row.target) { row.route.clone_from(route); }
             self.undiscovered.remove(&row.route);
         }
-        // Retain the allocation or scoped jump until discovery first observes it. A later
-        // removal, or any positive same-path/different-ID result, retires it.
-        for old in self.rows.iter().filter(|row| row.target.cwd == self.cwd) {
+        // Keep a newly allocated route until discovery sees it or reports a
+        // different identity at the same path.
+        for old in self.catalog.rows(cwd) {
             if self.undiscovered.contains(&old.route)
                 && !rows.iter().any(|r| r.target.session_path == old.target.session_path) {
                 rows.push(old.clone());
             }
         }
-        let selected_catalog_row_replaced = self.catalog_only.as_ref().is_some_and(|target|
-            self.selection().is_some_and(|s| s.target == *target && s.target.cwd == self.cwd)
+        let selected_catalog_row_replaced = active && self.catalog_only.as_ref().is_some_and(|target|
+            self.selection().is_some_and(|s| s.target == *target && s.target.cwd == cwd)
                 && rows.iter().any(|row| row.target.session_path == target.session_path && row.target != *target));
-        self.retain_catalog_only_row(&mut rows);
-        rows.extend(self.rows.iter().filter(|row| row.target.cwd != self.cwd && !row.route.starts_with("pending:")).cloned());
-        if let Some(row) = self.rows.iter().find(|row| row.route.starts_with("pending:")
-            && self.route() == Some(row.route.as_str())
-            && !rows.iter().any(|listed| listed.target.cwd == row.target.cwd && listed.target.session_path == row.target.session_path)) {
-            rows.push(row.clone());
-        }
+        if active { self.retain_catalog_only_row(&mut rows); }
         let identities: BTreeMap<_, _> = rows.iter().map(|row| (row.route.as_str(), &row.target)).collect();
-        self.drafts.retain(|route, target| target.session_path.is_none()
+        self.drafts.retain(|route, target| target.cwd != cwd || target.session_path.is_none()
             || identities.get(route.as_str()).copied() == Some(&*target));
-        self.undiscovered.retain(|route| identities.contains_key(route.as_str()));
-        let retired: Vec<_> = self.history.extract_if(.., |route, browser| identities.get(route.as_str())
-            .and_then(|target| target.history_target()).as_ref() != Some(browser.target())).collect();
+        for old in self.catalog.rows(cwd) {
+            if !identities.contains_key(old.route.as_str()) { self.undiscovered.remove(&old.route); }
+        }
+        let retired: Vec<_> = self.history.extract_if(.., |route, browser| browser.target().cwd == cwd
+            && !route.starts_with("pending:") && identities.get(route.as_str())
+                .and_then(|target| target.history_target()).as_ref() != Some(browser.target())).collect();
         if !retired.is_empty() { self.drop_history(retired); }
-        let routes_changed = !self.listed || self.rows.iter().map(|r| (&r.route, &r.target, r.registered))
-            .ne(rows.iter().map(|r| (&r.route, &r.target, r.registered)));
-        if self.rows != rows { self.rows = rows; }
-        if routes_changed { self.routes_changed(); }
+        self.catalog.replace_sessions(cwd, rows);
+        if !active { return Ok(()); }
         self.listed = true;
         self.list_failed = false;
         self.error = None;
-        if self.selected.as_ref().is_some_and(|s| self.rows.iter().any(|r| r.route == s.route && r.target == s.target)
+        if self.selected.as_ref().is_some_and(|s| s.route.starts_with("pending:")
+            || self.catalog.session(&s.target).is_some_and(|r| r.route == s.route)
             || (s.target.session_path.is_none() && self.drafts.get(&s.route) == Some(&s.target))) { return Ok(()); }
         if self.catalog_open.is_some() {
             // List discovery may update rows but must not silently take the
@@ -123,13 +114,13 @@ impl BackendChat {
             self.error = Some("目录中的会话身份已变更，请重新点选。");
             return Ok(());
         }
-        if let Some(row) = self.rows.iter().find(|row| row.target.cwd == self.cwd) { self.activate(Some((row.route.clone(), row.target.clone()))) }
+        if let Some(row) = self.rows().first() { self.activate(Some((row.route.clone(), row.target.clone()))) }
         else if self.selected.is_some() { self.activate(None) }
         else { Ok(()) }
     }
 }
 
-pub(super) fn session_route(path: &str, id: &str) -> String { format!("session:{path}\0{id}") }
+pub(crate) fn session_route(path: &str, id: &str) -> String { format!("session:{path}\0{id}") }
 
 pub(super) fn sidebar_revision(value: &Value) -> Option<u64> {
     let list = value.as_array().or_else(|| value["sessions"].as_array())?;
@@ -163,8 +154,8 @@ pub(super) fn session_rows(value: &Value, cwd: &str) -> Option<Vec<SessionRow>> 
             .unwrap_or_else(|| "未命名会话".into());
         let registered = item["optimistic"].is_null() || item["optimistic"].as_bool() == Some(false);
         let mtime = item["mtime"].as_f64().filter(|n| n.is_finite());
-        let total_tokens = item["totalTokens"].as_u64().filter(|n| *n <= crate::agent_wire::SAFE_INTEGER);
-        rows.push(SessionRow { route: session_route(path, id), label, target, registered, mtime, total_tokens });
+        let tokens = item["totalTokens"].as_u64().filter(|n| *n <= crate::agent_wire::SAFE_INTEGER);
+        rows.push(SessionRow { route: session_route(path, id), label, target, registered, mtime, tokens });
     }
     Some(rows)
 }

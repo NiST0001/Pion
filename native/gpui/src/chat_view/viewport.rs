@@ -147,12 +147,14 @@ impl HistoryViewport {
         self.wheel_to_bottom = false;
         self.latest_page = false;
         self.pending_bottom_input = None;
+        self.scroll_pending = false;
         self.gesture = HistoryReadingGesture { scope: self.gesture.scope.wrapping_add(1), generation: 0 };
     }
 
     pub(super) fn record_input(&mut self, scope: u64) -> bool {
         if !self.accepts_physical_scroll() || self.gesture.scope != scope { return false; }
         self.begin_navigation(true);
+        self.scroll_pending = true;
         true
     }
 
@@ -174,6 +176,7 @@ impl HistoryViewport {
         self.edge_input = None;
         self.edge_armed = false;
         self.edge_prefetched = false;
+        self.edge_pages = 0;
         self.edge_latch = EdgeLatch::default();
     }
 
@@ -193,14 +196,11 @@ impl HistoryViewport {
 
     pub(super) fn directed_input(&mut self, handle: &ScrollHandle, edge: HistoryEdge, stroke: EdgeStroke) {
         if self.direction != Some(edge) {
-            self.direction_generation = self.direction_generation.wrapping_add(1);
+            self.retire_edge();
             self.direction = Some(edge);
-            self.edge_input = None;
-            self.edge_armed = false;
-            self.edge_prefetched = false;
-            self.edge_latch = EdgeLatch::default();
         }
         if self.edge_latch.enter(edge, stroke) && !self.edge_pending && self.edge_input.is_none() {
+            self.edge_pages = 0;
             self.edge_armed = true;
             self.edge_extent = Some(handle.bounds());
         }
@@ -217,9 +217,14 @@ impl HistoryViewport {
             return;
         }
         if let Some(edge) = self.direction {
-            // A wheel/key write or a smooth host-clock tick can reach the edge
-            // after its handler. Only the armed physical stroke permits this.
+            // A physical stroke can arrive before its scroll settles. A
+            // successful extension gets just the first new measured frame.
             self.edge_input = self.edge_snapshot(handle, edge);
+            if self.edge_pages > 0 && self.measured.is_some() {
+                self.edge_armed = false;
+                self.edge_prefetched = false;
+                self.edge_input = self.edge_input.take().filter(|input| input.anchor.is_some());
+            }
         }
     }
 

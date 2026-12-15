@@ -135,6 +135,8 @@ pub(crate) struct WorkspaceStyle {
 
 #[derive(Default)]
 pub(crate) struct PaneSurfaces {
+    pub bots: Option<Entity<crate::bots::BotPanel>>,
+    pub memory: Option<Entity<crate::bots::BotPanel>>,
     pub tasks: Option<Entity<pion_native_dev::p4_tasks::RustTasksPanel>>,
     pub metrics: Option<AnyElement>,
     pub git: Option<Entity<GitPanel>>,
@@ -189,13 +191,17 @@ pub(crate) fn workspace(
         let mut panel = pane(rect, tab).when(dock.profile(), |pane| {
             pane.role(Role::TabPanel).aria_label(tab.title())
         }).when(tab == TabId::Terminal, |pane| pane.key_context(TERMINAL_PANE_KEYS));
-        let extension = chat_extension(tab, rect, topbar_inset);
+        // The Bot directory uses the same reserved top edge as the Memory pane.
+        let extension = if surfaces.bots.is_some() { px(0.) } else { chat_extension(tab, rect, topbar_inset) };
         panel = panel.top(px(rect.seam_insets()[1][0]) - extension);
         let element = match tab {
-            TabId::Chat => Some(content.clone().into_any_element()),
+            TabId::Chat => Some(surfaces.bots.take().map(|panel| panel.into_any_element()).unwrap_or_else(|| content.clone().into_any_element())),
+            // Do not present parked parent tools or metrics as subagent state.
+            TabId::Tasks | TabId::Status if content.read(cx).viewing_child() => Some(div().into_any_element()),
             TabId::Tasks => surfaces.tasks.clone().map(|tasks| tasks.into_any_element()),
             TabId::Status => surfaces.metrics.take(),
-            TabId::Memory => Some(empty_page(tab, split, fg, forced, style.oneiron).into_any_element()),
+            TabId::Memory => Some(surfaces.memory.take().map(|panel| panel.into_any_element())
+                .unwrap_or_else(|| empty_page(tab, split, fg, forced, style.oneiron).into_any_element())),
             TabId::Projects => unreachable!("projects are shell chrome"),
             TabId::Review | TabId::Terminal | TabId::GitTree => surfaces.render(tab, style, cx),
         };

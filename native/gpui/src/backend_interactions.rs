@@ -26,7 +26,7 @@ mod thinking_slider;
 use auth_input::AuthEditor;
 use thinking_slider::ThinkingSlider;
 pub(super) use command_drawer::{CommandDrawer, MODEL_KEYS, PickerSurface, RESUME_KEYS};
-pub(super) use queue_drawer::{QueueDrawer, status as queue_status};
+pub(super) use queue_drawer::{QueueButtons, QueueDrawer, status as queue_status};
 
 const MODEL_CURSOR: &str = "backend-model-cursor";
 const AUTH_SUBMIT_ID: &str = "backend-auth-submit-text";
@@ -307,7 +307,7 @@ mod keyboard_tests {
 pub struct QueueDetail {
     pub status: Option<SharedString>,
     pub notice: Option<&'static str>,
-    pub rows: Vec<(SharedString, Vec<u64>)>,
+    pub rows: Vec<(SharedString, Option<QueueButtons>)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -498,12 +498,6 @@ impl Element for DrawerButton {
 fn explicit_click(event: &ClickEvent) -> bool {
     matches!(event, ClickEvent::Mouse(click) if click.down.button == MouseButton::Left && click.up.button == MouseButton::Left)
         || matches!(event, ClickEvent::Touch(_))
-}
-
-#[derive(Default)]
-struct QueueRowButtons {
-    buttons: Vec<DrawerButton>,
-    removable: bool,
 }
 
 // Deliberately lacks Debug so question answers are not printed with the intent.
@@ -960,8 +954,10 @@ impl InteractionPanel {
         self.set_auth_device_code(None, cx);
         // Retire old button identities without disturbing drafts or snapshot receipts.
         self.input_generation = self.input_generation.saturating_add(1);
-        if let Some(controls) = &mut self.controls {
-            controls.actions.retain(|(action, _)| action.queue_row_token().is_none());
+        if let Some(queue) = self.controls.as_mut().and_then(|controls| controls.queue_detail.as_mut()) {
+            for (_, slots) in &mut queue.rows {
+                if let Some(slots) = slots { *slots = QueueButtons::default(); }
+            }
         }
         self.workspace_key_press = None;
         self.hover.clear();
@@ -995,6 +991,9 @@ impl InteractionPanel {
                 current.auth_revision != u64::MAX && self.auth_input_generation != u64::MAX
                     && self.auth_input_generation == activation.scope_generation
                     && self.auth_editor.as_ref().is_some_and(|editor| current.auth_text.as_ref() == Some(&editor.challenge))
+            } else if let WorkspaceAction::QueueRow(op, token) = request.action {
+                current.queue_detail.as_ref().is_some_and(|q|
+                    q.rows.iter().any(|(_, slots)| slots.is_some_and(|s| s.token(op) == Some(token))))
             } else {
                 current.actions.iter().any(|(action, _)| *action == request.action)
             })
@@ -1289,7 +1288,7 @@ impl InteractionPanel {
             let mut commands = command_drawer::Body::default();
             let mut queue_actions = div().id("backend-queue-controls").flex().flex_wrap().gap_2();
             let mut has_queue = false;
-            let mut queue_row_buttons = BTreeMap::<u64, QueueRowButtons>::new();
+            let queue_key = key.clone();
             let mut auth_layout = auth_layout::Layout::default();
             let auth_submit = (external && input_active && self.auth_editor.is_some()).then(||
                 (WorkspaceAction::SubmitAuthText, SharedString::from("提交本次认证回复")));
@@ -1325,9 +1324,7 @@ impl InteractionPanel {
                     WorkspaceAction::SubmitAuthText => AUTH_SUBMIT_ID,
                     WorkspaceAction::QueueMove(..) => unreachable!("drop only"),
 
-                    WorkspaceAction::QueueRow(QueueOperation::Remove, _) => "backend-queue-remove",
-                    WorkspaceAction::QueueRow(QueueOperation::Send, _) => "backend-queue-send",
-                    WorkspaceAction::QueueRow(QueueOperation::Edit, _) => "backend-queue-edit",
+                    WorkspaceAction::QueueRow(op, _) => op.id(),
                     WorkspaceAction::RecoverQueueEdit(_) => "backend-queue-edit-recover",
                 };
                 let row_token = action.queue_row_token();
@@ -1512,10 +1509,6 @@ impl InteractionPanel {
                         || self.picker_press.as_ref().is_some_and(|(target, _)| target.request.action == *action);
                     if command_only {
                         commands.push(*action, button.into_any_element());
-                    } else if let Some(token) = action.queue_row_token() {
-                        let row = queue_row_buttons.entry(token).or_default();
-                        row.removable |= matches!(action, WorkspaceAction::QueueRow(QueueOperation::Remove, _));
-                        row.buttons.push(button);
                     } else {
                         has_queue = true;
                         queue_actions = queue_actions.child(button);
@@ -1571,9 +1564,22 @@ impl InteractionPanel {
                 return commands.render(controls, self.clone_label.as_ref(), palette, interactive, choices, slider, &self.picker_presentation);
             }
             if queue_only {
+                let revision = controls.revision;
+                let activation = Activation { scope_generation, input_generation, incarnation: revision };
+                let body = queue_drawer::body(controls, has_queue.then_some(queue_actions), palette, interactive && input_active, cx,
+                    |i, op, token, label, cx| {
+                        let Some(token) = token else {
+                            let button = buttons.button(&queue_key, activation, op.id(), i, label, true);
+                            return Projected(div().id((op.id(), i)).child(button).into_any_element()).into_any_element();
+                        };
+                        let action = WorkspaceAction::QueueRow(op, token);
+                        let mut button = build_button(&mut buttons, &action, &label, revision, blocked, None, window, cx);
+                        button.needs_retire |= self.workspace_key_press.is_some_and(|(a, pressed, _)|
+                            a == button.hover_key.1 && pressed == action);
+                        button.into_any_element()
+                    });
                 if buttons.animating { window.request_animation_frame(); }
-                return queue_drawer::body(controls, has_queue.then_some(queue_actions), queue_row_buttons,
-                    palette, interactive && input_active, cx);
+                return body;
             }
             if let Some(label) = controls.recovery_notice() {
                 panel = panel.child(div().text_size(px(12.)).text_color(rgb(c.text)).child(label.clone()));

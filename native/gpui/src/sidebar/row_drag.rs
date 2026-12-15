@@ -7,7 +7,7 @@ use crate::{theme::{SIGNAL_ORANGE, WHITE}, topbar::{HOLD, SLOP_SQUARED}};
 use super::{SidebarView, session_list::row_band::RowPlan, tree::{Reorder, Row, Siblings}};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
-enum Identity { Group(super::tree::NodeKey), Session(super::tree::SessionKey) }
+enum Identity { Group(super::tree::NodeKey), Session(super::tree::SessionKey), Child(Rc<crate::child_sessions::Key>) }
 
 #[derive(Default)]
 pub(super) struct Sorting {
@@ -33,6 +33,7 @@ impl Sorting {
         let id = match row {
             Row::Group { key, .. } => Identity::Group(key.clone()),
             Row::Session { key, .. } => Identity::Session(key.clone()),
+            Row::Child { label, .. } => Identity::Child(label.key.clone()),
         };
         let mut motion = self.positions.remove(&id).unwrap_or_else(|| ScalarTransition::new(top));
         if let Some(delta) = drag { motion = ScalarTransition::new(top + delta); }

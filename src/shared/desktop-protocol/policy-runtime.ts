@@ -105,6 +105,12 @@ export interface PolicyExecutionRequest {
 }
 
 export interface PermissionRuntimeChannel {
+  bot?: import('../bots').BotChannel
+  /** Only the SDK call ID and editor command cross FD3. The host supplies the actor. */
+  creation?: {
+    enabled(): Promise<boolean>
+    call(toolCallId: string, command: import('../creation').CreationCommand): Promise<unknown>
+  }
   beginExecution(request: PolicyExecutionRequest): Promise<{ leaseId: string }>
   endExecution(leaseId: string): Promise<void>
   getQuestionSettings(): Promise<QuestionSettings>

@@ -401,7 +401,7 @@ function extensionRuntime(
     registerCommand: vi.fn()
   }
   const api = new Function('require', 'process', `${source}; return {
-    install, classify, projectRootOf, readPolicy, DEFAULTS, CHECKPOINT_READ_ONLY, PION_INTERNAL_TOOLS,
+    install, classify, projectRootOf, readPolicy, DEFAULTS, CHECKPOINT_READ_ONLY, ONEIRON_INTERNAL_TOOLS,
     validateImageReferencePaths, imageSizeLabel, imageQualityLabel, toolPath
   };`)(
     (id: string) => {
@@ -429,7 +429,7 @@ function extensionRuntime(
     imageQualityLabel(value: unknown): string
     DEFAULTS: ToolPermissionRules
     CHECKPOINT_READ_ONLY: Set<string>
-    PION_INTERNAL_TOOLS: Set<string>
+    ONEIRON_INTERNAL_TOOLS: Set<string>
   }
   api.install(pi)
   const select = vi.fn<DialogSelect>(async (title) => title === RUN_CHECKPOINT_MARKER ? 'ready' : 'allow-once')
@@ -844,10 +844,19 @@ describe('image generation permission boundary', () => {
     expect(h.permissions()).toEqual([])
   })
 
+  it('keeps historical tool names out of the live first-party permission exemptions', () => {
+    const { api } = imageRuntime()
+    expect([...api.ONEIRON_INTERNAL_TOOLS].sort()).toEqual(['oneiron_ask_user', 'oneiron_subagents', 'oneiron_task'])
+    for (const name of ['pion_task', 'pion_ask_user', 'pion_subagents', 'pion_generate_image']) {
+      expect(api.CHECKPOINT_READ_ONLY.has(name)).toBe(false)
+      expect(api.ONEIRON_INTERNAL_TOOLS.has(name)).toBe(false)
+    }
+  })
+
   it('allows only the network + write combination, without external approval or a read-only exemption', async () => {
     const h = imageRuntime()
     expect(h.api.CHECKPOINT_READ_ONLY.has(IMAGE_GENERATION_TOOL_NAME)).toBe(false)
-    expect(h.api.PION_INTERNAL_TOOLS.has(IMAGE_GENERATION_TOOL_NAME)).toBe(false)
+    expect(h.api.ONEIRON_INTERNAL_TOOLS.has(IMAGE_GENERATION_TOOL_NAME)).toBe(false)
     expect(await h.run()).toBeUndefined()
     expect(h.execute).toHaveBeenCalledTimes(1)
     expect(h.select).toHaveBeenCalledExactlyOnceWith(RUN_CHECKPOINT_MARKER, ['ready'], {

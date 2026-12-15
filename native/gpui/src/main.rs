@@ -19,6 +19,7 @@ mod chat_view;
 mod sidebar;
 #[cfg(target_os = "linux")]
 mod backend_chat;
+mod child_sessions;
 #[cfg(target_os = "linux")]
 mod backend_commands;
 #[cfg(target_os = "linux")]
@@ -60,6 +61,11 @@ mod terminal_pane;
 mod terminal_grid;
 #[cfg(target_os = "linux")]
 mod business_workbench;
+#[cfg(target_os = "linux")]
+mod creation;
+#[cfg(target_os = "linux")]
+#[path = "workbench/bots.rs"]
+mod bots;
 #[cfg(target_os = "linux")]
 #[path = "settings/plugins.rs"]
 mod p5_plugins;

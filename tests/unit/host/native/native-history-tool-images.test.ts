@@ -11,20 +11,20 @@ import { historyImageField } from '../../../../src/host/native/conversation/hist
 import { encodeHistoryRow, registerEncodedHistoryPage } from '../../../../src/host/native/conversation/history-encoding'
 import { encodeNativePreviewPng } from '../../../../src/host/native/media/attachment-preview-codec'
 
-it('projects independent pixels only on the exact selected result page, even with its assistant on an earlier page', async () => {
+it.each(['oneiron_generate_image', 'pion_generate_image'])('keeps %s separate and projects independent pixels only on the exact selected result page, even with its assistant on an earlier page', async generated => {
   const data = Buffer.from(await encodeNativePreviewPng({ width: 1, height: 1, rgba: Uint8Array.of(100, 200, 30, 255) })).toString('base64')
   const image = { type: 'image', mimeType: 'image/png', data }
   const timestamp = '2026-01-01T00:00:00.000Z'
   const message = (id: string, parentId: string | null, message: object) => ({ type: 'message', id, parentId, timestamp, message }) as SessionEntry
-  const assistant = message('a', null, { role: 'assistant', content: ['read', 'mcp_images', 'codemode', 'pion_generate_image', 'screenshot'].map(name =>
+  const assistant = message('a', null, { role: 'assistant', content: ['read', 'mcp_images', 'codemode', generated, 'screenshot'].map(name =>
     ({ type: 'toolCall', id: name, name, arguments: {} })) })
   const tool = (name: string, parentId: string, content: unknown[], details?: object) => message(name, parentId, {
     role: 'toolResult', toolName: name, toolCallId: name, isError: false, content, details
   })
   const branch = [assistant, tool('read', 'a', [{ type: 'text', text: 'opaque text' }, image]),
     tool('mcp_images', 'read', [image]), tool('codemode', 'mcp_images', [image]),
-    tool('pion_generate_image', 'codemode', [image], { imageGeneration: { version: 2, provider: 'openai-codex', requestedModel: 'gpt-image-2', resolvedModel: null } }),
-    tool('screenshot', 'pion_generate_image', [image])]
+    tool(generated, 'codemode', [image], { imageGeneration: { version: 2, provider: 'openai-codex', requestedModel: 'gpt-image-2', resolvedModel: null } }),
+    tool('screenshot', generated, [image])]
   const window = branch.slice(1)
   const response: NativeHistoryPageResponse = {
     target: { cwd: '/project', sessionId: 'session', sessionPath: '/sessions/session.jsonl', selectionRevision: 1 }, sourceRevision: 'nh1:fixture',

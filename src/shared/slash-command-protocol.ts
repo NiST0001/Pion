@@ -6,7 +6,7 @@ export interface SessionCommandTarget {
   backendId?: string
 }
 
-/** Pi's full-session accounting, not context occupancy or Pion's telemetry window. */
+/** Pi's full-session accounting, not context occupancy or Oneiron's telemetry window. */
 export interface SessionCommandInfo {
   cwd: string
   sessionId: string

@@ -378,7 +378,8 @@ fn picker_push_pull_paints_at_prepaint_pose_and_isolates_real_wheel_packets() {
             fixture.update(cx, |view, cx| {
                 view.presentation.advance(Some(Model), true, 2., false);
                 let smooth = view.presentation.scroll.as_ref().unwrap().clone();
-                assert!(smooth.stage_host_wheel(&packet(old_ghost, lines, ScrollSource::Pointer), window));
+                smooth.set_animation_enabled(true);
+                assert!(smooth.host_wheel(&packet(old_ghost, lines, ScrollSource::Pointer), window));
                 assert_eq!(view.presentation.advance(None, false, 2., false), (true, false));
                 assert!(view.presentation.last.is_none() && view.presentation.ghost.is_none());
                 assert_eq!(smooth.advance_host(true), (false, false));

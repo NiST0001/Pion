@@ -1,6 +1,6 @@
 //! Memory-only child projection and plain-text, read-only workbench surface.
-use crate::{business_wire::BusinessScope, theme::NativePalette};
-use gpui::{App, Div, ScrollHandle, div, prelude::*, px, rgb};
+use crate::{business_wire::BusinessScope, scroll::SmoothScrollHandle, theme::NativePalette};
+use gpui::{App, Div, div, prelude::*, px, rgb};
 use crate::p4_models::panel_style;
 use std::time::Instant;
 
@@ -65,18 +65,15 @@ pub enum ChildSurfaceEvent {
 
 pub(super) fn read_only_body(
     p: &ChildProjection,
-    scroll: &ScrollHandle,
+    scroll: &SmoothScrollHandle,
     palette: NativePalette,
     cx: &App,
 ) -> Div {
     let colors = palette.colors();
-    let mut rows = div()
-        .id("child-body-scroll")
+    let mut rows = panel_style::scroll_viewport("child-body-scroll", scroll, palette, cx)
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll)
         .p_3()
         .flex()
         .flex_col()
@@ -91,7 +88,7 @@ pub(super) fn read_only_body(
             "tool" => "工具记录",
             _ => "回复",
         };
-        let heading = [Some(label), row.tool_name.as_deref(), row.state.as_deref()]
+        let heading = [Some(label), row.tool_name.as_deref().map(crate::history_projection::display_tool_name), row.state.as_deref()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()

@@ -29,7 +29,7 @@ const scan = (preferences = prefs(), projectTrusted = true, runtimeItems?: Capab
   readResources({ cwd, agentDir, projectTrusted, preferences, runtimeItems })
 
 /** Emit the real policy's ON/OFF notice, including its final Skill selection.
- * Only the in-memory Pion observer runs; no SDK session or user factory starts.
+ * Only the in-memory Oneiron observer runs; no SDK session or user factory starts.
  * Source receipts are fixture input to the bridge parser, not catalogue proof.
  */
 async function runtimeNotice(preferences: CapabilityPreferences, items: CapabilityItem[], skillPath: string) {
@@ -52,7 +52,7 @@ async function runtimeNotice(preferences: CapabilityPreferences, items: Capabili
     getAllTools: () => actual, getActiveTools: () => [...active],
     setActiveTools: (names: string[]) => { active = [...names] },
     registerCommand: (_name: string, command: { description?: string }) => { description = command.description ?? '' } } as unknown as ExtensionAPI
-  if (typeof policy.extension === 'function') throw new Error('Expected a named Pion observer')
+  if (typeof policy.extension === 'function') throw new Error('Expected a named Oneiron observer')
   await policy.extension.factory(api)
   handlers.get('session_start')!()
   // Mirror a late resources_discover load: assign the final loader result only
@@ -118,10 +118,10 @@ it('lists globals and every fixed slot without cwd or implicit project trust', a
   expect(result.items.filter((item) => item.kind === 'skill').map((item) => item.name).sort()).toEqual(['global-skill', 'user-agents-skill'])
   expect(result.skillPaths).toEqual(expect.arrayContaining([globalSkill, agentsSkill]))
   for (const name of PI_CORE_TOOL_NAMES) expect(result.items.find((item) => item.id === `tool:${name}`)).toMatchObject({ kind: 'tool', origin: 'pi' })
-  for (const name of ['pion_task', 'pion_ask_user', 'pion_generate_image', 'codemode', 'tool_search', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
+  for (const name of ['oneiron_task', 'oneiron_ask_user', 'oneiron_generate_image', 'codemode', 'tool_search', 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
     expect(result.items.some((item) => item.id === `tool:${name}`)).toBe(true)
   }
-  expect(result.items.filter((item) => item.id === 'tool:pion_subagents')).toMatchObject([{ kind: 'subagent' }])
+  expect(result.items.filter((item) => item.id === 'tool:oneiron_subagents')).toMatchObject([{ kind: 'subagent' }])
   expect(result.items.some(item => item.name.startsWith('pion_computer_'))).toBe(false)
   expect(result.items.find((item) => item.id === 'tool:read')?.enabled).toBe(true)
   expect(result.items.find((item) => item.id === 'tool:bash')?.enabled).toBe(false)
@@ -346,7 +346,7 @@ it('keeps source revisions stable across real OFF notices and retains dynamic Sk
   const discovered = await skill(join(root, 'runtime-discovered', 'SKILL.md'), 'runtime-discovered')
   const skillId = capabilityResourceId('skill', discovered)
   const runtime: CapabilityItem = { id: 'tool:late_tool', kind: 'tool', name: 'late_tool', label: 'Late tool', description: 'Existing runtime metadata', origin: 'extension', enabled: true, available: true }
-  const subagent: CapabilityItem = { ...runtime, id: 'tool:pion_subagents', kind: 'subagent', name: 'pion_subagents', origin: 'pion' }
+  const subagent: CapabilityItem = { ...runtime, id: 'tool:oneiron_subagents', kind: 'subagent', name: 'oneiron_subagents', origin: 'pion' }
   const extension: CapabilityItem = { ...runtime, id: capabilityResourceId('extension', '<inline:fixture>', 'temporary', entry), kind: 'extension', name: 'dynamic-entry' }
   const on = await runtimeNotice(prefs(), [runtime, subagent, extension], discovered)
   const first = await scan(prefs(), true, on.items)
@@ -368,7 +368,7 @@ it('keeps source revisions stable across real OFF notices and retains dynamic Sk
   expect(reopening.items.find((item) => item.id === runtime.id)).toMatchObject({ enabled: true, available: false })
   expect(reopening.items.find((item) => item.id === skillId)).toMatchObject({ enabled: true, available: false })
   expect(reopening.items.find((item) => item.id === extension.id)?.enabled).toBe(true)
-  expect(reopening.items.filter((item) => item.id === 'tool:pion_subagents')).toMatchObject([{ kind: 'subagent' }])
+  expect(reopening.items.filter((item) => item.id === 'tool:oneiron_subagents')).toMatchObject([{ kind: 'subagent' }])
   await json(join(agentDir, 'settings.json'), { extensions: ['-extensions/dynamic.ts'] })
   const sdkDisabled = await scan(prefs(), true, on.items)
   expect(sdkDisabled.catalogueRevision).not.toBe(first.catalogueRevision)
@@ -387,7 +387,7 @@ it('accepts runtime metadata with matching kind/keys and an explicit public whit
     null, { ...dynamic, id: 'skill:raw-path' }, { ...dynamic, id: extension.id }, { ...extension, id: dynamic.id },
     { ...dynamic, kind: 'tool', id: 'tool:discovered', name: 'mismatch' },
     { ...dynamic, kind: 'subagent', id: 'tool:discovered' },
-    { ...dynamic, kind: 'tool', id: 'tool:pion_subagents', name: 'pion_subagents' },
+    { ...dynamic, kind: 'tool', id: 'tool:oneiron_subagents', name: 'oneiron_subagents' },
     { ...dynamic, kind: 'mcp', id: dynamic.id }, { ...dynamic, kind: 'unknown' }, { ...dynamic, origin: 'unknown' },
     { ...dynamic, kind: ['skill'] }, { ...dynamic, origin: ['extension'] },
     { ...dynamic, enabled: 'true' }, { ...dynamic, available: 1 }

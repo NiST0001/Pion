@@ -82,6 +82,8 @@ async fn drain(owner: &Graphics, cx: &AsyncApp) {
     let mut receipts = Receipts::default();
     let mut sidebar = None;
     let window = cx.update(|cx| retire_window(owner, cx)).map(|task| sidebar = task);
+    #[cfg(feature = "creation")]
+    let monitor = cx.update(crate::creation::CreationPanel::finish_playback);
     let store = owner.borrow_mut().ui_store.finish();
     let (picker, gpu, gpu_identity_changed, has_window, video) = {
         let mut state = owner.borrow_mut();
@@ -132,6 +134,8 @@ async fn drain(owner: &Graphics, cx: &AsyncApp) {
         report(owner, &mut receipts, receipt, false);
     }
     report(owner, &mut receipts, picker.await.map(|()| None), false);
+    #[cfg(feature = "creation")]
+    report(owner, &mut receipts, monitor.await, false);
     if let Some(task) = sidebar { task.await; }
 
     // Catch loss or an uncaptured error delivered while a different owner drained.

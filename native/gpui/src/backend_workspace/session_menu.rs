@@ -1,8 +1,8 @@
 //! One explicit sidebar menu click, attached to the existing selection owners.
 //! Dropping it retires only the follow-up; wire slots drain in their owners.
 use super::{App, Entity, MainView, Selection, Window, Workspace};
-use crate::sidebar::{favorites::{FavoriteIntent, FavoriteStatus}, organizer::{OrganizerIntent, OrganizerPage,
-    RowOrganizerIntent, SessionMenuIntent, SessionMenuOperation, SidebarPatch}};
+use crate::sidebar::organizer::{OrganizerIntent, OrganizerPage, RowOrganizerIntent, SessionMenuIntent,
+    SessionMenuOperation, SidebarPatch};
 
 const NOT_SENT: &str = "目标会话未核验或已变更；操作未提交，请从侧栏重新选择。";
 const FAVORITE_NOT_SENT: &str = "目标会话的收藏状态暂不可用；操作未提交，请重试。";
@@ -52,17 +52,25 @@ impl Workspace {
             return;
         }
         let generation = self.catalog_generation_for(&intent.target);
-        let listed = self.chat.registered_session_targets().find(|(route, target)|
-            (*route == intent.route.as_str() || generation.is_some()) && *target == &intent.target).map(|(route, _)| route.to_owned());
-        // Archive is a sidebar edit. Keep the active conversation and its editor in place.
-        if intent.operation == SessionMenuOperation::Archive {
+        let listed = self.chat.registered_session_route(&intent.target)
+            .filter(|route| *route == intent.route || generation.is_some()).map(str::to_owned);
+        // Both sidebar edits use the clicked worktree and leave the editor parked.
+        if intent.operation.in_place() {
             if listed.is_none() && generation.is_none() {
                 self.workbench_notice(NOT_SENT);
                 return;
             }
             self.notice = None;
-            self.save_sidebar_patch(SidebarPatch { cwd: intent.target.cwd.clone(),
-                change: serde_json::json!({"type":"archiveSession","path":intent.target.session_path,"sessionId":intent.target.session_id}) });
+            if let SessionMenuOperation::Favorite(favorite) = intent.operation {
+                let target = &intent.target;
+                let sent = self.favorites.set(&mut self.owner.borrow_mut(), &self.chat.tickets(),
+                    &target.cwd, target.session_path.as_deref().unwrap(), favorite);
+                if !sent { self.workbench_notice(FAVORITE_NOT_SENT); }
+                self.dirty = true;
+            } else {
+                self.save_sidebar_patch(SidebarPatch { cwd: intent.target.cwd.clone(),
+                    change: serde_json::json!({"type":"archiveSession","path":intent.target.session_path,"sessionId":intent.target.session_id}) });
+            }
             return;
         }
         let current = self.chat.selection();
@@ -129,7 +137,7 @@ impl Workspace {
     }
 
     /// Called by Root in the input/pump turn only. Recheck before exchanging
-    /// view ownership with P4 or entering the existing writable favorite lane.
+    /// view ownership with P4.
     pub(crate) fn take_session_menu_organizer(&mut self, exposed: bool) -> Option<OrganizerIntent> {
         if !exposed || self.pending_jump.is_some() || self.project_picker.selecting() {
             self.retire_session_menu();
@@ -138,7 +146,7 @@ impl Workspace {
         self.recheck_session_menu_selection();
         let followup = self.session_menu.as_ref()?;
         let selected = followup.selected.as_ref().filter(|_| self.chat.draft_selection_ready())?;
-        if !self.chat.registered_session_targets().any(|(route, target)| route == selected.route.as_str() && target == &selected.target) {
+        if self.chat.registered_session_route(&selected.target) != Some(selected.route.as_str()) {
             self.retire_session_menu();
             return None;
         }
@@ -146,34 +154,13 @@ impl Workspace {
         let selected = selected.clone();
         let path = selected.target.session_path.as_ref()?;
         match followup.intent.operation {
-            SessionMenuOperation::Archive | SessionMenuOperation::DiscardLocalDraft => None,
+            SessionMenuOperation::Archive | SessionMenuOperation::Favorite(_) | SessionMenuOperation::DiscardLocalDraft => None,
             SessionMenuOperation::Organize(action) => {
                 let row = RowOrganizerIntent { route: selected.route, target: selected.target.clone(), action, selection: selected.revision };
                 let intent = OrganizerIntent { epoch, cwd: selected.target.cwd.clone(),
                     page: OrganizerPage::SelectedSession, path: Some(path.clone()), row: Some(row) };
                 self.session_menu = None;
                 Some(intent)
-            }
-            SessionMenuOperation::Favorite(desired) => {
-                let view = self.favorites.project();
-                if view.cwd != selected.target.cwd || view.status == FavoriteStatus::Loading {
-                    self.favorites.sync(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.cwd(), None);
-                    return None;
-                }
-                let favorite = desired.unwrap_or_else(|| !view.paths.contains(path));
-                let intent = view.writable_snapshot.filter(|_| view.status == FavoriteStatus::Ready
-                    && view.paths.contains(path) != favorite).map(|snapshot| FavoriteIntent::Set {
-                    cwd: selected.target.cwd.clone(), path: path.clone(), snapshot, favorite,
-                });
-                self.session_menu = None;
-                if let Some(intent) = intent {
-                    self.favorites.sync(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.cwd(), Some(intent));
-                    if self.favorites.project().status != FavoriteStatus::Saving { self.workbench_notice(FAVORITE_NOT_SENT); }
-                } else if view.status != FavoriteStatus::Ready || view.paths.contains(path) != favorite {
-                    self.workbench_notice(FAVORITE_NOT_SENT);
-                }
-                self.dirty = true;
-                None
             }
         }
     }

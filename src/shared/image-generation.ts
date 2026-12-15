@@ -1,5 +1,13 @@
+import { ONEIRON_TOOLS } from './capabilities'
+
 /** First-party tool identity and non-secret persisted result metadata. */
-export const IMAGE_GENERATION_TOOL_NAME = 'pion_generate_image'
+export const IMAGE_GENERATION_TOOL_NAME = ONEIRON_TOOLS.generateImage
+
+/** Saved tool results only. Runtime image provenance still checks the registered name. */
+export function isImageGenerationHistory(name: unknown): boolean {
+  return name === IMAGE_GENERATION_TOOL_NAME || name === 'pion_generate_image'
+}
+
 /** Official Codex request alias, not proof of the resolved image-model version. */
 export const CODEX_IMAGE_REQUEST_ALIAS = 'gpt-image-2'
 export const CODEX_IMAGE_MODEL_OPTIONS = [

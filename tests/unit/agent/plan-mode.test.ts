@@ -8,7 +8,7 @@ type PlanContext = { sessionManager: { getBranch(): PlanEntry[] }; ui: { notify:
 type LifecycleHandler = (event: unknown, ctx: PlanContext) => unknown | Promise<unknown>
 
 function runtime(saved?: PlanState, options: { activeTools?: string[]; imageAvailable?: boolean } = {}) {
-  const initialTools = ['read', 'bash', 'edit', 'write', 'pion_ask_user',
+  const initialTools = ['read', 'bash', 'edit', 'write', 'oneiron_ask_user',
     ...(options.imageAvailable === false ? [] : [IMAGE_GENERATION_TOOL_NAME]), 'custom-tool']
   let tools = [...(options.activeTools ?? initialTools)]
   const branch: PlanEntry[] = saved
@@ -20,7 +20,7 @@ function runtime(saved?: PlanState, options: { activeTools?: string[]; imageAvai
     branch.push({ id: `entry-${branch.length}`, type: 'custom', customType, data: structuredClone(data) })
   })
   const registered = initialTools.map((name) => ({ name,
-    sourceInfo: { source: name === 'pion_ask_user' || name === IMAGE_GENERATION_TOOL_NAME
+    sourceInfo: { source: name === 'oneiron_ask_user' || name === IMAGE_GENERATION_TOOL_NAME
       ? 'sdk' : name === 'custom-tool' ? 'extension' : 'builtin' }, exposure: 'direct',
     annotations: { readOnlyHint: false } }))
   const pi = {
@@ -166,10 +166,10 @@ describe('Oneiron native plan mode', () => {
     for (const name of ['grep', 'find', 'ls']) h.registered.push({ name,
       sourceInfo: { source: 'builtin' }, exposure: 'direct', annotations: { readOnlyHint: false } })
     await h.command('start')
-    expect(h.tools()).toEqual(['read', 'grep', 'find', 'ls', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'grep', 'find', 'ls', 'oneiron_ask_user'])
     for (const toolName of h.tools()) expect(await h.event('tool_call', { toolName })).toBeUndefined()
-    h.registered.find((tool) => tool.name === 'pion_ask_user')!.sourceInfo.source = 'extension'
-    expect(await h.event('tool_call', { toolName: 'pion_ask_user' })).toMatchObject({ block: true })
+    h.registered.find((tool) => tool.name === 'oneiron_ask_user')!.sourceInfo.source = 'extension'
+    expect(await h.event('tool_call', { toolName: 'oneiron_ask_user' })).toMatchObject({ block: true })
     expect(h.tools()).toEqual(['read', 'grep', 'find', 'ls'])
     await h.command('exit')
     expect(h.tools()).toEqual(['read'])
@@ -181,7 +181,7 @@ describe('Oneiron native plan mode', () => {
       : undefined)
     await h.event('session_start')
     if (entry === 'command') await h.command('start')
-    expect(h.tools()).toEqual(['read', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user'])
     const call = { toolName: IMAGE_GENERATION_TOOL_NAME, input: { prompt: 'A mock image', path: 'art/test.png' } }
     expect(await h.event('tool_call', call)).toMatchObject({ block: true })
     // A different extension cannot bypass the guard by reactivating the tool.
@@ -202,12 +202,12 @@ describe('Oneiron native plan mode', () => {
     h.setTools(['read', name])
     const prompt = await h.event('before_agent_start', { systemPrompt: 'base' })
     expect(prompt).toMatchObject({ systemPrompt: expect.stringContaining('[ONEIRON PLAN MODE]') })
-    expect(h.tools()).toEqual(['read', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user'])
     h.setTools(['read', name]) // race with automatic server activation after prompt
     expect(await h.event('tool_call', { toolName: name, toolCallId: 'parent/1', parentToolCallId: 'parent', input: {} })).toMatchObject({ block: true })
-    expect(h.tools()).toEqual(['read', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user'])
     await h.command('exit')
-    expect(h.tools()).toEqual(['read', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user'])
     expect(h.tools()).not.toContain(name)
   })
 
@@ -218,7 +218,7 @@ describe('Oneiron native plan mode', () => {
     h.setTools(['codemode', 'tool_search', 'mcp__server__write'])
     await h.event('before_agent_start', { systemPrompt: 'base' })
     await h.command('exit')
-    expect(h.tools()).toEqual(['pion_ask_user'])
+    expect(h.tools()).toEqual(['oneiron_ask_user'])
   })
 
   it('does not allow a same-named plugin read tool or schema search to create an indirect plan escape', async () => {
@@ -226,7 +226,7 @@ describe('Oneiron native plan mode', () => {
     await h.command('start')
     h.registered.find((tool) => tool.name === 'read')!.sourceInfo.source = 'extension'
     expect(await h.event('tool_call', { toolName: 'read', toolCallId: 'parent/2', parentToolCallId: 'parent' })).toMatchObject({ block: true })
-    expect(h.tools()).toEqual(['pion_ask_user'])
+    expect(h.tools()).toEqual(['oneiron_ask_user'])
     expect(await h.event('tool_call', { toolName: 'tool_search' })).toMatchObject({ block: true })
     expect(await h.event('tool_call', { toolName: 'codemode' })).toMatchObject({ block: true })
   })
@@ -236,7 +236,7 @@ describe('Oneiron native plan mode', () => {
     await h.event('session_start')
     await h.command('start')
     await h.command('exit')
-    expect(h.tools()).toEqual(['read', 'bash', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'bash', 'oneiron_ask_user'])
     expect(h.tools()).not.toContain(IMAGE_GENERATION_TOOL_NAME)
   })
 
@@ -246,15 +246,25 @@ describe('Oneiron native plan mode', () => {
     await h.command('start')
     await h.command('exit')
     // Retain the existing native-question exception, but never add hidden mutating tools.
-    expect(h.tools()).toEqual(['pion_ask_user'])
+    expect(h.tools()).toEqual(['oneiron_ask_user'])
     expect(h.tools()).not.toContain(IMAGE_GENERATION_TOOL_NAME)
+  })
+
+  it('restores only renamed built-ins from a saved plan and leaves third-party names alone', async () => {
+    const previous = ['read', 'pion_ask_user', 'pion_generate_image', 'pion_other']
+    const h = runtime({ version: 1, enabled: true, toolsBeforePlanMode: previous })
+    await h.event('session_start')
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user'])
+    await h.command('exit')
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user', 'oneiron_generate_image', 'pion_other'])
+    expect(h.branch[0].data.toolsBeforePlanMode).toEqual(previous)
   })
 
   it.each([{ previous: [] }, { previous: ['read', 'custom-tool'] }])('preserves a persisted explicit subset $previous when leaving a restored plan', async ({ previous }) => {
     const h = runtime({ version: 1, enabled: true, toolsBeforePlanMode: previous })
     await h.event('session_start')
     await h.command('exit')
-    expect(h.tools()).toEqual([...previous, 'pion_ask_user'])
+    expect(h.tools()).toEqual([...previous, 'oneiron_ask_user'])
     expect(h.tools()).not.toContain(IMAGE_GENERATION_TOOL_NAME)
   })
 
@@ -273,7 +283,7 @@ describe('Oneiron native plan mode', () => {
     await h.command('start')
     h.branch.length = 0
     await h.event('session_tree')
-    expect(h.tools()).toEqual(['read', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user'])
     expect(h.tools()).not.toContain(IMAGE_GENERATION_TOOL_NAME)
     await h.event('session_shutdown')
     expect(h.branch).toEqual([])
@@ -295,7 +305,7 @@ describe('Oneiron native plan mode', () => {
     expect(h.appendEntry).toHaveBeenLastCalledWith('plan-mode-state', {
       version: 1, enabled: true, toolsBeforePlanMode: h.initialTools
     })
-    expect(h.tools()).toEqual(['read', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'oneiron_ask_user'])
     if (mode === 'build') {
       await h.command('exit')
       expect(h.tools()).toEqual(h.initialTools)
@@ -335,7 +345,7 @@ describe('Oneiron native plan mode', () => {
   it('persists clearing paused saved tools while restoring build mode, once', async () => {
     const h = runtime({ version: 1, enabled: false, toolsBeforePlanMode: ['read', 'custom-tool'] })
     await h.event('session_start')
-    expect(h.tools()).toEqual(['read', 'custom-tool', 'pion_ask_user'])
+    expect(h.tools()).toEqual(['read', 'custom-tool', 'oneiron_ask_user'])
     expect(h.appendEntry).not.toHaveBeenCalled()
     await h.event('session_shutdown')
     expect(h.appendEntry).toHaveBeenCalledExactlyOnceWith('plan-mode-state', {

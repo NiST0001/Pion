@@ -33,16 +33,15 @@ pub(super) struct LightGains { global: LightGain, instances: Vec<(u64, LightGain
 impl LightGains {
     fn new(global: &PanelValues, overrides: &UiOverrides) -> Self {
         let gain = LightGain::from_values(global);
-        let instances = if *overrides == UiOverrides::default() { Vec::new() } else {
-            UI_TARGETS.iter().skip(1).filter_map(|&(id, _)| {
-                let local = LightGain::from_values(&overrides.resolve(id, global));
-                (local != gain).then_some((id, local))
-            }).collect()
-        };
+        let instances = UI_TARGETS.iter().skip(1).filter_map(|&(id, _)| {
+            let local = LightGain::from_values(&overrides.resolve(id, global));
+            (local != gain).then_some((id, local))
+        }).collect();
         Self { global: gain, instances }
     }
 
     fn get_gain(&self, id: u64) -> LightGain {
+        let id = appearance::message_strip_target(id).unwrap_or(id);
         self.instances.iter().find(|&&(target, _)| target == id)
             .map_or(self.global, |&(_, gain)| gain)
     }
@@ -52,7 +51,7 @@ impl LightGains {
     }
 
     fn effective<'a>(&self, lights: &'a [UiLight]) -> Result<Cow<'a, [UiLight]>, String> {
-        if !self.global.affects_radiance() && self.instances.iter().all(|&(_, gain)| !gain.affects_radiance()) {
+        if !self.global.affects_radiance() && lights.iter().all(|l| !self.get_gain(l.id).affects_radiance()) {
             // The inner setter validates and packs these unchanged producer values.
             return Ok(Cow::Borrowed(lights));
         }
@@ -731,6 +730,38 @@ mod tests {
         assert_eq!(&*old_lights, &*next_lights);
         assert!(!light_snapshot_matches(&next_lights, &next_attenuation, &old_lights, &old_attenuation));
         assert!(light_snapshot_matches(&next_lights, &next_attenuation, &next_lights, &next_attenuation));
+    }
+
+    #[test]
+    fn message_strips_share_only_their_role_and_allow_complete_recolouring() {
+        use appearance::{ASSISTANT_STRIP, USER_STRIP};
+        use Control::*;
+        let global = PanelValues::default();
+        let mut presets = UiOverrides::default();
+        let face = crate::glass_surface::GlassSurface { x: 10., y: 10., width: 140., height: 80., corner_radius: 14.,
+            viewport_width: 160., viewport_height: 120. };
+        let lamps = [false, true, false].into_iter().enumerate()
+            .map(|(i, user)| UiLight::message_strip(face, i, user)).collect::<Vec<_>>();
+        let original = LightGains::new(&global, &presets).effective(&lamps).unwrap();
+        assert_eq!(original[0].power, 0.8);
+        assert_eq!(original[0].color, [1., 104. / 255., 31. / 255.].map(pion_ui::color::srgb_to_linear));
+        assert_eq!(original[1].color, [149. / 255., 231. / 255., 1.].map(pion_ui::color::srgb_to_linear));
+        for (c, x) in [(UiRed, 0.), (UiGreen, 0.), (UiBlue, 1.), (UiBrightness, 3.), (LightAttenuation, 2.)] {
+            presets.set(ASSISTANT_STRIP, c, x).unwrap();
+        }
+        presets.set(USER_STRIP, UiBrightness, 0.).unwrap();
+        let gains = LightGains::new(&global, &presets);
+        let edited = gains.effective(&lamps).unwrap();
+        assert_eq!(gains.attenuations(&lamps), [2., 0., 2.]);
+        assert_ne!(edited[0].id, edited[2].id);
+        for i in [0, 2] {
+            assert_eq!(edited[i].color, [0., 0., 1.]);
+            assert_eq!(edited[i].power, 1.2);
+        }
+        assert_eq!(edited[1].power, 0.);
+        assert_eq!(edited[1].color, original[1].color);
+        presets.clear_target(ASSISTANT_STRIP);
+        assert_eq!(LightGains::new(&global, &presets).effective(&lamps).unwrap()[0], original[0]);
     }
 
     #[test]

@@ -150,7 +150,14 @@ fn cold_window_publishes_before_receipts_and_reuses_wire_rows_on_reselection() {
     chat.selected = Some(scope.clone());
     chat.activate_history(&scope).unwrap();
     chat.start_initial_history();
+    assert!(wire.borrow().is_empty(), "the measured viewport chooses the refresh");
+    let cached = chat.history().unwrap();
+    assert!(cached.showing_retained_page());
+    assert_eq!(cached.document_selection, 1);
+    assert_eq!(cached.completed_read_ticket(), None);
+    chat.read_history(HistoryAction::RefreshTail { entry_id: "entry-99".into() }, None).unwrap();
     let warm = take_read(&wire);
+    assert_eq!(warm.params["cachedRevision"], "r1");
     assert_eq!(warm.params["windowKeys"], json!(["k100","k99"]));
     assert_eq!(chat.history().unwrap().entries()[0].text, "row 99");
     let mut delta = branch_chunk(&warm, "r2", 0, 101, 102, 102);
@@ -159,6 +166,8 @@ fn cold_window_publishes_before_receipts_and_reuses_wire_rows_on_reselection() {
     value["rowKeys"] = json!(["k99","k100","k101"]);
     value["page"]["start"] = json!(99);
     chat.handle_event(OwnerEvent::Response(delta));
+    assert!(!chat.history().unwrap().showing_retained_page());
+    assert_eq!(chat.history().unwrap().document_selection, 1);
     assert_eq!(chat.history().unwrap().entries().iter().map(|row| row.text.as_str()).collect::<Vec<_>>(),
         ["row 99","row 100","row 101"]);
 }
@@ -296,16 +305,34 @@ fn interactive_history_loads_only_the_tail_and_requested_windows() {
     }
     assert!(!chat.history().unwrap().can_newer());
     assert!(!chat.history().unwrap().can_older());
+    let before_reselect = chat.history().unwrap().render_key(&anchor).unwrap();
     chat.retire_selected_history();
     scope.revision = 2;
     chat.revision = 2;
     chat.selected = Some(scope.clone());
     chat.activate_history(&scope).unwrap();
     chat.start_initial_history();
+    assert_eq!(chat.unread_history_ticket(0), Ok(None));
+    assert!(wire.borrow().is_empty());
+    chat.read_history(HistoryAction::RefreshTail { entry_id: "entry-495".into() }, None).unwrap();
     let reopened = take_read(&wire);
     assert_eq!(reopened.params["target"]["selectionRevision"], 2);
-    assert!(reopened.params["before"].is_null());
-    accept(&mut chat, reopened, 495, 500, 0..500);
+    assert_eq!(reopened.params["cachedRevision"], "r1");
+    let rows = chat.history().unwrap().entries().as_ptr();
+    let displayed = chat.history().unwrap().display_revision();
+    chat.handle_event(OwnerEvent::Response(Response { connection_epoch: 1, id: reopened.ticket,
+        ticket: reopened.ticket, method: Method::HistoryPage,
+        result: Ok(json!({"target":reopened.params["target"],"sourceRevision":"r1",
+            "retainedWindow":{"total":500,"leafId":"leaf"}})) }));
+    drain(&jobs);
+    chat.advance_history_load();
+    let h = chat.history().unwrap();
+    assert_eq!(h.entries().as_ptr(), rows);
+    assert_eq!(h.display_revision(), displayed);
+    assert_eq!(h.entries().len(), 500);
+    assert_eq!(h.completed_read_ticket(), Some(reopened.ticket));
+    assert_eq!(h.index_ticket(), Some(reopened.ticket));
+    assert_eq!(h.render_key(&anchor), Some(before_reselect));
 }
 
 fn chunk(request: &HistoryRequest, offset: u64, next: u64) -> Response {
@@ -340,9 +367,9 @@ fn intermediate_chunks_keep_one_logical_receipt_and_unread_ticket() {
     assert!(chat.history().unwrap().pending());
     assert!(chat.history().unwrap().entries().is_empty());
     assert!(matches!(chat.turn_history_refresh, TurnHistoryRefresh::Reading(10)));
-    assert_eq!(chat.unread_history_ticket(0), Ok(10));
+    assert_eq!(chat.unread_history_ticket(0), Ok(Some(10)));
     let next = admit_next(&mut chat);
-    assert_eq!(chat.unread_history_ticket(0), Ok(10));
+    assert_eq!(chat.unread_history_ticket(0), Ok(Some(10)));
     assert!(matches!(chat.handle_event(OwnerEvent::Response(chunk(&next, 1, 2))),
         Some(BackendEvent::HistoryFinished { ticket: 10, accepted: true, current: true })));
     assert_eq!(chat.history().unwrap().entries().len(), 2);
@@ -403,7 +430,7 @@ fn history_work_keeps_the_original_root_and_only_publishes_after_the_terminal_jo
     chat.handle_event(OwnerEvent::Response(chunk(&first, 0, 1)));
     assert!(chat.pending.is_empty(), "the actual wire reply has drained");
     assert!(chat.history().unwrap().pending());
-    assert_eq!(chat.unread_history_ticket(0), Ok(10));
+    assert_eq!(chat.unread_history_ticket(0), Ok(Some(10)));
     assert!(chat.advance_history_load().is_none());
     execute(&jobs);
     assert!(matches!(chat.advance_history_load(), Some(BackendEvent::Changed)));
@@ -451,7 +478,7 @@ fn terminal_work_rebases_structure_then_patches_latest_stream_text() {
     let live = h.entries()[0].id.clone();
     let key = h.render_key(&live);
     assert!(matches!(chat.advance_history_load(), Some(BackendEvent::Changed)));
-    assert_eq!(chat.unread_history_ticket(0), Ok(10));
+    assert_eq!(chat.unread_history_ticket(0), Ok(Some(10)));
     assert!(chat.history().unwrap().pending());
     execute(&jobs); // structural rebase ready
     push(&mut chat, 2, json!({"type":"message_update","_pionLiveMessageId":"reply",

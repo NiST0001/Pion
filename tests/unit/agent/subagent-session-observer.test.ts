@@ -22,7 +22,7 @@ const message = (type: string, text: string, thinking = '') => ({ type, message:
 
 it('publishes true parent identity and independent runtime/child UUIDs only on the private widget', async () => {
   const h = await setup()
-  expect(h.last()).toMatchObject({ nonce: 'private-nonce', source: 'sdk:pion_subagents', parentToolCallId: 'actual-parent-tool-call',
+  expect(h.last()).toMatchObject({ nonce: 'private-nonce', source: 'sdk:oneiron_subagents', parentToolCallId: 'actual-parent-tool-call',
     parentSessionId: 'real-parent-id', parentSessionPath: '/session.jsonl', cwd: '/project', status: 'starting' })
   h.publisher.begin({ name: 'second' }, 'actual-parent-tool-call')
   expect(h.packets[0].runtimeId).toBe(h.packets[1].runtimeId)

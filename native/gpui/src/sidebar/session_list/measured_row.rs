@@ -161,7 +161,10 @@ impl MeasuredRow {
         if let Some(aperture) = &aperture {
             visible = visible.intersect(&aperture.bounds);
         }
-        let enabled = self.enabled && visible.size.width > px(0.) && visible.size.height > px(0.);
+        if let Some(action) = &self.action {
+            visible = super::super::below_topbar(visible, action.owner.read(cx).top_inset);
+        }
+        let enabled = self.enabled && !visible.is_empty();
         let button = self.button.disabled(!enabled)
             .when(enabled, |b| b.cursor_pointer())
             .when(!enabled, |b| b.role(None::<Role>));

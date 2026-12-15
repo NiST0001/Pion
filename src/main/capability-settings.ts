@@ -1,4 +1,5 @@
 import { open, type FileHandle } from 'node:fs/promises'
+import { RENAMED_TOOLS, SUBAGENT_CAPABILITY_ID } from '../shared/capabilities'
 import { settleJsonQueue, writeAtomicJson } from './atomic-json-file'
 import {
   DEFAULT_CAPABILITY_PREFERENCES, PI_CORE_TOOL_NAMES,
@@ -50,7 +51,9 @@ export function validateCapabilityPreferences(value: unknown): CapabilityPrefere
   const overrides: Record<string, boolean> = Object.create(null)
   for (const [id, enabled] of Object.entries(source)) {
     if (!validId(id) || typeof enabled !== 'boolean') invalid()
-    overrides[id] = enabled
+    const renamed = id.startsWith('tool:') && RENAMED_TOOLS.get(id.slice(5))
+    if (!renamed) overrides[id] = enabled
+    else if (!Object.hasOwn(source, `tool:${renamed}`)) overrides[`tool:${renamed}`] = enabled
   }
   const preferences: CapabilityPreferences = {
     version: 1, revision: root.revision,
@@ -99,7 +102,7 @@ function captureChange(value: CapabilityChange, items: readonly CapabilityItem[]
   // Capture exact membership before a queued write; no text/name matching or aliases.
   const id = change.id
   if (!items.some((item) => item && item.id === id && (
-    item.kind === 'subagent' ? id === 'tool:pion_subagents' : id.startsWith(`${item.kind}:`)
+    item.kind === 'subagent' ? id === SUBAGENT_CAPABILITY_ID : id.startsWith(`${item.kind}:`)
   ))) invalid('能力开关不在当前目录中')
   return { type: 'toggle', id, enabled: change.enabled }
 }
@@ -121,7 +124,7 @@ function applyChange(current: CapabilityPreferences, change: CapabilityChange): 
   return validateCapabilityPreferences(next)
 }
 
-/** Pion's own file only. Presets are single writes, not retained modes. */
+/** Oneiron's own file only. Presets are single writes, not retained modes. */
 export class CapabilitySettingsStore {
   private preferences: CapabilityPreferences | undefined
   private loadFailure: { error: unknown } | undefined

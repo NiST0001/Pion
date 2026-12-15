@@ -95,10 +95,10 @@ function transcript(root: string, name = 'project', nativeRewind = false) {
   manager.appendCustomEntry('plan-mode-state', { enabled: true })
   const first = manager.appendMessage({ role: 'user', content: 'kept prompt', timestamp: 1 })
   const call = appendAssistant(manager, 'kept reply', [
-    { id: 'same-read-id', name: 'read' }, { id: 'kept-task-call', name: 'pion_task' }
+    { id: 'same-read-id', name: 'read' }, { id: 'kept-task-call', name: 'oneiron_task' }
   ])
   const keptResult = appendResult(manager, 'same-read-id', 'read', 'kept output')
-  const keptTasks = appendResult(manager, 'kept-task-call', 'pion_task', 'kept plan', [
+  const keptTasks = appendResult(manager, 'kept-task-call', 'oneiron_task', 'kept plan', [
     { id: 1, subject: 'Kept task', status: 'completed' }
   ])
   const parentId = manager.appendThinkingLevelChange('high')
@@ -130,7 +130,7 @@ function transcript(root: string, name = 'project', nativeRewind = false) {
 }
 
 function planLifecycle(manager: SessionManager) {
-  const initialTools = ['read', 'bash', 'edit', 'write', 'pion_ask_user']
+  const initialTools = ['read', 'bash', 'edit', 'write', 'oneiron_ask_user']
   let tools = [...initialTools]
   const ctx = { sessionManager: manager, ui: { notify: vi.fn() } }
   type Handler = (event: unknown, context: typeof ctx) => void | Promise<void>
@@ -138,7 +138,7 @@ function planLifecycle(manager: SessionManager) {
   let command!: { handler(args: string, context: typeof ctx): Promise<void> }
   const pi = {
     getAllTools: () => initialTools.map((name) => ({ name,
-      sourceInfo: { source: name === 'pion_ask_user' ? 'sdk' : 'builtin' } })),
+      sourceInfo: { source: name === 'oneiron_ask_user' ? 'sdk' : 'builtin' } })),
     getActiveTools: () => [...tools],
     setActiveTools: (names: string[]) => { tools = [...names] },
     appendEntry: (name: string, data: unknown) => manager.appendCustomEntry(name, data),
@@ -1013,7 +1013,7 @@ describe('AgentBridge conversation-only message revert', () => {
     expect(reopened.getLeafId()).not.toBe(h.request.expectedLeafId)
     expect(reopened.getBranch(h.request.expectedLeafId!)).toEqual(oldBranch)
     expect(reopened.getBranch().at(-1)).toMatchObject({ type: 'custom', customType: 'plan-mode-state',
-      data: { enabled: true, toolsBeforePlanMode: ['read', 'bash', 'edit', 'write', 'pion_ask_user'] } })
+      data: { enabled: true, toolsBeforePlanMode: ['read', 'bash', 'edit', 'write', 'oneiron_ask_user'] } })
     const after = readFileSync(h.request.sessionPath, 'utf8')
     expect(after.startsWith(before)).toBe(true)
     expect(after.slice(before.length).trim().split('\n')).toHaveLength(1)

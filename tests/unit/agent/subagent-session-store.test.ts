@@ -8,7 +8,7 @@ import type { SubagentSessionNotice } from '../../../src/shared/subagent-session
 const stores: SubagentSessionStore[] = []
 const scope = { backendId: 'backend-1', nonce: 'private-nonce', cwd: '/project', parentSessionPath: '/sessions/parent.jsonl' }
 function packet(overrides: Partial<SubagentSessionNotice> = {}): SubagentSessionNotice {
-  return { version: 1, nonce: scope.nonce, source: 'sdk:pion_subagents', runtimeId: 'runtime-1',
+  return { version: 1, nonce: scope.nonce, source: 'sdk:oneiron_subagents', runtimeId: 'runtime-1',
     id: 'child-1', parentToolCallId: 'root-tool-1', parentSessionId: 'sdk-parent',
     parentSessionPath: scope.parentSessionPath, cwd: scope.cwd, name: 'Worker', revision: 1,
     status: 'starting', truncated: false, rows: [{ id: 'row-1', kind: 'assistant', text: 'Hello' }], ...overrides }

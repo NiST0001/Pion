@@ -1,3 +1,4 @@
+import { ONEIRON_TOOLS, SUBAGENT_CAPABILITY_ID } from '../../shared/capabilities'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { link, mkdir, open, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
@@ -13,7 +14,8 @@ import { generatedImageBridgeReceipt, type GeneratedImageBranchReader, type Gene
 import type { NativeP4TaskScope } from '../../shared/desktop-protocol/native-p4-tasks'
 import type { NativeP4ModelsLease } from '../../host/native/business/models'
 import type { NativeSessionPreferencesLease } from '../../host/native/business/preferences'
-import type { NativeConversationTarget } from '../../shared/desktop-protocol/native-conversation'
+import type { NativeConversationTarget, NativeExistingConversationTarget } from '../../shared/desktop-protocol/native-conversation'
+import type { NativeConversationStartLease } from '../../host/native/conversation/conversation'
 import type { NativeRuntimeDiagnostics } from '../../shared/desktop-protocol/native-command-diagnostics'
 import { projectRuntimeStderr, unavailableStderr } from './native-diagnostics'
 import { nativeThinkingLevels, type NativeP4ModelIdentity } from '../../shared/desktop-protocol/native-p4-models'
@@ -346,7 +348,10 @@ export class AgentBridge {
   private capabilityScheduleQueued = false
   private readonly backendKeysBySessionPath = new Map<string, string>()
   private readonly desiredModes = new Map<string, AgentMode>()
-  private readonly nativePreparedKeys = new Set<string>()
+  /** null only while Start is allocating the initial SDK identity. */
+  private readonly nativeDrafts = new Map<string, {
+    backend: BackendRecord; client: RpcClient; backendId: string; target: NativeExistingConversationTarget
+  } | null>()
   /** Sessions whose latest completed run the user has not opened yet. */
   private readonly unreadSessionPaths = new Map<string, {
     generation: number; cwd: string; sessionId?: string; title?: string
@@ -731,7 +736,7 @@ export class AgentBridge {
         if (!this.questionSettings) throw new Error('AI 提问设置服务尚未接线')
         return this.questionSettings.get()
       },
-      authorize: options.authorize,
+      authorize: options.authorize, bot: options.bot, creation: options.creation,
       ...(this.host?.nativeScopedEvents === true && this.nativeGeneratedImageObserver ? imagePorts : {}),
       onRetire: options.onRetire
     })
@@ -787,9 +792,9 @@ export class AgentBridge {
     })
   }
 
-  /** Host composition hook after an explicit successful package mutation.
+  /** Host composition hook after a package mutation or creation module toggle.
    * Registers existing runtimes only; the normal capability gate owns reloads. */
-  notifyPluginResourcesChanged(): void {
+  notifyPluginResourcesChanged(_source?: 'creation'): void {
     if (this.stopping) return
     const preferences = this.capabilitySettings?.getSnapshot()
     if (!preferences) return
@@ -913,14 +918,15 @@ export class AgentBridge {
       ? catalogue.items.map(item => unavailable || !runtimeNotice || backend?.capability?.applyPromise
         ? { ...item, available: false, unavailableReason: '所属运行时当前来源未确认。' } : item)
       : runtimeNotice?.items
-    let resources = await readCapabilityResources({ cwd, projectTrusted: scope.trusted, preferences, runtimeItems })
+    const creationEnabled = this.host?.creation?.enabled()
+    let resources = await readCapabilityResources({ cwd, projectTrusted: scope.trusted, preferences, runtimeItems, creationEnabled })
     scope.assertOwned()
     assertRuntime()
     if (!preset && catalogue && runtimeItems && catalogue.client === backendClient && catalogue.cwd === cwd && catalogue.trust === trust) {
       if (catalogue.sourceRevision && catalogue.sourceRevision !== resources.catalogueRevision) {
         // Saved preferences are excluded from this source revision. A real
         // package/config/source change retires missing historical slots.
-        resources = await readCapabilityResources({ cwd, projectTrusted: scope.trusted, preferences, runtimeItems: runtimeNotice?.items })
+        resources = await readCapabilityResources({ cwd, projectTrusted: scope.trusted, preferences, runtimeItems: runtimeNotice?.items, creationEnabled })
         scope.assertOwned()
         assertRuntime()
         if (backend?.capability?.catalogue === catalogue) catalogue.items = runtimeNotice?.items.map(item => ({ ...item })) ?? []
@@ -1013,49 +1019,51 @@ export class AgentBridge {
     this.capabilityScheduleQueued = true
     queueMicrotask(() => {
       this.capabilityScheduleQueued = false
-      if (this.stopping || !this.win || this.win.isDestroyed?.() || this.win.webContents.isDestroyed?.()
-        || this.win.webContents.mainFrame?.detached) return
       for (const backend of this.backendPool.values()) {
-        const state = backend.capability
-        if (!state || this.nativePreparedKeys?.has(backend.key) || !capabilityNeedsApplication(backend)
-          || (state.attemptedRevision === state.requestedRevision
-            && (state.attemptedResourceGeneration ?? 0) === (state.resourceGeneration ?? 0)) || !this.backendStillOwned(backend)
-          || !capabilityBackendIdle(backend) || this.capabilityHasPendingInteraction(backend)) continue
-        state.attemptedRevision = state.requestedRevision
-        state.attemptedResourceGeneration = state.resourceGeneration ?? 0
-        const resourceGeneration = state.attemptedResourceGeneration
-        state.state = 'applying'
-        state.epoch = {}
-        // Reserve synchronously, before the first state/FS/RPC await.
-        const operation = Promise.resolve().then(() => this.applyCapabilitySettings(backend, resourceGeneration))
-        state.applyPromise = operation
-        void operation.catch(() => {
-          state.state = 'failed'
-        }).finally(() => {
-          if (state.applyPromise !== operation) return
-          state.applyPromise = undefined
-          const verifiedEpoch = backend.capabilityNoticeEpoch === state.epoch
-          state.epoch = {}
-          if (verifiedEpoch) backend.capabilityNoticeEpoch = state.epoch
-          if (!this.backendStillOwned(backend)) return
-          this.scheduleCapabilityApplications()
-          if (!capabilityNeedsApplication(backend)) {
-            const idleInput = state.idleInputRunId
-            state.idleInputRunId = undefined
-            const index = idleInput ? backend.localFollowUps?.findIndex(item => item.runId === idleInput) ?? -1 : -1
-            if (index >= 0) {
-              void this.promoteLocalFollowUp(backend, index).catch(() => {
-                if (!this.backendStillOwned(backend)) return
-                this.runStore.update(idleInput!, run => { if (run.state === 'queued') run.error = '能力已应用，但输入尚未发送；请手动重试该排队项。' })
-                this.pushQueueSnapshot(backend)
-              })
-            } else this.dispatchNextLocalFollowUp(backend)
-          }
-          void this.pushSessionInfo()
-        })
-        break
+        if (this.startCapabilityApplication(backend)) break
       }
     })
+  }
+
+  private startCapabilityApplication(backend: BackendRecord): Promise<void> | undefined {
+    const state = backend.capability
+    if (!state || state.applyPromise || this.nativeDrafts?.get(backend.key) === null || !capabilityNeedsApplication(backend)
+      || (state.attemptedRevision === state.requestedRevision
+        && (state.attemptedResourceGeneration ?? 0) === (state.resourceGeneration ?? 0)) || !this.backendStillOwned(backend)
+      || !this.win || this.win.isDestroyed?.() || this.win.webContents.isDestroyed?.() || this.win.webContents.mainFrame?.detached
+      || !capabilityBackendIdle(backend) || this.capabilityHasPendingInteraction(backend)) return
+    state.attemptedRevision = state.requestedRevision
+    state.attemptedResourceGeneration = state.resourceGeneration ?? 0
+    const resourceGeneration = state.attemptedResourceGeneration
+    state.state = 'applying'
+    state.epoch = {}
+    // Reserve synchronously, before the first state/FS/RPC await.
+    const operation = Promise.resolve().then(() => this.applyCapabilitySettings(backend, resourceGeneration))
+    state.applyPromise = operation
+    const settled = () => {
+      if (state.applyPromise !== operation) return
+      state.applyPromise = undefined
+      const verifiedEpoch = backend.capabilityNoticeEpoch === state.epoch
+      state.epoch = {}
+      if (verifiedEpoch) backend.capabilityNoticeEpoch = state.epoch
+      if (!this.backendStillOwned(backend)) return
+      this.scheduleCapabilityApplications()
+      if (!capabilityNeedsApplication(backend)) {
+        const idleInput = state.idleInputRunId
+        state.idleInputRunId = undefined
+        const index = idleInput ? backend.localFollowUps?.findIndex(item => item.runId === idleInput) ?? -1 : -1
+        if (index >= 0) {
+          void this.promoteLocalFollowUp(backend, index).catch(() => {
+            if (!this.backendStillOwned(backend)) return
+            this.runStore.update(idleInput!, run => { if (run.state === 'queued') run.error = '能力已应用，但输入尚未发送；请手动重试该排队项。' })
+            this.pushQueueSnapshot(backend)
+          })
+        } else this.dispatchNextLocalFollowUp(backend)
+      }
+      void this.pushSessionInfo()
+    }
+    void operation.then(settled, () => { state.state = 'failed'; settled() })
+    return operation
   }
 
   private async applyCapabilitySettings(backend: BackendRecord, resourceGeneration = backend.capability?.resourceGeneration ?? 0): Promise<void> {
@@ -1064,6 +1072,7 @@ export class AgentBridge {
     const client = backend.client
     const cwd = backend.cwd
     const originalPath = backend.sessionPath
+    const draft = this.nativeDrafts?.get(backend.key)
     let expectedPath = originalPath
     const lifecycle = this.dispatchLifecycle(backend)
     const generation = lifecycle.generation
@@ -1171,7 +1180,7 @@ export class AgentBridge {
       if (await client.prompt(mode === 'plan' ? '/plan start' : '/plan exit') !== 'handled') throw new Error('Oneiron 模式恢复未被原生命令处理')
       assertOwned()
       backend.modePrimed = mode
-      const restoreSubagents = preference && capabilityEnabled(store.getSnapshot()!, 'tool:pion_subagents', 'subagent')
+      const restoreSubagents = preference && capabilityEnabled(store.getSnapshot()!, SUBAGENT_CAPABILITY_ID, 'subagent')
       if (restoreSubagents !== acknowledged.subagentsEnabled) {
         // Named native factory source; an arbitrary same-name plugin is not sufficient.
         if (!capabilityCommandFrom(commands, 'pion-subagents', '<inline:pion-subagents>')) throw new Error('Oneiron 子代理命令来源未确认')
@@ -1188,6 +1197,10 @@ export class AgentBridge {
         || (!persisted && final.messageCount !== 0)
         || final.model?.provider !== before.model?.provider || final.model?.id !== before.model?.id
         || final.thinkingLevel !== before.thinkingLevel) throw new Error('能力应用后的会话、名称或模型未确认')
+      if (draft && draft.backend === backend && draft.client === client && draft.backendId === backend.liveState?.backendId
+        && this.nativeDrafts.get(backend.key) === draft && final.sessionFile && final.sessionId) {
+        draft.target = Object.freeze({ ...draft.target, sessionPath: final.sessionFile, sessionId: final.sessionId })
+      }
       if (!persisted && expectedPath && expectedPath !== originalPath && before.model) {
         modelToRemember = { provider: before.model.provider, modelId: before.model.id }
       }
@@ -1682,7 +1695,7 @@ export class AgentBridge {
     // These native coordination tools have no permission categories; their
     // separate admission checks still apply and the inherited pipe stays live.
     if (!permission && input.categories.length === 0
-      && ['pion_task', 'pion_ask_user', 'pion_subagents'].includes(input.toolName)
+      && [ONEIRON_TOOLS.task, ONEIRON_TOOLS.askUser, ONEIRON_TOOLS.subagents].some(name => name === input.toolName)
       && resolve(input.cwd) === resolve(backend.cwd)) {
       const epoch = this.policyEpoch
       return () => { assertScope(); if (this.policyEpoch !== epoch) throw new Error('工具执行授权已过期') }
@@ -2448,7 +2461,7 @@ export class AgentBridge {
   /** pi derives the session bucket from the cwd the same way; keep in sync. */
   private sessionDirFor(cwd: string): string {
     const safePath = `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`
-    return join(this.sdkPaths().sessions, safePath)
+    return this.host?.bots?.sessionDirectory(cwd) ?? join(this.sdkPaths().sessions, safePath)
   }
 
   /**
@@ -3198,7 +3211,7 @@ export class AgentBridge {
   private getSubagentSourceReceipt(backend: BackendRecord, parentToolCallId: string) {
     const receipt = backend.nativeToolReceipts?.get(parentToolCallId)
     const run = receipt && this.runStore.get(receipt.runId)
-    if (receipt?.name === 'pion_subagents' && !receipt.parentId && receipt.rootId === parentToolCallId
+    if (receipt?.name === ONEIRON_TOOLS.subagents && !receipt.parentId && receipt.rootId === parentToolCallId
       && receipt.runId === backend.activeRunId && receipt.state === 'running'
       && !!backend.usageBackendId && receipt.backendId === backend.usageBackendId
       && run?.usageBackendId === backend.usageBackendId && run.cwd === backend.cwd
@@ -3242,7 +3255,7 @@ export class AgentBridge {
         }
         const receipt = backend.nativeToolReceipts?.get(metadata.toolCallId)
         const run = receipt && this.runStore.get(receipt.runId)
-        if (receipt?.name === 'pion_ask_user' && receipt.state === 'running' && !receipt.parentId
+        if (receipt?.name === ONEIRON_TOOLS.askUser && receipt.state === 'running' && !receipt.parentId
           && !!backend.usageBackendId && receipt.runId === backend.activeRunId && receipt.backendId === backend.usageBackendId
           && run?.usageBackendId === backend.usageBackendId && run.cwd === backend.cwd
           && (run.state === 'dispatching' || run.state === 'running' || run.state === 'ending')
@@ -3336,7 +3349,7 @@ export class AgentBridge {
       }
       if (type === 'extension_ui_request' && this.handleExtensionUiRequest(backend, event)) return
 
-      if (type === 'tool_execution_end' && (event as { toolName?: string }).toolName === 'pion_subagents') {
+      if (type === 'tool_execution_end' && (event as { toolName?: string }).toolName === ONEIRON_TOOLS.subagents) {
         this.clearSubagentPermissions(backend)
       }
       let forwardedEvent = displayEvent
@@ -3535,11 +3548,13 @@ export class AgentBridge {
 
     let backend!: BackendRecord
     let client!: RpcClient
+    const bot = this.host?.bots?.channel(sessionPath)
+    const creation = this.host?.creation
     const clientOptions = {
       cliPath,
       cwd,
       args,
-      env: { PI_CODING_AGENT_DIR: this.sdkPaths().agentDir,
+      env: { PI_CODING_AGENT_DIR: this.sdkPaths().agentDir, PION_BOT_SESSION: bot ? '1' : '0',
         PION_OWNED_PLAN_MODE_EXTENSION: args[args.indexOf('--extension') + 1],
         PION_TOOL_PERMISSION_CONFIG: this.toolPermissionStore.filePath,
         PION_SUBAGENT_SETTINGS_FILE: subagentSettingsFilePath(this.hostUserData()),
@@ -3558,7 +3573,16 @@ export class AgentBridge {
         // A transfer ID is meaningful only inside this captured FD3 connection.
         const retained = new Map<number, { source: Pick<ReturnType<typeof generatedImageBridgeReceipt>, 'append'>; owner(): void }>()
         const pipe = this.attachOwnedPolicyPipe(stream, {
-          cwd,
+          cwd, bot,
+          creation: creation && {
+            enabled: () => creation.enabled(),
+            call: command => {
+              // A retained backend may still be working after a tab switch. Use its
+              // current SDK binding, including paths allocated after first send.
+              const sessionId = this.notificationRun(backend)?.sessionId ?? this.notificationSessionContext(backend)?.sessionId
+              return creation.call({ cwd, sessionPath: backend.sessionPath, sessionId }, command)
+            }
+          },
           assertCurrent: () => {
             if (!backend || this.backendPool.get(key) !== backend || backend.client !== client || backend.historyStopFailed) {
               throw new Error('Agent 策略管道归属已改变')
@@ -3719,7 +3743,7 @@ export class AgentBridge {
           if (!sessionPath && this.activeKey === key) this.activeSessionPath = initialState.sessionFile
         }
         if (sessionPath && initialState.sessionFile !== sessionPath) throw new Error('Agent 初始化返回的会话路径与请求归属不匹配')
-        await restoreSessionModelPreference(client, initialState, sessionPath, this.sessionModelPreferences)
+        if (!bot) await restoreSessionModelPreference(client, initialState, sessionPath, this.sessionModelPreferences)
         assertInitializationOwned()
         if (backend.capability) {
           const policy = backend.capability
@@ -3884,7 +3908,8 @@ export class AgentBridge {
   private bindBackendSession(backend: BackendRecord, path: string, state: Pick<SessionInfo, 'sessionId' | 'messageCount'>): void {
     backend.sessionPath = path
     if (state.messageCount > 0) this.usageLedger?.scheduleSession(path)
-    if (backend.liveState) this.subagentSessionStore?.bindParent(backend.liveState.backendId, path)
+    // A draft's allocated path can still change before first dispatch.
+    if (backend.liveState && !this.nativeDrafts?.has(backend.key)) this.subagentSessionStore?.bindParent(backend.liveState.backendId, path)
     this.updateRunSession(backend, path, state.sessionId)
     // History reopens only on a changed source signature or explicit mutation.
     this.backendKeysBySessionPath.set(path, backend.key)
@@ -5670,7 +5695,7 @@ export class AgentBridge {
   private effectiveSubagents(backend?: BackendRecord | null): boolean {
     const global = this.capabilitySettings?.getSnapshot()
     return (backend?.subagentsEnabled ?? DEFAULT_SUBAGENTS_ENABLED)
-      && (!this.capabilitySettings || (!!global && capabilityEnabled(global, 'tool:pion_subagents', 'subagent')))
+      && (!this.capabilitySettings || (!!global && capabilityEnabled(global, SUBAGENT_CAPABILITY_ID, 'subagent')))
       && (!backend?.capability || (backend.capability.noticeClient === backend.client && backend.capability.notice?.subagentsEnabled === true))
   }
 
@@ -5694,7 +5719,7 @@ export class AgentBridge {
       if (enabled && this.capabilitySettings) {
         const preferences = await this.capabilitySettings.get()
         if (!selected()) throw new Error('会话已切换，请重试')
-        if (!capabilityEnabled(preferences, 'tool:pion_subagents', 'subagent')) throw new Error('子代理已在全局能力设置中关闭')
+        if (!capabilityEnabled(preferences, SUBAGENT_CAPABILITY_ID, 'subagent')) throw new Error('子代理已在全局能力设置中关闭')
       }
       if (enabled && this.desiredModes.get(backend.key) === 'plan') throw new Error('计划模式不启用编码子代理')
       if (this.capabilitySettings ? !capabilityCommandFrom(commands, 'pion-subagents', '<inline:pion-subagents>')
@@ -6672,7 +6697,9 @@ export class AgentBridge {
           revision: state.appliedRevision, runtimeId: state.notice.runtimeId, retiredRuntimeIds: state.retiredRuntimeIds }).items
       } catch { /* Unknown dynamic metadata stays absent; never query/start the runtime here. */ }
     }
-    const capabilities = await loadAgentCapabilities(cwd, trust.decision === 'trusted', { preferences, runtimeItems })
+    const capabilities = await loadAgentCapabilities(cwd, trust.decision === 'trusted', {
+      preferences, runtimeItems, creationEnabled: this.host?.creation?.enabled()
+    })
     assertOwned()
     if (store && store.getSnapshot()?.revision !== preferences.revision) throw new Error('能力偏好已改变，请刷新目录')
     return capabilities
@@ -6967,12 +6994,17 @@ export class AgentBridge {
 
   /** Share the verified metadata buckets and actual scans, without admitting the
    * legacy whole-list token reads/push for a paged native sidebar. */
+  private discovery() {
+    return this.sessionDiscovery ??= new SessionDiscovery(() => this.sdkPaths().agentDir, undefined, undefined,
+      cwd => this.host?.bots?.sessionDirectory(cwd))
+  }
+
   listSidebarMetadata(cwd: string): Promise<SessionMeta[]> {
-    return (this.sessionDiscovery ??= new SessionDiscovery(() => this.sdkPaths().agentDir)).list(cwd)
+    return this.discovery().list(cwd)
   }
 
   streamSidebarMetadata(cwd: string): AsyncIterable<SessionMeta> {
-    return (this.sessionDiscovery ??= new SessionDiscovery(() => this.sdkPaths().agentDir)).stream(cwd)
+    return this.discovery().stream(cwd)
   }
 
   private async loadSessionList(directory: string): Promise<SessionMeta[]> {
@@ -6993,9 +7025,7 @@ export class AgentBridge {
 
   /** Allocate one exact draft backend through the tracked startup path. Mode is
    * staged here; the existing Send path applies it before dispatch. */
-  async prepareNativeNewConversation(target: NativeConversationTarget, mode: AgentMode, assertCurrent: () => void): Promise<{
-    info: SessionInfo; discard(): Promise<void>
-  }> {
+  async prepareNativeNewConversation(target: NativeConversationTarget, mode: AgentMode, assertCurrent: () => void): Promise<NativeConversationStartLease> {
     const cwd = resolve(target.cwd)
     assertCurrent()
     this.assertHistoryAvailable()
@@ -7005,7 +7035,7 @@ export class AgentBridge {
 
     const generation = ++this.sessionSelectionGeneration
     const key = this.newSessionKey(cwd)
-    this.nativePreparedKeys.add(key)
+    this.nativeDrafts.set(key, null)
     this.desiredModes.set(key, mode)
     this.activeKey = key
     this.activeCwd = cwd
@@ -7015,12 +7045,11 @@ export class AgentBridge {
       if (this.stopping || this.sessionSelectionGeneration !== generation || this.activeKey !== key
         || this.getProjectTrust(cwd).decision !== 'trusted') throw new Error('Native draft startup retired')
     }
-    let preparedBackend: BackendRecord | undefined
-    let preparedClient: RpcClient | undefined
     const discard = async () => {
-      if (!this.nativePreparedKeys.delete(key)) return
+      const draft = this.nativeDrafts.get(key)
+      if (!this.nativeDrafts.delete(key)) return
       const backend = this.backendPool.get(key)
-      if (backend && preparedBackend && (backend !== preparedBackend || backend.client !== preparedClient
+      if (backend && draft && (backend !== draft.backend || backend.client !== draft.client
         || backend.activeRunId || backend.pendingRunIds.length || backend.localFollowUps?.length
         || (this.sessionInfoSnapshots?.get(backend)?.info.messageCount ?? 0) > 0)) return
       this.desiredModes.delete(key)
@@ -7042,10 +7071,25 @@ export class AgentBridge {
     try {
       const info = await this.prepareNativeConversation(target, assertSelection)
       assertSelection()
-      preparedBackend = this.getActiveBackend() ?? undefined
-      preparedClient = preparedBackend?.client
-      if (!preparedBackend || capabilityNeedsApplication(preparedBackend)) throw new Error('Native draft capability receipt unavailable')
-      return { info, discard }
+      const backend = this.getActiveBackend()
+      if (!backend) throw new Error('Native draft backend unavailable')
+      const draft = { backend, client: backend.client, backendId: info.liveState!.backendId,
+        target: Object.freeze({ ...target, sessionPath: info.sessionFile!, sessionId: info.sessionId }) }
+      this.nativeDrafts.set(key, draft)
+      if (capabilityNeedsApplication(backend)) throw new Error('Native draft capability receipt unavailable')
+      // Join the same idle operation before resolving media. A newer committed
+      // generation may already be waiting when the previous one settles.
+      const waitForCapabilities = async (guard: () => void) => {
+        guard()
+        if (backend.capability?.state === 'failed') this.retryKnownCapabilityApplication(backend)
+        while (backend.capability?.applyPromise || capabilityNeedsApplication(backend)) {
+          const applying = backend.capability?.applyPromise ?? this.startCapabilityApplication(backend)
+          if (!applying) throw new Error('Native draft capability receipt unavailable')
+          await applying
+          guard()
+        }
+      }
+      return { info, discard, currentTarget: () => draft.target, waitForCapabilities }
     } catch (error) {
       await discard()
       throw error
@@ -7103,8 +7147,8 @@ export class AgentBridge {
         throw new Error('Native draft backend changed')
       }
     }
-    const accepted = () => { this.nativePreparedKeys.delete(backend.key); onAccepted?.() }
-    const invoked = () => { this.nativePreparedKeys.delete(backend.key); onInvoked?.() }
+    const accepted = () => { this.nativeDrafts.delete(backend.key); onAccepted?.() }
+    const invoked = () => { this.nativeDrafts.delete(backend.key); onInvoked?.() }
     return kind === 'send' ? this.send(message, images, assertPrepared, accepted, invoked)
       : this.queue(message, images, assertPrepared, accepted, invoked)
   }
@@ -7113,12 +7157,14 @@ export class AgentBridge {
     target: Pick<NativeConversationTarget, 'cwd' | 'sessionPath' | 'sessionId'>, backendId: string
   ): BackendRecord {
     const backend = this.getActiveBackend()
+    const draft = backend && this.nativeDrafts?.get(backend.key)
     // The caller's owned backend ID is bound to the session by its live RPC
     // receipt. The mutable display snapshot is not a second admission gate.
     if (!backend || !this.nativeBackendAvailable(backend) || backend.liveState?.backendId !== backendId
       || this.activeSessionPath !== target.sessionPath || backend.sessionPath !== target.sessionPath || backend.cwd !== target.cwd
       || this.getProjectTrust(backend.cwd).decision !== 'trusted'
-      || (this.nativePreparedKeys?.has(backend.key) && capabilityNeedsApplication(backend))) {
+      || (draft && (draft.backend !== backend || draft.client !== backend.client || draft.backendId !== backendId
+        || draft.target.sessionId !== target.sessionId || capabilityNeedsApplication(backend)))) {
       throw new Error('Native prepared backend unavailable')
     }
     return backend

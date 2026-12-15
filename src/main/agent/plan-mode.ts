@@ -1,17 +1,16 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { IMAGE_GENERATION_TOOL_NAME } from '../../shared/image-generation'
-import { PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../shared/capabilities'
+import { ONEIRON_TOOLS, PLAN_READ_ONLY_BUILTIN_TOOL_NAMES, RENAMED_TOOLS } from '../../shared/capabilities'
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 
 type PlanState = { version?: number; enabled?: boolean; toolsBeforePlanMode?: string[] }
 
 /** Compiled first-party factory; the callback stays in the composition closure. */
 export function createNativePlanModeFactory(publish: (mode: 'build' | 'plan' | null, manager: unknown) => Promise<void>): ExtensionFactory {
-  return pi => ownedPlanModeFactory(pi, PLAN_READ_ONLY_BUILTIN_TOOL_NAMES, IMAGE_GENERATION_TOOL_NAME, publish)
+  return pi => ownedPlanModeFactory(pi, PLAN_READ_ONLY_BUILTIN_TOOL_NAMES, ONEIRON_TOOLS, RENAMED_TOOLS, publish)
 }
 
-/** Materialize Pion's first-party read-only plan-mode extension. */
+/** Materialize Oneiron's first-party read-only plan-mode extension. */
 export async function ensureNativePlanModeExtension(userData: string): Promise<string> {
   const path = join(userData, 'runtime', 'pion-plan-mode-extension.ts')
 
@@ -28,13 +27,14 @@ export async function ensureNativePlanModeExtension(userData: string): Promise<s
 
 /** Exported for source-level regression tests without loading Electron. */
 export function nativePlanModeExtensionSource(): string {
-  return `export default function (pi) { return (${ownedPlanModeFactory.toString()})(pi, ${JSON.stringify(PLAN_READ_ONLY_BUILTIN_TOOL_NAMES)}, ${JSON.stringify(IMAGE_GENERATION_TOOL_NAME)}); }\n`
+  return `export default function (pi) { return (${ownedPlanModeFactory.toString()})(pi, ${JSON.stringify(PLAN_READ_ONLY_BUILTIN_TOOL_NAMES)}, ${JSON.stringify(ONEIRON_TOOLS)}, new Map(${JSON.stringify([...RENAMED_TOOLS])})); }\n`
 }
 
-function ownedPlanModeFactory(pi: ExtensionAPI, READ_ONLY_TOOL_NAMES: readonly string[], imageToolName: string,
+function ownedPlanModeFactory(pi: ExtensionAPI, READ_ONLY_TOOL_NAMES: readonly string[], tools: typeof ONEIRON_TOOLS,
+  renamedTools: ReadonlyMap<string, string>,
   publish?: (mode: 'build' | 'plan' | null, manager: unknown) => Promise<void>) {
 const STATE_ENTRY_TYPE = "plan-mode-state";
-const DEFAULT_NORMAL_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell", "pion_task", "pion_ask_user", imageToolName];
+const DEFAULT_NORMAL_TOOL_NAMES = ["read", "bash", "edit", "write", "grep", "find", "ls", "powershell", tools.task, tools.askUser, tools.generateImage];
 const PLAN_COMMANDS = [
   { value: "start", label: "start", description: "进入只读计划模式" },
   { value: "exit", label: "exit", description: "退出计划模式并恢复构建工具" },
@@ -46,8 +46,8 @@ const PLAN_PROMPT = [
   "规则：",
   "- 严禁修改、创建、删除、移动或覆盖任何文件。",
   "- 严禁执行 bash、PowerShell、终端、安装、提交、迁移或其他可能产生副作用的操作。",
-  "- 不要调用 pion_task，也不要把计划转换为 Oneiron 任务；计划只写在你的回复中。",
-  "- 只能使用当前可见的只读资料工具收集信息；关键歧义可用 pion_ask_user 向用户提问。",
+  `- 不要调用 ${tools.task}，也不要把计划转换为 Oneiron 任务；计划只写在你的回复中。`,
+  `- 只能使用当前可见的只读资料工具收集信息；关键歧义可用 ${tools.askUser} 向用户提问。`,
   "- 输出现状、发现、风险和分步骤执行方案，然后停止等待用户确认。",
   "- 只有用户明确切换回构建模式并发送执行请求后，才可以开始实际修改。",
 ].join("\n");
@@ -66,12 +66,12 @@ const PLAN_PROMPT = [
 
   function isReadOnlyBuiltInTool(name: string) {
     const tool = pi.getAllTools().find((candidate) => candidate.name === name);
-    if (name === "pion_ask_user") return tool?.sourceInfo?.source === "sdk";
+    if (name === tools.askUser) return tool?.sourceInfo?.source === "sdk";
     return READ_ONLY_TOOL_NAMES.includes(name) && tool?.sourceInfo?.source === "builtin";
   }
 
   function readOnlyTools() {
-    return [...READ_ONLY_TOOL_NAMES, "pion_ask_user"].filter((name) => isReadOnlyBuiltInTool(name));
+    return [...READ_ONLY_TOOL_NAMES, tools.askUser].filter((name) => isReadOnlyBuiltInTool(name));
   }
 
   function normalTools() {
@@ -88,7 +88,7 @@ const PLAN_PROMPT = [
     const previous = toolsBeforePlanMode;
     // An explicit subset (including an empty one) must not reactivate hidden tools.
     const restored = previous ?? normalTools();
-    const nativeAsk = isReadOnlyBuiltInTool("pion_ask_user") ? ["pion_ask_user"] : [];
+    const nativeAsk = isReadOnlyBuiltInTool(tools.askUser) ? [tools.askUser] : [];
     pi.setActiveTools([...new Set([...restored, ...nativeAsk])]);
     toolsBeforePlanMode = undefined;
   }
@@ -113,7 +113,7 @@ const PLAN_PROMPT = [
     }
     enabled = restored?.enabled === true;
     toolsBeforePlanMode = Array.isArray(restored?.toolsBeforePlanMode)
-      ? restored.toolsBeforePlanMode.filter((name) => typeof name === "string")
+      ? restored.toolsBeforePlanMode.filter((name) => typeof name === "string").map(name => renamedTools.get(name) ?? name)
       : undefined;
     // The selected branch is the saved baseline, not the previous session.
     // Capture it before enable/restoreTools can capture or clear saved tools.

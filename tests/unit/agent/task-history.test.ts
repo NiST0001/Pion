@@ -29,6 +29,7 @@ describe('task history normalization', () => {
   })
 
   it('accepts native and legacy task snapshots', () => {
+    expect(isTaskToolName('oneiron_task')).toBe(true)
     expect(isTaskToolName('pion_task')).toBe(true)
     expect(isTaskToolName('todo')).toBe(true)
     expect(normalizeSessionTasks([
@@ -80,11 +81,11 @@ describe('task lifecycle projection', () => {
     }
     for (const tasks of [[{}], [{ status: 'unknown' }], [{ status: 'pending' }], [{ status: 'in_progress' }],
       [{ status: 'completed' }, { status: 'pending' }]]) expect(hasIncompleteTasks(tasks)).toBe(true)
-    const snapshot = taskHistorySnapshotFromResult('pion_task', { details: {
+    const snapshot = taskHistorySnapshotFromResult('oneiron_task', { details: {
       planId: PLAN_A, completed: true, tasks: [{ id: 1, subject: 'Waiting for authorization', status: 'pending' }]
     } })!
     expect(hasIncompleteTasks(snapshot.tasks)).toBe(true)
-    const completed = taskHistorySnapshotFromResult('pion_task', { details: {
+    const completed = taskHistorySnapshotFromResult('oneiron_task', { details: {
       planId: PLAN_A, completed: false, tasks: [{ id: 1, subject: 'Done', status: 'completed' }]
     } })!
     expect(hasIncompleteTasks(completed.tasks)).toBe(false)
@@ -96,17 +97,18 @@ describe('task lifecycle projection', () => {
     const entry = { type: 'custom', customType: 'pion-task-state', data: details }
     const expected = { tasks: [task('pending')], planId: PLAN_A, planStart: true }
     expect(taskHistorySnapshotFromEntry(entry)).toEqual(expected)
+    expect(taskHistorySnapshotFromResult('oneiron_task', { details })).toEqual(expected)
     expect(taskHistorySnapshotFromResult('pion_task', { details })).toEqual(expected)
     expect(taskSnapshotFromEntry(entry)).toEqual([task('pending')])
     expect(taskHistorySnapshotFromResult('todo', { details })).toEqual({ tasks: [task('pending')] })
-    expect(taskHistorySnapshotFromResult('pion_task', { details, isError: true })).toBeUndefined()
+    expect(taskHistorySnapshotFromResult('oneiron_task', { details, isError: true })).toBeUndefined()
     expect(taskHistorySnapshotFromResult('other', { details })).toBeUndefined()
     for (const invalid of [{ planId: 'not-a-uuid' }, { planId: 'a'.repeat(100000) }, { planStart: 'true' }, { completed: 1 }]) {
       expect(taskHistorySnapshotFromEntry({ ...entry, data: { ...details, ...invalid } })).toEqual({ tasks: [task('pending')] })
     }
     expect(taskHistorySnapshotFromEntry({ ...entry, data: { native: 'pion', tasks: [], completed: false } })).toEqual({ tasks: [] })
-    expect(taskHistorySnapshotFromResult('pion_task', { details: { ...details, planStart: false } })).toEqual({ tasks: [task('pending')], planId: PLAN_A })
-    expect(taskHistorySnapshotFromResult('pion_task', { details: { tasks: details.tasks } })).toEqual({ tasks: [task('pending')] })
+    expect(taskHistorySnapshotFromResult('oneiron_task', { details: { ...details, planStart: false } })).toEqual({ tasks: [task('pending')], planId: PLAN_A })
+    expect(taskHistorySnapshotFromResult('oneiron_task', { details: { tasks: details.tasks } })).toEqual({ tasks: [task('pending')] })
   })
 
   it('keeps large snapshots and dependency lists intact, rejecting malformed fields', () => {

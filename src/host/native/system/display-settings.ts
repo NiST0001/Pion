@@ -87,7 +87,7 @@ export class NativeDisplaySettingsStore {
   private retired = false
   private snapshot: { id: string; display: NativeDisplayResponse; favorites: string[]; sort: NativeDisplayDocument['sort'];
     document?: NativeDisplayDocument; source?: string; overrides: Map<string, FavoriteOverride>;
-    scoped?: { id: string; cwd: string; paths: string[] } } | undefined
+    favoriteView?: { id: string; cwd?: string; items: (string | FavoriteOverride)[] } } | undefined
   private writable = false
   private tail: Promise<void> = Promise.resolve()
   private closing: Promise<void> | undefined
@@ -121,7 +121,7 @@ export class NativeDisplaySettingsStore {
         // to its original caller without reviving a retired snapshot or write lease.
         if (this.retired) return display
         const prior = this.snapshot?.source === source ? this.snapshot : undefined
-        this.snapshot = { id: prior?.id ?? randomUUID(), scoped: prior?.scoped, display: structuredClone(display), favorites: document?.favorites ?? [], sort: structuredClone(document?.sort ?? []),
+        this.snapshot = { id: prior?.id ?? randomUUID(), favoriteView: prior?.favoriteView, display: structuredClone(display), favorites: document?.favorites ?? [], sort: structuredClone(document?.sort ?? []),
           document, source, overrides: favoriteOverrides(document) }
         this.writable = true
         return display
@@ -151,24 +151,30 @@ export class NativeDisplaySettingsStore {
       if (params.kind === 'snapshot') return { version: 1, kind: 'snapshot', snapshotId: snapshot.id,
         totalFavorites: snapshot.favorites.length, totalSort: snapshot.sort.length, display: structuredClone(snapshot.display) }
       if (params.kind === 'favorite-snapshot') {
-        // Imported records have only an exact path. The sidebar intersects these
-        // with verified discovery rows for this cwd; never rebind an old path.
-        const paths = new Set(snapshot.favorites.filter(isNativeDisplayPath))
-        for (const record of snapshot.overrides.values()) if (record.cwd === params.cwd) {
-          if (record.favorite) paths.add(record.sessionPath)
-          else paths.delete(record.sessionPath)
+        const { cwd } = params
+        if (!snapshot.favoriteView || snapshot.favoriteView.cwd !== cwd) {
+          // Imported paths are defaults. A profile-wide page also carries each
+          // worktree's explicit additions and removals, including false values.
+          const paths = new Set(snapshot.favorites.filter(isNativeDisplayPath))
+          if (cwd !== undefined) {
+            for (const record of snapshot.overrides.values()) if (record.cwd === cwd) {
+              if (record.favorite) paths.add(record.sessionPath)
+              else paths.delete(record.sessionPath)
+            }
+          }
+          const items = cwd === undefined ? [...paths, ...snapshot.overrides.values()] : [...paths]
+          snapshot.favoriteView = { id: randomUUID(), cwd, items }
         }
-        if (snapshot.scoped?.cwd !== params.cwd) snapshot.scoped = { id: randomUUID(), cwd: params.cwd, paths: [...paths] }
-        return { version: 1, kind: params.kind, cwd: params.cwd, snapshotId: snapshot.scoped.id, total: paths.size }
+        return { version: 1, kind: params.kind, ...(cwd && { cwd }), snapshotId: snapshot.favoriteView.id, total: snapshot.favoriteView.items.length }
       }
       if (params.kind === 'favorite-paths') {
-        if (snapshot.scoped?.cwd !== params.cwd || snapshot.scoped.id !== params.snapshotId) throw new Error('Favorite snapshot retired')
+        if (snapshot.favoriteView?.id !== params.snapshotId || snapshot.favoriteView.cwd !== params.cwd) throw new Error('Favorite snapshot retired')
       } else if (params.snapshotId !== snapshot.id) throw new Error('Display snapshot retired')
-      const source = params.kind === 'favorite-paths' ? snapshot.scoped!.paths : params.kind === 'favorites' ? snapshot.favorites : snapshot.sort
+      const source = params.kind === 'favorite-paths' ? snapshot.favoriteView!.items : params.kind === 'favorites' ? snapshot.favorites : snapshot.sort
       if (params.offset > source.length) throw new Error('Invalid display collection offset')
       const items = source.slice(params.offset, params.offset + params.limit)
       const result = { version: 1, kind: params.kind, snapshotId: params.snapshotId, offset: params.offset,
-        ...(params.kind === 'favorite-paths' ? { cwd: params.cwd } : {}),
+        ...(params.kind === 'favorite-paths' && params.cwd ? { cwd: params.cwd } : {}),
         total: source.length, items, nextOffset: params.offset + items.length < source.length ? params.offset + items.length : null }
       await assertOwned()
       if (this.retired || this.snapshot !== snapshot) throw new Error('Display snapshot retired')
@@ -257,18 +263,19 @@ export class NativeDisplaySettingsStore {
       const guard = () => {
         assertCurrent()
         if (this.retired || !this.writable || !snapshot || this.snapshot !== snapshot
-          || snapshot.scoped?.id !== params.snapshotId || snapshot.scoped.cwd !== params.cwd) throw new Error('Favorite snapshot retired')
+          || snapshot.favoriteView?.id !== params.snapshotId
+          || (snapshot.favoriteView.cwd !== undefined && snapshot.favoriteView.cwd !== params.cwd)) throw new Error('Favorite snapshot retired')
       }
       guard()
       await assertOwned()
       const { cwd, sessionPath, favorite } = params
       await verifyTarget({ cwd, sessionPath })
       guard()
-      const currentPath = snapshot!.scoped!.paths.includes(sessionPath)
-      if (favorite !== currentPath) {
+      const key = favoriteKey(params)
+      const imported = snapshot!.favorites.includes(sessionPath)
+      if (favorite !== (snapshot!.overrides.get(key)?.favorite ?? imported)) {
         const overrides = new Map(snapshot!.overrides)
-        const key = favoriteKey(params)
-        if (favorite === snapshot!.favorites.includes(sessionPath)) overrides.delete(key)
+        if (favorite === imported) overrides.delete(key)
         else overrides.set(key, { cwd, sessionPath, favorite })
         const doc = snapshot!.document ?? projectRendererDisplay({ version: 1, origin: 'native:profile', entries: [] }).display
         const next = { ...doc, nativeFavoritesV1: [...overrides.values()] }

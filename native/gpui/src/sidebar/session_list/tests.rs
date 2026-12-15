@@ -318,7 +318,7 @@ fn session_document_lights_follow_file_strokes_without_moving_the_title() {
                 view.start_in_sessions();
                 view.set_shell_style(true, 0., cx);
                 view.set_backend_sessions("/fixture", vec![("route".into(), "Session".into())]);
-                view.set_organizer_routes("/fixture", [("route".into(), PATH.into())]);
+                view.tree.bind_fixture_session("route", PATH);
                 view
             });
             cx.new(|_| Host(sidebar, frame.clone()))
@@ -378,7 +378,7 @@ fn session_document_lights_follow_file_strokes_without_moving_the_title() {
             view.forced_colors = false;
             view.merge_backend_local_drafts(&[DRAFT.into()]);
             view.select_backend_route(Some(DRAFT));
-            view.set_organizer_routes("/fixture", [("route".into(), "/fixture/other.jsonl".into())]);
+            view.tree.bind_fixture_session("route", "/fixture/other.jsonl");
             view.set_session_indicators(None, Some(std::rc::Rc::new([PATH.to_owned()].into())), cx);
         });
         let sample = |cx: &mut App, now, count| {
@@ -392,7 +392,7 @@ fn session_document_lights_follow_file_strokes_without_moving_the_title() {
         };
         sample(cx, 0., 0);
         sidebar.update(cx, |view, _| {
-            view.set_organizer_routes("/fixture", [(DRAFT.into(), PATH.into()), ("route".into(), "/fixture/other.jsonl".into())]);
+            view.tree.bind_fixture_session(DRAFT, PATH);
         });
         let peak = sample(cx, 0., 6).unwrap();
         sidebar.update(cx, |view, _| {
@@ -406,6 +406,75 @@ fn session_document_lights_follow_file_strokes_without_moving_the_title() {
             view.project_session_facts("/fixture", [(DRAFT.into(), Some(false), None, None)]);
         });
         sample(cx, 1.8, 0);
+        cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}
+
+#[test]
+fn child_rows_follow_the_exact_parent_and_use_independent_fold_and_click_targets() {
+    use crate::child_sessions::ChildSessions;
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    use serde_json::json;
+    let child = |id: &str, parent: &str, state: &str| json!({
+        "id":id, "name":"同名任务", "backendId":"b", "runtimeId":"r", "parentToolCallId":"t",
+        "cwd":"/p", "parentSessionPath":format!("/p/{parent}"), "parentSessionId":parent,
+        "status":state, "truncated":false, "revision":1,
+    });
+    let mut children = ChildSessions::fixture(json!([child("a1","a","running"), child("a2","a","completed"),
+        child("b1","b","failed"),child("x","other","starting")]));
+    gpui_platform::headless().run(move |cx| {
+        gpui_base::init(cx);
+        cx.set_global(Measurements { record_slots: true, ..Default::default() });
+        let handle = cx.open_window(Default::default(), |win, cx| cx.new(|cx| {
+            let mut view = SidebarView::new(win, cx, Default::default(), false);
+            view.start_in_sessions();
+            view.set_shell_style(true, 0., cx);
+            view.reduced = true;
+            view.project.headless_row_actions = true;
+            view.set_backend_sessions("/p", vec![("session:/p/a\0a".into(), "A".into()), ("session:/p/b\0b".into(), "B".into())]);
+            view.select_backend_route(Some("session:/p/b\0b"));
+            view.tree.set_children(&children);
+            view
+        })).unwrap();
+        let view = handle.read(cx).unwrap();
+        let rows = view.tree.rows();
+        assert_eq!(rows.len(), 8);
+        assert!(matches!(&rows[2], Row::Group { name, expanded: true, .. } if name == "子代理 · 2"));
+        assert!(matches!(&rows[3], Row::Child { label, .. } if label.status == "运行中"));
+        assert!(!view.row_menu_candidate(&rows[3]) && !view.can_sort(&rows[2]));
+        let click = |index: usize, cx: &mut App| {
+            let position = cx.global::<Measurements>().rows[index].center();
+            cx.update_window(handle.into(), |_, win, cx| {
+                win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                win.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                win.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                win.draw(cx).clear(cx);
+            }).unwrap();
+        };
+        click(3, cx);
+        let view = handle.read(cx).unwrap();
+        let selected = view.shared.borrow_mut().request_child.take().unwrap();
+        assert_eq!(selected.id, "a1");
+        assert!(view.shared.borrow().request_chat.is_none());
+        assert_eq!(view.active_session().as_deref(), Some("session:/p/b\0b"));
+        children.select(Some(selected.clone()));
+        click(2, cx);
+        handle.update(cx, |view, _, _| {
+            view.tree.set_children(&children);
+            let rows = view.tree.rows();
+            assert_eq!(rows.len(), 6);
+            assert!(matches!(&rows[5], Row::Child { label, .. } if label.key.id == "b1"));
+            assert_eq!(view.tree.selected_child.as_ref(), Some(&selected));
+            let draft = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+            let mut catalog = crate::project_catalog::CatalogReader::default();
+            catalog.put_session(crate::project_catalog::CatalogSession {
+                route: draft.into(), target: selected.parent.clone(), label: "A".into(),
+                registered: false, mtime: None, tokens: None,
+            });
+            view.set_project_catalog(catalog.snapshot().unwrap(), &Default::default());
+            assert!(view.select_backend_route(Some(draft)));
+            assert!(matches!(&view.tree.rows()[2], Row::Group { expanded: false, .. }));
+        }).unwrap();
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });
 }
@@ -434,15 +503,30 @@ fn expanded_catalog_builds_only_visible_rows_and_reuses_projection_on_scroll() {
         let plan = view.tree.row_plan("", 1.);
         assert_eq!(view.session_row_count(), COUNT + 2);
         let scroll = view.session_scroll.native();
+        let old_max = scroll.max_offset().y;
+        let initial = cx.global::<Measurements>().rows[0].top();
+        let bar = crate::topbar::TOPBAR_HEIGHT;
+        handle.update(cx, |view, win, cx| {
+            view.set_shell_style(true, bar, cx);
+            win.refresh();
+        }).unwrap();
+        cx.update_window(handle.into(), |_, win, cx| win.draw(cx).clear(cx)).unwrap();
+        let view = handle.read(cx).unwrap();
         let max = scroll.max_offset().y;
         assert!(max > px(52_000.));
+        assert_eq!(max, old_max + px(bar));
+        assert_eq!(cx.global::<Measurements>().rows[0].top(), initial + px(bar));
         let footer = view.shared.borrow().footer_cover.unwrap();
         let viewport = scroll.bounds();
+        assert_eq!(viewport.top(), px(0.));
         assert_eq!(viewport.bottom(), px(800.));
         assert_eq!(footer.left(), viewport.left() + px(23.));
         assert_eq!(footer.right(), viewport.right() - px(9.));
         assert_eq!(footer.bottom(), viewport.bottom() - px(12.));
-        for y in [px(0.), max / 2., max, px(0.)] {
+        // At an arbitrary offset the 91px glass may contain two partial
+        // faces. Finish with the first session fully behind it for hit testing.
+        let aligned = cx.global::<Measurements>().rows[1].top() - px(8.);
+        for y in [px(0.), max / 2., max, aligned] {
             scroll.set_offset(point(px(0.), -y));
             cx.update_window(handle.into(), |_, win, cx| {
                 win.refresh();
@@ -459,6 +543,10 @@ fn expanded_catalog_builds_only_visible_rows_and_reuses_projection_on_scroll() {
                 .map(|(i, _)| format!("/fixture/session-{i:04}")).collect();
             assert!(!expected.is_empty());
             assert_eq!(m.built.iter().map(session_route).collect::<Vec<_>>(), expected);
+            if y > px(0.) {
+                assert_eq!(m.clip.top(), px(0.));
+                assert!(m.rows[1..].iter().any(|b| b.top() < px(bar) && b.top() + px(SESSION_FACE_HEIGHT) > px(0.)));
+            }
             assert_eq!(view.shared.borrow().footer_cover, Some(footer));
             if y == max {
                 assert_eq!(expected.last().unwrap(), "/fixture/session-1023");
@@ -482,8 +570,13 @@ fn expanded_catalog_builds_only_visible_rows_and_reuses_projection_on_scroll() {
         }).unwrap();
         let row = |cx: &App, inside: bool| cx.global::<Measurements>().rows.iter().enumerate().skip(1)
             .find(|(_, b)| if inside { b.intersects(&footer) } else {
-                b.center().y < footer.top() && b.center().y > viewport.top()
+                b.center().y < footer.top() && b.top() >= px(bar) + px(SESSION_SLOT)
             }).map(|(i, b)| (i - 1, *b)).unwrap();
+        let hidden = cx.global::<Measurements>().rows[1];
+        assert_eq!(hidden.top(), px(8.));
+        assert!(hidden.bottom() <= px(bar));
+        click(hidden.center(), cx);
+        assert_eq!(handle.read(cx).unwrap().active_session().as_deref(), Some("/fixture/session-0002"));
         let (_, under) = row(cx, true);
         let (index, above) = row(cx, false);
         click(under.intersect(&footer).center(), cx);
@@ -505,11 +598,11 @@ fn ordinary_selection_and_equal_directory_receipts_keep_scrolled_row_geometry() 
     let path = |i| format!("/fixture/saved/{i}.jsonl");
     let route = move |i| format!("session:{}\0sdk-{i}", path(i));
     let rows = move || (0..32).map(|i| (route(i), format!("Saved {i}"))).collect();
-    let mut catalog = ProjectCatalog { projects: vec![CatalogProject { cwd: CWD.into(), name: "Project".into(),
+    let mut catalog = ProjectCatalog { standalone: Default::default(), projects: vec![CatalogProject { cwd: CWD.into(), name: "Project".into(),
         topology_unavailable: false, branches: vec![CatalogBranch { cwd: CWD.into(), name: "main".into(),
             unavailable: false, sessions: (0..32).map(|i| CatalogSession {
                 target: ConversationTarget { cwd: CWD.into(), session_path: Some(path(i)), session_id: Some(format!("sdk-{i}")) },
-                label: format!("Saved {i}"), mtime: None, tokens: None,
+                route: route(i), registered: true, label: format!("Saved {i}"), mtime: None, tokens: None,
             }).collect() }] }] };
     let org = SidebarOrganizerProjection { epoch: 1, cwd: CWD.into(), revision: 1, archived_paths: Default::default(),
         layout: OrganizerLayout { folders: vec![OrganizerFolder { id: "folder".into(), name: "Folder".into(),
@@ -529,7 +622,6 @@ fn ordinary_selection_and_equal_directory_receipts_keep_scrolled_row_geometry() 
             view.start_in_sessions();
             view.set_shell_style(true, 0., cx);
             view.set_backend_sessions(CWD, rows());
-            view.set_backend_sessions_listed(CWD, true);
             view.set_project_catalog(&catalog, &organizations);
             view.set_organizer_owner(1, CWD, true);
             view.project_organizer(org.clone());
@@ -596,10 +688,14 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
     const CWD: &str = "/fixture/worktree";
     const ROUTE: &str = "session:/fixture/saved.jsonl\0sdk";
     let rows = || vec![(ROUTE.into(), "Saved".into())];
-    let mut catalog = ProjectCatalog { projects: vec![CatalogProject {
+    let mut catalog = ProjectCatalog { standalone: Default::default(), projects: vec![CatalogProject {
         cwd: CWD.into(), name: "Project".into(), topology_unavailable: false,
         branches: vec![CatalogBranch { cwd: CWD.into(), name: "main".into(),
-            unavailable: false, sessions: Vec::new() }],
+            unavailable: false, sessions: vec![crate::project_catalog::CatalogSession {
+                target: pion_native_dev::conversation_state::ConversationTarget { cwd: CWD.into(),
+                    session_path: Some("/fixture/saved.jsonl".into()), session_id: Some("sdk".into()) },
+                route: ROUTE.into(), registered: true, label: "Saved".into(), mtime: None, tokens: None,
+            }] }],
     }] };
     gpui_platform::headless().run(move |cx| {
         gpui_base::init(cx);
@@ -612,7 +708,6 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
             view.start_in_sessions();
             view.project.headless_row_actions = true;
             view.set_backend_sessions(CWD, rows());
-            view.set_backend_sessions_listed(CWD, true);
             view.set_project_catalog(&catalog, &Default::default());
             view
         })).unwrap();
@@ -670,7 +765,8 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
             (SessionFilter::Running, true, "Running rename")] {
             handle.update(cx, |view, _, cx| {
                 view.tree.set_filter(filter);
-                view.project_session_facts(CWD, [(ROUTE.into(), Some(running), None, None)]);
+                let paths = running.then(|| "/fixture/saved.jsonl".to_owned()).into_iter().collect();
+                view.set_session_indicators(None, Some(Rc::new(paths)), cx);
                 cx.notify();
             }).unwrap();
             draw(cx);
@@ -681,8 +777,9 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
                 assert!(!view.set_project_catalog(&catalog.clone(), &Default::default()));
                 catalog.projects[0].branches[0].name = title.into();
                 assert!(view.set_project_catalog(&catalog, &Default::default()));
-                view.set_backend_sessions(CWD, vec![(ROUTE.into(), title.into())]);
-                assert!(view.project_session_facts(CWD, [(ROUTE.into(), Some(running), None, Some(10))]));
+                catalog.projects[0].branches[0].sessions[0].label = title.into();
+                catalog.projects[0].branches[0].sessions[0].tokens = Some(10);
+                assert!(view.set_project_catalog(&catalog, &Default::default()));
                 view.set_backend_interactive(false);
                 cx.notify();
             }).unwrap();
@@ -746,7 +843,6 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
             view.set_backend_interactive(true);
             view.set_backend_sessions(CWD, vec![(ROOT_ROUTE.into(), "Root row".into()), (ROUTE.into(), "Saved".into())]);
             view.set_organizer_owner(1, CWD, true);
-            view.set_organizer_routes(CWD, [(ROUTE.into(), PATH.into()), (ROOT_ROUTE.into(), "/fixture/root.jsonl".into())]);
             assert!(view.project_organizer(organizer.clone()));
             cx.notify();
         }).unwrap();

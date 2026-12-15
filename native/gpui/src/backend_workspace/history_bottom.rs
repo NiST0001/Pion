@@ -71,6 +71,7 @@ impl Workspace {
         self.reading.cancel_restore(&mut self.chat);
         match self.chat.read_history(HistoryAction::Latest, None) {
             Ok(ticket) => {
+                self.bind_unread_history(ticket);
                 self.page.insert(ticket, PageFlight { route: route.to_owned(), selection: self.chat.selection_revision(),
                     viewport: Some(viewport), placement: HistoryPlacement::FollowBottom,
                     guard: PageGuard::Bottom(gesture) });

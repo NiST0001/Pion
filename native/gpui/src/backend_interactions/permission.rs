@@ -9,7 +9,7 @@ pub(super) fn copy(request: &Value) -> (String, String) {
     let summary = field(request, "summary");
     let subagent = request["subagent"] == true;
     let summary = if subagent { summary.strip_prefix("子代理 · ").unwrap_or(summary) } else { summary };
-    let image = tool == "pion_generate_image" && detail.starts_with("目标路径：");
+    let image = tool == "oneiron_generate_image" && detail.starts_with("目标路径：");
     let action = if image && summary.starts_with("编辑图片 · ") { "编辑图片".to_owned() } else { operation(tool) };
     let mut title = if subagent { "子代理 · ".to_owned() } else { String::new() };
     if tool.is_empty() {
@@ -53,8 +53,8 @@ fn permission_copy_keeps_the_operation_once_and_preserves_distinct_warnings() {
     assert_eq!(risks(&file), "工作区外的路径 · 敏感路径");
     let script = json!({"toolName":"codemode","summary":"运行工具 codemode","detail":"可能产生额外费用"});
     assert_eq!(copy(&script), ("执行脚本 · codemode".into(), "可能产生额外费用".into()));
-    let image = json!({"toolName":"pion_generate_image","summary":"编辑图片 · 模型 → /a.png",
+    let image = json!({"toolName":"oneiron_generate_image","summary":"编辑图片 · 模型 → /a.png",
         "detail":"目标路径：/a.png\n上传原图\n消耗额度"});
-    assert_eq!(copy(&image), ("编辑图片 · pion_generate_image".into(), "目标路径：/a.png\n上传原图\n消耗额度".into()));
+    assert_eq!(copy(&image), ("编辑图片 · oneiron_generate_image".into(), "目标路径：/a.png\n上传原图\n消耗额度".into()));
     assert_eq!(copy(&json!({"toolName":"custom","summary":"同步远端","detail":"目标：a"})).1, "同步远端\n目标：a");
 }

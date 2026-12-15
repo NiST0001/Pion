@@ -5,8 +5,8 @@ import { expect, it, vi } from 'vitest'
 function gate(readPolicy = () => ({ write: 'ask' })) {
   const source = readFileSync('src/main/tool-permissions.ts', 'utf8')
   const code = source.slice(source.indexOf('async function checkpointGate'), source.indexOf('export default function (pi)'))
-  return new Function('scope', `const { CHECKPOINT_READ_ONLY, PION_INTERNAL_TOOLS, CHECKPOINT_MARKER, CHECKPOINT_TIMEOUT, COMPUTER_USE_OBSERVE_TOOL, COMPUTER_USE_ACT_TOOL, MARKER, TIMEOUT, classify, readPolicy, canonical, sessionAllows } = scope; ${code}; return gate;`)({
-    CHECKPOINT_READ_ONLY: new Set(['read']), PION_INTERNAL_TOOLS: new Set(['pion_subagents']),
+  return new Function('scope', `const { CHECKPOINT_READ_ONLY, ONEIRON_INTERNAL_TOOLS, CHECKPOINT_MARKER, CHECKPOINT_TIMEOUT, COMPUTER_USE_OBSERVE_TOOL, COMPUTER_USE_ACT_TOOL, MARKER, TIMEOUT, classify, readPolicy, canonical, sessionAllows } = scope; ${code}; return gate;`)({
+    CHECKPOINT_READ_ONLY: new Set(['read']), ONEIRON_INTERNAL_TOOLS: new Set(['oneiron_subagents']),
     CHECKPOINT_MARKER: 'checkpoint', CHECKPOINT_TIMEOUT: 1000, COMPUTER_USE_OBSERVE_TOOL: 'pion_computer_observe', COMPUTER_USE_ACT_TOOL: 'pion_computer_act',
     MARKER: 'permission:', TIMEOUT: 1000,
     classify: () => ({ policyCategories: ['write'], category: 'write', risks: [], toolName: 'write', summary: 'write', detail: 'a.ts' }),
@@ -53,6 +53,6 @@ it.each(['checkpoint', 'permission'])('rejects a new deny while a child waits fo
 
 it('does not checkpoint the dispatcher itself before any child writes', async () => {
   const select = vi.fn()
-  expect(await gate()({ toolName: 'pion_subagents', input: {} }, { hasUI: true, ui: { select } })).toBeUndefined()
+  expect(await gate()({ toolName: 'oneiron_subagents', input: {} }, { hasUI: true, ui: { select } })).toBeUndefined()
   expect(select).not.toHaveBeenCalled()
 })

@@ -112,7 +112,7 @@ impl Reveal {
         self.cursor < len || !self.active.is_empty()
     }
 
-    fn revealed_end(&self, now: f64) -> usize {
+    pub(super) fn revealed_end(&self, now: f64) -> usize {
         self.active.iter().find(|(_, start, cadence)| {
             1. - cadence.opacity(*start, now) == 1.
         }).map_or(self.cursor, |(range, _, _)| range.start)

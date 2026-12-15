@@ -34,7 +34,7 @@ impl UsagePanel {
     pub(super) fn reset_ranking(&mut self, index: usize) {
         self.pages[index] = 0;
         self.expanded[index] = None;
-        self.scrolls[index].set_offset(Default::default());
+        self.scrolls[index] = Default::default();
     }
 
     fn model_filters(&self, v: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -63,10 +63,8 @@ impl UsagePanel {
         let mut card = style::settings_card(title, &heading, p, cx).flex_basis(px(400.)).flex_grow(1.)
             .when(!project, |d| d.child(self.model_filters(v, window, cx)));
         if rows.is_empty() { return card.child(style::settings_hint("当前筛选暂无记录", p)); }
-        let mut list = div().id(key).w_full().min_w_0().max_h(px(344.)).overflow_y_scroll()
-            .track_scroll(&self.scrolls[index]).flex().flex_col().gap_2()
-            // The native list scrolls first. Keep even outward edge packets off the page.
-            .on_scroll(|_, _, cx| cx.stop_propagation());
+        let mut list = style::scroll_viewport(key, &self.scrolls[index], p, cx)
+            .w_full().min_w_0().max_h(px(344.)).flex().flex_col().gap_2();
         for (rank, row) in rows.into_iter().enumerate().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
             let identity = row_identity(key, row);
             let open = self.expanded[index].as_ref() == Some(&identity);
@@ -91,7 +89,11 @@ impl UsagePanel {
             list = list.child(div().flex_none().w_full().min_w_0().flex().flex_col().gap_1()
                 .child(button).child(bar).when(open, |d| d.child(style::settings_hint(&full, p)).child(detail(usage, p))));
         }
-        card = card.child(list);
+        // Stop the page's previous glide on the first packet over a ranking.
+        // Its own wheel listener and native fallback get the packet before the boundary.
+        let outer = self.page_scroll.clone();
+        let (listener, witness) = crate::scroll::wheel_boundary(move || outer.cancel());
+        card = card.child(div().relative().child(listener).child(list).child(witness));
         if pages > 1 {
             let mut pager = style::actions().child(format!("{} / {}", grouped(page + 1), grouped(pages)));
             for (slot, name, next) in [(0usize, "上一页", page.checked_sub(1)), (1, "下一页", (page + 1 < pages).then_some(page + 1))] {
@@ -134,12 +136,16 @@ mod tests {
             })).unwrap();
             AnyWindowHandle::from(win).update(cx, |view, window, cx| {
                 let panel = view.downcast::<UsagePanel>().unwrap();
-                let [projects, models] = panel.read(cx).scrolls.clone();
+                let page = panel.read(cx).page_scroll.clone();
+                let [projects, models] = panel.read(cx).scrolls.each_ref().map(|scroll| scroll.native());
                 window.refresh();
                 window.draw(cx).clear(cx);
                 let mut wheel = |position, delta| {
                     let event = ScrollEvent { position, delta, ..Default::default() };
+                    // Stage a page glide before each outward packet over a ranking.
+                    if matches!(delta, ScrollDelta::Lines(_)) { assert!(page.host_wheel(&event, window)); }
                     window.dispatch_event(PlatformInput::Scroll(event), cx);
+                    assert_eq!(page.advance_host(true), (false, false));
                     window.refresh();
                     window.draw(cx).clear(cx);
                 };

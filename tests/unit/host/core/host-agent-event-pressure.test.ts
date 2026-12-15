@@ -108,7 +108,7 @@ it('holds one in-flight hint and coalesces all seven domain bits into one fixed-
     f.publish(IPC_EVENTS.AgentEvent, { type: 'message_end' })
     f.output.uncork()
     expect(await f.peer.next()).toEqual({ kind: 'event', sequence: 1, channel: NATIVE_DISPLAY_INVALIDATED, value: { domains: 1 } })
-    expect(await f.peer.next()).toEqual({ kind: 'event', sequence: 2, channel: NATIVE_DISPLAY_INVALIDATED, value: { domains: 126 } })
+    expect(await f.peer.next()).toEqual({ kind: 'event', sequence: 2, channel: NATIVE_DISPLAY_INVALIDATED, value: { domains: 254 } })
     expect(await f.peer.next()).toMatchObject({ kind: 'event', sequence: 3, channel: 'pion:native-clipboard' })
     expect(await f.peer.next()).toMatchObject({ kind: 'event', sequence: 4, channel: IPC_EVENTS.AgentEvent })
     expect(f.service.request).not.toHaveBeenCalled()
@@ -241,11 +241,11 @@ it('reports an unqueued clipboard event to its capability without retiring the p
   } finally { await f.close() }
 })
 
-it('keeps cached Git, Verification and image hint bits within the 127 domain mask', () => {
+it('keeps cached Git, Verification, image and child hint bits within the byte mask', () => {
   expect(AGENT_CACHED_DISPLAY_DOMAINS).toEqual({
-    [IPC_EVENTS.GitSnapshot]: 16, [IPC_EVENTS.VerificationRuns]: 32, 'pion:native-generated-image': 64
+    [IPC_EVENTS.GitSnapshot]: 16, [IPC_EVENTS.VerificationRuns]: 32, 'pion:native-generated-image': 64, [IPC_EVENTS.SubagentSessions]: 128
   })
-  expect(Object.values(AGENT_CACHED_DISPLAY_DOMAINS).reduce((mask, bit) => mask | bit, 15)).toBe(127)
+  expect(Object.values(AGENT_CACHED_DISPLAY_DOMAINS).reduce((mask, bit) => mask | bit, 15)).toBe(255)
 })
 
 it('maps only fixed trusted live channels to recovery domains', () => {

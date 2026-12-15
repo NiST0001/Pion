@@ -1,10 +1,10 @@
 //! P4 global SDK-estimate aggregates. The host owns full-history collection and
 //! lineage deduplication; this panel never sums the 30-day chart into a total.
 use std::{cell::Cell, rc::Rc};
-use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, FocusHandle, Pixels, ScrollHandle, Window};
+use gpui::{div, prelude::*, px, rgb, Context, EventEmitter, FocusHandle, Pixels, Window};
 use serde_json::{json, Value};
 use crate::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
-    p4_models::panel_style::{self, PanelPicker, PickerChoice, PickerView}, theme::NativePalette};
+    p4_models::panel_style::{self, PanelPicker, PickerChoice, PickerView}, scroll::SmoothScrollHandle, theme::NativePalette};
 
 #[path = "usage/charts.rs"]
 pub mod charts;
@@ -29,7 +29,8 @@ pub struct UsagePanel {
     state: BusinessPanelState, palette: NativePalette, snapshot: Option<Rc<Value>>,
     checked_at: Option<String>,
     query: Value, background: Option<bool>, error: Option<&'static str>, preference_available: bool,
-    queued_refresh: bool, flight: Option<(u64, Option<Value>, bool)>, pages: [usize; 2], scrolls: [ScrollHandle; 2],
+    queued_refresh: bool, flight: Option<(u64, Option<Value>, bool)>, pages: [usize; 2],
+    page_scroll: SmoothScrollHandle, scrolls: [SmoothScrollHandle; 2],
     metric: Metric, expanded: [Option<String>; 2], daily: Option<gpui::Entity<daily::Daily>>,
     provider: Option<Value>, model: Option<Value>,
     picker: PanelPicker<Picker>, focus: [FocusHandle; 6],
@@ -42,7 +43,8 @@ impl UsagePanel {
     pub fn new(tickets: Rc<Cell<u64>>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self { state: BusinessPanelState::new("usage", tickets), palette: NativePalette::default(),
             snapshot: None, checked_at: None, query: json!({}), background: None, error: None, preference_available: false,
-            queued_refresh: false, flight: None, pages: [0; 2], scrolls: Default::default(), provider: None, model: None,
+            queued_refresh: false, flight: None, pages: [0; 2], provider: None, model: None,
+            page_scroll: Default::default(), scrolls: Default::default(),
             metric: Metric::default(), expanded: Default::default(), daily: None,
             picker: PanelPicker::default(), focus: std::array::from_fn(|_| cx.focus_handle()),
             topbar_inset: px(0.), dock: false }
@@ -51,14 +53,20 @@ impl UsagePanel {
         self.set_presentation(scope, false, cx);
     }
     pub fn set_presentation(&mut self, scope: BusinessScope, dock: bool, cx: &mut Context<Self>) {
-        if self.dock != dock {
+        let scope = global_scope(scope);
+        let moved = self.dock != dock;
+        let owner_changed = self.state.scope().epoch != scope.epoch;
+        if moved || (self.state.scope().active && !scope.active) {
+            self.page_scroll.cancel();
+            for list in &self.scrolls { list.cancel(); }
+        }
+        if moved || owner_changed { self.page_scroll = Default::default(); }
+        if moved {
             self.dock = dock;
             self.picker.retire();
             cx.notify();
         }
-        let scope = global_scope(scope);
         if self.state.scope() == &scope { return; }
-        let owner_changed = self.state.scope().epoch != scope.epoch;
         if owner_changed {
             self.snapshot = None; self.checked_at = None; self.query = json!({}); self.error = None;
             self.reset_ranking(0); self.reset_ranking(1);
@@ -381,7 +389,7 @@ impl Render for UsagePanel {
             }
         }
         root = root.child(panel_style::settings_hint("本地账本仅统计已去重的落盘用量，可能包含共用 SDK 目录的历史。费用为 SDK 估算，生图额度和未报告的费用另计。", p));
-        div().id("p4-usage").size_full().flex().flex_col().overflow_y_scroll()
+        panel_style::scroll_viewport("p4-usage", &self.page_scroll, p, cx).size_full().flex().flex_col()
             .when(p == NativePalette::Contrast, |d| d.bg(rgb(c.panel))).text_color(rgb(c.text))
             .child(panel_style::scroll_body(self.topbar_inset, root))
     }
@@ -479,7 +487,7 @@ mod tests {
                         window.refresh();
                         window.draw(cx).clear(cx);
                         let panel = panel.read(cx);
-                        let [a, b] = panel.scrolls.each_ref().map(ScrollHandle::bounds);
+                        let [a, b] = panel.scrolls.each_ref().map(|scroll| scroll.native().bounds());
                         for rect in [a, b] {
                             assert!(rect.size.width > px(140.) && rect.size.height > px(35.)
                                 && rect.left() >= px(0.) && rect.right() <= px(width), "{width} {rect:?}");

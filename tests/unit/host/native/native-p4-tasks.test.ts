@@ -30,14 +30,15 @@ describe('native P4 tasks domain', () => {
   it('routes explicit edits to the captured backend and preserves reads', async () => {
     const { domain, ports, context } = setup()
     ports.editTask = vi.fn(async () => {})
-    const change = { action: 'start', id: 4 }
-    expect(await domain.execute('edit', { backendId: scope.backendId, change }, context)).toEqual({ status: 'applied' })
-    expect(ports.editTask).toHaveBeenCalledWith(context, scope.backendId, change)
+    for (const change of [{ action: 'create', subject: '手动新增', description: '' }, { action: 'start', id: 4 }]) {
+      expect(await domain.execute('edit', { backendId: scope.backendId, change }, context)).toEqual({ status: 'applied' })
+      expect(ports.editTask).toHaveBeenCalledWith(context, scope.backendId, change)
+    }
     expect(() => parseNativeP4TaskArgs('edit', { backendId: scope.backendId, change: { action: 'start' } })).toThrow()
   })
   it('has a task operation and argument allowlist', () => {
     const { domain } = setup()
-    expect(domain.operations).toEqual(['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'])
+    expect(domain.operations).toEqual(['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail', 'subagent.sidebar'])
     expect(() => parseNativeP4TaskArgs('subagent.stop', {})).toThrow()
     expect(() => parseNativeP4TaskArgs('history.read', {})).toThrow()
     expect(parseNativeP4TaskArgs('snapshot', { prompt: 'x', target: { cwd: '/other' }, sourceRevision: 'foreign' })).toEqual({})
@@ -141,6 +142,26 @@ describe('native P4 tasks domain', () => {
     expect(result).toMatchObject({ readOnly: true, session: { retentionRemainingMs: 900, rows: child.rows } })
     expect(JSON.stringify(result)).not.toContain('PRIVATE')
     expect(ports.getSubagentSessions).toHaveBeenCalledWith(8)
+  })
+  it('lists retained children across projects, reading only the selected incarnation and changed body', async () => {
+    const { domain, ports, context, setScope } = setup()
+    setScope(null)
+    const other = { ...child, cwd: '/b', parentSessionPath: '/b/s', backendId: 'other', nonce: 'PRIVATE' }
+    const owner = { ...context, target: null }
+    ports.getSubagentSessions = vi.fn(() => ({ revision: 9, sessions: [child, other, { ...child, parentSessionPath: undefined }] }))
+    ports.getSubagentSession = vi.fn(() => other)
+    const read = (args: unknown) => domain.execute('subagent.sidebar', args, owner)
+    expect(await read({})).toMatchObject({ readOnly: true, sessions: [{ backendId: child.backendId }, { backendId: 'other' }] })
+    await read(other)
+    await read({ ...other, runtimeId: 'retired', revision: 0 })
+    expect(ports.getSubagentSession).not.toHaveBeenCalled()
+    const result = await read({ id: other.id, backendId: other.backendId, runtimeId: other.runtimeId,
+      parentToolCallId: other.parentToolCallId, revision: null })
+    expect(result).toMatchObject({ session: { backendId: 'other', rows: child.rows } })
+    expect(ports.getSubagentSession).toHaveBeenCalledWith('child', 'other', 8)
+    expect(JSON.stringify(result)).not.toContain('PRIVATE')
+    expect(JSON.stringify(result).match(/read-only/g)).toHaveLength(1)
+    expect(ports.getRunTelemetry).not.toHaveBeenCalled()
   })
   it('rejects stale clicks, retired domains and hidden/expired details', async () => {
     const { domain, ports, context } = setup()

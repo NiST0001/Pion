@@ -543,7 +543,7 @@ describe('fixed native history transfer over session.history.page', () => {
   })
 
   it('defers generated-image placeholders and preserves full multipart text within its row', async () => {
-    const name = 'pion_generate_image'
+    const name = 'oneiron_generate_image'
     const generated = toolResult('tool', 'assistant', 'job', [{ type: 'text', text: 'private generated result' }])
     Object.assign(generated.message, { toolName: name, details: { imageGeneration: { version: 2,
       provider: 'openai-codex', requestedModel: 'gpt-image-2', resolvedModel: null } } })

@@ -1,3 +1,4 @@
+import { SUBAGENT_CAPABILITY_ID } from './capabilities'
 import type { CapabilityItem } from './capability-settings'
 
 function text(value: unknown): value is string {
@@ -18,7 +19,7 @@ export function parseCapabilityItem(value: unknown): CapabilityItem | undefined 
   const kind = item.kind as CapabilityItem['kind']
   if ((kind === 'tool' || kind === 'subagent')
     ? item.id !== `tool:${item.name}`
-      || (kind === 'subagent') !== (item.id === 'tool:pion_subagents')
+      || (kind === 'subagent') !== (item.id === SUBAGENT_CAPABILITY_ID)
     : !new RegExp(`^${kind}:[a-f0-9]{64}$`).test(item.id)) return undefined
   return {
     id: item.id, kind, name: item.name, label: item.label, description: item.description,

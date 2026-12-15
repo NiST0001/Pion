@@ -8,7 +8,7 @@ import { messageText, messageToolCalls } from '../../shared/types'
 import { promptPreview } from './utils'
 import { parseTurnTiming, turnTimingFromEntry, turnTimingReceiptUser, type TurnTiming, type TurnTimingRecord } from '../../shared/conversation-timing'
 
-/** Derive the current build/plan mode from Pion plan-mode-state custom entries. */
+/** Derive the current build/plan mode from Oneiron plan-mode-state custom entries. */
 export function sessionMode(entries: readonly SessionEntry[], end = entries.length): AgentMode {
   for (let i = end - 1; i >= 0; i--) {
     const entry = entries[i]

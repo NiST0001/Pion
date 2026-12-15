@@ -302,7 +302,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn queue_action_glass_stays_above_composer_inside_replay_body() {
-        use crate::backend_interactions::{InteractionPanel, QueueDetail, QueueDrawer, QueueOperation, WorkspaceAction, WorkspaceControls};
+        use crate::backend_interactions::{InteractionPanel, QueueButtons, QueueDetail, QueueDrawer, WorkspaceAction, WorkspaceControls};
         use gpui::{AnyWindowHandle, Context, Entity, Render, WindowOptions, div, point};
 
         struct Drawer(Entity<InteractionPanel>, content_glass::Frame);
@@ -323,27 +323,32 @@ mod tests {
             let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(bounds)), ..Default::default() };
             let win = cx.open_window(options, |window, cx| {
                 let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+                cx.new(|_| Drawer(panel, frame.clone()))
+            }).unwrap();
+            let panel = win.read_with(cx, |drawer, _| drawer.0.clone()).unwrap();
+            let ready = QueueButtons { send: Some(1), edit: Some(2), remove: Some(3) };
+            let mut original = None;
+            for slots in [ready, QueueButtons { edit: None, ..ready }, QueueButtons::default(), ready] {
                 panel.update(cx, |panel, cx| panel.set_controls(Some(WorkspaceControls {
                     revision: 1, auth_revision: 0, history_pending: false,
                     model_label: None, model_actions_enabled: false, model_choices_enabled: false,
                     resume_label: None, auth_label: None, auth_text: None,
-                    queue_detail: Some(QueueDetail { status: None, notice: None, rows: vec![("消息".into(), vec![1, 2, 3])] }),
-                    actions: vec![
-                        (WorkspaceAction::QueueRow(QueueOperation::Send, 1), "发送此条".into()),
-                        (WorkspaceAction::QueueRow(QueueOperation::Edit, 2), "取回编辑".into()),
-                        (WorkspaceAction::QueueRow(QueueOperation::Remove, 3), "移除第 1 条".into()),
-                        (WorkspaceAction::RecoverQueueEdit(4), "取回编辑".into()),
-                    ],
+                    queue_detail: Some(QueueDetail { status: None, notice: None, rows: vec![
+                        ("一条很长的队列消息，输入文字和组字时应保持原有的换行位置。".repeat(3).into(), Some(slots)),
+                        ("只读".into(), None),
+                    ] }),
+                    actions: vec![(WorkspaceAction::RecoverQueueEdit(4), "取回编辑".into())],
                 }), cx));
-                cx.new(|_| Drawer(panel, frame.clone()))
-            }).unwrap();
-            AnyWindowHandle::from(win).update(cx, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                let snapshot = frame.borrow();
-                let buttons: Vec<_> = snapshot.surfaces.iter().filter_map(|(face, level)|
-                    (face.surface.corner_radius == 8.).then_some(*level)).collect();
-                assert_eq!(buttons, [SurfaceLevel::Raised; 4]);
-            }).unwrap();
+                AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    let snapshot = frame.borrow();
+                    let buttons: Vec<_> = snapshot.surfaces.iter().filter_map(|(face, level)|
+                        (face.surface.corner_radius == 8.).then_some((*level, face.surface))).collect();
+                    assert_eq!(buttons.len(), 4);
+                    assert!(buttons.iter().all(|(level, _)| *level == SurfaceLevel::Raised));
+                    assert_eq!(&buttons, original.get_or_insert_with(|| buttons.clone()));
+                }).unwrap();
+            }
             cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
         });
     }

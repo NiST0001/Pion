@@ -16,7 +16,7 @@ function item(id: string, kind: CapabilityKind): CapabilityItem {
 }
 const ITEMS: readonly CapabilityItem[] = [
   ...PI_CORE_TOOL_NAMES.map((name) => item(`tool:${name}`, 'tool')),
-  item('tool:pion_task', 'tool'), item('tool:pion_subagents', 'subagent'),
+  item('tool:oneiron_task', 'tool'), item('tool:oneiron_subagents', 'subagent'),
   item(MCP, 'mcp'), item(SKILL, 'skill'), item(EXTENSION, 'extension')
 ]
 const OFF = { tool: false, mcp: false, skill: false, extension: false }
@@ -36,6 +36,23 @@ async function fixture(): Promise<{ root: string; path: string; store: Capabilit
   const path = join(root, 'pion-capabilities.json')
   return { root, path, store: new CapabilitySettingsStore(path) }
 }
+
+it('reads old first-party switches without writing and saves only their current IDs on edit', async () => {
+  const { path, store } = await fixture()
+  const saved = JSON.stringify({ ...DEFAULT_CAPABILITY_PREFERENCES, revision: 5, overrides: {
+    'tool:pion_task': false, 'tool:pion_subagents': false, 'tool:pion_generate_image': false,
+    'tool:oneiron_ask_user': false, 'tool:pion_ask_user': true, 'tool:pion_other': true
+  } })
+  await writeFile(path, saved)
+  const prefs = await store.get()
+  expect(prefs.overrides).toEqual({
+    'tool:oneiron_task': false, 'tool:oneiron_subagents': false, 'tool:oneiron_generate_image': false,
+    'tool:oneiron_ask_user': false, 'tool:pion_other': true
+  })
+  expect(await readFile(path, 'utf8')).toBe(saved)
+  await store.update(5, { type: 'toggle', id: 'tool:oneiron_task', enabled: true }, ITEMS)
+  expect(JSON.parse(await readFile(path, 'utf8')).overrides).toEqual({ ...prefs.overrides, 'tool:oneiron_task': true })
+})
 
 it('inherits missing settings without writing, and never exposes the cached objects', async () => {
   const { root, path, store } = await fixture()
@@ -72,10 +89,10 @@ it('applies minimal in one revision, disables newly discovered capabilities, and
     [`skill:${'e'.repeat(64)}`, 'skill'], [`extension:${'f'.repeat(64)}`, 'extension']
   ] as const) expect(capabilityEnabled(minimal, id, kind)).toBe(false)
 
-  await store.update(1, { type: 'toggle', id: 'tool:pion_subagents', enabled: true }, ITEMS)
+  await store.update(1, { type: 'toggle', id: 'tool:oneiron_subagents', enabled: true }, ITEMS)
   const toggled = await store.update(2, { type: 'toggle', id: 'tool:read', enabled: false }, ITEMS)
-  expect(capabilityEnabled(toggled, 'tool:pion_subagents', 'subagent')).toBe(true)
-  expect(capabilityEnabled(toggled, 'tool:pion_subagents', 'tool')).toBe(true)
+  expect(capabilityEnabled(toggled, 'tool:oneiron_subagents', 'subagent')).toBe(true)
+  expect(capabilityEnabled(toggled, 'tool:oneiron_subagents', 'tool')).toBe(true)
   expect(capabilityEnabled(toggled, 'tool:read', 'tool')).toBe(false)
   expect(await new CapabilitySettingsStore(path).get()).toEqual(toggled)
   expect(JSON.parse(await readFile(path, 'utf8'))).toEqual(toggled)
@@ -120,16 +137,16 @@ it('serializes revision checks, rejects stale concurrent presets, and captures a
   expect(store.getSnapshot()!.defaults).toEqual(OFF)
   expect(store.getSnapshot()!.revision).toBe(1)
   expect(listener).toHaveBeenCalledTimes(1)
-  const change: CapabilityChange = { type: 'toggle', id: 'tool:pion_task', enabled: true }
+  const change: CapabilityChange = { type: 'toggle', id: 'tool:oneiron_task', enabled: true }
   const updating = store.update(1, change, ITEMS)
   change.enabled = false
   const next = await updating
-  expect(next.overrides['tool:pion_task']).toBe(true)
+  expect(next.overrides['tool:oneiron_task']).toBe(true)
   expect(next.revision).toBe(2)
   expect(await readCapabilityPreferences(path)).toEqual(next)
   for (const invalid of [
     { type: 'toggle', id: 'tool:unknown', enabled: true },
-    { type: 'toggle', id: 'subagent:pion_subagents', enabled: true },
+    { type: 'toggle', id: 'subagent:oneiron_subagents', enabled: true },
     { type: 'toggle', id: 'tool:read', enabled: 'false' },
     { type: 'preset', preset: 'minimal', activePreset: 'minimal' }
   ]) await expect(store.update(2, invalid as CapabilityChange, ITEMS)).rejects.toThrow()

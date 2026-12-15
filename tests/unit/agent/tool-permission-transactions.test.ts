@@ -210,6 +210,6 @@ describe('policy owner transactions', () => {
     expect(permissionExecutionCategories('read', {}, project, { sourceInfo: { source: 'builtin' } })).toEqual(['read'])
     expect(permissionExecutionCategories('read', {}, project, { sourceInfo: { source: 'extension' } })).toEqual(['read', 'write', 'shell', 'network', 'external'])
     expect(permissionExecutionCategories('codemode', {}, project)).toHaveLength(5)
-    expect(permissionExecutionCategories('pion_generate_image', { referenced_image_paths: ['a.png'] }, project)).toEqual(['network', 'write', 'read'])
+    expect(permissionExecutionCategories('oneiron_generate_image', { referenced_image_paths: ['a.png'] }, project)).toEqual(['network', 'write', 'read'])
   })
 })

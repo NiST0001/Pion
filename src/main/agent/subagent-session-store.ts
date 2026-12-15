@@ -1,5 +1,5 @@
 import {
-  SUBAGENT_SESSION_WIDGET_KEY, SUBAGENT_SESSION_RETENTION_MS
+  SUBAGENT_SESSION_WIDGET_KEY, SUBAGENT_SESSION_RETENTION_MS, SUBAGENT_SESSION_SOURCE
 } from '../../shared/subagent-sessions'
 import type {
   SubagentSessionNotice, SubagentSessionRow, SubagentSessionSnapshot, SubagentSessionSummary,
@@ -26,7 +26,7 @@ function parse(lines: unknown): SubagentSessionNotice | undefined {
   let value: unknown
   try { value = JSON.parse(lines[0]) } catch { return }
   if (!object(value)
-    || value.version !== 1 || value.source !== 'sdk:pion_subagents'
+    || value.version !== 1 || value.source !== SUBAGENT_SESSION_SOURCE
     || !string(value.nonce) || !string(value.runtimeId) || !string(value.id)
     || !string(value.parentToolCallId) || !string(value.parentSessionId)
     || !string(value.cwd) || typeof value.name !== 'string' || !value.name.length
@@ -47,7 +47,7 @@ function parse(lines: unknown): SubagentSessionNotice | undefined {
       ...(row.toolName !== undefined ? { toolName: row.toolName as string } : {}),
       ...(row.state !== undefined ? { state: row.state as SubagentSessionRow['state'] } : {}) })
   }
-  return { version: 1, source: 'sdk:pion_subagents', nonce: value.nonce, runtimeId: value.runtimeId,
+  return { version: 1, source: SUBAGENT_SESSION_SOURCE, nonce: value.nonce, runtimeId: value.runtimeId,
     id: value.id, parentToolCallId: value.parentToolCallId, parentSessionId: value.parentSessionId,
     ...(value.parentSessionPath !== undefined ? { parentSessionPath: value.parentSessionPath as string } : {}),
     cwd: value.cwd, name: value.name, revision: value.revision as number,

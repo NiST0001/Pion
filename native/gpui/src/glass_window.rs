@@ -37,6 +37,7 @@ use crate::controls::{content_glass, slider::SliderInput};
 use crate::dot_background::{PreparedBackground, WallpaperSettings, prepare_background};
 use crate::sidebar::{NewDraftIntent, SidebarShared, SidebarState, SidebarView};
 use crate::business_workbench::{BusinessScope, Destination};
+use crate::creation::{CreationPage, CreationPanel};
 use pion_native_dev::{agent_client::HistoryWakeReceiver, conversation_state::ConversationTarget};
 use crate::topbar::{OneironNav, TabId, TopbarShared, TopbarState, TopbarView};
 use crate::{dock_host::DockHandle, dock_view, workspace_dock::Edge};
@@ -263,6 +264,15 @@ pub(super) fn dispatch_topbar_shortcut(owner: &Entity<TopbarView>, event: &KeyDo
     }
 }
 
+fn dock_request_tab(request: &crate::business_wire::BusinessRequest) -> Option<TabId> {
+    match request.params["domain"].as_str()? {
+        "tasks" if request.params["operation"] == "edit" => Some(TabId::Tasks),
+        "git" if crate::p4_git::history_request(request) => Some(TabId::GitTree),
+        "git" => Some(TabId::Review),
+        _ => None,
+    }
+}
+
 fn is_chat_mode_chord(stroke: &gpui::Keystroke) -> bool {
     let mods = stroke.modifiers;
     stroke.key == "tab" && mods.control && !mods.shift && !mods.alt && !mods.platform && !mods.function
@@ -342,6 +352,8 @@ pub(super) struct RootView {
     divider_grab: Option<DividerGrab>,
     close_press: Option<(TabId, u64, Point<Pixels>)>,
     settings_open: bool,
+    // Park the current creation route while Settings occupies the full page.
+    creation_page: Option<CreationPage>,
     global_stats: bool,
     oneiron_recents: oneiron_home::Recents,
     page_motion: page_motion::PageMotion,
@@ -417,7 +429,7 @@ impl RootView {
     // workspace and editor owners to avoid reentering the calling sidebar.
     pub(super) fn project_action_blocked(owner:&Entity<SidebarView>, window:&mut Window, cx:&mut App, admit:bool) -> bool {
         let Some(root)=Self::for_window(window,cx) else { return true; };
-        root.update(cx, |root,cx| root.sidebar!=*owner || root.settings_open || root.modal_context() || root.archive_composing(window, cx) || root.project_modal.is_some() || root.graphics.borrow().closing
+        root.update(cx, |root,cx| root.sidebar!=*owner || root.full_page() || root.modal_context() || root.archive_composing(window, cx) || root.project_modal.is_some() || root.graphics.borrow().closing
             || root.dock.resizing() || cx.has_active_drag()
             || !window.is_visible() || !window.is_window_active() || gpui_base::active_focus_trap(window,cx).is_some()
             || root.content.update(cx,|view,cx| view.navigation_blocked(window,cx,admit)))
@@ -499,7 +511,7 @@ impl RootView {
 
     fn topbar_navigation_blocked(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
         self.dock.resizing() || self.sidebar.read(cx).row_menu_open()
-            || self.graphics.borrow().sidebar.borrow().request_chat.is_some()
+            || self.graphics.borrow().sidebar.borrow().chat_requested()
             || self.tab_input_blocked(window, cx, admit)
             || self.terminal.update(cx, |pane, cx| gpui::EntityInputHandler::marked_text_range(pane, window, cx).is_some())
     }
@@ -509,20 +521,28 @@ impl RootView {
     fn navigate_topbar(&mut self, owner: &Entity<TopbarView>, nav: OneironNav, window: &mut Window, cx: &mut Context<Self>) {
         if self.topbar != *owner || self.topbar_navigation_blocked(window, cx, false) { return; }
         let oneiron = self.graphics.borrow().oneiron;
-        if !oneiron && matches!(nav, OneironNav::Home | OneironNav::Bot) { return; }
+        if !oneiron && matches!(nav, OneironNav::Home | OneironNav::Bot | OneironNav::Creation(_)) { return; }
         if !self.leave_archive(window, cx) { return; }
         if nav == OneironNav::Settings {
             self.set_settings_page(!self.settings_open, window, cx);
+        } else if let OneironNav::Creation(page) = nav {
+            let Some(panel) = self.creation_panel(cx).filter(|p| p.read(cx).available()) else { return; };
+            self.creation_page = None;
+            self.set_settings_page(false, window, cx);
+            self.creation_page = Some(page);
+            self.sync_workbench(window, cx);
+            panel.update(cx, |pane, cx| pane.show(page, cx));
         } else {
             let tab = match nav {
                 OneironNav::Home | OneironNav::Bot => TabId::Chat,
                 OneironNav::Tab(tab) => tab,
-                OneironNav::Settings => unreachable!(),
+                OneironNav::Settings | OneironNav::Creation(_) => unreachable!(),
             };
-            if oneiron && matches!(nav, OneironNav::Bot | OneironNav::Tab(TabId::Chat)) {
+            if oneiron && matches!(nav, OneironNav::Home | OneironNav::Bot | OneironNav::Tab(TabId::Chat)) {
                 let bot = nav == OneironNav::Bot;
                 if !self.sidebar.update(cx, |view, cx| view.set_navigation_bot_target(bot, window, cx)) { return; }
             }
+            self.creation_page = None;
             self.set_settings_page(false, window, cx);
             self.dock.set_home(nav == OneironNav::Home);
             self.topbar.update(cx, |view, cx| view.select(tab, window, cx));
@@ -540,6 +560,11 @@ impl RootView {
         if settings { self.graphics.borrow().sidebar.borrow_mut().section = 0; }
         else {
             self.graphics.borrow_mut().cancel_panel();
+            if let Some(page) = self.creation_page && let Some(panel) = self.creation_panel(cx)
+                && panel.read(cx).page() == CreationPage::Settings && panel.read(cx).available() {
+                self.sync_workbench(window, cx);
+                panel.update(cx, |pane, cx| pane.show(page, cx));
+            }
             let allowed = self.backend_input_allowed(window, cx);
             restore_f12_search_focus(&self.panel_focus, &mut self.panel_search_focus, window, cx,
                 |window, cx| allowed.then(|| self.content.read(cx).model_search_focus(window, cx)).flatten());
@@ -550,7 +575,7 @@ impl RootView {
 
     fn pane_visible_under_context(&self, tab: TabId, window: &Window) -> bool {
         let graphics = self.graphics.borrow();
-        window.is_visible() && !self.settings_open && !graphics.closing && graphics.renderer.is_some() && graphics.error.is_none()
+        window.is_visible() && !self.full_page() && !graphics.closing && graphics.renderer.is_some() && graphics.error.is_none()
             && self.dock.pane_visible(tab)
     }
 
@@ -589,7 +614,7 @@ impl RootView {
     }
 
     fn open_new_draft(&mut self, intent: &NewDraftIntent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open || self.dock.resizing()
+        if self.full_page() || self.dock.resizing()
             || self.tab_input_blocked(window, cx, false)
             || self.sidebar.read(cx).bot_target()
             || self.sidebar.read(cx).active_session().as_deref() != Some(intent.route.as_str())
@@ -613,14 +638,15 @@ impl RootView {
     // Keep the selection lease for scoped Settings and visible Git panes;
     // Chat input still follows backend_visible.
     fn backend_owner_visible(&self, window: &Window, cx: &App) -> bool {
-        window.is_visible() && !self.graphics.borrow().closing && !self.sidebar.read(cx).bot_target()
-            && (self.chat_pane_visible(window) || self.settings_open
+        window.is_visible() && !self.graphics.borrow().closing
+            && (!self.sidebar.read(cx).bot_target() || self.backend.as_ref().and_then(|b| b.workbench()).is_some())
+            && (self.chat_pane_visible(window) || self.full_page() || self.dock_page_exposed(TabId::Memory, window)
                 || self.dock_page_exposed(TabId::Status, window) || self.dock_page_exposed(TabId::Tasks, window)
                 || self.dock_page_exposed(TabId::Review, window) || self.dock_page_exposed(TabId::GitTree, window))
     }
 
     fn workbench_overlay_clear(&self, window: &Window, cx: &App) -> bool {
-        self.graphics.borrow().sidebar.borrow().request_chat.is_none() && self.selection_overlay_clear(window, cx)
+        !self.graphics.borrow().sidebar.borrow().chat_requested() && self.selection_overlay_clear(window, cx)
     }
 
     // Modal, picker, drag and window ownership gate deferred clicks and ACKs.
@@ -639,15 +665,33 @@ impl RootView {
             .and_then(crate::sidebar::section_destination)
     }
 
+    fn creation_panel(&self, cx: &App) -> Option<Entity<CreationPanel>> {
+        Some(self.backend.as_ref()?.workbench()?.read(cx).creation.clone())
+    }
+
+    fn full_page(&self) -> bool { self.settings_open || self.creation_page.is_some() }
+
+    fn hosted_destination(&self) -> Option<Destination> {
+        if self.settings_open { self.settings_destination() } else { self.creation_page.map(|_| Destination::Creation) }
+    }
+
     pub(super) fn workbench_input_allowed(&self, window: &Window, cx: &App) -> bool {
-        (self.settings_destination().is_some() || self.context_page.is_some() && self.backend_visible(window, cx)
+        (self.hosted_destination().is_some() || self.context_page.is_some() && self.backend_visible(window, cx)
             && self.backend.as_ref().is_some_and(|backend| backend.workbench_scope_matches(self.context_scope.as_ref(), true)))
             && self.workbench_overlay_clear(window, cx)
+    }
+
+    fn sidebar_child_open(&self) -> bool {
+        self.backend.as_ref().is_some_and(|backend| backend.children.selected.is_some())
     }
 
     fn workbench_child_open(&self, cx: &App) -> bool {
         self.backend.as_ref().and_then(|backend| backend.workbench())
             .is_some_and(|view| view.read(cx).child_surface_open(cx))
+    }
+
+    fn tasks_exposed(&self, window: &Window) -> bool {
+        !self.sidebar_child_open() && self.dock_page_exposed(TabId::Tasks, window)
     }
 
     fn dock_git_allowed(&self, window: &Window, cx: &App) -> bool {
@@ -685,9 +729,14 @@ impl RootView {
         self.settings_metadata = Some(metadata);
     }
 
-    fn workbench_presented(&self, window: &Window) -> bool {
-        window.is_visible() && !self.graphics.borrow().closing && (self.settings_destination().is_some()
-            || self.context_page.is_some() || self.dock.pane_visible(TabId::Tasks)
+    fn bot_panes(&self, window: &Window, cx: &App) -> [bool; 2] {
+        [self.sidebar.read(cx).bot_target() && !self.dock.home() && self.dock_page_exposed(TabId::Chat, window),
+         self.dock_page_exposed(TabId::Memory, window)]
+    }
+
+    fn workbench_presented(&self, window: &Window, cx: &App) -> bool {
+        window.is_visible() && !self.graphics.borrow().closing && (self.hosted_destination().is_some()
+            || self.context_page.is_some() || self.dock.pane_visible(TabId::Tasks) || self.bot_panes(window, cx).contains(&true)
             || (self.global_stats && self.dock.pane_visible(TabId::Status))
             || self.dock.pane_visible(TabId::Review) || self.dock.pane_visible(TabId::GitTree))
     }
@@ -704,20 +753,22 @@ impl RootView {
         }
         let clone = self.clone_drawer_allowed(window, cx)
             && self.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx));
-        let allowed = clone || self.workbench_input_allowed(window, cx) || self.dock_git_allowed(window, cx);
-        let presented = clone || self.workbench_presented(window);
-        let destination = self.context_page.or_else(|| self.settings_destination())
+        let bots = self.bot_panes(window, cx);
+        let allowed = clone || self.workbench_input_allowed(window, cx) || self.dock_git_allowed(window, cx)
+            || bots.contains(&true) && self.workbench_overlay_clear(window, cx);
+        let presented = clone || self.workbench_presented(window, cx);
+        let destination = self.context_page.or_else(|| self.hosted_destination())
             .or(clone.then_some(Destination::Clone));
         let review = self.dock_page_exposed(TabId::Review, window);
         let history = self.dock_page_exposed(TabId::GitTree, window);
         let dock = (review || history).then_some((review, history));
-        let tasks = self.dock_page_exposed(TabId::Tasks, window);
-        let usage = self.global_stats && self.dock_page_exposed(TabId::Status, window);
+        let tasks = self.tasks_exposed(window);
+        let usage = !self.sidebar_child_open() && self.global_stats && self.dock_page_exposed(TabId::Status, window);
         let refresh_git = dock.is_some() && allowed && !self.workbench_child_open(cx);
         if let Some(backend) = &mut self.backend {
             if !clone { backend.retire_clone_drawer(cx); }
             backend.set_workbench_destination(destination, cx);
-            backend.sync_workbench_dock(dock, tasks, usage, cx);
+            backend.sync_workbench_dock(dock, tasks, usage, bots, cx);
             backend.set_workbench_input_enabled(allowed, cx);
             backend.sync_workbench(presented, cx);
             if dock.is_some() && let Some(view) = backend.workbench() {
@@ -797,15 +848,20 @@ impl RootView {
 
     fn start_session_menu(&mut self, intent: &crate::sidebar::organizer::SessionMenuIntent, window: &mut Window, cx: &mut Context<Self>) {
         use crate::sidebar::organizer::SessionMenuOperation;
-        let archive = intent.operation == SessionMenuOperation::Archive;
-        if !archive && !self.leave_archive(window, cx) { return; }
+        let in_place = intent.operation.in_place();
+        if !in_place && !self.leave_archive(window, cx) { return; }
         let background_discard = intent.operation == SessionMenuOperation::DiscardLocalDraft
             && self.backend.as_ref().is_some_and(|backend| backend.is_background_draft_discard(intent));
-        let exposed = if archive && self.context_page == Some(Destination::Archive) {
-            self.workbench_input_allowed(window, cx) && !self.workbench_child_open(cx)
+        let exposed = if in_place {
+            let visible = match self.context_page {
+                Some(Destination::Archive) => self.workbench_input_allowed(window, cx),
+                None => !self.full_page() && self.sidebar.read(cx).show_sessions() && self.workbench_overlay_clear(window, cx),
+                _ => false,
+            };
+            visible && !self.workbench_child_open(cx) && !self.sidebar.read(cx).row_menu_open()
         } else {
             self.session_menu_exposed(window, cx)
-                && (archive || background_discard || (!self.sidebar.update(cx, |view, cx| view.project_composing(window, cx, true))
+                && (background_discard || (!self.sidebar.update(cx, |view, cx| view.project_composing(window, cx, true))
                     && self.content.update(cx, |view, cx| view.can_open_settings(window, cx))))
         };
         if let Some(backend) = &mut self.backend {
@@ -870,9 +926,9 @@ impl RootView {
     }
 
     fn backend_media_visible(&self, window: &Window, cx: &App) -> bool {
-        self.context_page.is_none() && self.backend_visible(window, cx)
+        !self.sidebar_child_open() && self.context_page.is_none() && self.backend_visible(window, cx)
             && !self.dock.resizing() && !cx.has_active_drag() && !self.sidebar.read(cx).project_dialog_open()
-            && self.graphics.borrow().sidebar.borrow().request_chat.is_none()
+            && !self.graphics.borrow().sidebar.borrow().chat_requested()
     }
 
     fn resume_drawer_allowed(&self, window: &Window, cx: &App) -> bool {
@@ -1001,7 +1057,7 @@ impl RootView {
     }
 
     fn can_dock(&mut self, window: &mut Window, cx: &mut Context<Self>, admit: bool) -> bool {
-        self.context_page.is_none() && !self.settings_open && !self.tab_input_blocked(window,cx,admit)
+        self.context_page.is_none() && !self.full_page() && !self.tab_input_blocked(window,cx,admit)
     }
 
     pub(super) fn start_divider(&mut self, path: u8, focus: &FocusHandle, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1091,7 +1147,7 @@ impl RootView {
         // and the global keystroke observer has no repeat bit. Use the existing
         // unstyled workspace handle only in the genuinely vacant, eligible case.
         if window.focused(cx).is_none()
-            && self.content.read(cx).workspace_focus_available() && !self.tab_input_blocked(window, cx, false) {
+            && (self.creation_page.is_some() || self.content.read(cx).workspace_focus_available()) && !self.tab_input_blocked(window, cx, false) {
             window.focus(&self.panel_focus, cx);
         }
     }
@@ -1197,7 +1253,7 @@ impl RootView {
         self.topbar.update(cx, |view, cx| {
             if view.cancel_gesture() { cx.notify(); window.refresh(); }
             view.set_input_guard(blocked, window, cx);
-            if !blocked && !self.settings_open {
+            if !blocked && !self.full_page() {
                 view.activate_pane_at(event.position, window, cx);
             }
         });
@@ -1233,6 +1289,8 @@ impl RootView {
     }
 
     fn sync_chat_page(&self, window: &mut Window, cx: &mut App) {
+        // Keep the current draft parked behind the Bot directory.
+        if self.sidebar.read(cx).bot_target() && self.backend.as_ref().and_then(|b| b.workbench()).is_some() { return; }
         // Some("") is an unselected workspace, not a diagnostic preview.
         let backend_route = self.backend.as_ref().map(|backend| backend.chat_route().unwrap_or_default());
         sync_chat_page(&self.content, &self.sidebar, &self.dock, backend_route, window, cx);
@@ -1337,6 +1395,8 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             let wm_close = request_close.clone();
             window.on_window_should_close(cx, move |_, cx| { wm_close(cx); false });
             graphics_frame::register(window, cx, &window_state, &app_registration, startup_probe);
+            #[cfg(feature = "creation")]
+            CreationPanel::install_asset_picker(picker.clone(), cx);
             let content = cx.new(|cx| MainView::new(window, cx, bounds, attachment, picker, preferences.forced_colors, chat_frame));
             window_state.borrow_mut().history_preview_glass = content.read(cx).history_preview_glass();
             window_state.borrow_mut().deferred_glass.requests = content.read(cx).requests.clone();
@@ -1627,18 +1687,33 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         window.refresh();
                     }).detach();
                     cx.observe(view, |_: &mut RootView, _, cx| cx.notify()).detach();
+                    let creation = view.read(cx).creation.clone();
+                    cx.observe(&creation, |this: &mut RootView, panel, cx| {
+                        if !this.settings_open && this.creation_page.is_some_and(|page| page != panel.read(cx).page()) {
+                            this.creation_page = Some(panel.read(cx).page());
+                            cx.notify();
+                        }
+                    }).detach();
                     // GitTree is a second projection of GitPanel, not its Render impl.
                     let git = view.read(cx).git();
                     cx.observe_in(&git, window, |this: &mut RootView, _, window, cx| {
                         if this.dock_page_exposed(TabId::GitTree, window) { cx.notify(); }
                     }).detach();
                     cx.subscribe_in(view, window, |this: &mut RootView, view, event: &crate::business_wire::BusinessRequest, window, cx| {
-                        let tab = if crate::p4_git::history_request(event) { TabId::GitTree } else { TabId::Review };
-                        let dock_allowed = this.dock_page_exposed(tab, window) && this.dock_git_allowed(window, cx);
+                        let dock_allowed = match dock_request_tab(event) {
+                            Some(TabId::Tasks) => this.tasks_exposed(window) && this.workbench_overlay_clear(window, cx),
+                            Some(tab) => this.dock_page_exposed(tab, window) && this.dock_git_allowed(window, cx),
+                            None => false,
+                        };
                         let read = crate::business_workbench::settings_read(event)
                             || (event.params["domain"] == "tasks" && event.params["operation"] == "snapshot"
-                                && this.dock_page_exposed(TabId::Tasks, window));
-                        let allowed = if read { this.workbench_presented(window) }
+                                && this.tasks_exposed(window));
+                        let allowed = if event.params["domain"] == "creation" {
+                            !this.graphics.borrow().closing && (read || this.hosted_destination() == Some(Destination::Creation)
+                                && this.workbench_input_allowed(window, cx))
+                        } else if event.params["domain"] == "bots" {
+                            this.bot_panes(window, cx).contains(&true) && (read || this.workbench_overlay_clear(window, cx))
+                        } else if read { this.workbench_presented(window, cx) }
                             else { (this.workbench_input_allowed(window, cx) || dock_allowed) && !this.workbench_child_open(cx) };
                         if let Some(backend) = &mut this.backend && backend.workbench() == Some(&view) {
                             backend.workbench_request(event, allowed, cx);
@@ -1655,6 +1730,16 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                             backend.rewind_action(event, exposed, &this.content, window, cx);
                             cx.notify();
                         }
+                    }).detach();
+                    cx.subscribe_in(view, window, |this: &mut RootView, view, event: &crate::bots::BotOpen, window, cx| {
+                        if !this.bot_panes(window, cx)[0] || !this.workbench_overlay_clear(window, cx)
+                            || this.backend.as_ref().and_then(|b| b.workbench()) != Some(&view) { return; }
+                        if !this.sidebar.update(cx, |rail, cx| rail.set_navigation_bot_target(false, window, cx)) { return; }
+                        this.sync_chat_page(window, cx);
+                        if let Some(backend) = &mut this.backend {
+                            backend.open_bot(event, &this.content, window, cx);
+                        }
+                        cx.notify();
                     }).detach();
                     use crate::business_workbench::{GitWorktreeSwitch, SessionOpenIntent, SessionOperationReceipt};
                     cx.subscribe_in(view, window, |this: &mut RootView, view, event: &GitWorktreeSwitch, window, cx| {
@@ -1697,6 +1782,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                         if !this.backend_visible(window, cx) { return; }
                         if let Some(backend) = &mut this.backend {
                             backend.set_active(true, cx);
+                            backend.children.select(None);
                             if backend.project_cwd() != intent.cwd {
                                 backend.switch_project(intent.cwd.clone(), Some(intent.kind), &this.content, window, cx);
                             } else {
@@ -1867,6 +1953,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     let mut history_wake = backend.as_ref().and_then(backend_workspace::Workspace::attach_history_wake);
                     cx.spawn_in(window, async move |this, cx| {
                         let interval = Duration::from_millis(25);
+                        let mut last_run_second = None;
                         let mut timer = cx.background_executor().timer(interval);
                         loop {
                             let timer_due = wait_for_owner_pump(Pin::new(&mut timer), &mut history_wake).await;
@@ -1886,18 +1973,25 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                 if timer_due && this.sidebar.read(cx).folds_due(Instant::now()) {
                                     this.flush_sidebar_folds(cx);
                                 }
+                                if timer_due && !this.global_stats && !this.sidebar_child_open() && this.dock_page_exposed(TabId::Status, window) {
+                                    let second = this.backend.as_ref().and_then(|b| b.run_clock_second());
+                                    if second.is_some() && second != last_run_second { cx.notify(); }
+                                    last_run_second = second;
+                                }
                                 this.sync_project_picker(window, cx);
                                 let visible = this.backend_visible(window, cx);
                                 let owner_visible = this.backend_owner_visible(window, cx);
                                 let (submitted, chat_requested) = {
                                     let graphics = this.graphics.borrow();
-                                    let requested = graphics.sidebar.borrow().request_chat.is_some();
+                                    let requested = graphics.sidebar.borrow().chat_requested();
                                     (graphics.reported_frame && !graphics.closing, requested)
                                 };
                                 // Unadmitted sidebar clicks and F12 only pause input.
                                 // The adopted page and backend selection own the picker lifetime.
-                                let model_visible = visible && this.context_page.is_none();
+                                let model_visible = visible && this.context_page.is_none() && !this.sidebar_child_open();
                                 let history_visible = model_visible && !chat_requested;
+                                let sessions_visible = window.is_visible() && !this.full_page() && !this.dock.home()
+                                    && this.sidebar.read(cx).show_sessions();
                                 let media_visible = this.backend_media_visible(window, cx);
                                 let clipboard_visible = this.clipboard_surface_visible(window, cx) && !this.workbench_child_open(cx);
                                 let references_allowed = this.inline_references_allowed(window, cx);
@@ -1919,7 +2013,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                 if !menu_exposed { backend.retire_session_menu(); }
                                 let visibility_changed = backend.set_active(owner_visible, cx);
                                 this.sync_workbench(window, cx);
-                                let workbench_presented = this.workbench_presented(window) || (this.clone_drawer_allowed(window, cx)
+                                let workbench_presented = this.workbench_presented(window, cx) || (this.clone_drawer_allowed(window, cx)
                                     && this.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx)));
                                 let Some(backend) = &mut this.backend else { return false; };
                                 let mut sidebar_admitted = false;
@@ -1931,6 +2025,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                             catalog_input_allowed, &this.content, window, cx).unwrap_or(false);
                                         if sidebar_admitted {
                                             sidebar.borrow_mut().request_chat = None;
+                                            backend.children.select(None);
                                             this.dock.set_home(false);
                                             this.topbar.update(cx, |view, cx| view.select(TabId::Chat, window, cx));
                                         }
@@ -1939,7 +2034,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                                 let auth_changed = backend.set_auth_surface(auth_visible, cx);
                                 backend.sync_workbench(workbench_presented, cx);
                                 backend.retire_history_bottom(bottom_allowed, &this.content, cx);
-                                let (keep, changed) = backend.poll(submitted, history_visible, model_visible, history_input_allowed, catalog_input_allowed, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
+                                let (keep, changed) = backend.poll(submitted, history_visible, model_visible, history_input_allowed, catalog_input_allowed, sessions_visible, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
                                 backend.sync_workbench(workbench_presented, cx);
                                 let created = backend.project_picker.created.take();
                                 let destination_committed = backend.take_workbench_destination_committed();
@@ -1968,7 +2063,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     && !preferences.reduced_motion && !preferences.forced_colors)
                     .then(|| (opening_config, opening::Player::new(opening::Stage::Gather)));
                 RootView { terminal, content, sidebar, topbar, dock, graphics_settings, opening_editor, ui_font, emoji_fonts, opening, graphics: root_graphics, panel_focus: cx.focus_handle(),
-                    panel_search_focus: None, divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false, global_stats: false,
+                    panel_search_focus: None, divider_focus: BTreeMap::new(), divider_grab: None, close_press: None, settings_open: false, creation_page: None, global_stats: false,
                     oneiron_recents: Default::default(),
                     page_motion: Default::default(), settings_metadata: None,
                     context_page: None, slash_auth_provider: None, context_scope: None,

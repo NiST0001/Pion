@@ -18,8 +18,8 @@ vi.mock('../../../src/main/capability-catalogue', () => ({
     catalogueRevision: 'a'.repeat(64), notices: ['动态能力仍可能未知。'],
     items: [{ id: 'tool:read', kind: 'tool', name: 'read', label: 'read', description: 'Pi', origin: 'pi', available: true,
       enabled: capabilityEnabled(options.preferences, 'tool:read', 'tool') },
-    { id: 'tool:pion_subagents', kind: 'subagent', name: 'pion_subagents', label: '子代理', description: 'Pion', origin: 'pion', available: true,
-      enabled: capabilityEnabled(options.preferences, 'tool:pion_subagents', 'subagent') }, ...(options.runtimeItems ?? []).filter(item => item.id === 'tool:dynamic')
+    { id: 'tool:oneiron_subagents', kind: 'subagent', name: 'oneiron_subagents', label: '子代理', description: 'Oneiron', origin: 'pion', available: true,
+      enabled: capabilityEnabled(options.preferences, 'tool:oneiron_subagents', 'subagent') }, ...(options.runtimeItems ?? []).filter(item => item.id === 'tool:dynamic')
       .map(item => ({ ...item, enabled: capabilityEnabled(options.preferences, item.id, item.kind, item.enabled) }))],
     extensionPaths: ['/private/extension'], skillPaths: ['/private/skill'], promptPaths: ['/private/prompt'], themePaths: ['/private/theme']
   }))
@@ -62,7 +62,7 @@ async function harness(persisted = false) {
     order.push('replace')
     runtime = `runtime-${store.getSnapshot()!.revision}`
     revision = store.getSnapshot()!.revision
-    subagents = capabilityEnabled(store.getSnapshot()!, 'tool:pion_subagents', 'subagent')
+    subagents = capabilityEnabled(store.getSnapshot()!, 'tool:oneiron_subagents', 'subagent')
     return { cancelled: false }
   }
   const client = {
@@ -216,7 +216,7 @@ describe('capability Bridge read and source receipts', () => {
       catalogueRevision: current.catalogueRevision, change: { type: 'preset', preset: 'minimal' } })
     expect(saved.revision).toBe(current.revision + 1)
     expect(saved.application.state).toBe('no-backend')
-    expect(saved.items.find((item: CapabilityItem) => item.id === 'tool:pion_subagents')?.enabled).toBe(false)
+    expect(saved.items.find((item: CapabilityItem) => item.id === 'tool:oneiron_subagents')?.enabled).toBe(false)
     expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
     expect(h.client.getCommands).not.toHaveBeenCalled()
     expect(h.client.getState).not.toHaveBeenCalled()
@@ -708,8 +708,8 @@ describe('capability Bridge true-idle application', () => {
     h.backend.busy = true
     await h.save({ type: 'preset', preset: 'minimal' })
     expect(h.backend.subagentsEnabled).toBe(true)
-    await h.store.update(1, { type: 'toggle', id: 'tool:pion_subagents', enabled: true }, [{ id: 'tool:pion_subagents', kind: 'subagent' } as CapabilityItem])
-    expect(capabilityEnabled(await h.store.get(), 'tool:pion_subagents', 'subagent')).toBe(true)
+    await h.store.update(1, { type: 'toggle', id: 'tool:oneiron_subagents', enabled: true }, [{ id: 'tool:oneiron_subagents', kind: 'subagent' } as CapabilityItem])
+    expect(capabilityEnabled(await h.store.get(), 'tool:oneiron_subagents', 'subagent')).toBe(true)
     expect(capabilityEnabled(await h.store.get(), 'tool:other', 'tool')).toBe(false)
     expect(Object.keys(await h.store.get())).not.toContain('mode')
     expect(h.client.newSession).not.toHaveBeenCalled()

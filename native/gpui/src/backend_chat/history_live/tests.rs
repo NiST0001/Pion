@@ -358,6 +358,30 @@ fn zero_suffix_reuses_published_text_with_known_sdk_and_inflight_hydration() {
 }
 
 #[test]
+fn reselect_confirms_the_cached_branch_and_joins_current_live_rows() {
+    let mut h = HistoryLive::new_windowed(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    let read = h.begin(HistoryAction::Latest, 1).unwrap();
+    assert!(h.receive_preserving(page(&read, 0, 1, 1, json!([])), None));
+    let key = h.render_key(&EntryId::Sdk("e0".into()));
+    h.set_active(false);
+    h.activate(1, 3).unwrap();
+    h.domain_state(1, 3, &state(1, json!([
+        {"type":"message_end","message":{"role":"assistant","content":"live final","_pionLiveMessageId":"m","_pionEntryInputId":"join"}}
+    ]))).unwrap();
+    let req = h.begin(HistoryAction::RefreshTail { entry_id: "e0".into() }, 2).unwrap();
+    assert_eq!(req.params["liveProbes"], json!(["input:join"]));
+    let mut receipt = page(&req, 0, 0, 1, json!([]));
+    receipt.result = Ok(json!({"target":req.params["target"],"sourceRevision":"source",
+        "retainedWindow":{"total":1,"leafId":"leaf"},"liveMatches":[{"entryId":"e0","position":0,"inputId":"join"}]}));
+    assert!(h.receive_preserving(receipt, None));
+    assert_eq!(h.entries().len(), 1);
+    assert_eq!(h.entries()[0].text, "live final");
+    assert_eq!(h.render_key(&EntryId::Sdk("e0".into())), key);
+}
+
+#[test]
 fn zero_suffix_applies_new_binding_off_branch_and_expired_position() {
     let mut h = HistoryLive::new(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),

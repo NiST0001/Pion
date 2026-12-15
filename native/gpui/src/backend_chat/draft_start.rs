@@ -229,7 +229,7 @@ mod tests {
         assert!(chat.draft_start_allows_send());
         assert_eq!(chat.drafts.get(&route), Some(&scope.target));
         assert_eq!(chat.selected.as_ref(), Some(&scope));
-        assert!(chat.rows.is_empty());
+        assert!(chat.rows().is_empty());
 
         chat.draft_starts.insert(route.clone(), DraftStart::Pending(2));
         chat.finish_draft_start(&scope, None, true, true);

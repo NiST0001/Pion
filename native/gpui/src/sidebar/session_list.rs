@@ -78,13 +78,13 @@ fn row_height(row: &Row) -> f32 {
             key: NodeKey::Branch(_) | NodeKey::BackendBranch(_),
             ..
         } => 42.,
-        Row::Session { .. } => SESSION_SLOT,
+        Row::Session { .. } | Row::Child { .. } => SESSION_SLOT,
         _ => 40.,
     }
 }
 
 fn face_height(row: &Row) -> f32 {
-    if matches!(row, Row::Session { .. }) { SESSION_FACE_HEIGHT } else { row_height(row) }
+    if matches!(row, Row::Session { .. } | Row::Child { .. }) { SESSION_FACE_HEIGHT } else { row_height(row) }
 }
 
 /// Consume each group's aperture from the top, using the occupied heights of
@@ -131,6 +131,7 @@ impl SidebarView {
     fn session_row_action_enabled(&self, row: &Row, searching: bool) -> bool {
         match row {
             Row::Session { key, .. } => self.tree.session_activation_enabled(key),
+            Row::Child { .. } | Row::Group { key: NodeKey::Subagents(_), .. } => true,
             Row::Group { key, .. } => !searching && !(self.tree.status_filter_active() && matches!(key,
                 NodeKey::BackendProject(_) | NodeKey::BackendBranch(_) | NodeKey::BackendFolder { .. })),
         }
@@ -262,6 +263,7 @@ impl SidebarView {
                     NodeKey::BackendProject(project_id) => (format!("backend-project:{project_id}"), project, Mark::Project),
                     NodeKey::Branch(cwd) => (format!("branch:{cwd}"), branch, Mark::Branch),
                     NodeKey::BackendBranch(cwd) => (format!("backend-branch:{cwd}"), branch, Mark::Branch),
+                    NodeKey::Subagents(parent) => (format!("subagents:{parent:?}"), folder, Mark::Branch),
                     NodeKey::BackendFolder { cwd, id } => (format!("backend-folder:{}:{cwd}{id}", cwd.len()), folder, Mark::Folder),
                     NodeKey::Folder { cwd, id } => (format!("folder:{}:{cwd}{id}", cwd.len()), folder, Mark::Folder),
                 };
@@ -271,6 +273,8 @@ impl SidebarView {
                 };
                 (id, name, *depth, size, weight, ink, warm.then_some(mark))
             },
+            Row::Child { label, depth } => (format!("subagent:{}:{}{}", label.key.backend.len(), label.key.backend, label.key.id),
+                label.name.clone(), *depth, 17., FontWeight::MEDIUM, WHITE, None),
             Row::Session { key, name, depth, .. } => {
                 let weight = if self.tree.selected() == Some(key) {
                     FontWeight::SEMIBOLD
@@ -293,7 +297,7 @@ impl SidebarView {
         };
         let id = SharedString::from(id);
         let mark_x = insets.mark_x(depth);
-        let session = matches!(&row, Row::Session { .. });
+        let session = matches!(&row, Row::Session { .. } | Row::Child { .. });
         let oneiron_card = oneiron && session;
         let warm_group = mark.is_some();
         let (session_x, session_width) = session_span(band.width, mark_x);
@@ -337,6 +341,7 @@ impl SidebarView {
             })
             .accessibility_label(match &row {
                 Row::Session { key, .. } => format!("{name}，{}", key.source()).into(),
+                Row::Child { label, .. } => format!("子代理，{name}，{}，只读", label.status).into(),
                 _ => name.clone(),
             });
         if !oneiron {
@@ -357,7 +362,11 @@ impl SidebarView {
         }
         let (expanded, active, selected) = match &row {
             Row::Group { expanded, .. } => (Some(*expanded), false, false),
-            Row::Session { key, .. } => (None, self.tree.selected() == Some(key), self.tree.is_selected(key)),
+            Row::Session { key, .. } => (None, self.tree.selected_child.is_none() && self.tree.selected() == Some(key), self.tree.is_selected(key)),
+            Row::Child { label, .. } => {
+                let active = self.tree.selected_child.as_ref() == Some(&label.key);
+                (None, active, active)
+            }
         };
         button = if let Some(expanded) = expanded {
             button.aria_expanded(expanded)
@@ -383,15 +392,13 @@ impl SidebarView {
         if let Row::Session { key, .. } = row
             && let Some((project, route)) = self.tree.session_row_identity(key)
         {
-            let target = self.tree.catalog_target(key).or_else(|| self.project.row_targets.get(route)
-                .filter(|t| t.cwd == project));
-            let path = target.and_then(|t| t.session_path.as_deref()).or_else(|| self.tree.display_path(key));
+            let target = self.tree.catalog_target(key);
+            let path = target.and_then(|t| t.session_path.as_deref());
             let pending = self.has_pending_marker(project, route, path);
             let unread = path.and_then(|p| self.unread.as_ref()?.entries.get(p)).is_some_and(|e|
                 e.cwd.as_deref().is_none_or(|cwd| cwd == project)
                 && e.session_id.as_deref().is_none_or(|id| target.and_then(|t| t.session_id.as_deref()) == Some(id)));
-            let running = !pending && (self.tree.is_running(key) || path.is_some_and(|p|
-                self.running_paths.as_ref().is_some_and(|paths| paths.contains(p))));
+            let running = !pending && self.tree.is_running(key);
             // Only the highest priority signal owns the icon; retain concurrent accessible labels.
             let mut signals = Vec::new();
             for (on, signal, label) in [
@@ -433,7 +440,16 @@ impl SidebarView {
             }
             _ => label,
         };
-        if session {
+        if let Row::Child { label: child, .. } = row {
+            let status = match child.status {
+                _ if forced => 0xffffff,
+                "运行中" | "启动中" => crate::theme::SIGNAL_ORANGE,
+                "失败" => 0xff776a,
+                _ => 0xc8c4bf,
+            };
+            button = button.child(label.flex_1()).child(div().flex_none().whitespace_nowrap()
+                .text_size(px(14.)).text_color(color(status)).child(child.status));
+        } else if session {
             let title = div().flex_1().min_w(px(0.)).flex().flex_col().justify_center().overflow_hidden()
                 .child(label)
                 .when_some(detail_text, |column, details| column.child(
@@ -475,6 +491,11 @@ impl SidebarView {
                 self.tree.toggle_disclosure(key.clone(), self.reduced || self.forced_colors);
                 self.persist_fold(key);
                 if !moving && self.tree.disclosures_moving() { self.fold_last = None; }
+            }
+            Row::Child { label, .. } => {
+                let mut shared = self.shared.borrow_mut();
+                shared.request_chat = None;
+                shared.request_child = Some(label.key.clone());
             }
             Row::Session { key, .. } => {
                 let extend = event.modifiers().shift;

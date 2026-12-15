@@ -9,7 +9,7 @@ fn target_choices_keep_original_indices_and_legacy_preferences() {
         assert_eq!(UI_TARGETS[i], (id, name));
         id
     }).collect::<Vec<_>>();
-    assert_eq!(ids, [0, 3000, 3001, 3002, 3003, 9000]);
+    assert_eq!(ids, [0, 3000, 3001, 3002, 3003, 9000, 9200, 9201]);
     assert!(UI_TARGETS.iter().any(|t| t.0 == 400));
 }
 

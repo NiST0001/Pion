@@ -1,3 +1,4 @@
+import { ONEIRON_TOOLS } from '../../shared/capabilities'
 import { basename, relative, resolve } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { nativeTaskExtensionSource } from './task-planning'
@@ -14,8 +15,10 @@ import { installPermissionExecutionBoundary } from './permission-runtime'
 import { runDesktopCommand } from './desktop-commands'
 import { openPermissionRuntimeChannel } from '../../host/policy-pipe'
 import type { PermissionRuntimeChannel } from '../../shared/desktop-protocol/policy-runtime'
+import { creationInstalled } from '../../shared/creation'
 import { createConversationTiming } from './conversation-timing'
 import { autoNameSession } from './session-auto-name'
+import { createBotRuntime } from '../bots/runtime'
 import { createMessageIdentities } from './message-identities'
 import { createPionNativeExtensions, createPionNativeLoadoutBoundary, createPionNativeMcpCloseBarrier } from './native-extensions'
 import { readCapabilityPreferences } from '../capability-settings'
@@ -80,6 +83,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
   let previousTasks: ReturnType<typeof createNativeTaskReceipts> | undefined
   const agentDir = getAgentDir()
   const sessionManager = options.sessionPath ? SessionManager.open(options.sessionPath) : SessionManager.create(root)
+  const botChannel = process.env.PION_BOT_SESSION === '1' ? policy?.bot : undefined
   if (relative(root, resolve(sessionManager.getCwd())) !== '') throw new Error('会话目录与当前项目不匹配')
   let previousSubagentPublisher: SubagentSessionPublisher | undefined
   let previousNativeClose: ReturnType<typeof createPionNativeMcpCloseBarrier> | undefined
@@ -143,10 +147,15 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
       createContext: () => parent?.extensionRunner?.createCommandContext()
     })
     previousSubagentPublisher = subagentPublisher
-    const subagents = createSubagentControl(createSubagentRunner(() => parent, () => models, cwd, agentDir), undefined, subagentPublisher,
+    const runChild = createSubagentRunner(() => parent, () => models, cwd, agentDir)
+    const extensions = resources?.extensionPaths ?? []
+    const bot = botChannel && options.sessionPath
+      ? await createBotRuntime(botChannel, options.sessionPath, () => parent, () => models, runChild,
+        agentDir, extensions, name => capabilityPolicy?.isToolEnabled(name) ?? true) : undefined
+    const subagents = createSubagentControl(runChild, undefined, subagentPublisher,
       // Read only this existing runtime's snapshot. No refresh, login or auth lookup.
       () => models.getAvailableSnapshot().map(({ provider, id }) => ({ provider, id })),
-      () => capabilityPolicy?.isToolEnabled('pion_subagents') ?? true, () => capabilityPolicy?.refreshNotice())
+      () => capabilityPolicy?.isToolEnabled(ONEIRON_TOOLS.subagents) ?? true, () => capabilityPolicy?.refreshNotice())
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: options.approved })
     // Capture raw and resolved tools together: ResourceLoader.reload may reread
     // settings, but cannot enlarge this runtime's already captured SDK ceiling.
@@ -178,7 +187,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
           skillsOverride: capabilityPolicy!.skillsOverride } : {}),
         // Filter resource entry points before their factories run. Mandatory host
         // safety/history extensions remain loaded even when their tool is off.
-        additionalExtensionPaths: [...options.extensions.filter(path => !taskPaths.has(path) && path !== planPath), ...(resources?.extensionPaths ?? [])],
+        additionalExtensionPaths: [...options.extensions.filter(path => !taskPaths.has(path) && path !== planPath), ...(bot ? extensions.filter(path => path.startsWith('builtin:')) : extensions)],
         extensionFactories: [...(options.noExtensions ? [] : createPionNativeExtensions(mcpStatus, mcp ? {
           loadConfig: () => mcp.config,
           registrations: (entries) => applyCapabilityMcpRegistrations(entries, preferences, cwd), closeBarrier: nativeClose
@@ -188,6 +197,7 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
           ...(planFactory ? [{ name: 'pion-owned-plan-mode', factory: planFactory }] : []),
           ...(capabilityPolicy ? [capabilityPolicy.extension] : []), { name: 'pion-message-identities', factory: identities.extension },
           { name: 'pion-conversation-timing', factory: timing.extension },
+          ...(bot ? [{ name: 'pion-bot', factory: bot.extension }] : []),
           ...(options.autoName && !options.sessionPath && !options.noExtensions
             ? [{ name: 'pion-session-auto-name', factory: autoNameSession }] : []),
           ...(nativeTasks ? [{ name: 'pion-owned-task-planning', factory: nativeTasks.extension }] : [])]
@@ -205,8 +215,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
     // to restore their own model and thinking level.
     const fresh = sessionManager.buildSessionContext().messages.length === 0
     const preferred = scope.scopedModels.find(({ model }) => model.provider === settingsManager.getDefaultProvider() && model.id === settingsManager.getDefaultModel())
-    const selected = fresh ? preferred ?? scope.scopedModels[0] : undefined
-    const customTools = options.noExtensions ? [] : [createAskUserTool(scopedPolicy ? () => scopedPolicy.getQuestionSettings() : undefined), subagents.tool, createImageGenerationTool({
+    const selected = bot ? await bot.selection(services.modelRuntime) : fresh ? preferred ?? scope.scopedModels[0] : undefined
+    const customTools: import('@earendil-works/pi-coding-agent').ToolDefinition[] = options.noExtensions ? [] : [createAskUserTool(scopedPolicy ? () => scopedPolicy.getQuestionSettings() : undefined), subagents.tool, createImageGenerationTool({
       cwd,
       // Resolve only this backend's OAuth after the tool's existing permission
       // and input gates; do not expose the raw runtime to SDK/extensions.
@@ -225,6 +235,16 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
         if (typeof transferId === 'number') correlate(transferId)
       } } : {})
     })]
+    if (bot) customTools.push(...bot.tools)
+    // A capability refresh rebuilds this factory on the same FD3 connection.
+    const creation = creationInstalled && !options.noExtensions ? policy?.creation : undefined
+    if (creation && await creation.enabled()) {
+      const { createCreationTool } = await import('./creation-tool')
+      customTools.push(createCreationTool((id, command) => {
+        assertPolicyEpoch()
+        return creation.call(id, command)
+      }))
+    }
     const toolOptions = capabilityPolicy?.initialize(customTools, defaultTools,
       () => services.resourceLoader.getSkills().skills)
     const created = await createAgentSessionFromServices({

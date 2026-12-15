@@ -21,10 +21,10 @@ fn tool_summary(id: &str) -> Option<&'static str> {
         "tool:ls" => "列出目录内容",
         "tool:codemode" => "用 JavaScript 组合工具调用",
         "tool:tool_search" => "查找按需加载的工具",
-        "tool:pion_task" => "管理任务与进度",
-        "tool:pion_ask_user" => "向用户提问并等待回答",
-        "tool:pion_generate_image" => "使用 Codex 订阅生成或编辑图片",
-        "tool:pion_subagents" => "分派可并行处理的任务",
+        "tool:oneiron_task" => "管理任务与进度",
+        "tool:oneiron_ask_user" => "向用户提问并等待回答",
+        "tool:oneiron_generate_image" => "使用 Codex 订阅生成或编辑图片",
+        "tool:oneiron_subagents" => "分派可并行处理的任务",
         _ => return None,
     })
 }

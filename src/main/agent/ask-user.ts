@@ -1,3 +1,4 @@
+import { ONEIRON_TOOLS } from '../../shared/capabilities'
 import { defineTool } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import { readFile } from 'node:fs/promises'
@@ -25,16 +26,16 @@ export async function readRuntimeQuestionSettings(): Promise<QuestionSettings> {
   return pending.then((value) => ({ ...value }))
 }
 
-/** Compiled into Pion's SDK host; not an extension or an installed plugin. */
+/** Compiled into Oneiron's SDK host; not an extension or an installed plugin. */
 export function createAskUserTool(readSettings: () => Promise<QuestionSettings> = readRuntimeQuestionSettings) { return defineTool({
-  name: 'pion_ask_user',
+  name: ONEIRON_TOOLS.askUser,
   label: '向用户提问',
   description: 'Ask the user one focused clarification question and wait for their answer. Optional choices always allow a custom answer. Answers are stored in the session; do not request passwords or API keys.',
   promptSnippet: 'Ask the user when missing information or a consequential choice blocks progress',
   promptGuidelines: [
-    'Use pion_ask_user for consequential ambiguity that cannot be resolved from the request or available context; do not ask about trivial implementation details.',
-    'Call pion_ask_user alone, before dependent actions, not in parallel with changes that assume an answer.',
-    'A cancelled or unavailable pion_ask_user answer is not consent. Do not guess an answer or immediately repeat the question. The tool does not replace tool permission checks.'
+    `Use ${ONEIRON_TOOLS.askUser} for consequential ambiguity that cannot be resolved from the request or available context; do not ask about trivial implementation details.`,
+    `Call ${ONEIRON_TOOLS.askUser} alone, before dependent actions, not in parallel with changes that assume an answer.`,
+    `A cancelled or unavailable ${ONEIRON_TOOLS.askUser} answer is not consent. Do not guess an answer or immediately repeat the question. The tool does not replace tool permission checks.`
   ],
   parameters: Type.Object({
     question: Type.String({ minLength: 1, maxLength: 2000, description: 'A specific question in the user’s language, with necessary context' }),

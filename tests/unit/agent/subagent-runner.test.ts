@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { runToolCall } from '@earendil-works/pi-agent-core'
 import { Type } from 'typebox'
-import { SettingsManager, type AgentSession, type AgentSessionEvent, type ModelRuntime, type SessionEntry, type ExtensionToolContext } from '@earendil-works/pi-coding-agent'
+import { SessionManager, SettingsManager, type AgentSession, type AgentSessionEvent, type ModelRuntime, type SessionEntry, type ExtensionToolContext } from '@earendil-works/pi-coding-agent'
 import { createSubagentControl, createSubagentRunner } from '../../../src/main/agent/subagents'
 import { DEFAULT_SUBAGENT_SETTINGS } from '../../../src/shared/subagents'
 import type { SubagentSessionObserver } from '../../../src/main/agent/subagent-session-observer'
@@ -25,7 +25,7 @@ function setup(block = false, cacheWarming: 'off' | 'streaming' | 'idle' = 'off'
   const prepared = vi.fn()
   const results: Awaited<ReturnType<typeof runToolCall>>[] = []
   const args: Parameters<typeof runToolCall>[0]['arguments'] = { path: 'a.ts', content: 'test' }
-  const active = [...toolNames, 'pion_subagents', 'pion_ask_user', 'plugin_tool']
+  const active = [...toolNames, 'oneiron_subagents', 'oneiron_ask_user', 'plugin_tool']
   const parent = {
     model: { provider: 'fixture', id: 'fixture' }, thinkingLevel: 'off', messages: [],
     systemPrompt: 'Inherited project rules',
@@ -63,6 +63,14 @@ function setup(block = false, cacheWarming: 'off' | 'streaming' | 'idle' = 'off'
   })
   return { run: createSubagentRunner(() => parent, () => models, '/project', '/agent'), execute, before, after, dispose, active, parent, prepared, results, args }
 }
+
+it('exposes the active creation tool only in a managed bot work session, never a delegated coding child', async () => {
+  const h = setup(false, 'off', undefined, ['write', 'oneiron_creation'])
+  const task = { name: 'worker', task: 'edit' }
+  await h.run(task, new AbortController().signal, () => {})
+  await h.run({ ...task, workerSession: SessionManager.inMemory('/project') }, new AbortController().signal, () => {})
+  expect(mocks.create.mock.calls.map(([options]) => options.tools)).toEqual([['write'], ['write', 'oneiron_creation']])
+})
 
 it('uses the parent model, only inherited built-ins and live permission hooks', async () => {
   const h = setup()

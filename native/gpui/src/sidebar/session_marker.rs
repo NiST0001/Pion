@@ -7,7 +7,6 @@ use gpui::{
     point, prelude::*, px, rgb, size,
 };
 use gpui_base::Button;
-use pion_ui::sidebar::SidebarMode;
 
 use crate::controls::{ControlIcon, content_glass, ember, paint_icon};
 
@@ -332,8 +331,8 @@ impl SidebarView {
                 }
                 let sidebar = sidebar.upgrade()?;
                 let view = sidebar.read(cx);
-                let ordinary = window.is_visible()
-                    && (view.motion.mode() == SidebarMode::Sessions || view.motion.destination() == SidebarMode::Sessions);
+                let ordinary = window.is_visible() && view.show_sessions();
+                let exposed = super::below_topbar(mask, view.top_inset);
                 let allowed = ordinary
                     && !view.panel_open
                     && !view.session_marks_blocked
@@ -354,7 +353,7 @@ impl SidebarView {
                     }
                     cards.borrow_mut().push((patch, pose));
                     if !show_marker { return None; }
-                    face.visible_clip(mask).map(|clip| (face, clip))
+                    face.visible_clip(exposed).map(|clip| (face, clip))
                 } else {
                     oneiron_card.then(|| CardFace::new(slot))
                         .and_then(|face| face.visible_clip(row).map(|clip| (face, clip)))
@@ -456,6 +455,7 @@ impl SidebarView {
             Some(Running) => (ember::RUNNING_INK, Some(ember::RUNNING_LIGHT)),
             None => (0xd3c7be, None),
         };
+        let inset = self.top_inset;
         let light = light.filter(|_| in_target && self.ui_lights && !forced);
         let tick = (signal == Some(Running) && light.is_some() && self.running && !self.reduced && !self.session_marks_blocked)
             .then(|| self.shared.clone());
@@ -471,11 +471,14 @@ impl SidebarView {
             let strokes = [(7.5, 4.5, 16.5, 4.5, outline), (7.5, 5.5, 7.5, 14.5, outline), (16.5, 5.5, 16.5, 14.5, outline),
                 (7.5, 15.5, 16.5, 15.5, outline), (10.5, 8.5, 13.5, 8.5, lines), (10.5, 11.5, 13.5, 11.5, lines)]
                 .map(|(x, y, u, v, half)| (at(x, y), at(u, v), half));
-            if let Some(light) = light && strokes.iter().any(|&(a, b, half)|
-                Bounds::from_corners(a, b).dilate(half).intersects(&window.content_mask().bounds)) {
-                for (start, end, _) in strokes {
-                    content_glass::light(window, start, Some(end), 1.4, power, light);
-                }
+            let clip = super::below_topbar(window.content_mask().bounds, inset);
+            if let Some(light) = light && !clip.is_empty() && strokes.iter().any(|&(a, b, half)|
+                Bounds::from_corners(a, b).dilate(half).intersects(&clip)) {
+                window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                    for (start, end, _) in strokes {
+                        content_glass::light(window, start, Some(end), 1.4, power, light);
+                    }
+                });
                 if let Some(shared) = &tick { shared.borrow_mut().session_hover_tick = true; }
             }
             strokes

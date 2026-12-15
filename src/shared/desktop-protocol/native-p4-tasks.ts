@@ -19,7 +19,7 @@ export interface NativeP4PersistedTasksSnapshot {
 import type { RunOperationState, RunToolTiming, TokenUsage } from '../operations'
 import type { SubagentSessionRow, SubagentSessionSummary } from '../subagent-sessions'
 
-export const NATIVE_P4_TASK_OPERATIONS = ['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'] as const
+export const NATIVE_P4_TASK_OPERATIONS = ['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail', 'subagent.sidebar'] as const
 export type NativeP4TaskOperation = typeof NATIVE_P4_TASK_OPERATIONS[number]
 /** Captured from an existing backend; this DTO never creates a runtime. */
 export interface NativeP4TaskScope {
@@ -36,7 +36,7 @@ export type TaskEdit =
   | { action: 'update'; id: number; subject: string; description: string }
   | { action: 'start' | 'delete' | 'complete' | 'reopen'; id: number }
   | { action: 'clearCompleted' }
-export interface NativeP4TaskArgs { change?: TaskEdit; id?: string; backendId?: string; revision?: number; historyTarget?: NativeHistoryTarget }
+export interface NativeP4TaskArgs { runtimeId?: string; parentToolCallId?: string; change?: TaskEdit; id?: string; backendId?: string; revision?: number; historyTarget?: NativeHistoryTarget }
 export interface NativeP4Run {
   id: string
   revision: number
@@ -63,7 +63,8 @@ export interface NativeP4TasksSnapshot {
 }
 export interface NativeP4SubagentList { scope: NativeP4TaskScope; revision: number; sessions: SubagentSessionSummary[]; readOnly: true }
 export interface NativeP4SubagentDetail { scope: NativeP4TaskScope; session: SubagentSessionSummary & { rows: SubagentSessionRow[] }; readOnly: true }
-export type NativeP4TaskResult = { status: 'applied' } | NativeP4TasksSnapshot | NativeP4PersistedTasksSnapshot | NativeP4SubagentList | NativeP4SubagentDetail
+export type NativeP4TaskResult = { revision: number; sessions: SubagentSessionSummary[]; readOnly: true; session?: NativeP4SubagentDetail['session'] }
+  | { status: 'applied' } | NativeP4TasksSnapshot | NativeP4PersistedTasksSnapshot | NativeP4SubagentList | NativeP4SubagentDetail
   | { scope: NativeP4TaskScope; run: NativeP4Run }
   | { status: 'unavailable'; reason: 'scope-unverified' | 'not-retained' | 'source-unavailable' }
 
@@ -85,6 +86,12 @@ export function parseNativeP4TaskArgs(operation: string, value: unknown): Native
       return { backendId: args.backendId, change: { action, id: id as number } }
     }
     throw new Error('Invalid task edit')
+  }
+  if (operation === 'subagent.sidebar') {
+    if (args.id === undefined) return {}
+    const { id, backendId, runtimeId, parentToolCallId, revision } = args
+    if (!validId(id) || !validId(backendId) || !validId(runtimeId) || !validId(parentToolCallId)) throw new Error('Missing child identity')
+    return { id, backendId, runtimeId, parentToolCallId, revision: typeof revision === 'number' ? revision : undefined }
   }
   const detail = operation.endsWith('.detail')
   const keys = detail ? ['id', 'backendId', 'revision'] : operation === 'history.read' ? ['historyTarget'] : []

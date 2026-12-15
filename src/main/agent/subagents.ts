@@ -1,3 +1,4 @@
+import { ONEIRON_TOOLS } from '../../shared/capabilities'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { DEFAULT_SUBAGENTS_ENABLED, DEFAULT_SUBAGENT_SETTINGS, validateSubagentSettings, validateSubagentModelSelection, type SubagentModelSelection, type SubagentSettings } from '../../shared/subagents'
@@ -10,7 +11,7 @@ import {
   type AgentSession, type AgentToolResult, type ExtensionFactory, type ModelRuntime
 } from '@earendil-works/pi-coding-agent'
 
-const TOOL = 'pion_subagents'
+const TOOL = ONEIRON_TOOLS.subagents
 const BUILTINS = new Set(['read', 'grep', 'find', 'ls', 'bash', 'powershell', 'edit', 'write'])
 const READ_ONLY = new Set(['read', 'grep', 'find', 'ls'])
 const BUILD_TOOLS = new Set(['bash', 'powershell', 'edit', 'write'])
@@ -24,7 +25,13 @@ export async function readRuntimeSubagentSettings(): Promise<SubagentSettings> {
     throw new Error(`无法读取子代理设置：${String(error)}`)
   }
 }
-export interface SubagentTask { name: string; task: string; model?: SubagentModelSelection | null }
+export interface SubagentTask {
+  name: string; task: string; model?: SubagentModelSelection | null
+  workerSession?: SessionManager
+  workerPlugins?: string
+  workerPrompt?: string
+  botStage?: { systemPrompt: string; read: boolean; memory: boolean; images?: import('@earendil-works/pi-ai').ImageContent[] }
+}
 function captureModel(value: unknown): SubagentModelSelection | null {
   const selection = validateSubagentModelSelection(value)
   return selection === null ? null : Object.freeze({ ...selection })
@@ -56,10 +63,10 @@ function catalogGuidance(catalog: readonly SubagentModelSelection[]): string {
   return ` Available child models (use exact IDs; ask the user for an explicit model choice): ${JSON.stringify(selected)}.`
 }
 type Usage = NonNullable<AgentToolResult<unknown>['usage']>
-export interface SubagentResult { name: string; status: 'completed' | 'failed' | 'aborted'; text: string; usage?: Usage }
+export interface SubagentResult { name: string; status: 'completed' | 'failed' | 'aborted'; text: string; usage?: Usage; answeredBy?: Pick<import('@earendil-works/pi-ai').AssistantMessage, 'api' | 'provider' | 'model'> }
 type BatchTaskMetadata = Omit<SubagentBatchTask, 'status'> & { status: 'pending' | 'running' | SubagentResult['status'] }
 type Runner = (task: SubagentTask, signal: AbortSignal, progress: (text: string) => void, settings?: Readonly<SubagentSettings>, observer?: SubagentSessionObserver) => Promise<SubagentResult>
-const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } })
+export const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } })
 function addUsage(total: Usage, usage: Usage) {
   for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'totalTokens'] as const) total[key] += usage[key] || 0
   for (const key of ['input', 'output', 'cacheRead', 'cacheWrite', 'total'] as const) total.cost[key] += usage.cost[key] || 0
@@ -102,13 +109,13 @@ export function createSubagentControl(run: Runner, getSettings: () => SubagentSe
         try {
           const settings = validateSubagentSettings(await getSettings())
           const batching = settings.maxParallel > 1
-            ? `When at least two independent tasks are ready, put 2–${settings.maxParallel} useful tasks in ONE pion_subagents call's tasks array; use available capacity when useful work exists rather than defaulting to a single child. Do not serialize independent work as separate one-task calls. `
+            ? `When at least two independent tasks are ready, put 2–${settings.maxParallel} useful tasks in ONE ${TOOL} call's tasks array; use available capacity when useful work exists rather than defaulting to a single child. Do not serialize independent work as separate one-task calls. `
             : 'The user limit is one child per batch: keep tasks to one and do not bypass this limit with overlapping calls. '
           // Other modes/extensions may hide the tool. Never undo their filtering
           // merely to satisfy a delegation preference.
           guidance = pi.getActiveTools().includes(TOOL)
-            ? 'ON. Assess substantial tasks for independent workstreams before doing them all yourself; use pion_subagents early without waiting for the user to ask. ' + batching + 'Keep dependent follow-up work for later batches; do not delegate a final review before its implementation exists. Assign explicit context, constraints, and disjoint file ownership; retain coordination, integration, and final verification. Handle trivial tasks, tightly dependent work, or conflicting edits directly; never invent tasks to fill slots. Reassess useful parallel work at each major stage. This toggle is not approval for otherwise restricted actions. Do not claim delegation occurred without actual tool results.'
-            : 'ON, but pion_subagents is not available in the current active tool set. Work directly within the current mode; do not reactivate it or delegate through plugins, shell commands, or other workarounds.'
+            ? 'ON. Assess substantial tasks for independent workstreams before doing them all yourself; use ' + TOOL + ' early without waiting for the user to ask. ' + batching + 'Keep dependent follow-up work for later batches; do not delegate a final review before its implementation exists. Assign explicit context, constraints, and disjoint file ownership; retain coordination, integration, and final verification. Handle trivial tasks, tightly dependent work, or conflicting edits directly; never invent tasks to fill slots. Reassess useful parallel work at each major stage. This toggle is not approval for otherwise restricted actions. Do not claim delegation occurred without actual tool results.'
+            : 'ON, but ' + TOOL + ' is not available in the current active tool set. Work directly within the current mode; do not reactivate it or delegate through plugins, shell commands, or other workarounds.'
           if (pi.getActiveTools().includes(TOOL)) {
             guidance += ' Child model priority: explicit task.model overrides the batch default; omitted task.model uses the configured default; null explicitly uses the parent model. Use exact provider and id, never API type or display name. If the user has not explicitly specified a child model, omit task.model to use the settings default. Only override task.model for an explicit user choice; never choose a model autonomously or use null to bypass the settings default. null is only for an explicit user choice to inherit the parent. No silent fallback; model availability does not guarantee a remote request succeeds. Additional cost is not authorization.'
             guidance += ` Configured default model: ${JSON.stringify(settings.defaultModel ?? null)} (null means parent).`
@@ -242,7 +249,7 @@ export function createSubagentControl(run: Runner, getSettings: () => SubagentSe
   return { tool, extension, stop, isEnabled: () => enabled && capabilityAllowed() }
 }
 
-/** Children get only built-in coding tools, each routed through the parent's
+/** Ordinary children get only built-in coding tools, each routed through the parent's
  * live hooks. This preserves project policy, YOLO, UI confirmation and lazy
  * checkpoints; copying bare SDK tools alone would silently bypass them. */
 export function createSubagentRunner(getParent: () => AgentSession, getModels: () => ModelRuntime, cwd: string, agentDir: string): Runner {
@@ -272,7 +279,13 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
     })()
     const prefix = `subagent-${randomUUID()}-`
     const available = new Set(parent.getAllTools().filter((tool) => tool.sourceInfo?.source === 'builtin').map((tool) => tool.name))
-    const tools = parent.agent.state.tools.filter((tool) => BUILTINS.has(tool.name) && available.has(tool.name))
+    const stage = task.botStage
+    const memorySearch = (name: string) => (stage?.read || stage?.memory) && name === ONEIRON_TOOLS.memorySearch
+    const isReadOnly = (name: string) => READ_ONLY.has(name) || memorySearch(name)
+    const tools = parent.agent.state.tools.filter(({ name }) => stage
+      ? (stage.read && READ_ONLY.has(name) && available.has(name)) || memorySearch(name)
+      : (BUILTINS.has(name) && available.has(name)) || (task.workerSession &&
+        (name === ONEIRON_TOOLS.creation || (task.workerPlugins && name === ONEIRON_TOOLS.pluginTool))))
     const settingsManager = SettingsManager.inMemory({
       compaction: parent.settingsManager.getCompactionSettings(),
       retry: parent.settingsManager.getRetrySettings(),
@@ -280,13 +293,13 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
       // manager rather than letting an explicit parent "off" become "streaming".
       cacheWarming: parent.settingsManager.getCacheWarmingMode()
     })
-    const userContext = parent.messages.filter((message) => message.role === 'user')
+    const userContext = stage || task.workerSession ? '' : parent.messages.filter((message) => message.role === 'user')
       .map((message) => typeof message.content === 'string' ? message.content
         : message.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n'))
       .join('\n\n---\n\n')
     const loader = new DefaultResourceLoader({
       cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
-      systemPromptOverride: () => `${parent.systemPrompt}\n\nYou are a bounded Oneiron child agent (${task.name}). Follow the delegated task and inherited project/user rules. You have no delegation, question, task-management or external plugin tools. Do not spawn other agents through shell commands or any other workaround. Work only on your assigned files; do not overwrite sibling edits. Stop and report blockers instead of bypassing permissions. Summarize changed files, findings, and validation actually performed. Do not claim unrun checks passed. The parent manages task planning and user questions.\n\nRecent parent user messages (context and constraints only; do not repeat completed work):\n${userContext}`
+      systemPromptOverride: () => stage?.systemPrompt ?? task.workerPrompt ?? `${parent.systemPrompt}\n\nYou are a bounded Oneiron child agent (${task.name}). Follow the delegated task and inherited project/user rules. You have no delegation, question, task-management or external plugin tools. Do not spawn other agents through shell commands or any other workaround. Work only on your assigned files; do not overwrite sibling edits. Stop and report blockers instead of bypassing permissions. Summarize changed files, findings, and validation actually performed. Do not claim unrun checks passed. The parent manages task planning and user questions.\n\nRecent parent user messages (context and constraints only; do not repeat completed work):\n${userContext}`
     })
     await loader.reload()
     if (signal.aborted) throw new Error('子代理已中止')
@@ -315,11 +328,12 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
     const { session } = await createAgentSession({
       cwd, agentDir, model: selectedModel, thinkingLevel,
       modelRuntime, settingsManager, resourceLoader: loader,
-      sessionManager: SessionManager.inMemory(cwd),
+      sessionManager: task.workerSession ?? SessionManager.inMemory(cwd),
       tools: tools.map((tool) => tool.name),
       customTools: tools.map((tool) => ({ ...tool,
+        ...(tool.name === ONEIRON_TOOLS.pluginTool && task.workerPlugins ? { description: task.workerPlugins } : {}),
         execute: async (id, args, toolSignal, update) => {
-          const readOnly = READ_ONLY.has(tool.name)
+          const readOnly = isReadOnly(tool.name)
           const call = args && typeof args === 'object' ? writeCalls.get(args) : undefined
           if (!readOnly) {
             if (!call || call.state !== 'prepared' || call.context.toolCall.id !== id || call.context.toolCall.name !== tool.name) throw new Error('子代理工具调用上下文不可用')
@@ -349,12 +363,12 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
     session.agent.beforeToolCall = async (context, toolSignal) => {
       const reason = blockedReason(context.toolCall.name, toolSignal)
       if (reason) return { block: true, reason }
-      if (READ_ONLY.has(context.toolCall.name)) return beforeToolCall(context, toolSignal)
+      if (isReadOnly(context.toolCall.name)) return beforeToolCall(context, toolSignal)
       if (!context.args || typeof context.args !== 'object') return { block: true, reason: '子代理工具调用上下文不可用' }
       writeCalls.set(context.args, { context, state: 'prepared' })
     }
     session.agent.afterToolCall = (context, toolSignal) => {
-      if (!READ_ONLY.has(context.toolCall.name)) {
+      if (!isReadOnly(context.toolCall.name)) {
         const call = context.args && typeof context.args === 'object' ? writeCalls.get(context.args) : undefined
         if (context.args && typeof context.args === 'object') writeCalls.delete(context.args)
         // Match SDK hook semantics: denied/unstarted calls have no tool_result
@@ -401,13 +415,14 @@ export function createSubagentRunner(getParent: () => AgentSession, getModels: (
     try {
       if (signal.aborted) { abort(); throw new Error('子代理已中止') }
       observe((value) => value.running())
-      await session.prompt(task.task, { expandPromptTemplates: false })
+      await session.prompt(task.task, { expandPromptTemplates: false, images: stage?.images })
       const last = [...session.messages].reverse().find((message) => message.role === 'assistant')
       const status = signal.aborted || limited || last?.stopReason === 'aborted' ? 'aborted'
         : last?.stopReason === 'error' ? 'failed' : 'completed'
       finalStatus = status
       const text = last?.errorMessage || session.getLastAssistantText() || '未返回文本结果'
-      return { name: task.name, status, text: (limited ? '达到子代理轮数上限。\n' : '') + text.slice(0, settings.maxResultChars) + (text.length > settings.maxResultChars ? '\n[结果已截断]' : ''), usage }
+      const answeredBy = stage && last ? { api: last.api, provider: last.provider, model: last.model } : undefined
+      return { name: task.name, status, ...(answeredBy ? { answeredBy } : {}), text: (limited ? '达到子代理轮数上限。\n' : '') + text.slice(0, settings.maxResultChars) + (text.length > settings.maxResultChars ? '\n[结果已截断]' : ''), usage }
     } catch (error) {
       finalStatus = signal.aborted ? 'aborted' : 'failed'
       return { name: task.name, status: finalStatus, text: String(error).slice(0, settings.maxResultChars), usage }

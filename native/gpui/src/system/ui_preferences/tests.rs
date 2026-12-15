@@ -478,6 +478,23 @@ fn active_display_preferences_still_validate() {
     assert_eq!(parse_document(&wrong_target).unwrap(), SettingsSnapshot::default());
 }
 #[test]
+fn message_strip_channels_and_zero_brightness_roundtrip_independently() {
+    let mut doc = json!({"version":1,"instances":{
+        "9200":{"ui_blue":1.0,"ui_green":0.0,"ui_red":0.0},
+        "9201":{"ui_brightness":0.0,"extra":7}
+    }});
+    let mut snapshot = parse_document(&doc).unwrap();
+    assert_eq!(snapshot.instances[0].0, 9200);
+    assert_eq!(snapshot.instances[0].1.len(), 3);
+    assert_eq!(snapshot.instances[1], (9201, vec![PanelEdit::scalar(Control::UiBrightness, 0.)]));
+    snapshot.instances.remove(0);
+    update_document(&mut doc, &snapshot).unwrap();
+    assert!(doc["instances"].get("9200").is_none());
+    assert_eq!(doc["instances"]["9201"]["extra"], 7);
+    assert_eq!(parse_document(&doc).unwrap(), snapshot);
+}
+
+#[test]
 fn removed_lamp_ids_stay_opaque_when_the_single_marker_is_edited() {
     let p = path();
     let mut doc = json!({"version":1,"globals":{},"instances":{"100":{"ui_brightness":1.25}}});

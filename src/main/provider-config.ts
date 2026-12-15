@@ -169,7 +169,7 @@ export class ProviderConfigStore {
     }
 
     if (input.apiKey) {
-      // Use only public SDK APIs. Pi owns credential locking/merging; Pion never
+      // Use only public SDK APIs. Pi owns credential locking/merging; Oneiron never
       // snapshots auth.json, so a concurrent login/refresh cannot be rolled back.
       let runtimeConfigDir: string | undefined
       try {

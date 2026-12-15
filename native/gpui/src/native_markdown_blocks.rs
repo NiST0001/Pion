@@ -276,6 +276,10 @@ fn parse(source: &str) -> Vec<Block> {
     nodes.into_iter().filter_map(|node| block(node, &definitions)).collect()
 }
 
+/// Byte cursors only: an evicted row owns no parsed blocks, styles or text copies.
+#[derive(Default)]
+pub(super) struct RevealProgress(Vec<(LeafKey, usize)>);
+
 #[derive(Default)]
 pub(super) struct OwnedBlocks {
     source: Option<SharedString>,
@@ -284,6 +288,19 @@ pub(super) struct OwnedBlocks {
 }
 
 impl OwnedBlocks {
+    pub(super) fn progress(&self, now: f64) -> RevealProgress {
+        RevealProgress(self.leaves.iter().filter_map(|(&key, (_, state, _))| {
+            let end = state.borrow().revealed_end(now);
+            (end > 0).then_some((key, end))
+        }).collect())
+    }
+
+    pub(super) fn resume(&self, progress: RevealProgress) {
+        for (key, end) in progress.0 {
+            self.leaves[&key].1.borrow_mut().finish(end);
+        }
+    }
+
     pub(super) fn update(&mut self, source: &str) {
         if self.source.as_deref() == Some(source) { return; }
         let append = self.source.as_ref().filter(|old| source.starts_with(old.as_ref())).map(|old| old.len());
@@ -599,6 +616,22 @@ $$\frac{1}{\sqrt{x}}$$
         let _layout = row.measure(false, true);
         drop(leaf);
         assert!(row.leaves[&LeafKey(0, 0)].1.borrow_mut().pending("中".len(), 100.));
+    }
+
+    #[test]
+    fn evicted_markdown_resumes_only_the_visible_prefix() {
+        let mut row = OwnedBlocks::default();
+        let source = "**中**🌱\n\nnext";
+        row.update(source);
+        let key = LeafKey(0, 0);
+        row.leaves[&key].1.borrow_mut().finish("中".len());
+        let progress = row.progress(1.);
+        drop(row);
+        let mut fresh = OwnedBlocks::default();
+        fresh.update(source);
+        fresh.resume(progress);
+        assert_eq!(fresh.leaves[&key].1.borrow().revealed_end(2.), "中".len());
+        assert!(fresh.leaves.iter().any(|(id, (_, leaf, _))| *id != key && leaf.borrow().revealed_end(2.) == 0));
     }
 
     #[test]

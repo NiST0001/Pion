@@ -601,7 +601,7 @@ fn pending_end_paints_the_physical_view_until_bounded_tail_measurement_settles()
                 history.scroll.showed_rows.set(true);
                 let viewport = rect(0., 0., 600., 200.);
                 let mut ms = measured_window(&history, window, cx);
-                let height = history.measure_row(0, ms.width, window, cx);
+                let height = history.measure_row(0, ms.width, None, window, cx);
                 for i in 0..32 { ms.set_measured(i, height); }
                 let physical = -ms.tops()[4];
                 // End already reached the parent's old max; the new tail is many screens away.
@@ -672,9 +672,9 @@ fn pending_end_settles_during_consecutive_same_height_tail_deltas() {
                 history.scroll.showed_rows.set(true);
                 let viewport = rect(0., 0., 600., 240.);
                 let mut ms = measured_window(&history, window, cx);
-                let body_height = history.measure_row(0, ms.width, window, cx);
+                let body_height = history.measure_row(0, ms.width, None, window, cx);
                 for i in (0..32).chain(LAST - 16..LAST) { ms.set_measured(i, body_height); }
-                let tail_height = history.measure_row(LAST, ms.width, window, cx);
+                let tail_height = history.measure_row(LAST, ms.width, None, window, cx);
                 ms.set_measured(LAST, tail_height);
                 let mut admitted = ms.extent();
                 let mut physical = -ms.tops()[4];
@@ -1052,10 +1052,12 @@ fn drawer_follows_private_turns_without_rail_and_retires_old_actions() {
     assert!(publish(&mut chat, vec![a.clone(), ta.clone()]));
     let old_frame = sample(&chat, measured(Some(1)));
     assert!(chat.apply_activity_turn_sample(old_frame));
+    let groups = chat.backend.as_ref().unwrap().activities.clone();
     chat.set_route(false, "session-b");
     assert!(shown(&chat).is_empty());
     chat.set_route(false, "session-a");
-    assert!(publish(&mut chat, vec![a, ta]));
+    assert!(Rc::ptr_eq(&groups, &chat.backend.as_ref().unwrap().activities));
+    assert!(!publish(&mut chat, vec![a, ta]), "the unchanged document is already mounted");
     let generation = sample(&chat, HistoryTurnSample::Pending);
     assert!(!chat.apply_activity_turn_sample(old_frame));
     assert!(!chat.apply_activity_turn_sample(generation));
@@ -1138,7 +1140,7 @@ fn measuring_a_distant_turn_keeps_the_reading_window_painted() {
                         let mut state = history.viewport.borrow_mut();
                         state.synthetic_layout = true;
                         if source != "scroll" {
-                            ms.set_measured(anchor, history.measure_row(anchor, ms.width, window, cx));
+                            ms.set_measured(anchor, history.measure_row(anchor, ms.width, None, window, cx));
                             if source == "delta" {
                                 state.merge_placement = Some(MergePlacement { gesture: state.gesture,
                                     rows: vec![(MergeRowKey::Message(anchor as u64), relative)] });
@@ -1180,6 +1182,167 @@ fn measuring_a_distant_turn_keeps_the_reading_window_painted() {
 }
 
 #[test]
+fn scrolling_releases_only_distant_entities_and_keeps_measured_slots() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                let viewport = rect(0., 0., 600., 480.);
+                let mut history = fixture((0..100).map(|i| BackendRow {
+                    text: format!("**reply {i}**"), ..row(i, false, Some(i.to_string()))
+                }).collect::<Vec<_>>().into());
+                history.viewport.borrow_mut().synthetic_layout = true;
+                history.scroll.showed_rows.set(true);
+                *history.scroll.measurements.borrow_mut() = measured_window(&history, window, cx);
+                let mut paint = |history: &BackendHistoryRows, i: usize| {
+                    let mut ms = history.scroll.measurements.borrow_mut();
+                    let height = history.occupied_height(ms.extent(), px(0.));
+                    let offset = point(px(0.), -ms.tops()[i]);
+                    drop(ms);
+                    history.scroll.handle.set_offset(offset);
+                    window.with_absolute_element_offset(offset, |window| {
+                        let snapped = window.pixel_snap_point(offset);
+                        let bounds = Bounds::new(snapped, size(viewport.size.width, height));
+                        let elements = history.prepaint_rows(bounds, snapped, viewport, viewport, viewport,
+                            px(0.), offset, window, cx);
+                        assert!(!elements.is_empty());
+                    });
+                };
+                let scroll = |history: &BackendHistoryRows| {
+                    let mut state = history.viewport.borrow_mut();
+                    state.input_enabled = true;
+                    let scope = state.gesture.scope;
+                    assert!(state.record_input(scope));
+                };
+                paint(&history, 0);
+                let first = history.entities.borrow()[&0].entity_id();
+                let height = history.scroll.measurements.borrow().heights[0];
+                scroll(&history);
+                paint(&history, 5);
+                assert_eq!(history.entities.borrow()[&0].entity_id(), first, "the buffer keeps nearby rows");
+                // A new parent extent may clamp the handle without a scroll event.
+                paint(&history, 55);
+                assert_eq!(history.entities.borrow()[&0].entity_id(), first, "reflow must keep resident rows");
+                scroll(&history);
+                paint(&history, 60);
+                assert!(!history.entities.borrow().contains_key(&0));
+                let far = history.entities.borrow()[&60].entity_id();
+                {
+                    let mut ms = history.scroll.measurements.borrow_mut();
+                    assert!(ms.exact[0] && ms.evicted.contains_key(&0));
+                    assert_eq!(ms.heights[0], height);
+                    assert_eq!(history.rows[0].text, "**reply 0**");
+                    let top = ms.tops()[1];
+                    assert_eq!(ms.preload_candidates(top, viewport.size.height, 1..5, true)[0], 0);
+                }
+                // The first frame after reattachment may correct the offset.
+                history.viewport.borrow_mut().retire();
+                history.generation = history.viewport.borrow().generation;
+                paint(&history, 0);
+                assert_eq!(history.entities.borrow()[&60].entity_id(), far);
+                assert_ne!(history.entities.borrow()[&0].entity_id(), first);
+                assert!(!history.scroll.measurements.borrow().evicted.contains_key(&0));
+                scroll(&history);
+                paint(&history, 1);
+                assert!(!history.entities.borrow().contains_key(&60));
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(Default::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn returning_routes_keep_the_tail_or_the_first_visible_sdk_row_on_the_first_frame() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                let viewport = rect(0., 0., 600., 480.);
+                let clearance = px(146.);
+                let inset = px(91.);
+                let clip = history_reading_clip(viewport, viewport, inset, clearance);
+                let mut chat = ChatView::default();
+                let select = |chat: &mut ChatView, route: &str, revision, end, cx: &mut App| {
+                    chat.set_route(false, route);
+                    chat.set_history_input(Some(revision), false, cx);
+                    let rows = (0..end).map(|i| BackendRow {
+                        text: format!("**{route}** reply {i}"), ..row(i, i % 2 == 0, Some(format!("{route}-{i}")))
+                    }).collect();
+                    chat.set_backend_chat(false, route, rows, BackendHistory::Ready, String::new(), false);
+                    chat.backend_scroll.entry((false, route.into())).or_default().clone()
+                };
+                for (route, revision) in [("a", 1), ("b", 2)] {
+                    let scroll = select(&mut chat, route, revision, 20, cx);
+                    scroll.showed_rows.set(true);
+                    scroll.handle.set_offset(point(px(0.), px(-1200.)));
+                    chat.history_viewport.borrow_mut().enter_follow();
+                }
+                let mut cached_message = None;
+                for (route, revision, tail) in [("a", 3, true), ("b", 4, true), ("a", 5, false)] {
+                    let scroll = select(&mut chat, route, revision, 21, cx);
+                    let mut history = fixture(chat.backend.as_ref().unwrap().rows.clone());
+                    history.top_inset = inset;
+                    history.scroll = scroll;
+                    history.entities = history.scroll.entities.clone();
+                    history.viewport = chat.history_viewport.clone();
+                    history.generation = history.viewport.borrow().generation;
+                    history.viewport.borrow_mut().synthetic_layout = true;
+                    if revision == 5 {
+                        // Even a transient empty parent extent must not lose the SDK anchor.
+                        history.scroll.handle.set_offset(Default::default());
+                        assert_eq!(Some(history.entities.borrow()[&20].entity_id()), cached_message);
+                    }
+                    let mut ms = history.scroll.measurements.borrow_mut();
+                    ms.sync(&history.rows, &history.merge_index);
+                    let admitted = history.occupied_height(ms.extent(), clearance);
+                    drop(ms);
+                    let offset = history.scroll.handle.offset();
+                    let elements = window.with_absolute_element_offset(offset, |window| {
+                        let snapped = window.pixel_snap_point(offset);
+                        let bounds = Bounds::new(snapped, size(viewport.size.width, admitted));
+                        history.prepaint_rows(bounds, snapped, viewport, viewport, clip, clearance, offset, window, cx)
+                    });
+                    assert!(!elements.is_empty());
+                    let ms = history.scroll.measurements.borrow();
+                    let y = history.scroll.handle.offset().y + inset;
+                    let mut state = history.viewport.borrow_mut();
+                    assert_eq!(state.following, tail, "{route} revision {revision}");
+                    if tail {
+                        assert_eq!(y + ms.tops[20] + ms.heights[20], clip.bottom() - px(14.));
+                    } else {
+                        assert_eq!(y + ms.tops[6], clip.top() - px(8.));
+                    }
+                    if revision == 3 {
+                        cached_message = Some(history.entities.borrow()[&20].entity_id());
+                        // Hiding a pane releases atlas allocations, not the parsed message rows.
+                        let image = std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(1, 1))]));
+                        chat.history_image_atlas.borrow_mut().insert(image.id, image);
+                        chat.retire_history_images(window);
+                        assert!(chat.history_image_atlas.borrow().is_empty());
+                        assert!(history.entities.borrow().contains_key(&20));
+                        state.begin_navigation(true);
+                        let handle = &history.scroll.handle;
+                        handle.set_offset(point(px(0.), px(-8.) - ms.tops[6]));
+                        state.measured = Some(HistoryGeometry { ready: true, gesture: state.gesture, viewport: handle.bounds(),
+                            offset: handle.offset(), max_y: handle.max_offset().y, top: Some(("a-6".into(), px(-8.))),
+                            bottom: None, reading: None, merge_rows: vec![] });
+                    }
+                }
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(Default::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
 fn waiting_tail_stays_on_screen_when_a_preceding_row_gains_height() {
     struct Probe;
     impl gpui::Render for Probe {
@@ -1199,7 +1362,7 @@ fn waiting_tail_stays_on_screen_when_a_preceding_row_gains_height() {
                 let cache = &history.scroll.measurements;
                 let mut ms = measured_window(&history, window, cx);
                 // The question was already painted; a refreshed row above it still has its hint.
-                ms.set_measured(11, history.measure_row(11, ms.width, window, cx));
+                ms.set_measured(11, history.measure_row(11, ms.width, None, window, cx));
                 let admitted = history.occupied_height(ms.extent(), clearance);
                 *cache.borrow_mut() = ms;
                 let offset = point(px(0.), viewport.size.height - admitted);
@@ -1259,7 +1422,7 @@ fn divider_reflow_keeps_visible_messages_on_every_drag_frame() {
                     let mut offset = {
                         let mut ms = measured_window(&history, window, cx);
                         for i in 0..history.rows.len() {
-                            ms.set_measured(i, history.measure_row(i, px(588.), window, cx));
+                            ms.set_measured(i, history.measure_row(i, px(588.), None, window, cx));
                         }
                         let y = if following { px(480.) - history.occupied_height(ms.extent(), clearance) }
                             else { -ms.tops()[1] - px(8.) };
@@ -1320,7 +1483,7 @@ fn scrollable_header_inset_preserves_first_row_tail_and_sdk_restore() {
                     let reading_clip = history_reading_clip(viewport, viewport, history.top_inset, clearance);
                     assert_eq!(reading_clip, rect(0., 91., 600., 220.));
                     let mut ms = measured_window(&history, window, cx);
-                    let height = history.measure_row(0, px(588.), window, cx);
+                    let height = history.measure_row(0, px(588.), None, window, cx);
                     for i in 0..history.rows.len() { ms.set_measured(i, height); }
                     let extent = ms.extent();
                     let occupied = history.occupied_height(extent, clearance);

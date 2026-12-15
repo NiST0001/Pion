@@ -1,0 +1,124 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import type { Asset, OpenProject, ProjectEntry } from '../../shared/creation'
+import type { CreationProjects } from './projects'
+
+type Recent = Pick<Asset, 'id' | 'name' | 'updatedAt' | 'thumbnail'> & {
+  projectId: string; projectName: string; kind: 'image' | 'video' | 'entity'; revision?: number
+}
+
+// Originals have stable relative paths. Relinking allocates a new path; undo can reuse the old preview.
+type Previews = Record<string, Pick<Asset, 'thumbnail' | 'waveform' | 'waveforms'>>
+export const previewFile = (entry: ProjectEntry) => resolve(dirname(entry.file), 'Cache', 'previews.json')
+
+export function readPreviews(entry: ProjectEntry): Previews {
+  const file = previewFile(entry)
+  if (!existsSync(file)) return {}
+  try { return JSON.parse(readFileSync(file, 'utf8')) }
+  catch { return {} }
+}
+
+// A package can have the original image but no preview cache. Only the display copy uses absolute paths.
+export function projectView({ entry, project }: OpenProject, previews = readPreviews(entry)): OpenProject {
+  const root = dirname(entry.file)
+  const assets = project.assets.map(asset => {
+    const cached = previews[asset.path]
+    const preview = cached?.thumbnail || asset.thumbnail || (asset.kind === 'image' && asset.path)
+    if (!preview && !cached?.waveform && !cached?.waveforms) return asset
+    return { ...asset, ...(preview && { thumbnail: resolve(root, preview) }),
+      ...(cached?.waveform && { waveform: cached.waveform }), ...(cached?.waveforms && { waveforms: cached.waveforms }) }
+  })
+  return { entry, project: { ...project, assets } }
+}
+
+function projectItems({ project }: OpenProject): Recent[] {
+  const recent: Recent[] = []
+  const add = (kind: Recent['kind'], { id, name, updatedAt }: Pick<Recent, 'id' | 'name' | 'updatedAt'>, thumbnail?: string) => {
+    recent.push({ projectId: project.id, projectName: project.name, kind, id, name, updatedAt,
+      ...(kind === 'video' && { revision: project.revision }), ...(thumbnail && { thumbnail }) })
+  }
+  const previews = new Map<string, string>()
+  const preview = (id?: string) => id && previews.get(id)
+  for (const asset of project.assets) {
+    if (asset.thumbnail) previews.set(asset.id, asset.thumbnail)
+    if (asset.kind === 'image') add('image', asset, asset.thumbnail)
+  }
+  // Video cards open editable sequences, not video files or generation tasks.
+  for (const sequence of project.sequences) {
+    let cover = preview(sequence.coverId)
+    for (const track of sequence.tracks) {
+      if (cover) break
+      if (track.hidden || track.kind === 'audio' || track.kind === 'aiAudio') continue
+      if (!track.preview) cover = preview(track.selectedId)
+      cover ||= preview(track.frames?.[0]?.assetId) || preview(track.clips[0]?.assetId) || preview(track.versions?.at(-1))
+    }
+    add('video', sequence, cover)
+  }
+  const fields = new Map(project.types.map(type => [type.id, type.fields.filter(field => field.kind === 'image')]))
+  for (const entity of project.entities) {
+    let cover: string | undefined
+    for (const look of [entity, ...entity.variants]) {
+      cover = preview(look.coverId) || preview(look.assetIds?.find(preview))
+      if (cover) break
+      for (const field of fields.get(entity.typeId) ?? []) {
+        const value = look.values?.[field.name]
+        if (typeof value === 'string') cover = preview(value)
+        if (cover) break
+      }
+      if (cover) break
+    }
+    add('entity', entity, cover)
+  }
+  return recent
+}
+
+// A gallery visit owns just the local preview path. It neither opens the editor nor changes recency.
+export async function hoverPreview(projects: CreationProjects, args: Record<string, unknown>): Promise<string | null> {
+  const open = await projects.open(String(args.projectId))
+  if (args.revision !== open.project.revision) return null
+  const target = args.sequenceId === undefined
+    ? open.project.assets.find(asset => asset.id === args.assetId && asset.kind === 'video')
+    : open.project.sequences.find(sequence => sequence.id === args.sequenceId)
+  if (!target) return null
+  const { hoverMovie } = await import('./media')
+  return hoverMovie(open, target)
+}
+
+// Keep only the cards, scoped to the owning workspace. The registry supplies fresh ordering and openedAt.
+interface Gallery { file: string; stamp: string; name: string; items: Recent[] }
+const galleries = new WeakMap<CreationProjects, Map<string, Gallery>>()
+
+async function stamp(file: string): Promise<string> {
+  const info = await stat(file, { bigint: true })
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+}
+
+export async function libraryHome(projects: CreationProjects): Promise<{ entries: ProjectEntry[]; recent: unknown[]; notice?: string }> {
+  const entries = await projects.list()
+  const previous = galleries.get(projects)
+  const current = new Map<string, Gallery>()
+  const recent: Recent[] = []
+  const missing: string[] = []
+  // Reading the gallery never touches openedAt. GPUI applies recentLimit only to the project picker.
+  for (const [index, entry] of entries.entries()) {
+    try {
+      const [document, previews] = await Promise.all([stamp(entry.file), stamp(previewFile(entry)).catch(() => '')])
+      const key = `${document}/${previews}`
+      let gallery = previous?.get(entry.id)
+      if (gallery?.file !== entry.file || gallery.stamp !== key) {
+        const open = await projects.readEntry(entry)
+        const items = projectItems(projectView(open, previews ? readPreviews(entry) : {}))
+        gallery = { file: entry.file, stamp: key, name: open.project.name, items }
+      }
+      current.set(entry.id, gallery)
+      entries[index] = { ...entry, name: gallery.name }
+      for (const item of gallery.items) recent.push(item)
+    } catch {
+      missing.push(entry.name)
+    }
+  }
+  galleries.set(projects, current)
+  recent.sort((a, b) => b.updatedAt - a.updatedAt)
+  return { entries, recent, ...(missing.length && { notice: `工程缺失或无法读取：${missing.join('、')}。请检查文件或选择「管理 → 重定位」。` }) }
+}

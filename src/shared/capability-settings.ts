@@ -1,4 +1,4 @@
-/** Pion-owned desired switches. Presets are actions, never a retained mode. */
+/** Oneiron-owned desired switches. Presets are actions, never a retained mode. */
 export const PI_CORE_TOOL_NAMES = ['read', 'bash', 'powershell', 'edit', 'write', 'grep', 'find', 'ls'] as const
 export type CapabilityKind = 'tool' | 'mcp' | 'skill' | 'extension' | 'subagent'
 export type CapabilityGroup = 'tool' | 'mcp' | 'skill' | 'extension'

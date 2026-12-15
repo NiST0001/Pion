@@ -49,8 +49,7 @@ impl BackendChat {
     /// Exact known rows keep the existing same-cwd selection and unread path.
     pub(crate) fn ordinary_catalog_route(&self, target: &ConversationTarget) -> Option<&str> {
         if target.cwd != self.cwd || target.session_path.is_none() { return None; }
-        self.rows.iter().find(|row| row.target == *target && !row.route.starts_with("pending:")
-            && ((self.listed && row.registered) || self.drafts.get(&row.route) == Some(target)))
+        self.catalog.session(target).filter(|row| (self.listed && row.registered) || self.drafts.get(&row.route) == Some(target))
             .map(|row| row.route.as_str())
     }
 
@@ -79,17 +78,8 @@ impl BackendChat {
     }
 
     pub(crate) fn catalog_route(&self, target: &ConversationTarget) -> Option<String> {
-        if !target.valid() || !Path::new(&target.cwd).is_absolute() { return None; }
-        let path = target.session_path.as_ref().filter(|p| Path::new(p).is_absolute())?;
-        let id = target.session_id.as_ref()?;
-        // A positive active-list identity at this path supersedes catalog aliases.
-        if self.listed && self.rows.iter().any(|row| row.registered && row.target.cwd == self.cwd
-            && row.target.session_path.as_ref() == Some(path) && row.target != *target) { return None; }
-        // Reuse normal, including allocated, route identity. Read-only pending
-        // projection rows and their keys are never a source of writable scope.
-        let route = self.rows.iter().find(|row| row.target == *target && !row.route.starts_with("pending:"))
-            .map_or_else(|| super::session_route(path, id), |row| row.route.clone());
-        self.rows.iter().all(|row| row.route != route || row.target == *target).then_some(route)
+        if !Path::new(&target.cwd).is_absolute() || !Path::new(target.session_path.as_ref()?).is_absolute() { return None; }
+        self.workbench_session_route(target)
     }
 
     pub(crate) fn begin_catalog_open(&mut self, target: ConversationTarget, label: &str, generation: u64,
@@ -195,14 +185,12 @@ impl BackendChat {
         if self.cwd != next.target.cwd {
             self.cwd.clone_from(&next.target.cwd);
             self.listed = false;
-            self.list_revision = None;
         }
         self.list_failed = false;
         self.error = None;
-        if !self.rows.iter().any(|row| row.route == next.route && row.target == next.target) {
-            self.rows.push(SessionRow { route: next.route.clone(), label: flight.label.clone(), target: next.target.clone(),
-                registered: false, mtime: None, total_tokens: None });
-            self.routes_changed();
+        if self.catalog.session(&next.target).is_none() {
+            self.catalog.put_session(SessionRow { route: next.route.clone(), label: flight.label.clone(), target: next.target.clone(),
+                registered: false, mtime: None, tokens: None });
         }
         self.catalog_only = Some(next.target.clone());
         self.selected = Some(next.clone());
@@ -224,10 +212,10 @@ impl BackendChat {
         let Some(scope) = self.selection().filter(|s| s.target == *target && s.target.cwd == self.cwd) else { return; };
         if rows.iter().any(|row| row.target.session_path == target.session_path) {
             self.catalog_only = None;
-        } else if let Some(row) = self.rows.iter().find(|row| row.route == scope.route && row.target == *target) {
+        } else if let Some(row) = self.catalog.session(target).filter(|row| row.route == scope.route) {
             // Only the confirmed selected row survives an ordinary GET that
             // has yet to discover it. This does not grant row-history authority.
-            rows.push(row.clone());
+            rows.push(SessionRow { registered: false, ..row.clone() });
         }
     }
 }
@@ -281,6 +269,11 @@ mod tests {
     fn blank_source_recovers_without_draft_and_exact_ack_opens_missing_list_row() {
         let mut chat = blank();
         let other = target("/other", "second");
+        // An earlier scoped read can already have populated this worktree.
+        chat.catalog.replace_sessions("/other", vec![SessionRow {
+            route: chat.catalog_route(&other).unwrap(), target: other.clone(), label: "second".into(),
+            registered: true, mtime: Some(8.), tokens: None,
+        }]);
         let flight = reserve(&mut chat, other.clone(), 1);
         chat.catalog_open = Some(flight);
         chat.accept_list(&json!([{"path":"/sdk/local.jsonl", "id":"local", "projectCwd":"/start", "name":"同名"}])).unwrap();
@@ -302,20 +295,23 @@ mod tests {
         assert!(!chat.can_resume());
         chat.accept_list(&json!({"cwd":"/other", "sessions":[]})).unwrap();
         assert_eq!(chat.selection(), Some(&flight.next));
-        assert!(chat.rows.iter().any(|r| r.target.cwd == "/start"));
+        assert!(chat.registered_session_route(&other).is_none(), "a retained title is display-only until rediscovered");
+        assert!(!chat.catalog.rows("/start").is_empty());
         chat.accept_list(&json!([{"path":"/sdk/second.jsonl", "id":"replacement", "projectCwd":"/other", "name":"同名"}])).unwrap();
         assert!(chat.selection().is_none() && chat.explicit_open.is_none());
     }
 
     #[test]
-    fn equal_list_receipt_survives_same_cwd_selection_without_a_route_revision() {
+    fn equal_list_receipt_and_rename_preserve_the_selected_route() {
         let mut chat = blank();
         let mut value = json!([
             {"path":"/sdk/a.jsonl", "id":"a", "projectCwd":"/start", "name":"A", "sidebarRevision":1},
             {"path":"/sdk/b.jsonl", "id":"b", "projectCwd":"/start", "name":"B", "sidebarRevision":1}
         ]);
         chat.accept_list(&value).unwrap();
-        let revision = chat.route_catalog_revision();
+        let revision = chat.catalog.revision();
+        chat.accept_list(&value).unwrap();
+        assert_eq!(chat.catalog.revision(), revision);
         let original = chat.pending_row("/start", "/sdk/a.jsonl").unwrap().route.clone();
         assert!(chat.pending_row("/other", "/sdk/a.jsonl").is_none());
         let b = chat.ordinary_catalog_route(&target("/start", "b")).unwrap().to_owned();
@@ -328,15 +324,14 @@ mod tests {
         value[0]["sidebarRevision"] = json!(2);
         value[1]["sidebarRevision"] = json!(2);
         chat.accept_list(&value).unwrap();
-        assert_eq!(chat.route_catalog_revision(), revision);
+        assert_eq!(chat.pending_row("/start", "/sdk/a.jsonl").unwrap().route, original);
         assert_eq!(chat.pending_row("/start", "/sdk/a.jsonl").unwrap().label, "Renamed");
-        assert_eq!(chat.list_revision, Some(2));
+        assert_eq!(chat.list_revisions.get("/start"), Some(&2));
         assert_eq!(chat.route(), Some(b.as_str()));
         value[0]["id"] = json!("replacement");
         value[0]["sidebarRevision"] = json!(3);
         value[1]["sidebarRevision"] = json!(3);
         chat.accept_list(&value).unwrap();
-        assert_eq!(chat.route_catalog_revision(), revision + 1);
         assert_ne!(chat.pending_row("/start", "/sdk/a.jsonl").unwrap().route, original);
         assert!(chat.ordinary_catalog_route(&target("/start", "a")).is_none());
         assert_eq!(chat.route(), Some(b.as_str()));

@@ -77,6 +77,9 @@ export type ParsedAgentRequest = AgentDomainRequest
 export interface AgentResponseChunk { kind: 'response-chunk'; id: number; sequence: number; done: boolean; data: string }
 /** Negotiated eventChunks continuation; eventSequence is the original event sequence. */
 export interface AgentEventChunk { kind: 'event-chunk'; eventSequence: number; sequence: number; done: boolean; data: string }
+/** Project-scoped refresh hint. Project contents stay on the business request path. */
+export interface CreationProjectChange { projectId: string; revision: number }
+export interface CreationRenderProgress { ticket: number; frame: number; total: number }
 export const AGENT_HELLO = JSON.stringify({ kind: 'desktop-hello', bootstrap: 1,
   versions: [{ major: 1, minor: 0, supported: ['control', 'agent'], required: ['control', 'agent'] }] })
 
@@ -155,7 +158,8 @@ function parameterNumber(method: unknown, path: readonly string[], value: number
 export const AGENT_CACHED_DISPLAY_DOMAINS: Readonly<Record<string, number>> = Object.freeze({
   'pion:git-snapshot': 16,
   'pion:verification-runs': 32,
-  'pion:native-generated-image': 64
+  'pion:native-generated-image': 64,
+  'pion:subagent-sessions': 128
 })
 
 /** The event never entered the transport output queue. Its capability owner may
@@ -171,7 +175,11 @@ export function parseAgentRequest(input: string): ParsedAgentRequest {
   const parsed = parseDesktopJson(input, undefined, envelope => ({
     number(path, value, token) {
       if (path[0] !== 'params') return
-      badNumber ||= !parameterNumber((envelope as AgentRequest).method, path, value, token)
+      const request = envelope as AgentRequest
+      // Positions, gain and animation values can be signed or fractional. Tickets stay canonical.
+      if (request.method === 'business.request' && (request.params as NativeBusinessRequest)?.domain === 'creation'
+        && path[1] === 'args') badNumber ||= !Number.isFinite(value)
+      else badNumber ||= !parameterNumber(request.method, path, value, token)
       return true
     }
   }))

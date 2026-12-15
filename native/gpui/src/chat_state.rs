@@ -298,8 +298,12 @@ impl ChatState {
     }
     pub(crate) fn finish_reused_history(&mut self, ticket: &HistoryTicket, accepted: u64) -> Result<bool, &'static str> {
         if !self.can_reuse_history(accepted) { return Err("history window changed"); }
+        self.confirm_history_window(ticket)
+    }
+    /// The browser confirmed this disk window on the current SDK branch.
+    pub(crate) fn confirm_history_window(&mut self, ticket: &HistoryTicket) -> Result<bool, &'static str> {
         if !self.take_history_receipt(ticket)? { return Ok(false); }
-        self.history_committed(ticket, false);
+        self.history_committed(ticket, self.has_newer);
         Ok(true)
     }
     /// Called on an actual response, never merely on timeout/cancel/selection retirement.

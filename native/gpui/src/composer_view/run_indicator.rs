@@ -41,21 +41,18 @@ pub(super) struct Indicator {
     voice: f32,
 }
 
-// One cell after another, including the decaying trail from the previous
-// direction at each turn. Use cell units so integer steps land exactly on grid.
+// One lobe in the direction of travel. Fold the tail into the head before
+// reversing so there is never a second, outgoing trail on the other side.
 fn scan(phase: f32, col: i32, half: i32) -> f32 {
-    if half == 0 { return 1.; }
     let span = (2 * half) as f32;
-    let step = phase * span;
-    let pos = (col + half) as f32;
-    let head = span - (step - span).abs();
-    let core = (1. - (pos - head).abs()).max(0.);
-    let age = (step - pos).rem_euclid(2. * span).min((step + pos).rem_euclid(2. * span));
-    let tail = (1. - age / 10.).max(0.).powi(2);
-    tail.max(core)
+    let (travel, cell) = if phase < 1. { (phase * span, half + col) }
+        else { ((phase - 1.) * span, half - col) };
+    let lag = travel - cell as f32;
+    let radius = if lag < 0. { 1. } else { (1. + span - travel).min(10.) };
+    bump(lag, radius)
 }
 
-const SCAN_POWER: f32 = 4.8;
+const SCAN_POWER: f32 = 0.60;
 const VOICE_POWER: f32 = 2.2;
 
 // A broad voice moves through two smaller, outward travelling ripples. The
@@ -86,7 +83,7 @@ fn speech(seconds: f64, density: f32) -> impl Fn(f32) -> (f32, f32) {
 }
 
 impl Indicator {
-    fn line(self, bounds: Bounds<Pixels>, forced: bool) -> impl Iterator<Item = (gpui::Point<Pixels>, f32, f32)> {
+    fn line(self, bounds: Bounds<Pixels>, forced: bool) -> impl Iterator<Item = (gpui::Point<Pixels>, f32, f32, f32)> {
         let center = bounds.center();
         let pitch = 3.;
         let width = bounds.size.width.as_f32();
@@ -100,23 +97,21 @@ impl Indicator {
             let (sample, heat) = wave.as_ref().map_or((0., 0.), |wave| wave(u));
             let y = sample * self.voice * depth;
             let pos = point(center.x + px(col as f32 * pitch), center.y + px(y));
-            let light = if self.busy && !forced {
-                (1. - self.voice) * scan(phase, col, half) * SCAN_POWER
-                    + self.voice * VOICE_POWER * heat
-            } else { 0. };
-            (pos, u, light)
+            let waiting = if self.busy && !forced { (1. - self.voice) * scan(phase, col, half) } else { 0. };
+            let speaking = self.voice * heat;
+            // Ink and radiance share the envelope, not the lamp power scale.
+            (pos, u, waiting + speaking, waiting * SCAN_POWER + speaking * VOICE_POWER)
         })
     }
 
     pub(super) fn paint(self, gain: f32, forced: bool) -> impl IntoElement {
         canvas(move |bounds, window, _| {
-            self.line(bounds, forced).map(|(center, u, light)| {
+            self.line(bounds, forced).map(|(center, u, charge, light)| {
                 let side = if forced && !self.busy { 1. } else { 2. };
                 let base = (0.26 + 0.16 * gain) * (1. - 0.55 * u.powi(8));
                 let color = if forced { rgb(0xffffff) } else {
-                    let charge = (light / VOICE_POWER).min(1.);
                     let lit = self.voice.max(charge);
-                    let highlight = ((light - VOICE_POWER) / (SCAN_POWER - VOICE_POWER)).max(self.voice * charge.powi(3));
+                    let highlight = (0.4 + 0.6 * self.voice) * charge.powi(3);
                     let core = rgb(crate::theme::SIGNAL_ORANGE).blend(rgb(0xffdf9c).alpha(highlight));
                     let opacity = 0.72 + self.voice * (0.60 * charge - 0.36);
                     rgb(0xf5f5f5).blend(core.alpha(lit)).opacity(base + (opacity - base) * lit)
@@ -166,14 +161,14 @@ fn speech_keeps_one_pixel_per_column_and_stays_inside_the_grip() {
         let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(width), px(height)));
         for i in 0..100 {
             let indicator = Indicator { busy: true, height, seconds: i as f64 / 25., voice: 1. };
-            let line: Vec<_> = indicator.line(bounds, false).map(|(p, _, power)| {
+            let line: Vec<_> = indicator.line(bounds, false).map(|(p, _, _, power)| {
                 assert!(power > 0. && power <= VOICE_POWER);
                 p
             }).collect();
             if width == 320. { assert_eq!(line.len(), 105); }
             assert!(line.windows(2).all(|p| p[1].x - p[0].x == px(3.) && (p[1].y - p[0].y).abs() < px(5.)));
             assert!(line.iter().all(|p| p.y >= px(1.) && p.y <= px(height - 1.)));
-            assert!(indicator.line(bounds, true).all(|(p, _, power)| p.y == bounds.center().y && power == 0.));
+            assert!(indicator.line(bounds, true).all(|(p, _, _, power)| p.y == bounds.center().y && power == 0.));
         }
     }
 }
@@ -186,14 +181,20 @@ fn scan_lights_each_cell_in_both_directions_and_keeps_the_trail() {
             assert!(scan(phase, i - 40, 40) > 0.999);
         }
     }
+    for phase in [0., 1., 2.] {
+        assert_eq!((-40..=40).filter(|x| scan(phase, *x, 40) > 0.).count(), 1);
+    }
     assert!(scan(0.5, -8, 40) > 0.);
     assert_eq!(scan(0.5, -10, 40), 0.);
     assert!(scan(0.5, -2, 40) > scan(0.5, 2, 40));
     assert!(scan(1.5, -2, 40) < scan(1.5, 2, 40));
     for i in 0..=640 {
         let phase = i as f32 / 320.;
-        let count = (-40..=40).filter(|x| scan(phase, *x, 40) > 0.).count();
-        assert!((1..=11).contains(&count));
+        let values: Vec<_> = (-40..=40).map(|x| scan(phase, x, 40)).collect();
+        let (peak, _) = values.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap();
+        assert!(values[..=peak].windows(2).all(|s| s[0] <= s[1]));
+        assert!(values[peak..].windows(2).all(|s| s[0] >= s[1]));
+        assert!((1..=11).contains(&values.iter().filter(|&&x| x > 0.).count()));
     }
 }
 

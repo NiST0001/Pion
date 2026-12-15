@@ -98,9 +98,10 @@ fn mounted_segment_shader_shares_actual_plane_and_uniform_profile() {
         source.lines().flat_map(|line| line.split("//").next().unwrap().split_ascii_whitespace()).collect()
     };
     let mount = compact(include_str!("shaders/lens_mount.wgsl"));
-    assert!(mount.contains("fndirect_light_plane(mount:LensMount)->f32{letlight=mount.light;if(light.shape.x==2.5){return-light.shape.y;}"));
+    assert!(mount.contains("if(light.shape.x==2.5||light.shape.x==UI_LIGHT_MESSAGE_STRIP){return-light.shape.y;}"));
     assert!(mount.contains("returnUI_EMITTER_PLANE_Z;"));
     let support = compact(include_str!("shaders/light_support.wgsl"));
+    assert!(support.contains("constUI_LIGHT_MESSAGE_STRIP:f32=2.75;"));
     assert!(support.contains("returnfloor(light.shape.x);"));
     assert!(support.contains("if(fract(light.shape.x)!=0.25){returntrue;}"));
     assert!(compact(include_str!("shaders/lens_area.wgsl")).contains("light.shape.y<=0.0){return1.0;}"));

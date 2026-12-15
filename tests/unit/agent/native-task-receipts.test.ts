@@ -19,7 +19,7 @@ async function fixture(initial: any[] = []) {
   await receipts.extension({
     on: (name: string, handler: any) => { handlers.set(name, handler) },
     registerTool: (definition: any) => { tool = definition },
-    getActiveTools: () => ['pion_task'], setActiveTools: () => {},
+    getActiveTools: () => ['oneiron_task'], setActiveTools: () => {},
     appendEntry
   } as any)
   const session = { sessionManager: manager }
@@ -57,7 +57,7 @@ describe('owned native task producer', () => {
     expect(h.publishNativeTasks.mock.calls.at(-1)?.[0]).toMatchObject({ leafId: '2', tasks: [] })
   })
 
-  it.each(['session_start', 'session_tree', 'session_compact'])('keeps same-name history readable but unknown through %s and list/get', async event => {
+  it.each(['session_start', 'session_tree', 'session_compact'])('keeps legacy tool history readable but unknown through %s and list/get', async event => {
     const tasks = [{ id: 1, subject: 'Historical task', status: 'pending', blockedBy: [2] }]
     const details = { native: 'pion', action: 'create', tasks, nextId: 2,
       planId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' }
@@ -288,7 +288,7 @@ describe('owned native task producer', () => {
   })
 
   it('rejects incremental/name-only payloads and duplicate task identities', () => {
-    expect(() => parseNativeTaskRuntimeSnapshot({ toolName: 'pion_task', tasks: [] })).toThrow()
+    expect(() => parseNativeTaskRuntimeSnapshot({ toolName: 'oneiron_task', tasks: [] })).toThrow()
     const task = { id: 1, title: 'task', status: 'pending' }
     expect(() => parseNativeTaskRuntimeSnapshot({ runtimeId: 'runtime', revision: 1, cwd: '/project', sessionPath: '/session', sessionId: 'id', leafId: null, tasks: [task, task] })).toThrow()
   })

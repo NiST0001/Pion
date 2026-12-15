@@ -21,6 +21,14 @@ export interface NativeConversationSendLease {
   tracksSendInvocation?: boolean
 }
 
+export interface NativeConversationStartLease {
+  info: SessionInfo
+  discard(): Promise<void>
+  /** An idle capability refresh may reallocate an unwritten SDK session. */
+  currentTarget?(): NativeExistingConversationTarget
+  waitForCapabilities?(guard: () => void): Promise<void>
+}
+
 export interface NativeConversationDependencies {
   /** Must invoke the existing IPC/AgentBridge handlers on this connection's owner.
    * Forward onAccepted and onInvoked to Bridge send/queue. Invocation records
@@ -40,9 +48,7 @@ export interface NativeConversationDependencies {
    * steering/compaction/transition queues, without startup or mode setters. */
   captureSend?(target: NativeExistingConversationTarget, assertCurrent: () => void): Promise<NativeConversationSendLease>
   /** Prepare a fresh, unused backend without applying prompt-based mode control. */
-  prepareNew?(target: NativeConversationTarget, mode: 'build' | 'plan', assertCurrent: () => void): Promise<{
-    info: SessionInfo; discard(): Promise<void>
-  }>
+  prepareNew?(target: NativeConversationTarget, mode: 'build' | 'plan', assertCurrent: () => void): Promise<NativeConversationStartLease>
   /** Explicit existing-session activation, including the original startup Promise. */
   prepareResume?(target: NativeExistingConversationTarget, assertCurrent: () => void): Promise<SessionInfo>
   /** Source check for legacy Send ports without the combined switch/prepare path. */
@@ -54,7 +60,10 @@ export interface NativeConversationDependencies {
   preparedTarget?(logical: NativeConversationTarget, actual: NativeConversationTarget, guard: () => void, ids: NativeInputIds): void
   attachmentsAccepted?(ids: string[], actual: NativeConversationTarget): void
 }
-type ModelRecovery = { target: NativeExistingConversationTarget; backendId: string; staged?: true; discard?: () => Promise<void> }
+type ModelRecovery = {
+  readonly target: NativeExistingConversationTarget; backendId: string; staged?: true
+  discard?: () => Promise<void>; waitForCapabilities?: NativeConversationStartLease['waitForCapabilities']
+}
 type Selection = { intent: NativeConversationTarget; bound?: NativeConversationTarget; modelRecovery?: ModelRecovery; generation: number; instanceCheck?: () => void; diagnostics?: NativeConversationDiagnostic[] }
 class Rejected extends Error {
   constructor(readonly code: NativeConversationErrorCode) { super(code) }
@@ -206,6 +215,7 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
           // A failed legacy first Send can also expose a model recovery target.
           // It does not own the disposable startup lease required by Start.
           if (!recovery.discard) throw new Rejected('scope-unverified')
+          if (recovery.waitForCapabilities) await recovery.waitForCapabilities(guard)
           const observed = verify(await prepare(recovery.target, guard, recovery.backendId), recovery.target, recovery.backendId)
           guard()
           if (observed.messageCount !== 0) throw new Rejected('scope-unverified')
@@ -217,9 +227,11 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
           const verified = verify(prepared.info, target)
           if (verified.messageCount !== 0) throw new Rejected('scope-unverified')
           guard()
+          const initial = Object.freeze({ ...target, sessionId: verified.sessionId, sessionPath: path(verified.sessionFile!) })
           draft.modelRecovery = {
-            target: Object.freeze({ ...target, sessionId: verified.sessionId, sessionPath: path(verified.sessionFile!) }),
-            backendId: verified.liveState!.backendId, staged: true, discard: prepared.discard
+            get target() { return prepared.currentTarget?.() ?? initial },
+            backendId: verified.liveState!.backendId, staged: true, discard: prepared.discard,
+            waitForCapabilities: prepared.waitForCapabilities
           }
           return verified
         } catch (error) {
@@ -317,6 +329,11 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       messageFor(true)
       imagesFor(true)
       await trusted(selection, generation)
+      if (recovery?.discard && recovery.waitForCapabilities) {
+        await recovery.waitForCapabilities(assertPreparedCurrent)
+        assertPreparedCurrent()
+        actualTarget = recovery.target
+      }
       // An already adopted session has an active Bridge identity. Capture that
       // original Send path directly; re-preparing it could invoke the idle-only
       // Plan setter or restart a backend during ordinary input.

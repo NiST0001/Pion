@@ -2,7 +2,7 @@
 use super::Workspace;
 use crate::{
     backend_chat::QueueEditRecovery,
-    backend_interactions::{QueueDetail, QueueOperation, WorkspaceAction, WorkspaceRequest, queue_status},
+    backend_interactions::{QueueButtons, QueueDetail, QueueOperation, WorkspaceAction, WorkspaceRequest, queue_status},
     composer_view::MainView,
 };
 use gpui::{App, Entity, Window};
@@ -318,22 +318,16 @@ impl Workspace {
         };
         self.queue_actions.retain_current(send_allowed, target_at);
         let rows = lines.into_iter().flatten().enumerate().map(|(index, line)| {
-            let mut tokens = Vec::new();
-            if let Some(target) = target_at(index) {
-                if send_allowed && let Some(token) = self.queue_actions.project_row(QueueOperation::Send, index, target.clone()) {
-                    actions.push((WorkspaceAction::QueueRow(QueueOperation::Send, token), "发送此条".into()));
-                    tokens.push(token);
-                }
-                if edit_allowed && let Some(token) = self.queue_actions.project_row(QueueOperation::Edit, index, target.clone()) {
-                    actions.push((WorkspaceAction::QueueRow(QueueOperation::Edit, token), "取回编辑".into()));
-                    tokens.push(token);
-                }
-                if let Some(token) = self.queue_actions.project_row(QueueOperation::Remove, index, target) {
-                    actions.push((WorkspaceAction::QueueRow(QueueOperation::Remove, token), format!("移除第 {} 条", index + 1).into()));
-                    tokens.push(token);
-                }
-            }
-            (line.into(), tokens)
+            let buttons = if let Some(target) = target_at(index) {
+                Some(QueueButtons {
+                    send: if send_allowed { self.queue_actions.project_row(QueueOperation::Send, index, target.clone()) } else { None },
+                    edit: if edit_allowed { self.queue_actions.project_row(QueueOperation::Edit, index, target.clone()) } else { None },
+                    remove: self.queue_actions.project_row(QueueOperation::Remove, index, target),
+                })
+            } else {
+                chat.queue_row_is_local(index).then(QueueButtons::default)
+            };
+            (line.into(), buttons)
         }).collect();
 
         let notice = self.queue_error.or_else(|| self.chat.queue_edit_notice()).or_else(|| self.chat.queue_remove_notice());

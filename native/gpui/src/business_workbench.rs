@@ -17,8 +17,11 @@ pub(crate) use crate::p4_sessions::{RewindAction, RewindDisplay};
 
 const PLUGINS: usize = 7;
 const PREFERENCES: usize = 8;
+const BOTS: usize = 9;
+const MEMORY: usize = 10;
+const CREATION: usize = 11;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Destination { General, Session, Appearance, About, Diagnostics, Models, Providers, Subagents, Capabilities, Security, Questions, Notifications, TaskHistory, Verification, Organizer, Archive, Clone, Usage, Plugins }
+pub(crate) enum Destination { General, Session, Appearance, About, Diagnostics, Models, Providers, Subagents, Capabilities, Security, Questions, Notifications, TaskHistory, Verification, Organizer, Archive, Clone, Usage, Plugins, Creation }
 
 impl Destination {
     fn pane(self) -> usize {
@@ -26,17 +29,17 @@ impl Destination {
             Self::Models | Self::Providers | Self::Subagents => 0,
             Self::Capabilities | Self::Security | Self::Questions | Self::Notifications => 1,
             Self::General | Self::Session | Self::Appearance | Self::About | Self::Diagnostics => PREFERENCES,
-            Self::TaskHistory => 2, Self::Verification => 4,
+            Self::TaskHistory => 2, Self::Verification => 4, Self::Creation => CREATION,
             Self::Organizer | Self::Archive | Self::Clone => 5, Self::Usage => 6, Self::Plugins => PLUGINS,
         }
     }
 }
-const DOMAINS: [&str; 9] = ["models", "capabilities", "tasks", "git", VERIFICATION_DOMAIN, "sessions", "usage", "plugins", "preferences"];
+const DOMAINS: [&str; 12] = ["models", "capabilities", "tasks", "git", VERIFICATION_DOMAIN, "sessions", "usage", "plugins", "preferences", "bots", "bots", "creation"];
 /// Global operations keep their wire identity independent of the selected conversation.
 pub(crate) fn global_request(request: &BusinessRequest) -> bool {
     match request.params["domain"].as_str() {
         Some("models") => request.params["target"].is_null(),
-        Some("usage" | "plugins" | "notifications") => true,
+        Some("usage" | "plugins" | "notifications" | "bots" | "creation") => true,
         Some("capabilities") => matches!(request.params["operation"].as_str(), Some("question.get" | "question.set"))
             || (matches!(request.params["operation"].as_str(), Some("snapshot" | "update")) && request.params["target"].is_null()),
         Some("preferences") => matches!(request.params["operation"].as_str(), Some("read" | "theme.set" | "display.set" | "about" | "about.page" | "diagnostics.read")),
@@ -45,7 +48,9 @@ pub(crate) fn global_request(request: &BusinessRequest) -> bool {
 }
 pub(crate) fn settings_read(request: &BusinessRequest) -> bool {
     matches!((request.params["domain"].as_str(), request.params["operation"].as_str()),
-        (Some("models"), Some("snapshot" | "pageSnapshot" | "authState"))
+        (Some("creation"), Some("settings"))
+        | (Some("bots"), Some("list" | "banks" | "read" | "memory" | "detail"))
+        | (Some("models"), Some("snapshot" | "pageSnapshot" | "authState"))
         | (Some("preferences"), Some("read" | "session.read" | "about" | "about.page" | "diagnostics.read"))
         | (Some("capabilities"), Some("snapshot" | "policy.get" | "trust.get" | "question.get" | "mode.get"))
         | (Some("notifications"), Some("settings"))
@@ -183,6 +188,11 @@ pub struct BusinessWorkbench {
     dock_git: Option<(bool, bool)>,
     dock_tasks: bool,
     dock_usage: bool,
+    dock_bots: [bool; 2],
+    pub(crate) bots: Entity<crate::bots::BotPanel>,
+    pub(crate) memory: Entity<crate::bots::BotPanel>,
+    pub(crate) creation: Entity<crate::creation::CreationPanel>,
+    creation_scope: BusinessScope,
     plugins: Entity<PluginsPanel>,
     preferences: Entity<PreferencesPanel>,
     input_enabled: bool,
@@ -193,6 +203,7 @@ pub struct BusinessWorkbench {
     task_return_to_live: bool,
 }
 impl EventEmitter<BusinessRequest> for BusinessWorkbench {}
+impl EventEmitter<crate::bots::BotOpen> for BusinessWorkbench {}
 impl EventEmitter<PreferencesEvent> for BusinessWorkbench {}
 impl EventEmitter<ModeChanged> for BusinessWorkbench {}
 impl EventEmitter<ChildSurfaceEvent> for BusinessWorkbench {}
@@ -211,6 +222,9 @@ macro_rules! each {
         $this.sessions.update($cx, |$view, $inner| $body);
         $this.usage.update($cx, |$view, $inner| $body);
         $this.plugins.update($cx, |$view, $inner| $body);
+        $this.bots.update($cx, |$view, $inner| $body);
+        $this.memory.update($cx, |$view, $inner| $body);
+        $this.creation.update($cx, |$view, $inner| $body);
         $this.preferences.update($cx, |$view, $inner| $body);
     }};
 }
@@ -229,15 +243,21 @@ impl BusinessWorkbench {
         let sessions_scroll = sessions.read(cx).scroll.clone();
         let usage = cx.new(|cx| UsagePanel::new(tickets.clone(), window, cx));
         let plugins = cx.new(|cx| PluginsPanel::new(tickets.clone(), window, cx));
+        let bots = cx.new(|_| crate::bots::BotPanel::new(tickets.clone(), false));
+        let memory = cx.new(|_| crate::bots::BotPanel::new(tickets.clone(), true));
+        let creation = cx.new(|_| crate::creation::CreationPanel::new(tickets.clone()));
         let preferences = cx.new(|cx| PreferencesPanel::new(tickets, NativePalette::default(), window, cx));
         macro_rules! subscribe { ($pane:ident, $index:expr) => { cx.subscribe(&$pane, |this, _, request: &BusinessRequest, cx| {
             if this.pending.contains_key(&request.ticket) { return; }
-            this.pending.insert(request.ticket, (this.scope.epoch, $index));
+            let epoch = if $index == CREATION { this.creation_scope.epoch } else { this.scope.epoch };
+            this.pending.insert(request.ticket, (epoch, $index));
             if this.accepts(request, cx) { cx.emit(request.clone()); }
             else { this.rejected(request.ticket, cx); } // Retired before reaching Root: never submitted.
         }) }; }
         let subscriptions = vec![subscribe!(models, 0), subscribe!(capabilities, 1), subscribe!(tasks, 2), subscribe!(git, 3),
             subscribe!(verification, 4), subscribe!(sessions, 5), subscribe!(usage, 6), subscribe!(plugins, PLUGINS), subscribe!(preferences, PREFERENCES),
+            subscribe!(bots, BOTS), subscribe!(memory, MEMORY), subscribe!(creation, CREATION),
+            cx.subscribe(&bots, |_, _, event: &crate::bots::BotOpen, cx| cx.emit(event.clone())),
             cx.subscribe(&preferences, |this, _, event: &PreferencesEvent, cx| {
                 // Confirmed display writes are already filtered by the pane's receipt
                 // scope. A queued confirmation still applies after category navigation.
@@ -283,13 +303,20 @@ impl BusinessWorkbench {
             })];
         Self { models, capabilities, tasks, git, verification, sessions, usage, plugins, preferences, input_enabled: true, refresh_pending: false, auth, destination: None, navigation_revision: 0,
             scope: BusinessScope { target: None, epoch: 0, selection: 0, active: false },
+            creation, creation_scope: BusinessScope { target: None, epoch: 0, selection: 1, active: false },
             palette: NativePalette::default(), pending: BTreeMap::new(), _subscriptions: subscriptions,
-            switch_subscribed: false, dock_git: None, dock_tasks: false, dock_usage: false,
+            switch_subscribed: false, dock_git: None, dock_tasks: false, dock_usage: false, dock_bots: [false; 2], bots, memory,
             focus: cx.focus_handle(),
             focus_after_navigation: false, topbar_inset: px(0.), sessions_scroll, task_return_to_live: false }
     }
     pub(crate) fn tasks(&self) -> Entity<RustTasksPanel> { self.tasks.clone() }
     pub(crate) fn usage(&self) -> Entity<UsagePanel> { self.usage.clone() }
+    pub(crate) fn set_bot_panes(&mut self, bots: [bool; 2], cx: &mut Context<Self>) {
+        if self.dock_bots == bots { return; }
+        self.dock_bots = bots;
+        self.sync(cx);
+        cx.notify();
+    }
     pub(crate) fn set_dock(&mut self, dock: Option<(bool, bool)>, tasks: bool, usage: bool, cx: &mut Context<Self>) {
         if self.dock_git == dock && self.dock_tasks == tasks && self.dock_usage == usage { return; }
         if self.dock_git != dock {
@@ -306,6 +333,14 @@ impl BusinessWorkbench {
         self.preferences.update(cx, |pane, cx| pane.set_appearance_extra(editors, cx));
     }
     pub fn scope(&self) -> &BusinessScope { &self.scope }
+    // The module switch belongs to the connection, independent of Chat and Dock visibility.
+    pub(crate) fn creation_scope(&self) -> &BusinessScope { &self.creation_scope }
+    pub(crate) fn set_creation_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
+        if self.creation_scope == scope { return; }
+        self.creation_scope = scope.clone();
+        self.creation.update(cx, |pane, cx| pane.set_scope(scope, cx));
+        cx.notify();
+    }
     pub fn navigation_revision(&self) -> u64 { self.navigation_revision }
     pub(crate) fn rewind_page(&self) -> bool { self.destination == Some(Destination::Organizer) && self.scope.active }
     pub(crate) fn set_rewind_display(&mut self, display: Option<RewindDisplay>, cx: &mut Context<Self>) {
@@ -317,6 +352,7 @@ impl BusinessWorkbench {
         self.navigation_revision = self.navigation_revision.saturating_add(1);
         self.inset_destination(self.destination, px(0.), cx);
         self.destination = destination;
+        self.sync_creation_input(cx);
         self.inset_destination(destination, self.topbar_inset, cx);
         self.sync(cx);
         self.refresh_after_activation(cx);
@@ -324,8 +360,8 @@ impl BusinessWorkbench {
     }
 
     fn refresh_after_activation(&mut self, cx: &mut Context<Self>) {
-        // These panes already read once when their presentation scope opens.
-        if matches!(self.destination, Some(Destination::Plugins | Destination::Usage)) {
+        // Plugins/Usage read on activation; Creation reads on explicit navigation.
+        if matches!(self.destination, Some(Destination::Plugins | Destination::Usage | Destination::Creation)) {
             self.refresh_pending = false;
         } else { self.refresh_current(cx); }
     }
@@ -357,6 +393,7 @@ impl BusinessWorkbench {
             }
             Some(Destination::Plugins) => self.plugins.update(cx, |pane, cx| pane.refresh(cx)),
             Some(Destination::Usage) => self.usage.update(cx, |pane, cx| pane.refresh(cx)),
+            Some(Destination::Creation) => self.creation.update(cx, |pane, cx| pane.refresh(cx)),
             _ => {},
         }
     }
@@ -366,7 +403,15 @@ impl BusinessWorkbench {
         if self.input_enabled == enabled { return; }
         self.input_enabled = enabled;
         self.plugins.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
+        self.bots.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
+        self.memory.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
+        self.sync_creation_input(cx);
         cx.notify();
+    }
+
+    fn sync_creation_input(&self, cx: &mut Context<Self>) {
+        let enabled = self.input_enabled && self.destination == Some(Destination::Creation);
+        self.creation.update(cx, |pane, cx| pane.set_input_enabled(enabled, cx));
     }
 
     /// Pass the overlay height for Settings, or zero when the topbar reserves its own space.
@@ -385,7 +430,7 @@ impl BusinessWorkbench {
             Some(Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics) =>
                 self.preferences.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
             // Context pages and Composer's Clone drawer are not Settings destinations.
-            Some(Destination::TaskHistory | Destination::Verification | Destination::Organizer | Destination::Archive | Destination::Clone) | None => {}
+            Some(Destination::TaskHistory | Destination::Verification | Destination::Organizer | Destination::Archive | Destination::Clone | Destination::Creation) | None => {}
         }
     }
 
@@ -500,6 +545,7 @@ impl BusinessWorkbench {
                 self.preferences.update(cx, |pane, cx| pane.settings_composing(window, cx)),
             Some(Destination::Questions) => self.capabilities.update(cx, |pane, cx| pane.settings_composing(window, cx)),
             Some(Destination::Plugins) => self.plugins.update(cx, |pane, cx| pane.settings_composing(window, cx)),
+            Some(Destination::Creation) => self.creation.update(cx, |pane, cx| pane.settings_composing(window, cx)),
             Some(Destination::Archive) => self.sessions.update(cx, |pane, cx| pane.archive_composing(window, cx)),
             _ => false,
         }
@@ -552,6 +598,11 @@ impl BusinessWorkbench {
         let dock = self.dock_tasks && self.destination != Some(Destination::TaskHistory);
         tasks.active &= if dock { tasks.target.is_some() } else { self.destination == Some(Destination::TaskHistory) };
         self.tasks.update(cx, |pane, cx| pane.set_presentation(tasks, dock, cx));
+        for (view, visible) in [&self.bots, &self.memory].into_iter().zip(self.dock_bots) {
+            let mut scope = models_settings_scope(&self.scope);
+            scope.active &= visible;
+            view.update(cx, |pane, cx| pane.set_scope(scope, cx));
+        }
         scope!(git, 3);
         scope!(verification, 4); scope!(sessions, 5); scope!(plugins, PLUGINS);
         let mut usage = self.scope.clone();
@@ -570,6 +621,14 @@ impl BusinessWorkbench {
         if let Some((review, tree)) = self.dock_git.filter(|_| request.params["domain"] == "git") {
             return (if crate::p4_git::history_request(request) { tree } else { review })
                 && request_matches(&self.scope, 3, request) && self.git.read(cx).can_dispatch(request);
+        }
+        if request.params["domain"] == "creation" {
+            return (settings_read(request) || self.destination == Some(Destination::Creation))
+                && request_matches(&self.creation_scope, CREATION, request) && self.creation.read(cx).can_dispatch(request);
+        }
+        if request.params["domain"] == "bots" {
+            return request_matches(&self.scope, BOTS, request) &&
+                (self.bots.read(cx).can_dispatch(request) || self.memory.read(cx).can_dispatch(request));
         }
         if self.dock_usage && request.params["domain"] == "usage" {
             return settings_read(request) && request_matches(&self.scope, 6, request) && self.usage.read(cx).can_dispatch(request);
@@ -600,7 +659,8 @@ impl BusinessWorkbench {
         macro_rules! receive { ($pane:ident) => { self.$pane.update(cx, |pane, cx| { pane.receive(response, cx); }) }; }
         match tab { 0 => receive!(models), 1 => receive!(capabilities), 2 => receive!(tasks), 3 => receive!(git),
             4 => receive!(verification), 5 => receive!(sessions), 6 => receive!(usage),
-            PLUGINS => receive!(plugins), PREFERENCES => receive!(preferences), _ => {} };
+            PLUGINS => receive!(plugins), PREFERENCES => receive!(preferences),
+            BOTS => receive!(bots), MEMORY => receive!(memory), CREATION => receive!(creation), _ => {} };
         cx.notify();
     }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
@@ -608,7 +668,8 @@ impl BusinessWorkbench {
         macro_rules! rejected { ($pane:ident) => { self.$pane.update(cx, |pane, cx| { pane.rejected(ticket, cx); }) }; }
         match tab { 0 => rejected!(models), 1 => rejected!(capabilities), 2 => rejected!(tasks), 3 => rejected!(git),
             4 => rejected!(verification), 5 => rejected!(sessions), 6 => rejected!(usage),
-            PLUGINS => rejected!(plugins), PREFERENCES => rejected!(preferences), _ => {} };
+            PLUGINS => rejected!(plugins), PREFERENCES => rejected!(preferences),
+            BOTS => rejected!(bots), MEMORY => rejected!(memory), CREATION => rejected!(creation), _ => {} };
         cx.notify();
     }
     pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) {
@@ -622,6 +683,12 @@ impl BusinessWorkbench {
         self.usage.update(cx, |p, cx| p.closed(epoch, cx));
         self.plugins.update(cx, |p, cx| p.closed(epoch, cx));
         self.preferences.update(cx, |p, cx| p.owner_closed(epoch, cx));
+        self.bots.update(cx, |p, cx| p.owner_closed(epoch, cx));
+        self.memory.update(cx, |p, cx| p.owner_closed(epoch, cx));
+        self.creation.update(cx, |p, cx| p.owner_closed(epoch, cx));
+        if self.creation_scope.epoch == epoch && self.creation_scope.active {
+            self.set_creation_scope(BusinessScope { active: false, ..self.creation_scope.clone() }, cx);
+        }
         if self.scope.epoch == epoch && self.scope.active {
             self.set_scope(BusinessScope { active: false, ..self.scope.clone() }, cx);
         }
@@ -658,6 +725,7 @@ impl Render for BusinessWorkbench {
                 .p_3().child(self.sessions.clone()).into_any_element(),
             Destination::Usage => self.usage.clone().into_any_element(),
             Destination::Plugins => self.plugins.clone().into_any_element(),
+            Destination::Creation => self.creation.clone().into_any_element(),
         };
         root
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {

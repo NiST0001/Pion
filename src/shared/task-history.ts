@@ -1,11 +1,12 @@
+import { ONEIRON_TOOLS } from './capabilities'
 import { isTaskStatus, type SessionTask, type SessionTaskRun } from './types'
 
-export const PION_TASK_TOOL_NAME = 'pion_task'
+export const TASK_TOOL_NAMES = [ONEIRON_TOOLS.task, 'pion_task'] as const
 export const PION_TASK_STATE_TYPE = 'pion-task-state'
 export const LEGACY_TASK_TOOL_NAME = 'todo'
 
 export function isTaskToolName(name: unknown): name is string {
-  return name === PION_TASK_TOOL_NAME || name === LEGACY_TASK_TOOL_NAME
+  return name === LEGACY_TASK_TOOL_NAME || TASK_TOOL_NAMES.some(tool => tool === name)
 }
 
 export type SessionTaskHistoryEvent =
@@ -31,7 +32,7 @@ export function hasIncompleteTasks(tasks: readonly { status?: unknown }[] | null
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/** Validate native Pion snapshots and legacy rpiv-todo snapshots. */
+/** Validate native Oneiron snapshots and legacy rpiv-todo snapshots. */
 export function normalizeSessionTasks(raw: unknown): SessionTask[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const tasks: SessionTask[] = []
@@ -83,7 +84,7 @@ export function taskSnapshotFromEntry(entry: unknown): SessionTask[] | undefined
   if (record.type !== 'custom' || record.customType !== PION_TASK_STATE_TYPE) return undefined
   const data = record.data
   if (!data || typeof data !== 'object' || (data as Record<string, unknown>).native !== 'pion') return undefined
-  return taskSnapshotFromResult(PION_TASK_TOOL_NAME, { details: data })
+  return taskSnapshotFromResult(ONEIRON_TOOLS.task, { details: data })
 }
 
 /** Metadata is optional; malformed metadata never turns valid tasks into clear. */
@@ -92,8 +93,8 @@ export function taskHistorySnapshotFromResult(toolName: unknown, result: unknown
   if (tasks === undefined) return undefined
   const details = (result as { details: Record<string, unknown> }).details
   const fallback = { tasks }
-  // Legacy tools do not establish native plan identity, even if extra fields exist.
-  if (toolName !== PION_TASK_TOOL_NAME) return fallback
+  // Legacy todo results do not establish native plan identity, even if extra fields exist.
+  if (toolName === LEGACY_TASK_TOOL_NAME) return fallback
   if (details.planId !== undefined && (typeof details.planId !== 'string' || !UUID_PATTERN.test(details.planId))) return fallback
   if (details.planStart !== undefined && typeof details.planStart !== 'boolean') return fallback
   if (details.completed !== undefined && typeof details.completed !== 'boolean') return fallback
@@ -107,7 +108,7 @@ export function taskHistorySnapshotFromEntry(entry: unknown): SessionTaskHistory
   if (record.type !== 'custom' || record.customType !== PION_TASK_STATE_TYPE) return undefined
   const data = record.data
   if (!data || typeof data !== 'object' || (data as Record<string, unknown>).native !== 'pion') return undefined
-  return taskHistorySnapshotFromResult(PION_TASK_TOOL_NAME, { details: data })
+  return taskHistorySnapshotFromResult(ONEIRON_TOOLS.task, { details: data })
 }
 
 function taskKey(task: SessionTask): string {

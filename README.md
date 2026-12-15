@@ -8,23 +8,26 @@
 
 ```bash
 ./dev.sh       # 构建并启动 GPUI 开发版；也可用 npm run dev 或 npm start
-npm run build  # 仅构建 Rust 开发目标及 Node 服务，不启动窗口
+npm run build  # 构建 GPUI release 和 Node 服务，不启动窗口
 npm run install:local  # 将当前版本安装为本机默认的 pion 和 Oneiron 菜单入口
 ```
 
-默认启动仍需要 Node、Pi SDK 和业务 sidecar，沿用本机原有配置与 Pi agent 根。现有会话、设置、凭据和包配置留在原处，无需导入。产品统一名为 Oneiron；旧数据路径、`PION_*` 环境变量、工具接口、可执行命令及内部 ID 保持兼容。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。
+默认启动仍需要 Node、Pi SDK 和业务 sidecar，沿用本机原有配置与 Pi agent 根。现有会话、设置、凭据和包配置留在原处，无需导入。内置工具使用 `oneiron_*` 名称（如 `oneiron_task`）。旧会话和工具开关可继续使用；数据路径、`PION_*` 环境变量和 `pion` 启动命令保持原样。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。
 
 本机安装前请先退出 Oneiron。也可运行 `bash scripts/install-local.sh`。安装沿用 `package.json` 版本号，同版可重装；升级直接替换旧版，**不留程序备份**。运行 `~/.local/bin/pion --version` 查看版本。详见[本机安装](docs/development.md#本机安装linux-wayland)。
 
 ## 使用
 
 - 在侧栏选择项目和会话；提供商与模型在「设置」配置。会话状态栏也可打开模型与思考等级选择器。
+- 顶栏「创作」可建独立工程、整理实体和图片、剪辑多轨音视频。默认含创作，可在「设置 → 创作」关闭或[选装基础版](docs/native/creation-build.md)。跟着[三镜六帧示例](docs/native/creation-quickstart.md)用自己的图片做一部 15 秒短片，本地剪辑和导出无需生成服务。
+- 顶栏「智能体」可创建普通或心智智能体，右键展开「记忆」。首次使用请先准备 [PostgreSQL 和记忆运行包](docs/bots.md#运行条件)。
 - 新会话首轮正常结束后，Oneiron 会用当前模型额外请求一次，生成并保存标题，可能产生费用。手动命名优先；生成失败时保留首条消息预览。
 - **Enter** 发送（运行中沿原引导语义），**Tab** 排队，**Shift+Enter** 换行。支持图片、文件和 `@` 引用；历史跳转条用于定位，回底按钮用于恢复跟随。
 - 输入 `/` 查看命令。普通子代理、任务历史和 `/verify` 保留；独立 `/agents` 工作流已退役，旧数据原地保留。
 - 内置 [Noto Color Emoji](native/gpui/fonts/OFL.txt)（OFL-1.1）。在「设置 → 外观 → 页面字体 → Emoji 字体」填写字体名或本机文件绝对路径，留空应用恢复内置字体。
 - 开场时点击或按 Esc 即可跳过。在「设置 → 外观 → 启动动画」分别选择聚拢、驻留、消散的方向和速度，点「组合预览」查看全程，再点「保存开场」。也可关闭「启动时播放」。
 - 在「设置 → 外观 → 背景」点击预览卡片即可切换并保存。默认是黎明海面，另有[四款像素动态背景](native/raytrace/src/landscape/)和本机 SVG。首次使用 SVG 时，填写本机文件绝对路径并按回车。
+- 「统计」显示本轮和已保留运行的累计用时。AI 消息左侧默认橙色光条，用户消息右侧默认淡蓝色。按 F12，在「调整对象」选择对应光条，在「渲染」中调色和亮度，亮度设为 0 可单独关闭。
 - 终端依赖可用的 Node ABI `node-pty`。主题、场景、玻璃与渲染选项位于「设置 → 外观」，F12 可直达画面参数。
 
 ## 文档

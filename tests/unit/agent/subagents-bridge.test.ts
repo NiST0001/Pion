@@ -83,7 +83,7 @@ it('archives nested task commits in their user turn without inventing duplicate 
   const branch = [
     { type: 'message', id: 'user', timestamp: '2026-01-01', message: { role: 'user', content: 'Make a plan' } },
     { type: 'custom', id: 'commit', customType: 'pion-task-state', data: { native: 'pion', tasks: [task], nextId: 2 } },
-    { type: 'message', id: 'legacy-result', message: { role: 'toolResult', toolName: 'pion_task', details: { tasks: [task] } } }
+    { type: 'message', id: 'legacy-result', message: { role: 'toolResult', toolName: 'oneiron_task', details: { tasks: [task] } } }
   ]
   const { bridge } = taskHistoryFixture(branch)
   const history = await bridge.getSessionTaskHistory('/project/session.jsonl')
@@ -97,7 +97,7 @@ it('archives explicit goal identities across turns alongside legacy plans, using
   const task = (subject: string, status: string, id = 1) => ({ id, subject, status })
   const user = (id: string, content: string) => ({ type: 'message', id, timestamp: '2026-01-01', message: { role: 'user', content } })
   const commit = (id: string, details: Record<string, unknown>) => ({ type: 'custom', id, customType: 'pion-task-state', data: { native: 'pion', ...details } })
-  const tool = (id: string, details: Record<string, unknown>, toolName = 'pion_task') => ({
+  const tool = (id: string, details: Record<string, unknown>, toolName = 'oneiron_task') => ({
     type: 'message', id, message: { role: 'toolResult', toolName, details }
   })
   const first = { planId: planA, planStart: true, completed: false, tasks: [task('First goal', 'pending')], nextId: 2 }
@@ -141,8 +141,8 @@ it('uses the same task snapshot validation for custom and final tool messages', 
     { type: 'custom', customType: 'pion-task-state', data: {
       native: 'pion', planId: 'invalid', completed: 'false', tasks: [{ id: 1, subject: 'Keep', status: 'pending' }]
     } },
-    { type: 'message', message: { role: 'toolResult', toolName: 'pion_task', isError: true, details: { tasks: [] } } },
-    { type: 'message', message: { role: 'toolResult', toolName: 'pion_task', details: {
+    { type: 'message', message: { role: 'toolResult', toolName: 'oneiron_task', isError: true, details: { tasks: [] } } },
+    { type: 'message', message: { role: 'toolResult', toolName: 'oneiron_task', details: {
       tasks: [{ id: 1, subject: 'Keep', status: 'completed' }], nextId: 1
     } } },
     { type: 'message', message: { role: 'toolResult', toolName: 'todo', details: {
@@ -180,7 +180,7 @@ it('mirrors direct command state events into their own backend', () => {
 it('adds child billing only once without changing parent context usage', () => {
   const h = billingHarness()
   const { run, bridge, backend } = h
-  const event = { toolCallId: 'batch', toolName: 'pion_subagents', isError: false,
+  const event = { toolCallId: 'batch', toolName: 'oneiron_subagents', isError: false,
     result: { usage: { input: 4, output: 8, cacheRead: 0, cacheWrite: 0, totalTokens: 12, cost: { total: .2 } } } }
   bridge.trackBackendEvent(backend, event, 'tool_execution_start')
   bridge.trackBackendEvent(backend, event, 'tool_execution_end')
@@ -267,7 +267,7 @@ describe('completed native receipt recycling', () => {
     h.emit('tool_execution_end', { toolCallId: 'paid-0', toolName: 'codemode', result: { usage: nativeUsage } })
     expect(next.usage.total).toBe(0)
     expect(next.tools).toEqual([])
-    h.emit('tool_execution_start', { toolCallId: 'fresh-batch', toolName: 'pion_subagents' })
+    h.emit('tool_execution_start', { toolCallId: 'fresh-batch', toolName: 'oneiron_subagents' })
     const source = AgentBridge.prototype as unknown as { getSubagentSourceReceipt(backend: BackendRecord, id: string): unknown }
     expect(source.getSubagentSourceReceipt.call(h.bridge, h.backend, 'fresh-batch')).toBe(h.backend.nativeToolReceipts!.get('fresh-batch'))
     expect(h.backend.nativeToolReceipts!.has('fresh-batch')).toBe(true)
@@ -278,14 +278,14 @@ describe('completed native receipt recycling', () => {
     const root = { toolCallId: 'root', toolName: 'codemode' }
     h.emit('tool_execution_start', root)
     for (let i = 0; i < 800; i++) {
-      const child = { toolCallId: `child-${i}`, toolName: 'pion_subagents', parentToolCallId: 'root' }
+      const child = { toolCallId: `child-${i}`, toolName: 'oneiron_subagents', parentToolCallId: 'root' }
       h.emit('tool_execution_start', child)
       h.emit('tool_execution_end', { ...child, result: { usage: nativeUsage } })
     }
     expect(h.run.usage.total).toBe(800 * 15)
     expect(h.backend.nativeToolReceipts!.get('root')?.state).toBe('running')
     expect(h.backend.nativeToolReceipts!.size).toBeLessThan(512)
-    const replay = { toolCallId: 'child-0', toolName: 'pion_subagents', parentToolCallId: 'root' }
+    const replay = { toolCallId: 'child-0', toolName: 'oneiron_subagents', parentToolCallId: 'root' }
     h.emit('tool_execution_start', replay)
     h.emit('tool_execution_end', { ...replay, result: { usage: nativeUsage } })
     h.emit('tool_execution_end', { ...root, result: { usage: nativeUsage } })
@@ -303,7 +303,7 @@ describe('completed native receipt recycling', () => {
     vi.mocked(h.archive.remember).mockImplementation(() => { throw new Error('index unavailable') })
     const log = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
-      const root = { toolCallId: 'new', toolName: 'pion_subagents' }
+      const root = { toolCallId: 'new', toolName: 'oneiron_subagents' }
       h.emit('tool_execution_start', root)
       expect([...h.backend.nativeToolReceipts!]).toEqual([...original, ['new', expect.objectContaining({ state: 'running' })]])
       for (let i = 0; i < 2; i++) {
@@ -334,7 +334,7 @@ describe('completed native receipt recycling', () => {
 })
 
 describe('native root tool billing', () => {
-  it.each(['codemode', 'pion_subagents'])('keeps charged %s failure usage, context and duplicate final timing', (toolName) => {
+  it.each(['codemode', 'oneiron_subagents'])('keeps charged %s failure usage, context and duplicate final timing', (toolName) => {
     const h = billingHarness()
     const context = { tokens: h.run.contextTokens, pressure: h.run.contextPressure,
       pending: h.run.contextUsagePending, live: h.run.liveUsage }
@@ -359,7 +359,7 @@ describe('native root tool billing', () => {
   it('adds independent nested child and root model usage once without forwarding nested rows', () => {
     const h = billingHarness()
     h.emit('tool_execution_start', { toolCallId: 'root', toolName: 'codemode', parentToolCallId: '' })
-    for (const toolName of ['models.classify', 'models.generateImages', 'pion_subagents', 'read']) {
+    for (const toolName of ['models.classify', 'models.generateImages', 'oneiron_subagents', 'read']) {
       const nested = { toolCallId: `root/${toolName}`, parentToolCallId: 'root', toolName }
       h.emit('tool_execution_start', nested)
       h.emit('tool_execution_end', { ...nested, isError: false, result: { usage: nativeUsage } })
@@ -388,11 +388,11 @@ describe('native root tool billing', () => {
       { parentToolCallId: 'root' },
       { toolCallId: '', parentToolCallId: 'root' }
     ]) {
-      h.emit('tool_execution_start', { ...fields, toolName: 'pion_subagents' })
-      h.emit('tool_execution_end', { ...fields, toolName: 'pion_subagents', result: { usage: nativeUsage } })
+      h.emit('tool_execution_start', { ...fields, toolName: 'oneiron_subagents' })
+      h.emit('tool_execution_end', { ...fields, toolName: 'oneiron_subagents', result: { usage: nativeUsage } })
     }
     h.emit('tool_execution_end', { toolCallId: 'end-only', parentToolCallId: 'root',
-      toolName: 'pion_subagents', result: { usage: nativeUsage } })
+      toolName: 'oneiron_subagents', result: { usage: nativeUsage } })
     expect(h.run.usage.total).toBe(0)
     expect(h.backend.nativeToolReceipts?.size).toBe(1)
     expect(h.run.tools).toHaveLength(1)
@@ -402,7 +402,7 @@ describe('native root tool billing', () => {
     const h = billingHarness()
     h.emit('tool_execution_start', { toolCallId: 'root', toolName: 'codemode' })
     h.emit('tool_execution_start', { toolCallId: 'middle', toolName: 'read', parentToolCallId: 'root' })
-    const child = { toolCallId: 'child', toolName: 'pion_subagents', parentToolCallId: 'middle' }
+    const child = { toolCallId: 'child', toolName: 'oneiron_subagents', parentToolCallId: 'middle' }
     h.emit('tool_execution_start', child)
     h.emit('tool_execution_end', { toolCallId: 'root', toolName: 'codemode', isError: true })
     const next = { ...h.run, tools: [], usage: { ...h.run.usage } }
@@ -429,7 +429,7 @@ describe('native root tool billing', () => {
   it.each(['replaced', 'unmatched-source', 'removed-source'])('drops nested receipts for %s backends/runs', (reason) => {
     const h = billingHarness()
     h.emit('tool_execution_start', { toolCallId: 'root', toolName: 'codemode' })
-    const child = { toolCallId: 'child', toolName: 'pion_subagents', parentToolCallId: 'root' }
+    const child = { toolCallId: 'child', toolName: 'oneiron_subagents', parentToolCallId: 'root' }
     h.emit('tool_execution_start', child)
     if (reason === 'replaced') h.pool.set(h.backend.key, { ...h.backend, usageBackendId: 'replacement' })
     if (reason === 'unmatched-source') h.run.usageBackendId = 'prior-backend'
@@ -445,13 +445,13 @@ describe('native root tool billing', () => {
     const h = billingHarness()
     h.emit('tool_execution_start', { toolCallId: 'root', toolName: 'codemode' })
     for (let index = 0; index < 520; index++) {
-      const child = { toolCallId: `child-${index}`, parentToolCallId: 'root', toolName: 'pion_subagents' }
+      const child = { toolCallId: `child-${index}`, parentToolCallId: 'root', toolName: 'oneiron_subagents' }
       h.emit('tool_execution_start', child)
       h.emit('tool_execution_end', { ...child, result: { usage: nativeUsage } })
     }
     expect(h.backend.nativeToolReceipts?.size).toBe(521)
     expect(h.run.usage.total).toBe(520 * 15)
-    const replay = { toolCallId: 'child-0', parentToolCallId: 'root', toolName: 'pion_subagents' }
+    const replay = { toolCallId: 'child-0', parentToolCallId: 'root', toolName: 'oneiron_subagents' }
     h.emit('tool_execution_start', replay)
     h.emit('tool_execution_end', { ...replay, result: { usage: nativeUsage } })
     expect(h.run.usage.total).toBe(520 * 15)
@@ -468,7 +468,7 @@ describe('native root tool billing', () => {
     expect(h.run.tools).toHaveLength(91)
   })
 
-  it.each(['codemode', 'pion_subagents'])('fails closed for %s end-only roots even with a final timing row', (toolName) => {
+  it.each(['codemode', 'oneiron_subagents'])('fails closed for %s end-only roots even with a final timing row', (toolName) => {
     const h = billingHarness()
     h.run.tools.push({ toolCallId: 'unproven', name: toolName, state: 'completed', startedAt: 1, endedAt: 2 })
     h.emit('tool_execution_end', { toolCallId: 'unproven', toolName, result: { usage: nativeUsage } })
@@ -491,7 +491,7 @@ describe('native root tool billing', () => {
     expect(h.backend.nativeToolReceipts?.get(root.toolCallId)?.usageConsumed).toBe(true)
   })
 
-  it.each(['codemode', 'pion_subagents'])('bills %s past both former limits once and rejects cross-run replay', (toolName) => {
+  it.each(['codemode', 'oneiron_subagents'])('bills %s past both former limits once and rejects cross-run replay', (toolName) => {
     const h = billingHarness()
     for (let index = 0; index < 512; index++) {
       const root = { toolCallId: `captured-${index}`, toolName: 'read' }
@@ -537,7 +537,7 @@ describe('native root tool billing', () => {
     if (scenario === 'pruned') h.runs.delete('run')
     if (scenario === 'wrong-source') h.run.usageBackendId = 'different'
     if (scenario === 'wrong-backend') h.backend.usageBackendId = 'different'
-    const end = { ...root, toolName: scenario === 'wrong-name' ? 'pion_subagents' : root.toolName,
+    const end = { ...root, toolName: scenario === 'wrong-name' ? 'oneiron_subagents' : root.toolName,
       isError: true, result: { usage: nativeUsage } }
     h.emit('tool_execution_end', end)
     h.emit('tool_execution_end', end)

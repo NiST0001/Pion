@@ -27,7 +27,7 @@ async function fixture() {
 
 describe('native generated image private retention', () => {
   it('rejects arbitrary tool/text/path objects as builtin source receipts', () => {
-    expect(claimBuiltinGeneratedImage({ toolName: 'pion_generate_image', path: 'images/output.png' })).toBeUndefined()
+    expect(claimBuiltinGeneratedImage({ toolName: 'oneiron_generate_image', path: 'images/output.png' })).toBeUndefined()
     expect(claimBuiltinGeneratedImage({ toolName: 'pion_computer_use_observe' })).toBeUndefined()
   })
   it('consumes once, projects opaque metadata and caches only independent derived PNG', async () => {

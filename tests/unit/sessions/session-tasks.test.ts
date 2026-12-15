@@ -13,18 +13,18 @@ function entry(id: string, parentId: string | null, message: Record<string, unkn
 
 it('rejects malformed or failed tool results without clearing a saved task snapshot', () => {
   for (const value of [{}, { details: { tasks: null } }, { details: { tasks: [{}] } }, { ...result, isError: true }]) {
-    expect(taskSnapshotFromResult('pion_task', value)).toBeUndefined()
+    expect(taskSnapshotFromResult('oneiron_task', value)).toBeUndefined()
   }
   expect(taskSnapshotFromResult('bash', result)).toBeUndefined()
   expect(taskSnapshotFromResult('todo', result)).toEqual(tasks)
-  expect(taskSnapshotFromResult('pion_task', { details: { tasks: [] } })).toEqual([])
+  expect(taskSnapshotFromResult('oneiron_task', { details: { tasks: [] } })).toEqual([])
 })
 
 it('reads tasks from the selected ancestry, including before a compaction/window boundary', () => {
   const entries = [
     entry('root', null, { role: 'user' }),
-    entry('task', 'root', { role: 'toolResult', toolName: 'pion_task', ...result }),
-    entry('other', 'root', { role: 'toolResult', toolName: 'pion_task', details: { tasks: [] } }),
+    entry('task', 'root', { role: 'toolResult', toolName: 'oneiron_task', ...result }),
+    entry('other', 'root', { role: 'toolResult', toolName: 'oneiron_task', details: { tasks: [] } }),
     { id: 'compact', parentId: 'task', type: 'compaction', timestamp: '' } as SessionEntry,
     entry('tail', 'compact', { role: 'assistant', content: [] })
   ]
@@ -54,7 +54,7 @@ it('reads custom and legacy snapshots by selected ancestry, not physical file ta
 it('skips malformed snapshots without looping on damaged ancestry', () => {
   const entries = [
     entry('task', null, { role: 'toolResult', toolName: 'todo', ...result }),
-    entry('bad', 'task', { role: 'toolResult', toolName: 'pion_task', details: { tasks: [{}] } })
+    entry('bad', 'task', { role: 'toolResult', toolName: 'oneiron_task', details: { tasks: [{}] } })
   ]
   expect(sessionTasks(entries, 'bad')).toEqual(tasks)
   expect(sessionTasks([entry('cycle', 'cycle', { role: 'assistant' })], 'cycle')).toEqual([])

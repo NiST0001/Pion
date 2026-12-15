@@ -557,6 +557,35 @@ mod tests {
     }
 
     #[test]
+    fn newer_session_push_wins_over_a_pending_list_without_switching_the_active_editor() {
+        let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/work".into()).unwrap();
+        let current = |revision, name: &str| json!([{"projectCwd":"/work", "path":"/sdk/a.jsonl",
+            "id":"a", "name":name, "sidebarRevision":revision}]);
+        chat.accept_list(&current(2, "旧标题")).unwrap();
+        let selected = chat.selection().unwrap().clone();
+        chat.history_test_wire = Some(history_load_tests::TestWire::default());
+        let ticket = chat.refresh_list().unwrap();
+
+        let route = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+        let other = ConversationTarget { cwd:"/other".into(), session_path:Some("/sdk/b.jsonl".into()), session_id:Some("b".into()) };
+        chat.drafts.insert(route.into(), other.clone());
+        chat.adopt_row(route, other.clone());
+        let background = |revision, name: &str| json!([{"projectCwd":"/other", "path":"/sdk/b.jsonl",
+            "id":"b", "mtime":42, "name":name, "sidebarRevision":revision}]);
+        chat.handle_event(push(1, "pion:agent-sessions", background(9, "首发标题")));
+        chat.handle_event(push(2, "pion:agent-sessions", background(8, "旧预览")));
+        chat.handle_event(push(3, "pion:agent-sessions", current(4, "新标题")));
+        assert!(chat.has_current_list_request());
+        chat.handle_event(reply(ticket, Method::Sessions, current(3, "迟到的列表")));
+        assert_eq!(chat.selection(), Some(&selected));
+        assert_eq!(chat.catalog.session(&selected.target).unwrap().label, "新标题");
+        let saved = chat.catalog.session(&other).unwrap();
+        assert_eq!((saved.route.as_str(), saved.label.as_str(), saved.mtime), (route, "首发标题", Some(42.)));
+        assert!(chat.registered_session_route(&other).is_none());
+        assert!(!chat.has_current_list_request());
+    }
+
+    #[test]
     fn session_names_follow_their_own_rows_without_navigating() {
         let (mut chat, _, wire) = with_metrics();
         let selected = chat.selection().unwrap().clone();
@@ -565,13 +594,13 @@ mod tests {
             json!({"type":"session_info_changed","name":"自动标题","_pionLive":{
                 "backendId":backend,"cwd":cwd,"sessionPath":path,"revision":sequence}}));
         chat.handle_event(name(3, "/work", "/sdk/a.jsonl", "backend-1"));
-        assert_eq!(chat.sidebar_rows().next(), Some(("a", "自动标题")));
+        assert_eq!(chat.catalog.session(&selected.target).unwrap().label, "自动标题");
         chat.handle_event(name(4, "/other", "/sdk/b.jsonl", "backend-2"));
         assert!(wire.borrow().is_empty());
         chat.handle_event(name(5, "/work", "/sdk/b.jsonl", "backend-2"));
         assert_eq!(wire.borrow_mut().pop_front().unwrap().0, Method::Sessions);
         assert_eq!(chat.selection(), Some(&selected));
-        assert_eq!(chat.sidebar_rows().next(), Some(("a", "自动标题")));
+        assert_eq!(chat.catalog.session(&selected.target).unwrap().label, "自动标题");
     }
 
     #[test]

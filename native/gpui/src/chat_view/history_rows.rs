@@ -6,11 +6,11 @@ use gpui::{AnyElement, App, Bounds, Div, Element, ElementId, Entity, GlobalEleme
     InspectorElementId, LayoutId, Pixels, ScrollHandle, SharedString, Window, div, prelude::*, px};
 
 use super::{BackendNote, BackendRow, ChatGlassFrame, FOREGROUND, HistoryReadingGesture,
-    HistoryReadingMeasurement, HistoryViewport, MUTED, MarkdownLinkAction, MarkdownLinkIntent,
+    HistoryPlacement, HistoryReadingMeasurement, HistoryViewport, MUTED, MarkdownLinkAction, MarkdownLinkIntent,
     MarkdownLinkScope, MergeRowIndex, MergeRowKey, MessageBodyRole, SmoothScrollHandle, TranscriptRows,
     history_image_strip, history_rail, ink, message, message_body, transcript_clearance, turn_file_card};
 use super::native_chat_selection::{SelectableLabel, SelectionLeaf, TranscriptSelection};
-use super::native_markdown_blocks::OwnedBlocks;
+use super::native_markdown_blocks::{OwnedBlocks, RevealProgress};
 use super::native_markdown_reveal::PaintReceipts;
 
 #[path = "measurements.rs"]
@@ -22,13 +22,33 @@ pub(super) struct BackendScroll {
     pub(super) handle: ScrollHandle,
     pub(super) smooth: SmoothScrollHandle,
     pub(super) showed_rows: Rc<Cell<bool>>,
+    pub(super) entities: BackendRowEntities,
     measurements: Rc<RefCell<HistoryMeasurements>>,
 }
 impl Default for BackendScroll {
     fn default() -> Self {
         let handle = ScrollHandle::new();
         Self { smooth: SmoothScrollHandle::new(handle.clone()),
-            handle, showed_rows: Rc::new(Cell::new(false)), measurements: Default::default() }
+            handle, showed_rows: Rc::new(Cell::new(false)), entities: Default::default(),
+            measurements: Default::default() }
+    }
+}
+
+impl BackendScroll {
+    pub(super) fn park_position(&self, state: &HistoryViewport) {
+        self.smooth.set_animation_enabled(false);
+        // The handle's old offset alone is ambiguous after the pane or
+        // Composer changes size. Keep only intent, never an input receipt.
+        if state.following {
+            self.measurements.borrow_mut().resume = Some(HistoryPlacement::FollowBottom);
+        } else if let Some(measured) = state.measured.as_ref()
+            && measured.ready && measured.gesture == state.gesture && measured.matches_scroll(&self.handle)
+            && let Some((id, y)) = &measured.top
+        {
+            self.measurements.borrow_mut().resume = Some(HistoryPlacement::Preserve {
+                entry_id: id.clone(), relative_y: *y,
+            });
+        }
     }
 }
 
@@ -145,6 +165,16 @@ impl BackendRowContent {
         }
     }
 
+    fn matches_text(&self, row: &BackendRow) -> bool {
+        let old = &self.rows[self.index];
+        !self.dirty && old.user == row.user && old.text == row.text
+    }
+
+    fn progress(&self, row: &BackendRow, now: f64) -> RevealProgress {
+        // A text delta can replace an offscreen tail without updating its entity.
+        if self.matches_text(row) { self.markdown.progress(now) } else { RevealProgress::default() }
+    }
+
     fn update(&mut self, rows: &TranscriptRows, index: usize) -> bool {
         // The accepted page is immutable. An unchanged allocation and slot prove
         // exact content equality without inspecting text, including during reveal.
@@ -177,14 +207,17 @@ pub(super) struct BackendRowView {
 impl gpui::Render for BackendRowView {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
         let row = &self.content.rows[self.content.index];
+        // render_row supplies fresh frame actions. Park only the parsed content.
+        let selection = self.selection.take();
+        let open_link = self.open_link.take();
         if row.user && (row.text.is_empty() || !self.content.user_text.is_empty()) {
-            return transcript_user(row, self.content.user_text.clone(), self.content.index, self.selection.as_ref(), &self.frame, self.forced, self.oneiron);
+            return transcript_user(row, self.content.user_text.clone(), self.content.index, selection.as_ref(), &self.frame, self.forced, self.oneiron);
         }
         let body = if let Some(copy_code) = self.measure_code_copy {
             self.content.markdown.measure(self.forced, copy_code)
         } else {
             self.content.markdown.render(self.forced, !row.user && self.animate, self.live, self.now, &self.receipts,
-                self.open_link.as_ref(), self.selection.as_ref(), self.content.index)
+                open_link.as_ref(), selection.as_ref(), self.content.index)
         };
         if row.user {
             return user_bubble(row, body, self.content.index, &self.frame, self.forced, self.oneiron);
@@ -239,11 +272,20 @@ impl BackendHistoryRows {
             && window.is_visible() && window.is_window_active() && !cx.reduce_motion()
     }
 
-    fn render_row(&self, index: usize, measure_only: bool, window: &Window, cx: &mut App) -> AnyElement {
+    fn render_row(&self, index: usize, measure_only: bool, resident: Option<&mut HistoryMeasurements>,
+        window: &Window, cx: &mut App) -> AnyElement {
         use gpui::AppContext;
         let row = &self.rows[index];
         let unique_key = row.render_key.filter(|key| self.merge_index.unique(MergeRowKey::Message(*key)).is_some());
         let note = unique_key.and_then(|key| self.notes.get(&key));
+        if let Some(BackendNote::ChildActivity(heading)) = note {
+            // Widget tool previews and thinking are plain text, with no action ports.
+            return div().min_w_0().flex().flex_col().pl(px(16.)).gap(px(4.))
+                .text_size(px(17.)).line_height(px(25.)).text_color(ink(self.forced, FOREGROUND))
+                .child(div().truncate().font_weight(gpui::FontWeight::SEMIBOLD).child(heading.clone()))
+                .when(!row.text.is_empty(), |d| d.child(div().whitespace_normal().child(row.text.clone())))
+                .into_any_element();
+        }
         let animate = self.animate_reply(window, cx);
         let body = (|| {
             if !row.user && row.text.is_empty() && (row.turn_time.is_some() || row.turn_files.is_some())
@@ -304,7 +346,14 @@ impl BackendHistoryRows {
                     animate, live: row.latest_page && row.sdk_id.is_none(), now: self.markdown_now,
                     receipts: self.markdown_receipts.clone(), open_link, measure_code_copy, selection, oneiron: self.oneiron,
                 });
-                previous.insert(key, entity.clone());
+                // A distant anchor needs its height only. Visible and preloaded
+                // rows also keep their parsed text and resume previously painted ink.
+                if let Some(resident) = resident {
+                    if let Some(progress) = resident.evicted.remove(&index) {
+                        entity.read(cx).content.markdown.resume(progress);
+                    }
+                    previous.insert(key, entity.clone());
+                }
                 entity
             };
             entity.into_any_element()
@@ -359,9 +408,9 @@ impl Element for BackendHistoryRows {
                 entity.update(cx, |view, _| {
                     // Release prior full snapshots and document actions without
                     // parsing hidden Markdown. Refresh lazily on next exposure.
+                    view.content.dirty = !view.content.matches_text(&self.rows[index]);
                     view.content.rows = self.rows.clone();
                     view.content.index = index;
-                    view.content.dirty = true;
                     view.open_link = None;
                 });
                 true

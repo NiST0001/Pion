@@ -61,7 +61,7 @@ export function parseSettings(value: unknown): PionSettingsFile {
   return settings
 }
 
-/** Persistent settings owned by the Pion shell rather than by a pi session. */
+/** Persistent settings owned by the Oneiron shell rather than by a pi session. */
 export class AppSettings implements SessionModelPreferenceStore {
   private settings: PionSettingsFile = Object.create(null)
   private loaded = false

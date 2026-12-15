@@ -1,6 +1,6 @@
 //! Current-session task tab. The history workbench keeps its separate master/detail view.
 use super::*;
-use crate::{activation::primary_activation, theme::SIGNAL_ORANGE};
+use crate::activation::primary_activation;
 use gpui::{FontWeight, Role};
 
 #[cfg(all(test, target_os = "linux"))]
@@ -38,38 +38,38 @@ impl Progress {
         }
     }
 
+    pub(super) fn caption(&self, palette: NativePalette) -> Div {
+        let total = self.total();
+        div().flex().flex_wrap().items_center().gap_2()
+            .when(total > 0, |d| d.child(format!("进度  {} / {total}", self.done)))
+            .when(self.cancelled > 0, |d| d.child(div().flex().items_center().gap_1().flex_none()
+                .child(icons::mark("cancelled", palette, 20.)).child(self.cancelled.to_string())))
+            .when(total == 0 && self.cancelled == 0, |d| d.child("无任务"))
+    }
+
     fn summary(&self, palette: NativePalette, cx: &gpui::App) -> Div {
         let total = self.total();
         let fraction = self.done as f32 / total as f32;
-        let label = self.label();
         let meter = panel_style::slider_track(palette, Some(fraction), rgb(palette.slider_colors().fill))
             .id("task-progress").w_full().h(px(7.)).overflow_hidden().role(Role::ProgressIndicator)
-            .aria_label(label.clone()).aria_min_numeric_value(0.).aria_max_numeric_value(total as f64)
+            .aria_label(self.label()).aria_min_numeric_value(0.).aria_max_numeric_value(total as f64)
             .aria_numeric_value(self.done as f64);
         let mut counts = div().flex().flex_wrap().gap_x_5().gap_y_1();
         for (state, n) in [("in_progress", self.active), ("pending", self.pending), ("waiting", self.waiting),
             ("blocked", self.blocked), ("completed", self.done)] {
             if n == 0 && matches!(state, "waiting" | "blocked") { continue; }
-            counts = counts.child(status(state, palette).child(div().font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.colors().text)).child(n.to_string())));
+            counts = counts.child(div().id((ElementId::from("task-count"), state)).role(Role::Group)
+                .aria_label(format!("{} {n} 项", task_status(state)))
+                .flex().items_center().gap_2().flex_none().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD)
+                .child(icons::mark(state, palette, icons::SIZE)).child(n.to_string()));
         }
         panel_style::settings_surface(palette, cx).flex_none().gap(px(14.))
             .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
-                .child(div().text_size(px(18.)).font_weight(FontWeight::MEDIUM).child(label))
+                .child(self.caption(palette).text_size(px(18.)).font_weight(FontWeight::MEDIUM))
                 .child(div().text_size(px(28.)).font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{}%", 100 * self.done / total))))
             .child(meter).child(counts)
     }
-}
-
-fn status(state: &str, palette: NativePalette) -> Div {
-    let colors = palette.colors();
-    let active = state == "in_progress";
-    let ink = if active && palette != NativePalette::Contrast && !palette.is_light() { SIGNAL_ORANGE }
-        else if active { palette.selection_ink() } else { colors.muted };
-    div().flex().items_center().gap(px(8.)).flex_none().text_size(px(16.)).text_color(rgb(ink))
-        .child(div().flex_none().size(px(icons::SIZE)).child(icons::mark(state, ink)))
-        .child(task_status(state))
 }
 
 impl RustTasksPanel {
@@ -86,20 +86,23 @@ impl RustTasksPanel {
         let action = task.active_form.as_deref().filter(|s| *s != task.title && Some(*s) != description);
         let expandable = description.is_some();
         let mut text = div().flex().flex_col().flex_1().min_w_0().gap(px(5.)).whitespace_normal()
-            .child(div().text_size(px(16.)).line_height(px(24.)).font_weight(FontWeight::MEDIUM)
+            .child(div().flex().items_start().gap_2().min_w_0()
                 .text_color(rgb(if task.state == "completed" { colors.muted } else { colors.text }))
-                .child(task.label()));
+                .children(task.number())
+                .child(div().flex_1().min_w_0().text_size(px(16.)).line_height(px(26.))
+                    .font_weight(FontWeight::MEDIUM).child(task.title.clone())));
         if let Some(form) = action.filter(|_| task.state == "in_progress") {
             text = text.child(panel_style::settings_hint(form, palette));
         }
-        for line in [task.reason.as_deref(), task.dependencies.as_deref()].into_iter().flatten() {
-            text = text.child(panel_style::settings_hint(line, palette));
+        if let Some(reason) = &task.reason {
+            text = text.child(panel_style::settings_hint(reason, palette));
         }
+        text = text.children(task.dependency_row(palette));
         if let Some(body) = description.filter(|_| selected) {
             text = text.child(div().pt_1().text_size(px(15.)).line_height(px(23.)).child(body.to_owned()));
         }
         let row = div().w_full().min_w_0().flex().items_start().gap(px(14.))
-            .child(status(&task.state, palette).mt(px(2.))).child(text)
+            .child(icons::mark(&task.state, palette, icons::SIZE)).child(text)
             .when(expandable, |d| d.child(div().flex_none().text_color(rgb(colors.muted))
                 .text_size(px(18.)).child(if selected { "⌄" } else { "›" })));
         let card = div().w_full().min_w_0().flex_none().rounded(px(16.))
@@ -109,13 +112,13 @@ impl RustTasksPanel {
             this.open_menu(key, event.position, window, cx);
             cx.stop_propagation();
         }));
-        let card = panel_style::card_feedback(card.id((id.clone(), "card")), id.clone(),
+        let card = card.id((id.clone(), "card"))
+            .when(!expandable, |d| d.role(Role::Group).aria_label(task.accessibility_label()));
+        let card = panel_style::card_feedback(card, id.clone(),
             self.transport.scope().selection, true, 16., palette, window, cx);
         if !expandable { return card.child(row.p(px(16.))).into_any_element(); }
         let button = Button::new(id.clone()).w_full().min_w_0().h_auto().p(px(16.)).rounded(px(16.))
-            .border_0().aria_expanded(selected).accessibility_label(
-                [Some(task_status(&task.state)), Some(task.label().as_str()), task.reason.as_deref(),
-                    task.dependencies.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("，"))
+            .border_0().aria_expanded(selected).accessibility_label(task.accessibility_label())
             .focus_visible(|style| style.underline()).child(row)
             .on_click(cx.listener(move |this, event, _, cx| {
                 if !primary_activation(event) { return; }
@@ -160,7 +163,8 @@ impl RustTasksPanel {
             let progress = Progress::count(tasks);
             if progress.total() == 0 {
                 page = page.child(if progress.cancelled > 0 {
-                    panel_style::settings_card(&progress.label(), "", palette, cx)
+                    panel_style::settings_surface(palette, cx).child(progress.caption(palette)
+                        .id("tasks-cancelled").role(Role::Group).aria_label(progress.label()))
                 } else {
                     panel_style::settings_card("暂无任务", "会话中创建的任务会显示在这里。", palette, cx)
                 });
@@ -184,8 +188,8 @@ impl RustTasksPanel {
                 page = page.child(list);
             }
         }
-        div().id("current-session-tasks").size_full().min_h_0().flex().flex_col().overflow_y_scroll()
-            .track_scroll(&self.tree_scroll)
+        panel_style::scroll_viewport("current-session-tasks", &self.tree_scroll, palette, cx)
+            .size_full().min_h_0().flex().flex_col()
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                 this.open_menu(None, event.position, window, cx);
                 cx.stop_propagation();

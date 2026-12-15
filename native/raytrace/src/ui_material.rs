@@ -6,6 +6,7 @@ pub const UI_BLUE: [f32; 3] = [0.30, 0.80, 1.0];
 pub const UI_GOLD: [f32; 3] = [1.0, 0.34, 0.052];
 /// Rounded sRGB encodings for GPUI foreground ink, not optical inputs.
 pub const UI_BLUE_SRGB: u32 = 0x95e7ff;
+pub const UI_ORANGE_SRGB: u32 = 0xff681f;
 pub const UI_GOLD_SRGB: u32 = 0xff9e40;
 
 const UI_LIGHT_GPU_LIMIT: f32 = 1.0e20;
@@ -73,7 +74,7 @@ pub(crate) struct GpuUiLight {
     /// Integer kind plus 0.25 upward emission or 0.5 explicit segment-plane tag;
     /// radius/segment profile/trapezoid top half-width, stroke/trapezoid half-height,
     /// and reciprocal logical viewport height. Negative capsule profile is uniform:
-    /// kind 2 caps composer stand-off; kind 2.5 stores the negated actual world Z.
+    /// Kind 2 caps composer stand-off; 2.5 and 2.75 store the negated actual world Z.
     shape: [f32; 4],
     /// Linear RGB and power.
     color: [f32; 4],
@@ -165,6 +166,24 @@ impl UiLight {
             shape: UiLightShape::RoundedTrapezoid { top_width: 0.60 * bottom_width, bottom_width, height,
                 radius: Self::TOPBAR_TAB_CORNER_RADIUS },
         })
+    }
+
+    /// Mount on the full bubble before applying its scroll and overlay clips.
+    pub fn message_strip(face: GlassSurface, slot: usize, user: bool) -> Self {
+        use crate::appearance::{ASSISTANT_STRIP, USER_STRIP, message_strip_id};
+        let inset = 9_f32.min(face.width * 0.25);
+        let (role, x) = if user { (USER_STRIP, face.x + face.width - inset) }
+            else { (ASSISTANT_STRIP, face.x + inset) };
+        let pad = face.corner_radius.min(face.height / 3.);
+        Self {
+            id: message_strip_id(role, slot),
+            center: [x, face.y + pad], viewport: [face.viewport_width, face.viewport_height],
+            color: [1.; 3], power: 0.4, // Full RGB comes from the role preset and its edits.
+            shape: UiLightShape::MountedSegment {
+                end: [x, face.y + face.height - pad], stroke: 2.5_f32.min(inset).min(pad), clip: None,
+                plane_z: corner_light_plane(crate::scene::GLASS_FRONT_Z, face.viewport_height),
+            },
+        }
     }
 
     /// Explicit topbar emission tag, independent of light IDs and preferences.
@@ -360,7 +379,7 @@ impl UiLight {
                 None => UiLightShape::Segment { end, stroke },
             };
             let mut gpu = Self { shape, ..self }.gpu()?;
-            gpu.shape[0] = 2.5;
+            gpu.shape[0] = if crate::appearance::message_strip_target(self.id).is_some() { 2.75 } else { 2.5 };
             gpu.shape[1] = -plane_z;
             return Ok(gpu);
         }

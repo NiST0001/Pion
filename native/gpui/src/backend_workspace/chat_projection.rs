@@ -173,8 +173,9 @@ fn project_tool_groups(groups: &[ToolActivityGroup], scope: tool_group_view::Sco
                 ToolStatus::Unconfirmed => Status::Unknown, ToolStatus::Running => Status::Running,
                 ToolStatus::Succeeded => Status::Success, ToolStatus::Failed => Status::Failed,
             };
+            let name = pion_native_dev::history_projection::display_tool_name(&call.name);
             let detail = match &call.summary {
-                _ if call.name == "pion_generate_image" => Detail::ImagePreviewSeparate,
+                _ if name == "oneiron_generate_image" => Detail::ImagePreviewSeparate,
                 Some(text) if !text.is_empty() =>
                     Detail::Summary(text.as_str().into()),
                 // Summary absence does not distinguish withholding, budget
@@ -187,7 +188,7 @@ fn project_tool_groups(groups: &[ToolActivityGroup], scope: tool_group_view::Sco
                 _ => detail,
             };
             let (image_source, images) = images(group, call);
-            Call { id: Some(call.call_id.clone()), name: call.name.clone(), path: call.path.clone(),
+            Call { id: Some(call.call_id.clone()), name: name.to_owned(), path: call.path.clone(),
                 parameters: call.parameters.clone(), status, detail,
                 images, image_source }
         }).collect();
@@ -429,10 +430,14 @@ impl Workspace {
                 (*key, image.as_ref().map(|image| std::sync::Arc::as_ptr(image) as usize))).collect(),
             intents: self.tool_image_intents.clone(),
         };
+        let publication = content.read(cx).backend_publication(route);
+        // Rebinding retires tickets before it renews images, tools and file cards.
+        // Keep the displayed document intact through that gap, including its heights.
+        let retained = history.is_some_and(|h| h.showing_retained_page())
+            && matches!(publication, Some((_, BackendHistory::Ready)));
         let mounted = self.projected_chat.as_mut().filter(|cache|
-            content.read(cx).backend_publication(route).is_some_and(|(rows, stage)|
-                cache.rows.ptr_eq(&rows) && stage == &history_state));
-        let rows_changed = mounted.as_ref().is_none_or(|cache| cache.key != row_key);
+            publication.is_some_and(|(rows, stage)| cache.rows.ptr_eq(&rows) && stage == &history_state));
+        let rows_changed = !retained && mounted.as_ref().is_none_or(|cache| cache.key != row_key);
         let mut patched = false;
         if rows_changed && let (Some(cache), Some(history)) = (mounted, history)
             && let Some((key, text)) = cache.key.display_revision.and_then(|rev| history.assistant_delta(rev))
@@ -451,8 +456,10 @@ impl Workspace {
         let rows = history.map_or_else(Vec::new, |view| {
             // Both lookups use the published EntryId, including live-only rows.
             let has_newer = view.can_newer();
+            // Local folds follow the document, while input and RPCs use the current selection.
+            let selection = view.document_selection;
             let tools = project_tool_groups(self.chat.tool_activity_groups(), tool_group_view::Scope {
-                epoch: self.chat.epoch(), selection: self.chat.selection_revision(),
+                epoch: self.chat.epoch(), selection,
                 source: view.source_revision().map(Rc::<str>::from),
                 leaf: view.cursor().and_then(|cursor| cursor.leaf_id.as_deref()).map(Rc::<str>::from),
             }, &self.tool_image_intents, Some(&self.chat), |group, call| {
@@ -463,7 +470,7 @@ impl Workspace {
                     // independently of the private generated-image store.
                     return (None, history_image_strip::ToolStrip::inline(assistant, result, images));
                 }
-                if call.name != "pion_generate_image" { return (None, None); }
+                if pion_native_dev::history_projection::display_tool_name(&call.name) != "oneiron_generate_image" { return (None, None); }
                 let Some(source) = self.chat.tool_image_source(group.assistant_key, call) else {
                     let notice = (call.status == ToolStatus::Succeeded)
                         .then(|| "图片预览不可用。".to_owned());
@@ -488,7 +495,7 @@ impl Workspace {
                 (Some(source), strip)
             });
             let summary_scope = (self.active && self.chat.route() == Some(route)).then(|| Rc::new(reasoning_summary_view::Scope {
-                epoch: self.chat.epoch(), selection: self.chat.selection_revision(),
+                epoch: self.chat.epoch(), selection,
                 source: view.source_revision().map(str::to_owned),
                 leaf: view.cursor().and_then(|cursor| cursor.leaf_id.clone()),
             }));
@@ -535,7 +542,7 @@ impl Workspace {
             {
                 let changes = view.turn_file_changes(latest_settled);
                 if !changes.is_empty() {
-                    let scope = Rc::new(TurnCardScope { epoch: self.chat.epoch(), selection: self.chat.selection_revision(),
+                    let scope = Rc::new(TurnCardScope { epoch: self.chat.epoch(), selection,
                         revision: revision.to_owned(), leaf: leaf.clone(), window_start: cursor.start, cwd: view.target().cwd.clone() });
                     attach_turn_cards(&mut rows, scope, changes);
                 }
@@ -667,7 +674,12 @@ impl Workspace {
                     view.history_viewport(route) == flight.viewport
                         && (!flight.guard.is_bottom() || flight.guard.current(view, route))
                 };
-                if deliver { view.queue_history_placement(route, flight.placement, cx); }
+                if deliver {
+                    view.queue_history_placement(route, flight.placement, cx);
+                    if let Some(input) = history.and_then(|h| flight.guard.fill_edge(h)) {
+                        view.continue_history_edge(route, input);
+                    }
+                }
             }
         });
         self.reading.apply(&self.chat, route, content, cx);

@@ -82,7 +82,7 @@ impl Snapshot {
             let id = text(&row["id"])?; let kind = text(&row["kind"])?;
             if !matches!(kind.as_str(), "tool" | "mcp" | "skill" | "extension" | "subagent") || !ids.insert(id.clone())
                 || !valid_id(&id, &kind)
-                || (kind == "subagent" && id != "tool:pion_subagents") { return None; }
+                || (kind == "subagent" && id != "tool:oneiron_subagents") { return None; }
             let group = if kind == "tool" && (row["origin"] == "mcp" || id.starts_with("tool:mcp__")) {
                 "mcp".into()
             } else { kind };

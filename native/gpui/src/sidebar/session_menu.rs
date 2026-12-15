@@ -5,7 +5,7 @@ use pion_ui::animation::ScalarTransition;
 
 use crate::{chat_view::{OverlayGlass, overlay_glass_layer}, controls::primary_activation,
     glass_window::{RootView, RowTaskHistory}};
-use super::{SidebarView, organizer::{RowOrganizerAction, SessionMenuIntent, SessionMenuOperation}, tree::{Row, SessionKey}};
+use super::{SidebarView, organizer::{RowOrganizerAction, SessionMenuIntent, SessionMenuOperation}, tree::Row};
 
 const CORNER: f32 = 8.;
 const ITEM_HEIGHT: f32 = 32.;
@@ -29,9 +29,8 @@ impl Action {
             Self::Open => "打开会话",
             Self::Sort(true) => "开启排序模式",
             Self::Sort(false) => "退出排序模式",
-            Self::Session(SessionMenuOperation::Favorite(Some(false))) => "取消收藏",
-            Self::Session(SessionMenuOperation::Favorite(Some(true))) => "收藏会话",
-            Self::Session(SessionMenuOperation::Favorite(None)) => "收藏 / 取消收藏",
+            Self::Session(SessionMenuOperation::Favorite(false)) => "取消收藏",
+            Self::Session(SessionMenuOperation::Favorite(true)) => "收藏会话",
             Self::History => "历史任务",
             Self::Session(SessionMenuOperation::DiscardLocalDraft) => "删除草稿",
             Self::Session(SessionMenuOperation::Archive) => "归档会话",
@@ -64,14 +63,6 @@ struct Source {
     workspace: String,
     route: String,
     target: ConversationTarget,
-    registered: bool,
-}
-
-impl Source {
-    fn same_row(&self, other: &Self) -> bool {
-        self.epoch == other.epoch && self.workspace == other.workspace
-            && self.route == other.route && self.target == other.target
-    }
 }
 
 struct Item { action: Action, focus: FocusHandle, hover: ScalarTransition }
@@ -99,15 +90,14 @@ impl SidebarView {
         self.row_menu_identity(row).is_some() || self.can_sort(row)
     }
 
-    fn row_menu_identity<'a>(&'a self, row: &'a Row) -> Option<(&'a str, &'a str, Option<&'a ConversationTarget>, bool)> {
+    fn row_menu_identity<'a>(&'a self, row: &'a Row) -> Option<(&'a str, &'a str, Option<&'a ConversationTarget>)> {
         let Row::Session { key, .. } = row else { return None; };
         if self.tree.is_archived(key) { return None; }
         let (_, cwd) = self.project.row_owner.as_ref()?;
         let (project, route) = self.tree.session_row_identity(key)?;
-        let host = self.project.row_targets.get(route).filter(|target| target.cwd == project && target.cwd == *cwd);
-        let target = host.or_else(|| self.tree.catalog_target(key));
-        (target.is_some() || matches!(key, SessionKey::Local { .. }) && project == cwd.as_str())
-            .then_some((project, route, target, host.is_some()))
+        let target = self.tree.catalog_target(key);
+        (target.is_some() || route.starts_with(super::tree::DRAFT_PREFIX) && project == cwd.as_str())
+            .then_some((project, route, target))
     }
 
     fn row_menu_source(&self, row: &Row, from_favorites: bool) -> Option<Source> {
@@ -115,10 +105,10 @@ impl SidebarView {
             let Row::Session { key, .. } = row else { return None; };
             if !self.favorite_visible(key) { return None; }
         } else if !self.tree.target_contains(row, &self.project.query) { return None; }
-        let (project, route, target, registered) = self.row_menu_identity(row)?;
+        let (project, route, target) = self.row_menu_identity(row)?;
         let (epoch, cwd) = self.project.row_owner.as_ref()?;
         Some(Source { epoch: *epoch, workspace: cwd.clone(), route: route.to_owned(),
-            target: target.cloned().unwrap_or_else(|| ConversationTarget::new_session(project.to_owned())), registered })
+            target: target.cloned().unwrap_or_else(|| ConversationTarget::new_session(project.to_owned())) })
     }
 
     pub(super) fn open_row_menu(&mut self, row: &Row, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -145,7 +135,7 @@ impl SidebarView {
                     RootView::row_task_history(&cx.entity(), window, cx, &source.target.cwd, &source.route)).flatten()
                     .filter(|history| history.target == source.target);
                 let favorite = source.target.session_path.as_deref().filter(|path| crate::backend_favorites::valid_path(path))
-                    .map(|_| SessionMenuOperation::Favorite((source.registered && self.can_star(key)).then(|| !self.is_project_favorite(key))));
+                    .map(|_| SessionMenuOperation::Favorite(!self.is_project_favorite(key)));
                 available = actions(favorite, history.is_some());
             }
         }
@@ -225,7 +215,7 @@ impl SidebarView {
 
     fn menu_source_current(&self, menu: &RowMenu) -> bool {
         match &menu.source {
-            Some(expected) => self.row_menu_source(&menu.row, menu.from_favorites).is_some_and(|source| source.same_row(expected)),
+            Some(expected) => self.row_menu_source(&menu.row, menu.from_favorites).as_ref() == Some(expected),
             None => self.can_sort(&menu.row) && self.row_is_action_target(&menu.row),
         }
     }
@@ -262,6 +252,7 @@ impl SidebarView {
         let menu = self.row_menu.as_mut()?;
         let name = match &menu.row {
             Row::Session { name, .. } => name.clone(),
+            Row::Child { .. } => return None,
             Row::Group { name, .. } => gpui::SharedString::from(name.to_string()),
         };
         let left = popup_axis(menu.anchor.x, width, size.width);
@@ -321,16 +312,14 @@ mod tests {
     #[test]
     fn menu_browsing_keeps_exact_row_across_registration_refresh() {
         let source = Source { epoch: 7, workspace: "/work".into(), route: "row".into(),
-            target: ConversationTarget { cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()) },
-            registered: true };
+            target: ConversationTarget { cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()) } };
         let mut refreshed = source.clone();
-        refreshed.registered = false;
-        assert!(source.same_row(&refreshed));
+        assert!(source == refreshed);
         refreshed.target.session_id = Some("replacement".into());
-        assert!(!source.same_row(&refreshed));
+        assert!(source != refreshed);
         refreshed = source.clone();
         refreshed.epoch += 1;
-        assert!(!source.same_row(&refreshed));
+        assert!(source != refreshed);
     }
 
     #[test]
@@ -349,8 +338,8 @@ mod tests {
     #[test]
     fn catalog_row_offers_organizer_and_favorite_without_task_history_or_selection() {
         use SessionMenuOperation::*;
-        let available = actions(Some(Favorite(None)), false);
-        assert!(available.contains(&Action::Session(Favorite(None))));
+        let available = actions(Some(Favorite(true)), false);
+        assert!(available.contains(&Action::Session(Favorite(true))));
         assert!(available.contains(&Action::Session(Archive)));
         assert!(available.contains(&Action::Session(Organize(RowOrganizerAction::Move))));
         assert!(available.contains(&Action::Session(Organize(RowOrganizerAction::Delete))));

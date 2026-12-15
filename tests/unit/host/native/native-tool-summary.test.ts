@@ -115,7 +115,7 @@ describe('native live tool summaries', () => {
       [[start(1)], final(3, { result: { toolCallId: 'other', content: [] } })],
       [[start(1), start(2, { toolName: 'write' })], final(3)],
       [[start(1)], final(3, { result: { content: [{ type: 'text', text: 'private', widgetKey: 'private' }] } })],
-      [[start(1, { toolName: 'pion_subagents' })], final(3, { toolName: 'pion_subagents' })],
+      [[start(1, { toolName: 'oneiron_subagents' })], final(3, { toolName: 'oneiron_subagents' })],
       [[start(1)], { ...final(3), _pionLive: { ...target, revision: 3, backendId: 'replacement' } }]
     ] as const
     for (const [starts, event] of cases) {

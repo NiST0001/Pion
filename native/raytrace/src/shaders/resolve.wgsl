@@ -400,7 +400,7 @@ fn coat(front: DisplayCore, uv: vec2f, p: vec2f, last: vec2i, key: f32, native_p
 // Resolve the mounted tab's covered endpoint independently of transmitted
 // ink. Peak scaling keeps hot RGB hue; the same peak fades its coverage
 // continuously to exact zero without changing the measured source footprint.
-fn compose_tab_surface(base: vec3f, core: LensCore, exposure: f32) -> vec3f {
+fn compose_light_surface(base: vec3f, core: LensCore, exposure: f32) -> vec3f {
     let rgb = core.surface*exposure;
     let peak = max(rgb.r,max(rgb.g,rgb.b));
     if (!(core.surface_coverage > 0.0) || !(peak > 0.0)) { return base; }
@@ -447,7 +447,7 @@ fn compose_tab_surface(base: vec3f, core: LensCore, exposure: f32) -> vec3f {
         let lit = tone_exposed((base_hdr+direct.solid+direct.tab)*exposure);
         let mapped_direct = mix(dark,lit,direct.coverage);
         let filtered = filtered_glass_exposed(base_hdr*exposure,center,mapped_direct);
-        return vec4f(compose_tab_surface(filtered,direct,exposure)/exposure,base.w);
+        return vec4f(compose_light_surface(filtered,direct,exposure)/exposure,base.w);
     }
     var mapped = center;
     // Key 1 is the uncovered backdrop. At native size, keep Dawn's snapped
@@ -493,7 +493,7 @@ fn compose_tab_surface(base: vec3f, core: LensCore, exposure: f32) -> vec3f {
     let front = DisplayCore(mapped,lit,exposed_front,exposed_tab,coverage);
     if (LAYERED_RESOLVE_MODE == 0u) {
         mapped = coat(front,(p+vec2f(0.5))/vec2f(hdr_extent),p,last,key,native_pixel,reuse);
-        mapped = compose_tab_surface(mapped,core,exposure);
+        mapped = compose_light_surface(mapped,core,exposure);
     }
     if ((u.counts.w & 1u) != 0u) { mapped = srgb(mapped); }
     return vec4f(mapped,1.0);

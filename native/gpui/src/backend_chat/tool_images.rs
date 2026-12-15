@@ -104,7 +104,7 @@ impl BackendChat {
     }
 
     fn tool_image_anchor(&self, assistant_key: u64, call: &ToolActivityCall) -> Option<Anchor> {
-        if call.status != ToolStatus::Succeeded || call.name != "pion_generate_image" { return None; }
+        if call.status != ToolStatus::Succeeded || call.name != "oneiron_generate_image" { return None; }
         let result = call.result_entry_id.as_deref()?;
         let (key, EntryId::Sdk(assistant)) = self.history()?.tool_image_anchor(&call.call_id, result)? else { return None; };
         if key != assistant_key { return None; }

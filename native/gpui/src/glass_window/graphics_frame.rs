@@ -322,7 +322,8 @@ impl GraphicsState {
                         .into_iter().flat_map(move |m| crate::controls::orange_corner_lights(m.bounds, px(m.corner_radius), m.clip,
                             size(px(viewport[0]), px(viewport[1])), 12_640, m.corner_gain));
                     topbar.lights.iter().chain(&sidebar.lights).chain(&chat.status_lights).chain(&chat.history_mark_lights).chain(&content.lights)
-                        .copied().chain(self.dock_close_lights.get().into_iter().flatten())
+                        .copied().chain(chat.message_lights(budget.bubbles, slabs[2], measured.filter(|m| m.over_transcript).map(|m| m.clip)))
+                        .chain(self.dock_close_lights.get().into_iter().flatten())
                         .map(move |light| UiLight { viewport, ..light }).chain(corners)
                 }, |lights| renderer.set_ui_lights(lights))?;
                 let mut renderer = renderer.glass_frame();

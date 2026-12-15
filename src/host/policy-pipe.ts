@@ -7,6 +7,8 @@ import type { Duplex } from 'node:stream'
 import { TextDecoder } from 'node:util'
 import type { ToolPermissionStore } from '../main/tool-permissions'
 import type { ToolPermissionCategory } from '../shared/types'
+import { CREATION_TOOL_NAME, CREATION_TOOL_OPERATIONS } from '../shared/capabilities'
+import type { CreationCommand } from '../shared/creation'
 import { validateQuestionSettings, type QuestionSettings } from '../shared/question-settings'
 import { parseDesktopDocument } from '../shared/desktop-protocol/handshake'
 import {
@@ -29,7 +31,8 @@ function exact(value: Record<string, any>, keys: string[]): void {
 function bounded(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && !value.includes('\0')
 }
-function transport(stream: Duplex, receive: (value: Record<string, any>) => void, broken: () => void) {
+function transport(stream: Duplex, receive: (value: Record<string, any>) => void, broken: () => void,
+  numericReply?: (id: number) => boolean) {
   const decoder = new FrameDecoder(LIMIT)
   const fragments: Uint8Array[] = []
   const utf8 = new TextDecoder('utf-8', { fatal: true })
@@ -53,7 +56,15 @@ function transport(stream: Duplex, receive: (value: Record<string, any>) => void
           }
           const body = fragments.length ? Buffer.concat([...fragments, part.frame]) : part.frame
           fragments.length = 0
-          const parsed = parseDesktopDocument(utf8.decode(body))
+          const parsed = parseDesktopDocument(utf8.decode(body), value => {
+            const envelope = record(value)
+            if (envelope.kind === 'request' && envelope.method === 'creation.request') {
+              return { number: (path, n) => path[0] === 'params' && path[1] === 'args' ? Number.isFinite(n) : undefined }
+            }
+            if (envelope.kind === 'response' && numericReply?.(envelope.id)) {
+              return { number: (path, n) => path[0] === 'value' ? Number.isFinite(n) : undefined }
+            }
+          })
           if (!parsed.ok) throw new Error('Invalid policy JSON')
           receive(record(parsed.value))
         }
@@ -106,6 +117,8 @@ type DesktopHandler = (request: DesktopRuntimeRequest) => Promise<string>
 /** Authority is the actual fourth inherited pipe and its captured backend, not a JSON nonce. */
 export function attachPolicyOwnerPipe(stream: Duplex, options: {
   cwd: string; store: ToolPermissionStore; assertCurrent(): void; questions(): Promise<QuestionSettings>
+  bot?: import('../shared/bots').BotChannel
+  creation?: { enabled(): boolean; call(command: CreationCommand): Promise<unknown> }
   authorize?(request: PolicyExecutionRequest, assertPipe: () => void): Promise<() => void>
   onRetire?(): void
   /** Captures original client/backend/run/epoch before any bytes are admitted. */
@@ -143,7 +156,7 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
   let image: ImageTransfer | undefined
   const imageCalls = new Set<string>()
   let imageSerial = 0, imageRequestInFlight = false
-  const leases = new Map<string, { release(): void }>()
+  const leases = new Map<string, { release(): void; creationCall?: string }>()
   const pending = new Set<Promise<unknown>>()
   let readyResolve!: () => void, readyReject!: (error: Error) => void
   const ready = new Promise<void>((yes, no) => { readyResolve = yes; readyReject = no })
@@ -249,6 +262,23 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
         generatedImageBind(proof)
         return null
       }
+      if (message.method === 'bot.request' && options.bot) return options.bot(message.params)
+      if (message.method === 'creation.enabled') return options.creation?.enabled() ?? false
+      if (message.method === 'creation.request') {
+        const p = record(message.params); exact(p, ['toolCallId', 'op', 'args'])
+        const args = record(p.args)
+        if (!options.creation?.enabled() || nativeMode?.mode === 'plan' || !CREATION_TOOL_OPERATIONS.includes(p.op)
+          || ['source', 'actor', 'cwd', 'sessionPath', 'sessionId', 'botId'].some(key => Object.hasOwn(args, key))) {
+          throw new Error('Creation operation unavailable')
+        }
+        // Only an admitted SDK execute on this pipe may consume its own call.
+        const lease = [...leases.values()].find(entry => entry.creationCall === p.toolCallId)
+        if (!lease?.creationCall) throw new Error('Creation execution unavailable')
+        delete lease.creationCall
+        const result = await options.creation.call({ op: p.op, args })
+        assertCurrent()
+        return result
+      }
       if (message.method === 'nativeMode.publish') {
         if (message.params === null) { nativeMode = undefined; return null }
         const fact = parseNativeModeRuntimeFact(message.params)
@@ -291,12 +321,15 @@ export function attachPolicyOwnerPipe(stream: Duplex, options: {
           || typeof meta.canRemember !== 'boolean' || (meta.subagent !== undefined && typeof meta.subagent !== 'boolean')
           || !Array.isArray(meta.risks) || meta.risks.some((risk: unknown) => !['outside-workspace', 'sensitive-path', 'destructive-command'].includes(risk as string))) throw new Error('Invalid permission receipt')
       }
+      if (p.toolName === CREATION_TOOL_NAME && (!options.creation?.enabled() || nativeMode?.mode === 'plan')) {
+        throw new Error('Creation tool unavailable')
+      }
       if (!options.authorize) throw new Error('Policy authorization port unavailable')
       const authorization = await options.authorize(p as unknown as PolicyExecutionRequest, assertCurrent)
       const lease = await options.store.beginExecution(options.cwd, p.categories as ToolPermissionCategory[], () => { assertCurrent(); authorization() })
       // Never release a possibly delivered admission on disconnect. Actual SDK
       // execute end, or its verified process exit, owns release.
-      leases.set(lease.leaseId, lease)
+      leases.set(lease.leaseId, p.toolName === CREATION_TOOL_NAME ? { ...lease, creationCall: p.toolCallId } : lease)
       return { leaseId: lease.leaseId }
     })
     // Keep the slot through the actual response write callback, including failure.
@@ -365,7 +398,7 @@ export function connectPermissionRuntimeChannel(stream: Duplex, runDesktop?: Des
   let retired = false, id = 0, connected = false, generatedImages = false
   const desktopWork = new Set<Promise<void>>()
   let imagePending = false
-  const pending = new Map<number, { resolve(value: any): void; reject(error: Error): void }>()
+  const pending = new Map<number, { method: string; resolve(value: any): void; reject(error: Error): void }>()
   let yes!: () => void, no!: (error: Error) => void
   const ready = new Promise<void>((resolveReady, rejectReady) => { yes = resolveReady; no = rejectReady })
   void ready.catch(() => {})
@@ -398,13 +431,17 @@ export function connectPermissionRuntimeChannel(stream: Duplex, runDesktop?: Des
     no(error)
     for (const request of pending.values()) request.reject(error)
     pending.clear()
+  }, id => {
+    // Bot recall distances and SDK usage costs can be fractional.
+    const method = pending.get(id)?.method
+    return method === 'creation.request' || method === 'bot.request'
   })
   void io.write({ kind: 'policy-hello', version: 1 }).catch(no)
   const request = async (method: string, params: unknown, ending = false): Promise<any> => {
     await ready
     if ((retired && !ending) || id === Number.MAX_SAFE_INTEGER) throw new Error('Policy channel unavailable')
     const requestId = ++id
-    const result = new Promise<any>((resolveRequest, rejectRequest) => pending.set(requestId, { resolve: resolveRequest, reject: rejectRequest }))
+    const result = new Promise<any>((resolveRequest, rejectRequest) => pending.set(requestId, { method, resolve: resolveRequest, reject: rejectRequest }))
     void io.write({ kind: 'request', id: requestId, method, params }).catch(error => {
       pending.get(requestId)?.reject(error); pending.delete(requestId)
     })
@@ -453,6 +490,11 @@ export function connectPermissionRuntimeChannel(stream: Duplex, runDesktop?: Des
     async getQuestionSettings() {
       const reply = await request('questions.get', null)
       try { return validateQuestionSettings(reply) } catch (error) { io.fail(); throw error }
+    },
+    bot: operation => request('bot.request', operation),
+    creation: {
+      enabled: () => request('creation.enabled', null),
+      call: (toolCallId, { op, args }) => request('creation.request', { toolCallId, op, args })
     },
     async publishNativeMode(fact) {
       const reply = await request('nativeMode.publish', fact)

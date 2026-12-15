@@ -12,7 +12,7 @@ pub(super) struct Menu {
 
 pub(super) struct Form {
     id: Option<u64>,
-    subject: Entity<InputState>,
+    pub(super) subject: Entity<InputState>,
     description: Entity<TextareaState>,
 }
 
@@ -49,7 +49,7 @@ impl RustTasksPanel {
                 let description = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 6).submit_on_enter(false).placeholder("任务说明（可选）").default_value(description));
                 subject.read(cx).focus_handle(cx).focus(window, cx);
                 self.form = Some(Form { id, subject, description });
-                self.tree_scroll.set_offset(gpui::point(px(0.), px(0.)));
+                self.tree_scroll = Default::default();
                 return;
             }
             "save" => {

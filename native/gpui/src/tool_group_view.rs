@@ -461,8 +461,8 @@ pub(crate) fn operation(name: &str) -> String {
         "ls" => "列出目录", "find" => "查找文件", "grep" => "搜索文件内容",
         "bash" | "powershell" => "执行终端命令", "codemode" => "执行脚本",
         "tool_search" => "查找工具", "web_search" => "搜索网页", "fetch_content" => "读取网页",
-        "pion_task" => "更新任务记录", "pion_subagents" => "调度子代理",
-        "pion_ask_user" => "向用户提问", "pion_generate_image" => "生成图片",
+        "oneiron_task" => "更新任务记录", "oneiron_subagents" => "调度子代理",
+        "oneiron_ask_user" => "向用户提问", "oneiron_generate_image" => "生成图片",
         _ => return safe_text(name),
     }.to_owned()
 }

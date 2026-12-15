@@ -136,8 +136,18 @@ export function createNativeNodeStage(root) {
   return mkdtempSync(join(out, '.pion-native-build-'))
 }
 
+// Build switches belong to the launcher, not the installed app or the GPUI argv.
+export function nativeCreationArguments(argv) {
+  const flags = argv.filter(arg => arg === '--with-creation' || arg === '--without-creation')
+  if (flags.length > 1) throw new Error('--with-creation 和 --without-creation 只能指定一项、一次')
+  return { creation: flags.length ? flags[0] === '--with-creation' : undefined, args: argv.filter(arg => arg !== flags[0]) }
+}
+
+// The dev launcher forwards its resolved choice through the isolated Vite worker environment.
+export const nativeDevCreation = () => process.env.PION_NATIVE_DEV_CREATION !== '0'
+
 /** Build the worktree's Node graph without importing or starting the built entries. */
-export async function buildNativeNode(root, stage, { production = false, checkStageOwner } = {}) {
+export async function buildNativeNode(root, stage, { production = false, creation = production || nativeDevCreation(), checkStageOwner } = {}) {
   const initialStage = lstatSync(stage, { bigint: true, throwIfNoEntry: false })
   if (!initialStage?.isDirectory()) {
     throw new Error(`Invalid native Node build stage: ${stage}`)
@@ -149,7 +159,10 @@ export async function buildNativeNode(root, stage, { production = false, checkSt
   const entryFiles = Object.keys(entries).map(name => `${name}.mjs`)
   const result = await build({
     root, mode: 'production', configFile: false, envFile: false, publicDir: false,
-    define: { __PION_APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version) },
+    define: {
+      __PION_APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version),
+      __PION_CREATION__: JSON.stringify(creation)
+    },
     cacheDir: join(stage, '.vite-cache'), ssr: { target: 'node' },
     // Dev output is a function of the named worktree inputs, never Vite env/config discovery.
     ...(!production && { envPrefix: [], css: { postcss: { plugins: [] } }, esbuild: { tsconfigRaw: '{}' } }),
@@ -323,8 +336,9 @@ export function nativeWindowEnvironment(launch) {
   ].includes(key)))
 }
 
-export function nativeCargoArguments(manifest) {
-  return ['build', '--offline', '--locked', '--manifest-path', manifest, '--bin', 'pion-native-dev']
+export function nativeCargoArguments(manifest, { creation = true } = {}) {
+  return ['build', '--offline', '--locked', '--manifest-path', manifest, '--bin', 'pion-native-dev',
+    ...(creation ? [] : ['--no-default-features'])]
 }
 
 /** Use the executable Cargo actually emitted, including custom target layouts. */

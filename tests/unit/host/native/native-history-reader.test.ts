@@ -59,7 +59,7 @@ async function fixture(lines: unknown[] = [header, entry('u1', null)]) {
 }
 
 function requireHistoryPage(response: NativeHistoryResponses['session.history.page']): NativeHistoryPageResponse {
-  if ('sourceInvalidated' in response) throw new Error('Expected a native history page, got sourceInvalidated')
+  if (!('page' in response)) throw new Error('Expected a native history page')
   return response
 }
 
@@ -138,6 +138,22 @@ describe('NativeHistoryReader ordinary Node source', () => {
     // The SDK selected branch is authoritative; unrelated tree slots are local.
     entries: [header, entry('unrelated-slot', 'absent-parent'), entry('sdk-assigned-v1-user', null)] as NativeHistorySourceSnapshot['entries'],
     branch: [entry('sdk-assigned-v1-user', null)] as NativeHistorySourceSnapshot['branch']
+  })
+
+  it('confirms a reselected window with live evidence and only projects a page for a changed source', async () => {
+    const source = snapshot()
+    const reader = new NativeHistoryReader('/unused', async () => source)
+    readers.push(reader)
+    const params = { target, windowed: true as const, before: null, limit: 80, sourceRevision: null,
+      anchorEntryId: source.leafId!, cachedRevision: source.sourceRevision }
+    reader.selectSdkSource(target)
+    expect(await reader.page(params, () => {})).toEqual({ target, sourceRevision: source.sourceRevision,
+      retainedWindow: { total: 1, leafId: source.leafId } })
+    expect(await reader.page({ ...params, liveProbes: ['sdk:' + source.leafId] }, () => {}))
+      .toMatchObject({ retainedWindow: { total: 1 }, liveMatches: [{ entryId: source.leafId, position: 0 }] })
+    const page = requireHistoryPage(await reader.page({ ...params, cachedRevision: 'previous' }, () => {}))
+    expect(page.page.entries.map(row => row.id)).toEqual([source.leafId])
+    await expect(reader.page(params, () => { throw new Error('retired') })).rejects.toThrow()
   })
 
   it('keeps the visible SDK row through a tool-only wait and still reaches the new tail', async () => {

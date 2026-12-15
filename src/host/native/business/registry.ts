@@ -8,9 +8,11 @@ import { isDesktopInspection } from '../../../shared/slash-commands'
 import { NATIVE_P4_COMMAND_NAVIGATION, parseNativeP4Slash } from '../../../shared/desktop-protocol/native-p4-commands'
 
 const readOperations: Partial<Record<NativeBusinessDomainName, readonly string[]>> = {
+  bots: ['list', 'banks', 'read', 'local', 'plugins', 'projects', 'memory', 'detail'],
+  creation: ['settings', 'home', 'people', 'preview', 'hover', 'providers', 'proxies.list', 'playback', 'playback.live', 'compare', 'mix.analyze', 'frames.analyze', 'providers.models'],
   models: ['snapshot', 'pageSnapshot', 'authState'],
   capabilities: ['snapshot', 'policy.get', 'question.get', 'mode.get', 'trust.get'],
-  tasks: ['snapshot', 'edit', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail'],
+  tasks: ['snapshot', 'history.read', 'run.detail', 'subagent.list', 'subagent.detail', 'subagent.sidebar'],
   git: ['status', 'diff', 'history', 'worktrees', 'readConflict', 'changes'],
   workflows: ['verification.discover', 'verification.list', 'verification.detail', 'verification.policy.get'],
   sessions: ['snapshot', 'forkPoints', 'revert.status'],

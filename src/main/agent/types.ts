@@ -163,7 +163,7 @@ export interface BackendRecord {
   }>
   activeRunId?: string
   pendingRunIds: string[]
-  /** Pion-owned follow-ups remain removable until explicitly dispatched. */
+  /** Oneiron-owned follow-ups remain removable until explicitly dispatched. */
   localFollowUps?: QueuedBackendMessage[]
   /** Display-only snapshots advance independently of SDK lifecycle events. */
   queueRevision?: number

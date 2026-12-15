@@ -7,7 +7,7 @@ import {
   CAPABILITY_RUNTIME_COMMAND, PI_CORE_TOOL_NAMES,
   capabilityEnabled, type CapabilityItem, type CapabilityPreferences, type CapabilityRuntimeNotice
 } from '../../shared/capability-settings'
-import { PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../shared/capabilities'
+import { ONEIRON_TOOLS, PLAN_READ_ONLY_BUILTIN_TOOL_NAMES } from '../../shared/capabilities'
 import { capabilityResourceId } from '../capability-ids'
 import { createPionToolNameMatcher, type createPionNativeLoadoutBoundary } from './native-extensions'
 import { sessionMode } from './wire'
@@ -15,7 +15,7 @@ import { sessionMode } from './wire'
 const CORE = new Set<string>(PI_CORE_TOOL_NAMES)
 const PLAN_READ_ONLY = new Set<string>(PLAN_READ_ONLY_BUILTIN_TOOL_NAMES)
 const DEFAULT_TOOLS = ['read', 'bash', 'edit', 'write']
-const PION_TOOLS = new Set(['pion_task', 'pion_ask_user', 'pion_subagents', 'pion_generate_image'])
+const OWNED_TOOLS = new Set<string>(Object.values(ONEIRON_TOOLS))
 const RESOURCE_KEYS = ['packages', 'extensions', 'skills', 'prompts', 'themes'] as const
 const TOOL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/
 type Loadout = ReturnType<typeof createPionNativeLoadoutBoundary>
@@ -57,10 +57,10 @@ function isCore(tool: Tool): boolean {
   return CORE.has(tool.name) && tool.sourceInfo.source === 'builtin' && tool.sourceInfo.path === `builtin:${tool.name}`
 }
 function toolItem(tool: Tool, preferences: CapabilityPreferences, available: boolean, inherited: boolean): CapabilityItem {
-  const origin = isCore(tool) ? 'pi' : PION_TOOLS.has(tool.name) ? 'pion'
+  const origin = isCore(tool) ? 'pi' : OWNED_TOOLS.has(tool.name) ? 'pion'
     : tool.name.startsWith('mcp__') ? 'mcp' : 'extension'
   return {
-    id: `tool:${tool.name}`, kind: tool.name === 'pion_subagents' ? 'subagent' : 'tool',
+    id: `tool:${tool.name}`, kind: tool.name === ONEIRON_TOOLS.subagents ? 'subagent' : 'tool',
     name: tool.name, label: tool.name, origin,
     // Never copy a tool's arbitrary description/schema/configuration into IPC.
     description: origin === 'pi' ? 'Pi 内置编码工具' : origin === 'pion' ? 'Oneiron 内置工具' : '扩展或 MCP 登记的工具',
@@ -144,7 +144,7 @@ export function createCapabilityPolicy(options: {
       const tool = tools.get(name)
       return tool && allowed(tool) && (!inPlan ||
         (PLAN_READ_ONLY.has(name) && isCore(tool)) ||
-        (name === 'pion_ask_user' && tool.sourceInfo.source === 'sdk'))
+        (name === ONEIRON_TOOLS.askUser && tool.sourceInfo.source === 'sdk'))
     })
     // Only retain the current selection: plan/tree restores keep their own
     // active subset, and late registrations still intersect the same ceiling.

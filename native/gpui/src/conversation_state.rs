@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use crate::history_browser::HistoryTarget;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ConversationTarget {
     pub cwd: String,
     pub session_path: Option<String>,

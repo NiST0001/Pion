@@ -82,7 +82,7 @@ it('uses the independent fixed Codex Images protocol, honest headers and runtime
   const [endpoint, init] = h.fetch.mock.calls[0]
   expect(endpoint).toBe(CODEX_IMAGES_ENDPOINT)
   expect(init).toMatchObject({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) })
-  expect(init?.headers).toMatchObject({ Authorization: `Bearer ${token}`, 'chatgpt-account-id': accountId, originator: 'pion', 'Content-Type': 'application/json' })
+  expect(init?.headers).toMatchObject({ Authorization: `Bearer ${token}`, 'chatgpt-account-id': accountId, originator: 'oneiron', 'Content-Type': 'application/json' })
   expect((init?.headers as Record<string, string>)['x-codex-image-turn-id']).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
   expect(JSON.parse(String(init?.body))).toEqual({ model: 'gpt-image-2', prompt: 'A small red boat', n: 1, quality: 'auto', size: 'auto' })
   expect(result).toEqual({ bytes: new Uint8Array(png), width: 1, height: 1 })

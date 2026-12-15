@@ -63,7 +63,7 @@ describe('bounded backend live projection', () => {
 
   it('rejects original/oversized images while retaining validated static previews only', () => {
     const state = new LiveSessionProjection()
-    state.record({ type: 'tool_execution_start', toolCallId: 'image', toolName: 'pion_generate_image', args: {} })
+    state.record({ type: 'tool_execution_start', toolCallId: 'image', toolName: 'oneiron_generate_image', args: {} })
     state.record({ type: 'tool_execution_end', toolCallId: 'image', result: { content: [
       { type: 'image', mimeType: 'image/png', data: 'a'.repeat(200_000) },
       { type: 'image', mimeType: 'image/svg+xml', data: 'unsafe' },
@@ -122,7 +122,7 @@ describe('bounded backend live projection', () => {
     state.record({ type: 'message_start', message: { role: 'user', timestamp: 1, content: [
       { type: 'text', text: 'question' }, { type: 'image', data: 'original', mimeType: 'image/png' }
     ] } })
-    state.record({ type: 'tool_execution_start', toolCallId: 't', toolName: 'pion_generate_image', args: {
+    state.record({ type: 'tool_execution_start', toolCallId: 't', toolName: 'oneiron_generate_image', args: {
       path: 'images/output.png', apiKey: 'private', referenced_image_paths: ['images/source.png']
     } })
     start(state, 2); delta(state, 'first'); delta(state, ' later')
@@ -176,15 +176,15 @@ describe('bounded backend live projection', () => {
       referenceCount: 1, width: 1024, height: 1536, byteLength: 100_000,
       referenced_image_paths: ['images/secret-input.png'], metadata: { exif: 'private' }
     }
-    state.record({ type: 'tool_execution_start', toolCallId: 'image', toolName: 'pion_generate_image', args: {} })
+    state.record({ type: 'tool_execution_start', toolCallId: 'image', toolName: 'oneiron_generate_image', args: {} })
     state.record({ type: 'tool_execution_end', toolCallId: 'image', result: { content: [preview], details: { imageGeneration } } })
-    state.record({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'image', toolName: 'pion_generate_image',
+    state.record({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'image', toolName: 'oneiron_generate_image',
       timestamp: 12, content: [preview], details: { imageGeneration, arbitrary: 'not retained' } } })
     state.record({ type: 'entry_appended', entry: { type: 'message', id: 'disk-tool', timestamp: 'date',
       message: { role: 'toolResult', toolCallId: 'image', timestamp: 12 } } })
     const snapshot = state.snapshot('/project')
     expect(snapshot.events.map((event) => event.type)).toEqual(['tool_execution_start', 'message_end', 'entry_appended'])
-    expect(snapshot.events[1]).toMatchObject({ message: { role: 'toolResult', toolName: 'pion_generate_image', content: [preview], details: {
+    expect(snapshot.events[1]).toMatchObject({ message: { role: 'toolResult', toolName: 'oneiron_generate_image', content: [preview], details: {
       imageGeneration: { provider: 'openai-codex', version: 2, requestedModel: 'gpt-image-2.5-flare', resolvedModel: null,
         path: 'images/output.png', operation: 'edit', requestedSize: '2048x3072', requestedQuality: 'high',
         referenceCount: 1, width: 1024, height: 1536, byteLength: 100_000 }
@@ -196,7 +196,7 @@ describe('bounded backend live projection', () => {
   it('preserves preview part positions for renderer final-result identity comparisons', () => {
     const state = new LiveSessionProjection()
     const preview = { type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }
-    state.record({ type: 'tool_execution_start', toolCallId: 'image', toolName: 'pion_generate_image', args: {} })
+    state.record({ type: 'tool_execution_start', toolCallId: 'image', toolName: 'oneiron_generate_image', args: {} })
     state.record({ type: 'tool_execution_end', toolCallId: 'image', result: { content: [preview, { type: 'text', text: 'saved' }] } })
     expect(state.snapshot('/project').events[1]).toMatchObject({ result: { content: [
       { ...preview, partIndex: 0 }, { type: 'text', text: 'saved' }
@@ -205,7 +205,7 @@ describe('bounded backend live projection', () => {
 
   it('keeps old image history settings unknown and rejects invalid model/dimension echoes', () => {
     const state = new LiveSessionProjection()
-    state.record({ type: 'tool_execution_start', toolCallId: 'old-image', toolName: 'pion_generate_image', args: {} })
+    state.record({ type: 'tool_execution_start', toolCallId: 'old-image', toolName: 'oneiron_generate_image', args: {} })
     state.record({ type: 'tool_execution_end', toolCallId: 'old-image', result: { content: [], details: { imageGeneration: {
       version: 1, provider: 'openai-codex', model: 'gpt-image-2', resolvedModel: 'echo', path: 'images/old.png',
       width: 10_000, height: 10_000, referenceCount: 999, requestedSize: 'bogus'
@@ -439,7 +439,7 @@ describe('bounded backend live projection', () => {
   it('preserves all four planned names and partial/final batch rows across background snapshots', () => {
     const state = new LiveSessionProjection()
     const tasks = Array.from({ length: 4 }, (_, index) => ({ name: `child-${index}`, task: 'private instruction'.repeat(10000) }))
-    state.record({ type: 'tool_execution_start', toolCallId: 'batch', toolName: 'pion_subagents', args: { tasks, secret: 'private arg' } })
+    state.record({ type: 'tool_execution_start', toolCallId: 'batch', toolName: 'oneiron_subagents', args: { tasks, secret: 'private arg' } })
     const planned = state.snapshot('/project').events[0] as Extract<WireEvent, { type: 'tool_execution_start' }>
     expect(planned.args).toEqual({ tasks: tasks.map(({ name }) => ({ name })) })
     const rows = tasks.map(({ name }, index) => ({ index, name, status: index === 2 ? 'completed' : 'running', summary: `summary-${index}` }))
@@ -462,7 +462,7 @@ describe('bounded backend live projection', () => {
     const batches = Array.from({ length: 4 }, (_, batchIndex) => ({ version: 1,
       tasks: Array.from({ length: 4 }, (_, index) => ({ index, name: `batch-${batchIndex}-child-${index}`, status: 'running' })) }))
     batches.forEach((batch, index) => {
-      state.record({ type: 'tool_execution_start', toolCallId: `batch-${index}`, toolName: 'pion_subagents', args: { tasks: batch.tasks } })
+      state.record({ type: 'tool_execution_start', toolCallId: `batch-${index}`, toolName: 'oneiron_subagents', args: { tasks: batch.tasks } })
       state.record({ type: 'tool_execution_update', toolCallId: `batch-${index}`, partialResult: { details: { subagentBatch: batch } } })
     })
     expect(state.snapshot('/project').events.filter((event) => event.type === 'tool_execution_update')
@@ -476,9 +476,9 @@ describe('bounded backend live projection', () => {
   it('keeps only names in native assistant tool-call arguments even with huge task bodies', () => {
     const state = new LiveSessionProjection(); start(state)
     const tasks = Array.from({ length: 4 }, (_, index) => ({ task: 'body'.repeat(100000), name: `worker-${index}` }))
-    state.record({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'pion_subagents', id: 'batch', arguments: { tasks, other: 'private' } }] } })
+    state.record({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'oneiron_subagents', id: 'batch', arguments: { tasks, other: 'private' } }] } })
     expect(messageOf(state.snapshot('/project').events[1]).content).toEqual([
-      { type: 'toolCall', name: 'pion_subagents', id: 'batch', arguments: { tasks: tasks.map(({ name }) => ({ name })) } }
+      { type: 'toolCall', name: 'oneiron_subagents', id: 'batch', arguments: { tasks: tasks.map(({ name }) => ({ name })) } }
     ])
     expect(JSON.stringify(state.snapshot('/project'))).not.toMatch(/body|private/)
   })
@@ -486,13 +486,13 @@ describe('bounded backend live projection', () => {
   it('requires scoped native provenance, not arbitrary details or another same-id backend', () => {
     const native = new LiveSessionProjection(), other = new LiveSessionProjection()
     const batch = { version: 1, tasks: [{ index: 0, name: 'worker', status: 'completed' }] }
-    native.record({ type: 'tool_execution_start', toolCallId: 'same', toolName: 'pion_subagents', args: { tasks: [{ name: 'worker' }] } })
+    native.record({ type: 'tool_execution_start', toolCallId: 'same', toolName: 'oneiron_subagents', args: { tasks: [{ name: 'worker' }] } })
     other.record({ type: 'tool_execution_start', toolCallId: 'same', toolName: 'read', args: {} })
     for (const state of [native, other]) state.record({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'same', content: [], details: { subagentBatch: batch } } })
     expect(messageOf(native.snapshot('/project').events[1]).details).toEqual({ subagentBatch: batch })
     expect(messageOf(other.snapshot('/project').events[1]).details).toBeUndefined()
     const standalone = new LiveSessionProjection()
-    standalone.record({ type: 'message_end', message: { role: 'toolResult', toolName: 'pion_subagents', toolCallId: 'standalone', details: { subagentBatch: batch } } })
+    standalone.record({ type: 'message_end', message: { role: 'toolResult', toolName: 'oneiron_subagents', toolCallId: 'standalone', details: { subagentBatch: batch } } })
     expect(messageOf(standalone.snapshot('/project').events[0]).details).toEqual({ subagentBatch: batch })
     const unnamed = new LiveSessionProjection()
     unnamed.record({ type: 'message_end', message: { role: 'toolResult', toolCallId: 'standalone', details: { subagentBatch: batch } } })
@@ -502,7 +502,7 @@ describe('bounded backend live projection', () => {
   it('keeps complete escaped batch summaries within the live snapshot', () => {
     const state = new LiveSessionProjection()
     const tasks = Array.from({ length: 100 }, () => ({ name: '\u0000'.repeat(80), task: 'private task body' }))
-    state.record({ type: 'tool_execution_start', toolCallId: 'hundred', toolName: 'pion_subagents', args: { tasks } })
+    state.record({ type: 'tool_execution_start', toolCallId: 'hundred', toolName: 'oneiron_subagents', args: { tasks } })
     const batch = { version: 1, tasks: tasks.map(({ name }, index) => ({ index, name, status: 'running', summary: '\u0000'.repeat(2048) })) }
     state.record({ type: 'tool_execution_update', toolCallId: 'hundred', partialResult: { details: { subagentBatch: batch, privateBody: 'private child body' } } })
     const snapshot = state.snapshot('/project')
@@ -521,7 +521,7 @@ describe('bounded backend live projection', () => {
   it('preserves statuses when escaped summaries exceed the entire live cache', () => {
     const state = new LiveSessionProjection()
     const tasks = Array.from({ length: 8 }, (_, index) => ({ name: `worker-${index}` }))
-    state.record({ type: 'tool_execution_start', toolCallId: 'batch', toolName: 'pion_subagents', args: { tasks } })
+    state.record({ type: 'tool_execution_start', toolCallId: 'batch', toolName: 'oneiron_subagents', args: { tasks } })
     const batch = { version: 1, tasks: tasks.map(({ name }, index) => ({ index, name, status: 'running', summary: '\u0000'.repeat(100_000) })) }
     state.record({ type: 'tool_execution_update', toolCallId: 'batch', partialResult: { content: [{ type: 'text', text: 'x'.repeat(100000) }], details: { subagentBatch: batch }, usage: { input: 123 } } })
     const event = state.snapshot('/project').events[1] as Extract<WireEvent, { type: 'tool_execution_update' }>
@@ -544,7 +544,7 @@ describe('bounded backend live projection', () => {
     // Exercise the serializer's smaller remaining-budget boundary directly.
     const serialize = (state as unknown as { message(raw: Record<string, unknown>, budget: number, images: boolean): WireMessage }).message.bind(state)
     const tasks = Array.from({ length: 4 }, (_, index) => ({ index, name: `worker-${index}`, status: 'completed', summary: `done-${index}` }))
-    const raw = { role: 'toolResult', toolName: 'pion_subagents', details: { subagentBatch: { version: 1, tasks } } }
+    const raw = { role: 'toolResult', toolName: 'oneiron_subagents', details: { subagentBatch: { version: 1, tasks } } }
     const omitted = serialize(raw, 16 * 1024 + 1, true)
     expect(omitted.details).toBeUndefined()
     expect(omitted._pionLiveTruncatedFields).toEqual(['subagentBatch'])

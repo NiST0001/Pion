@@ -1,11 +1,17 @@
 //! Task marks share one stroke weight and the owning card's measured projection.
-use gpui::{IntoElement, PathBuilder, Styled, canvas, point, px, rgb};
+use crate::theme::{NativePalette, SIGNAL_ORANGE};
+use gpui::{Div, ParentElement, PathBuilder, Styled, canvas, div, point, px, rgb};
 
 pub(super) const SIZE: f32 = 26.;
 
-pub(super) fn mark(state: &str, ink: u32) -> impl IntoElement + use<> {
+pub(super) fn mark(state: &str, palette: NativePalette, size: f32) -> Div {
+    let ink = match state {
+        "in_progress" if palette != NativePalette::Contrast && !palette.is_light() => SIGNAL_ORANGE,
+        "in_progress" => palette.selection_ink(),
+        _ => palette.colors().muted,
+    };
     let paths = strokes(state);
-    canvas(|_, _, _| (), move |bounds, _, window, _| {
+    let icon = canvas(|_, _, _| (), move |bounds, _, window, _| {
         let bounds = crate::p4_models::panel_style::projected_icon(bounds);
         let at = |[x, y]: [f32; 2]| point(
             bounds.left() + bounds.size.width * (x / 24.),
@@ -18,7 +24,8 @@ pub(super) fn mark(state: &str, ink: u32) -> impl IntoElement + use<> {
             for &p in &points[1..] { path.line_to(at(p)); }
             if let Ok(path) = path.build() { window.paint_path(path, rgb(ink)); }
         }
-    }).w(px(SIZE)).h(px(SIZE))
+    }).size_full();
+    div().flex_none().size(px(size)).child(icon)
 }
 
 /// Coordinates stay in the same 24-unit face, including the outer contour.

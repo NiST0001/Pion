@@ -211,7 +211,7 @@ fn sidebar_list_ink_reaches_both_frost_faces_and_retires_in_air() {
         // A lone unread layer paints and restores the wall itself. The next
         // seat count changes both input/output parity and the replay atlas.
         r.set_composer_visible(!standalone);
-        r.set_glass_panels(None, (!standalone).then(|| slab(64., 0., 52., 18.))).unwrap();
+        r.set_glass_panels(None, (!standalone).then(|| slab(0., 0., 116., 16.))).unwrap();
         let pose = GlassPose::new([0.4, -0.3], 1., false).sidebar_overlay();
         // A projected 40.449364px strip on a 1080px viewport hits a rounding
         // tie when reconstructing front Z. Preserve that ratio on this target.
@@ -219,23 +219,30 @@ fn sidebar_list_ink_reaches_both_frost_faces_and_retires_in_air() {
         let strip = ChatGlassSurface { surface: GlassSurface { corner_radius: 1.,
             ..slab(4., 76. - height * 0.5, 48., height) }, ..panel };
         let mut fronts = vec![(strip, 0.54, false), (panel, 0.54, false)];
-        if combined { fronts.push((menu, 0.62, false)); }
-        r.set_posed_layout_glass(&[], &[], &fronts, &[], &[], &[(panel, pose), (strip, pose)]).unwrap();
+        if combined {
+            fronts.push((menu, 0.62, false));
+            let bar = crate::appearance::UI_TARGETS.iter().position(|&(id, _)| id == 3003).unwrap();
+            edit(&mut r, Control::Target, bar as f32);
+            edit(&mut r, Control::BackgroundBlur, 0.4);
+        }
+        let card = combined.then(|| ChatGlassSurface { surface: slab(4., -6., 48., 32.), ..panel });
+        r.set_posed_layout_glass(&[], &[], &fronts, card.as_slice(), &[], &[(panel, pose), (strip, pose)]).unwrap();
         assert!(r.admits_sidebar_source(rect, 48*72*8));
         if standalone { assert_eq!(r.layer_plan().seats(&r, true).len(), 1); }
         let popup = combined.then(|| (POPUP, r.foreground_transcript_owner(3).unwrap()));
         let mut bands = Vec::new();
         r.render_into_with_sidebar_source(false, false, &probe.target, &probe.view,
-            combined.then_some([64, 30, 52, 58]), combined.then_some([64, 0, 52, 18]), popup,
+            combined.then_some([64, 30, 52, 58]), combined.then_some([0, 0, 116, 16]), popup,
             Some(rect), |encoder, view, band| {
                 bands.push(band);
-                if band == 8 {
+                if matches!(band, 2 | 8) {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, depth_slice: None,
                             ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })], ..Default::default()
                     });
                     pass.set_pipeline(&stroke);
-                    pass.set_scissor_rect(26, 16, 4, 72);
+                    let (y, height) = if band == 2 { (0, 16) } else { (16, 72) };
+                    pass.set_scissor_rect(26, y, 4, height);
                     pass.draw(0..3, 0..1);
                 }
                 Ok(())
@@ -243,6 +250,12 @@ fn sidebar_list_ink_reaches_both_frost_faces_and_retires_in_air() {
         assert_eq!(bands, if combined { vec![1, 2, 8, 4] } else { vec![8] });
         assert!(r.transcript_planes().is_some());
         let raw = source_pixels(&r, &probe);
+        if combined {
+            let ink = pixel(&raw, 1, 28, 8)[0];
+            let spread = pixel(&raw, 1, 32, 8)[0];
+            assert!(ink < 0.99 && ink > spread && spread > 0., "topbar Frost over the card: {ink}, {spread}");
+            assert_eq!(pixel(&raw, 0, 28, 8)[3], 3003. + 20. / 256.);
+        }
         for y in [36, 76] {
             let center = pixel(&raw, 1, 28, y)[0];
             let spread = pixel(&raw, 1, 32, y)[0];

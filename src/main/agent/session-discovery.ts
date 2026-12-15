@@ -41,13 +41,14 @@ export class SessionDiscovery {
   constructor(
     private readonly agentDir: () => string,
     private readonly yieldRead: () => Promise<void> = () => setImmediate(),
-    private readonly maxBuckets = 64
+    private readonly maxBuckets = 64,
+    private readonly botDirectory?: (cwd: string) => string | undefined
   ) {}
 
   private acquire(cwd: string, options?: { signal?: AbortSignal }) {
     options?.signal?.throwIfAborted()
     const owner = resolve(cwd), root = resolve(this.agentDir())
-    const directory = sessionDiscoveryDirectory(owner, root)
+    const directory = this.botDirectory?.(owner) ?? sessionDiscoveryDirectory(owner, root)
     let bucket = this.buckets.get(directory)
     if (!bucket) {
       // Capacity is a settled-cache hint. Actual scans may temporarily exceed it.

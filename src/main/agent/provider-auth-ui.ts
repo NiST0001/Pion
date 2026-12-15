@@ -26,7 +26,7 @@ interface ProviderAuthUiOptions {
   sourceObserver?: () => void
 }
 
-/** Adapts Pi provider prompts/events to Pion's shared interaction channel. */
+/** Adapts Pi provider prompts/events to Oneiron's shared interaction channel. */
 export class ProviderAuthUi {
   private state: ModelProviderAuthState | null = null
   private readonly emptyReceipt = Object.freeze({})

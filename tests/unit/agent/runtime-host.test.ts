@@ -32,7 +32,7 @@ const fakeSession = (sessionManager: unknown, getActiveToolNames = () => ['read'
 beforeEach(() => {
   vi.clearAllMocks()
   // These cases cover the no-preferences Pi activation path. Do not inherit
-  // the running Pion instance's capability file or scan its real resources.
+  // the running Oneiron instance's capability file or scan its real resources.
   vi.stubEnv('PION_CAPABILITY_SETTINGS_FILE', undefined)
   vi.stubEnv('PION_OWNED_PLAN_MODE_EXTENSION', undefined)
   vi.stubEnv('PION_POLICY_OWNER_REQUIRED', undefined)
@@ -46,7 +46,7 @@ beforeEach(() => {
   mocks.settings.mockReturnValue(settings)
   mocks.auth.mockResolvedValue(undefined)
   mocks.image.mockImplementation((options) => ({
-    name: 'pion_generate_image',
+    name: 'oneiron_generate_image',
     // Exercise only the injected runtime boundary, not the real image API.
     execute: async (signal: AbortSignal) => options.getAuth({ signal, minOAuthValidityMs: 300_000 })
   }))
@@ -212,7 +212,7 @@ it('parses only the private RPC arguments and fails closed on unknown flags', ()
 it('injects a compiled SDK tool, preserves trust gating, and recreates tools for replacement sessions', async () => {
   const initial = await createPionRuntime(['--mode', 'rpc', '--no-approve', '--extension', './permissions.ts'], cwd)
   expect(mocks.settings).toHaveBeenCalledWith(cwd, expect.any(String), { projectTrusted: false })
-  expect(mocks.session).toHaveBeenCalledWith(expect.objectContaining({ customTools: [expect.objectContaining({ name: 'pion_ask_user' }), expect.objectContaining({ name: 'pion_subagents' }), expect.objectContaining({ name: 'pion_generate_image' })] }))
+  expect(mocks.session).toHaveBeenCalledWith(expect.objectContaining({ customTools: [expect.objectContaining({ name: 'oneiron_ask_user' }), expect.objectContaining({ name: 'oneiron_subagents' }), expect.objectContaining({ name: 'oneiron_generate_image' })] }))
   expect(mocks.image).toHaveBeenCalledWith({ cwd, getAuth: expect.any(Function) })
   expect(mocks.auth).not.toHaveBeenCalled()
   expect(mocks.services).toHaveBeenCalledWith(expect.objectContaining({ resourceLoaderOptions: { additionalExtensionPaths: [resolve(cwd, 'permissions.ts')], extensionFactories: [

@@ -3,14 +3,14 @@ import { projectQueueAdmissionErrors, type QueuedMessageAdmissionError } from '.
 export interface QueueSnapshot {
   steering: string[]
   followUp: string[]
-  /** Leading followUp entries owned by Pi's native queue (not Pion-editable). */
+  /** Leading followUp entries owned by Pi's native queue (not Oneiron-editable). */
   nativeFollowUpCount?: number
   followUpRunIds?: (string | null)[]
   admissionErrors?: QueuedMessageAdmissionError[]
 }
 
 /**
- * Project Pi's raw queue together with Pion-owned follow-ups. Direct steering
+ * Project Pi's raw queue together with Oneiron-owned follow-ups. Direct steering
  * is hidden from the card only while the corresponding raw Pi item remains.
  * Counts, rather than Set membership, preserve duplicate messages correctly.
  */

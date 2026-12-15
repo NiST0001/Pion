@@ -10,6 +10,7 @@ import {
   type CapabilityItem, type CapabilityPreferences
 } from '../shared/capability-settings'
 import { parseCapabilityItem } from '../shared/capability-item'
+import { CREATION_TOOL_NAME, ONEIRON_TOOLS } from '../shared/capabilities'
 import { capabilityResourceId } from './capability-ids'
 import { CAPABILITY_LEGACY_MCP_NOTICE, loadCapabilityMcpConfiguration } from './agent/capability-mcp'
 import { expandCapabilityDefaultTools } from './agent/capability-policy'
@@ -23,6 +24,7 @@ export interface ReadCapabilityResourcesOptions {
   cwd?: string
   agentDir?: string
   projectTrusted: boolean
+  creationEnabled?: boolean
   preferences: CapabilityPreferences
   /** Already projected metadata from the caller's exact current runtime/cwd. */
   runtimeItems?: readonly CapabilityItem[]
@@ -93,11 +95,11 @@ function fixedTools(defaultTools: readonly string[], resources: ResolvedPaths): 
     origin: 'pi', enabled: defaults.has(name), available: true
   }))
   for (const [name, label] of [
-    ['pion_task', 'Oneiron 任务'], ['pion_ask_user', 'Oneiron 提问'], ['pion_subagents', 'Oneiron 子代理'],
-    ['pion_generate_image', 'Oneiron 生图']
+    [ONEIRON_TOOLS.task, 'Oneiron 任务'], [ONEIRON_TOOLS.askUser, 'Oneiron 提问'], [ONEIRON_TOOLS.subagents, 'Oneiron 子代理'],
+    [ONEIRON_TOOLS.generateImage, 'Oneiron 生图']
   ]) tools.push({
-    id: `tool:${name}`, kind: name === 'pion_subagents' ? 'subagent' : 'tool', name, label,
-    description: name === 'pion_generate_image' ? 'Codex 订阅生图；开启偏好不代替登录、额度或工具批准。' : 'Oneiron 原生能力；执行仍受所属会话和权限约束。',
+    id: `tool:${name}`, kind: name === ONEIRON_TOOLS.subagents ? 'subagent' : 'tool', name, label,
+    description: name === ONEIRON_TOOLS.generateImage ? 'Codex 订阅生图；开启偏好不代替登录、额度或工具批准。' : 'Oneiron 原生能力；执行仍受所属会话和权限约束。',
     origin: 'pion', enabled: true, available: true
   })
   for (const [name, extension] of [['codemode', 'codemode'], ['tool_search', 'tool-search']]) tools.push({
@@ -173,6 +175,10 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
     return desired
   }
   for (const item of fixedTools(defaultTools ?? ['read', 'bash', 'edit', 'write'], resources)) add(item)
+  if (options.creationEnabled) add({
+    id: `tool:${CREATION_TOOL_NAME}`, kind: 'tool', name: CREATION_TOOL_NAME, label: 'Oneiron 创作', origin: 'pion',
+    description: '编辑已获授权的创作工程；生成草案由用户确认提交。', enabled: true, available: true
+  })
   const extensionPaths: string[] = []
   for (const resource of resources.extensions) {
     const item = add(extensionItem(resource))
@@ -213,6 +219,7 @@ export async function readCapabilityResources(options: ReadCapabilityResourcesOp
   const baseline = [...raw.values()]
   const runtime: CapabilityItem[] = []
   for (const item of runtimeItems) {
+    if (item.id === `tool:${CREATION_TOOL_NAME}` && !options.creationEnabled) continue
     runtime.push(item)
     const known = projected.get(item.id)
     if (known) {

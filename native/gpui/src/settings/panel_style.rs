@@ -1,6 +1,6 @@
 //! Shared settings styling; the window host supplies the optical layer to the library panes.
 use std::time::{Duration, Instant};
-use crate::theme::NativePalette;
+use crate::{scroll::SmoothScrollHandle, theme::NativePalette};
 use gpui::{AnyElement, App, Div, ElementId, FontWeight, Global, Hsla, Pixels, Window, div, prelude::*, px, rgb};
 use gpui_base::{animation::ease_out_cubic, input::{Input, InputState}, motion::Interpolate};
 
@@ -93,6 +93,11 @@ pub struct PanelGlass {
 pub struct PanelLight(pub fn(&Window, gpui::Point<Pixels>, Option<gpui::Point<Pixels>>, f32, f32, [f32; 3]));
 impl Global for PanelLight {}
 impl Global for PanelGlass {}
+
+pub fn scroll_viewport(id: &'static str, scroll: &SmoothScrollHandle, palette: NativePalette, cx: &App) -> gpui::Stateful<Div> {
+    scroll.set_animation_enabled(palette != NativePalette::Contrast && !cx.reduce_motion());
+    scroll.vertical_viewport(id, false)
+}
 
 /// Mount inside the existing scroller. The leading space is part of the
 /// measured content and moves with it; the viewport and wheel owner stay put.

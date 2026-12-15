@@ -565,7 +565,7 @@ fn screen_environment(hit: ScreenHit, pixel: vec2f, size: vec2f, roughness: f32,
 }
 
 fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f, band: LensSourceBand,
-        tab_surface: ptr<function,vec3f>) -> vec3f {
+        surface_reflection: ptr<function,vec3f>) -> vec3f {
     if (!LENS_GLASS_REFLECTIONS || hit.owner == 0u) { return vec3f(0.0); }
     var strength = bitcast<vec4f>(u.reserved0[1]).x;
     var roughness = bitcast<vec4f>(u.reserved0[1]).y;
@@ -635,13 +635,13 @@ fn screen_reflect(hit: ScreenHit, xy: vec2f, pixel: vec2f, size: vec2f, band: Le
                 }
             }
             let contribution = max(light.color.rgb, vec3f(0.0)) * (light.color.w * transfer * attenuation_gain);
-            if (mount.tab_surface) {
+            if (lens_surface_emitter(mount)) {
                 // Apply the same optical transfer as corner lights. Only compress
                 // the exposed highlight, never the source or the transmitted ink.
                 let lit = contribution * clamp(strength, 0.0, 4.0) * exp2(reflection_controls.x);
                 let peak = max(lit.r, max(lit.g, lit.b));
                 let knee = 1.0 + 6.9 * sqrt(peak);
-                *tab_surface = lit / (knee * knee);
+                *surface_reflection += lit / (knee * knee);
             } else {
                 reflected += contribution;
             }
@@ -831,15 +831,15 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
         if (band == SOURCE_FOREGROUND) { foreground_replay_weight += weight; }
         let t = screen_transmit(hit, sample_pixel, size, band);
         var r = vec3f(0.0);
-        var tab_surface = vec3f(0.0);
-        if (LENS_GLASS_REFLECTIONS) { r = screen_reflect(hit, sample_xy, sample_pixel, size, band, &tab_surface); }
+        var surface_reflection = vec3f(0.0);
+        if (LENS_GLASS_REFLECTIONS) { r = screen_reflect(hit, sample_xy, sample_pixel, size, band, &surface_reflection); }
         var backing = t;
-        if (any(tab_surface > vec3f(0.0))) {
+        if (any(surface_reflection > vec3f(0.0))) {
             // Add in approximate perceptual light: (sqrt(T)+sqrt(R))².
             // Limit the lift to SDR headroom, leaving over-range T intact.
             let room = max(1.0 - t, vec3f(0.0));
-            backing += min(2.0 * sqrt(t * tab_surface), room - tab_surface);
-            r += tab_surface;
+            backing += min(2.0 * sqrt(t * surface_reflection), room - surface_reflection);
+            r += surface_reflection;
         }
         if (lens_source.base.y != 0u) { transmitted += weight * screen_layer_coat(hit,backing,r); }
         else { transmitted += weight*backing; reflected += weight*r; }

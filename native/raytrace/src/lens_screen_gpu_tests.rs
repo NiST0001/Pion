@@ -113,6 +113,46 @@ fn thinking_star_keeps_four_tips_and_exposes_the_plate_around_them() {
 
 #[test]
 #[ignore = "explicit headless readback on a hardware Vulkan GPU"]
+fn screen_message_strips_light_their_bubbles_and_follow_role_edits() {
+    use crate::{appearance::{ASSISTANT_STRIP, UI_TARGETS}, glass_surface::ChatGlassSurface};
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: true, ui_lights: true, ..Default::default() });
+    setup(&mut r);
+    r.set_composer_visible(false);
+    for (c, value) in [(Control::UiBrightness, 4.), (Control::EdgeWidth, 0.004),
+        (Control::ReflectionStrength, 4.), (Control::ReflectionExposure, 4.5),
+        (Control::ReflectionAttenuation, 3.65), (Control::ReflectionRoughness, 0.05)] {
+        edit(&mut r, c, value);
+    }
+    let faces = [4.5, 53.5].map(|x| ChatGlassSurface {
+        surface: slab(x, 4., 39., 56.), clip: [0., 0., VIEWPORT[0], VIEWPORT[1]],
+    });
+    r.set_chat_glass(&faces).unwrap();
+    let lights = [UiLight::message_strip(faces[0].surface, 0, false), UiLight::message_strip(faces[1].surface, 1, true)];
+    r.set_ui_lights(&lights).unwrap();
+    let target = UI_TARGETS.iter().position(|&(id, _)| id == ASSISTANT_STRIP).unwrap();
+    edit(&mut r, Control::Target, target as f32);
+    let probe = Probe::new(&r);
+    for (frame, bg) in [(1, 0), (2, 255)] {
+        r.update_media_background(9200, frame, WIDTH, HEIGHT,
+            &media_at(WIDTH, HEIGHT, |_, _| [bg, bg, bg, 255])).unwrap();
+        r.apply_panel_edit(PanelEdit::inherit(Control::UiBrightness)).unwrap();
+        let on = probe.draw(&mut r, "message strips: default colors");
+        let left = super::linear_pixel(&on, WIDTH, 13, 32);
+        let right = super::linear_pixel(&on, WIDTH, 83, 32);
+        assert!(left[0] > left[1] + 0.4 && left[1] > left[2], "{left:?}");
+        assert!(right[2] > right[1] && right[1] > right[0] + 0.25, "{right:?}");
+        assert!(on.reflected[at(13, 32)][0] > 0. && on.reflected[at(83, 32)][2] > 0.);
+        edit(&mut r, Control::UiBrightness, 0.);
+        let off = probe.draw(&mut r, "message strips: only the user remains");
+        if bg == 0 { assert!(super::linear_pixel(&off, WIDTH, 13, 32)[0] < 0.01); }
+        assert_eq!(super::linear_pixel(&off, WIDTH, 83, 32), right);
+    }
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
+#[ignore = "explicit headless readback on a hardware Vulkan GPU"]
 fn thinking_thumb_disc_stays_dim_at_high_ui_and_reflection_exposure() {
     use crate::glass_surface::ChatGlassSurface;
     let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,

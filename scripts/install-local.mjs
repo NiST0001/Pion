@@ -5,14 +5,15 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { checkSdkPatch } from './apply-sdk-patches.mjs'
-import { buildNativeArtifacts } from './build-native.mjs'
+import { buildNativeArtifacts, nativeBuildOptions } from './build-native.mjs'
 
 const root = dirname(import.meta.dirname)
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 const app = json(join(root, 'package.json'))
-const usage = `用法：bash scripts/install-local.sh [--binary GPUI可执行文件绝对路径]
+const usage = `用法：bash scripts/install-local.sh [--with-creation | --without-creation] [--binary GPUI可执行文件绝对路径]
 按 package.json 当前版本离线构建并替换本机 Oneiron，保留用户配置，旧程序无备份。
---binary 复用已有 GPUI 程序，仍从当前源码构建 Node 后端。`
+默认包含创作（--with-creation），--without-creation 安装基础版。
+--binary 原样复用已有 GPUI 程序，只重建 Node 后端。请按该程序的编译选项选择版本，基础版须加 --without-creation。`
 
 // Copy packages at their locked locations, including nested dependencies. Each nested
 // node_modules is populated by its own lock entries, never by copying the entire tree.
@@ -29,11 +30,11 @@ function copyRuntimePackages(service) {
   }
 }
 
-async function prepare(stage, binary) {
+async function prepare(stage, options) {
   const next = join(stage, 'app')
   const service = join(next, 'service')
   await checkSdkPatch(join(root, 'node_modules/@earendil-works/pi-coding-agent'), app.dependencies['@earendil-works/pi-coding-agent'])
-  const { executable } = await buildNativeArtifacts(root, stage, { binary })
+  const { executable } = await buildNativeArtifacts(root, stage, options)
   mkdirSync(next)
   renameSync(join(stage, 'main'), service)
   const copy = (source, name) => {
@@ -84,7 +85,7 @@ StartupWMClass=dev.pion.native
   spawnSync('update-desktop-database', [menus], { stdio: 'inherit' })
 }
 
-async function install(binary) {
+async function install(options) {
   if (process.platform !== 'linux') throw new Error('本机安装适用于 Linux Wayland')
   const home = homedir()
   const xdg = process.env.XDG_DATA_HOME
@@ -96,8 +97,8 @@ async function install(binary) {
   const dest = join(installed, app.version)
   const stage = mkdtempSync(join(installed, '.install-'))
   try {
-    console.log(`[Oneiron] 准备 ${app.version}…`)
-    const next = await prepare(stage, binary)
+    console.log(`[Oneiron] 准备 ${app.version}（${options.creation ? '含创作' : '基础版'}）…`)
+    const next = await prepare(stage, options)
     mkdirSync(dirname(launcher), { recursive: true })
     const previous = existsSync(launcher) ? readFileSync(launcher, 'utf8').split('\n') : []
     // Only retire the version bound by the previous local launcher.
@@ -125,9 +126,7 @@ async function install(binary) {
 const args = process.argv.slice(2).filter(arg => arg !== '--no-bump')
 try {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) console.log(usage)
-  else if (!args.length) await install()
-  else if (args.length === 2 && args[0] === '--binary' && isAbsolute(args[1])) await install(args[1])
-  else throw new Error(usage)
+  else await install(nativeBuildOptions(args, { install: true }))
 } catch (error) {
   console.error(`[Oneiron] 安装失败：${error.message}`)
   process.exitCode = 1

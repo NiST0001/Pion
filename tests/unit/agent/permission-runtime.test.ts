@@ -199,11 +199,11 @@ describe('permission execution boundary', () => {
 
   it('retains one category lease for each inherited child execution', async () => {
     const api = channel()
-    const wrap = createPermissionToolWrapper(api, { cwd: '/w', categories: (name) => name === 'pion_subagents' ? [] : name === 'read' ? ['read'] : ['write'] })
+    const wrap = createPermissionToolWrapper(api, { cwd: '/w', categories: (name) => name === 'oneiron_subagents' ? [] : name === 'read' ? ['read'] : ['write'] })
     const pending = deferred<{ content: []; details: undefined }>()
     const read = wrap(tool('read', () => pending.promise))
     const write = wrap(tool('write', async () => ({ content: [], details: undefined })))
-    const subagents = wrap(tool('pion_subagents', async () => {
+    const subagents = wrap(tool('oneiron_subagents', async () => {
       // The child adapter copies each already wrapped parent tool and forwards
       // execution; it does not install another permission boundary.
       const childRead = { ...read, execute: (...args: Parameters<AgentTool['execute']>) => read.execute(...args) }

@@ -1,8 +1,69 @@
 //! Oneiron's small, font-independent pixel signature and real navigation shortcuts.
 use super::*;
+use crate::creation::CreationPage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OneironNav { Home, Bot, Tab(TabId), Settings }
+pub(crate) enum OneironNav { Home, Bot, Creation(CreationPage), Tab(TabId), Settings }
+
+pub(super) const CREATION_LINKS: [(CreationPage, &str); 4] = [
+    (CreationPage::Home, "创作"), (CreationPage::Entities, "实体"),
+    (CreationPage::Images, "图像"), (CreationPage::Video, "视频"),
+];
+// Keep the existing Home, Agent, Settings and workspace light IDs stable.
+const CREATION_START: usize = 4 + PROFILE_TABS.len();
+const SLOT_COUNT: usize = CREATION_START + CREATION_LINKS.len();
+
+pub(super) fn creation_index(page: CreationPage) -> usize {
+    CREATION_LINKS.iter().position(|&(id, _)| id == page).unwrap_or(0)
+}
+
+#[derive(Default)]
+pub(super) struct CreationLinks {
+    available: bool,
+    page: Option<CreationPage>,
+    open: bool,
+    slide: ScalarTransition,
+    shown: f32,
+}
+
+impl CreationLinks {
+    fn sync(&mut self, available: bool, page: Option<CreationPage>, now: f64) -> bool {
+        let page = page.filter(|_| available);
+        // Repeated Root snapshots must respect a manual collapse on the active page.
+        if (self.available, self.page) == (available, page) { return false; }
+        if available {
+            self.available = true;
+            self.page = page;
+            if !self.open && page.is_some_and(|page| page != CreationPage::Home) { self.expand(true, now); }
+        } else {
+            *self = Self::default();
+        }
+        true
+    }
+
+    fn expand(&mut self, open: bool, now: f64) {
+        self.open = open;
+        self.slide = ScalarTransition::new(self.shown);
+        self.slide.retarget(now, if open { 1. } else { 0. }, 0.22);
+    }
+
+    pub(super) fn links(&self, rendered: bool) -> &'static [(CreationPage, &'static str)] {
+        if !self.available { &[] }
+        else if self.open || rendered && self.shown > 0. { &CREATION_LINKS }
+        else { &CREATION_LINKS[..1] }
+    }
+
+    fn selected(&self) -> Option<CreationPage> {
+        let page = self.page?;
+        Some(if self.open { CREATION_LINKS[creation_index(page)].0 } else { CreationPage::Home })
+    }
+}
+
+pub(super) fn branch_amount(slide: &mut ScalarTransition, open: bool, now: f64, immediate: bool, window: &Window) -> f32 {
+    if immediate { *slide = ScalarTransition::new(if open { 1. } else { 0. }); }
+    if slide.active(now) { window.request_animation_frame(); }
+    slide.sample(now)
+}
 
 type Navigate = Rc<dyn Fn(gpui::Entity<TopbarView>, OneironNav, &mut Window, &mut gpui::App)>;
 
@@ -14,10 +75,11 @@ pub(super) struct Oneiron {
     pub memory_open: bool,
     pub memory_slide: ScalarTransition,
     pub memory_shown: f32,
+    pub creation: CreationLinks,
     pub callback: Option<Navigate>,
-    hover: [ScalarTransition; 4],
-    displayed: [f32; 4],
-    selection_fades: [model::SelectionFade; 4 + PROFILE_TABS.len()],
+    hover: [ScalarTransition; SLOT_COUNT],
+    displayed: [f32; SLOT_COUNT],
+    selection_fades: [model::SelectionFade; SLOT_COUNT],
     indicator_motion: Rc<RefCell<IndicatorMotion>>,
 }
 
@@ -57,6 +119,15 @@ impl Oneiron {
         self.hover = Default::default();
         self.displayed = Default::default();
     }
+
+    fn retire_creation(&mut self, include_parent: bool) {
+        let first = if include_parent { CREATION_START } else { CREATION_START + 1 };
+        for i in first..SLOT_COUNT {
+            self.hover[i] = ScalarTransition::default();
+            self.displayed[i] = 0.;
+            self.selection_fades[i] = model::SelectionFade::default();
+        }
+    }
 }
 
 impl TopbarView {
@@ -85,6 +156,32 @@ impl TopbarView {
         cx.notify();
     }
 
+    pub(crate) fn set_creation(&mut self, available: bool, page: Option<CreationPage>, cx: &mut Context<Self>) {
+        let changed = self.oneiron.creation.available != available;
+        if !self.oneiron.creation.sync(available, page, self.started.elapsed().as_secs_f64()) { return; }
+        self.layout_changed |= changed;
+        if !available {
+            self.oneiron.retire_creation(true);
+            self.oneiron.retire_indicator();
+        }
+        self.cancel_gesture();
+        self.shared.borrow_mut().lights.clear();
+        if self.oneiron.enabled { self.reveal_navigation(self.selected_navigation()); }
+        cx.notify();
+    }
+
+    pub(super) fn selected_navigation(&self) -> OneironNav {
+        if self.settings { return OneironNav::Settings; }
+        if self.oneiron.enabled {
+            if let Some(page) = self.oneiron.creation.selected() { return OneironNav::Creation(page); }
+            if self.oneiron.home { return OneironNav::Home; }
+            if self.selected == TabId::Chat && self.oneiron.bots || self.selected == TabId::Memory && !self.oneiron.memory_open {
+                return OneironNav::Bot;
+            }
+        }
+        OneironNav::Tab(self.selected)
+    }
+
     pub(super) fn oneiron_wordmark(&self, window: &Window) -> gpui::Div {
         let ink = rgb(if self.forced { 0xffffff } else { 0xe4e0d9 });
         let accent = rgb(if self.forced { 0xffffff } else { 0xef7e3f });
@@ -99,89 +196,156 @@ impl TopbarView {
         }
     }
 
-    pub(super) fn oneiron_links(&mut self, trailing: bool, now: f64, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn oneiron_links(&mut self, trailing: bool, mut branch: Option<gpui::Canvas<()>>,
+        now: f64, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let links = div().flex().flex_shrink_0().h_full().items_center();
+        if trailing {
+            links.child(self.oneiron_link(OneironNav::Settings, &mut None, now, window, cx))
+        } else {
+            links.child(self.oneiron_link(OneironNav::Home, &mut None, now, window, cx))
+                .child(self.oneiron_link(OneironNav::Bot, &mut branch, now, window, cx))
+        }
+    }
+
+    // Direct children of the strip: each link is individually revealable on narrow windows.
+    pub(super) fn creation_links(&mut self, pitch: f32, immediate: bool, now: f64, window: &mut Window,
+        cx: &mut Context<Self>) -> (f32, Vec<Button>) {
+        let mut links = Vec::new();
+        if !self.oneiron.enabled || !self.oneiron.creation.available {
+            if self.nav_focus[3..].iter().any(|focus| focus.is_focused(window)) {
+                self.focus_navigation(self.selected_navigation(), window, cx);
+            }
+            return (0., links);
+        }
+        let creation = &mut self.oneiron.creation;
+        let previous = creation.shown;
+        creation.shown = branch_amount(&mut creation.slide, creation.open, now, immediate, window);
+        let shown = creation.shown;
+        let children = &creation.links(true)[1..];
+        if shown != previous {
+            let nav = self.selected_navigation();
+            if matches!(nav, OneironNav::Creation(_)) { self.reveal_navigation(nav); }
+            if children.is_empty() { self.oneiron.retire_creation(false); }
+        }
+        let mut branch = None;
+        for &(page, _) in children {
+            links.push(self.oneiron_link(OneironNav::Creation(page), &mut branch, now, window, cx));
+        }
+        let width = pitch + links.len() as f32 * child_width(window.viewport_size().width < px(1000.), shown);
+        let parent = self.oneiron_link(OneironNav::Creation(CreationPage::Home), &mut branch, now, window, cx);
+        links.insert(0, parent.flex_none().w(px(pitch)));
+        (width, links)
+    }
+
+    fn toggle_branch(&mut self, nav: OneironNav, window: &mut Window, cx: &mut Context<Self>) {
+        self.rollback(window, cx);
+        let now = self.started.elapsed().as_secs_f64();
+        if nav == OneironNav::Bot {
+            let memory = &mut self.oneiron;
+            memory.memory_open = !memory.memory_open;
+            memory.memory_slide = ScalarTransition::new(memory.memory_shown);
+            memory.memory_slide.retarget(now, if memory.memory_open { 1. } else { 0. }, 0.22);
+            if memory.memory_open {
+                self.tab_scroll.set_offset(point(px(0.), px(0.)));
+            } else if self.focus[index(PROFILE_TABS, TabId::Memory)].is_focused(window) {
+                window.focus(&self.nav_focus[1], cx);
+            }
+        } else {
+            let creation = &mut self.oneiron.creation;
+            creation.expand(!creation.open, now);
+            if !creation.open && self.nav_focus[4..].iter().any(|f| f.is_focused(window)) {
+                self.focus_navigation(nav, window, cx);
+            } else { self.reveal_navigation(nav); }
+        }
+        cx.notify();
+    }
+
+    fn oneiron_link(&mut self, nav: OneironNav, branch: &mut Option<gpui::Canvas<()>>,
+        now: f64, window: &Window, cx: &mut Context<Self>) -> Button {
+        let (i, title, expanded) = match nav {
+            OneironNav::Home => (0, "首页", None),
+            OneironNav::Bot => (1, "智能体", Some(self.oneiron.memory_open)),
+            OneironNav::Settings => (3, "设置", None),
+            OneironNav::Creation(page) => {
+                let index = creation_index(page);
+                (CREATION_START + index, CREATION_LINKS[index].1, (index == 0).then_some(self.oneiron.creation.open))
+            }
+            OneironNav::Tab(_) => unreachable!(),
+        };
+        let child = i > CREATION_START;
+        let selected = nav == self.selected_navigation();
         let compact = window.viewport_size().width < px(1000.);
         let forced = self.forced;
-        let available = self.available(window) && self.oneiron.callback.is_some();
+        let available = self.available(window) && self.oneiron.callback.is_some() && (!child || self.oneiron.creation.open);
         let enabled = available && !self.input_blocked;
         let immediate = forced || self.reduced_motion;
         let ink = rgb(if forced { 0xffffff } else { 0xe4e0d9 });
         let muted = rgb(if forced { 0xffffff } else { 0xa7a39c });
-        let mut links = div().flex().flex_shrink_0().h_full().items_center();
-        for (focus_index, (i, nav, title, selected)) in [
-            (0, OneironNav::Home, "首页", self.oneiron.home && !self.settings),
-            (1, OneironNav::Bot, "智能体", !self.oneiron.home && !self.settings &&
-                ((self.selected == TabId::Chat && self.oneiron.bots) || (self.selected == TabId::Memory && !self.oneiron.memory_open))),
-            (3, OneironNav::Settings, "设置", self.settings),
-        ].into_iter().enumerate() {
-            if trailing != (nav == OneironNav::Settings) { continue; }
-            if !enabled || immediate { self.oneiron.hover[i] = ScalarTransition::default(); }
-            let fade = &mut self.oneiron.hover[i];
-            if fade.active(now) { window.request_animation_frame(); }
-            let strength = fade.sample(now);
-            self.oneiron.displayed[i] = strength;
-            let mut highlight = ink;
-            highlight.a = strength;
-            let (selection, indicator) = self.oneiron_indicator(i, selected, 9., now, window);
-            let base_ink = muted.blend(highlight);
-            let title_ink = if self.oneiron.enabled && !forced { selected_title_ink(base_ink, selection) }
-                else if selected { ink } else { base_ink };
-            let button = Button::new(("oneiron-nav", i as u64)).relative()
-                .flex_shrink_0().h_full().px(px(if compact { 6. } else { 17. }))
-                .border_0().rounded(px(0.)).bg(gpui::transparent_black())
-                .text_size(px(if compact { 20. } else { 24. }))
-                .text_color(title_ink)
-                .track_focus(&self.nav_focus[focus_index]).tab_stop(enabled)
-                .disabled(!available).accessibility_label(title).aria_selected(selected)
-                .focus_visible(|s| s.font_weight(gpui::FontWeight::BOLD))
-                .when(enabled, |b| b.cursor_pointer())
-                .when(immediate && enabled, |b| b.hover(|s| s.font_weight(gpui::FontWeight::BOLD)))
-                .when(!immediate && enabled, |b| b.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    let now = this.started.elapsed().as_secs_f64();
-                    this.oneiron.hover[i] = ScalarTransition::new(this.oneiron.displayed[i]);
-                    this.oneiron.hover[i].retarget(now, if *hovered { 1. } else { 0. }, if *hovered { 0.160 } else { 0.220 });
-                    cx.notify();
-                })))
-                .when(available, |b| b.capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if nav == OneironNav::Bot && event.button == MouseButton::Right {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if !this.navigation_blocked(window, cx, true) {
-                            this.rollback(window, cx);
-                            let now = this.started.elapsed().as_secs_f64();
-                            let memory = &mut this.oneiron;
-                            memory.memory_open = !memory.memory_open;
-                            memory.memory_slide = ScalarTransition::new(memory.memory_shown);
-                            memory.memory_slide.retarget(now, if memory.memory_open { 1. } else { 0. }, 0.22);
-                            if memory.memory_open {
-                                this.tab_scroll.set_offset(point(px(0.), px(0.)));
-                            } else if this.focus[index(PROFILE_TABS, TabId::Memory)].is_focused(window) {
-                                window.focus(&this.nav_focus[1], cx);
-                            }
-                            cx.notify();
-                        }
-                        return;
-                    }
-                    if event.button != MouseButton::Left { return; }
+        if !enabled || immediate { self.oneiron.hover[i] = ScalarTransition::default(); }
+        let fade = &mut self.oneiron.hover[i];
+        if fade.active(now) { window.request_animation_frame(); }
+        let strength = fade.sample(now);
+        self.oneiron.displayed[i] = strength;
+        let mut highlight = ink;
+        highlight.a = strength;
+        let inset = if child { MEMORY_INSET } else { 9. };
+        let (selection, indicator) = self.oneiron_indicator(i, selected, inset, now, window);
+        let base_ink = muted.blend(highlight);
+        let title_ink = if self.oneiron.enabled && !forced { selected_title_ink(base_ink, selection) }
+            else if selected { ink } else { base_ink };
+        let amount = self.oneiron.creation.shown;
+        let child_label = child.then(|| {
+            let offset = if compact { 22. } else { 24. };
+            if i == CREATION_START + 1 {
+                let (title, connector) = memory_title(div().child(title), offset, title_ink.opacity(amount));
+                *branch = Some(connector);
+                title
+            } else { child_title(div().child(title), offset) }
+        });
+        Button::new(("oneiron-nav", i as u64)).relative()
+            .flex_shrink_0().h_full().px(px(if compact { 6. } else { 17. }))
+            .border_0().rounded(px(0.)).bg(gpui::transparent_black())
+            .text_size(px(if compact { 20. } else { 24. }))
+            .text_color(title_ink)
+            .when(child, |b| child_button(b, compact, amount))
+            .track_focus(self.navigation_focus(nav)).tab_stop(enabled)
+            .disabled(!available).accessibility_label(title).aria_selected(selected)
+            .focus_visible(|s| s.font_weight(gpui::FontWeight::BOLD))
+            .when(enabled, |b| b.cursor_pointer())
+            .when(immediate && enabled, |b| b.hover(|s| s.font_weight(gpui::FontWeight::BOLD)))
+            .when(!immediate && enabled, |b| b.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let now = this.started.elapsed().as_secs_f64();
+                this.oneiron.hover[i] = ScalarTransition::new(this.oneiron.displayed[i]);
+                this.oneiron.hover[i].retarget(now, if *hovered { 1. } else { 0. }, if *hovered { 0.160 } else { 0.220 });
+                cx.notify();
+            })))
+            .when(available, |b| b.capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                if expanded.is_some() && event.button == MouseButton::Right {
                     window.prevent_default();
-                    if this.navigation_blocked(window, cx, true) { cx.stop_propagation(); }
-                })))
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if !crate::controls::primary_activation(event) { return; }
-                    let keyboard = !matches!(event, ClickEvent::Mouse(_));
-                    if this.available(window) && !this.navigation_blocked(window, cx, keyboard) {
-                        cx.stop_propagation();
-                        this.request_navigation(nav, window, cx);
-                    }
-                }))
-                .child(title)
-                .when(nav == OneironNav::Bot, |b| b.accessibility_label(if self.oneiron.memory_open {
-                    "智能体，右键收起记忆"
-                } else { "智能体，右键展开记忆" }))
-                .child(indicator);
-            links = links.child(button);
-        }
-        links
+                    cx.stop_propagation();
+                    if !this.navigation_blocked(window, cx, true) { this.toggle_branch(nav, window, cx); }
+                    return;
+                }
+                if event.button != MouseButton::Left { return; }
+                window.prevent_default();
+                if this.navigation_blocked(window, cx, true) { cx.stop_propagation(); }
+            })))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if !crate::controls::primary_activation(event) { return; }
+                let keyboard = !matches!(event, ClickEvent::Mouse(_));
+                if this.available(window) && !this.navigation_blocked(window, cx, keyboard) {
+                    cx.stop_propagation();
+                    this.request_navigation(nav, window, cx);
+                }
+            }))
+            .when(expanded.is_none() && !child, |b| b.child(title))
+            .when_some(expanded, |b, open| b.aria_expanded(open)
+                .accessibility_label(if nav == OneironNav::Bot {
+                    if open { "智能体，右键收起记忆" } else { "智能体，右键展开记忆" }
+                } else if open { "创作，右键收起实体、图像、视频" } else { "创作，右键展开实体、图像、视频" })
+                .child(div().relative().child(title).children(branch.take())))
+            .when_some(child_label, |b, label| b.accessibility_label(format!("创作，{title}")).child(label))
+            .child(indicator)
     }
 }
 
@@ -226,10 +390,95 @@ impl TopbarView {
     }
 }
 
+pub(super) const MEMORY_INSET: f32 = 12.;
+
+pub(super) fn child_width(compact: bool, amount: f32) -> f32 {
+    2. * (child_font(compact) + MEMORY_INSET) * amount
+}
+
+fn child_font(compact: bool) -> f32 { if compact { 16. } else { 18. } }
+
+pub(super) fn child_button(button: Button, compact: bool, amount: f32) -> Button {
+    button.flex_none().w(px(child_width(compact, amount))).min_w_0().overflow_hidden()
+        .flex().items_center().justify_start().px_0().opacity(amount).text_size(px(child_font(compact))).whitespace_nowrap()
+}
+
+fn child_title(title: gpui::Div, offset: f32) -> gpui::Div {
+    title.relative().flex_none().ml(px(MEMORY_INSET)).top(px(offset))
+}
+
+fn memory_tip(title: Bounds<Pixels>, clip: Bounds<Pixels>) -> Option<(Point<Pixels>, f32)> {
+    let shown = title.intersect(&clip);
+    if shown.is_empty() { return None; }
+    Some((point(shown.left() - px(7.), title.center().y), shown.size.width / title.size.width))
+}
+
+// The parent is fixed; the child scrolls. Measure the visible child during
+// prepaint, then draw from the parent's last glyph outside the scroller's clip.
+pub(super) fn memory_title(title: gpui::Div, offset: f32, ink: gpui::Rgba) -> (gpui::Div, gpui::Canvas<()>) {
+    let tip = Rc::new(std::cell::Cell::new(None));
+    let measured = tip.clone();
+    let title = child_title(title, offset)
+        .child(canvas(move |bounds, window, _| {
+            measured.set(memory_tip(bounds, window.content_mask().bounds));
+        }, |_, _, _, _| {}).absolute().inset_0().size_full());
+    let branch = canvas(|_, _, _| (), move |parent, _, window, _| {
+        let Some((end, visible)) = tip.get() else { return; };
+        let start = point(parent.right() - parent.size.height * 0.5, parent.bottom() + px(2.));
+        let radius = px(7.).min(end.y - start.y).min(end.x - start.x);
+        let mut path = PathBuilder::stroke(px(1.5));
+        path.move_to(start);
+        path.line_to(point(start.x, end.y - radius));
+        path.curve_to(point(start.x + radius, end.y), point(start.x, end.y));
+        path.line_to(end);
+        let ink = ink.opacity(visible);
+        if let Ok(path) = path.build() { window.paint_path(path, ink); }
+        let node = Bounds::centered_at(end, gpui::size(px(4.), px(4.)));
+        window.paint_quad(gpui::fill(node, ink).corner_radii(px(2.)));
+    }).absolute().inset_0().size_full();
+    (title, branch)
+}
+
 pub(super) fn selected_title_ink(base: gpui::Rgba, selection: f32) -> gpui::Rgba {
     let mut near_white = rgb(0xfffaf4);
     near_white.a = selection;
     base.blend(near_white)
+}
+
+#[cfg(test)]
+#[test]
+fn creation_branch_tracks_the_active_page_and_respects_manual_collapse() {
+    use CreationPage::{Assets, Entities, Home, Images, Permissions, Video};
+    let mut links = CreationLinks::default();
+    assert!(links.sync(true, Some(Home), 0.));
+    assert!(!links.open);
+    assert!(links.sync(true, Some(Video), 1.));
+    assert_eq!(links.selected(), Some(Video));
+    links.shown = links.slide.sample(1.11);
+    assert!(links.shown > 0. && links.shown < 1.);
+    links.expand(false, 1.12);
+    assert_eq!(links.slide.sample(1.12), links.shown);
+    assert!(!links.sync(true, Some(Video), 1.13));
+    assert_eq!(links.selected(), Some(Home));
+    assert_eq!(links.links(false), &CREATION_LINKS[..1]);
+    assert_eq!(links.links(true), &CREATION_LINKS[..]);
+    for page in [Entities, Images, Video, Assets, Permissions] {
+        links.sync(true, Some(page), 2.);
+        assert_eq!(links.selected(), Some(if matches!(page, Assets | Permissions) { Home } else { page }));
+    }
+    links.sync(false, Some(Video), 3.);
+    assert!(links.links(true).is_empty() && !links.open && links.shown == 0.);
+    assert_eq!(links.selected(), None);
+}
+
+#[cfg(test)]
+#[test]
+fn memory_branch_follows_the_visible_title_and_leaves_with_it() {
+    let title = |x| Bounds::new(point(px(x), px(60.)), gpui::size(px(36.), px(18.)));
+    let clip = Bounds::new(point(px(100.), px(0.)), gpui::size(px(300.), px(TOPBAR_HEIGHT)));
+    assert_eq!(memory_tip(title(112.), clip), Some((point(px(105.), px(69.)), 1.)));
+    assert_eq!(memory_tip(title(82.), clip), Some((point(px(93.), px(69.)), 0.5)));
+    assert_eq!(memory_tip(title(64.), clip), None);
 }
 
 #[cfg(test)]

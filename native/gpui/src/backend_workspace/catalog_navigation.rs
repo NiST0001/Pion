@@ -40,7 +40,7 @@ impl Workspace {
 
     pub(super) fn refresh_project_catalog(&mut self) {
         self.retire_session_menu();
-        self.project_catalog.refresh();
+        self.chat.catalog.refresh();
         if self.draft_catalog.cwd() != self.chat.cwd() {
             self.draft_catalog = crate::draft_catalog::DraftCatalog::new(self.chat.epoch(), self.chat.cwd().to_owned());
         } else {
@@ -50,7 +50,7 @@ impl Workspace {
     }
 
     pub(super) fn catalog_generation_for(&self, target: &ConversationTarget) -> Option<u64> {
-        self.project_catalog.organizer_generation(target)
+        self.chat.catalog.organizer_generation(target)
     }
 
     fn sidebar_open_intent(&self, catalog: Option<(ConversationTarget, String)>, route: Option<&str>,
@@ -59,7 +59,7 @@ impl Workspace {
             // Sidebar captured the clicked row before this reader's snapshot was
             // projected. A newer partial publication is not negative evidence.
             if self.chat.catalog_route(&target).is_none() { return Err(STALE); }
-            return Ok(Some(SidebarOpen::Catalog { target, label, generation: self.project_catalog.generation() }));
+            return Ok(Some(SidebarOpen::Catalog { target, label, generation: self.chat.catalog.generation() }));
         }
         let Some(route) = route else { return Ok(None); };
         let target = self.chat.sidebar_route_target(route).cloned().or_else(|| self.chat.is_unallocated_route(route)
@@ -127,6 +127,13 @@ impl Workspace {
         if !exposed {
             self.workbench_notice(BLOCKED);
             return;
+        }
+        if self.children.selected.is_some() {
+            self.children.select(None);
+            // Returning to the parked conversation is display-only, even for a bound UUID.
+            if !self.sidebar_open_needs_handoff() && self.chat.selection().is_some_and(|current| {
+                catalog.as_ref().map_or_else(|| route == Some(current.route.as_str()), |(target, _)| *target == current.target)
+            }) { return; }
         }
         if self.sidebar_selection_conflict() {
             self.workbench_notice(BUSY);
@@ -196,6 +203,14 @@ impl Workspace {
         self.pending_sidebar_open.take().map(|pending| pending.intent)
     }
 
+    pub(crate) fn open_bot(&mut self, bot: &crate::bots::BotOpen, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+        self.retire_session_menu();
+        match self.begin_sidebar_catalog_open(&bot.target, &bot.name, self.chat.catalog.generation(), true, true, content, window, cx) {
+            Ok(()) => self.workbench.bot_open = Some(bot.target.clone()),
+            Err(message) => self.workbench_notice(message),
+        }
+    }
+
     pub(super) fn begin_sidebar_catalog_open(&mut self, target: &ConversationTarget, label: &str, generation: u64, resume: bool,
         exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Result<(), &'static str> {
         if !self.chat.catalog_source_ready() {
@@ -207,7 +222,7 @@ impl Workspace {
 
     fn submit_sidebar_catalog_open(&mut self, target: &ConversationTarget, label: &str, generation: u64, resume: bool,
         cx: &mut App) -> Result<(), &'static str> {
-        let source_was_catalog = self.chat.selection().is_some_and(|s| self.project_catalog.contains(&s.target));
+        let source_was_catalog = self.chat.selection().is_some_and(|s| self.chat.catalog.contains(&s.target));
         self.chat.begin_catalog_open(target.clone(), label, generation, source_was_catalog, resume).map_err(|_| FAILED)?;
         self.update_panel(cx);
         self.notice = None;
@@ -257,7 +272,7 @@ impl Workspace {
         if self.pending_sidebar_open.as_ref().is_some_and(|pending|
             pending.revision != self.chat.selection_revision() || self.owner.borrow().state() != OwnerState::Ready
             || match &pending.intent {
-                SidebarOpen::Catalog { target, generation, .. } => self.project_catalog.disproves(target, *generation)
+                SidebarOpen::Catalog { target, generation, .. } => self.chat.catalog.disproves(target, *generation)
                     || self.chat.catalog_route(target).is_none(),
                 SidebarOpen::Route { route, target, .. } => self.local_draft_discarded(&target.cwd, route)
                     || self.chat.sidebar_route_target(route).map_or_else(
@@ -270,8 +285,11 @@ impl Workspace {
         }
         let Some(flight) = self.chat.catalog_open() else { return; };
         let source_missing = flight.source_was_catalog && flight.source().is_some_and(|s|
-            self.project_catalog.disproves(&s.target, flight.generation()));
-        if source_missing || self.project_catalog.disproves(flight.target(), flight.generation())
+            self.chat.catalog.disproves(&s.target, flight.generation()));
+        // A permanent Bot session is indexed by its own Core database.
+        let target_missing = self.workbench.bot_open.as_ref() != Some(flight.target())
+            && self.chat.catalog.disproves(flight.target(), flight.generation());
+        if source_missing || target_missing
             || self.sidebar_source_discarding(flight.source())
             || self.owner.borrow().state() != OwnerState::Ready
         {
@@ -285,6 +303,7 @@ impl Workspace {
         let history_floor = self.chat.tickets().get();
         let superseded = self.pending_sidebar_open.is_some();
         let Some(result) = self.chat.catalog_open_event(event, superseded) else { return; };
+        self.workbench.bot_open = None;
         if let Some(pending) = &mut self.pending_sidebar_open {
             // Only this matched settlement can carry the intent across the
             // source's re-registration revision (or a proven local rejection).
@@ -295,7 +314,6 @@ impl Workspace {
                 self.retire_recovery_display(cx);
                 self.retire_selection_display(cx);
                 if previous_cwd != self.chat.cwd() {
-                    self.rows.clear();
                     // The one-shot startup journal scan is scoped to the old cwd.
                     // Retire publication while any submitted page still drains.
                     self.draft_catalog.retire();
@@ -349,7 +367,10 @@ function write(value) {
 }
 const reply = (id, value) => write({kind:'response', id, ok:true, value});
 const held = [], selects = [];
-let scans = 0, heldSend;
+let scans = 0, heldSend, child;
+const favorites = ['/logs/local.jsonl', '/logs/B.jsonl',
+  {cwd:'/catalog', sessionPath:'/logs/B.jsonl', favorite:false}];
+const snapshotId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 for (;;) {
   const f = JSON.parse(read(read(4).readUInt32BE()));
   const {id, params:p} = f;
@@ -380,6 +401,27 @@ for (;;) {
           reply(id, {generation:p.generation, offset:0, nextOffset:null, items});
           break;
         }
+        case 'display.read': reply(id, {version:1, state:'ready'}); break;
+        case 'display.collections': {
+          assert(!('cwd' in p));
+          const page = {version:1, kind:p.kind, snapshotId, total:favorites.length};
+          if (p.kind === 'favorite-snapshot') reply(id, page);
+          else {
+            assert.equal(p.kind, 'favorite-paths');
+            assert.equal(p.snapshotId, snapshotId);
+            const items = favorites.slice(p.offset, p.offset + 2);
+            const end = p.offset + items.length;
+            reply(id, {...page, offset:p.offset, items, nextOffset:end < favorites.length ? end : null});
+          }
+          break;
+        }
+        case 'display.favorite.set':
+          assert.deepEqual(selects, [null]);
+          assert.deepEqual(p, {snapshotId, cwd:'/catalog', sessionPath:'/logs/A.jsonl', favorite:favorites.length === 3});
+          if (p.favorite) favorites.push({cwd:p.cwd, sessionPath:p.sessionPath, favorite:true});
+          else favorites.pop();
+          reply(id, {version:1, ...p});
+          break;
         case 'conversation.select':
           if (selects.length) assert(heldSend);
           selects.push(p.target.sessionId);
@@ -391,7 +433,23 @@ for (;;) {
           assert.equal(p.target.sessionId, null);
           assert.equal(p.message, 'held source send');
           heldSend = () => write({kind:'response', id, ok:false, error:'operation-failed'});
+          child = {id:'child', name:'Reader', backendId:'b', runtimeId:'r', parentToolCallId:'call',
+            cwd:p.target.cwd, parentSessionPath:'/logs/local.jsonl', parentSessionId:'local',
+            status:'running', truncated:false, revision:1};
+          write({kind:'event', sequence:1, channel:'pion:subagent-sessions', value:null});
           break;
+        case 'business.request': {
+          assert.equal(p.target, null);
+          assert.equal(p.domain, 'tasks');
+          assert.equal(p.operation, 'subagent.sidebar');
+          const payload = {readOnly:true, revision:1, sessions:[child]};
+          if (p.args.id) {
+            assert.deepEqual(p.args, {id:'child', backendId:'b', runtimeId:'r', parentToolCallId:'call', revision:null});
+            payload.session = {...child, rows:[{id:'a', kind:'assistant', text:'result'}]};
+          }
+          reply(id, {...p, payload});
+          break;
+        }
         case 'drafts.discardLocal':
           held.push(() => write({kind:'response', id, ok:false, error:'operation-busy'}));
           break;
@@ -421,12 +479,15 @@ for (;;) {
             let events = workspace.owner.borrow_mut().poll();
             for event in events {
                 assert!(!matches!(event, OwnerEvent::Fault { .. } | OwnerEvent::Rejected { .. }), "{event:?}");
-                workspace.project_catalog.observe(&event);
+                workspace.chat.catalog.observe(&event);
+                workspace.children.observe(&event);
+                workspace.favorites.event(&mut workspace.owner.borrow_mut(), &workspace.chat.tickets(), &event);
                 workspace.recheck_catalog_navigation();
                 workspace.catalog_navigation_event(&event, true, cx);
                 workspace.drafts.handle_event(workspace.chat.epoch(), &event);
                 workspace.chat.handle_event_with_sidebar_open(event, workspace.pending_sidebar_open.is_some());
             }
+            workspace.children.tick(&mut workspace.owner.borrow_mut(), true);
             assert!(Instant::now() < deadline, "fixture receipt did not settle");
             thread::sleep(Duration::from_millis(1));
         }
@@ -440,10 +501,10 @@ for (;;) {
     }
 
     fn publish(workspace: &mut Workspace, cx: &mut App) {
-        let revision = workspace.project_catalog.revision();
-        workspace.project_catalog.refresh();
-        workspace.project_catalog.tick(&mut workspace.owner.borrow_mut(), &workspace.chat.tickets(), true);
-        pump_until(workspace, cx, |w| w.project_catalog.revision() > revision);
+        let revision = workspace.chat.catalog.revision();
+        workspace.chat.catalog.refresh();
+        workspace.chat.tick_catalog();
+        pump_until(workspace, cx, |w| w.chat.catalog.revision() > revision);
     }
 
     fn drain(workspace: &mut Workspace, cx: &mut App) {
@@ -488,13 +549,35 @@ for (;;) {
             publish(&mut w, cx);
             // Capture the same exact row identities that were painted before
             // the next reader publication; this test leaves Sidebar out of scope.
-            let clicks: Vec<_> = w.project_catalog.snapshot().unwrap().projects[0].branches[0].sessions.iter()
+            let clicks: Vec<_> = w.chat.catalog.snapshot().unwrap().projects[0].branches[0].sessions.iter()
                 .map(|s| (s.target.clone(), s.label.clone())).collect();
             let [a, b, c] = clicks.as_slice() else { panic!("expected A/B/C"); };
 
             w.chat.select_draft(DRAFT).unwrap();
             release(&w);
             pump_until(&mut w, cx, |w| w.chat.can_send());
+            // Star and unstar a foreign row with a draft open. Both writes use
+            // the real worktree without issuing any conversation.select.
+            use crate::sidebar::{favorites::FavoriteStatus, organizer::{SessionMenuIntent, SessionMenuOperation}};
+            let content = content.unwrap();
+            let parked = w.chat.selection().unwrap().clone();
+            w.favorites.sync(&mut owner.borrow_mut(), &w.chat.tickets(), false);
+            let ready = |w: &Workspace| w.favorites.project().status == FavoriteStatus::Ready;
+            pump_until(&mut w, cx, ready);
+            let paths = w.favorites.project().paths;
+            assert!(paths.contains(cwd, "/logs/local.jsonl"));
+            assert!(!paths.contains("/catalog", "/logs/B.jsonl"));
+            for favorite in [true, false] {
+                let intent = SessionMenuIntent { epoch: w.chat.epoch(), cwd: cwd.into(), label: a.1.clone(),
+                    selection: Some((parked.revision, parked.target.clone())), target: a.0.clone(),
+                    route: w.chat.catalog_route(&a.0).unwrap(), operation: SessionMenuOperation::Favorite(favorite) };
+                cx.update_window(window.into(), |_, window, cx| w.start_session_menu(&intent, true, &content, window, cx)).unwrap();
+                assert!(w.favorites.project().status == FavoriteStatus::Saving, "{:?}", w.notice);
+                pump_until(&mut w, cx, ready);
+                assert_eq!(w.favorites.project().paths.contains("/catalog", "/logs/A.jsonl"), favorite);
+                assert_eq!(w.chat.selection(), Some(&parked));
+                assert!(!w.catalog_navigation_pending() && !w.session_menu_pending());
+            }
             let mode = w.chat.current_mode().unwrap();
             w.chat.send(DRAFT, DraftReceipt { revision: 1, text: "held source send".into(),
                 attachment_ids: vec![], reference_ids: vec![] }, mode).unwrap();
@@ -503,7 +586,6 @@ for (;;) {
             pump_until(&mut w, cx, |w| w.chat.registered_session_targets().any(|(_, t)| t.session_id.as_deref() == Some("local")));
             let (route, target) = w.chat.registered_session_targets().next().unwrap();
             let (route, target) = (route.to_owned(), target.clone());
-            let content = content.unwrap();
             assert!(w.chat.mutation_pending() && !w.catalog_source_pending());
             w.chat.set_draft_transaction_hold(true);
             assert!(!w.sidebar_open_needs_handoff());
@@ -528,7 +610,21 @@ for (;;) {
             w.chat.set_draft_transaction_hold(false);
             assert!(w.chat.session_selection_pending());
             release(&w);
-            pump_until(&mut w, cx, |w| !w.chat.session_selection_pending());
+            pump_until(&mut w, cx, |w| !w.chat.session_selection_pending() && !w.children.labels.is_empty());
+
+            // Read a child during an in-flight parent Send. Neither the read nor
+            // clicking the parked parent should dispatch another Select.
+            let parked = w.chat.selection().unwrap().clone();
+            let child = w.children.labels[0].key.clone();
+            assert_eq!(child.parent, parked.target);
+            w.children.select(Some(child));
+            pump_until(&mut w, cx, |w| w.children.body.is_some());
+            assert_eq!(w.children.body.as_ref().unwrap().rows[0].text, "result");
+            cx.update_window(window.into(), |_, window, cx| {
+                w.request_sidebar_session(Some((parked.target.clone(), "Local".into())), Some(&route), true, &content, window, cx);
+            }).unwrap();
+            assert!(w.children.selected.is_none() && w.chat.mutation_pending());
+            assert_eq!(w.chat.selection(), Some(&parked));
 
             w.chat.select_draft(DRAFT).unwrap();
             assert!(w.chat.session_selection_pending() && !w.catalog_navigation_pending());
@@ -560,7 +656,7 @@ for (;;) {
             assert_eq!(w.chat.catalog_open().unwrap().target(), &a.0);
 
             publish(&mut w, cx);
-            assert!(!w.project_catalog.disproves(&c.0, w.project_catalog.generation()),
+            assert!(!w.chat.catalog.disproves(&c.0, w.chat.catalog.generation()),
                 "partial publication keeps the previously captured row eligible");
             assert!(w.stage_sidebar_open(Some(b.clone()), None, false).unwrap());
             assert!(w.stage_sidebar_open(Some(c.clone()), None, false).unwrap());

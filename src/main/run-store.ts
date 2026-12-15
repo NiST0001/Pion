@@ -31,6 +31,31 @@ export const EMPTY_TOKEN_USAGE: TokenUsage = {
   costUsd: 0
 }
 
+// Steering can run alongside its parent. Count shared wall time only once.
+function runTimes(runs: RunOperation[], backendId?: string) {
+  const startOf = (run: RunOperation) => run.agentStartedAt ?? run.dispatchedAt
+  let runningSince: number | undefined, totalRunningSince: number | undefined, durationMs: number | undefined
+  let timedCount = 0, finishedDurationMs = 0, coveredUntil = 0
+  for (const run of runs.toSorted((a, b) => (startOf(a) ?? 0) - (startOf(b) ?? 0))) {
+    const start = startOf(run)
+    // interruptedAt alone can be the next launch's recovery clock.
+    const end = run.agentEndedAt ?? run.settledAt
+    if (start === undefined) continue
+    if (end !== undefined && end >= start) {
+      if (run === runs[0]) durationMs = end - start
+      if (totalRunningSince === undefined) {
+        finishedDurationMs += Math.max(0, end - Math.max(coveredUntil, start))
+        coveredUntil = Math.max(coveredUntil, end)
+      }
+    } else if (end === undefined && run.state === 'running' && backendId && run.usageBackendId === backendId) {
+      if (run === runs[0]) runningSince = start
+      totalRunningSince ??= Math.max(coveredUntil, start)
+    } else continue
+    timedCount++
+  }
+  return { durationMs, runningSince, totalRunningSince, timedCount, finishedDurationMs }
+}
+
 function cloneRun(run: RunOperation): RunOperation {
   return structuredClone(run)
 }
@@ -268,12 +293,10 @@ export class RunStore {
       ? addTokenUsage(r.usage, r.liveUsage) : r.usage
     const context = backendId && runs.find(r => r.usageBackendId === backendId
       && (r.contextUsagePending || r.contextTokens !== undefined))
-    const end = current.agentEndedAt ?? current.settledAt ?? current.interruptedAt
-    const start = current.agentStartedAt ?? current.dispatchedAt
     return {
       state: current.state, count: runs.length, current: usage(current),
       total: runs.reduce((sum, run) => addTokenUsage(sum, usage(run)), EMPTY_TOKEN_USAGE),
-      durationMs: start && end ? Math.max(0, end - start) : undefined,
+      ...runTimes(runs, backendId),
       tools: current.tools.length, compactions: current.compactions.length,
       ...(context && { pending: context.contextUsagePending, used: context.contextTokens, capacity: context.contextWindow })
     }

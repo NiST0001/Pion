@@ -3,17 +3,32 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { lstatSync, realpathSync, renameSync, rmSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { buildNativeNode, createNativeNodeStage, ensureNativeOutputDirectory, nativeBuildRuntime,
-  nativeCargoArguments, nativeCargoReport, nativeLocalDependency, nativeViteEntry, requireNativeNodeVersion } from './native-dev-runtime.mjs'
+  nativeCargoArguments, nativeCargoReport, nativeCreationArguments, nativeLocalDependency, nativeViteEntry, requireNativeNodeVersion } from './native-dev-runtime.mjs'
 
-async function buildBinary(root) {
+export function nativeBuildOptions(argv, { install = false } = {}) {
+  const { creation = true, args } = nativeCreationArguments(argv)
+  const options = { creation }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (install && arg === '--binary' && !options.binary) {
+      const binary = args[++i]
+      if (!binary || !isAbsolute(binary)) throw new Error('--binary 需要 GPUI 可执行文件的绝对路径')
+      options.binary = binary
+    } else if (!install && arg === '--node-only' && !options.nodeOnly) options.nodeOnly = true
+    else throw new Error(`未知或重复的参数：${arg}，参见 --help`)
+  }
+  return options
+}
+
+async function buildBinary(root, creation) {
   const manifest = join(root, 'native/gpui/Cargo.toml')
   const { cargo, env } = nativeBuildRuntime(root)
   const report = nativeCargoReport(manifest)
-  const child = spawn(cargo, [...nativeCargoArguments(manifest), '--release', '--message-format=json-render-diagnostics'], {
+  const child = spawn(cargo, [...nativeCargoArguments(manifest, { creation }), '--release', '--message-format=json-render-diagnostics'], {
     cwd: dirname(manifest), env, stdio: ['ignore', 'pipe', 'inherit']
   })
   createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', report.onLine)
@@ -25,13 +40,13 @@ async function buildBinary(root) {
 }
 
 /** Build the six entries together, so an installation never picks up old chunks from out/. */
-export async function buildNativeArtifacts(root, stage, { nodeOnly = false, binary } = {}) {
+export async function buildNativeArtifacts(root, stage, { nodeOnly = false, binary, creation = true } = {}) {
   requireNativeNodeVersion()
   nativeLocalDependency(root, nativeViteEntry)
-  const executable = nodeOnly ? undefined : binary ?? await buildBinary(root)
+  const executable = nodeOnly ? undefined : binary ?? await buildBinary(root, creation)
   process.env.NODE_ENV = 'production'
   process.env.npm_config_offline = 'true'
-  const names = await buildNativeNode(root, stage, { production: true })
+  const names = await buildNativeNode(root, stage, { production: true, creation })
   return { executable, names }
 }
 
@@ -50,14 +65,15 @@ function publishNodeBuild(root, stage, names) {
 
 async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
-    console.log('Usage: node scripts/build-native.mjs [--node-only]\nBuilds the local GPUI binary (Cargo release profile) and six Node entries with shared ESM in out/main. --node-only skips Cargo.')
+    console.log(`Usage: node scripts/build-native.mjs [--node-only] [--with-creation | --without-creation]
+Builds the local GPUI binary (Cargo release profile) and six Node entries with shared ESM in out/main.
+Creation is included by default. --without-creation builds the base edition. --node-only skips Cargo.`)
   } else {
-    const nodeOnly = args.length === 1 && args[0] === '--node-only'
-    if (args.length && !nodeOnly) throw new Error('Unknown argument; see --help')
+    const options = nativeBuildOptions(args)
     const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
     const stage = createNativeNodeStage(root)
     try {
-      const { names } = await buildNativeArtifacts(root, stage, { nodeOnly })
+      const { names } = await buildNativeArtifacts(root, stage, options)
       publishNodeBuild(root, stage, names)
     } finally {
       rmSync(stage, { recursive: true, force: true })

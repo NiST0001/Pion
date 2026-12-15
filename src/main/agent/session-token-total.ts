@@ -120,7 +120,7 @@ function usageTokens(value: unknown): number | undefined {
  * branches/compactions; not current context occupancy or remote billing truth.
  * Evidence: SDK core/session-manager appendMessage/appendUsage; cache-warmer
  * appends cache_warm usage; core/usage-totals includes assistant, usage,
- * toolResult, compaction and branch_summary. Pion subagents returns aggregate
+ * toolResult, compaction and branch_summary. Oneiron subagents returns aggregate
  * tool-result usage (agent-loop persists it), NOT separate child usage entries.
  * Never recurse into child files, custom data, details, content or attachments.
  *

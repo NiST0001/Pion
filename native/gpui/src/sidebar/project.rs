@@ -10,7 +10,7 @@ use visible_action::ClipAction;
 use crate::controls::{ControlIcon, content_glass::{SurfaceLevel, surface}, paint_icon, primary_activation};
 use crate::theme::{GRAPHITE, SIGNAL_ORANGE, WHITE};
 
-use super::{NewDraftIntent, SidebarView, organizer::OrganizerPage, session_route, tree::{Row, Session, SessionFilter, SessionSort}};
+use super::{NewDraftIntent, SidebarView, organizer::OrganizerPage, session_route, tree::{Row, Session, SessionFilter, SessionKey, SessionSort}};
 
 const SEARCH_LABEL: &str = "搜索会话";
 const ROW: f32 = 30.;
@@ -48,7 +48,6 @@ pub(super) struct ProjectNavigation {
     catalog_refresh_requested: bool,
     pub(super) task_history: Option<crate::glass_window::RowTaskHistory>,
     pub(super) task_history_available: bool,
-    pub(super) row_targets: std::collections::HashMap<String, pion_native_dev::conversation_state::ConversationTarget>,
     pub(super) row_owner: Option<(u64, String)>,
     pub(super) row_selected_owner: Option<(u64, pion_native_dev::conversation_state::ConversationTarget)>,
     modal: dialogs::ProjectDialogs,
@@ -116,7 +115,7 @@ impl ProjectNavigation {
         Self { input, warm_search: false, saw_preedit: false, armed: None, query: String::new(),
             #[cfg(test)] headless_row_actions: false,
             list_controls_open: false, catalog_notice: None, catalog_refresh_enabled: false, catalog_refresh_requested: false,
-            task_history: None, task_history_available: false, row_targets: Default::default(),
+            task_history: None, task_history_available: false,
             row_owner: None, row_selected_owner: None,
             modal: Default::default(), triggers: std::array::from_fn(|_| cx.focus_handle()),
             picker_trigger: cx.focus_handle(), picker_press: None, favorites_open: true, tool_feedback: Default::default(),
@@ -298,6 +297,7 @@ impl SidebarView {
 
     /// Publish a replacement metadata snapshot for the already adopted catalog.
     /// The caller fences connection/cwd/list revision and resolves exact routes.
+    #[cfg(test)]
     pub(crate) fn project_session_facts(&mut self, cwd: &str,
         facts: impl IntoIterator<Item = (String, Option<bool>, Option<f64>, Option<u64>)>,
     ) -> bool {
@@ -313,17 +313,12 @@ impl SidebarView {
 
     pub(crate) fn project_row_menu_sources(&mut self, epoch: Option<u64>, cwd: &str,
         selected: Option<(u64, pion_native_dev::conversation_state::ConversationTarget)>,
-        targets: Option<std::collections::HashMap<String, pion_native_dev::conversation_state::ConversationTarget>>,
     ) -> bool {
         let owner = epoch.map(|epoch| (epoch, cwd.to_owned()));
         let changed = self.project.row_owner != owner || self.project.row_selected_owner != selected;
         self.project.row_owner = owner;
         self.project.row_selected_owner = selected;
-        if let Some(targets) = targets {
-            let changed_targets = self.project.row_targets != targets;
-            self.project.row_targets = targets;
-            changed || changed_targets
-        } else { changed }
+        changed
     }
 
     pub(crate) fn set_row_task_history_available(&mut self, available: bool) -> bool {
@@ -380,7 +375,11 @@ impl SidebarView {
         }
         if let Some(cwd) = self.tree.backend_project().map(str::to_owned) {
             self.select_session_row(&key);
-            self.shared.borrow_mut().request_chat = None;
+            {
+                let mut shared = self.shared.borrow_mut();
+                shared.request_chat = None;
+                shared.request_child = None;
+            }
             cx.emit(NewDraftIntent { cwd, route: session_route(&key) });
         } else {
             self.request_session_chat(&key);
@@ -607,11 +606,10 @@ impl SidebarView {
 
     fn render_favorites(&self, enabled: bool, cx: &mut Context<Self>) -> Option<Div> {
         let section = || div().w_full().flex().flex_col().when(self.warm_project_tools(), |d| d.gap(px(4.)));
-        if self.tree.is_backend() && !self.has_project_favorites() { return None; }
         let mut list = None;
-        for session in self.tree.sessions() {
+        for session in self.favorite_sessions() {
             let key = &session.key;
-            if self.tree.is_archived(key) || !self.is_project_favorite(key) || !session.matches(&self.project.query) { continue; }
+            if self.tree.is_archived(key) || !session.matches(&self.project.query) { continue; }
             let route = session_route(key);
             let active = self.tree.selected() == Some(key);
             let selected = self.tree.is_selected(key);
@@ -747,7 +745,14 @@ pub(super) fn project_icon(mark: Mark, warm: bool) -> impl IntoElement {
     }).size(px(if matches!(mark, Mark::Project) { 19. } else { 16. })).flex_none()
 }
 
-fn session_label(session: &Session) -> String { format!("{} · {}", session.name, session.key.source()) }
+fn session_label(session: &Session) -> String {
+    let source = match &session.key {
+        SessionKey::Backend { project, .. } => std::path::Path::new(project.as_ref()).file_name()
+            .and_then(|s| s.to_str()).unwrap_or(project.as_ref()),
+        key => key.source(),
+    };
+    format!("{} · {source}", session.name)
+}
 
 fn label(text: SharedString) -> Div { div().min_w(px(0.)).truncate().child(text) }
 
@@ -809,16 +814,26 @@ fn oneiron_heading_has_no_actions_and_legacy_folds_keep_archive_visible() {
             let header = before.iter().find(|s| s.3 == 34.).expect("empty favorites have a header");
             sidebar.update(cx, |view, cx| {
                 use super::favorites::{FavoritesProjection, FavoriteStatus};
-                use pion_native_dev::conversation_state::ConversationTarget;
                 let route = "/fixture/session-0000".to_string();
                 let path = "/fixture/saved.jsonl".to_string();
-                let target = ConversationTarget { cwd: "/fixture".into(), session_path: Some(path.clone()), session_id: Some("a".into()) };
                 view.project.headless_row_actions = true;
                 view.project.favorites_open = true;
                 view.tree.set_filter(SessionFilter::Running); // hidden in the main list
-                view.project_row_menu_sources(Some(1), "/fixture", None, Some([(route.clone(), target)].into()));
-                view.project_favorites(FavoritesProjection { cwd: "/fixture".into(), paths: Rc::new([path.clone()].into()),
-                    writable_snapshot: Some("s".into()), status: FavoriteStatus::Ready }, [(route, path)]);
+                view.tree.bind_fixture_session(&route, &path);
+                view.project_row_menu_sources(Some(1), "/fixture", None);
+                let foreign = "/other/saved.jsonl";
+                view.set_backend_sessions("/other", vec![(format!("session:{foreign}\0other"), "另一项目".into())]);
+                let mut favorites = super::favorites::FavoritePaths::default();
+                favorites.overrides.insert("/fixture".into(), [(path, true)].into());
+                favorites.overrides.insert("/other".into(), [(foreign.into(), true)].into());
+                view.project_favorites(FavoritesProjection { paths: Rc::new(favorites), status: FavoriteStatus::Ready });
+                view.set_backend_scope("/fixture");
+                view.set_backend_interactive(true);
+                assert_eq!(view.favorite_sessions().len(), 2);
+                let key = view.tree.catalog_path_key("/other", foreign).unwrap();
+                assert!(view.favorite_visible(&key));
+                view.project.query = "另一项目".into();
+                assert!(view.favorite_visible(&key));
                 cx.notify();
             });
             cx.update_window(handle.into(), |_, win, cx| {
@@ -827,6 +842,17 @@ fn oneiron_heading_has_no_actions_and_legacy_folds_keep_archive_visible() {
                 let (x, y, w, h) = tools().into_iter().find(|r| r.1 > header.1 && r.3 == ROW).unwrap();
                 let position = point(px(x + w / 2.), px(y + h / 2.));
                 win.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }), cx);
+                win.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                }), cx);
+                win.dispatch_event(PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button: MouseButton::Left, position, click_count: 1, ..Default::default()
+                }), cx);
+                let request = sidebar.read(cx).shared.borrow_mut().request_chat.take().unwrap();
+                assert!(request.route.is_none());
+                let (target, title) = request.catalog.unwrap();
+                assert_eq!((target.cwd.as_str(), target.session_id.as_deref(), title.as_str()), ("/other", Some("other"), "另一项目"));
+                sidebar.update(cx, |view, _| { view.select_backend_route(None); });
                 win.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
                     button: MouseButton::Right, position, click_count: 1, ..Default::default()
                 }), cx);

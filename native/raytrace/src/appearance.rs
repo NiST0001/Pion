@@ -3,11 +3,33 @@ use std::collections::BTreeMap;
 use crate::{control_spec, panel::{Control, PanelEdit, PanelValues}};
 use Control::*;
 
+pub const ASSISTANT_STRIP: u64 = 9200;
+pub const USER_STRIP: u64 = 9201;
+
+pub fn message_strip_color(target: u64) -> Option<u32> {
+    match target {
+        ASSISTANT_STRIP => Some(crate::ui_material::UI_ORANGE_SRGB),
+        USER_STRIP => Some(crate::ui_material::UI_BLUE_SRGB),
+        _ => None,
+    }
+}
+
+// One persistent appearance per role, one distinct emitter per admitted glass slot.
+pub(crate) fn message_strip_id(target: u64, slot: usize) -> u64 { (target << 32) | slot as u64 }
+
+pub(crate) fn message_strip_target(id: u64) -> Option<u64> {
+    match id >> 32 {
+        role @ (ASSISTANT_STRIP | USER_STRIP) => Some(role),
+        _ => None,
+    }
+}
+
 pub const UI_TARGETS: &[(u64, &str)] = &[
     (0,"全局"), (3000,"输入框"), (3001,"附件"), (3002,"侧栏"), (3003,"顶栏"),
     (100,"侧栏点1"), (101,"侧栏点2"), (102,"侧栏点3"), (103,"侧栏点4"),
     (200,"侧栏连线1"), (201,"侧栏连线2"), (202,"侧栏连线3"), (250,"侧栏尾线"),
     (400,"侧栏底环"), (9000,"顶栏线"),
+    (ASSISTANT_STRIP,"AI 消息光条"), (USER_STRIP,"用户消息光条"),
 ];
 
 /// Preserve the stored ID table and its original panel indices.
@@ -99,6 +121,14 @@ impl UiOverrides {
         let mut v = *global;
         v.target_index = UI_TARGETS.iter().position(|(target,_)| *target == id).unwrap_or(0) as u32;
         v.override_mask = 0;
+        if let Some(rgb) = message_strip_color(id) {
+            // Start with the tinted role preset. Local RGB edits replace whole
+            // channels, so even the orange strip can be turned fully blue.
+            for (channel, shift) in v.ui_color.iter_mut().zip([16, 8, 0]) {
+                *channel *= ((rgb >> shift) & 255) as f32 / 255.;
+            }
+            v.ui_brightness *= 0.5;
+        }
         if let Some(values) = self.values.get(&id) {
             for &c in persistent_controls() {
                 let Some(&x) = values.get(&(c as u32)) else { continue; };
@@ -203,7 +233,12 @@ mod tests {
             assert_eq!(supported(id, UiGreen), is_source);
             assert_eq!(supported(id, UiBlue), is_source);
             assert_eq!(supported(id, GlassRed), (3000..=3003).contains(&id));
-            assert_eq!(overrides.resolve(id, &global).ui_color, global.ui_color);
+            let color = overrides.resolve(id, &global).ui_color;
+            match id {
+                ASSISTANT_STRIP => assert_eq!(color, [0.2, 0.4 * (104. / 255.), 0.6 * (31. / 255.)]),
+                USER_STRIP => assert_eq!(color, [0.2 * (149. / 255.), 0.4 * (231. / 255.), 0.6]),
+                _ => assert_eq!(color, global.ui_color),
+            }
         }
         overrides.set(100, UiRed, 0.75).unwrap();
         overrides.set(3001, UiBlue, 0.25).unwrap();

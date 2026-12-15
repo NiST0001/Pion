@@ -1112,6 +1112,7 @@ pub struct MainView {
     panel_open: bool,
     restore_focus: bool,
     chat: ChatView,
+    child: Option<Box<crate::chat_view::ChildTranscript>>,
     backend_panel: Option<Entity<crate::backend_interactions::InteractionPanel>>,
     pub(crate) requests: RequestGlass,
     chat_frame: ChatFrameState,
@@ -1226,7 +1227,7 @@ impl MainView {
             appearance: pion_native_dev::p4_preferences::AppearanceExtras { wallpaper: wallpaper_editor.clone().into(), opening: None, graphics: None, scroll: gpui::ScrollHandle::new() },
             wallpaper_editor, forced_colors,
             settings: false, panel_open: false, restore_focus: false,
-            chat: ChatView::default(), backend_panel: None, requests: Default::default(), chat_frame, chat_scratch: ChatFrameState::default(),
+            chat: ChatView::default(), child: None, backend_panel: None, requests: Default::default(), chat_frame, chat_scratch: ChatFrameState::default(),
             chat_tab: CHAT_TAB, chat_scope: 0, status_press: None, had_drawer_room: false, had_picker_room: false, had_header: false,
             command_input: false, picker_frame: (0., false), picker_completion: None,
             editor_rows: 20, row_limit: 20, sizing: Default::default(), run_meter: Default::default(), pane_height: None, topbar_inset: px(0.),
@@ -1461,6 +1462,10 @@ impl MainView {
         self.chat.take_history_edge()
     }
 
+    pub(crate) fn continue_history_edge(&self, route: &str, input: &crate::chat_view::HistoryEdgeInput) {
+        self.chat.continue_history_edge(route, input);
+    }
+
     pub(crate) fn history_edge_current(&self, route: &str, input: &crate::chat_view::HistoryEdgeInput) -> bool {
         self.chat.history_edge_current(route, input)
     }
@@ -1660,8 +1665,28 @@ impl MainView {
         }
     }
 
+    pub(crate) fn project_child(&mut self, source: &crate::child_sessions::ChildSessions, window: &mut Window, cx: &mut Context<Self>) {
+        let showing = self.child.is_some();
+        if !crate::chat_view::ChildTranscript::sync(&mut self.child, source, cx) { return; }
+        if showing != self.child.is_some() {
+            self.chat_scope = self.chat_scope.wrapping_add(1);
+            self.status_press = None;
+            self.chat.retire_drawer_focus(true, window, cx);
+            self.requests.face.set(None);
+            self.chat_frame.borrow_mut().clear();
+            if !showing {
+                self.chat.retire_history_placement();
+                self.chat.retire_history_images(window);
+            }
+            self.update_composer(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn viewing_child(&self) -> bool { self.child.is_some() }
+
     fn composer_hidden(&self) -> bool {
-        self.chat_tab != CHAT_TAB || self.progress >= 1. || self.pane_too_short()
+        self.viewing_child() || self.chat_tab != CHAT_TAB || self.progress >= 1. || self.pane_too_short()
     }
 
     fn composer_input_presented(&self, view: &ComposerView) -> bool {
@@ -2002,7 +2027,12 @@ impl MainView {
         let corner_moving = self.chat.ui_lights_enabled() && self.advance_corner_focus(now, reduced, window, cx);
         let effects = self.status_effects(window, cx);
         if !effects { self.retire_status(); }
-        let status_moving = if self.status_header(window).is_some() {
+        let status_moving = if let Some(child) = self.child.as_mut() {
+            let (changed, moving) = child.chat.advance_status(self.started.elapsed().as_secs_f64(),
+                running && !settings, immediate, None);
+            if changed { cx.notify(); }
+            moving
+        } else if self.status_header(window).is_some() {
             let picker = self.picker_status(cx);
             let seconds = self.started.elapsed().as_secs_f64();
             let (changed, moving) = self.chat.advance_status(seconds, running && effects, immediate, picker);
@@ -2040,7 +2070,7 @@ impl MainView {
         let chat_tab = self.chat_tab == CHAT_TAB;
         // A height-only collapse drains the mounted search IME in sync_model_search.
         let leaving_chat = !chat_tab || self.settings || self.progress >= 1.;
-        let blocked = leaving_chat || self.panel_open || self.pane_too_short();
+        let blocked = leaving_chat || self.child.is_some() || self.panel_open || self.pane_too_short();
         if blocked { self.retire_corner_focus(); }
         let hidden = self.composer_hidden();
         if hidden { *self.bounds.borrow_mut() = None; }
@@ -2151,7 +2181,8 @@ impl MainView {
         // A publication can arrive between host ticks. Adopt its target at
         // the last host timestamp and use the same clock for later frames.
         if self.advance_model_picker(window, cx).1 { window.request_animation_frame(); }
-        let collect = chat_visible && !self.forced_colors;
+        let show_child = self.child.is_some() && self.chat_tab == CHAT_TAB && !self.settings && presented;
+        let collect = (chat_visible || show_child) && !self.forced_colors;
         let frame = ChatGlassFrame::reusing(collect, &self.chat_scratch);
         // Register sender lamps into this tree's scratch snapshot. ChatGlassFrame
         // clears it before child prepaint and publishes it with the other lights.
@@ -2172,6 +2203,10 @@ impl MainView {
             .when(self.settings && self.settings_body.is_none() && self.settings_preview.is_none() && self.section == Some("外观"), |d| d.child(div().absolute().left(px(24.)).right(px(0.)).top(px(0.)).bottom(px(0.))
                 .text_size(px(16.)).text_color(rgb(if self.forced_colors { 0xffffff } else { 0xc4d5d8 }))
                 .child(self.wallpaper_editor.clone())));
+        if show_child && let Some(child) = &mut self.child {
+            let body = child.render(&frame, self.forced_colors, self.panel_open, self.oneiron, topbar_inset, cx.entity().downgrade());
+            return frame.finish(content.child(body), self.chat_frame.clone());
+        }
         if !transcript_visible || self.panel_open || self.composer_hidden() { self.chat.retire_history_placement(); }
         if self.composer_hidden() {
             *self.bounds.borrow_mut() = None;

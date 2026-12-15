@@ -68,7 +68,11 @@ pub(crate) struct SidebarOrganizerProjection {
 /// A right-click action carries both the captured row and the source view
 /// lease. The display label is only used by the ordinary catalog open UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionMenuOperation { Favorite(Option<bool>), Archive, Organize(RowOrganizerAction), DiscardLocalDraft }
+pub(crate) enum SessionMenuOperation { Favorite(bool), Archive, Organize(RowOrganizerAction), DiscardLocalDraft }
+
+impl SessionMenuOperation {
+    pub(crate) fn in_place(self) -> bool { matches!(self, Self::Archive | Self::Favorite(_)) }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionMenuIntent {
@@ -92,7 +96,7 @@ pub(crate) struct SidebarPatch {
 impl EventEmitter<SidebarPatch> for SidebarView {}
 
 impl SidebarView {
-    /// Set this after `set_backend_sessions` and before applying organizer data.
+    /// Set this after `set_backend_scope` and before applying organizer data.
     /// Readiness gates new UI intents separately from the last valid display.
     pub(crate) fn set_organizer_owner(&mut self, epoch: u64, cwd: &str, ready: bool) -> bool {
         let previous_epoch = self.tree.organizer_epoch();
@@ -103,12 +107,6 @@ impl SidebarView {
 
     pub(crate) fn needs_organizer_projection(&self) -> bool {
         self.tree.archive_count().is_none()
-    }
-
-    /// Exact-cwd catalog receipts, including allocated drafts with retained route
-    /// keys. The ordinary sidebar rows and pending-request inputs stay unfiltered.
-    pub(crate) fn set_organizer_routes(&mut self, cwd: &str, routes: impl IntoIterator<Item = (String, String)>) -> bool {
-        self.tree.set_organizer_routes(cwd, routes)
     }
 
     pub(crate) fn apply_sidebar_patch(&mut self, projection: SidebarOrganizerProjection) -> bool {

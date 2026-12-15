@@ -311,7 +311,6 @@ impl Workspace {
         self.workbench_navigation.finish_commit(self.chat.commit_workbench_selection(source, next))?;
         self.retire_selection_display(cx);
         if switched {
-            self.rows.clear();
             self.recovered_drafts = Some(self.chat.workbench_local_drafts().map(str::to_owned).collect());
         }
         self.update_panel(cx);

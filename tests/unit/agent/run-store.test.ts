@@ -39,6 +39,29 @@ describe('RunStore standalone SDK usage', () => {
     state: 'completed', dispatchedAt: 100, ...overrides
   })
 
+  it('totals known execution time, excluding queue waits, other sessions and restart gaps', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pion-metrics-')); roots.push(root)
+    const store = new RunStore(join(root, 'runs.json')); await store.load()
+    try {
+      const add = (id: string, run: Partial<RunOperation>) => store.create(billedRun({ id, sessionId: 's', ...run }))
+      add('done', { agentStartedAt: 300, agentEndedAt: 1300, settledAt: 1700 })
+      add('old', { settledAt: 250, usageBackendId: 'old' })
+      add('other', { sessionId: 'other', settledAt: 8000 })
+      add('queue', { state: 'queued', dispatchedAt: undefined })
+      add('crash', { state: 'interrupted', interruptedAt: 99999 })
+      add('live', { state: 'running', dispatchedAt: 1800, agentStartedAt: 2000 })
+      const read = (backend = source.backendId) => store.metrics(source.cwd, source.sessionPath, 's', backend)
+      expect(read()).toMatchObject({ count: 4, timedCount: 3, finishedDurationMs: 1150, runningSince: 2000 })
+      expect(read('replacement')?.runningSince).toBeUndefined()
+      add('steer', { state: 'running', dispatchedAt: 2600, agentStartedAt: 2600 })
+      expect(read()).toMatchObject({ runningSince: 2600, totalRunningSince: 2000, timedCount: 4, finishedDurationMs: 1150 })
+      store.update('live', run => { run.state = 'ending'; run.agentEndedAt = 3500 })
+      store.update('steer', run => { run.state = 'completed'; run.settledAt = 3500 })
+      expect(read()).toMatchObject({ durationMs: 1500, timedCount: 4, finishedDurationMs: 2650 })
+      expect(read()?.totalRunningSince).toBeUndefined()
+    } finally { await store.shutdown() }
+  })
+
   it('projects only dispatched usage for this session, and only live-backend context', async () => {
     const root = await mkdtemp(join(tmpdir(), 'pion-metrics-')); roots.push(root)
     const store = new RunStore(join(root, 'runs.json')); await store.load()

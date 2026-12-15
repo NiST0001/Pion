@@ -3,7 +3,7 @@ import { PI_CORE_TOOL_NAMES, type CapabilityItem } from '../../shared/capability
 import { parseCapabilityItem } from '../../shared/capability-item'
 import { readCapabilityResources, type ReadCapabilityResourcesOptions } from '../capability-catalogue'
 
-export type LoadAgentCapabilitiesOptions = Pick<ReadCapabilityResourcesOptions, 'agentDir' | 'preferences' | 'runtimeItems'>
+export type LoadAgentCapabilitiesOptions = Pick<ReadCapabilityResourcesOptions, 'agentDir' | 'preferences' | 'runtimeItems' | 'creationEnabled'>
 
 /** Legacy display projection of the read-only catalogue. The bridge supplies
  * desired preferences and authenticates runtimeItems against its current
@@ -20,7 +20,8 @@ export async function loadAgentCapabilities(
     if (item) runtime.set(item.id, item)
   }
   const resources = await readCapabilityResources({
-    cwd, projectTrusted, preferences: options.preferences, agentDir: options.agentDir, runtimeItems: [...runtime.values()]
+    cwd, projectTrusted, creationEnabled: options.creationEnabled, preferences: options.preferences,
+    agentDir: options.agentDir, runtimeItems: [...runtime.values()]
   })
   const coreTools = new Set<string>(PI_CORE_TOOL_NAMES)
   const skills = new Map<string, SkillInfo>()

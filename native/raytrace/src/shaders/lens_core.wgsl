@@ -184,9 +184,12 @@ fn lens_core(spot: vec2f, pixel_width: f32, aperture: f32) -> LensCore {
             }
             coverage = direct_lamp_coverage(mount,spot,aperture,false,candidates,coverage);
             let rgb = lens_light_rgb(light)*lens_profile(light,spot);
-            if (mount.tab_surface) {
-                surface = rgb;
-                surface_coverage = coverage;
+            if (lens_surface_emitter(mount)) {
+                // Disjoint strips can have touching AA bounds.
+                if (coverage > surface_coverage) {
+                    surface = rgb;
+                    surface_coverage = coverage;
+                }
             } else {
                 sum += rgb*coverage;
             }

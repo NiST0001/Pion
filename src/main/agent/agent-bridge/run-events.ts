@@ -1,3 +1,4 @@
+import { ONEIRON_TOOLS } from '../../../shared/capabilities'
 import { randomUUID } from 'node:crypto'
 import type { RunOperation } from '../../../shared/operations'
 import type { RunStore } from '../../run-store'
@@ -45,7 +46,7 @@ function trackNestedToolUsage(owner: RunOwner, backend: BackendRecord, event: un
   // SDK 1.0.4 codemode only aggregates models.* usage, not executeTool's
   // child sessions. Only known independent child/codemode usage is charged.
   // This finite run window is neither context occupancy nor a full bill.
-  if (receipt.name !== 'pion_subagents' && receipt.name !== 'codemode') return
+  if (receipt.name !== ONEIRON_TOOLS.subagents && receipt.name !== 'codemode') return
   const usage = normalizeTokenUsage(tool.result?.usage)
   if (usage) owner.store.update(receipt.runId, (run) => {
     if (run.usageBackendId === backend.usageBackendId) run.usage = addTokenUsage(run.usage, usage)
@@ -178,7 +179,7 @@ export function trackRunEvent(owner: RunOwner, backend: BackendRecord, event: un
       // Codemode's SDK final usage aggregates its models.* calls; subagents
       // reports child usage. Charged failures count too, not progress/nested rows.
       // Runtime totals remain separate from the complete SDK usage ledger.
-      if (tool.toolName === 'pion_subagents' || tool.toolName === 'codemode') {
+      if (tool.toolName === ONEIRON_TOOLS.subagents || tool.toolName === 'codemode') {
         const usage = normalizeTokenUsage(tool.result?.usage)
         if (usage) run.usage = addTokenUsage(run.usage, usage)
       }

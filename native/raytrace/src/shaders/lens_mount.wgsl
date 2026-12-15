@@ -4,6 +4,10 @@ const UI_LIGHT_MAX_STANDOFF_PX: f32 = 120.0;
 // Local only; keep the mount identity alongside its shifted XY geometry.
 struct LensMount { light: UiLight, tab_surface: bool }
 
+fn lens_surface_emitter(mount: LensMount) -> bool {
+    return mount.tab_surface || mount.light.shape.x == UI_LIGHT_MESSAGE_STRIP;
+}
+
 fn lens_light_mount_plane(front: f32, max_rise: f32) -> f32 {
     let rise = min(max_rise, 0.5 * max(UI_EMITTER_PLANE_Z - front, 0.0));
     return min(UI_EMITTER_PLANE_Z, front + rise);
@@ -90,7 +94,7 @@ fn lens_mounted_light(light: UiLight) -> LensMount {
 // Shared by direct visibility and the lightweight reflected source lobe.
 fn direct_light_plane(mount: LensMount) -> f32 {
     let light = mount.light;
-    if (light.shape.x == 2.5) { return -light.shape.y; }
+    if (light.shape.x == 2.5 || light.shape.x == UI_LIGHT_MESSAGE_STRIP) { return -light.shape.y; }
     if (ui_light_kind(light) == 2.0 && light.shape.y < 0.0 && ui_style.appearances[0].extra.z == 1.0) {
         let index = lens_source.base.x;
         if (index < min(u.counts.x,arrayLength(&primitives))) {

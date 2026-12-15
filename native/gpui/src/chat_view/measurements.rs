@@ -5,7 +5,7 @@ use std::{collections::{BTreeSet, HashMap}, rc::Rc};
 use gpui::{AnyElement, App, Bounds, Pixels, Window, px};
 
 use super::{BackendHistoryRows, HistoryAnchor, HistoryGeometry, HistoryRailLayout, HistoryRowPose,
-    HistoryTurnSample, MergePlacement, VisibleMergeRows};
+    HistoryTurnSample, MergePlacement, RevealProgress, VisibleMergeRows};
 use super::super::{BottomInput, HistoryEdge, HistoryJumpMotion, HistoryPlacement, HistoryReadingGesture, HistoryReadingMeasurement,
     HistoryReadingPlacementResult, HistoryViewport, MergeRowIndex, ReadingPlacement, ReadingRelay, TranscriptRows,
     history_edge_at, history_scroll_max};
@@ -42,7 +42,10 @@ pub(super) struct HistoryMeasurements {
     scale: f32,
     forced: bool,
     oneiron: bool,
+    pub(super) resume: Option<HistoryPlacement>,
     preload: Option<HistoryPreload>,
+    last_scroll: Option<(u64, gpui::Size<Pixels>, Pixels)>,
+    pub(super) evicted: HashMap<usize, RevealProgress>,
 }
 impl HistoryMeasurements {
     pub(super) fn sync(&mut self, rows: &TranscriptRows, index: &MergeRowIndex) -> bool {
@@ -50,6 +53,7 @@ impl HistoryMeasurements {
         self.preload = None;
         if Rc::ptr_eq(&self.rows.base, &rows.base) {
             let last = rows.len() - 1;
+            self.evicted.remove(&last);
             if self.exact[last] {
                 self.exact[last] = false;
                 if last == 0 || self.exact[last - 1] { self.gaps.insert(last); }
@@ -66,6 +70,13 @@ impl HistoryMeasurements {
             if !rows.is_empty() { self.gaps.insert(0); }
         } else {
             let old = MergeRowIndex::new(&self.rows.base);
+            // A prepend moves the slots. Only the same immutable message can
+            // use byte positions from a previous Markdown parse.
+            self.evicted = self.evicted.drain().filter_map(|(i, progress)| {
+                let before = &self.rows[i];
+                let next = index.unique(before.merge_key()?)?;
+                (before.user == rows[next].user && before.text == rows[next].text).then_some((next, progress))
+            }).collect();
             let (heights, exact) = rows.iter().map(|row| row.merge_key().and_then(|key| {
                 let i = old.unique(key)?;
                 // A live delta invalidates exactness, not the occupied height of
@@ -147,17 +158,23 @@ impl HistoryMeasurements {
         if !self.exact[*span.start()] { return Some(*span.start()); }
         self.gaps.range(span).next().copied()
     }
+    fn buffered_rows(&mut self, top: Pixels, height: Pixels) -> std::ops::Range<usize> {
+        if self.heights.is_empty() || height <= px(0.) { return 0..0; }
+        let margin = height.clamp(px(240.), px(1200.)) * 3.;
+        let first = self.index_at((top - margin).max(px(0.)));
+        let end = self.tops().partition_point(|y| *y < top + height + margin);
+        first..end
+    }
+
     /// Three viewports on either side, prepared nearest-first in small batches.
     /// The real visible range remains the only prepaint/reveal admission gate.
     fn preload_candidates(&mut self, top: Pixels, height: Pixels, visible: std::ops::Range<usize>,
         above: bool,
     ) -> Vec<usize> {
-        if self.heights.is_empty() || height <= px(0.) { return Vec::new(); }
-        let margin = height.clamp(px(240.), px(1200.)) * 3.;
-        let first = self.index_at((top - margin).max(px(0.)));
-        let end = self.tops().partition_point(|y| *y < top + height + margin);
-        let mut before = (first..visible.start.min(end)).rev().filter(|&i| above && !self.exact[i]);
-        let mut after = (visible.end.max(first)..end).filter(|&i| !self.exact[i]);
+        let band = self.buffered_rows(top, height);
+        let cold = |i: &usize| !self.exact[*i] || self.evicted.contains_key(i);
+        let mut before = (band.start..visible.start.min(band.end)).rev().filter(|i| above && cold(i));
+        let mut after = (visible.end.max(band.start)..band.end).filter(cold);
         let mut candidates = Vec::with_capacity(4);
         for _ in 0..2 {
             if let Some(i) = before.next() { candidates.push(i); }
@@ -421,6 +438,19 @@ impl BackendHistoryRows {
         #[cfg(test)]
         let layout_visible = layout_visible || self.viewport.borrow().synthetic_layout;
         let can_measure = layout_visible && clip.size.width > px(0.) && clip.size.height > px(0.);
+        if can_measure && self.ready && !self.blocked && !self.rows.is_empty() && measurements.resume.is_some() {
+            let mut state = self.viewport.borrow_mut();
+            if state.generation == self.generation && let Some(position) = measurements.resume.take()
+                && state.gesture.generation == 0 && state.placement.is_none() && state.reading_placement.is_none()
+            {
+                match position {
+                    HistoryPlacement::FollowBottom if self.has_latest_tail() => state.enter_follow(),
+                    HistoryPlacement::Preserve { ref entry_id, .. } if self.merge_index.unique_sdk(entry_id).is_some() =>
+                        state.placement = Some(position),
+                    _ => {}
+                }
+            }
+        }
         let (layouts, mut elements, settled, occupied) = self.layout_visible(bounds, snapped_offset, viewport, clip, reading_clip, clearance,
             &mut measurements, can_measure, window, cx);
         let layouts = &layouts;
@@ -432,6 +462,9 @@ impl BackendHistoryRows {
         let visible = current && !self.blocked && window.is_visible()
             && clip.size.width > px(0.) && clip.size.height > px(0.);
         let paint_visible = current && !self.blocked && can_measure;
+        let moving = current && (std::mem::take(&mut state.scroll_pending) || state.lift_remaining() > px(0.)
+            || matches!(state.placement, Some(HistoryPlacement::Top | HistoryPlacement::Bottom | HistoryPlacement::FollowBottom
+                | HistoryPlacement::Keyword { .. } | HistoryPlacement::Jump { .. })));
         let max = handle.max_offset().y;
         // The rollback trial may restore a position that the parent will admit
         // only on its next layout. Keep that frame out of the receipt path.
@@ -597,9 +630,10 @@ impl BackendHistoryRows {
         drop(state);
         let max_y = handle.max_offset().y;
 
-        let preload = window.with_element_offset(offset - old_offset, |window| {
+        let (top, preload) = window.with_element_offset(offset - old_offset, |window| {
             let mut preload = None;
             let rows_at = layouts.at(window);
+            let top = clip.top() - rows_at.project_top(px(0.));
             if visible && settled {
                 // Paint reads the same-frame Composer for both consumers.
                 // Live rows can establish a drawer turn before the SDK rail is ready.
@@ -622,7 +656,7 @@ impl BackendHistoryRows {
                     preload = Some((HistoryPreload { heights: Vec::new(), merge: None, generation: self.generation,
                         gesture, selection: state.selection, following, viewport, clip: reading_clip, offset, max_y, window_size: window.viewport_size(),
                         clearance, top_inset: self.top_inset, copy_code: self.code_copy_available() },
-                        anchor, clip.top() - rows_at.project_top(px(0.)), rows_at.visible_range(clip), layouts.width));
+                        anchor, rows_at.visible_range(clip), layouts.width));
                 }
                 state.measured = Some(HistoryGeometry {
                     ready: self.ready, gesture,
@@ -677,10 +711,25 @@ impl BackendHistoryRows {
             for (id, image) in self.image_atlas.replace(images) {
                 if !self.image_atlas.borrow().contains_key(&id) { let _ = window.drop_image(image); }
             }
-            preload
+            (top, preload)
         });
+        // Compare final offsets only within a single visible scroll scope.
+        // Returning to a route or changing pane size establishes a new baseline.
+        if paint_visible && self.ready {
+            let previous = measurements.last_scroll.replace((gesture.scope, viewport.size, offset.y));
+            if moving && previous.is_some_and(|(scope, size, y)| scope == gesture.scope && size == viewport.size && y != offset.y) {
+                let band = measurements.buffered_rows(top, viewport.size.height);
+                self.entities.borrow_mut().retain(|_, entity| {
+                    let content = &entity.read(cx).content;
+                    if band.contains(&content.index) { return true; }
+                    let progress = content.progress(&self.rows[content.index], self.markdown_now);
+                    measurements.evicted.insert(content.index, progress);
+                    false
+                });
+            }
+        }
         let deferred = measurements.preload.take();
-        if let Some((mut preload, anchor, top, visible, width)) = preload {
+        if let Some((mut preload, anchor, visible, width)) = preload {
             let first = visible.start;
             let above = preload.following || anchor.is_some();
             for i in measurements.preload_candidates(top, viewport.size.height, visible, above) {
@@ -688,9 +737,15 @@ impl BackendHistoryRows {
                 // Leave those rows to normal layout, including on re-exposure.
                 if self.rows[i].turn_files.as_ref().is_some_and(|card|
                     self.turn_cards.borrow().contains_key(&card.changes.user_key)) { continue; }
+                if measurements.exact[i] {
+                    // Rebuild an evicted parse in the same four-row budget. Its
+                    // measured height remains valid and needs no layout trial.
+                    drop(self.render_row(i, true, Some(&mut measurements), window, cx));
+                    continue;
+                }
                 let height = deferred.as_ref().and_then(|batch|
                     batch.heights.iter().find_map(|&(j, height)| (j == i).then_some(height)))
-                    .unwrap_or_else(|| self.measure_row(i, width, window, cx));
+                    .unwrap_or_else(|| self.measure_row(i, width, Some(&mut measurements), window, cx));
                 preload.heights.push((i, height));
             }
             if let Some(row) = anchor && preload.heights.iter().any(|&(i, _)| i < first) {
@@ -701,9 +756,10 @@ impl BackendHistoryRows {
         elements.into_iter().map(|(_, element)| element).collect()
     }
 
-    fn measure_row(&self, i: usize, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+    fn measure_row(&self, i: usize, width: Pixels, resident: Option<&mut HistoryMeasurements>,
+        window: &mut Window, cx: &mut App) -> Pixels {
         use gpui::{AvailableSpace, size};
-        let mut element = self.render_row(i, true, window, cx);
+        let mut element = self.render_row(i, true, resident, window, cx);
         element.layout_as_root(size(AvailableSpace::Definite(width), AvailableSpace::MinContent), window, cx).height.max(px(0.))
     }
 
@@ -713,7 +769,7 @@ impl BackendHistoryRows {
         use gpui::{AvailableSpace, size};
         let mut elements = Vec::new();
         let mut layout = |i, measurements: &mut HistoryMeasurements| {
-            let mut element = self.render_row(i, false, window, cx);
+            let mut element = self.render_row(i, false, Some(measurements), window, cx);
             let measured = element.layout_as_root(size(AvailableSpace::Definite(width), AvailableSpace::MinContent), window, cx);
             let height = measured.height.max(px(0.));
             measurements.set_measured(i, height);
@@ -897,7 +953,7 @@ impl BackendHistoryRows {
             // first gap lets earlier rows make progress during recurring tail deltas.
             let span = measurements.index_at(tail_top)..=self.rows.len() - 1;
             if let Some(i) = measurements.next_gap(span.clone()) {
-                measurements.set_measured(i, self.measure_row(i, width, window, cx));
+                measurements.set_measured(i, self.measure_row(i, width, None, window, cx));
             }
             // A same-height delta can finish the window on this frame. Any
             // new extent must wait for the parent, drawing at the physical offset.
@@ -941,7 +997,7 @@ impl BackendHistoryRows {
             }
             // Anchor save can also use one necessary, inert layout.
             if let Some(i) = necessary.clone().and_then(|span| measurements.next_gap(span)) {
-                measurements.set_measured(i, self.measure_row(i, width, window, cx));
+                measurements.set_measured(i, self.measure_row(i, width, None, window, cx));
             }
         }
         let necessary_pending = necessary.is_some_and(|necessary| measurements.next_gap(necessary).is_some());
@@ -1261,16 +1317,21 @@ mod tests {
         }
         assert!(cache.exact[1]);
         assert_eq!(cache.cached_extent, Some(px(596.875)));
+        cache.evicted.insert(0, RevealProgress::default());
+        cache.evicted.insert(1, RevealProgress::default());
         let changed: TranscriptRows = vec![rows[2].clone(), rows[0].clone(), BackendRow {
             text: "height changed".into(), ..rows[1].clone()
         }].into();
         cache.sync(&changed, &MergeRowIndex::new(&changed.base));
+        assert_eq!(cache.evicted.len(), 1);
+        assert!(cache.evicted.contains_key(&1), "only unchanged text retains its cursor after moving");
         assert_eq!(cache.heights, vec![px(79.125), px(31.25), px(418.5)]);
         assert_eq!(cache.exact, vec![true, true, false]);
         assert_eq!(cache.tops(), &[px(18.), px(115.125), px(164.375)]);
         assert_eq!(cache.extent(), px(596.875));
         let duplicate: TranscriptRows = vec![rows[0].clone(), rows[0].clone()].into();
         cache.sync(&duplicate, &MergeRowIndex::new(&duplicate.base));
+        assert!(cache.evicted.is_empty());
         assert_eq!(cache.exact, vec![false, false]);
     }
 

@@ -9,7 +9,7 @@ use crate::controls::slider::{Edit, Rail, SliderInput, drag_value};
 use gpui::{Bounds, Context, Div, ElementId, Entity, EventEmitter, FocusHandle, FontWeight, KeyDownEvent,
     Pixels, Render, ScrollHandle, Window, div, prelude::*, px, rgb};
 use gpui_base::{Button, ElementExt};
-use pion_raytrace_lab::{appearance::{UI_TARGETS, supported}, panel::{Control, PanelEdit, PanelValues, display, label, slider_range},
+use pion_raytrace_lab::{appearance::{UI_TARGETS, message_strip_color, supported}, panel::{Control, PanelEdit, PanelValues, display, label, slider_range},
     panel_layout::{CATEGORIES, Category, sections}};
 use pion_ui::{ValueRange, animation::Disclosure};
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Instant};
@@ -158,10 +158,10 @@ impl GraphicsSettings {
             }))
     }
 
-    fn slider(&mut self, c: Control, r: ValueRange, values: PanelValues, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn slider(&mut self, c: Control, name: &'static str, r: ValueRange, values: PanelValues, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let value = values.get(c);
         let rail = self.rails.entry(c as u32).or_insert_with(|| Rail::new(r, value, cx));
-        let bar = rail.render(label(c), value, self.palette, enabled && self.enabled, resettable(&values, c),
+        let bar = rail.render(name, value, self.palette, enabled && self.enabled, resettable(&values, c),
             move |view: &Self| view.values.filter(|_| view.enabled).map(|v| v.get(c)),
             move |_, edit, cx| cx.emit(match edit {
                 Edit::Begin(bounds, x) => Action::Begin(Drag { control: c, bounds }, x),
@@ -173,12 +173,22 @@ impl GraphicsSettings {
 
     fn row(&mut self, c: Control, v: PanelValues, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let name = label(c);
+        let strip = message_strip_color(UI_TARGETS[v.target_index as usize].0).is_some();
+        let name = match c {
+            Control::UiBrightness if strip => "光条亮度（0 关闭）",
+            Control::UiRed if strip => "光条颜色 R",
+            Control::UiGreen if strip => "光条颜色 G",
+            Control::UiBlue if strip => "光条颜色 B",
+            _ => label(c),
+        };
         let slider = slider_range(c);
         let mut line = div().w_full().flex().items_center().gap_2().h(px(34.))
             .child(div().flex_1().min_w_0().truncate().text_size(px(18.)).child(name));
         if slider.is_some() {
-            line = line.child(div().text_color(rgb(p.slider_colors().readout)).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(display(c, v.get(c))));
+            let readout = if strip && matches!(c, Control::UiRed | Control::UiGreen | Control::UiBlue) {
+                format!("{:.0}", v.get(c) * 255.)
+            } else { display(c, v.get(c)) };
+            line = line.child(div().text_color(rgb(p.slider_colors().readout)).text_size(px(17.)).font_weight(FontWeight::MEDIUM).child(readout));
         } else {
             let on = v.get(c) > 0.5;
             line = line.child(self.action(("graphic-toggle", c as usize), if on { "已开启" } else { "已关闭" }, on, enabled,
@@ -200,7 +210,7 @@ impl GraphicsSettings {
             } else { line.child(panel_style::settings_hint(if local { "继承" } else { "默认" }, p).px_3()) };
         }
         div().flex_none().w_full().h(px(row_height(c))).child(line)
-            .when_some(slider, |d, r| d.child(self.slider(c, r, v, enabled, window, cx)))
+            .when_some(slider, |d, r| d.child(self.slider(c, name, r, v, enabled, window, cx)))
     }
 }
 
@@ -251,8 +261,14 @@ impl GraphicsSettings {
         }, window, cx);
         let reset = self.action("graphics-defaults", if id == 0 { "恢复全局默认" } else { "恢复此对象继承" }, false, true,
             |_, cx| cx.emit(Action::Commit(PanelEdit::scalar(Control::Defaults, 0.))), window, cx);
+        let swatch = message_strip_color(id).map(|_| {
+            let color = v.ui_color.into_iter().fold(0u32, |rgb, c| (rgb << 8) | (c * 255.).round() as u8 as u32);
+            div().flex().items_center().gap_2()
+                .when(p != NativePalette::Contrast, |d| d.child(div().size(px(18.)).rounded(px(4.)).bg(rgb(color))))
+                .child(format!("#{color:06X}"))
+        });
         let mut body = div().relative().w_full().min_w_0().flex_none().flex().flex_col().gap_3()
-            .child(div().flex().flex_wrap().items_center().justify_between().gap_2().child(target).child(reset))
+            .child(div().flex().flex_wrap().items_center().justify_between().gap_2().child(target).children(swatch).child(reset))
             .when_some(self.notice, |d, text| d.child(panel_style::settings_hint(text, p).text_color(rgb(p.colors().warm))));
         for category in CATEGORIES {
             let i = category.index();

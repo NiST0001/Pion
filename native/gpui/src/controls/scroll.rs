@@ -176,7 +176,7 @@ fn vertical_delta(delta: Point<Pixels>, editor: bool) -> Pixels {
 /// Isolate a composite overlay without stealing its children's wheel offer.
 /// The front witness includes its inherited clip and sits above even occluding
 /// children. Register the handler behind those children for Bubble ordering.
-pub(crate) fn wheel_boundary<F: Fn() + 'static>(handoff: F)
+pub fn wheel_boundary<F: Fn() + 'static>(handoff: F)
     -> (impl IntoElement + use<F>, impl IntoElement + use<F>) {
     let front = Rc::new(Cell::new(None::<HitboxId>));
     let witness = front.clone();
@@ -233,6 +233,11 @@ impl State {
 
 #[derive(Clone)]
 pub struct SmoothScrollHandle(Rc<RefCell<State>>);
+
+impl Default for SmoothScrollHandle {
+    fn default() -> Self { Self::new(ScrollHandle::new()) }
+}
+
 impl SmoothScrollHandle {
     pub fn new(native: ScrollHandle) -> Self {
         Self::with_target(Target::Div(native))
@@ -240,28 +245,16 @@ impl SmoothScrollHandle {
     pub fn editor() -> Self {
         Self::with_target(Target::Editor(None))
     }
-    /// For input adapters that own reading/edge receipts and use the app's
-    /// existing frame pump. No listener or additional frame callback is installed.
+    /// The host admits visible, active input and owns the reading receipts
+    /// and frame pump. No listener or additional callback is installed here.
     pub fn host_wheel(&self, event: &ScrollEvent, window: &Window) -> bool {
         let mut s = self.0.borrow_mut();
-        if !s.enabled || !window.is_window_active() || !window.is_visible() {
-            s.motion.cancel();
-            return false;
-        }
-        s.sync(Frame::read(window));
-        s.motion.wheel(event, window.line_height(), true, Instant::now())
-    }
-    #[cfg(test)]
-    pub(crate) fn stage_host_wheel(&self, event: &ScrollEvent, window: &Window) -> bool {
-        // The headless platform is hidden. Stage only the spring; subsequent
-        // input is dispatched through the real window hit test and listeners.
-        let mut s = self.0.borrow_mut();
-        s.enabled = true;
+        if !s.enabled { return false; }
         s.sync(Frame::read(window));
         s.motion.wheel(event, window.line_height(), true, Instant::now())
     }
     /// Only the history layout knows when an extent change is anchored.
-    pub(crate) fn rebase_history(&self, offset: Point<Pixels>, window: &Window) {
+    pub fn rebase_history(&self, offset: Point<Pixels>, window: &Window) {
         let mut s = self.0.borrow_mut();
         if let Some((bounds, range, _)) = s.target.viewport() {
             s.motion.rebase(Geometry { bounds, range, frame: Frame::read(window) }, offset);
@@ -327,7 +320,7 @@ impl SmoothScrollHandle {
     /// Use a normal hitbox so the editor's container still sees drag/drop.
     /// History checks this hitbox in Capture; the Bubble fallback protects any
     /// other native scrollers behind it when Base declines a packet.
-    pub(crate) fn editor_wheel_boundary(&self) -> impl IntoElement + use<> {
+    pub fn editor_wheel_boundary(&self) -> impl IntoElement + use<> {
         let owner = self.clone();
         canvas(
             |bounds, window, _| {
@@ -350,7 +343,7 @@ impl SmoothScrollHandle {
         .inset_0()
     }
 
-    pub(crate) fn editor_owns_scroll(&self, window: &Window) -> bool {
+    pub fn editor_owns_scroll(&self, window: &Window) -> bool {
         // IDs are window-local and stay unique across rendered frames. A
         // parked editor's last ID is absent from the current hit test; mask
         // clipping and frontmost occlusion are applied by GPUI itself.
@@ -362,7 +355,7 @@ impl SmoothScrollHandle {
     /// Build the native viewport before appending its scrolled content.
     /// Bubble dispatch runs front to back: nested content, then this listener,
     /// then the native Div fallback for packets the smooth adapter declines.
-    pub(crate) fn vertical_viewport(&self, id: impl Into<ElementId>, blocked: bool) -> Stateful<Div> {
+    pub fn vertical_viewport(&self, id: impl Into<ElementId>, blocked: bool) -> Stateful<Div> {
         div().id(id).overflow_y_scroll().track_scroll(&self.native())
             .child(self.wheel_listener(blocked, |_| None))
     }

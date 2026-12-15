@@ -40,53 +40,31 @@ impl Workspace {
         if sidebar.update(cx, |view, _| view.take_project_catalog_refresh()) && allow_sidebar_intent && refresh_enabled {
             self.refresh_project_catalog();
         }
-        let revision = self.project_catalog.revision();
-        let diff = (revision != self.published_catalog_revision).then(|| self.project_catalog.take_diff());
+        let catalog_scope_changed = self.sidebar_organizer.catalog_cwd != self.chat.cwd();
+        let revision = self.chat.catalog.revision();
         sidebar.update(cx, |view, cx| {
-            let mut changed = view.sync_project_catalog_notice(self.project_catalog.notice(), refresh_enabled);
-            if revision != self.published_catalog_revision && let Some(catalog) = self.project_catalog.snapshot() {
-                // Initial organizer snapshots only enter with newly discovered
-                // branches. Existing display organizers retain their Rc and Store authority.
-                let mut organizer_catalog = crate::project_catalog::ProjectCatalog::default();
-                if let Some(diff) = &diff && !diff.added_cwds.is_empty() {
-                    organizer_catalog.projects.push(crate::project_catalog::CatalogProject {
-                        cwd: String::new(), name: String::new(), topology_unavailable: false,
-                        branches: diff.added_cwds.iter().map(|cwd| crate::project_catalog::CatalogBranch {
-                            cwd: cwd.clone(), name: String::new(), sessions: Vec::new(), unavailable: false,
-                        }).collect(),
-                    });
+            let mut changed = view.sync_project_catalog_notice(self.chat.catalog.notice(), refresh_enabled);
+            if catalog_scope_changed {
+                view.set_backend_scope(self.chat.cwd());
+                self.sidebar_organizer.catalog_cwd = self.chat.cwd().into();
+                changed = true;
+            }
+            if revision != self.published_catalog_revision {
+                let diff = self.chat.catalog.take_diff();
+                if let Some(catalog) = self.chat.catalog.snapshot() {
+                    let layouts = self.sidebar_organizer.catalog_layouts(self.chat.epoch(), &diff.added_cwds);
+                    changed |= view.apply_project_catalog(catalog, &layouts, Some(&diff));
+                    self.published_catalog_revision = revision;
                 }
-                let layouts = self.sidebar_organizer.catalog_layouts(self.chat.epoch(), &organizer_catalog);
-                changed |= view.apply_project_catalog(catalog, &layouts, diff.as_ref());
-                self.published_catalog_revision = revision;
             }
             if changed { cx.notify(); }
         });
         if !self.chat.has_workspace() { return; }
-        let intent = sidebar.update(cx, |view, _| view.take_favorite_intent()).filter(|_| allow_sidebar_intent);
-        if intent.is_some() { self.retire_session_menu(); }
-        self.favorites.sync(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.cwd(), intent);
-        let catalog_scope_changed = self.sidebar_organizer.catalog_cwd != self.chat.cwd();
-        let mut row_targets = None;
-        if !catalog_scope_changed {
-            let revision = self.chat.route_catalog_revision();
-            let favorites = self.favorites.project();
-            if revision == u64::MAX || self.favorites_published.as_ref().is_none_or(|(previous, snapshot)|
-                *previous != revision || snapshot.cwd != favorites.cwd || snapshot.status != favorites.status
-                    || snapshot.writable_snapshot != favorites.writable_snapshot || !Rc::ptr_eq(&snapshot.paths, &favorites.paths))
-            {
-                sidebar.update(cx, |view, cx| {
-                    let targets = self.chat.registered_session_targets()
-                        .filter(|(route, _)| !route.starts_with("local-draft:"))
-                        .filter_map(|(route, target)| target.session_path.as_ref()
-                            .filter(|path| crate::backend_favorites::valid_path(path)).map(|path| (route.to_owned(), path.clone())));
-                    if view.project_favorites(favorites.clone(), targets) { cx.notify(); }
-                });
-                row_targets = Some(self.chat.allocated_local_draft_targets().chain(self.chat.registered_session_targets())
-                    .map(|(route, target)| (route.to_owned(), target.clone())).collect());
-                self.favorites_published = Some((revision, favorites));
-            }
-        }
+        let reload = sidebar.update(cx, |view, _| view.take_favorite_reload()) && allow_sidebar_intent;
+        self.favorites.sync(&mut self.owner.borrow_mut(), &self.chat.tickets(), reload);
+        sidebar.update(cx, |view, cx| {
+            if view.project_favorites(self.favorites.project()) { cx.notify(); }
+        });
         let ready = self.owner.borrow().state() == OwnerState::Ready;
         let nav = self.panel.read(cx).pending_navigation();
         let pending = nav.groups().map(|group| {
@@ -104,6 +82,7 @@ impl Workspace {
         sidebar.update(cx, |view, cx| view.set_pending_rows(pending, cx));
         let unread = if ready { self.unread.summary() } else { None };
         sidebar.update(cx, |view, cx| view.set_session_indicators(unread, self.chat.sidebar_running(), cx));
+        sidebar.update(cx, |view, cx| view.project_children(&self.children, cx));
         let route = self.chat.route();
         let recovered = self.recovered_drafts.take().map(|mut routes| {
             routes.retain(|route| !self.consumed_drafts.contains(route) && self.chat.is_unallocated_route(route)
@@ -112,52 +91,27 @@ impl Workspace {
         });
         let selection_matches = sidebar.read(cx).matches_backend_selection(route);
         if !catalog_scope_changed && !self.dirty && recovered.is_none() && selection_matches {
-            sidebar.update(cx, |view, cx| {
-                if view.set_backend_sessions_listed(self.chat.cwd(), self.chat.listed()) { cx.notify(); }
-            });
             self.sync_sidebar_organizer(sidebar, cx);
             return;
         }
-        // The chat dirty bit also covers streaming and draft changes. Compare
-        // borrowed labels before allocating a fresh catalog for the sidebar.
-        let rows_changed = catalog_scope_changed || self.chat.sidebar_rows()
-            .ne(self.rows.iter().map(|(key, name)| (key.as_str(), name.as_str())));
-        let interactive = self.chat.has_workspace() && self.chat.interactive() && self.owner.borrow().state() == OwnerState::Ready;
-        if rows_changed || recovered.is_some() || !selection_matches {
-            if rows_changed {
-                self.rows = self.chat.sidebar_rows().map(|(key, name)| (key.into(), name.into())).collect();
-            }
-            sidebar.update(cx, |view, cx| {
-                if rows_changed { view.set_backend_sessions(self.chat.cwd(), self.rows.clone()); }
-                if let Some(recovered) = recovered { view.merge_backend_local_drafts(&recovered); }
-                view.set_backend_interactive(interactive);
-                view.select_backend_route(route);
-                cx.notify();
-            });
-            if catalog_scope_changed {
-                self.sidebar_organizer.catalog_cwd = self.chat.cwd().into();
-                self.sidebar_organizer.routes_published.set(None);
-                self.favorites_published = None;
-            }
-        } else {
-            sidebar.update(cx, |view, _| view.set_backend_interactive(interactive));
-        }
+        let interactive = self.chat.interactive() && ready;
         sidebar.update(cx, |view, cx| {
+            view.set_backend_interactive(interactive);
+            view.set_pending_alias(self.chat.pending_alias().map(|s| (s.route.as_str(), s.target.cwd.as_str())));
+            if let Some(recovered) = recovered {
+                view.merge_backend_local_drafts(&recovered);
+                cx.notify();
+            }
+            if view.select_backend_route(route) { cx.notify(); }
             if let Some(discarded) = self.discarded_drafts.get(self.chat.cwd())
                 && view.remove_backend_local_drafts(self.chat.cwd(), discarded) {
                 cx.notify();
             }
-            // A successful empty list can leave all labels unchanged. Keep its authority
-            // separate from rows and from the independent read-only directory.
-            let listed_changed = view.set_backend_sessions_listed(self.chat.cwd(), self.chat.listed());
-            let facts = self.chat.sidebar_session_facts().map(|(route, running, mtime, tokens)|
-                (route.to_owned(), running, mtime, tokens));
-            let changed = view.project_session_facts(self.chat.cwd(), facts);
             let gate_changed = view.set_row_task_history_available(self.chat.row_history_available());
             let (selected, epoch, selection, active) = self.workbench_scope_parts(true);
             let row_changed = view.project_row_menu_sources(interactive.then_some(epoch), self.chat.cwd(),
-                selected.filter(|_| active).map(|target| (selection, target.clone())), row_targets);
-            if changed || listed_changed || gate_changed || row_changed { cx.notify(); }
+                selected.filter(|_| active).map(|target| (selection, target.clone())));
+            if gate_changed || row_changed { cx.notify(); }
         });
         self.sync_sidebar_organizer(sidebar, cx);
     }

@@ -140,8 +140,8 @@ it('minimal keeps only real Pi core sources, rejects impersonation and defaults 
   const restoreHistory = vi.fn()
   const overrides = Object.fromEntries(PI_CORE_TOOL_NAMES.map((name) => [`tool:${name}`, true]))
   const host = await fixture(preferences({ tool: false, extension: false, mcp: false, skill: false }, overrides), {
-    extensions: [(api) => { pi = api; api.registerTool(tool('read')); api.registerTool(tool('codemode')); api.registerTool(tool('pion_task')); api.on('session_start', restoreHistory) }],
-    customTools: ['pion_ask_user', 'pion_subagents', 'pion_generate_image', 'pion_computer_observe', 'pion_computer_act'].map((name) => tool(name))
+    extensions: [(api) => { pi = api; api.registerTool(tool('read')); api.registerTool(tool('codemode')); api.registerTool(tool('oneiron_task')); api.on('session_start', restoreHistory) }],
+    customTools: ['oneiron_ask_user', 'oneiron_subagents', 'oneiron_generate_image', 'pion_computer_observe', 'pion_computer_act'].map((name) => tool(name))
   })
   expect(host.session.getActiveToolNames().sort()).toEqual([...PI_CORE_TOOL_NAMES].sort())
   expect(restoreHistory).toHaveBeenCalledOnce()
@@ -203,6 +203,25 @@ it.each([
   expect(host.session.getActiveToolNames()).toEqual(defaultTools)
   expect(host.session.getCallableToolNames()).not.toContain('codemode')
   expect(host.provider).not.toHaveBeenCalled()
+})
+
+it('applies saved SDK inclusions and exclusions to the registered tool names', async () => {
+  const host = await fixture(preferences(), {
+    defaultTools: ['pion_*', '-pion_ask_user'],
+    customTools: ['oneiron_task', 'oneiron_ask_user', 'oneiron_other'].map(name => tool(name, { defaultActive: false }))
+  })
+  expect(host.session.getActiveToolNames()).toEqual(['oneiron_task'])
+  expect(host.session.getAllTools().map(tool => tool.name)).not.toContain('pion_task')
+  expect(host.provider).not.toHaveBeenCalled()
+})
+
+it('keeps legacy SDK selections and wildcard exclusions scoped to renamed tools', () => {
+  const names = ['oneiron_task', 'oneiron_subagents', 'oneiron_other']
+  expect([...expandCapabilityDefaultTools(['pion_task'], names)]).toEqual(['oneiron_task'])
+  expect([...expandCapabilityDefaultTools(['pion_*'], names)]).toEqual(names.slice(0, 2))
+  const boundary = createPionNativeLoadoutBoundary(['*', '-pion_*', '+oneiron_task'])
+  boundary.initialize(names)
+  expect(names.filter(boundary.allowed)).toEqual(['oneiron_task', 'oneiron_other'])
 })
 
 it('shares SDK star matching with the execution ceiling, treating other metacharacters literally', () => {
@@ -618,7 +637,7 @@ it('waits for every original MCP shutdown when another shutdown has already reje
 
 it('a globally disabled subagent cannot be reenabled by its local command or directly executed', async () => {
   const control = createSubagentControl(vi.fn(), undefined, undefined, undefined, () => false)
-  const host = await fixture(preferences({ tool: true }, { 'tool:pion_subagents': false }), {
+  const host = await fixture(preferences({ tool: true }, { 'tool:oneiron_subagents': false }), {
     extensions: [{ name: 'pion-subagents', factory: control.extension }], customTools: [control.tool] })
   expect(control.isEnabled()).toBe(false)
   const command = host.session.extensionRunner!.getCommand('pion-subagents')!

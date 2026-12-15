@@ -28,7 +28,7 @@ function unknownClose(error: unknown): ProcessExitError {
 
 /**
  * Private adapter for pinned pi SDK 1.10.0: start() assigns a ChildProcess with
- * three pipes, or four with the reviewed Pion host patch. stop() may clear the
+ * three pipes, or four with the reviewed Oneiron host patch. stop() may clear the
  * handle before SIGKILL's actual exit. Every inherited pipe must actually close.
  * Re-review this layout and Node pipe close semantics on SDK upgrades.
  */

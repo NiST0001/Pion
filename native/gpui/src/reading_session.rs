@@ -99,9 +99,9 @@ enum Stage {
     Place, Paint(u64), Idle, Failed,
 }
 
-struct PageStep { edge: HistoryEdge, from: HistoryCursor }
+pub(crate) struct PageStep { pub edge: HistoryEdge, pub from: HistoryCursor }
 impl PageStep {
-    fn advanced(&self, to: &HistoryCursor) -> bool {
+    pub(crate) fn advanced(&self, to: &HistoryCursor) -> bool {
         let from = &self.from;
         from.total == to.total && from.leaf_id == to.leaf_id && match self.edge {
             // A byte-shortened tail can grow backward at the same end.

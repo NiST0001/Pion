@@ -7,6 +7,10 @@ publish = false
 default-run = "pion-native-dev"
 license = "MIT"
 
+[features]
+default = ["creation"]
+creation = []
+
 [dependencies]
 pion-ui = { path = "../ui" }
 pion-raytrace-lab = { path = "../raytrace" }

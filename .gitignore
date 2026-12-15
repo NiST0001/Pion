@@ -39,7 +39,7 @@ Thumbs.db
 # electron
 .dev-port
 
-# pion runtime
+# Oneiron runtime
 .pion-worktrees/
 /native/gpui/ui-preferences.local.json
 /native/gpui/ui-preferences.local.json.lock

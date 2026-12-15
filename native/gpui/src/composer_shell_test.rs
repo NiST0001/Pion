@@ -262,6 +262,91 @@ fn first_character_composition_and_commit_keep_the_same_oneiron_editor() {
 }
 
 #[test]
+fn sidebar_child_uses_an_independent_transcript_and_parks_the_parent_editor() {
+    use crate::child_sessions::ChildSessions;
+    use crate::chat_view::{BackendHistory, BackendRow};
+    use gpui::{KeyDownEvent, Keystroke, PlatformInput};
+    use serde_json::json;
+    with_backend_composer(|main, window, cx| {
+        let draw = |window: &mut Window, cx: &mut App| {
+            for _ in 0..3 { window.refresh(); window.draw(cx).clear(cx); }
+        };
+        let route = "session:/p/parent\0p";
+        main.update(cx, |view, cx| {
+            view.set_oneiron(true, false, window, cx);
+            view.set_chat_context(false, route, CHAT_TAB, window, cx);
+            view.set_backend_composer_admission(route, BackendComposerAdmission::StopAndSend, cx);
+            let rows = (0..40).map(|i| BackendRow { render_key: Some(i + 1), sdk_id: Some(format!("parent-{i}")),
+                latest_page: true, user: i % 2 == 0, text:"parent".into(), message_time:None, turn_time:None,
+                turn_files:None, user_images:None, tool_group:None, reasoning_summary:None }).collect();
+            view.set_backend_chat(route, rows, BackendHistory::Ready, String::new(), false, None);
+            view.chat.present_history_layout_for_test();
+        });
+        let composer = main.read(cx).composer.clone();
+        composer.update(cx, |view, _| view.headless_sender = true);
+        cx.subscribe(&composer, |_, event: &BackendComposerEvent, _| {
+            assert!(!matches!(event, BackendComposerEvent::Send { .. }), "read-only view submitted the parent draft");
+        }).detach();
+        let input = composer.read(cx).editor.input.clone();
+        input.update(cx, |editor, cx| {
+            editor.set_value("原稿", window, cx);
+            editor.focus(window, cx);
+            editor.set_selected_range(0..3, cx);
+        });
+        draw(window, cx);
+        let parent = main.read(cx).chat.history_scroll_for_test().unwrap();
+        parent.set_offset(point(px(0.), px(-64.)));
+        draw(window, cx);
+        let parked = parent.offset();
+        assert!(parked.y < px(0.) && main.read(cx).bounds.borrow().is_some());
+        let mut session = json!({"id":"child", "runtimeId":"r","backendId":"b","parentToolCallId":"t",
+            "parentSessionPath":"/p/parent","parentSessionId":"p","cwd":"/p","name":"检查","status":"running",
+            "revision":1,"truncated":false,"rows":[
+                {"id":"thinking","kind":"thinking","text":"正在分析"},
+                {"id":"tool","kind":"tool","toolName":"read","state":"completed","text":"result"},
+                {"id":"answer","kind":"assistant","text":"**result** [link](https://example.invalid/) ![image](bad)\n\n正文\n\n".repeat(30)}
+            ]});
+        let mut source = ChildSessions::fixture(json!([session]));
+        for revision in [1, 2] {
+            session["revision"] = json!(revision);
+            if revision == 2 {
+                session["status"] = json!("completed");
+                session["rows"].as_array_mut().unwrap().push(json!({"id":"end","kind":"assistant","text":"结束"}));
+            }
+            source.show_fixture(session.clone());
+            main.update(cx, |view, cx| {
+                view.project_child(&source, window, cx);
+                view.child.as_mut().unwrap().chat.present_history_layout_for_test();
+            });
+            draw(window, cx);
+            let view = main.read(cx);
+            assert!(view.bounds.borrow().is_none() && !view.chat_visible());
+            assert!(composer.read(cx).blocked && !view.chat_frame.borrow().glass.is_empty());
+            assert!(!input.read(cx).focus_handle(cx).is_focused(window));
+            let scroll = view.child.as_ref().unwrap().chat.history_scroll_for_test().unwrap();
+            for key in ["enter", "tab"] {
+                window.dispatch_event(PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse_with_os(key, cx.platform_info().os).unwrap(),
+                    is_held: false, prefer_character_input: false,
+                }), cx);
+            }
+            assert!(scroll.max_offset().y > px(160.));
+            if revision == 1 { scroll.set_offset(point(px(0.), px(-120.))); }
+            assert_eq!(scroll.offset().y, px(-120.));
+            assert_eq!(parent.offset(), parked);
+        }
+        source.select(None);
+        main.update(cx, |view, cx| view.project_child(&source, window, cx));
+        draw(window, cx);
+        assert!(main.read(cx).bounds.borrow().is_some() && !composer.read(cx).blocked);
+        assert_eq!(parent.offset(), parked);
+        assert_eq!(composer.read(cx).editor.input, input);
+        assert_eq!(input.read(cx).value().as_ref(), "原稿");
+        assert_eq!(input.read(cx).selected_range(), 0..3);
+    });
+}
+
+#[test]
 fn input_history_restores_multiline_draft_in_the_original_editor() {
     with_backend_composer(|main, window, cx| {
         const ROUTE: &str = "session:history";

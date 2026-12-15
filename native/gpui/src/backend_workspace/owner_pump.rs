@@ -15,7 +15,7 @@ use pion_native_dev::{
 impl Workspace {
     /// This pump does not depend on rendering, including while the window is
     /// hidden. Use the successful shared-frame receipt only for initial startup.
-    pub fn poll(&mut self, frame_submitted: bool, history_visible: bool, model_visible: bool, history_input_allowed: bool, catalog_input_allowed: bool, tool_images_visible: bool, media_visible: bool, references_allowed: bool, clipboard_visible: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> (bool, bool) {
+    pub fn poll(&mut self, frame_submitted: bool, history_visible: bool, model_visible: bool, history_input_allowed: bool, catalog_input_allowed: bool, sessions_visible: bool, tool_images_visible: bool, media_visible: bool, references_allowed: bool, clipboard_visible: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> (bool, bool) {
         // Gate the private media lane before handling any queued disclosure or reply.
         let mut changed = self.chat.set_tool_images_visible(tool_images_visible);
         if !tool_images_visible {
@@ -74,14 +74,15 @@ impl Workspace {
         for event in events {
             self.recheck_markdown_link(history_input_allowed, content, window, cx);
             self.markdown_link_event(&event);
-            changed |= self.project_catalog.observe(&event);
+            changed |= self.chat.catalog.observe(&event);
             // A settled page frees the existing single slot immediately. The
             // guardian's shared wake schedules this turn without a 25ms/page wait.
-            changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.interactive());
+            changed |= self.chat.tick_catalog();
             self.catalog_navigation_tick(catalog_input_allowed, content, window, cx);
             self.catalog_navigation_event(&event, catalog_input_allowed, cx);
             if self.terminal.update(cx, |pane, cx| pane.owner_event(&event, cx)) { continue; }
             changed = true;
+            self.children.observe(&event);
             self.sidebar_patch_event(&event);
             self.workbench_owner_event(&event, content, window, cx);
             self.project_picker_event(&event, content, window, cx);
@@ -230,7 +231,7 @@ impl Workspace {
             if self.chat.selection() != Some(selection) { self.unread_selection = None; }
             else if self.active && history_visible && window.is_window_active()
                 && (!self.chat.interactive() || selection.target.cwd != self.chat.cwd() || self.chat.draft_selection_ready())
-                && self.chat.history().is_some_and(|history| history.completed_read_ticket() == Some(*ticket))
+                && ticket.is_some() && self.chat.history().is_some_and(|history| history.completed_read_ticket() == *ticket)
                 && let Some((_, receipt, _)) = self.unread_selection.take() {
                 changed |= self.unread.read(receipt);
             }
@@ -346,7 +347,8 @@ impl Workspace {
             && let Some(event) = self.thumbnails.drive(&mut self.owner.borrow_mut(), &self.chat.tickets(), Some(&context)) {
             content.update(cx, |view, cx| view.adopt_thumbnail(event, cx));
         }
-        changed |= self.project_catalog.tick(&mut self.owner.borrow_mut(), &self.chat.tickets(), self.chat.interactive());
+        changed |= self.chat.tick_catalog();
+        changed |= self.children.tick(&mut self.owner.borrow_mut(), self.chat.interactive() && sessions_visible);
         if self.active && self.chat.interactive() && self.chat.has_workspace() {
             let tickets = self.chat.tickets();
             if self.draft_catalog.tick(&mut self.owner.borrow_mut(), &tickets).is_err() {

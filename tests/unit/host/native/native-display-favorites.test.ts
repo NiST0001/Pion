@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { NativeDisplaySettingsStore, verifyNativeDisplayFavoriteTarget } from '../../../../src/host/native/system/display-settings'
+import { projectRendererDisplay } from '../../../../src/shared/native-display-settings'
 import { ProfileWriter } from '../../../../src/host/profile-writer'
 import { sessionDiscoveryDirectory } from '../../../../src/main/agent/session-discovery'
 
@@ -61,5 +62,36 @@ it('restores only verified profile/cwd favorites after writer restart, and prese
       expect(JSON.parse(await readFile(file, 'utf8')).future).toBe('preserve me')
     })
     await useProfile(profile, async (store, own) => { expect((await load(store, own, cwd)).total).toBe(0) })
+    const otherBucket = sessionDiscoveryDirectory(other, agentDir)
+    const otherPath = join(otherBucket, 'example.jsonl')
+    await mkdir(otherBucket, { recursive: true })
+    await writeFile(otherPath, json({ type: 'session', id: 'second', cwd: other, timestamp: '2025-01-01T00:00:00.000Z' }) + '\n')
+    await useProfile(otherProfile, async (store, own, file) => {
+      const { display } = projectRendererDisplay({ version: 1, origin: 'fixture', entries: [
+        { kind: 'favorites', key: 'pion:session-favorites-v1', version: 1, value: json([sessionPath]) },
+      ] })
+      await writeFile(file, json(display))
+      const all = async () => {
+        await store.read({}, own)
+        return await store.collections({ kind: 'favorite-snapshot' }, own) as { snapshotId: string; total: number }
+      }
+      const add = { cwd: other, sessionPath: otherPath, favorite: true }
+      const remove = { cwd, sessionPath, favorite: false }
+      const first = await all()
+      await expect(store.setFavorite({ ...add, cwd, snapshotId: first.snapshotId }, own, () => {}, verify)).rejects.toThrow()
+      await store.setFavorite({ ...add, snapshotId: first.snapshotId }, own, () => {}, verify)
+      const both = await all()
+      expect(both.total).toBe(2)
+      const cursor = { kind: 'favorite-paths', snapshotId: both.snapshotId, limit: 1 }
+      await expect(store.collections({ ...cursor, offset: 0 }, own)).resolves.toEqual({
+        kind: cursor.kind, snapshotId: both.snapshotId, version: 1, offset: 0, items: [sessionPath], total: 2, nextOffset: 1,
+      })
+      await expect(store.collections({ ...cursor, offset: 1 }, own)).resolves.toMatchObject({ items: [add], nextOffset: null })
+      await store.setFavorite({ ...remove, snapshotId: both.snapshotId }, own, () => {}, verify)
+      const last = await all()
+      await expect(store.collections({ ...cursor, snapshotId: last.snapshotId, offset: 0, limit: 64 }, own))
+        .resolves.toMatchObject({ items: [sessionPath, add, remove], nextOffset: null })
+      expect(JSON.parse(await readFile(file, 'utf8')).favorites).toEqual([sessionPath])
+    })
   } finally { await rm(root, { recursive: true, force: true }) }
 })

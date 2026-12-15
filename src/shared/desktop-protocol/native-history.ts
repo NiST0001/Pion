@@ -21,6 +21,8 @@ export interface NativeHistoryPageParams {
   sourceRevision: string | null
   /** Selected SDK window. Explicit physical ranges keep their anchors across G1 chunks. */
   windowed?: true
+  /** On reselect, confirm the mounted SDK window or resolve its anchor on the new branch. */
+  cachedRevision?: string
   /** Keys of admitted display rows held by this browser. */
   windowKeys?: string[]
   /** Cheap tail before the same window's ancestry-dependent receipts. */
@@ -107,8 +109,15 @@ export interface NativeHistorySourceInvalidated {
   sourceInvalidated: true
 }
 
+export interface NativeHistoryWindowReceipt {
+  target: NativeHistoryTarget
+  sourceRevision: string
+  retainedWindow: { total: number; leafId: string | null }
+  liveMatches?: NativeHistoryPageResponse['liveMatches']
+}
+
 export interface NativeHistoryResponses {
-  'session.history.page': NativeHistoryPageResponse | NativeHistorySourceInvalidated
+  'session.history.page': NativeHistoryPageResponse | NativeHistorySourceInvalidated | NativeHistoryWindowReceipt
   'session.history.index': NativeHistoryIndexResponse | NativeHistorySourceInvalidated
 }
 
@@ -153,9 +162,11 @@ export function validateNativeHistoryParams<M extends NativeHistoryMethod>(metho
   if (p.windowed !== undefined && (p.windowed !== true || p.transfer !== undefined || p.snapshotId !== undefined)) {
     throw new Error('Invalid native history window')
   }
-  if ((p.windowKeys !== undefined || p.windowPreview !== undefined || p.toolResult !== undefined
+  if ((p.cachedRevision !== undefined || p.windowKeys !== undefined || p.windowPreview !== undefined || p.toolResult !== undefined
     || p.tailFromEntryId !== undefined || p.throughEntryId !== undefined)
     && (!page || !p.windowed
+      || (p.cachedRevision !== undefined && (!text(p.cachedRevision) || p.sourceRevision !== null
+        || p.before !== null || p.windowPreview !== undefined))
       || (p.throughEntryId !== undefined && (!text(p.throughEntryId) || p.anchorEntryId === undefined))
       || (p.windowKeys !== undefined && (!Array.isArray(p.windowKeys) || !p.windowKeys.every(text)))
       || (p.tailFromEntryId !== undefined && (!text(p.tailFromEntryId) || p.before !== null || p.sourceRevision !== null
@@ -198,7 +209,7 @@ export function validateNativeHistoryParams<M extends NativeHistoryMethod>(metho
   const { cwd, sessionPath, sessionId, selectionRevision } = p.target
   const result: Record<string, unknown> = { target: { cwd, sessionPath, sessionId, selectionRevision }, sourceRevision: p.sourceRevision }
   if (p.windowed) result.windowed = true
-  const keys = page ? ['before', 'limit', 'context', 'liveProbes', 'anchorEntryId', 'throughEntryId', 'tailFromEntryId', 'windowPreview', 'windowKeys', 'toolResult'] : ['cursor', 'limit', 'snapshotId']
+  const keys = page ? ['before', 'limit', 'context', 'liveProbes', 'anchorEntryId', 'throughEntryId', 'tailFromEntryId', 'cachedRevision', 'windowPreview', 'windowKeys', 'toolResult'] : ['cursor', 'limit', 'snapshotId']
   for (const key of keys) if (p[key] !== undefined) result[key] = p[key]
   if (p.transfer !== undefined) {
     const { snapshotId, offset, baseRevision } = p.transfer as NonNullable<NativeHistoryPageParams['transfer']>

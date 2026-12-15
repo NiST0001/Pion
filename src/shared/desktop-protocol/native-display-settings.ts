@@ -4,8 +4,8 @@ export type { NativeDisplayResponse } from '../native-display-settings'
 export type NativeDisplayReadParams = Record<string, never>
 export type NativeDisplayCollectionsParams = { kind: 'snapshot' }
   | { kind: 'favorites' | 'sort'; snapshotId: string; offset: number; limit: number }
-  | { kind: 'favorite-snapshot'; cwd: string }
-  | { kind: 'favorite-paths'; cwd: string; snapshotId: string; offset: number; limit: number }
+  | { kind: 'favorite-snapshot'; cwd?: string }
+  | { kind: 'favorite-paths'; cwd?: string; snapshotId: string; offset: number; limit: number }
 export type NativeDisplayFavoriteTarget = { cwd: string; sessionPath: string }
 export type NativeDisplayFavoriteSetParams = NativeDisplayFavoriteTarget & { snapshotId: string; favorite: boolean }
 const snapshotId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value)
@@ -27,9 +27,11 @@ export function validateNativeDisplayCollectionsParams(v: unknown): NativeDispla
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid display.collections parameters')
   const p = v as Record<string, unknown>, keys = Object.keys(p)
   if (p.kind === 'snapshot' && keys.length === 1) return { kind: 'snapshot' }
-  if (p.kind === 'favorite-snapshot' && keys.length === 2 && isNativeDisplayPath(p.cwd)) return { kind: p.kind, cwd: p.cwd }
+  const favoriteFields = (count: number) => Object.hasOwn(p, 'cwd')
+    ? keys.length === count + 1 && isNativeDisplayPath(p.cwd) : keys.length === count
+  if (p.kind === 'favorite-snapshot' && favoriteFields(1)) return p as unknown as NativeDisplayCollectionsParams
   if (((p.kind === 'favorites' || p.kind === 'sort') && keys.length === 4
-      || p.kind === 'favorite-paths' && keys.length === 5 && isNativeDisplayPath(p.cwd))
+      || p.kind === 'favorite-paths' && favoriteFields(4))
     && snapshotId(p.snapshotId)
     && Number.isSafeInteger(p.offset) && (p.offset as number) >= 0 && Number.isSafeInteger(p.limit) && (p.limit as number) >= 1) return p as unknown as NativeDisplayCollectionsParams
   throw new Error('Invalid display.collections parameters')

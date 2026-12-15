@@ -1,0 +1,54 @@
+import type { SubagentThinkingLevel as ThinkingLevel } from './subagents'
+
+export interface BotModel { provider: string; id: string }
+export type Stage = 'understanding' | 'decision' | 'action'
+export interface RoleProfile { model: BotModel | null; thinkingLevel: ThinkingLevel | null }
+export interface BotSettings {
+  mode: 'direct' | 'cognition'
+  models: Record<Stage, BotModel | null>
+  reflection?: 'quiet' | 'proactive'
+  thinkingLevels: Record<Stage, ThinkingLevel | null>
+  customStages: { enabled: boolean; stages: Record<Stage, { prompt: string; outputSchema: string }> }
+  workerProfile: RoleProfile & { mode: 'fixed' | 'auto' }
+  memoryProfile: RoleProfile
+}
+export function botSettings(mode: BotSettings['mode']): BotSettings {
+  const stage = () => ({ prompt: '', outputSchema: '' })
+  return { mode, models: { understanding: null, decision: null, action: null },
+    thinkingLevels: { understanding: null, decision: null, action: null },
+    customStages: { enabled: false, stages: { understanding: stage(), decision: stage(), action: stage() } },
+    workerProfile: { mode: 'fixed', model: null, thinkingLevel: null }, memoryProfile: { model: null, thinkingLevel: null } }
+}
+export interface Embedding {
+  identifier: string; port: number; modelRevision: string
+  profile: 'BAAI/bge-m3' | 'Qwen/Qwen3-Embedding-8B'
+}
+export interface DailyCollection { enabled: boolean; localTime: string }
+export const dailyDefault: DailyCollection = { enabled: false, localTime: '03:00' }
+export interface BotDraft {
+  maintenance?: DailyCollection
+  autoSoul?: boolean
+  projects?: string[]
+  name: string; description: string; instructions: string; tools: string[]; model: BotModel
+  settings: BotSettings; rule: string; soul?: string; embedding: Embedding | null; pluginIds?: string[]
+}
+export interface Bot extends BotDraft {
+  soul: string; botId: string; organizationId: string; workspaceBindingId: string; status: 'active' | 'archived'
+  lastCollectionDay?: number | null
+  cwd: string; sessionId: string | null; sessionPath: string | null
+}
+export interface Fact {
+  id: string; content: string; weight: number; confidence: number; revision: number
+}
+export type MemoryChange = { operation: 'remember' | 'update' | 'forget'; id?: string; content: string; weight: number; confidence: number }
+export interface BotTurnEntry { id: string; parentId: string | null; role: 'user' | 'assistant'; text: string; error?: 'assistant-error' }
+export type BotOperation =
+  | { action: 'profile' }
+  | { action: 'reflect' }
+  | { action: 'note'; summary: string; sources: Pick<Fact, 'id' | 'revision'>[] }
+  | { action: 'recall'; query: string }
+  | { action: 'retain'; entries: BotTurnEntry[] }
+  | { action: 'daily' }
+  | { action: 'pauseDaily' }
+  | { action: 'commit'; changes: MemoryChange[] }
+export type BotChannel = (operation: BotOperation) => Promise<unknown>

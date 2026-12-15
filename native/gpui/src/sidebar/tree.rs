@@ -9,6 +9,8 @@ pub(super) use layout::{Reorder, Siblings};
 use catalog::{CatalogTree, CatalogWorktree};
 
 use gpui::SharedString;
+use crate::child_sessions::{ChildSessions, Key as ChildKey, Label as ChildLabel};
+use pion_native_dev::conversation_state::ConversationTarget;
 use pion_native_dev::draft_persistence::{new_local_id, uuid_v4};
 use pion_ui::animation::Disclosure;
 
@@ -82,6 +84,7 @@ pub enum NodeKey {
     Project(&'static str),
     BackendProject(Rc<str>),
     BackendBranch(Rc<str>),
+    Subagents(Rc<ConversationTarget>),
     BackendFolder { cwd: Rc<str>, id: Rc<str> },
     Branch(&'static str),
     Folder { cwd: &'static str, id: &'static str },
@@ -91,6 +94,7 @@ pub enum NodeKey {
 pub enum Row {
     Group { key: NodeKey, name: Cow<'static, str>, depth: usize, expanded: bool },
     Session { key: SessionKey, name: SharedString, depth: usize },
+    Child { label: ChildLabel, depth: usize },
 }
 
 impl Row {
@@ -98,6 +102,7 @@ impl Row {
         match (self, other) {
             (Self::Group { key: a, .. }, Self::Group { key: b, .. }) => a == b,
             (Self::Session { key: a, .. }, Self::Session { key: b, .. }) => a == b,
+            (Self::Child { label: a, .. }, Self::Child { label: b, .. }) => a.key == b.key,
             _ => false,
         }
     }
@@ -140,22 +145,18 @@ fn compare_known<T: PartialOrd>(a: Option<T>, b: Option<T>, ascending: bool) -> 
 
 struct BackendProject {
     project: Rc<str>,
-    sessions: Vec<Session>,
-    routes: HashMap<Rc<str>, usize>,
-    listed: bool,
+    pending: Option<Session>,
     drafts: Vec<Session>,
     next_draft: u64,
     organizer_epoch: Option<u64>,
     organizer_ready: bool,
     organizer: Option<SidebarOrganizerProjection>,
-    organizer_paths: HashMap<String, String>,
-    facts: HashMap<Rc<str>, SessionFacts>,
 }
 
 impl BackendProject {
     fn local_draft(&mut self, route: &str) -> Option<&mut Session> {
         if !route.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4) { return None; }
-        let key = SessionKey::Local { cwd: MAIN_CWD, path: route.to_owned().into() };
+        let key = SessionKey::Backend { project: self.project.clone(), route: route.into() };
         if let Some(i) = self.drafts.iter().position(|draft| draft.key == key) {
             return Some(&mut self.drafts[i]);
         }
@@ -176,6 +177,9 @@ pub struct Tree {
     backend_interactive: bool,
     disclosures: HashMap<NodeKey, Disclosure>,
     selected: Option<SessionKey>,
+    child_labels: Rc<Vec<ChildLabel>>,
+    children: HashMap<ConversationTarget, Vec<ChildLabel>>,
+    pub(super) selected_child: Option<Rc<ChildKey>>,
     // Shift collection is visual only. `selected` remains the sole chat target.
     multi: HashSet<SessionKey>,
     next_draft: u64,
@@ -183,6 +187,7 @@ pub struct Tree {
     archived: HashSet<SessionKey>,
     filter: SessionFilter,
     sort: SessionSort,
+    running_paths: Option<Rc<std::collections::BTreeSet<String>>>,
     // One display snapshot; catalog edits invalidate it, while scroll and paint do not.
     row_plan: RefCell<Option<(String, f32, Rc<RowPlan>)>>,
 }
@@ -206,8 +211,9 @@ impl Tree {
         let disclosures = [NodeKey::Project("/demo/pion"), NodeKey::Branch(cwd)]
             .into_iter().map(|key| (key, Disclosure::new(true))).collect();
         Self { layout: SidebarLayout::default(), folds: Default::default(), projects, backend: None, catalog: None, display_organizers: HashMap::new(),
+            child_labels: Rc::default(), children: HashMap::new(), selected_child: None,
             backend_interactive: true, disclosures, selected: None, multi: HashSet::new(), next_draft: 0,
-            favorites: HashSet::new(), archived: HashSet::new(), filter: Default::default(), sort: Default::default(),
+            favorites: HashSet::new(), archived: HashSet::new(), filter: Default::default(), sort: Default::default(), running_paths: None,
             row_plan: Default::default() }
     }
 
@@ -217,56 +223,35 @@ impl Tree {
         self.backend.as_ref().map(|backend| backend.project.as_ref())
     }
 
-    pub(super) fn set_backend_sessions(&mut self, project: &str, sessions: Vec<(String, String)>) {
-        let scope_changed = self.backend_project() != Some(project);
-        if scope_changed {
-            let project = Rc::<str>::from(project);
-            self.projects.clear();
-            self.favorites.clear();
-            self.archived.clear();
-            self.selected = None;
-            self.disclosures.retain(|key, _| matches!(key,
-                NodeKey::BackendProject(_) | NodeKey::BackendBranch(_) | NodeKey::BackendFolder { .. }));
-            self.backend = Some(BackendProject { project, sessions: Vec::new(), routes: HashMap::new(),
-                listed: false, drafts: Vec::new(), next_draft: 0, organizer_epoch: None, organizer_ready: false,
-                organizer: None, organizer_paths: HashMap::new(), facts: HashMap::new() });
-        }
-        let backend = self.backend.as_mut().expect("backend projection initialized");
-        let mut next = Vec::with_capacity(sessions.len());
-        let mut routes = HashMap::with_capacity(sessions.len());
-        let draft_count = backend.drafts.len();
-        let mut draft_changed = false;
-        for (route, label) in sessions {
-            if route.is_empty() { continue; }
-            if route.starts_with(DRAFT_PREFIX) {
-                // Publish the saved title on the original draft card. Returning
-                // to this worktree can also restore an already allocated UUID.
-                if let Some(draft) = backend.local_draft(&route) && draft.name.as_ref() != label {
-                    draft.name = label.into();
-                    draft_changed = true;
-                }
-                continue;
-            }
-            let route = Rc::<str>::from(route);
-            if routes.contains_key(&route) { continue; }
-            routes.insert(route.clone(), next.len());
-            next.push(Session { key: SessionKey::Backend { project: backend.project.clone(), route }, name: label.into() });
-        }
-        if !scope_changed && !draft_changed && backend.drafts.len() == draft_count && backend.sessions == next { return; }
-        backend.sessions = next;
-        backend.routes = routes;
-        // Labels/order do not retire a surviving route's facts. The host
-        // replaces the full facts snapshot after publishing these rows, in
-        // the same turn. Retire missing identities now, including changed IDs.
-        backend.facts.retain(|route, _| backend.routes.contains_key(route) || route.starts_with(DRAFT_PREFIX));
-        self.retire_missing_selection();
-        self.invalidate_rows();
+    /// A scope change only moves the active editor and its unsaved rows.
+    /// All saved rows remain owned by their existing worktree.
+    pub(super) fn set_backend_scope(&mut self, project: &str) -> bool {
+        if self.backend_project() == Some(project) { return false; }
+        let attached = |cwd: &str| self.catalog.as_ref().is_some_and(|catalog| catalog.attached(cwd));
+        let same_geometry = attached(project) && self.backend.as_ref().is_some_and(|b|
+            attached(&b.project) && b.drafts.is_empty() && b.pending.is_none());
+        self.projects.clear();
+        self.favorites.clear();
+        self.archived.clear();
+        self.selected = None;
+        self.multi.clear();
+        self.disclosures.retain(|key, _| matches!(key,
+            NodeKey::BackendProject(_) | NodeKey::BackendBranch(_) | NodeKey::BackendFolder { .. } | NodeKey::Subagents(_)));
+        self.backend = Some(BackendProject { project: Rc::from(project), drafts: Vec::new(), pending: None,
+            next_draft: 0, organizer_epoch: None, organizer_ready: false, organizer: None });
+        if !same_geometry { self.invalidate_rows(); }
+        true
     }
 
-    pub(super) fn set_backend_sessions_listed(&mut self, cwd: &str, listed: bool) -> bool {
-        let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };
-        if backend.listed == listed { return false; }
-        backend.listed = listed;
+    pub(super) fn set_pending_alias(&mut self, alias: Option<(&str, &str)>) -> bool {
+        let Some(active) = self.backend.as_mut() else { return false; };
+        if active.pending.as_ref().and_then(|row| match &row.key {
+            SessionKey::Backend { route, .. } => Some(route.as_ref()), _ => None,
+        }) == alias.map(|(route, _)| route) { return false; }
+        active.pending = alias.map(|(route, cwd)| Session {
+            key: SessionKey::Backend { project: active.project.clone(), route: route.into() },
+            name: format!("只读 · {cwd}").into(),
+        });
         self.retire_missing_selection();
         self.invalidate_rows();
         true
@@ -283,58 +268,25 @@ impl Tree {
         }
     }
 
-    pub(super) fn set_session_facts(&mut self, project: &str,
-        facts: impl IntoIterator<Item = (String, Option<bool>, Option<f64>, Option<u64>)>,
-    ) -> bool {
-        let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == project) else { return false; };
-        let mut next: HashMap<_, _> = facts.into_iter().map(|(route, running, updated, tokens)|
-            (Rc::<str>::from(route), SessionFacts { running, updated: updated.filter(|n| n.is_finite()),
-                tokens: tokens.filter(|n| *n <= crate::agent_wire::SAFE_INTEGER) })).collect();
-        let listed: HashSet<_> = backend.sessions.iter().chain(&backend.drafts).map(|row| match &row.key {
-            SessionKey::Backend { route, .. } => route.as_ref(),
-            SessionKey::Local { path, .. } => path.as_ref(),
-        }).collect();
-        next.retain(|route, _| listed.contains(route.as_ref()));
-        if backend.facts == next { return false; }
-        backend.facts = next;
-        if self.status_filter_active() || self.sort != SessionSort::Manual { self.invalidate_rows(); }
+    pub(super) fn set_running_paths(&mut self, paths: Option<Rc<std::collections::BTreeSet<String>>>) -> bool {
+        if self.running_paths == paths { return false; }
+        self.running_paths = paths;
+        if self.status_filter_active() || self.sort == SessionSort::RunningFirst { self.invalidate_rows(); }
         true
     }
 
     pub(super) fn is_running(&self, key: &SessionKey) -> bool { self.facts(key).running == Some(true) }
 
     fn facts(&self, key: &SessionKey) -> SessionFacts {
-        if let Some(facts) = self.active_facts(key) { return *facts; }
-        if matches!(key, SessionKey::Backend { project, .. }
-            if self.backend.as_ref().is_some_and(|b| b.listed && &b.project == project)) {
-            return SessionFacts::default();
+        let mut facts = self.catalog_session(key).map(|(_, entry)| entry.facts).unwrap_or_default();
+        if let Some(paths) = &self.running_paths && let Some(path) = self.display_path(key) {
+            facts.running = Some(paths.contains(path));
         }
-        self.catalog_session(key).map_or_else(SessionFacts::default, |(_, entry)| entry.facts)
+        facts
     }
 
-    fn active_facts(&self, key: &SessionKey) -> Option<&SessionFacts> {
-        let backend = self.backend.as_ref()?;
-        let route: &str = match key {
-            SessionKey::Backend { project, route } if project == &backend.project => route.as_ref(),
-            SessionKey::Local { path, .. } if path.starts_with(DRAFT_PREFIX) => path.as_ref(),
-            _ => return None,
-        };
-        backend.facts.get(route)
-    }
-
-    #[cfg(test)]
-    pub(super) fn registered_session<'a>(&'a self, key: &'a SessionKey) -> Option<(&'a str, &'a str)> {
-        // Only the active host's verified facts grant row actions.
-        self.active_facts(key)?;
-        let route: &str = match key {
-            SessionKey::Backend { route, .. } => route.as_ref(),
-            SessionKey::Local { path, .. } => path.as_ref(),
-        };
-        Some((self.backend_project()?, route))
-    }
-
-    fn sortable(&self, session: &Session) -> bool {
-        matches!(&session.key, SessionKey::Backend { .. }) || self.active_facts(&session.key).is_some()
+    fn saved_session(&self, key: &SessionKey) -> bool {
+        self.catalog_session(key).is_some()
     }
 
     fn compare_sessions(&self, a: &Session, b: &Session) -> Ordering {
@@ -362,7 +314,7 @@ impl Tree {
 
     fn passes_filter(&self, key: &SessionKey) -> bool {
         // Drafts and diagnostic samples are outside the backend status filter.
-        if !matches!(key, SessionKey::Backend { .. }) && self.active_facts(key).is_none() { return true; }
+        if !self.saved_session(key) { return true; }
         match self.filter {
             SessionFilter::All => true,
             SessionFilter::Running => self.facts(key).running == Some(true),
@@ -377,14 +329,8 @@ impl Tree {
             self.multi.clear();
             return changed;
         };
-        let key = if route.starts_with(DRAFT_PREFIX) {
-            backend.drafts.iter().find(|session| matches!(&session.key,
-                SessionKey::Local { path, .. } if path.as_ref() == route)).map(|s| s.key.clone())
-        } else {
-            let key = SessionKey::Backend { project: backend.project.clone(), route: Rc::from(route) };
-            self.session(&key).map(|s| s.key.clone())
-        };
-        let Some(key) = key else { return false; };
+        let key = SessionKey::Backend { project: backend.project.clone(), route: route.into() };
+        if self.session(&key).is_none() { return false; }
         if self.selected.as_ref() == Some(&key) { return false; }
         if !self.multi.contains(&key) { self.multi.clear(); }
         self.selected = Some(key);
@@ -430,24 +376,16 @@ impl Tree {
         Some(key)
     }
 
-    /// A saved session can keep its original UUID card after the first send.
-    pub(super) fn session_row_identity<'a>(&'a self, key: &'a SessionKey) -> Option<(&'a str, &'a str)> {
-        match key {
-            SessionKey::Backend { project, route } => Some((project, route)),
-            SessionKey::Local { path, .. } => {
-                let backend = self.backend.as_ref()?;
-                (path.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4)
-                    && backend.drafts.iter().any(|draft| &draft.key == key)).then_some((&backend.project, path))
-            }
-        }
+    pub(super) fn session_row_identity<'a>(&self, key: &'a SessionKey) -> Option<(&'a str, &'a str)> {
+        let SessionKey::Backend { project, route } = key else { return None; };
+        self.session(key).map(|_| (project.as_ref(), route.as_ref()))
     }
 
     pub(super) fn remove_backend_local_drafts(&mut self, cwd: &str, routes: &std::collections::BTreeSet<String>) -> bool {
         let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };
         let before = backend.drafts.len();
-        backend.drafts.retain(|draft| !matches!(&draft.key, SessionKey::Local { path, .. } if routes.contains(path.as_ref())));
+        backend.drafts.retain(|draft| !matches!(&draft.key, SessionKey::Backend { route, .. } if routes.contains(route.as_ref())));
         if backend.drafts.len() == before { return false; }
-        backend.facts.retain(|route, _| !routes.contains(route.as_ref()));
         self.retire_missing_selection();
         self.invalidate_rows();
         true
@@ -456,19 +394,22 @@ impl Tree {
     pub(super) fn merge_backend_local_drafts(&mut self, routes: &[String]) {
         let Some(backend) = &mut self.backend else { return; };
         let before = backend.drafts.len();
-        for route in routes { backend.local_draft(route); }
+        let saved = self.catalog.as_ref().and_then(|catalog| catalog.worktrees.get(&backend.project));
+        for route in routes {
+            if saved.is_none_or(|b| !b.entries.contains_key(route.as_str())) { backend.local_draft(route); }
+        }
         if backend.drafts.len() != before { self.invalidate_rows(); }
     }
 
     pub(super) fn recent(&self) -> Vec<&Session> {
         // Fixed display budget; actual update times take precedence over the
         // source order. Ties and unknown timestamps retain that order.
-        let Some(backend) = &self.backend else {
+        if self.backend.is_none() {
             return self.sessions().into_iter().filter(|row| !self.is_archived(&row.key))
                 .take(3).collect();
         };
         let mut newest: Vec<&Session> = Vec::with_capacity(3);
-        for row in backend.sessions.iter().filter(|row| !self.is_archived(&row.key)) {
+        for row in self.active_sessions().iter().filter(|row| !self.is_archived(&row.key)) {
             let updated = self.facts(&row.key).updated;
             let slot = newest.iter().position(|other|
                 compare_known(updated, self.facts(&other.key).updated, false).is_lt())
@@ -483,7 +424,7 @@ impl Tree {
 
     pub(super) fn sessions(&self) -> Vec<&Session> {
         if let Some(backend) = &self.backend {
-            return backend.sessions.iter().chain(&backend.drafts).collect();
+            return self.active_sessions().iter().chain(&backend.pending).chain(&backend.drafts).collect();
         }
         fn collect<'a>(folders: &'a [Folder], out: &mut Vec<&'a Session>) {
             for folder in folders {
@@ -499,16 +440,17 @@ impl Tree {
         out
     }
 
+    fn active_sessions(&self) -> &[Session] {
+        self.backend.as_ref().and_then(|b| self.catalog.as_ref()?.worktrees.get(&b.project))
+            .map_or(&[], |branch| branch.sessions.as_slice())
+    }
+
     pub(super) fn session(&self, key: &SessionKey) -> Option<&Session> {
-        if let SessionKey::Backend { project, route } = key {
-            if let Some(active) = self.backend.as_ref().filter(|b| &b.project == project) {
-                if let Some(&index) = active.routes.get(route) { return active.sessions.get(index); }
-                if active.listed { return None; }
-            }
-            return self.catalog_session(key).map(|(row, _)| row);
-        }
-        if let Some(active) = &self.backend {
-            return active.drafts.iter().find(|session| &session.key == key);
+        if let SessionKey::Backend { project, .. } = key {
+            return self.catalog_session(key).map(|(row, _)| row).or_else(|| {
+                let active = self.backend.as_ref().filter(|b| &b.project == project)?;
+                active.pending.iter().chain(&active.drafts).find(|s| &s.key == key)
+            });
         }
         self.sessions().into_iter().find(|session| &session.key == key)
     }
@@ -539,13 +481,8 @@ impl Tree {
     }
 
     pub(super) fn organizer_path(&self, key: &SessionKey) -> Option<&str> {
-        let backend = self.backend.as_ref()?;
-        let route = match key {
-            SessionKey::Backend { project, route } if project == &backend.project => route.as_ref(),
-            SessionKey::Local { path, .. } if path.starts_with(DRAFT_PREFIX) => path.as_ref(),
-            _ => return None,
-        };
-        backend.organizer_paths.get(route).map(String::as_str)
+        let target = self.catalog_target(key)?;
+        (target.cwd == self.backend_project()?).then_some(target.session_path.as_deref()?)
     }
 
     pub(super) fn organizer_epoch(&self) -> Option<u64> {
@@ -560,17 +497,6 @@ impl Tree {
         backend.organizer_epoch = Some(epoch);
         backend.organizer_ready = ready;
         backend.organizer = None;
-        backend.organizer_paths.clear();
-        self.invalidate_rows();
-        true
-    }
-
-    pub(super) fn set_organizer_routes(&mut self, cwd: &str, receipts: impl IntoIterator<Item = (String, String)>) -> bool {
-        let Some(backend) = self.backend.as_mut().filter(|b| b.project.as_ref() == cwd) else { return false; };
-        let paths = receipts.into_iter().collect();
-        if backend.organizer_paths == paths { return false; }
-        backend.organizer_paths = paths;
-        self.invalidate_rows();
         true
     }
 
@@ -707,8 +633,23 @@ impl Tree {
         rows
     }
 
+    pub(super) fn set_children(&mut self, source: &ChildSessions) -> bool {
+        let changed = self.selected_child != source.selected;
+        self.selected_child = source.selected.clone();
+        if Rc::ptr_eq(&self.child_labels, &source.labels) { return changed; }
+        self.child_labels = source.labels.clone();
+        self.children.clear();
+        for label in self.child_labels.iter() {
+            self.children.entry(label.key.parent.clone()).or_default().push(label.clone());
+        }
+        self.disclosures.retain(|key, _| !matches!(key, NodeKey::Subagents(parent)
+            if !self.children.contains_key(parent.as_ref())));
+        self.invalidate_rows();
+        true
+    }
+
     fn group_default_open(key: &NodeKey) -> bool {
-        matches!(key, NodeKey::BackendProject(_) | NodeKey::BackendBranch(_))
+        matches!(key, NodeKey::BackendProject(_) | NodeKey::BackendBranch(_) | NodeKey::Subagents(_))
     }
 
     fn group_pose(&self, key: &NodeKey, reveal: bool) -> (bool, f32) {
@@ -744,30 +685,14 @@ impl Tree {
         depth: usize, in_target: bool, query: &str,
     ) {
         let active = self.backend.as_ref().filter(|b| &b.project == cwd);
-        let discovered = branch.filter(|_| active.is_none_or(|b| !b.listed));
-        let allocated_drafts: HashSet<_> = active.into_iter().flat_map(|b| &b.drafts)
-            .filter_map(|s| self.organizer_path(&s.key)).collect();
-        // Before GET establishes active-list authority, the selected catalog
-        // row already has its display slot. Overlay its exact route in place.
-        let sessions = discovered.into_iter().flat_map(|b| &b.sessions).filter_map(|s| {
-                let SessionKey::Backend { route, .. } = &s.key else { return None; };
-                if let Some(row) = active.and_then(|b| b.routes.get(route).map(|&index| &b.sessions[index])) {
-                    return Some(row);
-                }
-                (allocated_drafts.is_empty() || !self.display_path(&s.key).is_some_and(|path| allocated_drafts.contains(path)))
-                    .then_some(s)
-            })
-            .chain(active.into_iter().flat_map(|b| &b.sessions).filter(|s| {
-                let SessionKey::Backend { route, .. } = &s.key else { return true; };
-                discovered.is_none_or(|b| !b.entries.contains_key(route))
-            }))
-            .chain(active.into_iter().flat_map(|b| &b.drafts));
+        let sessions = branch.into_iter().flat_map(|b| &b.sessions)
+            .chain(active.into_iter().flat_map(|b| b.pending.iter().chain(&b.drafts)));
         let Some(layout) = self.display_organizers.get(cwd.as_ref()).map(|p| &p.layout)
             .filter(|l| !l.folders.is_empty() || !l.placements.is_empty()) else {
             if self.sort == SessionSort::Manual {
                 self.append_sessions(rows, sessions, depth, in_target, query);
             } else {
-                let (mut saved, drafts): (Vec<_>, Vec<_>) = sessions.partition(|session| self.sortable(session));
+                let (mut saved, drafts): (Vec<_>, Vec<_>) = sessions.partition(|session| self.saved_session(&session.key));
                 saved.sort_by(|a, b| self.compare_sessions(a, b));
                 self.append_sessions(rows, saved.into_iter().chain(drafts), depth, in_target, query);
             }
@@ -792,14 +717,14 @@ impl Tree {
             // Sort saved siblings into their existing session slots. Folder and
             // draft placement, including mixed rank layouts, stays untouched.
             let mut saved: Vec<_> = siblings.iter().filter_map(|(_, child)| match child {
-                Child::Session(session) if self.sortable(session) => Some(*session),
+                Child::Session(session) if self.saved_session(&session.key) => Some(*session),
                 _ => None,
             }).collect();
             saved.sort_by(|a, b| self.compare_sessions(a, b));
             let mut sorted = saved.into_iter();
             for (_, child) in siblings {
                 if let Child::Session(session) = child {
-                    if self.sortable(session) {
+                    if self.saved_session(&session.key) {
                         *session = sorted.next().expect("one saved session per slot");
                     }
                 }
@@ -852,10 +777,24 @@ impl Tree {
     ) {
         for session in sessions {
             if self.is_archived(&session.key) || !self.passes_filter(&session.key) || !session.matches(query) { continue; }
+            let parent = rows.len();
             rows.push(DisplayRow {
                 row: Row::Session { key: session.key.clone(), name: session.name.clone(), depth },
-                disclosure: None, end: rows.len() + 1, in_target,
+                disclosure: None, end: parent + 1, in_target,
             });
+            if !self.children.is_empty() && let Some(target) = self.catalog_target(&session.key)
+                && let Some(children) = self.children.get(target) {
+                let key = NodeKey::Subagents(Rc::new(children[0].key.parent.clone()));
+                self.append_group(rows, key, format!("子代理 · {}", children.len()).into(), depth + 1, in_target, "",
+                    |rows, in_target| {
+                        for label in children {
+                            rows.push(DisplayRow { row: Row::Child { label: label.clone(), depth: depth + 2 },
+                                disclosure: None, end: rows.len() + 1, in_target });
+                        }
+                    });
+                // Drag and organization operate on the whole parent subtree.
+                rows[parent].end = rows.len();
+            }
         }
     }
 }
@@ -965,8 +904,8 @@ mod tests {
             archived_paths: if archived { ["/saved".into(), "/allocated".into()].into() } else { Default::default() },
         };
         tree.set_organizer_owner(7, "/work", true);
-        assert!(!tree.set_organizer_routes("/other", [("other".into(), "/saved".into())]));
-        tree.set_organizer_routes("/work", [("opaque-route".into(), "/saved".into()), (draft.into(), "/allocated".into())]);
+        tree.bind_fixture_session("opaque-route", "/saved");
+        tree.bind_fixture_session(draft, "/allocated");
         assert!(!tree.project_organizer(project(6, "/work", 8, true)));
         assert!(!tree.project_organizer(project(7, "/other", 8, true)));
         assert!(tree.project_organizer(project(7, "/work", 8, true)));
@@ -990,9 +929,8 @@ mod tests {
     fn backend_folder_ranks_and_search_use_the_same_rows() {
         use super::super::organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement};
         let mut tree = Tree::demo();
-        tree.set_backend_sessions("/work", vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())]);
+        tree.set_backend_sessions("/work", vec![("session:/a\0a".into(), "Alpha".into()), ("session:/b\0b".into(), "Beta".into())]);
         tree.set_organizer_owner(1, "/work", true);
-        tree.set_organizer_routes("/work", [("a".into(), "/a".into()), ("b".into(), "/b".into())]);
         let mut projection = SidebarOrganizerProjection { epoch: 1, cwd: "/work".into(), revision: 4,
             archived_paths: Default::default(), layout: OrganizerLayout {
                 folders: vec![OrganizerFolder { id: "f".into(), name: "Folder".into(), parent: None, collapsed: true, order: Some(0) }],

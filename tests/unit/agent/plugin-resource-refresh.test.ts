@@ -37,6 +37,17 @@ function harness() {
 }
 
 describe('plugin resource refresh reuses capability application admission', () => {
+  it('coalesces creation module toggles with plugin changes at the next idle application', async () => {
+    const { bridge, backend, order } = harness()
+    bridge.notifyPluginResourcesChanged('creation')
+    bridge.notifyPluginResourcesChanged()
+    bridge.notifyPluginResourcesChanged('creation')
+    expect(capabilityNeedsApplication(backend)).toBe(true)
+    await gap()
+    expect(backend.capability).toMatchObject({ state: 'applied', appliedResourceGeneration: 3, appliedRevision: 7 })
+    expect(order).toEqual(['reload', 'fifo'])
+  })
+
   it('marks same-preference revisions pending without discarding the actual receipt', () => {
     const { backend } = harness()
     const state = backend.capability!
@@ -82,6 +93,8 @@ describe('plugin resource refresh reuses capability application admission', () =
     await gap()
     expect(backend.capability?.applyPromise).toBeDefined()
     bridge.notifyPluginResourcesChanged()
+    await gap()
+    expect(bridge.applyCapabilitySettings).toHaveBeenCalledOnce()
     pending.resolve()
     await gap()
     expect(bridge.applyCapabilitySettings.mock.calls.map((call: unknown[]) => call[1])).toEqual([1, 2])

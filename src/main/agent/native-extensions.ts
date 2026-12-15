@@ -4,6 +4,7 @@ import {
   type ToolResultEvent, type ToolResultEventResult,
   type InlineExtension, type McpExtensionOptions
 } from '@earendil-works/pi-coding-agent'
+import { RENAMED_TOOLS } from '../../shared/capabilities'
 import { collectToolImages } from '../../shared/tool-images'
 import type { createMcpStatusObserver } from './mcp-status-observer'
 
@@ -164,7 +165,10 @@ export function createPionToolNameMatcher(entries: readonly string[]): (name: st
   const names = new Set(entries.filter((entry) => !entry.includes('*')))
   const patterns = entries.filter((entry) => entry.includes('*')).map((entry) => new RegExp(`^${entry
     .split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`))
-  return (name) => names.has(name) || patterns.some((pattern) => pattern.test(name))
+  const matches = (name: string) => names.has(name) || patterns.some((pattern) => pattern.test(name))
+  // Old defaultTools selections and exclusions apply only to the corresponding built-ins.
+  for (const [old, current] of RENAMED_TOOLS) if (matches(old)) names.add(current)
+  return matches
 }
 
 /** Initialize before MCP's session_start, and filter declarations after it.

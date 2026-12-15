@@ -1,4 +1,4 @@
-//! Read-only project/worktree directory. Active host state overlays its exact cwd.
+//! Shared projection of indexed worktrees. Selection never replaces a saved row.
 use std::{collections::{BTreeMap, HashMap, HashSet}, rc::Rc};
 
 use pion_native_dev::conversation_state::ConversationTarget;
@@ -27,7 +27,7 @@ pub(super) struct CatalogWorktree {
     unavailable: bool,
     pub(super) sessions: Vec<Session>,
     pub(super) entries: HashMap<Rc<str>, CatalogEntry>,
-    paths: HashMap<String, Rc<str>>,
+    pub(super) paths: HashMap<String, Rc<str>>,
 }
 
 pub(super) struct CatalogEntry {
@@ -65,21 +65,20 @@ impl CatalogWorktree {
             let item = &branch.sessions[index];
             #[cfg(test)]
             ADOPTION_WORK.with(|work| { let (branches, rows, routes) = work.get(); work.set((branches, rows + 1, routes)); });
-            // CatalogReader already adopted these exact targets. Keep the host's
-            // route encoding while reusing the existing key and title storage.
-            let path = item.target.session_path.as_ref().unwrap();
-            let route = self.paths.get(path).filter(|route| self.entries[*route].target == item.target).cloned();
-            let route = route.unwrap_or_else(|| {
+            // The index owns the route, including UUID bindings. Reuse the
+            // actual Rc on reorders and metadata-only updates.
+            let route = if let Some((route, _)) = self.entries.get_key_value(item.route.as_str()) {
+                route.clone()
+            } else {
                 changed = true;
-                let id = item.target.session_id.as_deref().unwrap();
                 #[cfg(test)]
                 ADOPTION_WORK.with(|work| { let (branches, rows, routes) = work.get(); work.set((branches, rows, routes + 1)); });
-                let route = Rc::<str>::from(format!("session:{path}\0{id}"));
+                let route = Rc::<str>::from(item.route.as_str());
                 self.entries.insert(route.clone(), CatalogEntry { index: self.sessions.len(), target: item.target.clone(), facts: SessionFacts::default() });
                 self.sessions.push(Session { key: SessionKey::Backend { project: cwd.clone(), route: route.clone() }, name: item.label.clone().into() });
-                self.paths.insert(path.clone(), route.clone());
+                if let Some(path) = &item.target.session_path { self.paths.insert(path.clone(), route.clone()); }
                 route
-            });
+            };
             let old = self.entries[&route].index;
             if old != index {
                 self.sessions.swap(old, index);
@@ -98,19 +97,25 @@ impl CatalogWorktree {
         for session in self.sessions.drain(branch.sessions.len()..) {
             let SessionKey::Backend { route, .. } = session.key else { unreachable!() };
             let entry = self.entries.remove(&route).unwrap();
-            let path = entry.target.session_path.unwrap();
-            if self.paths.get(&path) == Some(&route) { self.paths.remove(&path); }
+            if let Some(path) = entry.target.session_path && self.paths.get(&path) == Some(&route) {
+                self.paths.remove(&path);
+            }
         }
         changed
     }
 }
 
+#[derive(Default)]
 pub(super) struct CatalogTree {
     roots: Vec<CatalogRoot>,
     pub(super) worktrees: HashMap<Rc<str>, CatalogWorktree>,
 }
 
 impl CatalogTree {
+    pub(super) fn attached(&self, cwd: &str) -> bool {
+        self.roots.iter().any(|root| root.cwd.as_ref() == cwd || root.branches.iter().any(|branch| branch.as_ref() == cwd))
+    }
+
     fn update_diff(&mut self, catalog: &ProjectCatalog, diff: &CatalogDiff) -> bool {
         if diff.reconcile { return self.update(catalog); }
         let mut changed = false;
@@ -183,6 +188,17 @@ impl CatalogTree {
             if let Some(branches) = branches { root.branches = branches; changed = true; }
             self.roots.push(root);
         }
+        for (cwd, branch) in &catalog.standalone {
+            live.insert(cwd.as_str());
+            let scope: Rc<str> = Rc::from(cwd.as_str());
+            if let Some(tree) = self.worktrees.get_mut(&scope) {
+                changed |= tree.update(&scope, branch);
+            } else {
+                self.worktrees.insert(scope.clone(), CatalogWorktree::new(scope.clone(), &scope, branch));
+                changed = true;
+            }
+        }
+        changed |= self.worktrees.len() != live.len();
         self.worktrees.retain(|cwd, _| live.contains(cwd.as_ref()));
         changed
     }
@@ -221,7 +237,7 @@ impl Tree {
             if !self.is_backend() { self.selected = None; }
             self.projects.clear();
         }
-        let tree = self.catalog.get_or_insert_with(|| CatalogTree { roots: Vec::new(), worktrees: HashMap::new() });
+        let tree = self.catalog.get_or_insert_with(Default::default);
         let mut changed = match diff {
             Some(diff) => tree.update_diff(catalog, diff),
             _ => tree.update(catalog),
@@ -229,12 +245,84 @@ impl Tree {
         for (cwd, organization) in organizations {
             if cwd == &organization.cwd { changed |= self.set_display_organizer(organization); }
         }
-        if changed {
-            self.retire_missing_selection();
-            self.invalidate_rows();
-        }
+        if changed { self.index_changed(); }
         changed
     }
+
+    fn index_changed(&mut self) {
+        if let Some(active) = &mut self.backend
+            && let Some(branch) = self.catalog.as_ref().and_then(|c| c.worktrees.get(&active.project)) {
+            active.drafts.retain(|draft| !matches!(&draft.key, SessionKey::Backend { route, .. }
+                if branch.entries.contains_key(route)));
+        }
+        self.retire_missing_selection();
+        self.invalidate_rows();
+    }
+
+    /// Supply isolated test rows through the same worktree projection.
+    #[cfg(test)]
+    pub(in crate::sidebar) fn set_backend_sessions(&mut self, project: &str, rows: Vec<(String, String)>) {
+        use crate::project_catalog::CatalogSession;
+        self.set_backend_scope(project);
+        let mut seen = HashSet::new();
+        let sessions = rows.into_iter().filter_map(|(route, label)| {
+            if route.is_empty() || route.strip_prefix(super::DRAFT_PREFIX).is_some_and(|id| !super::uuid_v4(id))
+                || !seen.insert(route.clone()) { return None; }
+            let mut target = ConversationTarget::new_session(project.into());
+            if let Some((path, id)) = route.strip_prefix("session:").and_then(|s| s.split_once('\0')) {
+                target.session_path = Some(path.into());
+                target.session_id = Some(id.into());
+            }
+            Some(CatalogSession { route, label, target, registered: true, mtime: None, tokens: None })
+        }).collect();
+        let cwd = self.backend.as_ref().unwrap().project.clone();
+        let tree = self.catalog.get_or_insert_with(Default::default);
+        let mut branch = CatalogBranch { cwd: project.into(), name: String::new(), sessions, unavailable: false };
+        let changed = if let Some(worktree) = tree.worktrees.get_mut(&cwd) {
+            branch.name.clone_from(&worktree.name);
+            worktree.update(&cwd, &branch)
+        } else {
+            tree.worktrees.insert(cwd.clone(), CatalogWorktree::new(cwd.clone(), &cwd, &branch));
+            true
+        };
+        if changed { self.index_changed(); }
+    }
+
+    #[cfg(test)]
+    pub(in crate::sidebar) fn bind_fixture_session(&mut self, route: &str, path: &str) {
+        let cwd = self.backend.as_ref().unwrap().project.clone();
+        let key = SessionKey::Backend { project: cwd.clone(), route: route.into() };
+        let session = self.session(&key).unwrap().clone();
+        let branch = self.catalog.as_mut().unwrap().worktrees.get_mut(&cwd).unwrap();
+        let entry = branch.entries.entry(route.into()).or_insert_with(|| {
+            let index = branch.sessions.len();
+            branch.sessions.push(session);
+            CatalogEntry { index, target: ConversationTarget::new_session(cwd.to_string()), facts: Default::default() }
+        });
+        if let Some(old) = entry.target.session_path.replace(path.into()) { branch.paths.remove(&old); }
+        entry.target.session_id = Some("fixture".into());
+        branch.paths.insert(path.into(), route.into());
+        self.index_changed();
+    }
+
+    #[cfg(test)]
+    pub(in crate::sidebar) fn set_session_facts(&mut self, project: &str,
+        facts: impl IntoIterator<Item = (String, Option<bool>, Option<f64>, Option<u64>)>,
+    ) -> bool {
+        let Some(tree) = self.catalog.as_mut().and_then(|c| c.worktrees.get_mut(project)) else { return false; };
+        let mut changed = false;
+        for (route, running, updated, tokens) in facts {
+            if let Some(entry) = tree.entries.get_mut(route.as_str()) {
+                let next = SessionFacts { running, updated: updated.filter(|n| n.is_finite()),
+                    tokens: tokens.filter(|n| *n <= crate::agent_wire::SAFE_INTEGER) };
+                changed |= entry.facts != next;
+                entry.facts = next;
+            }
+        }
+        if changed && (self.status_filter_active() || self.sort != super::SessionSort::Manual) { self.invalidate_rows(); }
+        changed
+    }
+
 
     pub(in crate::sidebar) fn set_display_organizer(&mut self, projection: &SidebarOrganizerProjection) -> bool {
         let old = self.display_organizers.get(&projection.cwd);
@@ -273,6 +361,22 @@ impl Tree {
         Some((&branch.sessions[entry.index], entry))
     }
 
+    pub(in crate::sidebar) fn indexed_favorites(&self, paths: &crate::sidebar::favorites::FavoritePaths) -> Vec<&Session> {
+        let Some(tree) = &self.catalog else { return Vec::new(); };
+        // Visit favorite paths, not the entire session history on every paint.
+        let mut rows = Vec::new();
+        for (cwd, branch) in &tree.worktrees {
+            for path in paths.for_cwd(cwd) {
+                if let Some(route) = branch.paths.get(path) {
+                    let entry = &branch.entries[route];
+                    rows.push((&branch.sessions[entry.index], entry.facts.updated, path));
+                }
+            }
+        }
+        rows.sort_by(|a, b| super::compare_known(a.1, b.1, false).then_with(|| a.2.cmp(b.2)));
+        rows.into_iter().map(|(session, _, _)| session).collect()
+    }
+
     pub(in crate::sidebar) fn catalog_path_key(&self, cwd: &str, path: &str) -> Option<SessionKey> {
         let branch = self.catalog.as_ref()?.worktrees.get(cwd)?;
         let entry = branch.entries.get(branch.paths.get(path)?)?;
@@ -280,24 +384,20 @@ impl Tree {
     }
 
     pub(in crate::sidebar) fn display_path(&self, key: &SessionKey) -> Option<&str> {
-        self.organizer_path(key).or_else(|| self.catalog_session(key)?.1.target.session_path.as_deref())
+        self.catalog_session(key)?.1.target.session_path.as_deref()
     }
 
     pub(in crate::sidebar) fn catalog_target(&self, key: &SessionKey) -> Option<&ConversationTarget> {
         // Probe failures annotate the directory; an exact retained row still
         // names the saved target that the ordinary open path will resolve.
-        self.catalog_session(key).map(|(_, entry)| &entry.target)
+        self.catalog_session(key).map(|(_, entry)| &entry.target).filter(|t| t.session_path.is_some())
     }
 
     pub(in crate::sidebar) fn session_activation_enabled(&self, key: &SessionKey) -> bool {
         match key {
             SessionKey::Local { .. } => true,
-            SessionKey::Backend { project, route } => self.has_legacy_route(project, route) || self.catalog_target(key).is_some(),
+            SessionKey::Backend { .. } => self.session(key).is_some(),
         }
-    }
-
-    pub(in crate::sidebar) fn has_legacy_route(&self, cwd: &Rc<str>, route: &Rc<str>) -> bool {
-        self.backend.as_ref().is_some_and(|b| &b.project == cwd && b.routes.contains_key(route))
     }
 
     #[cfg(test)]
@@ -324,7 +424,7 @@ impl Tree {
                 self.append_group(rows, NodeKey::BackendProject(root.cwd.clone()), root.name.clone().into(), 0, true, query,
                     |rows, in_target| {
                         let mut branches: Vec<_> = root.branches.iter().collect();
-                        if !catalog.worktrees.contains_key(&root.cwd) { branches.push(&root.cwd); }
+                        if catalog.worktrees.get(&root.cwd).is_none_or(|b| b.root == root.cwd && !root.branches.contains(&root.cwd)) { branches.push(&root.cwd); }
                         if let Some(order) = self.layout.branches.get(root.cwd.as_ref()) {
                             branches.sort_by_key(|cwd| order.get(cwd.as_ref()).copied().unwrap_or(usize::MAX));
                         }
@@ -333,24 +433,22 @@ impl Tree {
                                 self.append_catalog_worktree(rows, cwd, "main".into(), None, in_target, query);
                                 continue;
                             };
-                            let listed = self.backend.as_ref().is_some_and(|b| b.project == *cwd && b.listed);
-                            let name = with_availability(&branch.name, "会话暂不可用", branch.unavailable && !listed);
+                            let name = with_availability(&branch.name, "会话暂不可用", branch.unavailable);
                             self.append_catalog_worktree(rows, cwd, name, Some(branch), in_target, query);
                         }
                     });
             }
         }
         let Some(active) = self.backend.as_ref().filter(|b| !b.project.is_empty()) else { return; };
-        if self.catalog.as_ref().is_some_and(|catalog| catalog.worktrees.contains_key(&active.project)
-            || catalog.roots.iter().any(|root| root.cwd == active.project)) { return; }
         let cwd = &active.project;
+        if self.catalog.as_ref().is_some_and(|catalog| catalog.attached(cwd)) { return; }
+        let branch = self.catalog.as_ref().and_then(|catalog| catalog.worktrees.get(cwd));
         self.append_group(rows, NodeKey::BackendProject(cwd.clone()), cwd.to_string().into(), 0, true, query,
             |rows, in_target| {
-                if self.catalog.is_some() {
-                    self.append_catalog_worktree(rows, cwd, "当前工作区".into(), None, in_target, query);
+                if self.catalog.as_ref().is_some_and(|c| !c.roots.is_empty()) {
+                    self.append_catalog_worktree(rows, cwd, "当前工作区".into(), branch, in_target, query);
                 } else {
-                    // Preserve the legacy standalone workspace projection.
-                    self.append_backend_children(rows, cwd, None, 1, in_target, query);
+                    self.append_backend_children(rows, cwd, branch, 1, in_target, query);
                 }
             });
     }

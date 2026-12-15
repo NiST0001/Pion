@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
-  SUBAGENT_SESSION_RETENTION_MS,
+  SUBAGENT_SESSION_RETENTION_MS, SUBAGENT_SESSION_SOURCE,
   SUBAGENT_SESSION_WIDGET_KEY, type SubagentSessionNotice, type SubagentSessionRow, type SubagentSessionStatus
 } from '../../shared/subagent-sessions'
 
@@ -71,7 +71,7 @@ export function createSubagentSessionPublisher(options: {
         const parentSessionId = captured.sessionId
         const parentSessionPath = captured.path
         const notice: SubagentSessionNotice = {
-          version: 1, nonce: options.nonce!, source: 'sdk:pion_subagents', runtimeId, id: randomUUID(),
+          version: 1, nonce: options.nonce!, source: SUBAGENT_SESSION_SOURCE, runtimeId, id: randomUUID(),
           parentToolCallId, parentSessionId, ...(parentSessionPath !== undefined ? { parentSessionPath } : {}),
           cwd: captured.cwd, name: typeof task.name === 'string' && task.name.length ? task.name : '子代理',
           revision: 0, status: 'starting', truncated: false, rows: []

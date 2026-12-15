@@ -566,8 +566,8 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
 
     let (framing, _) = STATUS_PEER.split_once("const models =").unwrap();
     with_status_peer(&[framing, WARM_PEER].concat(), |workspace, view, panel, window, cx| {
-        pump_until(workspace, cx, |w| w.chat.sidebar_rows().next().is_some());
-        let route = workspace.chat.sidebar_rows().next().unwrap().0.to_owned();
+        pump_until(workspace, cx, |w| !w.chat.catalog.rows(w.chat.cwd()).is_empty());
+        let route = workspace.chat.catalog.rows(workspace.chat.cwd())[0].route.clone();
         workspace.chat.select(&route).unwrap();
         view.update(cx, |view, cx| view.set_chat_context(false, &route, CHAT_TAB, window, cx));
         let warm = workspace.chat.selection().unwrap().clone();

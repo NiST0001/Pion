@@ -357,6 +357,83 @@ fn history_edge_finishes_after_async_scroll_measurement_once() {
 }
 
 #[test]
+fn short_extensions_share_one_stroke_only_across_new_anchored_measurements() {
+    let mut chat = ChatView::default();
+    chat.set_route(false, "a");
+    let rows = vec![BackendRow { sdk_id: Some("seam".into()), render_key: Some(1),
+        ..history_rows::content_row("question", true) }];
+    chat.set_backend_chat(false, "a", rows, BackendHistory::Ready, String::new(), false);
+    let handle = chat.backend_scroll.entry((false, "a".into())).or_default().handle.clone();
+    let viewport = chat.history_viewport.clone();
+    let measure = |y: f32, anchored: bool| {
+        let mut state = viewport.borrow_mut();
+        let row = anchored.then(|| ("seam".into(), px(y)));
+        state.placement = None;
+        state.measured = Some(HistoryGeometry { ready: true, gesture: state.gesture,
+            viewport: handle.bounds(), offset: handle.offset(), max_y: handle.max_offset().y,
+            top: row.clone(), bottom: row, reading: None, merge_rows: vec![] });
+        state.measure_edge_input(&handle);
+    };
+    let start = |edge| {
+        measure(-2., true);
+        let mut state = viewport.borrow_mut();
+        state.selection = Some(7);
+        state.input_enabled = true;
+        state.directed_input(&handle, edge, EdgeStroke::Key { repeat: false });
+        state.take_edge_input().unwrap()
+    };
+    let place = |chat: &mut ChatView, input: &HistoryEdgeInput| {
+        let (entry_id, relative_y) = input.anchor.clone().unwrap();
+        chat.queue_history_placement("a", HistoryPlacement::Preserve { entry_id, relative_y });
+        chat.continue_history_edge("a", input);
+        viewport.borrow_mut().measure_edge_input(&handle);
+        assert!(chat.take_history_edge().is_none(), "wait for this page's actual layout");
+    };
+    for edge in [HistoryEdge::Top, HistoryEdge::Bottom] {
+        let mut input = start(edge);
+        for y in [-3., -7., -7.] { // a single row, another short page, then only drawer activity
+            place(&mut chat, &input);
+            measure(y, true);
+            input = chat.take_history_edge().unwrap();
+            assert_eq!(input.edge, edge);
+            assert_eq!(input.anchor.as_ref().unwrap().1, px(y));
+            assert!(chat.take_history_edge().is_none());
+        }
+        place(&mut chat, &input);
+        measure(-7., false);
+        measure(-7., true);
+        assert!(chat.take_history_edge().is_none(), "missing seam ends the fill");
+    }
+    let old = start(HistoryEdge::Top);
+    let _ = start(HistoryEdge::Bottom);
+    place(&mut chat, &old);
+    measure(0., true);
+    assert!(chat.take_history_edge().is_none(), "a reversal cancels the earlier direction");
+
+    let now = Instant::now();
+    let wheel = |ms| viewport.borrow_mut().directed_input(&handle, HistoryEdge::Top,
+        EdgeStroke::Wheel(now + Duration::from_millis(ms)));
+    wheel(0);
+    let mut input = chat.take_history_edge().unwrap();
+    for n in 1..8 {
+        place(&mut chat, &input);
+        wheel(n * 10);
+        measure(-8., true);
+        input = chat.take_history_edge().unwrap();
+    }
+    place(&mut chat, &input);
+    measure(-8., true);
+    wheel(100);
+    assert!(chat.take_history_edge().is_none(), "one wheel burst shares the same eight pages");
+    wheel(250);
+    let next = chat.take_history_edge().unwrap();
+    place(&mut chat, &next);
+    chat.set_route(false, "b");
+    measure(-8., true);
+    assert!(chat.take_history_edge().is_none());
+}
+
+#[test]
 fn history_unanchored_window_needs_new_physical_input_for_each_page() {
     let handle = ScrollHandle::new();
     let mut view = HistoryViewport { input_enabled: true, selection: Some(7), ..Default::default() };
@@ -402,12 +479,19 @@ fn transcript_wheel_uses_retained_handle_and_host_clock_without_extra_input() {
     assert!(!advance.contains("on_next_frame("));
 }
 
+impl HistoryEdgeInput {
+    pub(crate) fn measured_top_for_test(id: &str) -> Self {
+        Self { selection: 1, edge: HistoryEdge::Top, scope: 1,
+            direction_generation: 1, anchor: Some((id.into(), px(-26.))),
+            viewport: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(800.), px(700.))),
+            offset: gpui::point(px(0.), px(0.)), max_y: px(3000.) }
+    }
+}
+
 #[test]
 fn history_edge_prefetch_distance_keeps_true_bottom_separate() {
-    let mut input = HistoryEdgeInput { selection: 1, edge: HistoryEdge::Top, scope: 1,
-        direction_generation: 1, anchor: Some(("message".into(), px(-26.))),
-        viewport: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(800.), px(700.))),
-        offset: gpui::point(px(0.), px(-2100.)), max_y: px(3000.) };
+    let mut input = HistoryEdgeInput::measured_top_for_test("message");
+    input.offset.y = px(-2100.);
     assert!(input.prefetch_only());
     input.offset.y = px(-1390.);
     assert!(!input.prefetch_only(), "extend before the user hits the upper boundary");
@@ -533,6 +617,26 @@ fn assistant_bubble_fits_markdown_and_wraps_at_the_measured_pane() {
             assert!(narrow_short.width <= 270. - 12. - history_rail::GUTTER_WIDTH);
             assert_eq!(user.x + user.width, 820. - 12.);
             assert_eq!(narrow_user.x + narrow_user.width, 1090. - 12.);
+            let lights = snapshot.message_lights(glass.len(), None, None).collect::<Vec<_>>();
+            assert_eq!(lights.len(), glass.len());
+            assert_eq!(lights.iter().map(|l| l.id).collect::<std::collections::HashSet<_>>().len(), glass.len());
+            assert_eq!(snapshot.message_lights(2, None, None).count(), 2);
+            for (i, (light, face)) in lights.iter().zip(&glass).enumerate() {
+                let user = i % 4 == 1;
+                assert_eq!(light.id >> 32, if user { 9201 } else { 9200 });
+                assert_eq!(light.center[0], if user { face.x + face.width - 9. } else { face.x + 9. });
+                let pion_raytrace_lab::ui_material::UiLightShape::MountedSegment { end, plane_z, .. } = light.shape
+                    else { panic!("missing mounted message strip"); };
+                assert_eq!(light.center[0], end[0]);
+                assert!(light.center[1] > face.y && end[1] < face.y + face.height);
+                assert!(plane_z > pion_raytrace_lab::scene::GLASS_FRONT_Z);
+            }
+            assert_eq!(snapshot.message_lights(1, Some(**short), None).count(), 0);
+            let overlay = bounds(point(px(user.x), px(user.y + user.height * 0.5)), size(px(user.width), px(200.)));
+            let partial = snapshot.message_lights(2, None, Some(overlay)).last().unwrap();
+            let pion_raytrace_lab::ui_material::UiLightShape::MountedSegment { clip: Some(clip), .. } = partial.shape
+                else { panic!("expected scrolled lamp clip"); };
+            assert_eq!(clip[3], overlay.top().as_f32());
             for (wide, narrow) in [(prose, narrow_prose), (token, narrow_token)] {
                 assert_eq!(wide.x + wide.width, 820. - 12.);
                 assert_eq!(narrow.x + narrow.width, 1090. - 12.);

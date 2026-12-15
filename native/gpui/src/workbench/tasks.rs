@@ -16,27 +16,34 @@ use crate::{
     business_wire::{BusinessPanelState, BusinessRequest, BusinessScope},
     conversation_state::ConversationTarget,
     p4_models::panel_style,
+    scroll::SmoothScrollHandle,
     theme::NativePalette,
 };
 use child_session_view::{ChildProjection, ChildRow, ChildSurfaceEvent};
 use gpui::{
-    Context, Div, ElementId, EventEmitter, FocusHandle, ScrollHandle, Window, div, prelude::*, px,
+    Context, Div, ElementId, EventEmitter, FocusHandle, Window, div, prelude::*, px,
     rgb,
 };
 use gpui_base::Button;
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     rc::Rc,
     time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug)]
+pub struct Dependency {
+    pub id: String,
+    pub state: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Task {
     pub id: Option<String>,
     pub reason: Option<String>,
-    pub dependencies: Option<String>,
+    pub dependencies: Vec<Dependency>,
     pub title: String,
     pub state: String,
     pub active_form: Option<String>,
@@ -48,6 +55,39 @@ impl Task {
             Some(id) => format!("#{id}  {}", self.title),
             None => self.title.clone(),
         }
+    }
+
+    fn number(&self) -> Option<Div> {
+        let id = self.id.as_deref()?;
+        Some(div().flex_none().text_size(px(22.)).line_height(px(26.))
+            .font_weight(gpui::FontWeight::SEMIBOLD).child(format!("#{id}")))
+    }
+
+    fn accessibility_label(&self) -> String {
+        let mut label = format!("{}，{}", task_status(&self.state), self.label());
+        if let Some(reason) = &self.reason {
+            label.push_str(&format!("，{reason}"));
+        }
+        for (index, dep) in self.dependencies.iter().enumerate() {
+            label.push_str(if index == 0 { "，依赖 #" } else { "、#" });
+            label.push_str(&dep.id);
+            if let Some(state) = &dep.state {
+                label.push_str(&format!("（{}）", task_status(state)));
+            }
+        }
+        label
+    }
+
+    fn dependency_row(&self, palette: NativePalette) -> Option<Div> {
+        if self.dependencies.is_empty() { return None; }
+        Some(div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.))
+            .text_size(px(15.)).line_height(px(22.)).text_color(rgb(palette.colors().muted))
+            .child("依赖")
+            .children(self.dependencies.iter().map(|dep| {
+                div().flex().flex_none().items_center().gap(px(3.))
+                    .when_some(dep.state.as_deref(), |d, state| d.child(icons::mark(state, palette, 18.)))
+                    .child(div().text_size(px(18.)).child(format!("#{}", dep.id)))
+            })))
     }
 }
 
@@ -74,16 +114,82 @@ pub struct Child {
     pub truncated: bool,
     pub deadline: Option<Instant>,
 }
+impl Child {
+    pub fn parse(s: &Value, started: Instant) -> Option<Self> {
+        let state = string(&s["status"])?;
+        if !matches!(state.as_str(), "starting" | "running" | "cancelling" | "completed" | "failed" | "aborted") {
+            return None;
+        }
+        let deadline = if let Some(ms) = s.get("retentionRemainingMs") {
+            Some(started + Duration::from_secs_f64(ms.as_f64()
+                .filter(|n| (0.0..=1_800_000.0).contains(n))? / 1000.0))
+        } else { None };
+        let identity = |v| string(v).filter(|s| !s.is_empty());
+        Some(Self {
+            id: identity(&s["id"])?, name: string(&s["name"])?, state,
+            revision: number(&s["revision"])?, runtime: identity(&s["runtimeId"])?,
+            parent_tool_call: identity(&s["parentToolCallId"])?,
+            truncated: s["truncated"].as_bool()?, deadline,
+        })
+    }
+
+    pub fn projection(&self, scope: &BusinessScope, backend: &str, s: &Value) -> Option<ChildProjection> {
+        let parent = scope.target.as_ref()?;
+        if s["id"] != self.id || s["runtimeId"] != self.runtime || number(&s["revision"]) != Some(self.revision)
+            || s["backendId"] != backend || s["cwd"] != parent.cwd
+            || s["parentSessionId"].as_str() != parent.session_id.as_deref()
+            || s["parentSessionPath"].as_str() != parent.session_path.as_deref()
+            || s["parentToolCallId"] != self.parent_tool_call || s["truncated"].as_bool() != Some(self.truncated)
+        { return None; }
+        let values = s["rows"].as_array()?;
+        let mut rows = Vec::with_capacity(values.len());
+        let mut ids = HashSet::with_capacity(values.len());
+        for row in values {
+            let (kind, body) = (string(&row["kind"])?, string(&row["text"])?);
+            if !matches!(kind.as_str(), "assistant" | "thinking" | "tool") {
+                return None;
+            }
+            let id = text(&row["id"]).filter(|id| !id.is_empty())?;
+            if !ids.insert(id) { return None; }
+            let tool_name = if row.get("toolName").is_some() {
+                Some(string(&row["toolName"])?)
+            } else {
+                None
+            };
+            let state = if row.get("state").is_some() {
+                Some(
+                    string(&row["state"])
+                        .filter(|s| matches!(s.as_str(), "running" | "completed" | "failed"))?,
+                )
+            } else {
+                None
+            };
+            rows.push(ChildRow {
+                id: id.to_owned(),
+                kind,
+                text: body,
+                tool_name,
+                state,
+            });
+        }
+        Some(ChildProjection {
+            scope: scope.clone(), backend: backend.to_owned(), rows,
+            id: self.id.clone(), runtime: self.runtime.clone(), parent_tool_call: self.parent_tool_call.clone(),
+            revision: self.revision, name: self.name.clone(), truncated: self.truncated, deadline: self.deadline,
+        })
+    }
+}
 #[derive(Clone)]
 pub struct Detail {
     pub id: String,
     pub revision: u64,
     pub rows: Vec<ChildRow>,
 }
+fn text(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| !s.contains('\0'))
+}
 fn string(v: &Value) -> Option<String> {
-    v.as_str()
-        .filter(|s| !s.contains('\0'))
-        .map(str::to_owned)
+    text(v).map(str::to_owned)
 }
 fn number(v: &Value) -> Option<u64> {
     v.as_u64().filter(|n| *n <= crate::agent_wire::SAFE_INTEGER)
@@ -92,7 +198,7 @@ pub fn tasks(v: &Value) -> Option<Vec<Task>> {
     let values = v.as_array()?;
     let id = |v: &Value| if v.is_number() { Some(v.to_string()) } else { string(v) };
     let states: BTreeMap<_, _> = values.iter().filter_map(|t| {
-        Some((id(&t["id"])?, task_status(t["status"].as_str()?)))
+        Some((id(&t["id"])?, t["status"].as_str()?))
     }).collect();
     values
         .iter()
@@ -104,13 +210,9 @@ pub fn tasks(v: &Value) -> Option<Vec<Task>> {
             ) {
                 return None;
             }
-            let dependencies = t["blockedBy"].as_array().filter(|ids| !ids.is_empty()).map(|ids| {
-                let labels = ids.iter().filter_map(id).map(|id| match states.get(&id) {
-                    Some(state) => format!("#{id}（{state}）"),
-                    None => format!("#{id}"),
-                }).collect::<Vec<_>>();
-                format!("依赖 {}", labels.join("、"))
-            });
+            let dependencies = t["blockedBy"].as_array().into_iter().flatten().filter_map(id)
+                .map(|id| Dependency { state: states.get(&id).copied().map(str::to_owned), id })
+                .collect();
             Some(Task {
                 id: id(&t["id"]),
                 reason: string(&t["reason"]).filter(|s| !s.is_empty()),
@@ -398,66 +500,18 @@ impl TaskState {
             {
                 return false;
             }
-            let (Some(id), Some(name), Some(state), Some(revision), Some(runtime)) = (
-                string(&s["id"]),
-                string(&s["name"]),
-                string(&s["status"]),
-                number(&s["revision"]),
-                string(&s["runtimeId"]),
-            ) else {
-                return false;
-            };
-            let Some(parent_tool_call) =
-                string(&s["parentToolCallId"]).filter(|s| !s.is_empty())
-            else {
-                return false;
-            };
-            if parsed.iter().any(|c: &Child| c.id == id)
-                || self.children.iter().any(|old| {
-                    old.id == id
-                        && (old.runtime != runtime
-                            || old.parent_tool_call != parent_tool_call
-                            || old.revision > revision)
-                })
-            {
-                return false;
+            let Some(mut child) = Child::parse(s, started) else { return false; };
+            if parsed.iter().any(|c: &Child| c.id == child.id)
+                || self.children.iter().any(|old| old.id == child.id && (old.runtime != child.runtime
+                    || old.parent_tool_call != child.parent_tool_call || old.revision > child.revision))
+            { return false; }
+            let key = (child.runtime.clone(), child.id.clone());
+            if let Some(deadline) = child.deadline {
+                let previous = deadlines.entry(key.clone()).or_insert(deadline);
+                *previous = (*previous).min(deadline);
             }
-            let key = (runtime.clone(), id.clone());
-            let deadline = if s.get("retentionRemainingMs").is_some() {
-                let Some(ms) = s["retentionRemainingMs"]
-                    .as_f64()
-                    .filter(|n| n.is_finite() && *n >= 0.0 && *n <= 1_800_000.0)
-                else {
-                    return false;
-                };
-                let proposed = started + Duration::from_secs_f64(ms / 1000.0);
-                let deadline = deadlines.entry(key).or_insert(proposed);
-                *deadline = (*deadline).min(proposed);
-                Some(*deadline)
-            } else {
-                deadlines.get(&key).copied()
-            };
-            let Some(truncated) = s["truncated"].as_bool() else {
-                return false;
-            };
-            if !matches!(
-                state.as_str(),
-                "starting" | "running" | "cancelling" | "completed" | "failed" | "aborted"
-            ) || id.is_empty()
-                || runtime.is_empty()
-            {
-                return false;
-            }
-            parsed.push(Child {
-                id,
-                name,
-                state,
-                revision,
-                runtime,
-                parent_tool_call,
-                truncated,
-                deadline,
-            });
+            child.deadline = deadlines.get(&key).copied();
+            parsed.push(child);
         }
         if self.detail.as_ref().is_some_and(|d| {
             !parsed
@@ -488,68 +542,13 @@ impl TaskState {
             c.id == requested.id
                 && c.runtime == requested.runtime
                 && c.revision == requested.revision
-                && s["id"].as_str() == Some(c.id.as_str())
-                && s["runtimeId"].as_str() == Some(c.runtime.as_str())
-                && number(&s["revision"]) == Some(c.revision)
                 && c.deadline.is_none_or(|d| d > now)
         })?;
-        if s["backendId"] != v["scope"]["backendId"]
-            || s["cwd"] != v["scope"]["cwd"]
-            || s["parentSessionPath"] != v["scope"]["sessionPath"]
-            || s["parentSessionId"] != v["scope"]["sessionId"]
-            || s["parentToolCallId"].as_str() != Some(child.parent_tool_call.as_str())
-            || s["truncated"].as_bool() != Some(child.truncated)
-        {
-            return None;
-        }
-        let values = s["rows"].as_array()?;
-        let mut rows = Vec::new();
-        for row in values {
-            let (kind, body) = (string(&row["kind"])?, string(&row["text"])?);
-            if !matches!(kind.as_str(), "assistant" | "thinking" | "tool") {
-                return None;
-            }
-            let id = string(&row["id"]).filter(|id| !id.is_empty())?;
-            if rows.iter().any(|old: &ChildRow| old.id == id) {
-                return None;
-            }
-            let tool_name = if row.get("toolName").is_some() {
-                Some(string(&row["toolName"])?)
-            } else {
-                None
-            };
-            let state = if row.get("state").is_some() {
-                Some(
-                    string(&row["state"])
-                        .filter(|s| matches!(s.as_str(), "running" | "completed" | "failed"))?,
-                )
-            } else {
-                None
-            };
-            rows.push(ChildRow {
-                id,
-                kind,
-                text: body,
-                tool_name,
-                state,
-            });
-        }
-        let projection = ChildProjection {
-            scope: scope.clone(),
-            backend: v["scope"]["backendId"].as_str()?.into(),
-            id: child.id.clone(),
-            runtime: child.runtime.clone(),
-            parent_tool_call: child.parent_tool_call.clone(),
-            revision: child.revision,
-            name: child.name.clone(),
-            rows: rows.clone(),
-            truncated: child.truncated,
-            deadline: child.deadline,
-        };
+        let projection = child.projection(scope, v["scope"]["backendId"].as_str()?, s)?;
         self.detail = Some(Detail {
             id: child.id.clone(),
             revision: child.revision,
-            rows,
+            rows: projection.rows.clone(),
         });
         Some(projection)
     }
@@ -618,9 +617,9 @@ pub struct RustTasksPanel {
     expiry: Option<gpui::Task<()>>,
     palette: NativePalette,
     notice: Option<&'static str>,
-    tree_scroll: ScrollHandle,
-    detail_scroll: ScrollHandle,
-    child_scroll: ScrollHandle,
+    tree_scroll: SmoothScrollHandle,
+    detail_scroll: SmoothScrollHandle,
+    child_scroll: SmoothScrollHandle,
     close_focus: FocusHandle,
     focus_child: bool,
 }
@@ -643,9 +642,9 @@ impl RustTasksPanel {
             expiry: None,
             palette: NativePalette::default(),
             notice: None,
-            tree_scroll: ScrollHandle::new(),
-            detail_scroll: ScrollHandle::new(),
-            child_scroll: ScrollHandle::new(),
+            tree_scroll: Default::default(),
+            detail_scroll: Default::default(),
+            child_scroll: Default::default(),
             close_focus: cx.focus_handle(),
             focus_child: false,
         }
@@ -681,12 +680,12 @@ impl RustTasksPanel {
         if changed {
             self.form = None;
             self.display = TaskState::default();
-            self.selection = None;
             self.children_current = false;
-            self.notice = None;
             self.expiry = None;
-            self.tree_scroll = ScrollHandle::new();
-            self.detail_scroll = ScrollHandle::new();
+            self.reset_history_view();
+        } else if !scope.active {
+            self.tree_scroll.cancel();
+            self.detail_scroll.cancel();
         }
         self.dock = dock;
         self.snapshot_queued = false;
@@ -701,6 +700,7 @@ impl RustTasksPanel {
     }
     pub fn dismiss_child(&mut self, cx: &mut Context<Self>) {
         if let Some(child) = self.child.take() {
+            self.child_scroll.cancel();
             self.display.detail = None;
             self.focus_child = false;
             cx.emit(ChildSurfaceEvent::Retired {
@@ -756,8 +756,8 @@ impl RustTasksPanel {
     fn reset_history_view(&mut self) {
         self.selection = None;
         self.notice = None;
-        self.tree_scroll = ScrollHandle::new();
-        self.detail_scroll = ScrollHandle::new();
+        self.tree_scroll = Default::default();
+        self.detail_scroll = Default::default();
     }
 
     fn close_row_history(&mut self, cx: &mut Context<Self>) {
@@ -889,7 +889,9 @@ impl RustTasksPanel {
                         cx.notify();
                         return;
                     }
-                    self.child_scroll = ScrollHandle::new();
+                    self.tree_scroll.cancel();
+                    self.detail_scroll.cancel();
+                    self.child_scroll = Default::default();
                     self.focus_child = true;
                     self.child = Some(child.clone());
                     cx.emit(ChildSurfaceEvent::Open(child));
@@ -975,7 +977,7 @@ impl RustTasksPanel {
         if self.child.is_some() || !self.transport.scope().active {
             return;
         }
-        self.detail_scroll = ScrollHandle::new();
+        self.detail_scroll = Default::default();
         self.selection = Some(selection);
         cx.notify();
     }
@@ -999,7 +1001,9 @@ impl RustTasksPanel {
         }
         if let Some(tasks) = tasks {
             let progress = dock::Progress::count(tasks);
-            group = group.child(progress.label());
+            group = group.child(progress.caption(self.palette)
+                .id(if history { "history-task-summary" } else { "live-task-summary" })
+                .role(gpui::Role::Group).aria_label(progress.label()));
             if history || progress.open() {
                 for (index, task) in tasks
                     .iter()
@@ -1012,13 +1016,17 @@ impl RustTasksPanel {
                         Selection::Live(index)
                     };
                     group = group.child(
-                        control(
+                        control_button(
                             (if history { "history-task" } else { "live-task" }, index),
-                            format!("{} · {}", task_status(&task.state), task.label()),
                             self.palette,
                             enabled,
                             self.selection.as_ref() == Some(&selection),
                         )
+                        .accessibility_label(task.accessibility_label())
+                        .child(div().flex().items_center().min_w_0().gap_2()
+                            .child(icons::mark(&task.state, self.palette, icons::SIZE))
+                            .children(task.number())
+                            .child(div().min_w_0().truncate().child(task.title.clone())))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.select(selection.clone(), cx)),
                         ),
@@ -1082,11 +1090,11 @@ impl Render for RustTasksPanel {
                 .when_some(self.notice, |d, notice| d.child(div().text_color(rgb(colors.warm)).child(notice)))
                 .child(div().flex_1().min_h_0().flex().gap_2()
                     .child(task_column(self.palette, colors.surface, cx)
-                        .child(div().id("row-history-tree").size_full().overflow_y_scroll()
-                            .track_scroll(&self.tree_scroll).p_2().child(self.task_group(true, enabled, cx))))
+                        .child(panel_style::scroll_viewport("row-history-tree", &self.tree_scroll, self.palette, cx)
+                            .size_full().p_2().child(self.task_group(true, enabled, cx))))
                     .child(task_column(self.palette, colors.background, cx)
-                        .child(div().id("row-history-detail").size_full().overflow_y_scroll()
-                            .track_scroll(&self.detail_scroll).p_2().child(self.render_detail()))));
+                        .child(panel_style::scroll_viewport("row-history-detail", &self.detail_scroll, self.palette, cx)
+                            .size_full().p_2().child(self.render_detail()))));
         }
         if self.dock {
             return root.child(self.dock_page(window, cx));
@@ -1099,13 +1107,10 @@ impl Render for RustTasksPanel {
             false,
         )
         .on_click(cx.listener(|this, _, _, cx| this.request(Read::Snapshot, cx)));
-        let mut tree = div()
-            .id("task-tree")
+        let mut tree = panel_style::scroll_viewport("task-tree", &self.tree_scroll, self.palette, cx)
             .size_full()
             .min_h_0()
             .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.tree_scroll)
             .flex()
             .flex_col()
             .gap_3()
@@ -1182,13 +1187,10 @@ impl Render for RustTasksPanel {
             );
         }
         tree = tree.child(children);
-        let detail = div()
-            .id("task-detail")
+        let detail = panel_style::scroll_viewport("task-detail", &self.detail_scroll, self.palette, cx)
             .size_full()
             .min_h_0()
             .min_w_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.detail_scroll)
             .flex()
             .flex_col()
             .gap_2()
@@ -1241,10 +1243,13 @@ impl RustTasksPanel {
                 if let Some(task) = tasks.as_ref().and_then(|t| t.get(*i)) {
                     return detail
                         .child(label)
-                        .child(task.label())
-                        .child(task_status(&task.state))
+                        .child(div().id("task-detail-title").role(gpui::Role::Group)
+                            .aria_label(task.accessibility_label()).flex().items_start().gap_2()
+                            .child(icons::mark(&task.state, self.palette, icons::SIZE))
+                            .children(task.number())
+                            .child(div().min_w_0().whitespace_normal().child(task.title.clone())))
                         .when_some(task.reason.clone(), |d, text| d.child(text))
-                        .when_some(task.dependencies.clone(), |d, text| d.child(text))
+                        .children(task.dependency_row(self.palette))
                         .when_some(task.active_form.clone().filter(|_| task.state == "in_progress"), |d, text| d.child(text))
                         .when_some(task.description.clone(), |d, text| d.child(text));
                 }
@@ -1265,7 +1270,7 @@ impl RustTasksPanel {
                         )
                         .children(
                             run.tools.iter().map(|t| {
-                                div().child(format!("工具记录 · {} · {}", t.name, t.state))
+                                div().child(format!("工具记录 · {} · {}", crate::history_projection::display_tool_name(&t.name), t.state))
                             }),
                         );
                 }
@@ -1300,10 +1305,20 @@ fn control(
     enabled: bool,
     selected: bool,
 ) -> Button {
-    let colors = palette.colors();
     let label = label.into();
-    Button::new(id)
+    control_button(id, palette, enabled, selected)
         .accessibility_label(label.clone())
+        .child(div().min_w_0().truncate().child(label))
+}
+
+fn control_button(
+    id: impl Into<ElementId>,
+    palette: NativePalette,
+    enabled: bool,
+    selected: bool,
+) -> Button {
+    let colors = palette.colors();
+    Button::new(id)
         .tab_stop(enabled)
         .disabled(!enabled)
         .min_w_0()
@@ -1322,5 +1337,4 @@ fn control(
         })
         .text_color(rgb(if enabled { colors.text } else { colors.muted }))
         .focus_visible(|style| style.underline())
-        .child(div().min_w_0().truncate().child(label))
 }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { openAgentService } from '../../../../src/host/agent-service'
 import * as nativeConversation from '../../../../src/host/native/conversation/conversation'
+import * as creation from '../../../../src/host/native/business/creation'
 import { AgentBridge } from '../../../../src/main/agent/agent-bridge'
 import type { CapabilitySettingsSnapshot } from '../../../../src/shared/capability-settings'
 import { parseAgentRequest } from '../../../../src/shared/desktop-protocol/agent'
@@ -46,6 +47,27 @@ it('reports cached status without opening SDK or taking a profile-wide lease', a
     await service.shutdown()
     expect(await readFile(marker, 'utf8')).toBe('existing marker\n')
   } finally { await service.shutdown().catch(() => {}) }
+})
+
+it.each(['notifyNativeDocumentClosed', 'retire'] as const)('only publishes creation IDs and revisions before %s', async close => {
+  const root = await mkdtemp(join(tmpdir(), 'pion-creation-events-')); roots.push(root)
+  const domain = vi.spyOn(creation, 'createCreationDomain')
+  const publish = vi.fn()
+  const service = await openAgentService({ userData: join(root, 'profile'), sdkAgentDir: join(root, 'unopened-sdk'),
+    nodeExecutable: join(root, 'absent-node'), runtimeEntry: join(root, 'absent-runtime') }, publish)
+  try {
+    const committed = domain.mock.calls[0][0].committed!
+    const change = { projectId: 'movie', revision: 8, name: 'private', file: root, assets: ['private'], text: 'private' }
+    publish.mockClear()
+    committed(change)
+    expect(publish.mock.calls).toEqual([['pion:creation-project-changed', { projectId: 'movie', revision: 8 }]])
+    publish.mockImplementationOnce(() => { throw new Error('display failed') })
+    expect(() => committed(change)).not.toThrow()
+    service[close]()
+    publish.mockClear()
+    committed(change)
+    expect(publish).not.toHaveBeenCalled()
+  } finally { await service.shutdown(); domain.mockRestore() }
 })
 
 it('keeps SDK events and publishes only the active metric sample on a run push', async () => {

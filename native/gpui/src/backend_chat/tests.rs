@@ -17,7 +17,12 @@ fn pending_target_discovery_keeps_the_bound_draft_route() {
     // An earlier catalog snapshot may still omit the scoped target.
     chat.accept_list(&json!([])).unwrap();
     assert_eq!(chat.selection(), Some(&selected));
-    chat.accept_list(&json!([{"path":"/sdk/pending.jsonl", "id":"pending", "projectCwd":"/work"}])).unwrap();
+    chat.accept_list(&json!([{"path":"/sdk/pending.jsonl", "id":"pending", "projectCwd":"/work", "mtime":7, "totalTokens":12}])).unwrap();
+    chat.listed = false; // Returning to this workspace before the new list arrives.
+    let retained = chat.catalog.session(&selected.target).unwrap();
+    assert_eq!((retained.route.as_str(), retained.mtime, retained.tokens), (selected.route.as_str(), Some(7.), Some(12)));
+    assert!(chat.registered_session_targets().next().is_none());
+    chat.listed = true;
     let listed = chat.selection().unwrap();
     drafts.set_selection(None).unwrap();
     assert_eq!(drafts.set_selection(Some(listed)), Ok(()), "discovery must reuse the bound editor route");
@@ -79,8 +84,8 @@ fn migrated_destination_is_a_saved_session_in_the_new_project() {
 #[test]
 fn explicit_row_open_before_owner_ready_retains_latest_selection_and_intent() {
     let (mut chat, scope) = p4_plan_chat();
-    chat.rows = vec![SessionRow { route: scope.route.clone(), target: scope.target.clone(), label: "A".into(),
-        registered: false, mtime: None, total_tokens: None }];
+    chat.catalog.put_session(SessionRow { route: scope.route.clone(), target: scope.target.clone(), label: "A".into(),
+        registered: false, mtime: None, tokens: None });
     chat.admission.selected = false;
     chat.open_session_row(&scope.route).unwrap();
     assert_eq!(chat.route(), Some(scope.route.as_str()));
@@ -405,7 +410,7 @@ fn retired_allocation_remaps_list_without_navigating_or_clearing_other_drafts() 
     assert_eq!(chat.selection(), Some(&other));
     assert_eq!(chat.rows()[0].route, route);
     assert_eq!(chat.rows()[0].label, "Actual");
-    assert_eq!(chat.sidebar_rows().collect::<Vec<_>>(), [(route, "Actual")]);
+    assert_eq!(chat.rows().len(), 1);
     chat.accept_list(&json!([])).unwrap();
     assert!(chat.rows().is_empty());
     assert!(!chat.drafts.contains_key(route));

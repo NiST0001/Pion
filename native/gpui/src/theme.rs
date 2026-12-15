@@ -1,4 +1,4 @@
-//! Pion theme IDs and pure RGB fixture palettes.
+//! Oneiron theme IDs and pure RGB fixture palettes.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeColors {
@@ -23,7 +23,7 @@ pub enum NativePalette {
 pub const DEEP_BLACK: u32 = 0x080808;
 pub const GRAPHITE: u32 = 0x303030;
 pub const WHITE: u32 = 0xf5f5f5;
-pub const SIGNAL_ORANGE: u32 = 0xff681f;
+pub use pion_raytrace_lab::ui_material::UI_ORANGE_SRGB as SIGNAL_ORANGE;
 
 /// Shared by continuous sliders, the thinking ruler and context meters.
 #[derive(Clone, Copy)]

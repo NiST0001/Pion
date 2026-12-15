@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
-import { defineTool, resizeImage, withFileMutationQueue, type AgentToolResult } from '@earendil-works/pi-coding-agent'
+import { defineTool, resizeImage, withFileMutationQueue, type AgentToolResult, type AgentToolUpdateCallback } from '@earendil-works/pi-coding-agent'
 import { Type, type Static } from 'typebox'
 import {
   CODEX_IMAGE_MODEL_OPTIONS, CODEX_IMAGE_QUALITIES, IMAGE_GENERATION_TOOL_NAME,
@@ -341,26 +341,25 @@ function tryResizePreview(resize: typeof resizeImage, bytes: Uint8Array): Return
   }
 }
 
+type ImageFileParameters = Omit<ImageGenerationParameters, 'model' | 'quality'> & { model?: string; quality?: string }
+
+/** A confirmed project operation needs the published file only, without an SDK call or chat preview. */
+export function generateImageFile(options: Pick<ImageGenerationToolOptions, 'cwd' | 'getAuth' | 'generate'>, params: ImageFileParameters) {
+  return createImageWriter(options).publish(params, ({ destination, saved }) => ({ path: destination.target, ...saved }))
+}
+
 /** First-party compiled tool. SDK beforeToolCall gates run before execute. */
 export function createImageGenerationTool(options: ImageGenerationToolOptions) {
-  const cwd = resolve(options.cwd)
-  const injectedGenerate = options.generate
-  const timeoutMs = checkedImageTimeout(options.timeoutMs)
-  const transportOptions: CodexImageTransportOptions = { getAuth: options.getAuth, fetch: options.fetch, timeoutMs }
-  const generate = injectedGenerate ?? createCodexImageGenerator(transportOptions)
+  const writer = createImageWriter(options)
   const resize = options.resize ?? resizeImage
-  const readReferences = options.readReferences ?? readImageReferences
-  const files = options.files ?? localFiles
-  const mutationQueue = options.mutationQueue ?? withFileMutationQueue
   const previewTimeoutMs = options.previewTimeoutMs === undefined ? undefined : checkedImageTimeout(options.previewTimeoutMs)
-  let inFlight = false
   return defineTool<typeof parameters, ImageGenerationToolDetails | undefined>({
     name: IMAGE_GENERATION_TOOL_NAME,
     label: '生成图片',
     description: 'Generate or edit one static PNG using your OpenAI Codex subscription. Optional size and quality are requests, not guarantees of exact output or measured quality; both default to auto. Optional referenced_image_paths reads and uploads at most 5 explicit project-relative PNG/JPEG files including metadata and requests editing through the same subscription, not a paid API. Mask, input_fidelity and reference URLs are unsupported. Default request model gpt-image-2 is the official Codex alias, not proof of the actual version; the actual version is not reported. Optional gpt-image-2.5-flare / gpt-image-2.5-sunburst are experimental request IDs, only when the user requests 2.5; Codex subscription compatibility and entitlement are unverified. Public API model availability does not prove subscription access. Requires an explicit new project-relative .png output path; never overwrites files or edits an input in place. No API-key/paid fallback, automatic retry, model downgrade or silent settings change. Login/entitlement and image quota apply; failure or cancellation can still consume quota. Saves the complete output in the project and returns only a small preview; use read on the saved path for the output. Reference originals are not returned in history. Image charges are not estimated as chat token usage.',
     promptSnippet: 'Generate or edit one image with Codex and save a new PNG in the project',
     promptGuidelines: [
-      'Call pion_generate_image only when image generation or editing is requested; provide the intended new output path before making the request.',
+      `Call ${IMAGE_GENERATION_TOOL_NAME} only when image generation or editing is requested; provide the intended new output path before making the request.`,
       'Default to gpt-image-2, the official Codex request alias, not an actual-version report. Actual model version is not reported.',
       'Only select experimental gpt-image-2.5-flare or gpt-image-2.5-sunburst when the user explicitly requests 2.5. Codex subscription compatibility and entitlement are unverified; public API availability does not prove subscription access.',
       'For a user request for 2.5 with no named variant, select gpt-image-2.5-flare. If the user names Sunburst in natural language, select gpt-image-2.5-sunburst. Never pass the generic ID gpt-image-2.5.',
@@ -373,7 +372,77 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
     ],
     parameters,
     executionMode: 'sequential',
-    async execute(_id, params, parentSignal, onUpdate) {
+    execute(_id, params, parentSignal, onUpdate) {
+      return writer.publish(params, async ({ destination, image, saved, details, signal, progress, nativeSnapshot }) => {
+        let preview: AgentToolResult<unknown>['content'][number] | undefined
+        let previewBusy = false
+        if (!signal.aborted) {
+          progress('原图已保存，正在生成缩略图…')
+          const previewScope = previewTimeoutMs === undefined ? undefined : createImageAbortScope(signal, previewTimeoutMs)
+          const previewSignal = previewScope?.signal ?? signal
+          try {
+            checkImageAbort(previewSignal)
+            // The decoder first receives original bytes after publication.
+            const operation = tryResizePreview(resize, image.bytes)
+            if (operation) {
+              const resized = await waitForImageOperation(operation, previewSignal)
+              checkImageAbort(previewSignal)
+              preview = checkedPreview(resized)
+            } else previewBusy = true
+          } catch { /* the complete original is already committed */ }
+          finally { previewScope?.dispose() }
+        }
+        if (signal.aborted) preview = undefined
+        details.previewAvailable = !!preview
+        const { requestedModel, requestedSize, requestedQuality, referenceCount } = details
+        const previewStatus = preview ? '' : signal.aborted ? ' 缩略图等待已中止，但原图保留。'
+          : previewBusy ? ' 缩略图不可用：本进程仍有未结束的解码任务，但原图保存成功。'
+          : ' 缩略图不可用，但原图保存成功。'
+        const requestLabel = CODEX_IMAGE_MODEL_OPTIONS.find(({ id }) => id === requestedModel)?.label ?? requestedModel
+        const content: AgentToolResult<ImageGenerationToolDetails>['content'] = [{
+          type: 'text',
+          text: `原图已保存：${details.path}（PNG，${details.width} × ${details.height}，${details.byteLength} 字节）。请求型号：${requestLabel}；实际版本未报告。请求尺寸：${requestedSize}；请求质量：${requestedQuality}；${referenceCount ? `编辑请求，参考图 ${referenceCount} 张` : '文字生图请求'}。请求设置不保证服务接受或精确输出。${saved.warning ? ` ${saved.warning}` : ''}${previewStatus} 可用 read 读取原图，不要重复生成。`
+        }]
+        if (preview) content.push(preview)
+        // The receipt authenticates the exact execution result returned below,
+        // before SDK hooks or normalization can rewrite its content or details.
+        const result = { content, details: { imageGeneration: details } }
+        if (nativeSnapshot && options.onGeneratedImage) {
+          const receipt = Object.freeze({})
+          generatedImageSources.set(receipt, { toolCallId: _id, cwd: destination.cwd, bytes: nativeSnapshot, details: { ...details }, result })
+          try { await options.onGeneratedImage(receipt) }
+          catch { /* private projection failure never reverses a committed image */ }
+          finally { generatedImageSources.delete(receipt); nativeSnapshot.fill(0) }
+        }
+        return result
+      }, parentSignal, onUpdate)
+    }
+  })
+}
+
+interface PublishedImage {
+  destination: Destination
+  image: GeneratedCodexImage
+  saved: ImageSaveResult
+  details: GeneratedImageDetails
+  signal: AbortSignal
+  progress: (text: string) => void
+  nativeSnapshot?: Uint8Array
+}
+
+function createImageWriter(options: ImageGenerationToolOptions) {
+  const cwd = resolve(options.cwd)
+  const injectedGenerate = options.generate
+  const timeoutMs = checkedImageTimeout(options.timeoutMs)
+  const transportOptions: CodexImageTransportOptions = { getAuth: options.getAuth, fetch: options.fetch, timeoutMs }
+  const generate = injectedGenerate ?? createCodexImageGenerator(transportOptions)
+  const readReferences = options.readReferences ?? readImageReferences
+  const files = options.files ?? localFiles
+  const mutationQueue = options.mutationQueue ?? withFileMutationQueue
+  let inFlight = false
+  return {
+    async publish<T>(params: ImageFileParameters, project: (published: PublishedImage) => T | Promise<T>,
+      parentSignal?: AbortSignal, onUpdate?: AgentToolUpdateCallback<ImageGenerationToolDetails | undefined>): Promise<T> {
       if (inFlight) throw new Error('已有图片生成正在执行，请等待完成；不要重复请求。')
       const requestedModel = resolveCodexImageRequestModel(params.model)
       const requestedSize = resolveCodexImageRequestSize(params.size)
@@ -457,53 +526,15 @@ export function createImageGenerationTool(options: ImageGenerationToolOptions) {
         // Snapshot before any injected preview decoder can observe the original.
         const nativeSnapshot = options.onGeneratedImage && !injectedGenerate && files === localFiles
           && readReferences === readImageReferences ? snapshotGeneratedPngBytes(image.bytes) : undefined
-        let preview: AgentToolResult<unknown>['content'][number] | undefined
-        let previewBusy = false
-        if (!signal.aborted) {
-          progress('原图已保存，正在生成缩略图…')
-          const previewScope = previewTimeoutMs === undefined ? undefined : createImageAbortScope(signal, previewTimeoutMs)
-          const previewSignal = previewScope?.signal ?? signal
-          try {
-            checkImageAbort(previewSignal)
-            // The decoder first receives original bytes after publication.
-            const operation = tryResizePreview(resize, image.bytes)
-            if (operation) {
-              const resized = await waitForImageOperation(operation, previewSignal)
-              checkImageAbort(previewSignal)
-              preview = checkedPreview(resized)
-            } else previewBusy = true
-          } catch { /* the complete original is already committed */ }
-          finally { previewScope?.dispose() }
-        }
-        if (signal.aborted) preview = undefined
         const details: GeneratedImageDetails = {
           version: 2, provider: 'openai-codex', requestedModel, resolvedModel: null,
           path: destination.displayPath, mimeType: 'image/png', byteLength,
-          ...dimensions, previewAvailable: !!preview,
+          ...dimensions, previewAvailable: false,
           operation: referencePaths.length ? 'edit' : 'generate', requestedSize, requestedQuality,
           referenceCount: referencePaths.length
         }
-        const previewStatus = preview ? '' : signal.aborted ? ' 缩略图等待已中止，但原图保留。'
-          : previewBusy ? ' 缩略图不可用：本进程仍有未结束的解码任务，但原图保存成功。'
-          : ' 缩略图不可用，但原图保存成功。'
-        const requestLabel = CODEX_IMAGE_MODEL_OPTIONS.find(({ id }) => id === requestedModel)?.label ?? requestedModel
-        const content: AgentToolResult<ImageGenerationToolDetails>['content'] = [{
-          type: 'text',
-          text: `原图已保存：${details.path}（PNG，${details.width} × ${details.height}，${details.byteLength} 字节）。请求型号：${requestLabel}；实际版本未报告。请求尺寸：${requestedSize}；请求质量：${requestedQuality}；${referencePaths.length ? `编辑请求，参考图 ${referencePaths.length} 张` : '文字生图请求'}。请求设置不保证服务接受或精确输出。${saved.warning ? ` ${saved.warning}` : ''}${previewStatus} 可用 read 读取原图，不要重复生成。`
-        }]
-        if (preview) content.push(preview)
-        // The receipt authenticates the exact execution result returned below,
-        // before SDK hooks or normalization can rewrite its content or details.
-        const result = { content, details: { imageGeneration: details } }
-        if (nativeSnapshot && options.onGeneratedImage) {
-          const receipt = Object.freeze({})
-          generatedImageSources.set(receipt, { toolCallId: _id, cwd, bytes: nativeSnapshot, details: { ...details }, result })
-          try { await options.onGeneratedImage(receipt) }
-          catch { /* private projection failure never reverses a committed image */ }
-          finally { generatedImageSources.delete(receipt); nativeSnapshot.fill(0) }
-        }
-        return result
+        return await project({ destination, image, saved, details, signal, progress, nativeSnapshot })
       } finally { scope.dispose(); inFlight = false }
     }
-  })
+  }
 }

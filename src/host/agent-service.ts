@@ -50,6 +50,11 @@ import { createNativeP4SessionsDomain } from './native/business/sessions'
 import { createNativeSessionRewind } from './native/business/session-rewind'
 import { createNativeP4UsageDomain } from './native/business/usage'
 import { ProjectStore } from '../main/projects'
+import { BotCollection } from '../main/bots/collection'
+import { readCapabilityResources } from '../main/capability-catalogue'
+import { createBotsDomain } from './native/business/bots'
+import { createCreationDomain } from './native/business/creation'
+import { createCreationPeople } from './native/business/creation-people'
 import type { ProjectWorktreeRegistry } from '../main/git'
 import { QuestionSettingsStore, questionSettingsFilePath } from '../main/question-settings'
 import { RunStore } from '../main/run-store'
@@ -60,7 +65,7 @@ import { VerificationService } from '../main/verification'
 import type { AgentHostWindow } from './agent-host'
 import type { HostEventSink } from './event-sink'
 import { IPC_EVENTS } from '../shared/ipc'
-import { AGENT_METHODS, validateAgentRequest, type AgentDomainParameters, type AgentRequest, type ParsedAgentRequest } from '../shared/desktop-protocol/agent'
+import { AGENT_METHODS, validateAgentRequest, type AgentDomainParameters, type AgentRequest, type CreationProjectChange, type ParsedAgentRequest } from '../shared/desktop-protocol/agent'
 import { ConnectionOwner } from './connection-owner'
 import { NativeHistoryReader } from './native/conversation/history-reader'
 import { scopedHistoryGuards } from './native/conversation/history-transfer'
@@ -220,9 +225,27 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
   } })
   const runtimeFactory = readOnly ? createReadOnlyAgentRuntime(paths.runtimeEntry)
     : createNodeAgentRuntime({ nodeExecutable: paths.nodeExecutable, cliPath: paths.runtimeEntry })
-  const bridge = new AgentBridge(runStore, settings, undefined, undefined, visibility, {
+  const bots = readOnly ? undefined : new BotCollection(userData, sdk.agentDir)
+  const resourcesChanged = () => { if (owner.isCurrent) bridge.notifyPluginResourcesChanged() }
+  const creation = bots && createCreationDomain({
+    userData, agentDir: sdk.agentDir,
+    changed: () => { if (owner.isCurrent) bridge.notifyPluginResourcesChanged('creation') },
+    progress(value) {
+      if (!owner.isCurrent || nativeDocumentClosed) return
+      try { publish(IPC_EVENTS.CreationRenderProgress, value) }
+      catch { /* Completion still belongs to the export request. */ }
+    },
+    committed({ projectId, revision }: CreationProjectChange) {
+      if (!owner.isCurrent || nativeDocumentClosed) return
+      try { publish(IPC_EVENTS.CreationProjectChanged, { projectId, revision }) }
+      catch { /* A display hint cannot change the committed edit's outcome. */ }
+    },
+    ...createCreationPeople({ bots, destinations: () => destinations.list(assertCurrent),
+      sessions: cwd => bridge.listSidebarMetadata(cwd) })
+  })
+  const bridge: AgentBridge = new AgentBridge(runStore, settings, undefined, undefined, visibility, {
     userDataPath: () => userData, sdkAgentDirPath: () => sdk.agentDir,
-    nativeScopedEvents: !readOnly, nativeProviderAuth: !readOnly,
+    nativeScopedEvents: !readOnly, nativeProviderAuth: !readOnly, bots, creation,
     ...(!readOnly ? { writeClipboardText: (text: string, source?: { lastReplySource: object; context: object; assertCurrent(): void }) => {
       const invocation = privateCopyInvocation.getStore()
       if (!invocation || !source || !clipboard || nativeDocumentClosed) throw new Error('Clipboard source unavailable')
@@ -296,6 +319,11 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           if (sample) publish(channel, sample)
           return
         }
+        // Coalesce child activity on the native side. Read only the open child's text.
+        if (channel === IPC_EVENTS.SubagentSessions) {
+          if (owner.isCurrent && !readOnly && !nativeDocumentClosed) publish(channel, null)
+          return
+        }
         // Native auth exclusively publishes controller-whitelisted global state.
         // The legacy facade contains raw URLs and never crosses this G1 path.
         if (channel === IPC_EVENTS.ModelProviderAuthState) { publishNativeAuth(); return }
@@ -331,7 +359,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     start: (cwd: string) => invokeSessionOperation(async () => {
       const result = await bridge.start(cwd)
       assertCurrent()
-      await projects.touchCanonical(cwd)
+      if (!bots?.sessionDirectory(cwd)) await projects.touchCanonical(cwd)
       assertCurrent()
       return result
     }),
@@ -684,6 +712,13 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     assertTarget: assertBusinessTarget,
     domains: [
       preferencesDomain,
+      ...(creation ? [creation] : []),
+      ...(bots ? [createBotsDomain(bots, async () => {
+        const choices = bridge.readNativeExistingSubagentModels() ?? (await catalog.read()).models
+        const hidden = new Set(visibility.disabledProviderIds)
+        return choices.filter(model => !hidden.has(model.provider)).map(({ provider, id }) => ({ provider, id }))
+      }, async () => (await readCapabilityResources({ agentDir: sdk.agentDir, projectTrusted: false,
+        preferences: await capability.get() })).extensionPaths, destinations.list)] : []),
       createNativeP4ModelsDomain({
         captureExisting: (target, context) => {
           context.assertCurrent()
@@ -846,7 +881,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
         getScope: () => plugins.getUserScope(),
         mutationAvailable: plugins.nativeRuntimeAvailable && !!pluginHome && isAbsolute(pluginHome) && !pluginHome.includes('\0'),
         opener: ordinaryOpener?.openExternal,
-        resourcesChanged: () => { if (owner.isCurrent) bridge.notifyPluginResourcesChanged() }
+        resourcesChanged
       })] : [])
     ]
   })
@@ -891,7 +926,7 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     const stopResults = await stopped
     await owner.drain()
     await conversation.shutdownExternalMutations()
-    const stores = await Promise.allSettled([projectCatalog?.drain(), ...Array.from(remoteOperations, resource => resource.shutdown()), generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(), attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(), nativeReading.shutdown(), nativeDisplay.shutdown(), settleShared(() => nativeTheme.shutdown()), settleShared(() => bridge.shutdownServices()), settleShared(() => runStore.shutdown()), settleShared(() => settings.shutdown()),
+    const stores = await Promise.allSettled([bots?.shutdown(), projectCatalog?.drain(), ...Array.from(remoteOperations, resource => resource.shutdown()), generatedImages.shutdown(), drafts.shutdown(), draftStore.shutdown(), queue.drain(), attachmentPreview.shutdown(), attachments.shutdown(), textReferences.shutdown(), references.shutdown(), nativeReading.shutdown(), nativeDisplay.shutdown(), settleShared(() => nativeTheme.shutdown()), settleShared(() => bridge.shutdownServices()), settleShared(() => runStore.shutdown()), settleShared(() => settings.shutdown()),
       catalog.shutdown(), settleShared(() => visibility.shutdown()), settleShared(() => capability.shutdown()), settleShared(() => questionSettings.shutdown()), settleShared(() => subagents.shutdown()), settleShared(() => organization.shutdown()), settleShared(() => projects.shutdown()), settleShared(() => ledger.flush())])
     const failures = [...stopResults, ...stores].flatMap(result => result.status === 'rejected' ? [result.reason] : [])
     try { projectCatalog?.assertClosed() } catch (error) { failures.push(error) }

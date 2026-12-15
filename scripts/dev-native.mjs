@@ -6,13 +6,12 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { nativeBuildRuntime, nativeCargoArguments, nativeCargoReport, nativeCatalogArguments, nativeDefaultWorkspace,
-  nativeEsbuildOverride, nativeLocalDependency, nativePionDirectories, nativeRuntimeConfig, nativeViteEntry,
+import { nativeBuildRuntime, nativeCargoArguments, nativeCargoReport, nativeCatalogArguments, nativeCreationArguments,
+  nativeDefaultWorkspace, nativeDevCreation, nativeEsbuildOverride, nativeLocalDependency, nativePionDirectories, nativeRuntimeConfig, nativeViteEntry,
   nativeWindowConfig, nativeWindowEnvironment, nativeWorkspaceArguments, requireNativeNodeVersion } from './native-dev-runtime.mjs'
 import { nativeDevInputs, ownNativeDevStage, preparedNativeDevOutputs, restoreNativeDevCache } from './native-dev-cache.mjs'
 
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
-const args = process.argv.slice(2)
 const manifest = join(root, 'native/gpui/Cargo.toml')
 const sidecar = join(root, 'src/host/dev-sidecar.mjs')
 const node = process.execPath
@@ -75,9 +74,9 @@ async function runBuild(label, file, argv, env, cwd, onLine, onClose) {
   checkInterrupted()
 }
 
-async function cargoBinary(build) {
+async function cargoBinary(build, creation) {
   const report = nativeCargoReport(manifest)
-  await runBuild('Cargo', build.cargo, [...nativeCargoArguments(manifest), '--message-format=json-render-diagnostics'],
+  await runBuild('Cargo', build.cargo, [...nativeCargoArguments(manifest, { creation }), '--message-format=json-render-diagnostics'],
     build.env, dirname(manifest), report.onLine)
   const artifact = report.result()
   log(`Cargo: ready (${artifact.fresh ? 'incremental cache hit' : 'built'})`)
@@ -113,6 +112,7 @@ async function checkLocalChatDependencies() {
 let stage, directories, inputs, cacheKey, esbuild, stageQuiescent = true, launched = false, appClosed = false
 const pending = []
 try {
+  const { creation = nativeDevCreation(), args } = nativeCreationArguments(process.argv.slice(2))
   const runtimeConfig = nativeRuntimeConfig(root)
   const catalogArgs = nativeCatalogArguments(runtimeConfig)
   const launchConfig = nativeWindowConfig(runtimeConfig, join(root, 'native/gpui/ui-preferences.local.json'))
@@ -129,7 +129,7 @@ try {
     catch (error) { log(`${error.message}; using the installed esbuild`) }
     const skipReason = esbuild ? 'explicit ESBUILD_BINARY_PATH' : inputs.skipReason
     if (skipReason) log(`Node backend: bypassing cache (${skipReason})`)
-    else cacheKey = inputs.snapshot
+    else cacheKey = `${inputs.snapshot}:${creation ? 'creation' : 'base'}`
     // Import only the SDK path helpers, not its entrypoint, settings manager or auth storage.
     const { getAgentDir } = await import(pathToFileURL(checked.configEntry))
     directories = nativePionDirectories(getAgentDir)
@@ -141,7 +141,7 @@ try {
     if (stage.fallback) log(`Node backend: using private staging under ${stage.out}`)
   }
   if (build) log(`offline Cargo cache: ${build.env.CARGO_HOME ?? 'default'}`)
-  const rust = build ? cargoBinary(build) : Promise.resolve({ executable: launch.binary })
+  const rust = build ? cargoBinary(build, creation) : Promise.resolve({ executable: launch.binary })
   pending.push(rust)
   const backend = stage && (async () => {
     const cacheHit = !!cacheKey && restoreNativeDevCache(stage, cacheKey)
@@ -150,7 +150,8 @@ try {
       const worker = 'await (await import(process.argv[1])).buildNativeDevStage(process.cwd(), process.argv[2])'
       stageQuiescent = false
       // Only a validated explicit esbuild override gets through the fixed build environment.
-      const env = { PATH: '/usr/bin:/bin', HOME: stage.path, TMPDIR: stage.path, NODE_ENV: 'production', npm_config_offline: 'true' }
+      const env = { PATH: '/usr/bin:/bin', HOME: stage.path, TMPDIR: stage.path, NODE_ENV: 'production',
+        npm_config_offline: 'true', PION_NATIVE_DEV_CREATION: creation ? '1' : '0' }
       if (esbuild) env.ESBUILD_BINARY_PATH = esbuild
       await runBuild('Node backend', node, ['--input-type=module', '--eval', worker,
         new URL('./native-dev-cache.mjs', import.meta.url).href, stage.path], env,

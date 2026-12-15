@@ -1,7 +1,7 @@
 //! Glass history intents. The original owner and HistoryBrowser retain the
 //! actual read slot and validate the selected branch, page, and SDK identities.
 use super::{App, Entity, HistoryAction, HistoryEdge, HistoryPlacement, MainView, PageFlight, Workspace};
-use crate::chat_view::{HistoryEdgeInput, HistoryReadingGesture, history_rail};
+use crate::{chat_view::{HistoryEdgeInput, HistoryReadingGesture, history_rail}, reading_session::PageStep};
 use pion_native_dev::{chat_state::{EntryId, Role}, history_browser::HistoryBrowser, history_index::HistoryIndex};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
@@ -27,7 +27,7 @@ struct RailIndex {
 pub(super) enum PageGuard {
     #[default]
     Explicit,
-    Edge(HistoryEdgeInput),
+    Edge(HistoryEdgeInput, PageStep),
     Jump(HistoryReadingGesture),
     // Local complete-branch jumps own an SDK target, not a sampled scroll offset.
     CompleteJump { gesture: HistoryReadingGesture, ticket: u64 },
@@ -63,10 +63,19 @@ impl PageGuard {
             } else { browser.context_user_anchor(entry_id) })
     }
 
+    pub(super) fn fill_edge(&self, browser: &HistoryBrowser) -> Option<&HistoryEdgeInput> {
+        let Self::Edge(input, step) = self else { return None; };
+        let more = match input.edge {
+            HistoryEdge::Top => browser.can_older(),
+            HistoryEdge::Bottom => browser.can_newer(),
+        };
+        (more && input.anchor.is_some() && step.advanced(browser.cursor()?)).then_some(input)
+    }
+
     pub(super) fn current(&self, view: &MainView, route: &str) -> bool {
         match self {
             Self::Explicit => true,
-            Self::Edge(input) => view.history_edge_current(route, input),
+            Self::Edge(input, _) => view.history_edge_current(route, input),
             Self::Jump(_) | Self::Bottom(_) | Self::CompleteJump { .. } =>
                 self.reading_current(view.history_reading_gesture(route)),
         }
@@ -168,7 +177,7 @@ impl Workspace {
         let Some(flight) = self.page.get_mut(&ticket) else { return; };
         let view = content.read(cx);
         let viewport = view.history_viewport(&flight.route);
-        if matches!(&flight.guard, PageGuard::Edge(_))
+        if matches!(&flight.guard, PageGuard::Edge(..))
             && let (Some((before, offset)), Some((bounds, now))) = (flight.viewport, viewport)
             && before == bounds
             && let HistoryPlacement::Preserve { relative_y, .. } = &mut flight.placement {
@@ -201,7 +210,7 @@ impl Workspace {
             && (!flight.guard.is_bottom() || self.chat.history().is_some_and(|browser| browser.loaded() && !browser.can_newer())) {
             // A long stroke may have scrolled the original seam offscreen.
             // Use the last painted SDK row shared by both windows if available.
-            if let PageGuard::Edge(input) = &flight.guard
+            if let PageGuard::Edge(input, _) = &flight.guard
                 && matches!(flight.placement, HistoryPlacement::Preserve { .. })
                 && let Some((entry_id, relative_y)) = content.read(cx).history_anchor(&flight.route, input.edge)
                 && self.chat.history().is_some_and(|h| h.physical_position(&entry_id).is_some())
@@ -269,7 +278,7 @@ impl Workspace {
         // Consume the display hint only after the pending slot and layout are ready.
         let display_refresh = self.chat.take_display_history_refresh();
         if !source_refresh && !display_refresh { return false; }
-        match anchor {
+        let ticket = match anchor {
             Some((entry_id, relative_y)) if !following => {
                 let selection = self.chat.selection_revision();
                 let action = match view.history_anchor(&route, HistoryEdge::Bottom) {
@@ -280,14 +289,28 @@ impl Workspace {
                 let Ok(ticket) = self.chat.read_history(action, Some(&entry_id)) else { return false; };
                 self.page.insert(ticket, PageFlight { route, selection, viewport: Some(viewport),
                     placement: HistoryPlacement::Preserve { entry_id, relative_y }, guard: PageGuard::Jump(gesture) });
+                ticket
             }
             top => {
                 let action = top.map_or(HistoryAction::Latest, |(entry_id, _)| HistoryAction::RefreshTail { entry_id });
-                if self.chat.read_history(action, None).is_err() { return false; }
+                let Ok(ticket) = self.chat.read_history(action, None) else { return false; };
+                ticket
             }
-        }
+        };
+        self.bind_unread_history(ticket);
         self.history_navigation.index_attempt = None;
         true
+    }
+
+    pub(super) fn bind_unread_history(&mut self, ticket: u64) {
+        // If scrolling superseded a measured refresh, its replacement owns
+        // the same captured prefix until this selection's first real commit.
+        if let Some((selection, _, pending)) = self.unread_selection.as_mut()
+            && self.chat.selection() == Some(selection)
+            && self.chat.history().is_some_and(|h| h.completed_read_ticket().is_none())
+        {
+            *pending = Some(ticket);
+        }
     }
 
     fn jump_from_rail(&mut self, intent: history_rail::Jump, view: &MainView) -> Result<bool, &'static str> {
@@ -389,13 +412,15 @@ impl Workspace {
             HistoryPlacement::Preserve { entry_id, .. } => Some(entry_id.as_str()),
             _ => None,
         };
+        let Some(from) = browser.cursor().cloned() else { return changed; };
+        let step = PageStep { edge: input.edge, from };
         let route = route.to_owned();
         let viewport = view.history_viewport(&route);
         self.reading.cancel_restore(&mut self.chat);
         match self.chat.read_history(action, anchor) {
             Ok(ticket) => {
                 self.page.insert(ticket, PageFlight { route, selection, viewport,
-                    placement, guard: PageGuard::Edge(input) });
+                    placement, guard: PageGuard::Edge(input, step) });
             }
             Err(_) => { self.notice = Some("历史读取未发出 · 保留原页"); }
         }

@@ -1,7 +1,7 @@
 import { parseDesktopJson } from './handshake'
 import { nativeConversationTarget, type NativeConversationTarget } from './native-conversation'
 
-export const NATIVE_BUSINESS_DOMAINS = ['models', 'capabilities', 'tasks', 'git', 'workflows', 'sessions', 'usage', 'commands', 'plugins', 'terminal', 'notifications', 'preferences'] as const
+export const NATIVE_BUSINESS_DOMAINS = ['models', 'capabilities', 'tasks', 'git', 'workflows', 'sessions', 'usage', 'commands', 'plugins', 'terminal', 'notifications', 'preferences', 'bots', 'creation'] as const
 export type NativeBusinessDomainName = typeof NATIVE_BUSINESS_DOMAINS[number]
 export const NATIVE_BUSINESS_MAX_BYTES = 1024 * 1024
 export interface NativeBusinessRequest {
@@ -22,7 +22,9 @@ export interface NativeBusinessResponse {
 /** Primitive raw JSON only; the shared scanner rejects decoded duplicate keys,
  * and noncanonical/unsafe identity numbers before domain parsing. */
 export function parseNativeBusinessRequest(raw: unknown): NativeBusinessRequest {
-  const parsed = parseDesktopJson(raw, NATIVE_BUSINESS_MAX_BYTES)
+  const parsed = parseDesktopJson(raw, NATIVE_BUSINESS_MAX_BYTES, value =>
+    (value as NativeBusinessRequest)?.domain === 'creation'
+      ? { number: (path, n) => path[0] === 'args' ? Number.isFinite(n) : undefined } : undefined)
   return validateNativeBusinessRequest(parsed.ok ? parsed.value : undefined)
 }
 
@@ -47,6 +49,7 @@ export function validateNativeBusinessRequest(input: unknown): NativeBusinessReq
       if (child && typeof child === 'object') pending.push(child as Record<string, unknown>)
     }
   }
+  if (p.domain === 'creation' && p.target !== null) throw invalid()
   const target = p.target === null ? null : Object.freeze(nativeConversationTarget(p.target))
   return { domain: p.domain as NativeBusinessDomainName, operation: p.operation,
     target, args: p.args, intentRevision: p.intentRevision }

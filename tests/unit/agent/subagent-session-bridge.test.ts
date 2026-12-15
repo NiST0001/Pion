@@ -62,14 +62,14 @@ function fixture(parentPath: string | null = path) {
   internals.attachBackendEvents(backend)
   const packet = (overrides = {}) => ({ type: 'extension_ui_request', method: 'setWidget',
     widgetKey: SUBAGENT_SESSION_WIDGET_KEY, widgetLines: [JSON.stringify({ version: 1, nonce: 'nonce',
-      source: 'sdk:pion_subagents', runtimeId: 'runtime', id: 'child', parentToolCallId: 'call',
+      source: 'sdk:oneiron_subagents', runtimeId: 'runtime', id: 'child', parentToolCallId: 'call',
       parentSessionId: 'parent-sdk', parentSessionPath: path, cwd, name: 'worker', revision: 1,
       status: 'starting', truncated: false, rows: [{ id: 'row', kind: 'assistant', text: 'answer' }], ...overrides })] })
   const emit = (event: unknown) => listener(event)
   // Exercise the real root start -> trackBackendEvent -> native receipt flow.
   expect(backend.nativeToolReceipts).toBeUndefined()
-  emit({ type: 'tool_execution_start', toolName: 'pion_subagents', toolCallId: 'call', args: { tasks: [] } })
-  expect(backend.nativeToolReceipts?.get('call')).toMatchObject({ name: 'pion_subagents', state: 'running', runId: 'run' })
+  emit({ type: 'tool_execution_start', toolName: 'oneiron_subagents', toolCallId: 'call', args: { tasks: [] } })
+  expect(backend.nativeToolReceipts?.get('call')).toMatchObject({ name: 'oneiron_subagents', state: 'running', runId: 'run' })
   trackBackendEvent.mockClear(); send.mockClear(); runStore.update.mockClear(); handleExtensionUiRequest.mockClear(); respondToExtensionUi.mockClear()
   const read = () => bridge.getSubagentSession('child', backend.liveState!.backendId, 7)
   const complete = (publish = emit) => { publish(packet()); publish(packet({ status: 'completed', revision: 2 })) }
@@ -84,7 +84,7 @@ function replaceBackend(h: ReturnType<typeof fixture>) {
   h.pool.set(backend.key, backend)
   h.internals.attachBackendEvents(backend)
   const emit = (event: unknown) => listener(event)
-  emit({ type: 'tool_execution_start', toolName: 'pion_subagents', toolCallId: 'call', args: { tasks: [] } })
+  emit({ type: 'tool_execution_start', toolName: 'oneiron_subagents', toolCallId: 'call', args: { tasks: [] } })
   return { backend, child, client, emit }
 }
 function prepareUndo(h: ReturnType<typeof fixture>, backend: BackendRecord) {
@@ -187,7 +187,7 @@ describe('subagent display bridge (no SDK sessions or process launches)', () => 
     const receipt = receipts.get('call')!
     receipts.clear()
     for (let i = 0; i < 512; i++) receipts.set(`old-${i}`, { ...receipt, state: 'ended' })
-    h.emit({ type: 'tool_execution_start', toolName: 'pion_subagents', toolCallId: 'call', args: { tasks: [] } })
+    h.emit({ type: 'tool_execution_start', toolName: 'oneiron_subagents', toolCallId: 'call', args: { tasks: [] } })
     h.emit(h.packet())
     expect(receipts.has('call')).toBe(false)
     expect(h.respondToExtensionUi).not.toHaveBeenCalled()
@@ -196,7 +196,7 @@ describe('subagent display bridge (no SDK sessions or process launches)', () => 
   it('rejects a nested same-name receipt before accepting private display', () => {
     const h = fixture()
     h.emit({ type: 'tool_execution_start', toolName: 'codemode', toolCallId: 'code', args: {} })
-    h.emit({ type: 'tool_execution_start', toolName: 'pion_subagents', toolCallId: 'nested-call', parentToolCallId: 'code', args: {} })
+    h.emit({ type: 'tool_execution_start', toolName: 'oneiron_subagents', toolCallId: 'nested-call', parentToolCallId: 'code', args: {} })
     expect(h.backend.nativeToolReceipts?.get('nested-call')).toMatchObject({ parentId: 'code', rootId: 'code' })
     h.emit(h.packet({ parentToolCallId: 'nested-call' }))
     expect(h.read()).toBeNull()
@@ -213,7 +213,7 @@ describe('subagent display bridge (no SDK sessions or process launches)', () => 
     const h = fixture()
     h.complete()
     Object.assign(h.bridge, { clearSubagentPermissions: vi.fn() })
-    h.emit({ type: 'tool_execution_end', toolName: 'pion_subagents', toolCallId: 'call', result: {}, isError: false })
+    h.emit({ type: 'tool_execution_end', toolName: 'oneiron_subagents', toolCallId: 'call', result: {}, isError: false })
     expect(h.backend.nativeToolReceipts?.get('call')?.state).toBe('ended')
     const calls = h.runStore.update.mock.calls.length
     const revision = h.backend.liveState!.revision

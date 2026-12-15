@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId,
     IntoElement, LayoutId, Pixels, Styled, Window, canvas,
 };
+use super::MessageBodyRole;
 use pion_raytrace_lab::{glass_surface::{ChatGlassSurface, GlassSurface}, ui_material::UiLight};
 
 pub type ChatFrameState = Rc<RefCell<ChatFrameSnapshot>>;
@@ -13,6 +14,8 @@ pub type ChatFrameState = Rc<RefCell<ChatFrameSnapshot>>;
 #[derive(Default)]
 pub struct ChatFrameSnapshot {
     pub glass: Vec<ChatGlassSurface>,
+    // File cards share the same glass budget, but only messages carry a role.
+    messages: Vec<(usize, MessageBodyRole)>,
     // Navigation controls reserve slots independently of transcript bubbles.
     pub history_marks: Vec<ChatGlassSurface>,
     pub history_mark_lights: Vec<UiLight>,
@@ -23,10 +26,29 @@ pub struct ChatFrameSnapshot {
 impl ChatFrameSnapshot {
     pub fn clear(&mut self) {
         self.glass.clear();
+        self.messages.clear();
         self.history_marks.clear();
         self.history_mark_lights.clear();
         self.status_lights.clear();
         self.sender_glow = None;
+    }
+
+    pub(crate) fn message_lights(&self, admitted: usize, topbar: Option<GlassSurface>, composer: Option<Bounds<Pixels>>)
+        -> impl Iterator<Item = UiLight> + Clone + '_ {
+        self.messages.iter().take_while(move |(i, _)| *i < admitted).filter_map(move |&(i, role)| {
+            let ChatGlassSurface { surface: face, mut clip } = self.glass[i];
+            let lamp = UiLight::message_strip(face, i, matches!(role, MessageBodyRole::User));
+            let x = lamp.center[0];
+            // These two structural plates share the bubble's front Z. Trim
+            // only the lamp behind them, leaving the full glass for replay.
+            if let Some(bar) = topbar.filter(|b| x >= b.x && x <= b.x + b.width) {
+                clip[1] = clip[1].max(bar.y + bar.height);
+            }
+            if let Some(editor) = composer.filter(|b| x >= b.left().as_f32() && x <= b.right().as_f32()) {
+                clip[3] = clip[3].min(editor.top().as_f32());
+            }
+            lamp.clipped_to(clip)
+        })
     }
 }
 
@@ -52,7 +74,7 @@ impl ChatGlassFrame {
     }
 
     pub(crate) fn surface(&self, radius: fn(f32, f32) -> f32) -> impl IntoElement + use<> {
-        Self::surface_in(self.frame.clone(), radius, |frame| &mut frame.glass).absolute().inset_0().size_full()
+        self.surface_for(radius, None)
     }
 
     pub(super) fn history_mark_surface(&self, collect: bool, radius: fn(f32, f32) -> f32,
@@ -71,14 +93,17 @@ impl ChatGlassFrame {
         }, |_, _, _, _| {})
     }
 
-    fn surface_in(frame: Option<ChatFrameState>, radius: fn(f32, f32) -> f32,
-        list: fn(&mut ChatFrameSnapshot) -> &mut Vec<ChatGlassSurface>) -> gpui::Canvas<()> {
+    pub(super) fn surface_for(&self, radius: fn(f32, f32) -> f32, role: Option<MessageBodyRole>) -> impl IntoElement + use<> {
+        let frame = self.frame.clone();
         canvas(move |bounds, window, _| {
             let Some(frame) = &frame else { return; };
             if let Some(surface) = measure_local_glass(bounds, window, radius) {
-                list(&mut frame.borrow_mut()).push(surface);
+                let mut frame = frame.borrow_mut();
+                let index = frame.glass.len();
+                frame.glass.push(surface);
+                if let Some(role) = role { frame.messages.push((index, role)); }
             }
-        }, |_, _, _, _| {})
+        }, |_, _, _, _| {}).absolute().inset_0().size_full()
     }
 
     pub fn finish(self, child: impl IntoElement, published: ChatFrameState) -> impl IntoElement {

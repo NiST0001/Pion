@@ -16,7 +16,7 @@ export function parseDisabledProviders(value: unknown): Set<string> {
   return new Set(record.disabledProviderIds)
 }
 
-/** Pion-owned display preferences only: never modifies SDK models, credentials or sessions. */
+/** Oneiron-owned display preferences only: never modifies SDK models, credentials or sessions. */
 export class ProviderVisibilityStore {
   private loaded = false
   private loadFailure: { error: unknown } | undefined

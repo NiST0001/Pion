@@ -43,7 +43,7 @@ async function createFixtureRuntime() {
   const settings = JSON.parse(await readFile(join(agentDir, 'settings.json'), 'utf8'))
   if (settings.defaultProvider !== 'pion-p1-fixture' || settings.defaultModel !== 'pion-p1-fixture'
     || settings.cacheWarming !== 'off'
-    || JSON.stringify(settings.defaultTools) !== JSON.stringify(['read', 'write', 'pion_ask_user'])
+    || JSON.stringify(settings.defaultTools) !== JSON.stringify(['read', 'write', 'oneiron_ask_user'])
     || JSON.stringify(settings.enabledModels) !== JSON.stringify(['pion-p1-fixture/pion-p1-fixture'])) {
     throw new Error('Fixture requires exact isolated faux model/tool settings')
   }

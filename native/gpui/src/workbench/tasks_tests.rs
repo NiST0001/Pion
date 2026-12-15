@@ -25,7 +25,11 @@ fn dependencies_and_pauses_survive_projection_without_inflating_progress() {
     ])).unwrap();
     assert_eq!(rows[2].label(), "#3  回访");
     assert_eq!(rows[2].reason.as_deref(), Some("等待发布"));
-    assert_eq!(rows[2].dependencies.as_deref(), Some("依赖 #1（已完成）、#2（等待确认）"));
+    let deps = &rows[2].dependencies;
+    assert_eq!(deps.iter().map(|d| (d.id.as_str(), d.state.as_deref())).collect::<Vec<_>>(),
+        [("1", Some("completed")), ("2", Some("waiting"))]);
+    assert_eq!(rows[2].accessibility_label(), "受阻，#3  回访，等待发布，依赖 #1（已完成）、#2（等待确认）");
+    assert!(rows[0].dependency_row(NativePalette::Contrast).is_none());
     let p = dock::Progress::count(&rows);
     assert!(p.open());
     assert_eq!(p.label(), "已完成 1 / 3 · 已取消 1 项");
@@ -33,6 +37,20 @@ fn dependencies_and_pauses_survive_projection_without_inflating_progress() {
     assert!(!cancelled.open());
     assert_eq!(cancelled.label(), "已取消 1 项");
     assert!(!dock::Progress::count(&[rows[0].clone(), rows[3].clone()]).open());
+}
+
+#[test]
+fn dependency_marks_follow_the_current_snapshot_and_leave_unknown_ids_unmarked() {
+    for state in ["pending", "in_progress", "completed", "cancelled", "deleted"] {
+        let rows = tasks(&json!([
+            {"id":3, "title":"发布", "status":"pending", "blockedBy":[2,8]},
+            {"id":2, "title":"构建", "status":state}
+        ])).unwrap();
+        assert_eq!(rows[0].dependencies[0].state.as_deref(), Some(state));
+        assert_eq!(rows[0].dependencies[1].state, None);
+        assert_eq!(rows[0].accessibility_label(), format!("待处理，#3  发布，依赖 #2（{}）、#8", task_status(state)));
+        assert_eq!(rows[0].label(), "#3  发布");
+    }
 }
 
 #[test]
@@ -83,16 +101,17 @@ fn dock_cards_wrap_and_expand_in_place_without_changing_the_snapshot() {
                 let panel = cx.new(|cx| RustTasksPanel::new(Rc::new(Cell::new(0)), window, cx));
                 panel.update(cx, |panel, cx| {
                     panel.dock = true;
-                    panel.transport.set_scope(BusinessScope { target: Some(ConversationTarget::new_session("/p".into())),
-                        epoch: 7, selection: 3, active: true });
+                    panel.transport.set_scope(BusinessScope { target: Some(ConversationTarget {
+                        cwd: "/p".into(), session_path: Some("/p/a.jsonl".into()), session_id: Some("a".into()),
+                    }), epoch: 7, selection: 3, active: true });
                     panel.display.scope = Some(json!({"backendId":"test-backend"}));
                     panel.display.task_unknown = false;
                     panel.display.tasks = tasks(&json!([
                         {"status":"deleted","title":"移除"},
                         {"id":1,"status":"in_progress","title":"检查较长的任务标题在窄分栏里是否会换行", "activeForm":"正在检查",
                             "description":"展开查看完整的任务说明。".repeat(5)},
-                        {"status":"completed","title":"完成第一步"},
-                        {"id":3,"status":"blocked","title":"后续任务","reason":"等待前置操作","blockedBy":[1,2]}
+                        {"id":2,"status":"completed","title":"完成第一步"},
+                        {"id":3,"status":"blocked","title":"后续任务","reason":"等待前置操作","blockedBy":[1,2,4,5,6,7,8,9]}
                     ]));
                     cx.notify();
                 });
@@ -129,10 +148,45 @@ fn dock_cards_wrap_and_expand_in_place_without_changing_the_snapshot() {
                 let single = cx.global::<MenuFace>().0.take().unwrap();
                 assert_eq!(single.size.width, px(192.));
                 assert!(single.right() <= px(width));
-                panel.update(cx, |panel, cx| { panel.menu = None; cx.notify(); });
+                let position_new = single.center();
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left, position: position_new, click_count: 1, ..Default::default()
+                }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left, position: position_new, click_count: 1, ..Default::default()
+                }), cx);
+                panel.update(cx, |panel, cx| {
+                    let form = panel.form.as_ref().expect("right-click add opens the editor");
+                    form.subject.update(cx, |input, cx| input.set_value("  手动新增  ", window, cx));
+                    panel.task_command("save", None, window, cx);
+                    let (ticket, _, read) = panel.pending.as_ref().unwrap();
+                    assert_eq!(read.operation(), "edit");
+                    assert_eq!(read.args(panel.display.scope.as_ref(), 3).unwrap(), json!({
+                        "backendId":"test-backend", "change":{"action":"create","subject":"手动新增","description":""}
+                    }));
+                    panel.receive(&Response { connection_epoch: 7, ticket: *ticket, id: *ticket,
+                        method: crate::agent_wire::AgentMethod::BusinessRequest,
+                        result: Ok(json!({"payload":{"status":"applied"}})) }, cx);
+                    assert!(panel.form.is_none());
+                    let Some((ticket, _, Read::Snapshot)) = panel.pending else { panic!("missing refresh") };
+                    let payload = json!({
+                        "scope":{"cwd":"/p","sessionPath":"/p/a.jsonl","sessionId":"a","backendId":"test-backend","revision":2},
+                        "runs":[],"runsState":"available","taskState":"available","tasks":[
+                            {"status":"deleted","title":"移除"},
+                            {"id":1,"status":"in_progress","title":"原任务","description":"展开查看完整的任务说明。"},
+                            {"id":2,"status":"completed","title":"完成第一步"},
+                            {"id":3,"status":"blocked","title":"后续任务"},
+                            {"id":4,"status":"pending","title":"手动新增"}
+                        ]
+                    });
+                    panel.receive(&Response { connection_epoch: 7, ticket, id: ticket,
+                        method: crate::agent_wire::AgentMethod::BusinessRequest, result: Ok(json!({"payload":payload})) }, cx);
+                    assert_eq!(panel.display.tasks.as_ref().unwrap().last().unwrap().title, "手动新增");
+                });
                 window.refresh();
                 window.draw(cx).clear(cx);
                 assert!(cx.global::<MenuFace>().0.take().is_none());
+                let position = cx.global::<dock::CardLayout>().0.take().first().unwrap().center();
                 window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
                     button: MouseButton::Right, position, click_count: 1, ..Default::default()
                 }), cx);
@@ -173,6 +227,57 @@ fn dock_cards_wrap_and_expand_in_place_without_changing_the_snapshot() {
                 });
             }).unwrap();
         }
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn task_cards_keep_pixel_scroll_and_retire_wheel_motion_on_input_or_hide() {
+    use gpui::{AnyWindowHandle, PlatformInput, ScrollDelta, ScrollEvent, WindowBounds, WindowOptions, bounds, point, size};
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        let win = cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds(point(px(0.), px(0.)), size(px(520.), px(320.))))),
+            ..Default::default()
+        }, |window, cx| cx.new(|cx| {
+            let mut panel = RustTasksPanel::new(Rc::new(Cell::new(0)), window, cx);
+            panel.dock = true;
+            panel.transport.set_scope(BusinessScope { target: Some(ConversationTarget::new_session("/p".into())),
+                epoch: 1, selection: 1, active: true });
+            panel.display.task_unknown = false;
+            panel.display.tasks = tasks(&Value::Array((1..=12).map(|id|
+                json!({"id":id,"title":format!("任务 {id}"),"status":"pending"})).collect()));
+            panel
+        })).unwrap();
+        AnyWindowHandle::from(win).update(cx, |view, window, cx| {
+            let panel = view.downcast::<RustTasksPanel>().unwrap();
+            let scroll = panel.read(cx).tree_scroll.clone();
+            window.draw(cx).clear(cx);
+            let handle = scroll.native();
+            let position = handle.bounds().center();
+            let wheel = ScrollEvent { position, delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() };
+            assert!(scroll.host_wheel(&wheel, window));
+            assert_eq!(handle.offset().y, px(0.));
+            window.dispatch_event(PlatformInput::Scroll(ScrollEvent {
+                position, delta: ScrollDelta::Pixels(point(px(0.), px(-28.))), ..Default::default()
+            }), cx);
+            assert_eq!(handle.offset().y, px(-28.));
+            assert_eq!(scroll.advance_host(true), (false, false));
+            for (reduced, palette) in [(true, NativePalette::default()), (false, NativePalette::Contrast), (false, NativePalette::default())] {
+                cx.set_reduce_motion(reduced);
+                panel.update(cx, |panel, cx| panel.set_palette(palette, cx));
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(scroll.host_wheel(&wheel, window), !reduced && palette != NativePalette::Contrast);
+            }
+            panel.update(cx, |panel, cx| {
+                let scope = BusinessScope { active: false, ..panel.transport.scope().clone() };
+                panel.set_presentation(scope, true, cx);
+            });
+            assert_eq!(scroll.advance_host(true), (false, false));
+            assert_eq!(handle.offset().y, px(-28.));
+        }).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
 }

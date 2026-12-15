@@ -210,23 +210,18 @@ impl UnreadSessions {
 impl SidebarView {
     pub(crate) fn set_session_indicators(&mut self, summary: Option<UnreadSummary>,
         running: Option<std::rc::Rc<BTreeSet<String>>>, cx: &mut Context<Self>) {
-        if self.unread == summary && self.running_paths == running { return; }
-        self.running_paths = running;
+        if !self.tree.set_running_paths(running) && self.unread == summary { return; }
         self.unread = summary;
         cx.notify();
     }
 
     pub(super) fn unread_target(&self, path: &str, generation: u64) -> Option<(SessionKey, ConversationTarget)> {
         let entry = self.unread.as_ref()?.entries.get(path).filter(|e| e.generation == generation)?;
-        let matches = |t: &ConversationTarget| t.session_path.as_deref() == Some(path)
-            && entry.cwd.as_ref().is_none_or(|cwd| &t.cwd == cwd)
-            && entry.session_id.as_ref().is_none_or(|id| t.session_id.as_ref() == Some(id));
-        if let Some(cwd) = entry.cwd.as_deref() && let Some(key) = self.tree.catalog_path_key(cwd, path) {
-            let target = self.tree.catalog_target(&key).filter(|t| matches(t))?;
-            return Some((key, target.clone()));
-        }
-        let (route, target) = self.project.row_targets.iter().find(|(_, t)| matches(t))?;
-        Some((SessionKey::Backend { project: target.cwd.as_str().into(), route: route.as_str().into() }, target.clone()))
+        let cwd = entry.cwd.as_deref().or_else(|| self.tree.backend_project())?;
+        let key = self.tree.catalog_path_key(cwd, path)?;
+        let target = self.tree.catalog_target(&key)?;
+        entry.session_id.as_ref().is_none_or(|id| target.session_id.as_ref() == Some(id))
+            .then(|| (key, target.clone()))
     }
 
     pub(super) fn open_completion(&mut self, path: &str, generation: u64) -> bool {

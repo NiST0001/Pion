@@ -78,7 +78,7 @@ async function fixture(): Promise<{
     prepareQuestion: () => {
       const run = internals.createRun(backend, null, 'question fixture', [], 'prompt', 'dispatching')
       Object.assign(backend, { questionUiNonce: 'nonce', nativeToolReceipts: new Map([['native-question', {
-        name: 'pion_ask_user', runId: run.id, backendId: run.usageBackendId, rootId: 'native-question',
+        name: 'oneiron_ask_user', runId: run.id, backendId: run.usageBackendId, rootId: 'native-question',
         state: 'running', usageConsumed: false
       }]]) })
     }

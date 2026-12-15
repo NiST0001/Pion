@@ -1,12 +1,12 @@
 /**
- * Pion IPC contract shared by main process, preload, and renderer.
+ * Oneiron IPC contract shared by main process, preload, and renderer.
  *
  * Deliberately free of pi SDK imports so the renderer bundle stays decoupled
  * from server-side types. The main process adapts pi's `JsonAgentSessionEvent`
  * wire format into the `WireEvent` subset defined here.
  */
 
-/** Exact identity of one unsent Pion-local prompt, shared by queue mutations. */
+/** Exact identity of one unsent Oneiron-local prompt, shared by queue mutations. */
 export interface QueuedMessageEditRequest {
   runId: string
   cwd: string
@@ -420,7 +420,7 @@ export interface ToolPermissionRules {
   external: ToolPermissionDecision
 }
 
-/** Effective project-scoped tool policy applied by Pion's global Pi extension. */
+/** Effective project-scoped tool policy applied by Oneiron's global Pi extension. */
 export interface ProjectToolPermissionPolicy {
   cwd: string
   source: 'default' | 'saved'
@@ -446,7 +446,7 @@ export interface ToolPermissionRequest {
 
 export type ExtensionUiMethod = 'select' | 'confirm' | 'input' | 'editor'
 
-/** Interactive Pi extension UI request projected into a native Pion dialog. */
+/** Interactive Pi extension UI request projected into a native Oneiron dialog. */
 export interface ExtensionUiRequest {
   id: string
   cwd: string
@@ -559,7 +559,7 @@ export interface ModelProviderAuthMethod {
 
 /** Non-secret provider/auth metadata read from Pi's ModelRuntime. */
 export interface ModelProviderInfo {
-  /** Pion model-list visibility only; absent means visible. Not SDK/auth enablement. */
+  /** Oneiron model-list visibility only; absent means visible. Not SDK/auth enablement. */
   enabled?: boolean
   id: string
   name: string

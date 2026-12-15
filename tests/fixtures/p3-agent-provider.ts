@@ -68,7 +68,7 @@ export function createP3AgentProvider(recordImages?: (message: string, images: {
   core.setResponses([
     step(P3_MESSAGE, fauxAssistantMessage(fauxToolCall('read', { path: 'fixture.txt' }, { id: 'p3-read' }), { stopReason: 'toolUse' })),
     step(P3_MESSAGE, fauxAssistantMessage(fauxToolCall('write', { path: 'result.txt', content: P3_RESULT }, { id: 'p3-write' }), { stopReason: 'toolUse' })),
-    step(P3_MESSAGE, fauxAssistantMessage(fauxToolCall('pion_ask_user', {
+    step(P3_MESSAGE, fauxAssistantMessage(fauxToolCall('oneiron_ask_user', {
       question: 'Which synthetic P3 fixture answer should be recorded?', options: ['Synthetic alpha', 'Synthetic beta']
     }, { id: 'p3-question' }), { stopReason: 'toolUse' })),
     step(P3_MESSAGE, fauxAssistantMessage(P3_FINAL)),

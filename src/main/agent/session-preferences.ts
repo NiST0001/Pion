@@ -17,7 +17,7 @@ export async function restoreSessionModelPreference(
     && (current?.provider !== preference.provider || current.id !== preference.modelId)
   )
   // Pi restores the model recorded in a conversation, but deliberately treats
-  // an empty transcript as a new session. Pion's preference closes that gap
+  // an empty transcript as a new session. Oneiron's preference closes that gap
   // without overriding a newer model already restored from real messages.
   if (preference && differs && initialState.messageCount === 0) {
     try {

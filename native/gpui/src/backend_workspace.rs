@@ -119,6 +119,7 @@ impl Startup {
             }).detach();
         });
         panel.update(cx, |view, _| view.set_tickets(self.chat.tickets()));
+        let children = crate::child_sessions::ChildSessions::new(self.chat.epoch(), self.chat.tickets());
         let reading = ReadingSession::new(self.chat.epoch(), self.owner.clone(), self.chat.tickets());
         let drafts = BackendDrafts::new(self.chat.epoch());
         let draft_catalog = DraftCatalog::new(self.chat.epoch(), self.chat.cwd().to_owned());
@@ -130,9 +131,9 @@ impl Startup {
         let models = BackendModels::new(self.owner.clone(), self.chat.tickets());
         let auth = BackendAuth::new(self.owner.clone(), self.chat.tickets());
         let sidebar_organizer = SidebarOrganizer::load(&self.paths.user_data, if self.chat.has_workspace() { self.chat.cwd() } else { "" });
-        Workspace { terminal, sidebar_organizer, session_menu: None, owner: self.owner, paths: Some(self.paths), chat: self.chat, panel, reading, drafts, draft_catalog,
+        Workspace { terminal, children, sidebar_organizer, session_menu: None, owner: self.owner, paths: Some(self.paths), chat: self.chat, panel, reading, drafts, draft_catalog,
             workbench: WorkbenchHost::default(), workbench_navigation: WorkbenchNavigation::default(), clone_drawer: None,
-            project_picker: Default::default(), project_catalog: Default::default(), published_catalog_revision: 0,
+            project_picker: Default::default(), published_catalog_revision: 0,
             pending_sidebar_open: None, home_prepared: None,
             markdown_flight: None, markdown_notice: None,
             tool_image_intents: Default::default(), tool_image_display: BTreeMap::new(),
@@ -142,8 +143,8 @@ impl Startup {
             media_dialog, preview: None, removed: None, models, model_scope: None, model_recovery: None, model_command: None, draft_authority_renewal: None, commands, command_draft: None, command_intents: BTreeMap::new(), desktop_review: None, slash_modes,
             resume_picker: Default::default(),
             keyword: None, command_notice: None, command_reading_visibility: None, pending_command_pane: None, recovered_drafts: None, consumed_drafts: BTreeSet::new(), discarded_drafts: BTreeMap::new(), draft_debounce: BTreeMap::new(),
-            snapshots: BTreeMap::new(), interaction_recovery: InteractionRecovery::default(), cached_display_dirty: 0, pending_jump: None, unread: Default::default(), unread_selection: None, footer_latest: None, favorites: Default::default(), favorites_published: None, panel_scope: None, queue_projected: false, queue_actions: QueueActions::default(),
-            queue_input_blocked: false, queue_error: None, queue_edit_capture: None, rows: Vec::new(), notice: None,
+            snapshots: BTreeMap::new(), interaction_recovery: InteractionRecovery::default(), cached_display_dirty: 0, pending_jump: None, unread: Default::default(), unread_selection: None, footer_latest: None, favorites: Default::default(), panel_scope: None, queue_projected: false, queue_actions: QueueActions::default(),
+            queue_input_blocked: false, queue_error: None, queue_edit_capture: None, notice: None,
             projected_draft_routes: BTreeSet::new(), accepted_drafts: Vec::new(),
             active: true, dirty: true, page: BTreeMap::new(), placement: None, history_navigation: HistoryNavigation::default(),
             layout_port: Default::default(), show_duration: true, show_cost: true, display_metadata: None, display_preferences: Default::default(), projected_chat: None }
@@ -191,11 +192,11 @@ pub struct Workspace {
     terminal: Entity<crate::terminal_pane::TerminalPane>,
     workbench: WorkbenchHost,
     clone_drawer: Option<clone_slash::DrawerLease>,
+    pub(crate) children: crate::child_sessions::ChildSessions,
     sidebar_organizer: SidebarOrganizer,
     session_menu: Option<session_menu::Followup>,
     workbench_navigation: WorkbenchNavigation,
     pub(crate) project_picker: project_picker::ProjectPicker,
-    project_catalog: crate::project_catalog::CatalogReader,
     published_catalog_revision: u64,
     home_prepared: Option<u64>,
     pending_sidebar_open: Option<catalog_navigation::PendingSidebarOpen>,
@@ -251,16 +252,14 @@ pub struct Workspace {
     pending_jump: Option<(u64, u64, PendingJump)>,
     footer_latest: Option<(pion_native_dev::conversation_state::ConversationTarget, Option<crate::chat_view::HistoryReadingGesture>)>,
     unread: crate::sidebar::footer_unread::UnreadSessions,
-    unread_selection: Option<(Selection, crate::sidebar::footer_unread::UnreadReceipt, u64)>,
+    unread_selection: Option<(Selection, crate::sidebar::footer_unread::UnreadReceipt, Option<u64>)>,
     favorites: crate::backend_favorites::Favorites,
-    favorites_published: Option<(u64, crate::sidebar::favorites::FavoritesProjection)>,
     panel_scope: Option<PanelScope>,
     queue_projected: bool,
     queue_actions: QueueActions<QueueRemoveTarget>,
     queue_input_blocked: bool,
     queue_error: Option<&'static str>,
     queue_edit_capture: Option<QueueEditCapture>,
-    rows: Vec<(String, String)>,
     projected_chat: Option<ProjectedChat>,
     notice: Option<&'static str>,
     projected_draft_routes: BTreeSet<String>,
@@ -283,6 +282,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    pub(crate) fn run_clock_second(&self) -> Option<u64> {
+        if !self.show_duration { return None; }
+        crate::run_metrics::live_second(self.chat.metrics()?)
+    }
+
     pub(crate) fn run_summary(&self, palette: crate::theme::NativePalette) -> crate::run_metrics::Summary {
         crate::run_metrics::Summary { sample: self.chat.metrics().cloned(), context: self.chat.occupancy(),
             cost: self.show_cost, duration: self.show_duration, palette }
@@ -297,12 +301,10 @@ impl Workspace {
     pub fn initialize_sidebar(&mut self, sidebar: &Entity<SidebarView>, cx: &mut App) {
         sidebar.update(cx, |view, _| {
             view.start_in_sessions();
-            view.set_backend_sessions(if self.chat.has_workspace() { self.chat.cwd() } else { "" }, Vec::new());
+            view.set_backend_scope(if self.chat.has_workspace() { self.chat.cwd() } else { "" });
             view.set_backend_interactive(false);
         });
-        self.favorites_published = None;
         self.published_catalog_revision = 0;
-        self.sidebar_organizer.routes_published.set(None);
         self.sync_sidebar_organizer(sidebar, cx);
     }
 
@@ -358,6 +360,7 @@ impl Workspace {
     }
 
     pub(crate) fn select_new_draft(&mut self, route: &str, cx: &mut App) {
+        self.children.select(None);
         self.retire_session_menu();
         let _ = self.select_intent(Some(route), true, true, cx);
     }
@@ -1111,7 +1114,7 @@ impl Workspace {
         self.retire_inline_references(cx);
         self.media.retire();
         self.draft_catalog.retire();
-        self.project_catalog.retire();
+        self.chat.catalog.retire();
         self.chat.retire_catalog_open(false);
         self.reading.retire(&mut self.chat);
         self.retire_command_display();

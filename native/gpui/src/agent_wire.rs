@@ -218,6 +218,11 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
         if windowed != true || params.get("transfer").is_some() || params.get("snapshotId").is_some() { return false; }
         keys.push("windowed");
         if page {
+            if let Some(revision) = params.get("cachedRevision") {
+                if !text(revision) || !params["before"].is_null() || !params["sourceRevision"].is_null()
+                    || params.get("windowPreview").is_some() { return false; }
+                keys.push("cachedRevision");
+            }
             if let Some(rows) = params.get("windowKeys") {
                 if !rows.as_array().is_some_and(|rows| rows.iter().all(text)) { return false; }
                 keys.push("windowKeys");
@@ -322,10 +327,11 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
             let cursor = || snapshot_id() && p["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER)
                 && p["limit"].as_u64().is_some_and(|n| n >= 1 && n <= SAFE_INTEGER);
             match p["kind"].as_str() {
-                Some("snapshot") => exact(p, &["kind"]),
-                Some("favorite-snapshot") => exact(p, &["kind", "cwd"]) && display_path(&p["cwd"]),
-                Some("favorite-paths") => exact(p, &["kind", "cwd", "snapshotId", "offset", "limit"]) && display_path(&p["cwd"]) && cursor(),
-                Some("favorites" | "sort") => exact(p, &["kind", "snapshotId", "offset", "limit"]) && cursor(),
+                Some("favorite-snapshot") if p.get("cwd").is_some() => exact(p, &["kind", "cwd"]) && display_path(&p["cwd"]),
+                Some("favorite-paths") if p.get("cwd").is_some() => exact(p, &["kind", "cwd", "snapshotId", "offset", "limit"])
+                    && display_path(&p["cwd"]) && cursor(),
+                Some("snapshot" | "favorite-snapshot") => exact(p, &["kind"]),
+                Some("favorite-paths" | "favorites" | "sort") => exact(p, &["kind", "snapshotId", "offset", "limit"]) && cursor(),
                 _ => false,
             }
         }
@@ -516,6 +522,9 @@ fn business_params(p: &Value) -> bool {
     }
     closed(p, &["domain", "operation", "target", "args", "intentRevision"])
         && match p["domain"].as_str() {
+            Some("creation") => p["target"].is_null(),
+            Some("bots") => p["target"].is_null() && matches!(p["operation"].as_str(),
+                Some("list" | "banks" | "local" | "plugins" | "projects" | "read" | "create" | "save" | "copy" | "archive" | "open" | "memory" | "detail" | "remember" | "update" | "forget")),
             Some("plugins") => p["target"].is_null() && matches!(p["operation"].as_str(),
                 Some("snapshot" | "catalog" | "installed" | "prepare" | "apply" | "operation" | "open")),
             Some("terminal") => p["target"].is_null() && matches!(p["operation"].as_str(),
@@ -710,17 +719,19 @@ pub fn uuid_v4(id: &str) -> bool {
         && b[14] == b'4' && matches!(b[19], b'8' | b'9' | b'a' | b'b')
 }
 /// Private owner hint; it carries no lifecycle or mutation receipt.
-/// Bits 1..8 follow native-display-invalidation.ts; 16/32/64 follow
+/// Bits 1..8 follow native-display-invalidation.ts; 16/32/64/128 follow
 /// AGENT_CACHED_DISPLAY_DOMAINS in desktop-protocol/agent.ts.
 pub fn display_invalidated_domains(value: &Value) -> Option<u8> {
-    value["domains"].as_u64().filter(|domains| (1..=127).contains(domains)).map(|domains| domains as u8)
+    value["domains"].as_u64().filter(|domains| (1..=255).contains(domains)).map(|domains| domains as u8)
 }
+pub const CREATION_PROJECT_CHANGED: &str = "pion:creation-project-changed";
+pub const CREATION_RENDER_PROGRESS: &str = "pion:creation-render-progress";
 fn channel_allowed(channel: &str) -> bool {
     matches!(channel, "pion:agent-event" | "pion:agent-status" | "pion:agent-run-checkpoint"
         | "pion:agent-run-telemetry" | "pion:agent-state" | "pion:agent-sessions"
-        | "pion:agent-running-sessions" | "pion:agent-unread-sessions" | "pion:agent-tree"
+        | "pion:subagent-sessions" | "pion:agent-running-sessions" | "pion:agent-unread-sessions" | "pion:agent-tree"
         | "pion:tool-permission-requests" | "pion:extension-ui-requests" | "pion:git-snapshot"
-        | "pion:verification-runs" | "pion:verification-log"
+        | "pion:verification-runs" | "pion:verification-log" | CREATION_PROJECT_CHANGED | CREATION_RENDER_PROGRESS
         | "pion:model-provider-auth-state" | "pion:native-generated-image" | "pion:native-clipboard"
         | "pion:display-invalidated")
 }
@@ -1032,14 +1043,23 @@ mod tests {
         assert!(session.request(AgentMethod::DisplayRead, json!({}), 10).is_ok());
     }
     #[test]
+    fn creation_change_preserves_connection_epoch_and_pending_request() {
+        let mut session = ready();
+        session.request(AgentMethod::Status, Value::Null, 91).unwrap();
+        let frame = br#"{"kind":"event","sequence":1,"channel":"pion:creation-project-changed","value":{"projectId":"movie","revision":8}}"#;
+        assert_eq!(session.receive(frame).unwrap(), Incoming::Event { connection_epoch: 7, sequence: 1,
+            channel: CREATION_PROJECT_CHANGED.into(), value: json!({"projectId":"movie","revision":8}) });
+        assert_eq!(session.pending_len(), 1);
+    }
+    #[test]
     fn display_recovery_hint_keeps_domain_bits_and_ignores_extensions() {
-        for domains in 1..=127 {
+        for domains in 1..=255 {
             let mut session = ready();
             let frame = json!({"kind":"event","sequence":1,"channel":"pion:display-invalidated","value":{"domains":domains}});
             assert!(session.receive(&serde_json::to_vec(&frame).unwrap()).is_ok());
             assert_eq!(session.receive(&serde_json::to_vec(&frame).unwrap()).unwrap_err(), "stale event");
         }
-        for value in [json!({"domains":0}), json!({"domains":128}), json!({"domains":-1}),
+        for value in [json!({"domains":0}), json!({"domains":256}), json!({"domains":-1}),
             json!({"domains":1.5}), json!({"domains":"1"}), json!({})] {
             let mut session = ready();
             let frame = json!({"kind":"event","sequence":1,"channel":"pion:display-invalidated","value":value});
@@ -1264,6 +1284,11 @@ mod tests {
         let mut p = base.clone();
         p["target"] = json!({"cwd":"/project", "sessionPath":null, "sessionId":null, "selectionRevision":2});
         assert!(validate(&p).is_ok());
+        let mut creation = json!({"domain":"creation", "operation":"settings", "target":null, "args":{}, "intentRevision":1});
+        assert!(validate(&creation).is_ok());
+        assert!(validate_request(AgentMode::ReadOnly, AgentMethod::BusinessRequest, &creation).is_err());
+        creation["target"] = p["target"].clone();
+        assert!(validate(&creation).is_err());
         p["target"]["sessionId"] = json!("partial"); assert!(validate(&p).is_err());
         p = base.clone(); p["args"] = json!(vec![0; 4096]); assert!(validate(&p).is_ok());
         p = base.clone(); p["args"] = json!("x".repeat(96 * 1024)); assert!(validate(&p).is_ok());
@@ -1875,6 +1900,16 @@ for (;;) {
         ] {
             let mut params = base.clone(); params[key] = value;
             assert!(validate_request(AgentMode::Interactive, method, &params).is_err(), "{method:?}: {params}");
+        }
+        let mut cached = refresh.clone();
+        cached["windowed"] = json!(true);
+        cached["cachedRevision"] = json!("branch");
+        assert!(validate_request(AgentMode::Interactive, ReadMethod::HistoryPage, &cached).is_ok());
+        for (key, value) in [("windowed", json!(false)), ("cachedRevision", json!("")),
+            ("windowPreview", json!(true)), ("before", json!(20)), ("sourceRevision", json!("branch"))] {
+            let mut bad = cached.clone();
+            bad[key] = value;
+            assert!(validate_request(AgentMode::Interactive, ReadMethod::HistoryPage, &bad).is_err());
         }
         let mut max_anchor = refresh.clone(); max_anchor["anchorEntryId"] = json!("🙂".repeat(256));
         assert!(validate_request(AgentMode::Interactive, ReadMethod::HistoryPage, &max_anchor).is_ok());

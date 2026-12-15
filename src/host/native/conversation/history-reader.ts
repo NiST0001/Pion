@@ -8,7 +8,7 @@ import { sessionDiscoveryDirectory } from '../../../main/agent/session-discovery
 import { branchTasks } from '../../../main/agent/wire'
 import type { NativeP4PersistedTaskDisplay } from '../../../shared/desktop-protocol/native-p4-tasks'
 import type { TurnTiming } from '../../../shared/conversation-timing'
-import { IMAGE_GENERATION_TOOL_NAME } from '../../../shared/image-generation'
+import { isImageGenerationHistory } from '../../../shared/image-generation'
 import { validateNativeHistoryParams } from '../../../shared/desktop-protocol/native-history'
 import { NATIVE_TOOL_INPUT } from '../../../shared/desktop-protocol/native-tool-summary'
 import type { NativeConversationTarget } from '../../../shared/desktop-protocol/native-conversation'
@@ -327,6 +327,15 @@ export class NativeHistoryReader {
         return { target: p.target, sourceInvalidated: true as const }
       }
       const total = snapshot.branch.length
+      // Confirm the mounted branch without projecting rows or decoding media.
+      // Outstanding live identities still need this selection's SDK evidence.
+      if (this.source && p.cachedRevision === snapshot.sourceRevision) {
+        const liveMatches = p.liveProbes?.length ? historyLiveEvidence(
+          await this.liveIndex(snapshot, p.target, current, historyCheckpoint(current)), 0, 0, p.liveProbes) : undefined
+        current()
+        return { target: p.target, sourceRevision: snapshot.sourceRevision,
+          retainedWindow: { total, leafId: snapshot.leafId }, ...(liveMatches && { liveMatches }) }
+      }
       const wanted = p.toolResult ?? p.anchorEntryId
       const anchor = wanted === undefined ? undefined
         : (await this.ancestry(snapshot, current, historyCheckpoint(current))).firstPosition(wanted)
@@ -452,10 +461,9 @@ export class NativeHistoryReader {
     const contextRows = preview ? await this.tailContext(snapshot, lower, upper, checkpoint) : undefined
     const total = branch.length
     const derived = context || preview ? undefined : await this.derive(snapshot, !!images, check, checkpoint)
-    const liveIndex = !derived || p.liveProbes === undefined ? undefined : snapshot.liveIndex ?? await batchHistory(
-      scanHistoryLiveEvidence(snapshot.entries, snapshot.branch, p.target, derived.positions), checkpoint)
+    const liveIndex = !derived || p.liveProbes === undefined ? undefined
+      : await this.liveIndex(snapshot, p.target, check, checkpoint)
     check()
-    if (liveIndex) snapshot.liveIndex ??= liveIndex
     const responseFor = (rows: WireEntry[], start: number, end: number): NativeHistoryPageResponse => ({
       target: p.target, sourceRevision: snapshot.sourceRevision,
       page: { entries: rows, toolResults: [], start, end, total, leafId: snapshot.leafId, mode: 'build' },
@@ -495,7 +503,7 @@ export class NativeHistoryReader {
       const content = entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'toolResult' && !!link)
         ? entry.message.content : undefined
       encoded.media = !!images && !!derived && !derived.imageSource.has(entry.id)
-        && Array.isArray(content) && (link?.name === IMAGE_GENERATION_TOOL_NAME || content.some(part => record(part) && part.type === 'image'))
+        && Array.isArray(content) && (isImageGenerationHistory(link?.name) || content.some(part => record(part) && part.type === 'image'))
       return encoded
     }
     const checkImages = derived && images && historyGuard(historyGuard(publicationCheck, transfer?.assertCurrent), images.assertSelected)
@@ -671,6 +679,14 @@ export class NativeHistoryReader {
     const ancestry = await batchHistory(scanHistoryBranch(snapshot.branch), checkpoint)
     check()
     return snapshot.ancestry ??= ancestry
+  }
+
+  private async liveIndex(snapshot: Snapshot, target: NativeHistoryTarget, check: () => void, checkpoint: HistoryCheckpoint) {
+    if (snapshot.liveIndex) return snapshot.liveIndex
+    const { positions } = await this.ancestry(snapshot, check, checkpoint)
+    const index = await batchHistory(scanHistoryLiveEvidence(snapshot.entries, snapshot.branch, target, positions), checkpoint)
+    check()
+    return snapshot.liveIndex ??= index
   }
 
   private async derive(snapshot: Snapshot, media: boolean, check: () => void, checkpoint: HistoryCheckpoint) {

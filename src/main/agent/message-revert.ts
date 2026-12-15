@@ -156,7 +156,7 @@ function sessionRecord(line: string) {
 /**
  * SDK open() can migrate/rewrite legacy files, initialize empty files, skip bad
  * JSON, and repair a missing final LF. Reject all of those before giving it the
- * path. This is validation only: Pion never repairs or rewrites the JSONL here.
+ * path. This is validation only: Oneiron never repairs or rewrites the JSONL here.
  */
 function validateSessionFile(sessionPath: string, nativeBytes?: Buffer) {
   if (!nativeBytes && !statSync(sessionPath).isFile()) throw new Error('会话尚未持久化或文件为空')

@@ -49,7 +49,7 @@ type Tool = {
   execute(id: string, params: Params): Promise<Result>
 }
 
-function runtime(initialBranch: Entry[] = [], initialTools = ['read', 'pion_task']) {
+function runtime(initialBranch: Entry[] = [], initialTools = ['read', 'oneiron_task']) {
   let branch = structuredClone(initialBranch)
   let activeTools = [...initialTools]
   const handlers = new Map<string, Handler>()
@@ -87,7 +87,7 @@ function runtime(initialBranch: Entry[] = [], initialTools = ['read', 'pion_task
     async call(params: Params) {
       const result = await tool.execute('task-call', params)
       branch.push({ type: 'message', message: {
-        role: 'toolResult', toolName: 'pion_task', details: structuredClone(result.details)
+        role: 'toolResult', toolName: tool.name, details: structuredClone(result.details)
       } })
       return result.details
     },
@@ -95,7 +95,7 @@ function runtime(initialBranch: Entry[] = [], initialTools = ['read', 'pion_task
   }
 }
 
-describe('Pion native task plan continuity', () => {
+describe('Oneiron native task plan continuity', () => {
   it('publishes provider-compatible string enums and rejects invalid values', () => {
     const { parameters } = runtime().tool
     expect(JSON.parse(JSON.stringify(parameters)).properties).toMatchObject({
@@ -233,9 +233,9 @@ describe('Pion native task plan continuity', () => {
     const saved = await h.inspect()
     const branch = h.branch()
     for (const prompt of ['Continue the plan', 'What does the second step mean?', 'Thanks', 'Add a migration step']) {
-      const injected = await h.before(prompt, ['read', 'pion_task'])
+      const injected = await h.before(prompt, ['read', 'oneiron_task'])
       expect(injected?.systemPrompt).toContain('Base system prompt')
-      expect(injected?.systemPrompt).toContain('pion_task')
+      expect(injected?.systemPrompt).toContain('oneiron_task')
       expect(await h.inspect()).toEqual(saved)
       expect(h.branch()).toEqual(branch)
     }
@@ -403,6 +403,22 @@ describe('Pion native task plan continuity', () => {
     expect(changed.completed).toBe(false)
   })
 
+  it('continues a saved pion_task plan with the same identity and only registers oneiron_task', async () => {
+    const details: Result['details'] = { action: 'update', native: 'pion', nextId: 4,
+      tasks: [{ id: 3, subject: 'Check output', status: 'pending', blockedBy: [] }],
+      planId: '11111111-1111-4111-8111-111111111111' }
+    const old: Entry = { type: 'message', message: { role: 'toolResult', toolName: 'pion_task', details } }
+    const h = runtime([old], ['read'])
+    await h.event('session_start')
+    expect(h.activeTools()).toEqual(['read', 'oneiron_task'])
+    expect(h.appendEntry).not.toHaveBeenCalled()
+    const next = await h.call({ action: 'create', subject: 'Publish', blockedBy: [3] })
+    expect(next.planId).toBe(details.planId)
+    expect(next.tasks[1]).toMatchObject({ id: 4, blockedBy: [3] })
+    expect(h.branch()[0]).toEqual(old)
+    expect(h.branch().at(-1)).toMatchObject({ message: { toolName: 'oneiron_task' } })
+  })
+
   it('does not adopt an extra native plan ID from an old todo result', async () => {
     const details: Result['details'] = { action: 'list', native: 'pion', nextId: 2,
       tasks: [{ id: 1, subject: 'Legacy work', status: 'pending', blockedBy: [] }],
@@ -514,12 +530,12 @@ describe('Pion native task plan continuity', () => {
     const h = runtime([{ type: 'custom', customType: 'plan-mode-state', data: { enabled: true } }], ['read'])
     await h.event('session_start')
     expect(h.activeTools()).toEqual(['read'])
-    for (const selectedTools of [[], ['read'], ['read', 'pion_ask_user']]) {
+    for (const selectedTools of [[], ['read'], ['read', 'oneiron_ask_user']]) {
       expect(await h.before('Continue planning', selectedTools)).toBeUndefined()
     }
     expect(await h.before('Continue planning')).toBeUndefined()
     expect(h.setActiveTools).not.toHaveBeenCalled()
-    expect((await h.before('Continue planning', ['read', 'pion_task']))?.systemPrompt).toContain('pion_task')
+    expect((await h.before('Continue planning', ['read', 'oneiron_task']))?.systemPrompt).toContain('oneiron_task')
   })
 
   it('removes mandatory turn-local rebuilding from policy and tool hints', async () => {
@@ -536,7 +552,11 @@ describe('Pion native task plan continuity', () => {
       "current user turn's multi-step plan",
       'clear once before creating a new turn plan'
     ]) expect(hints).not.toContain(obsolete)
-    expect(hints).toContain('pion_task')
+    expect(h.tool.name).toBe('oneiron_task')
+    expect(hints).toContain(h.tool.name)
+    expect(hints).not.toContain('pion_task')
+    expect(hints).toContain('Use status and blockedBy')
+    expect(hints).toContain('omit checkboxes')
     expect(hints).toContain('clear')
     expect(hints).toContain('independently verifiable outcomes')
     expect(hints).toContain('a request for a plan alone is not approval')

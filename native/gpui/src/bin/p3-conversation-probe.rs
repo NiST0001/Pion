@@ -14,7 +14,7 @@ const EPOCH: u64 = 71;
 const AUTH: &[u8] = b"{}\n";
 const MESSAGE: &str = "P3 isolated read write question";
 const ABORT_MESSAGE: &str = "P3 isolated abort stream";
-const SETTINGS: &[u8] = br#"{"defaultProvider":"pion-p1-fixture","defaultModel":"pion-p1-fixture","defaultTools":["read","write","pion_ask_user"],"enabledModels":["pion-p1-fixture/pion-p1-fixture"],"cacheWarming":"off"}"#;
+const SETTINGS: &[u8] = br#"{"defaultProvider":"pion-p1-fixture","defaultModel":"pion-p1-fixture","defaultTools":["read","write","oneiron_ask_user"],"enabledModels":["pion-p1-fixture/pion-p1-fixture"],"cacheWarming":"off"}"#;
 fn require(ok: bool, error: &'static str) -> Result<()> { if ok { Ok(()) } else { Err(error) } }
 #[derive(Debug)]
 struct Args { node: PathBuf, entry: PathBuf, runtime: PathBuf, root: PathBuf,
@@ -246,7 +246,7 @@ impl Probe {
         self.settled_state(before)?;
         require(self.permission_count==2 && self.question_count==1
             && self.permission_tools==["read".to_owned(),"write".to_owned()].into_iter().collect()
-            && self.completed_tools==["read".to_owned(),"write".to_owned(),"pion_ask_user".to_owned()].into_iter().collect()
+            && self.completed_tools==["read".to_owned(),"write".to_owned(),"oneiron_ask_user".to_owned()].into_iter().collect()
             && self.final_seen,"fixture must complete read/write permissions, real question tool and final reply")?;
         require(fs::read(a.cwd.join("result.txt")).is_ok_and(|b|b==b"P3 isolated faux result\n"),"actual fixture write missing")?;
         let target=self.target.clone().ok_or("target missing")?;

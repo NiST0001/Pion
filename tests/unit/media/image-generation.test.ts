@@ -188,7 +188,7 @@ it.each([new ImageInputError('io'), new Error('PRIVATE_INPUT_DIAGNOSTIC')])('kee
 
 it('defines a bounded generation/edit tool with requested settings and an explicit new output path', () => {
   const h = setup()
-  expect(h.tool.name).toBe('pion_generate_image')
+  expect(h.tool.name).toBe('oneiron_generate_image')
   expectTypeOf<ImageGenerationParameters['model']>().toEqualTypeOf<CodexImageRequestModel | undefined>()
   expectTypeOf<ImageGenerationParameters['quality']>().toEqualTypeOf<CodexImageRequestQuality | undefined>()
   expectTypeOf<ImageGenerationParameters['referenced_image_paths']>().toEqualTypeOf<string[] | undefined>()

@@ -35,7 +35,29 @@ fn settings_headless_mount_navigation_reads_and_input_gate() {
             macro_rules! step { ($body:expr) => { cx.update($body) }; }
             macro_rules! draw { () => { step!(|cx| AnyWindowHandle::from(win).update(cx, |_, window, cx| { window.draw(cx).clear(cx); assert!(window.viewport_size().width > px(0.) && window.viewport_size().height > px(0.)); }).unwrap()) }; }
             let scope = BusinessScope { target: Some(pion_native_dev::conversation_state::ConversationTarget::new_session("/fixture".into())), epoch: 7, selection: 1, active: true };
-            step!(|cx| workbench.update(cx, |p, cx| p.set_scope(scope.clone(), cx)));
+            // The connection reads the switch once, before any pane is presented.
+            let creation_scope = models_settings_scope(&scope);
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_input_enabled(false, cx);
+                p.set_creation_scope(creation_scope.clone(), cx);
+                assert!(!p.scope().active);
+            }));
+            let initial = requests.borrow()[0].clone();
+            assert!(settings_read(&initial) && initial.params["domain"] == "creation" && initial.params["target"].is_null());
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_scope(scope.clone(), cx);
+                p.set_creation_scope(creation_scope, cx);
+                p.set_input_enabled(true, cx);
+                let mut reply = Response { id: initial.ticket, ticket: initial.ticket, connection_epoch: 6, method: initial.method,
+                    result: Ok(serde_json::json!({"payload":{"settings":{"installed":true,"enabled":true,"recentLimit":8}}})) };
+                p.receive(&reply, cx);
+                assert!(p.accepts(&initial, cx));
+                reply.connection_epoch = 7;
+                p.receive(&reply, cx);
+                assert!(!p.accepts(&initial, cx));
+                assert_eq!(p.creation.read(cx).available(), cfg!(feature = "creation"));
+            }));
+            assert_eq!(requests.borrow().len(), 1);
             for (page, domain, operation) in [
                 (Destination::General, "preferences", "read"),
                 (Destination::Session, "preferences", "session.read"),
@@ -159,6 +181,21 @@ fn settings_headless_mount_navigation_reads_and_input_gate() {
             }));
             assert_eq!(requests.borrow().len(), 4);
             assert_eq!(requests.borrow()[3].params["operation"], "overview");
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.owner_closed(7, cx);
+                assert!(!p.creation_scope().active);
+            }));
+            requests.borrow_mut().clear();
+            step!(|cx| workbench.update(cx, |p, cx| {
+                p.set_creation_scope(BusinessScope { epoch: 8, ..models_settings_scope(&scope) }, cx);
+            }));
+            let retry = requests.borrow()[0].clone();
+            step!(|cx| workbench.update(cx, |p, cx| {
+                assert!(p.accepts(&retry, cx));
+                p.rejected(retry.ticket, cx);
+                assert!(!p.accepts(&retry, cx));
+            }));
+            assert_eq!(requests.borrow().len(), 1);
             step!(|cx| cx.quit());
         }).detach();
     });

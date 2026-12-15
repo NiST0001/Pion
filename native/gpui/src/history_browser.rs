@@ -151,6 +151,12 @@ impl HistoryBrowser {
     #[doc(hidden)]
     pub fn abandon_read(&mut self) -> Option<impl Send + use<>> {
         let pending = self.pending.take();
+        // A gesture can supersede the measured anchor or an explicit jump
+        // to Latest on reselect. The visible run still needs confirmation.
+        if self.retained.is_some() && self.loaded() && self.image_page_ticket.is_none()
+            && pending.as_ref().is_some_and(|p| p.display.is_some()) {
+            self.source_refresh = true;
+        }
         let transfer = self.transfer.take();
         let pager = self.index_pager.take();
         if let Some(ticket) = pending.as_ref().and_then(|p| p.display.as_ref())
@@ -213,7 +219,7 @@ impl HistoryBrowser {
     #[doc(hidden)]
     pub fn continuation_source_retired(&self) -> bool { self.loaded() && self.source_refresh }
     pub fn accepted_prefix(&self) -> u64 { self.accepted_prefix }
-    /// Read after a successful complete root commit. Only the disk projection
+    /// Read after a successful root or window commit. Only the disk projection
     /// was reused; the new read, index and image tickets still take effect.
     pub fn last_complete_reused(&self) -> bool { self.last_complete_reused }
     /// Accepted logical read identity. Complete transfers keep their first wire
@@ -320,6 +326,10 @@ impl HistoryBrowser {
             if !text(entry_id) { return Err("invalid history anchor"); }
             params[if latest { "tailFromEntryId" } else { "anchorEntryId" }] = json!(entry_id);
             if let HistoryAction::RefreshSpan { through, .. } = &action { params["throughEntryId"] = json!(through); }
+        }
+        if self.retained.is_some() && self.loaded() && self.image_page_ticket.is_none()
+            && (refresh || latest && !self.can_newer()) {
+            params["cachedRevision"] = json!(self.revision);
         }
         let request = HistoryRequest { ticket, method, params };
         let display = if method == ReadMethod::HistoryPage { Some(self.chat.begin_history()?) } else { None };
@@ -432,6 +442,22 @@ impl HistoryBrowser {
                 Err(error) => { self.finish_failed(&pending, error); false }
             };
         }
+        if let Some(window) = value.get("retainedWindow") {
+            let params = &pending.request.params;
+            let current = params.get("cachedRevision").is_some_and(|revision| revision == &value["sourceRevision"])
+                && value["target"] == params["target"]
+                && pending.cursor.as_ref().is_some_and(|cursor| *window == json!({"total":cursor.total,"leafId":cursor.leaf_id}))
+                && (!pending.requires_anchor || anchor.is_some_and(|id| params["anchorEntryId"] == id
+                    && self.physical_position(id).is_some()));
+            if !current || self.chat.confirm_history_window(pending.display.as_ref().unwrap()) != Ok(true) {
+                self.finish_failed(&pending, "invalid retained history window"); return false;
+            }
+            self.last_complete_reused = true;
+            self.image_page_ticket = Some(pending.request.ticket);
+            self.displayed_index_ticket = self.index.as_ref().map(|_| pending.request.ticket);
+            self.index_ticket = self.displayed_index_ticket;
+            return true;
+        }
         if pending.request.method == ReadMethod::HistoryIndex {
             let result = pending.revision.as_deref().zip(pending.cursor.as_ref()).map(|(revision, cursor)|
                 self.index_pager.get_or_insert_with(IndexPager::default).append(
@@ -543,6 +569,7 @@ impl HistoryBrowser {
             self.displayed_index_ticket = Some(pending.request.ticket);
         }
         self.index_ticket = self.displayed_index_ticket;
+        self.last_complete_reused = false;
         self.retained = retained;
         self.cursor = Some(projected.cursor); self.revision = Some(projected.source_revision);
         self.physical_positions = Frozen::from(positions);
@@ -782,6 +809,47 @@ mod tests {
                 "page":{"entries":entries,"toolResults":[],"start":start,"end":end,"total":total,
                 "leafId":if total == 0 { Value::Null } else { json!("leaf") },"mode":"build"}})) }
     }
+    #[test]
+    fn reselected_window_keeps_its_older_run_and_confirms_only_the_same_branch() {
+        let mut b = HistoryBrowser::new_windowed(browser().target().clone(), 1, 1).unwrap();
+        let tail = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&tail, 420, 500, 500, "tail")));
+        let read = b.begin(HistoryAction::Refresh { entry_id: "entry-80".into() }, 2).unwrap();
+        assert!(b.receive_preserving(page(&read, 80, 160, 500, "older"), Some("entry-80")));
+        let rows = b.entries().as_ptr();
+        for selection in 2..=4 {
+            b.set_active(false);
+            b.activate(1, selection).unwrap();
+            b.invalidate_source();
+            if selection == 2 {
+                let jump = b.begin(HistoryAction::Latest, 3).unwrap();
+                assert!(jump.params.get("cachedRevision").is_none());
+                drop(b.abandon_read());
+                assert!(b.needs_source_refresh());
+            }
+            let read = b.begin(HistoryAction::RefreshSpan { entry_id: "entry-90".into(), through: "entry-95".into() }, selection + 2).unwrap();
+            assert_eq!(read.params["cachedRevision"], "source-a");
+            if selection == 2 {
+                drop(b.abandon_read());
+                assert!(b.needs_source_refresh());
+                assert!(!b.receive_preserving(page(&read, 90, 170, 500, "late"), Some("entry-90")));
+                continue;
+            }
+            let mut receipt = page(&read, 0, 0, 0, "");
+            receipt.result = Ok(json!({"target":read.params["target"],"sourceRevision":"source-a",
+                "retainedWindow":{"total":500,"leafId":if selection == 3 { "other" } else { "leaf" }}}));
+            assert_eq!(b.receive_preserving(receipt, Some("entry-90")), selection == 4);
+            assert_eq!(b.entries().as_ptr(), rows);
+            assert_eq!(b.cursor().unwrap().start, 80);
+            assert!(b.can_newer());
+        }
+        assert_eq!(b.retained_destination(&HistoryAction::Latest), Some(499));
+        let next = b.begin(HistoryAction::ExtendNewer, 7).unwrap();
+        assert!(b.receive_preserving(page(&next, 160, 200, 500, "next"), Some("entry-95")));
+        assert_eq!(b.entries().len(), 120);
+        assert!(!b.last_complete_reused());
+    }
+
     #[test]
     fn changed_source_rebases_at_the_exact_row_and_new_physical_position() {
         let mut b = browser();

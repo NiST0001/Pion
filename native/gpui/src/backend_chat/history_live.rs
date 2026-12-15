@@ -64,6 +64,8 @@ struct PublishedKey {
 pub struct HistoryLive {
     disk: HistoryBrowser,
     scope: ChatScope,
+    /// The selection that created this resident document, for local disclosures only.
+    pub(crate) document_selection: u64,
     active: bool,
     closed: bool,
     live: Option<(LiveProjection, Arc<ChatState>)>,
@@ -140,6 +142,7 @@ impl HistoryLive {
         Ok(Self {
             disk,
             scope,
+            document_selection: selection,
             active: true,
             closed: false,
             live: None,
@@ -295,7 +298,7 @@ impl HistoryLive {
             ..self.publication_snapshot(disk) }
     }
     fn publication_snapshot(&self, disk: HistoryBrowser) -> Self {
-        Self { disk, scope: self.scope.clone(), active: self.active,
+        Self { disk, scope: self.scope.clone(), document_selection: self.document_selection, active: self.active,
             closed: self.closed, live: self.live.clone(), source_backend: self.source_backend.clone(),
             live_stamp: self.live_stamp, live_dirty: self.live_dirty, groups_retired: self.groups_retired,
             // Leave the front's Vec exclusively owned for the fast text patch.
@@ -555,14 +558,23 @@ impl HistoryLive {
         if !self.disk.last_complete_reused() || placement_changed || self.live_dirty {
             self.publish(false);
         } else if self.groups_retired {
-            // Zero suffix certifies the row placement. Rebuild only the tool
-            // groups from that placement, without borrowing any retired live claims.
-            self.publish_tool_groups(&BTreeMap::new());
+            // The disk placement is unchanged. A text-only window can renew
+            // its tickets without walking all rows or republishing the body.
+            if self.tool_groups.is_empty() && self.disk.history_tool_calls().is_empty() {
+                self.groups_retired = false;
+            } else {
+                self.publish_tool_groups(&BTreeMap::new());
+            }
         }
     }
     pub fn assistant_error(&self, id: &EntryId) -> Option<&'static str> { self.assistant_errors.get(id).copied() }
     pub fn message_cost(&self, id: &EntryId) -> Option<pion_native_dev::chat_state::MessageCost> { self.costs.get(id).copied() }
     pub fn thinking_summary(&self, id: &EntryId) -> Option<&ThinkingSummary> { self.thinking_summaries.get(id) }
+    /// The old page is still on screen while its new owner obtains fresh receipts.
+    /// Publishing live rows also ends this phase, even ahead of the page response.
+    pub(crate) fn showing_retained_page(&self) -> bool {
+        self.disk.loaded() && !self.closed && (!self.active || self.groups_retired) && self.disk.completed_read_ticket().is_none()
+    }
     pub fn display_revision(&self) -> u64 { self.display_revision }
     pub(super) fn transport_ticket(&self) -> u64 { self.disk.transport_ticket() }
     pub fn entries(&self) -> &[Entry] {
@@ -581,7 +593,7 @@ impl HistoryLive {
     }
 
     pub(super) fn history_tool_images(&self, group: &ToolActivityGroup, call: &ToolActivityCall) -> Option<&HistoryUserImages> {
-        if !self.active || self.closed || call.status != ToolStatus::Succeeded || call.name == "pion_generate_image" { return None; }
+        if !self.active || self.closed || call.status != ToolStatus::Succeeded || pion_native_dev::history_projection::display_tool_name(&call.name) == "oneiron_generate_image" { return None; }
         let result = call.result_entry_id.as_deref()?;
         let receipt = self.tool_images.get(result)?;
         if self.disk.image_page_ticket() != Some(receipt.slots.page_ticket)
@@ -1280,7 +1292,7 @@ impl PageEvidence {
     fn read(value: &Value, probes: &PageProbes, complete: bool) -> Self {
         let start = value["page"]["start"].as_u64().unwrap_or(0);
         let end = value["page"]["end"].as_u64().unwrap_or(0);
-        let total = value["page"]["total"].as_u64().unwrap_or(0);
+        let total = value["page"]["total"].as_u64().or_else(|| value["retainedWindow"]["total"].as_u64()).unwrap_or(0);
         let entries = value["page"]["entries"].as_array();
         let mut matches = BTreeMap::new();
         let mut dup_entries = BTreeSet::new();
@@ -1619,11 +1631,7 @@ mod complete_image_tests {
         assert_eq!(h.display_revision(), before);
     }
 
-    #[test]
-    fn zero_delta_reselection_retickets_latent_pixels_only_after_acceptance() {
-        let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
-            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
-        let request = h.begin(HistoryAction::Latest, 10).unwrap();
+    fn image_rows() -> Vec<Value> {
         let mut row = user("u0");
         let thumbnail = json!({"mimeType":"image/png","width":1,"height":1,
             "data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNIOSH3HwAFKAJKziYU3QAAAABJRU5ErkJggg=="});
@@ -1635,7 +1643,43 @@ mod complete_image_tests {
             "toolCallId":"call","toolName":"read","isError":false,"content":[],"_pionToolImages":{
                 "version":1,"kind":"inline","assistantEntryId":"assistant","omitted":0,
                 "items":[{"partIndex":0,"thumbnail":thumbnail}]}}});
-        assert!(h.receive_preserving(chunk(&request, "r1", 0, 0, 3, vec![row, call, result]), None));
+        vec![row, call, result]
+    }
+
+    #[test]
+    fn cached_window_renews_image_ownership_only_on_current_confirmation() {
+        let mut h = HistoryLive::new_windowed(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        let request = h.begin(HistoryAction::Latest, 10).unwrap();
+        let mut first = chunk(&request, "r1", 0, 0, 3, image_rows());
+        first.result.as_mut().unwrap().as_object_mut().unwrap().remove("transfer");
+        assert!(h.receive_preserving(first, None));
+        let id = EntryId::Sdk("u0".into());
+        let pixels = h.history_user_images(&id).unwrap().items[0].thumbnail.clone().unwrap();
+        h.set_active(false);
+        h.activate(1, 3).unwrap();
+        let request = h.begin(HistoryAction::Latest, 20).unwrap();
+        assert!(h.history_user_images(&id).is_none());
+        assert!(h.tool_activity_groups().is_empty());
+        let mut worker = h.take_response_work();
+        assert!(worker.receive_preserving(Response { connection_epoch: 1, ticket: 20, id: 20, method: request.method,
+            result: Ok(json!({"target":request.params["target"],"sourceRevision":"r1",
+                "retainedWindow":{"total":3,"leafId":"leaf"}})) }, None));
+        assert!(h.history_user_images(&id).is_none());
+        drop(worker.keep_latest_live(&mut h));
+        let images = worker.history_user_images(&id).unwrap();
+        assert_eq!(images.page_ticket, 20);
+        assert!(Arc::ptr_eq(images.items[0].thumbnail.as_ref().unwrap(), &pixels));
+        assert!(worker.tool_activity_groups().iter().any(|g| g.calls.iter()
+            .any(|c| worker.history_tool_images(g, c).is_some_and(|i| i.page_ticket == 20))));
+    }
+
+    #[test]
+    fn zero_delta_reselection_retickets_latent_pixels_only_after_acceptance() {
+        let mut h = HistoryLive::new(HistoryTarget { cwd: "/w".into(),
+            session_path: "/sdk/a.jsonl".into(), session_id: "a".into() }, 1, 1).unwrap();
+        let request = h.begin(HistoryAction::Latest, 10).unwrap();
+        assert!(h.receive_preserving(chunk(&request, "r1", 0, 0, 3, image_rows()), None));
         let id = EntryId::Sdk("u0".into());
         let user_thumbnail = |h: &HistoryLive| h.history_user_images(&id).unwrap().items[0].thumbnail.clone().unwrap();
         let tool_thumbnail = |h: &HistoryLive| {

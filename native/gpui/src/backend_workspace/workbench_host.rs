@@ -2,7 +2,7 @@
 //! retirement never releases an admitted wire ticket.
 use gpui::{App, Entity, Window};
 use serde_json::{Value, json};
-use pion_native_dev::{business_wire::{BusinessRequest, BusinessScope}, p4_capabilities::ModeChanged};
+use pion_native_dev::{agent_wire::{CREATION_PROJECT_CHANGED, CREATION_RENDER_PROGRESS}, business_wire::{BusinessRequest, BusinessScope}, p4_capabilities::ModeChanged};
 
 use super::{AgentMode, Incoming, MainView, Method, OwnerEvent, OwnerState, Workspace};
 use crate::{backend_chat::Selection, business_workbench::{BusinessWorkbench, Destination, global_request}};
@@ -16,6 +16,8 @@ pub(super) struct WorkbenchHost {
     view: Option<Entity<BusinessWorkbench>>,
     destination: Option<Destination>,
     dock_usage: bool,
+    dock_bots: bool,
+    pub(super) bot_open: Option<ConversationTarget>,
     task_backend: Option<String>,
     presented: bool,
     flights: std::collections::BTreeSet<u64>,
@@ -139,9 +141,9 @@ impl Workspace {
         let epoch = self.chat.epoch();
         // Global Settings can remain available from Bot or a non-Chat dock tab.
         // Selection-bound operations still require the exact admitted Chat target.
-        let global_settings = self.workbench.dock_usage || matches!(self.workbench.destination, Some(Destination::Models | Destination::Providers | Destination::Subagents
+        let global_settings = self.workbench.dock_bots || self.workbench.dock_usage || matches!(self.workbench.destination, Some(Destination::Models | Destination::Providers | Destination::Subagents
             | Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics
-            | Destination::Capabilities | Destination::Security | Destination::Questions | Destination::Notifications | Destination::Plugins | Destination::Usage));
+            | Destination::Capabilities | Destination::Security | Destination::Questions | Destination::Notifications | Destination::Plugins | Destination::Usage | Destination::Creation));
         let active = presented && (self.active || global_settings) && owner.state() == OwnerState::Ready
             && owner.mode() == AgentMode::Interactive && owner.connection_epoch() == epoch;
         display_scope(self.chat.workbench_display_selection(), epoch, self.chat.selection_revision(), active)
@@ -157,6 +159,10 @@ impl Workspace {
         BusinessScope { target: target.cloned(), epoch, selection, active }
     }
 
+    fn creation_scope(&self) -> BusinessScope {
+        BusinessScope { target: None, epoch: self.chat.epoch(), selection: 1, active: self.auth_ready() }
+    }
+
     pub(crate) fn set_workbench_destination(&mut self, destination: Option<Destination>, cx: &mut App) {
         let Some(view) = self.workbench().cloned() else { return; };
         // Real category changes retire the old lease. Same-category explicit clicks
@@ -168,10 +174,14 @@ impl Workspace {
         view.update(cx, |view, cx| view.set_destination(destination, cx));
     }
 
-    pub(crate) fn sync_workbench_dock(&mut self, git: Option<(bool, bool)>, tasks: bool, usage: bool, cx: &mut App) {
+    pub(crate) fn sync_workbench_dock(&mut self, git: Option<(bool, bool)>, tasks: bool, usage: bool, bots: [bool; 2], cx: &mut App) {
         self.workbench.dock_usage = usage;
+        self.workbench.dock_bots = bots.contains(&true);
         if let Some(view) = self.workbench() {
-            view.update(cx, |view, cx| view.set_dock(git, tasks, usage, cx));
+            view.update(cx, |view, cx| {
+                view.set_bot_panes(bots, cx);
+                view.set_dock(git, tasks, usage, cx);
+            });
         }
     }
 
@@ -196,6 +206,10 @@ impl Workspace {
         let live = self.chat.slash_mode_backend().filter(|_| self.chat.saved_runtime_active()).map(|(id, _)| id);
         let started = self.workbench.task_backend_ready(live);
         let Some(view) = self.workbench() else { return; };
+        let creation = self.creation_scope();
+        if view.read(cx).creation_scope() != &creation {
+            view.update(cx, |workbench, cx| workbench.set_creation_scope(creation, cx));
+        }
         if !self.workbench_scope_matches(Some(view.read(cx).scope()), presented) {
             let scope = self.workbench_scope(presented);
             view.update(cx, |workbench, cx| workbench.set_scope(scope, cx));
@@ -223,8 +237,10 @@ impl Workspace {
 
     pub(crate) fn workbench_request(&mut self, request: &BusinessRequest, allowed: bool, cx: &mut App) {
         let Some(view) = self.workbench().cloned() else { return; };
-        let scope = self.workbench_scope(self.workbench.presented);
-        let same_scope = view.read(cx).scope() == &scope;
+        let creation = request.params["domain"] == "creation";
+        let scope = if creation { self.creation_scope() } else { self.workbench_scope(self.workbench.presented) };
+        let pane = view.read(cx);
+        let same_scope = (if creation { pane.creation_scope() } else { pane.scope() }) == &scope;
         let target_ok = request_target_current(&scope, request);
         let row_history_ok = request.params["domain"] != "tasks" || request.params["operation"] != "history.read"
             || view.read(cx).row_history_target(cx).is_some_and(|target| self.chat.row_history_current(target)
@@ -233,9 +249,9 @@ impl Workspace {
         // Durable rewind recovery uses its dedicated owner lane.
         let rewind = request.params["domain"] == "sessions" && request.params["operation"].as_str()
             .is_some_and(|op| op == "revert" || op.starts_with("revert."));
-        if allowed && !rewind && !self.rewind_pending() && scope.active && same_scope && target_ok && row_history_ok && request.method == Method::BusinessRequest
-            && !self.workbench_destination_pending()
-            && view.read(cx).accepts(request, cx)
+        if allowed && !rewind && scope.active && same_scope && target_ok && row_history_ok && request.method == Method::BusinessRequest
+            && (creation || !self.rewind_pending() && !self.workbench_destination_pending())
+            && pane.accepts(request, cx)
             && self.owner.borrow_mut().request(request.method, request.params.clone(), request.ticket).is_ok()
         {
             self.workbench.flights.insert(request.ticket);
@@ -270,12 +286,22 @@ impl Workspace {
             OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
                 if *connection_epoch == self.chat.epoch() && channel == "pion:agent-event"
                     && (value["type"] == "agent_settled" || (value["type"] == "tool_execution_end"
-                        && matches!(value["toolName"].as_str(), Some("pion_task" | "codemode"))))
+                        && matches!(value["toolName"].as_str(), Some("oneiron_task" | "pion_task" | "codemode"))))
                     && view.read(cx).scope().target.as_ref().is_some_and(|target|
                         value["_pionLive"]["cwd"] == target.cwd
                             && value["_pionLive"]["sessionPath"].as_str() == target.session_path.as_deref()) =>
             {
                 view.read(cx).tasks().update(cx, |pane, cx| pane.refresh_dock(cx));
+            }
+            OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
+                if matches!(channel.as_str(), CREATION_PROJECT_CHANGED | CREATION_RENDER_PROGRESS)
+                    && *connection_epoch == self.chat.epoch() && view.read(cx).creation_scope().active =>
+            {
+                if channel == CREATION_RENDER_PROGRESS {
+                    view.read(cx).creation.clone().update(cx, |pane, cx| pane.render_progress(value, cx));
+                } else if let (Some(id), Some(revision)) = (value["projectId"].as_str(), value["revision"].as_u64()) {
+                    view.read(cx).creation.clone().update(cx, |pane, cx| pane.project_changed(id, revision, cx));
+                }
             }
             OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
                 if *connection_epoch == self.chat.epoch() && channel == "pion:git-snapshot"

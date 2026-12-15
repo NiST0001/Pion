@@ -443,7 +443,7 @@ export function createCodexImageGenerator(options: CodexImageTransportOptions): 
             Authorization: `Bearer ${token}`,
             'chatgpt-account-id': accountId,
             'x-codex-image-turn-id': randomUUID(),
-            originator: 'pion',
+            originator: 'oneiron',
             'Content-Type': 'application/json',
             Accept: 'application/json'
           },

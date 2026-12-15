@@ -1,5 +1,5 @@
-//! Cold interactive project/session metadata. The workspace owns the owner pump
-//! and any subsequent user-initiated navigation.
+//! One session index for discovery, scoped lists and individual editor updates.
+//! The workspace owns the connection pump and user-initiated navigation.
 use std::{cell::Cell, collections::{HashMap, HashSet}};
 
 use pion_native_dev::{
@@ -18,6 +18,9 @@ const RETIRED: &str = "项目与会话目录连接已结束";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectCatalog {
     pub projects: Vec<CatalogProject>,
+    // A scoped list can precede its Git topology. Move the branch on
+    // discovery; explicitly standalone workspaces remain here.
+    pub standalone: HashMap<String, CatalogBranch>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +42,10 @@ pub struct CatalogBranch {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CatalogSession {
     pub target: ConversationTarget,
+    /// First send preserves the original editor route.
+    pub route: String,
+    /// Only a scoped list grants row-action authority.
+    pub registered: bool,
     pub label: String,
     pub mtime: Option<f64>,
     pub tokens: Option<u64>,
@@ -65,8 +72,10 @@ impl CatalogDiff {
 #[derive(Clone, Copy)]
 struct BranchIndex(usize, usize);
 
+#[derive(Default)]
 struct Published {
     generation: u64,
+    branches: HashMap<String, BranchIndex>,
     catalog: ProjectCatalog,
     // One global path index for uniqueness and exact navigation. Store indices
     // instead of duplicating every complete target.
@@ -75,6 +84,13 @@ struct Published {
 }
 
 impl Published {
+    fn branch(&self, cwd: &str) -> Option<&CatalogBranch> {
+        match self.branches.get(cwd) {
+            Some(&BranchIndex(p, b)) => Some(&self.catalog.projects[p].branches[b]),
+            None => self.catalog.standalone.get(cwd),
+        }
+    }
+
     fn exact_branch(&self, target: &ConversationTarget) -> Option<(&CatalogProject, &CatalogBranch)> {
         let (BranchIndex(p, b), r) = *self.sessions.get(target.session_path.as_deref()?)?;
         let project = &self.catalog.projects[p];
@@ -90,34 +106,36 @@ struct Scan {
     dirty: CatalogDiff,
     result: Published,
     projects: HashMap<String, usize>,
-    branches: HashMap<String, BranchIndex>,
     seen_projects: HashSet<String>,
     seen_branches: HashSet<String>,
     seen_sessions: HashSet<String>,
+    // A newer scoped listing supersedes this scan's remaining rows for that cwd.
+    listed: HashSet<String>,
+    // A rename or a first send only supersedes the touched path.
+    updated: HashSet<String>,
 }
 
 impl Scan {
     fn new(generation: u64, previous: Option<Published>) -> Self {
-        let mut result = previous.unwrap_or_else(|| Published {
-            generation, catalog: ProjectCatalog::default(), sessions: HashMap::new(), partial: false,
-        });
+        let mut result = previous.unwrap_or_default();
         result.generation = generation;
         result.partial = false;
-        let mut scan = Self { offset: 0, dirty: CatalogDiff::default(), result, projects: HashMap::new(), branches: HashMap::new(),
-            seen_projects: HashSet::new(), seen_branches: HashSet::new(), seen_sessions: HashSet::new() };
+        let mut scan = Self { offset: 0, dirty: CatalogDiff::default(), result, projects: HashMap::new(),
+            seen_projects: HashSet::new(), seen_branches: HashSet::new(), seen_sessions: HashSet::new(), listed: HashSet::new(),
+            updated: HashSet::new() };
         scan.reindex();
         scan
     }
 
     fn reindex(&mut self) {
         self.projects.clear();
-        self.branches.clear();
+        self.result.branches.clear();
         self.result.sessions.clear();
         for (p, project) in self.result.catalog.projects.iter().enumerate() {
             self.projects.insert(project.cwd.clone(), p);
             for (b, branch) in project.branches.iter().enumerate() {
                 let index = BranchIndex(p, b);
-                self.branches.insert(branch.cwd.clone(), index);
+                self.result.branches.insert(branch.cwd.clone(), index);
                 for (r, session) in branch.sessions.iter().enumerate() {
                     self.result.sessions.insert(session.target.session_path.clone().unwrap(), (index, r));
                 }
@@ -134,7 +152,7 @@ impl Scan {
         for (p, start) in [(parent, b), (project, destination)] {
             for (b, branch) in self.result.catalog.projects[p].branches.iter().enumerate().skip(start) {
                 let index = BranchIndex(p, b);
-                self.branches.insert(branch.cwd.clone(), index);
+                self.result.branches.insert(branch.cwd.clone(), index);
                 for (r, session) in branch.sessions.iter().enumerate() {
                     self.result.sessions.insert(session.target.session_path.clone().unwrap(), (index, r));
                 }
@@ -153,6 +171,7 @@ impl Scan {
             if !self.seen_projects.contains(&project.cwd) { return false; }
             project.branches.retain_mut(|branch| {
                 if !self.seen_branches.contains(&branch.cwd) { return project.topology_unavailable; }
+                if self.listed.contains(&branch.cwd) { return true; }
                 if !branch.unavailable {
                     branch.sessions.retain(|session| self.seen_sessions.contains(session.target.session_path.as_ref().unwrap()));
                 }
@@ -212,7 +231,7 @@ impl Scan {
             "worktree" => {
                 let p = *self.projects.get(item["projectCwd"].as_str()?)?;
                 let name = text(&item["name"])?;
-                if let Some(&BranchIndex(parent, b)) = self.branches.get(cwd) {
+                if let Some(&BranchIndex(parent, b)) = self.result.branches.get(cwd) {
                     let b = if parent != p {
                         // Old published ownership can change after a topology
                         // fallback. Keep the existing same-generation conflict rule.
@@ -229,18 +248,27 @@ impl Scan {
                     let branches = &mut self.result.catalog.projects[p].branches;
                     self.dirty.added_cwds.insert(cwd.into());
                     self.dirty.branches.entry((p, branches.len())).or_default();
-                    self.branches.insert(cwd.into(), BranchIndex(p, branches.len()));
-                    branches.push(CatalogBranch { cwd: cwd.into(), name: name.into(),
-                        sessions: Vec::new(), unavailable: false });
+                    self.result.branches.insert(cwd.into(), BranchIndex(p, branches.len()));
+                    let sessions = self.result.catalog.standalone.remove(cwd).map_or_else(Vec::new, |branch| {
+                        self.dirty.reconcile = true;
+                        let index = BranchIndex(p, branches.len());
+                        for (r, row) in branch.sessions.iter().enumerate() {
+                            self.result.sessions.insert(row.target.session_path.clone().unwrap(), (index, r));
+                        }
+                        branch.sessions
+                    });
+                    branches.push(CatalogBranch { cwd: cwd.into(), name: name.into(), sessions, unavailable: false });
                 }
                 self.seen_branches.insert(cwd.into());
             }
             "session" => {
-                let index @ BranchIndex(p, b) = *self.branches.get(cwd)?;
+                if self.listed.contains(cwd) { return Some(()); }
+                let index @ BranchIndex(p, b) = *self.result.branches.get(cwd)?;
                 let path = absolute_path(&item["path"])?;
+                if self.updated.contains(path) { return Some(()); }
                 let target = ConversationTarget { cwd: cwd.into(), session_path: Some(path.into()),
                     session_id: Some(text(&item["id"])?.into()) };
-                let label = text(&item["label"])?.into();
+                let label = text(&item["label"])?;
                 let mtime = match item.get("mtime") {
                     None => None,
                     Some(value) => Some(value.as_f64().filter(|n| n.is_finite())?),
@@ -249,24 +277,32 @@ impl Scan {
                     None => None,
                     Some(value) => Some(value.as_u64().filter(|n| *n <= SAFE_INTEGER)?),
                 };
-                let session = CatalogSession { target, label, mtime, tokens };
-                if let Some(&(BranchIndex(old_p, old_b), r)) = self.result.sessions.get(path) {
-                    if (old_p, old_b) != (p, b) { return None; }
-                    let old = &mut self.result.catalog.projects[p].branches[b].sessions[r];
-                    if *old != session {
-                        *old = session;
-                        self.dirty.branches.entry((p, b)).or_default().insert(r);
-                    }
-                } else {
-                    let rows = &mut self.result.catalog.projects[p].branches[b].sessions;
-                    self.result.sessions.insert(path.into(), (index, rows.len()));
-                    self.dirty.branches.entry((p, b)).or_default().insert(rows.len());
-                    rows.push(session);
-                }
                 self.seen_sessions.insert(path.into());
+                let position = self.result.sessions.get(path).copied();
+                let rows = &mut self.result.catalog.projects[p].branches[b].sessions;
+                let row = if let Some((BranchIndex(old_p, old_b), r)) = position {
+                    if (old_p, old_b) != (p, b) { return None; }
+                    if rows[r].target == target {
+                        let old = &mut rows[r];
+                        if old.label == label && old.mtime == mtime && old.tokens == tokens { return Some(()); }
+                        old.label = label.into();
+                        old.mtime = mtime;
+                        old.tokens = tokens;
+                        self.dirty.branches.entry((p, b)).or_default().insert(r);
+                        return Some(());
+                    }
+                    r
+                } else {
+                    self.result.sessions.insert(path.into(), (index, rows.len()));
+                    rows.len()
+                };
+                let route = crate::backend_chat::session_route(path, target.session_id.as_deref().unwrap());
+                let session = CatalogSession { target, route, registered: false, label: label.into(), mtime, tokens };
+                if row == rows.len() { rows.push(session); } else { rows[row] = session; }
+                self.dirty.branches.entry((p, b)).or_default().insert(row);
             }
             "unavailable" => {
-                let BranchIndex(p, b) = *self.branches.get(cwd)?;
+                let BranchIndex(p, b) = *self.result.branches.get(cwd)?;
                 let flag = &mut self.result.catalog.projects[p].branches[b].unavailable;
                 *flag = true;
                 self.dirty.branches.entry((p, b)).or_default();
@@ -399,7 +435,9 @@ impl CatalogReader {
             return true;
         }
         let accepted = value.and_then(|value| scan.accept(value));
-        if accepted.is_some() { self.dirty.merge(std::mem::take(&mut scan.dirty)); }
+        if accepted.is_some() {
+            self.dirty.merge(std::mem::take(&mut scan.dirty));
+        }
         match accepted {
             Some(false) => {
                 self.revision += 1;
@@ -432,7 +470,7 @@ impl CatalogReader {
     }
 
     pub fn snapshot(&self) -> Option<&ProjectCatalog> {
-        self.publication().filter(|published| !published.catalog.projects.is_empty()
+        self.publication().filter(|published| !published.catalog.projects.is_empty() || !published.catalog.standalone.is_empty()
             || matches!(self.state, State::Current)).map(|published| &published.catalog)
     }
 
@@ -461,6 +499,93 @@ impl CatalogReader {
         if published.contains(target) { return false; }
         target.session_path.as_ref().is_some_and(|path| published.sessions.contains_key(path))
             || (matches!(self.state, State::Current) && !published.partial)
+    }
+
+    pub(crate) fn rows(&self, cwd: &str) -> &[CatalogSession] {
+        self.publication().and_then(|p| p.branch(cwd)).map_or(&[], |b| b.sessions.as_slice())
+    }
+
+    pub(crate) fn by_path(&self, cwd: &str, path: &str) -> Option<&CatalogSession> {
+        let published = self.publication()?;
+        if let Some(&(BranchIndex(p, b), i)) = published.sessions.get(path) {
+            let row = &published.catalog.projects[p].branches[b].sessions[i];
+            return (row.target.cwd == cwd).then_some(row);
+        }
+        published.catalog.standalone.get(cwd)?.sessions.iter().find(|s| s.target.session_path.as_deref() == Some(path))
+    }
+
+    pub(crate) fn session(&self, target: &ConversationTarget) -> Option<&CatalogSession> {
+        self.by_path(&target.cwd, target.session_path.as_deref()?).filter(|row| row.target == *target)
+    }
+
+    /// A list, a bound editor and a rename all write the same branch. A
+    /// complete list can remove rows; a single-row change leaves its peers alone.
+    pub(crate) fn replace_sessions(&mut self, cwd: &str, next: Vec<CatalogSession>) {
+        self.publish_sessions(cwd, next, None);
+    }
+
+    pub(crate) fn put_session(&mut self, row: CatalogSession) {
+        let cwd = row.target.cwd.clone();
+        let path = row.target.session_path.clone().unwrap();
+        self.publish_sessions(&cwd, vec![row], Some(path));
+    }
+
+    fn publish_sessions(&mut self, cwd: &str, mut next: Vec<CatalogSession>, path: Option<String>) {
+        let published = match &mut self.state {
+            State::Loading(scan) => {
+                if let Some(path) = &path {
+                    scan.seen_sessions.insert(path.clone());
+                    scan.updated.insert(path.clone());
+                } else {
+                    scan.listed.insert(cwd.to_owned());
+                }
+                &mut scan.result
+            }
+            State::Retired => return,
+            _ => self.published.get_or_insert_with(Published::default),
+        };
+        let index = published.branches.get(cwd).copied();
+        let branch = match index {
+            Some(BranchIndex(p, b)) => &mut published.catalog.projects[p].branches[b],
+            None => published.catalog.standalone.entry(cwd.to_owned()).or_insert_with(|| CatalogBranch {
+                cwd: cwd.into(), name: "当前工作区".into(), sessions: Vec::new(), unavailable: false,
+            }),
+        };
+        let rows = &mut branch.sessions;
+        let changed = if let Some(path) = path {
+            let row = next.pop().unwrap();
+            let position = match index {
+                Some(_) => published.sessions.get(&path).map(|&(_, i)| i),
+                None => rows.iter().position(|r| r.target.session_path.as_ref() == Some(&path)),
+            };
+            if let Some(i) = position {
+                if rows[i] == row { return; }
+                rows[i] = row;
+                i..i + 1
+            } else {
+                rows.insert(0, row);
+                0..rows.len()
+            }
+        } else {
+            if *rows == next && !branch.unavailable { return; }
+            branch.unavailable = false;
+            if index.is_some() {
+                for row in rows.iter() { published.sessions.remove(row.target.session_path.as_deref().unwrap()); }
+            }
+            *rows = next;
+            0..rows.len()
+        };
+        if let Some(index @ BranchIndex(p, b)) = index {
+            let dirty = self.dirty.branches.entry((p, b)).or_default();
+            dirty.retain(|i| *i < rows.len());
+            for i in changed {
+                published.sessions.insert(rows[i].target.session_path.clone().unwrap(), (index, i));
+                dirty.insert(i);
+            }
+        } else {
+            self.dirty.reconcile = true;
+        }
+        self.revision += 1;
     }
 
     pub(crate) fn take_diff(&mut self) -> CatalogDiff { std::mem::take(&mut self.dirty) }
@@ -528,6 +653,32 @@ mod tests {
             Ok(())
         });
         assert!(admitted.get());
+    }
+
+    #[test]
+    fn scoped_list_and_first_send_survive_an_older_scan_until_real_removal() {
+        let (mut reader, tickets) = start();
+        send(&mut reader, &tickets, 19, 0);
+        reader.observe(&reply(7, 19, 19, 0, Some(3), vec![project("/p"), tree("/p", "/p"), row("/p", 1)]));
+        let mut bound = reader.snapshot().unwrap().projects[0].branches[0].sessions[0].clone();
+        bound.target.session_path = Some("/opaque/new.jsonl".into());
+        bound.target.session_id = Some("allocated".into());
+        bound.route = "local-draft:12345678-1234-4abc-8def-1234567890ab".into();
+        bound.label = "新标题".into();
+        reader.put_session(bound.clone());
+        assert!(reader.contains(&bound.target));
+        let rows = reader.snapshot().unwrap().projects[0].branches[0].sessions.clone();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], bound);
+        reader.replace_sessions("/p", vec![bound.clone()]);
+        send(&mut reader, &tickets, 19, 3);
+        reader.observe(&reply(7, 20, 19, 3, None, vec![row("/p", 1)]));
+        assert_eq!(reader.snapshot().unwrap().projects[0].branches[0].sessions, [bound.clone()]);
+        assert!(!reader.disproves(&bound.target, 19));
+        reader.refresh();
+        send(&mut reader, &tickets, 21, 0);
+        reader.observe(&reply(7, 21, 21, 0, None, vec![project("/p"), tree("/p", "/p")]));
+        assert!(reader.disproves(&bound.target, 19));
     }
 
     #[test]

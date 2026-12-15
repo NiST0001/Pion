@@ -1,6 +1,6 @@
 import { isAbsolute, join } from 'node:path'
 
-/** Describes only Pion-owned lightweight configuration paths. */
+/** Describes only Oneiron-owned lightweight configuration paths. */
 export interface ProfilePaths {
   readonly userData: string
   readonly appSettings: string

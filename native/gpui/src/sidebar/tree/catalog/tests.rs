@@ -11,6 +11,7 @@ const DRAFT: &str = "local-draft:12345678-1234-4abc-8def-1234567890ab";
 fn branch(cwd: &str, name: &str, count: usize) -> CatalogBranch {
     CatalogBranch { cwd: cwd.into(), name: name.into(), unavailable: false,
         sessions: (0..count).map(|i| CatalogSession {
+            route: format!("session:{cwd}/saved/{i}.jsonl\0sdk-{i}"), registered: false,
             target: ConversationTarget { cwd: cwd.into(), session_path: Some(format!("{cwd}/saved/{i}.jsonl")),
                 session_id: Some(format!("sdk-{i}")) },
             label: if i == 0 { "Shared title".into() } else { format!("Saved {i}") },
@@ -31,7 +32,7 @@ fn fixture() -> (ProjectCatalog, BTreeMap<String, SidebarOrganizerProjection>) {
         (cwd.into(), SidebarOrganizerProjection { epoch: 1, cwd: cwd.into(), revision: 1,
             archived_paths: Default::default(), layout: OrganizerLayout { folders: vec![folder], placements } })
     }).collect();
-    (ProjectCatalog { projects: roots }, organizations)
+    (ProjectCatalog { standalone: Default::default(), projects: roots }, organizations)
 }
 
 fn count(tree: &Tree, query: &str, matches: impl Fn(&Row) -> bool) -> usize {
@@ -66,7 +67,7 @@ fn thousand_single_source_pages_do_linear_adoption_work() {
     assert_eq!(ADOPTION_WORK.with(|work| work.get()), (1000, 1000, 1000));
     let rows = &mut catalog.projects[0].branches[0].sessions;
     rows[0].label = "updated existing row".into();
-    rows.push(CatalogSession { target: ConversationTarget { cwd: rows[0].target.cwd.clone(),
+    rows.push(CatalogSession { route: "session:/fixture/second.jsonl\0second".into(), registered: false, target: ConversationTarget { cwd: rows[0].target.cwd.clone(),
         session_path: Some("/fixture/second.jsonl".into()), session_id: Some("second".into()) },
         label: "new".into(), mtime: Some(2.), tokens: None });
     let diff = CatalogDiff { branches: [((0, 0), [0, 1].into())].into(), ..Default::default() };
@@ -90,7 +91,7 @@ fn thousand_single_source_pages_do_linear_adoption_work() {
 #[test]
 fn incremental_pages_retain_existing_keys_roots_and_branch_storage() {
     ADOPTION_WORK.with(|work| work.set((0, 0, 0)));
-    let mut catalog = ProjectCatalog { projects: vec![CatalogProject { cwd: MAIN.into(), name: "Project".into(),
+    let mut catalog = ProjectCatalog { standalone: Default::default(), projects: vec![CatalogProject { cwd: MAIN.into(), name: "Project".into(),
         branches: vec![branch(MAIN, "main", 1), branch(LINKED, "feature", 2)], topology_unavailable: false }] };
     let mut tree = Tree::demo();
     tree.set_project_catalog(&catalog, &Default::default());
@@ -103,6 +104,7 @@ fn incremental_pages_retain_existing_keys_roots_and_branch_storage() {
     for count in 2..=1000 {
         let index = count - 1;
         catalog.projects[0].branches[0].sessions.push(CatalogSession {
+            route: format!("session:{MAIN}/saved/{index}.jsonl\0sdk-{index}"), registered: false,
             target: ConversationTarget { cwd: MAIN.into(), session_path: Some(format!("{MAIN}/saved/{index}.jsonl")), session_id: Some(format!("sdk-{index}")) },
             label: format!("Saved {index}"), mtime: Some(index as f64), tokens: Some(index as u64),
         });
@@ -137,7 +139,9 @@ fn same_path_new_sdk_identity_retires_only_the_old_catalog_key() {
     tree.set_project_catalog(&catalog, &organizations);
     let key = row_key(&tree, "saved 5", LINKED);
     tree.select(key.clone());
-    catalog.projects[1].branches[1].sessions[5].target.session_id = Some("replacement".into());
+    let replaced = &mut catalog.projects[1].branches[1].sessions[5];
+    replaced.target.session_id = Some("replacement".into());
+    replaced.route = crate::backend_chat::session_route(replaced.target.session_path.as_deref().unwrap(), "replacement");
     assert!(tree.set_project_catalog(&catalog, &organizations));
     assert!(tree.catalog_target(&key).is_none());
     assert!(tree.selected().is_none());
@@ -149,7 +153,7 @@ fn manual_tree_order_follows_saved_roots_and_direct_children_across_refresh() {
     use crate::sidebar::tree::Siblings;
     let (mut catalog, organizations) = fixture();
     let mut tree = Tree::demo();
-    tree.set_backend_sessions(START, vec![]);
+    tree.set_backend_scope(START);
     tree.set_project_catalog(&catalog, &organizations);
     let group = |tree: &Tree, key: NodeKey| tree.rows().into_iter().find(|row|
         matches!(row, Row::Group { key: actual, .. } if *actual == key)).unwrap();
@@ -166,7 +170,7 @@ fn manual_tree_order_follows_saved_roots_and_direct_children_across_refresh() {
     saved["closed_branches"] = serde_json::json!([LINKED]);
     let mut tree = Tree::demo();
     tree.restore_layout(serde_json::from_value(saved).unwrap());
-    tree.set_backend_sessions(START, vec![]);
+    tree.set_backend_scope(START);
     tree.set_project_catalog(&catalog, &organizations);
     let rows = tree.rows();
     assert!(rows[0].same_target(&group(&tree, project(MAIN))));
@@ -175,7 +179,9 @@ fn manual_tree_order_follows_saved_roots_and_direct_children_across_refresh() {
     assert!(matches!(group(&tree, project(START)), Row::Group { expanded:false, .. }));
     let captured = Siblings::capture(&tree, &tree.row_plan("", 1.), &rows[3]).unwrap();
     assert_eq!(captured.destination(&rows[4], true), None, "nested session");
-    catalog.projects[1].branches[0].sessions[2].target.session_id = Some("replacement".into());
+    let replaced = &mut catalog.projects[1].branches[0].sessions[2];
+    replaced.target.session_id = Some("replacement".into());
+    replaced.route = crate::backend_chat::session_route(replaced.target.session_path.as_deref().unwrap(), "replacement");
     tree.set_project_catalog(&catalog, &organizations);
     assert!(!captured.current(&tree, &tree.row_plan("", 1.)));
     assert_eq!(session_count(&tree), 12);
@@ -185,7 +191,7 @@ fn manual_tree_order_follows_saved_roots_and_direct_children_across_refresh() {
 fn all_registered_projects_and_exact_worktrees_render_from_a_non_target_start() {
     let (catalog, mut organizations) = fixture();
     let mut tree = Tree::demo();
-    tree.set_backend_sessions(START, vec![]);
+    tree.set_backend_scope(START);
     tree.set_project_catalog(&catalog, &organizations);
     assert_eq!(count(&tree, "", |r| matches!(r, Row::Group { key: NodeKey::BackendProject(_), .. })), 12);
     assert_eq!(count(&tree, "", |r| matches!(r, Row::Group { key: NodeKey::BackendBranch(_), depth: 1, expanded: true, .. })), 13);
@@ -201,7 +207,7 @@ fn all_registered_projects_and_exact_worktrees_render_from_a_non_target_start() 
         assert_eq!(target.session_path, Some(format!("{cwd}/saved/0.jsonl")));
         assert_eq!(target.session_id.as_deref(), Some("sdk-0"));
         assert_eq!(label, "Shared title");
-        assert!(tree.registered_session(key).is_none() && tree.organizer_path(key).is_none());
+        assert!(!crate::sidebar::active_chat_route(&tree, key) && tree.organizer_path(key).is_none());
     }
     tree.set_filter(SessionFilter::Idle);
     assert_eq!(session_count(&tree), 0);
@@ -223,7 +229,7 @@ fn all_registered_projects_and_exact_worktrees_render_from_a_non_target_start() 
     assert_eq!(tree.selected_catalog_target("shared title").unwrap().0.cwd, LINKED);
     let project = NodeKey::BackendProject(Rc::from(MAIN));
     tree.toggle(project.clone());
-    tree.set_backend_sessions(LINKED, vec![]);
+    tree.set_backend_scope(LINKED);
     organizations.get_mut(MAIN).unwrap().revision += 1;
     organizations.get_mut(MAIN).unwrap().archived_paths.insert(format!("{MAIN}/saved/0.jsonl"));
     tree.set_project_catalog(&catalog, &organizations);
@@ -244,14 +250,14 @@ fn directory_probe_failures_keep_visible_exact_sessions_openable() {
     let (mut catalog, organizations) = fixture();
     let target = catalog.projects[1].branches[1].sessions[0].target.clone();
     let mut tree = Tree::demo();
-    tree.set_backend_sessions(START, vec![]);
+    tree.set_backend_scope(START);
     for (unavailable, topology_unavailable) in [(true, false), (false, true)] {
         catalog.projects[1].topology_unavailable = topology_unavailable;
         catalog.projects[1].branches[1].unavailable = unavailable;
         assert!(tree.set_project_catalog(&catalog, &organizations));
         let key = row_key(&tree, "shared title", LINKED);
         assert!(tree.session_activation_enabled(&key));
-        assert!(tree.registered_session(&key).is_none());
+        assert!(!crate::sidebar::active_chat_route(&tree, &key));
         tree.select(key);
         assert_eq!(tree.selected_catalog_target(""), Some((target.clone(), "Shared title".into())));
         let hint = if unavailable { "会话暂不可用" } else { "分支目录暂不可用" };
@@ -260,10 +266,51 @@ fn directory_probe_failures_keep_visible_exact_sessions_openable() {
 }
 
 #[test]
+fn switching_projects_keeps_the_saved_slot_and_owner_wide_status_filter() {
+    let (mut catalog, organizations) = fixture();
+    catalog.projects[1].branches[0].sessions[3].route = DRAFT.into();
+    let mut tree = Tree::demo();
+    tree.set_project_catalog(&catalog, &organizations);
+    let rows = &catalog.projects[1].branches[0].sessions;
+    let path = |i: usize| rows[i].target.session_path.clone().unwrap();
+    tree.set_backend_scope(MAIN);
+    assert!(tree.select_backend_route(Some(DRAFT)));
+    tree.set_running_paths(Some(Rc::new([path(3), path(7)].into())));
+    let names = |tree: &Tree| tree.rows().into_iter().filter_map(|r| match r {
+        Row::Session { name, depth, .. } => Some((name.to_string(), depth)), _ => None,
+    }).collect::<Vec<_>>();
+    let manual = names(&tree);
+    tree.set_filter(SessionFilter::Running);
+    let running = names(&tree);
+    assert_eq!(running, [("Saved 3".to_owned(), 2), ("Saved 7".to_owned(), 2)]);
+    tree.set_filter(SessionFilter::Idle);
+    assert_eq!(session_count(&tree), manual.len() - 2, "a bound UUID already has a running status");
+    tree.set_filter(SessionFilter::All);
+    tree.set_sort(SessionSort::RunningFirst);
+    let sorted = names(&tree);
+    assert_eq!(&sorted[1..3], running);
+    tree.set_filter(SessionFilter::Running);
+    tree.set_backend_scope(START);
+    assert_eq!(names(&tree), running);
+    tree.set_filter(SessionFilter::All);
+    assert_eq!(names(&tree), sorted);
+    tree.set_sort(SessionSort::Manual);
+    tree.set_filter(SessionFilter::Running);
+    tree.set_running_paths(Some(Rc::new([path(7)].into())));
+    assert_eq!(names(&tree), running[1..]);
+    tree.set_filter(SessionFilter::Idle);
+    assert_eq!(session_count(&tree), manual.len() - 1);
+    tree.set_filter(SessionFilter::All);
+    assert_eq!(names(&tree), manual);
+    tree.set_sort(SessionSort::RunningFirst);
+    assert_eq!(names(&tree)[1].0, "Saved 7");
+}
+
+#[test]
 fn catalog_open_keeps_the_clicked_rows_original_slot_before_active_list_ack() {
     let (catalog, organizations) = fixture();
     let mut tree = Tree::demo();
-    tree.set_backend_sessions(START, vec![]);
+    tree.set_backend_scope(START);
     tree.set_project_catalog(&catalog, &organizations);
     let key = row_key(&tree, "saved 5", LINKED);
     let SessionKey::Backend { route, .. } = &key else { panic!("catalog route"); };
@@ -273,47 +320,47 @@ fn catalog_open_keeps_the_clicked_rows_original_slot_before_active_list_ack() {
     }).collect::<Vec<_>>();
     let before = snapshot(&tree);
     tree.select(key.clone());
-    // Same accepted target now also has an editor route, but its scoped
-    // metadata GET has yet to arrive. That overlay adds no geometry.
-    tree.set_backend_sessions(LINKED, vec![(route.to_string(), "Saved 5".into())]);
+    let plan = tree.row_plan("", 1.);
+    tree.set_backend_scope(LINKED);
     tree.select_backend_route(Some(route.as_ref()));
     assert_eq!(snapshot(&tree), before);
     assert_eq!(tree.selected(), Some(&key));
-    let rows = catalog.projects[1].branches[1].sessions.iter().map(|row| (
-        format!("session:{}\0{}", row.target.session_path.as_deref().unwrap(), row.target.session_id.as_deref().unwrap()),
-        row.label.clone(),
-    )).collect();
-    tree.set_backend_sessions(LINKED, rows);
-    assert!(tree.set_backend_sessions_listed(LINKED, true));
-    assert_eq!(snapshot(&tree), before);
+    assert!(Rc::ptr_eq(&plan, &tree.row_plan("", 1.)));
+    assert!(!tree.set_project_catalog(&catalog, &organizations));
+    assert!(Rc::ptr_eq(&plan, &tree.row_plan("", 1.)));
 }
 
 #[test]
-fn only_positive_active_list_replaces_directory_and_drafts_stay_local() {
-    let (catalog, organizations) = fixture();
+fn indexed_removal_and_rename_survive_scope_changes_and_drafts_stay_local() {
+    let (mut catalog, organizations) = fixture();
     let mut tree = Tree::demo();
     tree.set_project_catalog(&catalog, &organizations);
-    tree.set_backend_sessions(MAIN, vec![]);
+    tree.set_backend_scope(MAIN);
     tree.merge_backend_local_drafts(&[DRAFT.into()]);
     assert_eq!(session_count(&tree), 20);
     assert!(tree.select_backend_route(Some(DRAFT)));
     assert_eq!(tree.selected_catalog_target(""), None);
-    assert!(!tree.set_backend_sessions_listed(LINKED, true));
-    assert_eq!(session_count(&tree), 20);
     let key = row_key(&tree, "shared title", MAIN);
-    let SessionKey::Backend { route, .. } = &key else { panic!("catalog route"); };
-    tree.set_backend_sessions(MAIN, vec![(route.to_string(), "New active title".into())]);
-    assert_eq!(session_count(&tree), 20);
-    assert!(tree.set_backend_sessions_listed(MAIN, true));
-    assert_eq!(session_count(&tree), 9); // One newer row, seven linked, one draft.
-    tree.select(key);
+    let rows = &mut catalog.projects[1].branches[0].sessions;
+    rows.truncate(1);
+    rows[0].label = "New active title".into();
+    tree.set_project_catalog(&catalog, &organizations);
+    assert_eq!(session_count(&tree), 9);
+    tree.select(key.clone());
     assert_eq!(tree.selected_catalog_target("").unwrap().1, "New active title");
-    tree.set_backend_sessions(MAIN, vec![]);
+    assert_eq!(tree.recent()[0].name.as_ref(), "New active title");
+    tree.set_backend_scope(LINKED);
     assert_eq!(session_count(&tree), 8);
-    assert!(tree.selected().is_none());
+    assert_eq!(count(&tree, "new active", |row| matches!(row, Row::Session {..})), 1);
+    tree.set_backend_scope(MAIN);
+    tree.select(key);
+    catalog.projects[1].branches[0].sessions.clear();
+    tree.set_project_catalog(&catalog, &organizations);
+    assert_eq!(session_count(&tree), 7);
+    assert!(tree.selected().is_none() && tree.recent().is_empty());
     tree.set_backend_sessions(OUTSIDE, vec![("legacy".into(), "Isolated".into())]);
     assert_eq!(count(&tree, "", |r| matches!(r, Row::Group { key: NodeKey::BackendProject(_), .. })), 13);
-    assert_eq!(session_count(&tree), 20);
+    assert_eq!(session_count(&tree), 8);
     tree.select_backend_route(Some("legacy"));
     assert_eq!(tree.selected_catalog_target(""), None);
 }

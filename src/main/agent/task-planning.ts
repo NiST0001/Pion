@@ -4,18 +4,19 @@ import { Type as SchemaType } from 'typebox'
 import { randomUUID as createTaskUUID } from 'node:crypto'
 import type { ExtensionAPI, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import { TASK_STATUSES } from '../../shared/types'
+import { TASK_TOOL_NAMES } from '../../shared/task-history'
 
 /** Compiled, application-owned factory; publish is never exposed on ExtensionAPI. */
 type TaskEdit = import('../../shared/desktop-protocol/native-p4-tasks').TaskEdit
 export type TaskEditor = (change: TaskEdit, manager: unknown) => Promise<string>
 export function createNativeTaskFactory(publish: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>,
   bind?: (edit: TaskEditor) => void): ExtensionFactory {
-  return pi => ownedNativeTaskFactory(pi, { Type: SchemaType, randomUUID: createTaskUUID, statuses: TASK_STATUSES }, publish, bind)
+  return pi => ownedNativeTaskFactory(pi, { Type: SchemaType, randomUUID: createTaskUUID, statuses: TASK_STATUSES, names: TASK_TOOL_NAMES }, publish, bind)
 }
 
 /**
- * Materialize Pion's native, session-persistent task tool as an explicit CLI
- * extension. It is bundled by Pion and does not depend on rpiv-todo or any
+ * Materialize Oneiron's native, session-persistent task tool as an explicit CLI
+ * extension. It is bundled by Oneiron and does not depend on rpiv-todo or any
  * package in the user's Pi settings.
  */
 export async function ensureNativeTaskExtension(userData: string): Promise<string> {
@@ -40,31 +41,33 @@ export async function ensureNativeTaskExtension(userData: string): Promise<strin
 
 /** Exported for source-level regression tests without loading Electron. */
 export function nativeTaskExtensionSource(): string {
-  return `import { Type } from "typebox";\nimport { randomUUID } from "node:crypto";\nexport default function (pi) { return (${ownedNativeTaskFactory.toString()})(pi, { Type, randomUUID, statuses: ${JSON.stringify(TASK_STATUSES)} }); }\n`
+  return `import { Type } from "typebox";\nimport { randomUUID } from "node:crypto";\nexport default function (pi) { return (${ownedNativeTaskFactory.toString()})(pi, { Type, randomUUID, statuses: ${JSON.stringify(TASK_STATUSES)}, names: ${JSON.stringify(TASK_TOOL_NAMES)} }); }\n`
 }
 
-function ownedNativeTaskFactory(pi: ExtensionAPI, dependencies: { Type: typeof SchemaType; randomUUID: typeof createTaskUUID; statuses: typeof TASK_STATUSES }, publish?: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>, bind?: (edit: TaskEditor) => void) {
+function ownedNativeTaskFactory(pi: ExtensionAPI, dependencies: { Type: typeof SchemaType; randomUUID: typeof createTaskUUID; statuses: typeof TASK_STATUSES; names: typeof TASK_TOOL_NAMES }, publish?: (tasks: unknown, manager: unknown, entry?: unknown) => Promise<void>, bind?: (edit: TaskEditor) => void) {
 const { Type, randomUUID, statuses: STATUSES } = dependencies
-const TOOL_NAME = "pion_task";
+const [TOOL_NAME] = dependencies.names;
+const historyTools = [...dependencies.names, "todo"];
 const ACTIONS = ["clear", "create", "update", "delete", "list", "get", "create_many", "update_many", "advance"] as const;
 const POLICY = [
   "## Oneiron tasks",
-  "- Use only pion_task for tracked work. Track complex investigations and multi-part changes. Answer questions, proposals and simple edits directly; a request for a plan alone is not approval to execute.",
-  "- Write in the user's language. Split by independently verifiable outcomes of comparable scope, not tool calls or generic phases. Merge small steps; add, split or revise work as discoveries change the plan.",
+  "- Use only " + TOOL_NAME + " for tracked work. Track complex investigations and multi-part changes. Answer questions, proposals and simple edits directly; a request for a plan alone is not approval to execute.",
+  "- Write in the user's language. Split by independently verifiable outcomes of comparable scope, not tool calls or generic phases. Merge small steps and revise as needed.",
+  "- Keep titles stable: verb + deliverable. The panel shows IDs, status and dependencies. Use status and blockedBy; omit checkboxes, progress labels and dependency lists from the text.",
   "- Continue the same goal across messages. Check list/get if unsure; preserve IDs, progress and dependencies. Side questions leave work paused. Use clear only for a deliberate replacement or requested reset; explain unfinished work first and ask when intent is ambiguous.",
   "- Keep exactly one task in_progress while working. Check dependencies before starting; update activeForm at meaningful milestones. Complete only verified outcomes.",
-  "- Set blocked for unmet prerequisites or waiting for user input, give a reason, then pursue independent work. Use cancelled for dropped scope. Never infer permission or force completion to end a reply.",
+  "- Use blocked for technical obstacles, waiting for a user decision or input, and cancelled for dropped scope. Explain why in reason; continue independent work. Never infer permission or force completion to end a reply.",
   "- Register remaining work before closing the last item. After completion or cancellation, create starts a new plan; for same-goal follow-ups first update an existing task back to pending/in_progress, then append."
 ].join("\n");
 
 const fields = {
   id: Type.Optional(Type.Number({ description: "Task ID for update, delete or get" })),
-  subject: Type.Optional(Type.String({ description: "Required on create: short, stable verb + deliverable" })),
+  subject: Type.Optional(Type.String({ description: "Required on create: verb + deliverable only; no IDs, status or checklist markers" })),
   description: Type.Optional(Type.String({ description: "Acceptance criteria or relevant outcome; avoid repeating the title" })),
-  activeForm: Type.Optional(Type.String({ description: "Specific action underway, shown live on the card" })),
+  activeForm: Type.Optional(Type.String({ description: "Current action, without a status prefix or repeated title" })),
   status: Type.Optional(Type.Enum([...STATUSES], { type: "string" })),
   reason: Type.Optional(Type.String({ description: "Blocker, required user decision or cancellation reason" })),
-  blockedBy: Type.Optional(Type.Array(Type.Number(), { description: "Prerequisite task IDs in this plan" })),
+  blockedBy: Type.Optional(Type.Array(Type.Number(), { description: "Prerequisite IDs; the panel shows each status automatically" })),
   addBlockedBy: Type.Optional(Type.Array(Type.Number())),
   removeBlockedBy: Type.Optional(Type.Array(Type.Number())),
 };
@@ -107,7 +110,7 @@ function authorityCurrent(manager: any) {
   return index >= 0 && !branch.some((entry: any, i: number) => i > index && (
       (entry.type === "custom" && entry.customType === "pion-task-state")
       || (entry.type === "message" && entry.message?.role === "toolResult"
-        && [TOOL_NAME, "todo"].includes(entry.message.toolName))));
+        && historyTools.includes(entry.message.toolName))));
 }
 
 // Projection is observational. Always await its actual settlement, while an
@@ -185,9 +188,9 @@ async function restore(ctx: any) {
       nativePlan = true;
     } else if (entry.type === "message") {
       const message = entry.message;
-      if (message.role !== "toolResult" || ![TOOL_NAME, "todo"].includes(message.toolName) || message.isError) continue;
+      if (message.role !== "toolResult" || !historyTools.includes(message.toolName) || message.isError) continue;
       details = message.details;
-      nativePlan = message.toolName === TOOL_NAME;
+      nativePlan = message.toolName !== "todo";
     }
     const restored = restoredSnapshot(details, nativePlan);
     if (!restored) continue;
@@ -199,9 +202,9 @@ async function restore(ctx: any) {
 }
 
 function requireId(id: number | undefined, action: string, rows: Task[] | Map<Task["id"], Task> = tasks) {
-  if (id === undefined || !Number.isFinite(id)) throw new Error("pion_task requires a numeric id for " + action);
+  if (id === undefined || !Number.isFinite(id)) throw new Error(TOOL_NAME + " requires a numeric id for " + action);
   const task = Array.isArray(rows) ? rows.find(candidate => candidate.id === id) : rows.get(id);
-  if (!task) throw new Error("pion_task #" + id + " was not found");
+  if (!task) throw new Error(TOOL_NAME + " #" + id + " was not found");
   return task;
 }
 
@@ -261,7 +264,7 @@ function formatTasks(list: Task[]) {
     execute: (_toolCallId, params, _signal, _onUpdate, ctx) => execute(params, ctx),
   });
 
-  // Keep UI edits on the same branch, ID allocator and append path as pion_task.
+  // Keep UI edits on the same branch, ID allocator and append path as oneiron_task.
   bind?.(async (change, sessionManager) => {
     if (!pi.getActiveTools().includes(TOOL_NAME)) throw new Error("Task planning inactive");
     const ctx = { sessionManager };
@@ -276,7 +279,7 @@ function formatTasks(list: Task[]) {
       if (task.status === "deleted") throw new Error("Task removed");
       if (change.action === "start") {
         return "请开始执行任务 #" + task.id + "：" + task.subject
-          + (task.description ? "\n" + task.description : "") + "\n请用 pion_task 同步进度。";
+          + (task.description ? "\n" + task.description : "") + "\n请用 " + TOOL_NAME + " 同步进度。";
       }
       const patch = change.action === "complete" || change.action === "reopen"
         ? { action: "update" as const, id: task.id as number, status: change.action === "complete" ? "completed" as const : "pending" as const }
@@ -386,13 +389,13 @@ function formatTasks(list: Task[]) {
           : requireId(patch.id, action, rows);
         applyFields(task, patch);
         if (creating) {
-          if (!task.subject) throw new Error("pion_task create requires subject");
+          if (!task.subject) throw new Error(TOOL_NAME + " create requires subject");
           draft.push(task);
         }
         changed.set(task.id, task);
       }
       const active = draft.filter(task => task.status === "in_progress");
-      if (active.length > 1) throw new Error("pion_task #" + active[0].id + " is already in_progress; complete or pause it first");
+      if (active.length > 1) throw new Error(TOOL_NAME + " #" + active[0].id + " is already in_progress; complete or pause it first");
       tasks = draft;
       nextId = next;
       if (planStart) planId = randomUUID();
@@ -418,8 +421,8 @@ function formatTasks(list: Task[]) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
-    // Pion's plan extension is loaded before this extension. Do not re-add
-    // pion_task after plan mode has reduced the active tools to read-only ones.
+    // Oneiron's plan extension is loaded before this extension. Do not re-add
+    // oneiron_task after plan mode has reduced the active tools to read-only ones.
     if (!planModeEnabled(ctx)) ensureToolActive();
     await restore(ctx);
   });

@@ -6,6 +6,28 @@ use std::{collections::VecDeque, io::{self, Read}, os::fd::{AsRawFd, RawFd}, pat
 use crate::video_clock::VideoClock;
 
 pub struct VideoConfig { pub path: PathBuf, pub ffmpeg_path: PathBuf, pub ffprobe_path: PathBuf }
+#[cfg(feature = "creation")]
+#[derive(Clone, serde::Deserialize)]
+pub(crate) struct CompositeInput {
+    pub sources: Vec<PathBuf>,
+    #[serde(default)]
+    pub decoders: Vec<Option<String>>,
+    pub graph: String,
+}
+#[cfg(feature = "creation")]
+impl CompositeInput {
+    pub(crate) fn command(&self, ffmpeg: &Path, tail: &str) -> Command {
+        let mut command = ffmpeg_command(ffmpeg);
+        command.args(["-filter_complex_threads", "1"]);
+        for (index, source) in self.sources.iter().enumerate() {
+            command.args(["-threads", "1", "-protocol_whitelist", "file"]);
+            if let Some(Some(decoder)) = self.decoders.get(index) { command.args(["-c:v", decoder]); }
+            file_input(&mut command, source);
+        }
+        command.arg("-filter_complex").arg(format!("{}{tail}[out]", self.graph)).args(["-map", "[out]"]);
+        command
+    }
+}
 pub struct VideoFrame {
     pub source: u64, pub sequence: u64, pub pts_seconds: f64,
     pub width: u32, pub height: u32, pub rgba: Vec<u8>,
@@ -26,12 +48,32 @@ pub struct VideoSource {
 }
 impl VideoSource {
     pub fn start(config: VideoConfig) -> Result<Self, String> {
+        Self::start_inner(config, 0.)
+    }
+    #[cfg(feature = "creation")]
+    pub(crate) fn start_monitor(config: VideoConfig, seek_seconds: f64) -> Result<Self, String> {
+        Self::start_inner(config, seek_seconds)
+    }
+    #[cfg(feature = "creation")]
+    pub(crate) fn start_composite(ffmpeg: PathBuf, input: CompositeInput, width: u32, height: u32, first: i64) -> Result<Self, String> {
+        let info = VideoInfo { width, height };
+        info.frame_bytes()?;
+        Self::start_worker(move |source, state, tx| {
+            // Trim after compositing so showinfo retains the sequence's absolute PTS.
+            let command = input.command(&ffmpeg, &format!(",trim=start_frame={first},showinfo"));
+            decode_rgba(command, state, source, info, tx)
+        })
+    }
+    fn start_inner(config: VideoConfig, seek_seconds: f64) -> Result<Self, String> {
         for path in [&config.path, &config.ffmpeg_path, &config.ffprobe_path] {
             if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) { return Err("video requires explicit absolute file/helper paths".into()); }
         }
         if !std::fs::metadata(&config.path).map_err(|e| format!("video source unavailable: {e}"))?.is_file() {
             return Err("video source must be a local regular file".into());
         }
+        Self::start_worker(move |source, state, tx| run_worker(&config, source, state, tx, seek_seconds))
+    }
+    fn start_worker(run: impl FnOnce(u64, &Shared, SyncSender<VideoFrame>) -> Result<(), String> + Send + 'static) -> Result<Self, String> {
         static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);
         let source = NEXT_SOURCE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| "video source identity exhausted")?;
@@ -40,7 +82,7 @@ impl VideoSource {
         let (tx, frames) = mpsc::sync_channel(1);
         let state = shared.clone();
         let worker = thread::Builder::new().name("pion-video-decode".into()).spawn(move || {
-            let result = run_worker(&config, source, &state, tx);
+            let result = run(source, &state, tx);
             if let Err(error) = result { if let Ok(mut slot) = state.error.lock() { *slot = Some(error); } }
             let closed = state.process.lock().is_ok_and(|slot| slot.is_none());
             state.closed.store(closed, Ordering::Release);
@@ -120,15 +162,21 @@ fn probe_info(bytes: &[u8]) -> Result<VideoInfo, String> {
     }
     Ok(info)
 }
-fn command(exe: &Path, source: &Path) -> Command {
+fn helper_command(exe: &Path) -> Command {
     let mut c = Command::new(exe);
     c.env_clear().env("LANG", "C").env("LC_ALL", "C")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    c.args(["-protocol_whitelist", "file,pipe", "-format_whitelist", "mov,matroska,avi"]);
+    c
+}
+fn ffmpeg_command(exe: &Path) -> Command {
+    let mut c = helper_command(exe);
+    c.args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"]);
+    c
+}
+fn file_input(command: &mut Command, source: &Path) {
     // A file URL prevents a path from being interpreted as a protocol or command.
     let mut file_url = std::ffi::OsString::from("file:"); file_url.push(source);
-    c.arg("-i").arg(file_url);
-    c
+    command.arg("-i").arg(file_url);
 }
 fn spawn_process(state: &Shared, mut command: Command) -> Result<(), String> {
     let mut slot = state.process.lock().map_err(|_| "video process owner poisoned")?;
@@ -144,7 +192,7 @@ fn spawn_process(state: &Shared, mut command: Command) -> Result<(), String> {
     nonblocking(out.as_raw_fd())?; nonblocking(err.as_raw_fd())?;
     Ok(())
 }
-fn nonblocking(fd: RawFd) -> Result<(), String> {
+pub(crate) fn nonblocking(fd: RawFd) -> Result<(), String> {
     // Owned pipe descriptors stay alive in the process slot throughout these calls.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
@@ -152,7 +200,7 @@ fn nonblocking(fd: RawFd) -> Result<(), String> {
     }
     Ok(())
 }
-fn read_pipe(reader: &mut impl Read, bytes: &mut [u8]) -> Result<Option<usize>, String> {
+pub(crate) fn read_pipe(reader: &mut impl Read, bytes: &mut [u8]) -> Result<Option<usize>, String> {
     match reader.read(bytes) {
         Ok(count) => Ok(Some(count)),
         Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => Ok(None),
@@ -318,24 +366,30 @@ fn decode(state: &Shared, source: u64, info: VideoInfo, tx: SyncSender<VideoFram
     if !status.success() || produced == 0 { return Err("video decoder failed or produced no complete frames".into()); }
     Ok(())
 }
-fn run_worker(config: &VideoConfig, source: u64, state: &Shared, tx: SyncSender<VideoFrame>) -> Result<(), String> {
-    let mut probe_command = command(&config.ffprobe_path, &config.path);
+fn run_worker(config: &VideoConfig, source: u64, state: &Shared, tx: SyncSender<VideoFrame>, _seek_seconds: f64) -> Result<(), String> {
+    let mut probe_command = helper_command(&config.ffprobe_path);
+    probe_command.args(["-protocol_whitelist", "file,pipe", "-format_whitelist", "mov,matroska,avi"]);
+    file_input(&mut probe_command, &config.path);
     probe_command.args(["-v", "error", "-select_streams", "v:0", "-show_entries",
         "stream=width,height,color_primaries,color_transfer,color_space:stream_side_data=rotation", "-of", "json"]);
     spawn_process(state, probe_command)?;
     let metadata = probe(state)?;
     if state.stop.load(Ordering::Acquire) { return Ok(()); }
     let info = probe_info(&metadata)?;
-    let mut decode_command = Command::new(&config.ffmpeg_path);
-    decode_command.env_clear().env("LANG", "C").env("LC_ALL", "C")
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
-        .args(["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-threads", "1", "-filter_threads", "1",
-            "-protocol_whitelist", "file,pipe", "-format_whitelist", "mov,matroska,avi", "-noautorotate", "-copyts", "-i"]);
-    let mut file_url = std::ffi::OsString::from("file:"); file_url.push(&config.path); decode_command.arg(file_url);
+    let mut decode_command = ffmpeg_command(&config.ffmpeg_path);
+    decode_command.args(["-threads", "1", "-filter_threads", "1", "-protocol_whitelist", "file,pipe",
+        "-format_whitelist", "mov,matroska,avi", "-noautorotate", "-copyts"]);
+    // Input-side accurate seek preserves the proxy's absolute sequence PTS with -copyts.
+    #[cfg(feature = "creation")]
+    if _seek_seconds > 0. { decode_command.arg("-ss").arg(format!("{_seek_seconds:.6}")); }
+    file_input(&mut decode_command, &config.path);
     decode_command.args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf",
-        "colorspace=all=bt709:trc=iec61966-2-1:format=yuv444p,format=rgba,showinfo",
-        "-fps_mode", "passthrough", "-c:v", "rawvideo", "-threads:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
-    spawn_process(state, decode_command)?;
+        "colorspace=all=bt709:trc=iec61966-2-1:format=yuv444p,format=rgba,showinfo"]);
+    decode_rgba(decode_command, state, source, info, tx)
+}
+fn decode_rgba(mut command: Command, state: &Shared, source: u64, info: VideoInfo, tx: SyncSender<VideoFrame>) -> Result<(), String> {
+    command.args(["-fps_mode", "passthrough", "-c:v", "rawvideo", "-threads:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]);
+    spawn_process(state, command)?;
     decode(state, source, info, tx)
 }
 
@@ -346,6 +400,39 @@ mod tests {
     fn frame_layout_uses_real_byte_capacity() {
         assert_eq!(VideoInfo { width: 9000, height: 2000 }.frame_bytes().unwrap(), 72_000_000);
         assert!(VideoInfo { width: u32::MAX, height: u32::MAX }.frame_bytes().is_err());
+    }
+
+    #[cfg(feature = "creation")]
+    #[test]
+    #[ignore = "requires local /usr/bin/ffmpeg; uses synthetic colors only"]
+    fn creation_monitor_local_composite_preserves_pts_pixels_and_close() {
+        use std::time::Instant;
+        let input = CompositeInput {
+            sources: vec![], decoders: vec![],
+            graph: "color=red:s=16x8:r=4:d=1[base];color=blue:s=8x8:r=4:d=1[patch];\
+                [base][patch]overlay=enable='gte(t,0.5)',setpts=N,format=rgba".into(),
+        };
+        let mut source = VideoSource::start_composite("/usr/bin/ffmpeg".into(), input, 16, 8, 1).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut count = 0;
+        while source.needs_tick(true) {
+            assert!(Instant::now() < deadline, "awaiting composite frame {count} or EOF");
+            if let Some(frame) = source.poll_frame(Duration::from_millis(count * 250), true).unwrap() {
+                assert_eq!(frame.sequence, count);
+                assert_eq!(frame.pts_seconds, (count + 1) as f64 / 4.);
+                assert_eq!(frame.rgba.len(), 16 * 8 * 4);
+                let left = &frame.rgba[..4];
+                let right = &frame.rgba[12 * 4..13 * 4];
+                assert!(right[0] > 240 && right[2] < 15);
+                if count == 0 { assert_eq!(left, right); }
+                else { assert!(left[2] > 240 && left[0] < 15); }
+                count += 1;
+            } else { thread::sleep(Duration::from_millis(2)); }
+        }
+        source.finish_blocking().unwrap();
+        assert_eq!(source.error(), None);
+        assert_eq!(count, 3);
+        assert!(source.shared.process.lock().unwrap().is_none());
     }
 
     #[test]

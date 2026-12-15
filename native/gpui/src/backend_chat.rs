@@ -40,6 +40,7 @@ mod display_recovery;
 mod draft_start;
 mod catalog_navigation;
 mod session_rows;
+pub(crate) use session_rows::session_route;
 use session_rows::*;
 pub(crate) use catalog_navigation::CatalogOpen;
 use status::RuntimeStatus;
@@ -49,16 +50,7 @@ use tool_images::ToolImages;
 use crate::agent_wire::SAFE_INTEGER;
 const STATE_READ_FAILED: &str = "session state read failed";
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SessionRow {
-    /// Stable UI/draft key; can be a parent-owned `local-draft:*` after allocation.
-    pub route: String,
-    pub label: String,
-    pub target: ConversationTarget,
-    registered: bool,
-    mtime: Option<f64>,
-    total_tokens: Option<u64>,
-}
+use crate::project_catalog::{CatalogReader, CatalogSession as SessionRow};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Selection {
@@ -272,13 +264,10 @@ pub struct BackendChat {
     selected: Option<Selection>,
     hold_host_selection: bool,
     deferred_host_selection: bool,
-    rows: Vec<SessionRow>,
-    rows_by_path: std::cell::OnceCell<Vec<usize>>,
-    // Exact catalog route receipts; running/token-only updates do not change them.
-    route_catalog_revision: u64,
+    pub(crate) catalog: CatalogReader,
     listed: bool,
     list_failed: bool,
-    list_revision: Option<u64>,
+    list_revisions: BTreeMap<String, u64>,
     running_paths: Option<std::rc::Rc<BTreeSet<String>>>,
     drafts: BTreeMap<String, ConversationTarget>,
     draft_modes: BTreeMap<String, ConversationMode>,
@@ -341,8 +330,8 @@ impl BackendChat {
             tickets: Rc::new(Cell::new(0)), epoch, cwd, interactive,
             active: true, startup_project: false, explicit_open: None, catalog_open: None, catalog_only: None,
             closing: false, visibility: 0, revision: 0, selected: None,
-            hold_host_selection: false, deferred_host_selection: false, route_catalog_revision: 0,
-            rows: Vec::new(), rows_by_path: Default::default(), listed: false, list_failed: false, list_revision: None,
+            hold_host_selection: false, deferred_host_selection: false, catalog: CatalogReader::default(),
+            listed: false, list_failed: false, list_revisions: BTreeMap::new(),
             running_paths: None, drafts: BTreeMap::new(),
             draft_modes: BTreeMap::new(), draft_starts: BTreeMap::new(), undiscovered: BTreeSet::new(), history: BTreeMap::new(), read_ahead: None, history_executor: None, history_async_executor: None, history_work: BTreeMap::new(), live_history_work: None, tool_images: ToolImages::default(), outputs: Default::default(),
             pending: BTreeMap::new(), history_roots: BTreeMap::new(),
@@ -364,36 +353,32 @@ impl BackendChat {
     pub fn selection(&self) -> Option<&Selection> { self.selected.as_ref() }
     pub fn route(&self) -> Option<&str> { self.selection().map(|s| s.route.as_str()) }
     pub fn session_path(&self) -> Option<&str> { self.selection()?.target.session_path.as_deref() }
-    #[cfg(test)]
-    fn rows(&self) -> &[SessionRow] { &self.rows }
-    /// Local draft rows stay in the sidebar under their original key.
-    pub fn sidebar_rows(&self) -> impl Iterator<Item = (&str, &str)> {
-        // Allocated drafts keep their UUID routes, including after discovery.
-        self.rows.iter().filter(|row| row.target.cwd == self.cwd || self.route() == Some(row.route.as_str()))
-            .map(|row| (row.route.as_str(), row.label.as_str()))
+    fn rows(&self) -> &[SessionRow] { self.catalog.rows(&self.cwd) }
+
+    pub(crate) fn pending_row(&self, cwd: &str, path: &str) -> Option<&SessionRow> {
+        self.catalog.by_path(cwd, path)
     }
+
+    /// A foreign request can be opened without switching the workspace.
+    /// This transient link is not a saved session of the current worktree.
+    pub(crate) fn pending_alias(&self) -> Option<&Selection> {
+        self.selection().filter(|s| s.route.starts_with("pending:"))
+    }
+
     pub(crate) fn sidebar_running(&self) -> Option<std::rc::Rc<BTreeSet<String>>> {
         self.running_paths.clone().filter(|_| self.ready())
     }
 
-    pub(crate) fn sidebar_session_facts(&self) -> impl Iterator<Item = (&str, Option<bool>, Option<f64>, Option<u64>)> {
-        let running = self.running_paths.as_ref().filter(|_| self.ready());
-        self.rows.iter().filter(move |row| self.listed && row.registered && row.target.cwd == self.cwd)
-            .map(move |row| (row.route.as_str(), running.zip(row.target.session_path.as_ref())
-                .map(|(paths, path)| paths.contains(path)), row.mtime, row.total_tokens))
+    pub(crate) fn registered_session_route(&self, target: &ConversationTarget) -> Option<&str> {
+        if !self.listed || target.cwd != self.cwd { return None; }
+        self.catalog.session(target).filter(|row| row.registered).map(|row| row.route.as_str())
     }
 
+    #[cfg(test)]
     pub(crate) fn registered_session_targets(&self) -> impl Iterator<Item = (&str, &ConversationTarget)> {
-        self.rows.iter().filter(|row| self.listed && row.registered && row.target.cwd == self.cwd
+        self.rows().iter().filter(|row| self.listed && row.registered
             && row.target.history_target().is_some())
             .map(|row| (row.route.as_str(), &row.target))
-    }
-
-    // A first Send promotes the original UUID route before the server list
-    // re-registers it. Only its real saved target may supply a menu then.
-    pub(crate) fn allocated_local_draft_targets(&self) -> impl Iterator<Item = (&str, &ConversationTarget)> {
-        self.drafts.iter().filter(|(_, target)| target.cwd == self.cwd && target.history_target().is_some())
-            .map(|(route, target)| (route.as_str(), target))
     }
 
     pub(crate) fn row_history_available(&self) -> bool {
@@ -403,25 +388,22 @@ impl BackendChat {
 
     pub(crate) fn row_history_source(&self, cwd: &str, route: &str) -> Option<(&ConversationTarget, &str)> {
         if cwd != self.cwd || !self.row_history_available() { return None; }
-        let mut rows = self.rows.iter().filter(|row| row.route == route && row.target.cwd == cwd && row.registered);
+        let mut rows = self.rows().iter().filter(|row| row.route == route && row.registered);
         let row = rows.next()?;
         (rows.next().is_none() && row.target.history_target().is_some()).then_some((&row.target, row.label.as_str()))
     }
 
     pub(crate) fn row_history_current(&self, target: &ConversationTarget) -> bool {
-        self.row_history_available() && target.cwd == self.cwd
-            && self.rows.iter().any(|row| row.registered && row.target == *target)
+        self.row_history_available() && self.registered_session_route(target).is_some()
     }
-
-    pub(crate) fn route_catalog_revision(&self) -> u64 { self.route_catalog_revision }
 
     /// Exact route receipts, including allocated drafts that keep their original key.
     pub(crate) fn pending_routes(&self) -> impl Iterator<Item = (&str, &str, &str, &str)> {
-        self.rows.iter().filter_map(|row| Some((row.target.cwd.as_str(), row.target.session_path.as_deref()?,
+        self.rows().iter().filter_map(|row| Some((row.target.cwd.as_str(), row.target.session_path.as_deref()?,
             row.route.as_str(), row.label.as_str())))
     }
 
-    pub(crate) fn unread_history_ticket(&mut self, after: u64) -> Result<u64, &'static str> {
+    pub(crate) fn unread_history_ticket(&mut self, after: u64) -> Result<Option<u64>, &'static str> {
         if let Some(root) = self.pending.iter().filter(|(_, p)| p.method == Method::HistoryPage
             && self.history_current(p) && !p.history_retired).find_map(|(wire, _)| {
                 let root = self.history_roots.get(wire).copied().unwrap_or(*wire);
@@ -431,9 +413,14 @@ impl BackendChat {
             .or_else(|| self.history_work.values().find_map(|work| (work.root > after
                 && self.history_current(&work.pending) && !work.pending.history_retired
                 && work.pending.method == Method::HistoryPage).then_some(work.root))) {
-            return Ok(root);
+            return Ok(Some(root));
         }
-        self.request_history(HistoryAction::Latest, None, false)
+        // Warm selections bind their unread prefix to the measured refresh.
+        // Starting Latest here would discard a manual reading window.
+        if self.history().is_some_and(|h| h.loaded() && !h.is_complete_mode() && h.needs_source_refresh()) {
+            return Ok(None);
+        }
+        self.request_history(HistoryAction::Latest, None, false).map(Some)
     }
 
     pub(crate) fn select_pending_target(&mut self, cwd: &str, path: &str, value: &Value) -> Result<(), &'static str> {
@@ -449,18 +436,17 @@ impl BackendChat {
         if !self.available() { return Err("workspace inactive"); }
         let target = ConversationTarget { cwd: cwd.into(), session_path: Some(path.into()), session_id: Some(id.into()) };
         if !target.valid() || !Path::new(path).is_absolute() { return Err("invalid pending target identity"); }
-        if let Some(row) = self.rows.iter().find(|row| row.target == target) {
-            let route = row.route.clone();
-            return self.activate(Some((route, target)));
-        }
-        // The scoped receipt contributes just one row, not B's entire catalog.
-        // Foreign rows are read-only and never register mutation authority.
-        let route = if cwd == self.cwd { session_route(path, id) } else { format!("{prefix}:{cwd}\0{path}\0{id}") };
-        if cwd == self.cwd { self.undiscovered.insert(route.clone()); }
-        self.rows.retain(|row| row.target.cwd == self.cwd && row.route != route);
-        let label = if cwd == self.cwd { label.into() } else { format!("只读 · {cwd}") };
-        self.rows.push(SessionRow { route: route.clone(), label, target: target.clone(), registered: false, mtime: None, total_tokens: None });
-        self.routes_changed();
+        let route = if cwd != self.cwd {
+            format!("{prefix}:{cwd}\0{path}\0{id}")
+        } else if let Some(row) = self.catalog.session(&target) {
+            row.route.clone()
+        } else {
+            let route = session_route(path, id);
+            self.undiscovered.insert(route.clone());
+            self.catalog.put_session(SessionRow { route: route.clone(), label: label.into(), target: target.clone(),
+                registered: false, mtime: None, tokens: None });
+            route
+        };
         self.activate(Some((route, target)))
     }
     pub fn listed(&self) -> bool { self.listed }
@@ -518,6 +504,11 @@ impl BackendChat {
     pub fn queue_lines(&self) -> Option<Vec<String>> {
         if !self.selected_on_host() { return None; }
         self.queue.lines(self.session_path()?, self.queue_backend()?).map(|lines| lines.to_vec())
+    }
+    /// The visible slot belongs to the local row, even while its actions are paused.
+    pub fn queue_row_is_local(&self, index: usize) -> bool {
+        self.session_path().zip(self.queue_backend())
+            .is_some_and(|(path, backend)| self.queue.row_identity(path, backend, index).is_some())
     }
     pub(crate) fn slash_mode_backend(&self) -> Option<(&str, u64)> {
         if !self.selected_on_host() { return None; }
@@ -662,12 +653,14 @@ impl BackendChat {
         if !target.valid() { return None; }
         let path = target.session_path.as_ref()?;
         let id = target.session_id.as_ref()?;
-        if self.rows.iter().any(|row| row.target.session_path.as_ref() == Some(path) && row.target != *target) { return None; }
-        Some(self.rows.iter().find(|row| row.target == *target).map_or_else(|| session_route(path, id), |row| row.route.clone()))
+        match self.catalog.by_path(&target.cwd, path) {
+            Some(row) => (row.target == *target).then(|| row.route.clone()),
+            None => Some(session_route(path, id)),
+        }
     }
 
     pub(crate) fn discovered_workbench_route(&self, target: &ConversationTarget) -> Option<&str> {
-        self.rows.iter().find(|row| row.target == *target && row.target.cwd == self.cwd).map(|row| row.route.as_str())
+        self.catalog.session(target).filter(|row| row.target.cwd == self.cwd).map(|row| row.route.as_str())
     }
 
     pub(crate) fn workbench_local_drafts(&self) -> impl Iterator<Item = &str> {
@@ -690,7 +683,6 @@ impl BackendChat {
             self.cwd.clone_from(&next.target.cwd);
             self.listed = false;
             self.list_failed = false;
-            self.list_revision = None;
         }
         if next.target.session_path.is_none() {
             self.drafts.insert(next.route.clone(), next.target.clone());
@@ -790,8 +782,8 @@ impl BackendChat {
     }
 
     pub(crate) fn sidebar_route_target(&self, route: &str) -> Option<&ConversationTarget> {
-        self.rows.iter().find(|row| row.route == route
-            && (row.target.cwd == self.cwd || self.route() == Some(route))).map(|row| &row.target)
+        self.rows().iter().find(|row| row.route == route).map(|row| &row.target)
+            .or_else(|| self.pending_alias().filter(|s| s.route == route).map(|s| &s.target))
             .or_else(|| self.drafts.get(route).filter(|t| t.cwd == self.cwd && t.session_path.is_none()))
     }
 
@@ -820,7 +812,7 @@ impl BackendChat {
     pub fn is_unallocated_route(&self, route: &str) -> bool {
         route.strip_prefix("local-draft:").is_some_and(pion_native_dev::draft_persistence::uuid_v4)
             && self.drafts.get(route).is_none_or(|target| target.session_path.is_none())
-            && self.rows.iter().all(|row| row.route != route)
+            && self.rows().iter().all(|row| row.route != route)
     }
 
     pub(crate) fn can_discard_local_draft(&self, cwd: &str, route: &str) -> bool {
@@ -1083,8 +1075,9 @@ impl BackendChat {
 
     fn start_initial_history(&mut self) {
         if !self.active || !self.ready() { return; }
-        if self.history().is_some_and(|b| (!b.loaded()
-            || (b.needs_source_refresh() && (b.is_complete_mode() || b.completed_read_ticket().is_none())))
+        // A mounted SDK window already has a reading position. Let Workspace
+        // refresh it from the measured rows instead of switching to Latest.
+        if self.history().is_some_and(|b| (!b.loaded() || (b.needs_source_refresh() && b.is_complete_mode()))
             && !b.pending() && b.error().is_none()) {
             if let Err(error) = self.request_history(HistoryAction::Latest, None, false) { self.error = Some(error); }
         }
@@ -1645,12 +1638,7 @@ impl BackendChat {
                         if stopped_running && !self.waiting_send() { self.refresh_state_now(); }
                         Some(BackendEvent::Changed)
                     }
-                    "pion:agent-sessions" => {
-                        // An unsolicited bare empty list has no workspace identity.
-                        if !self.ready() || !self.available() || !self.listed || self.has_current_list_request() { return None; }
-                        if value.as_array().is_some_and(Vec::is_empty) { return None; }
-                        self.accept_list_inner(&value, sidebar_open_waiting).ok().map(|_| BackendEvent::Changed)
-                    }
+                    "pion:agent-sessions" => self.accept_session_push(&value, sidebar_open_waiting),
                     // Pending card pushes are owner-wide arrays. Panel filters their
                     // exact cwd/path and fences each resolution/refresh itself.
                     _ => Some(BackendEvent::Owner(OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, sequence, value }))),
@@ -2109,6 +2097,15 @@ impl BackendChat {
             old.revision = source.revision;
             // A model/level append leaves the same producer, mode and run intact.
             if !self.waiting_send() { self.request_status_sample(); }
+            return true;
+        }
+        // A proactive Bot reply was appended while idle, outside a Send.
+        if event_type == Some("entry_appended") && value["entry"]["customType"] == "pion-bot-reflection" {
+            let old = self.live.as_mut().unwrap();
+            if source.revision <= old.revision { return false; }
+            old.revision = source.revision;
+            self.turn_history_refresh = TurnHistoryRefresh::Needed;
+            self.refresh_state_now();
             return true;
         }
         // Start/end drive the meter only. The settled page read still owns

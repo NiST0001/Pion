@@ -36,7 +36,7 @@ describe('native P4 capabilities domain (source-first)', () => {
       ['plan.set', { expectedBackendId: '', enabled: true }],
       ['subagents.set', { expectedBackendId: 'backend-A', enabled: true, confirmed: true }],
       ['plan.set', { expectedBackendId: 'backend\nA', enabled: true }],
-      ['update', { expectedRevision: 1, catalogueRevision: 'x', change: { type: 'toggle', id: 'subagent:pion_subagents', enabled: true } }],
+      ['update', { expectedRevision: 1, catalogueRevision: 'x', change: { type: 'toggle', id: 'subagent:oneiron_subagents', enabled: true } }],
       ['update', { expectedRevision: 1, catalogueRevision: 'x', change: { type: 'preset', preset: 'minimal', enabled: true } }]
     ] as [string, unknown][]) expect(() => parse(op, args)).toThrow()
     expect(parse('question.set', { timeoutMinutes: 301 })).toEqual({ timeoutMinutes: 301 })

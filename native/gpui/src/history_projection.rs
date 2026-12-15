@@ -88,6 +88,34 @@ pub fn external_url(value: &str) -> bool {
     url::Url::parse(value).is_ok_and(|u| u.has_host() && matches!(u.scheme(), "http" | "https"))
 }
 
+/// Display aliases for saved SDK calls. Keep the original identity for pairing and live receipts.
+pub fn display_tool_name(name: &str) -> &str {
+    match name {
+        "pion_task" => "oneiron_task",
+        "pion_ask_user" => "oneiron_ask_user",
+        "pion_subagents" => "oneiron_subagents",
+        "pion_generate_image" => "oneiron_generate_image",
+        "pion_creation" => "oneiron_creation",
+        "pion_sessions" => "oneiron_sessions",
+        "pion_plugin_tool" => "oneiron_plugin_tool",
+        "pion_cognition_memory_search" => "oneiron_cognition_memory_search",
+        "pion_cognition_memory_request" => "oneiron_cognition_memory_request",
+        _ => name,
+    }
+}
+
+#[test]
+fn saved_tool_labels_use_current_names_without_renaming_other_tools() {
+    for suffix in ["task", "ask_user", "subagents", "generate_image", "creation", "sessions",
+        "plugin_tool", "cognition_memory_search", "cognition_memory_request"] {
+        let new = format!("oneiron_{suffix}");
+        assert_eq!(display_tool_name(&format!("pion_{suffix}")), new);
+        assert_eq!(display_tool_name(&new), new);
+    }
+    assert_eq!(display_tool_name("pion_other"), "pion_other");
+    assert_eq!(display_tool_name("mcp__external__pion_task"), "mcp__external__pion_task");
+}
+
 /// Display-only SDK identities. Call and result source entries stay distinct;
 /// no tool invocation, completion, permission or usage is inferred from text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,7 +405,7 @@ fn project_tool_images(
             },
             _ => return None,
         };
-        if name == Some("pion_generate_image") || assistant == result { return None; }
+        if name.map(display_tool_name) == Some("oneiron_generate_image") || assistant == result { return None; }
         let images = history_user_images::project_slots(descriptor)?;
         Some((result.to_owned(), ProjectedToolImages { assistant_entry_id: assistant.to_owned(),
             call_id: call_id.to_owned(), tool_name: name.map(str::to_owned), images }))

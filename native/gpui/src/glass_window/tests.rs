@@ -2,6 +2,22 @@ use super::*;
 use gpui::Render;
 
 #[test]
+fn manual_task_writes_belong_to_the_task_pane_even_without_git() {
+    use crate::business_wire::BusinessRequest;
+    use serde_json::json;
+    let request = |domain, operation| BusinessRequest {
+        ticket: 1, method: crate::agent_wire::AgentMethod::BusinessRequest,
+        params: json!({"domain":domain, "operation":operation}),
+    };
+    let mut edit = request("tasks", "edit");
+    edit.params["args"] = json!({"backendId":"active", "change":{"action":"create","subject":"检查","description":""}});
+    assert_eq!(dock_request_tab(&edit), Some(TabId::Tasks));
+    assert_eq!(dock_request_tab(&request("tasks", "history.read")), None);
+    assert_eq!(dock_request_tab(&request("git", "history")), Some(TabId::GitTree));
+    assert_eq!(dock_request_tab(&request("git", "stage")), Some(TabId::Review));
+}
+
+#[test]
 fn history_wake_keeps_timer_priority_and_falls_back_on_disconnect() {
     fn once(timer: impl Future<Output = ()>, wake: &mut Option<HistoryWakeReceiver>) -> Poll<bool> {
         let timer = pin!(timer);

@@ -1,3 +1,4 @@
+import { ONEIRON_TOOLS } from '../../shared/capabilities'
 import { createHash, randomUUID } from 'node:crypto'
 import type { LiveSessionState, WireEventInput, WireMessage } from '../../shared/types'
 import { jsonStringEnd } from '../../shared/json-string'
@@ -330,9 +331,9 @@ export class LiveSessionProjection {
         const matches = this.rows.filter((r) => r.role === 'tool' && r.id === message.toolCallId)
         const row = matches.length === 1 ? matches[0] : undefined
         if (!row) {
-          if (matches.length || message.toolName !== 'pion_subagents') return
+          if (matches.length || message.toolName !== ONEIRON_TOOLS.subagents) return
           const safe = this.message(message, LIVE_MAX_BYTES - STREAM_RESERVE, true)
-          const toolRow: Row = { role: 'tool', id: message.toolCallId, toolName: 'pion_subagents', finalResult: true,
+          const toolRow: Row = { role: 'tool', id: message.toolCallId, toolName: ONEIRON_TOOLS.subagents, finalResult: true,
             liveMessageId: `${this.backendId}:${++this.rowSequence}`,
             events: [{ type: 'message_end', message: safe }], text: '', thinking: '', textBytes: 0,
             bytes: ROW_OVERHEAD + encodedBytes(safe) }
@@ -356,9 +357,9 @@ export class LiveSessionProjection {
     if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string') {
       if (this.rows.some((r) => r.role === 'tool' && r.id === event.toolCallId)) return
       const toolName = String(event.toolName ?? '')
-      const batch = toolName === 'pion_subagents' ? plannedSubagentBatch(event.args) : undefined
+      const batch = toolName === ONEIRON_TOOLS.subagents ? plannedSubagentBatch(event.args) : undefined
       const safe = { type: 'tool_execution_start', toolCallId: event.toolCallId, toolName,
-        args: toolName === 'pion_subagents' ? this.batchArgs(batch) : nativeDisplay ? undefined : this.boundedValue(event.args, VALUE_BYTES) } as WireEventInput
+        args: toolName === ONEIRON_TOOLS.subagents ? this.batchArgs(batch) : nativeDisplay ? undefined : this.boundedValue(event.args, VALUE_BYTES) } as WireEventInput
       this.add({ role: 'tool', id: event.toolCallId, liveMessageId: `${this.backendId}:${++this.rowSequence}`, toolName, batch, events: [safe], text: '', thinking: '', textBytes: 0, bytes: ROW_OVERHEAD + encodedBytes(safe) })
       return
     }
@@ -625,14 +626,14 @@ export class LiveSessionProjection {
   private toolMessage(raw: Record<string, unknown>, row: Row, final: boolean, native: boolean): WireMessage {
     // Native STATE replays tool identity and lifecycle. Output belongs to the
     // original live receipt or history row; no cached argument/image replay.
-    if (native && row.toolName !== 'pion_subagents') {
+    if (native && row.toolName !== ONEIRON_TOOLS.subagents) {
       return { role: 'toolResult', timestamp: safeTimestamp(raw.timestamp),
         toolName: typeof raw.toolName === 'string' ? raw.toolName : undefined,
         toolCallId: typeof raw.toolCallId === 'string' ? raw.toolCallId : undefined,
         isError: typeof raw.isError === 'boolean' ? raw.isError : undefined,
         content: typeof raw.content === 'string' || Array.isArray(raw.content) ? [] : undefined }
     }
-    const budget = row.toolName === 'pion_subagents' ? LIVE_MAX_BYTES - STREAM_RESERVE - encodedBytes(row.events[0])
+    const budget = row.toolName === ONEIRON_TOOLS.subagents ? LIVE_MAX_BYTES - STREAM_RESERVE - encodedBytes(row.events[0])
       : final ? RESULT_BYTES : VALUE_BYTES
     return this.message({ ...raw, role: 'toolResult' }, budget, final, row.toolName, row.batch)
   }
@@ -653,7 +654,7 @@ export class LiveSessionProjection {
     const fields = new Set<TruncatedField>()
     // Only a standard tool name or this exact captured tool-call row establishes provenance.
     const toolName = knownToolName ?? raw.toolName
-    if (raw.role === 'toolResult' && toolName === 'pion_subagents'
+    if (raw.role === 'toolResult' && toolName === ONEIRON_TOOLS.subagents
       && (raw.toolName === undefined || raw.toolName === toolName)) {
       let batch = projectSubagentBatchResult(raw.details, knownBatch, images)
       let size = batch ? encodedBytes({ subagentBatch: batch }) : 0
@@ -690,7 +691,7 @@ export class LiveSessionProjection {
       // Pay for the actual part shells, including empty fields and omitted image slots.
       // Ordinary wrappers fit in the existing message reserve.
       let reserve = MESSAGE_OVERHEAD - ROW_OVERHEAD
-      const showImages = images && toolName !== 'pion_subagents'
+      const showImages = images && toolName !== ONEIRON_TOOLS.subagents
       for (let index = 0; index < raw.content.length; index++) {
         const p = object(raw.content[index])
         const wrapper = p.type === 'text' ? partBytes.text + (p.text ? 0 : 2)
@@ -710,9 +711,9 @@ export class LiveSessionProjection {
         }
         if (p.type === 'text') result.content.push({ type: 'text', text: text(p.text) })
         else if (p.type === 'thinking') result.content.push({ type: 'thinking', thinking: text(p.thinking, 'thinking') })
-        else if (raw.role === 'assistant' && p.type === 'toolCall' && p.name === 'pion_subagents'
+        else if (raw.role === 'assistant' && p.type === 'toolCall' && p.name === ONEIRON_TOOLS.subagents
           && typeof p.id === 'string') {
-          const call = { type: 'toolCall', id: p.id, name: 'pion_subagents', arguments: this.batchArgs(plannedSubagentBatch(p.arguments)) }
+          const call = { type: 'toolCall', id: p.id, name: ONEIRON_TOOLS.subagents, arguments: this.batchArgs(plannedSubagentBatch(p.arguments)) }
           const size = encodedBytes(call) + Number(result.content.length > 0)
           if (size <= remaining) { remaining -= size; result.content.push(call) }
           else this.truncated = true
@@ -735,7 +736,7 @@ export class LiveSessionProjection {
     if (typeof raw.errorMessage === 'string') result.errorMessage = text(raw.errorMessage, 'error')
     if (typeof raw.stopReason === 'string') result.stopReason = raw.stopReason
     if (typeof raw.toolName === 'string') result.toolName = raw.toolName
-    if (images && toolName !== 'pion_subagents') {
+    if (images && toolName !== ONEIRON_TOOLS.subagents) {
       const generated = object(object(raw.details).imageGeneration)
       const model = generatedImageModelInfo(generated)
       const settings = generatedImageSettingsInfo(generated)

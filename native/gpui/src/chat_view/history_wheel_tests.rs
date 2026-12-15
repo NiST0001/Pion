@@ -126,7 +126,8 @@ fn mounted_textarea_owns_wheel_and_retires_only_its_chat_wheel_target() {
             assert!(input.contains(&clipped), "probe must clip part of the measured Textarea");
             assert!(tool.bounds().contains(&inside) && tool.bounds().contains(&clipped));
             let seed = |window: &Window| {
-                assert!(history.smooth.stage_host_wheel(&lines(inside, -3.), window));
+                history.smooth.set_animation_enabled(true);
+                assert!(history.smooth.host_wheel(&lines(inside, -3.), window));
                 history.viewport.borrow_mut().wheel_to_bottom = true;
             };
 
