@@ -222,6 +222,11 @@ fn history_params(method: ReadMethod, params: &Value) -> bool {
                 if !rows.as_array().is_some_and(|rows| rows.iter().all(text)) { return false; }
                 keys.push("windowKeys");
             }
+            if let Some(from) = params.get("tailFromEntryId") {
+                if !text(from) || !params["before"].is_null() || !params["sourceRevision"].is_null()
+                    || params.get("anchorEntryId").is_some() || params.get("windowPreview").is_some() { return false; }
+                keys.push("tailFromEntryId");
+            }
             if let Some(preview) = params.get("windowPreview") {
                 if preview != true || !params["before"].is_null() || params.get("anchorEntryId").is_some()
                     || !params["sourceRevision"].is_null() { return false; }

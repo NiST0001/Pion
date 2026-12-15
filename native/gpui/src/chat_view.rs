@@ -1401,8 +1401,16 @@ impl ChatView {
         (self.route == route && self.backend.is_some()).then(|| self.history_viewport.borrow().gesture)
     }
 
-    /// For the source-refresh fallback: a settled, current viewport can have
-    /// no visible rows and thus no reading receipt.
+    /// The SDK page can contain only drawer activity, or too little text
+    /// to fill a following viewport. A new page needs its own layout first.
+    pub(super) fn short_history_tail(&self, root: u64) -> bool {
+        let Some(backend) = self.backend.as_ref() else { return false; };
+        if backend.reading.as_ref().and_then(|r| r.version).is_none_or(|v| v.root != root) { return false; }
+        let state = self.history_viewport.borrow();
+        backend.rows.is_empty() || state.following && state.measured.as_ref().is_some_and(|m| m.max_y == px(0.))
+    }
+
+    /// A settled, current viewport can have no visible rows and thus no reading receipt.
     pub(super) fn history_layout_measured(&self, route: &str) -> bool {
         if !self.on_route(false, route) { return false; }
         let Some(scroll) = self.backend_scroll.get(&(false, route.to_owned())) else { return false; };

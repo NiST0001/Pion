@@ -225,9 +225,11 @@ impl HistoryLive {
         if !self.disk.is_complete_mode() { request.params["windowed"] = json!(true); }
         if !continuing { self.transfer_evidence.clear(); }
         if request.method == ReadMethod::HistoryPage {
-            if !self.disk.is_complete_mode() { request.params["windowKeys"] = self.window_rows.keys(); }
+            let windowed = !self.disk.is_complete_mode();
+            if windowed { request.params["windowKeys"] = json!([]); }
             request.params["liveProbes"] = json!([]);
             self.pending_probes = Some(self.probe_keys(&mut request));
+            if windowed { self.window_rows.offer(&mut request.params); }
         }
         Ok(request)
     }

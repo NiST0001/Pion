@@ -496,6 +496,10 @@ export class NativeHistoryReader {
     // its front could skip unseen entries. G1 chunks the logical response.
     const windowed = !!(p.windowed && this.source)
     const exactWindow = windowed && (p.before !== null || anchor !== undefined)
+    // An append can push the entire visible conversation out of the last
+    // 80 SDK entries. Locate its top in this snapshot, never by old offsets.
+    const tailFrom = p.tailFromEntryId === undefined ? undefined : derived?.positions.get(p.tailFromEntryId)
+    if (tailFrom !== undefined) lower = Math.min(lower, tailFrom)
     const pack = async (forward: boolean, from: number) => {
       const fit = historyFrameBudget(seed)
       let mediaBytes = 0
@@ -510,7 +514,8 @@ export class NativeHistoryReader {
         if (anchor !== undefined) prepared.set(index, row)
         // A trailing timing receipt or tool result alone would leave Latest
         // blank. Include its nearest message even when that row spans frames.
-        if (!exactWindow && !fit(row, rows.length, cost, mediaBytes) && !needsMessage) {
+        if (!exactWindow && !fit(row, rows.length, cost, mediaBytes) && !needsMessage
+          && (tailFrom === undefined || index < tailFrom)) {
           pendingRow = { index, row }
           break
         }

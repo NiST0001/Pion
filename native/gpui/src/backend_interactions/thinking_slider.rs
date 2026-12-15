@@ -12,6 +12,7 @@ mod star_track;
 const FACE_PADDING: f32 = 8.;
 const READOUT_HEIGHT: f32 = 29.;
 const LABEL_HEIGHT: f32 = 30.;
+const GLOW_GAIN: f32 = 0.1;
 
 fn rail_height(space: f32) -> Pixels {
     px((space - 2. * FACE_PADDING - READOUT_HEIGHT - LABEL_HEIGHT).clamp(36., 108.))
@@ -392,8 +393,8 @@ impl Filament {
     fn height(self) -> f32 { 16. + self.level * 10. + self.hover * 3. }
     fn heat(self) -> f32 { (self.level * 5.).min(1.) }
     fn power(self) -> f32 {
-        // Share a quieter envelope across the finite lights and the foreground bloom.
-        if self.lamp { self.heat() * (0.32 + self.level * 0.24 + self.hover * 0.14) } else { 0. }
+        // Attenuate the light and its halo together, independently of the sharp ink.
+        if self.lamp { GLOW_GAIN * self.heat() * (0.32 + self.level * 0.24 + self.hover * 0.14) } else { 0. }
     }
     fn ink(self) -> Rgba {
         rgb(0x999590).blend(rgb(crate::theme::SIGNAL_ORANGE).alpha(self.heat()))

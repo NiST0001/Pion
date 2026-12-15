@@ -414,6 +414,25 @@ fn complete_transfer_keeps_live_output_arriving_between_chunks() {
 }
 
 #[test]
+fn a_large_window_key_offer_yields_to_live_identity_and_rebuilds_from_full_rows() {
+    let mut held = window_rows::WindowRows::default();
+    let key = "a".repeat(43);
+    held.accept(Arc::new(BTreeMap::from([(key.clone(), Arc::new(json!({"id":"e0"})))])));
+    let mut params = json!({"windowed":true,"windowKeys":[],"liveProbes":["sdk:x"]});
+    let room = request_headroom(ReadMethod::HistoryPage, &params);
+    params["liveProbes"][0] = json!(format!("sdk:{}", "x".repeat(room)));
+    held.offer(&mut params);
+    assert_eq!(params["windowKeys"], json!([]));
+    assert_eq!(request_headroom(ReadMethod::HistoryPage, &params), 1);
+    let mut reply = json!({"rowKeys":[key],"page":{"entries":[{"id":"e0"}]}});
+    let next = held.expand(&mut reply).unwrap().unwrap();
+    held.accept(next);
+    params["liveProbes"] = json!([]);
+    held.offer(&mut params);
+    assert_eq!(params["windowKeys"], json!([key]));
+}
+
+#[test]
 fn live_probes_pack_by_wire_bytes_and_skip_only_the_oversized_id() {
     let mut h = HistoryLive::new(HistoryTarget {
         cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
@@ -643,6 +662,53 @@ fn tool_groups_follow_the_assistant_through_live_history_and_empty_final() {
     ]);
     assert!(h.receive_preserving(response, None));
     assert!(h.tool_activity_groups().is_empty());
+}
+
+#[test]
+fn waiting_tail_refresh_keeps_visible_keys_and_accepts_the_next_delta() {
+    use pion_native_dev::agent_wire::{validate_request, AgentMode};
+    let mut h = HistoryLive::new_windowed(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    h.domain_state(1, 1, &state(0, json!([]))).unwrap();
+    let first = h.begin(HistoryAction::Latest, 1).unwrap();
+    let mut initial = page(&first, 0, 2, 2, json!([]));
+    let value = initial.result.as_mut().unwrap();
+    value["rowKeys"] = json!(["k0", "k1"]);
+    value["page"]["entries"][0]["message"] = json!({"role":"user","content":"Question"});
+    assert!(h.receive_preserving(initial, None));
+    let ids = [EntryId::Sdk("e0".into()), EntryId::Sdk("e1".into())];
+    let keys = ids.each_ref().map(|id| h.render_key(id).unwrap());
+    h.domain_event(1, 1, &event(1, json!({"type":"message_end","message":{
+        "role":"assistant","_pionLiveMessageId":"last-call","_pionNativeEntryId":"e82","stopReason":"toolUse",
+        "content":[{"type":"toolCall","id":"c82","name":"read"}]}}))).unwrap();
+    assert!(h.needs_source_refresh());
+    let req = h.begin(HistoryAction::RefreshTail { entry_id: "e0".into() }, 2).unwrap();
+    assert_eq!(req.params["tailFromEntryId"], "e0");
+    assert_eq!(req.params["windowKeys"], json!(["k0", "k1"]));
+    assert!(validate_request(AgentMode::Interactive, req.method, &req.params).is_ok());
+    // Only the newly appended tools travel on the wire. Validate the extent
+    // against the first visible SDK ID after reconstructing the full page.
+    let mut response = page(&req, 2, 84, 84, json!([]));
+    let value = response.result.as_mut().unwrap();
+    value["sourceRevision"] = json!("new");
+    value["page"]["start"] = json!(0);
+    value["rowKeys"] = json!((0..84).map(|i| format!("k{i}")).collect::<Vec<_>>());
+    for i in (2..84).step_by(2) {
+        value["page"]["entries"][i - 2]["message"] = json!({"role":"assistant","stopReason":"toolUse",
+            "content":[{"type":"toolCall","id":format!("c{i}"),"name":"read"}]});
+        value["page"]["entries"][i - 1]["message"] = json!({"role":"toolResult","toolCallId":format!("c{i}"),
+            "toolName":"read","isError":false,"content":[]});
+    }
+    assert!(h.receive_preserving(response, None), "{:?}", h.error());
+    assert!(!h.can_newer());
+    assert_eq!(ids.each_ref().map(|id| h.render_key(id).unwrap()), keys);
+    assert_eq!(h.entries().iter().filter(|row| !row.text.is_empty()).count(), 2);
+    h.domain_event(1, 1, &event(2, json!({"type":"message_start","message":{
+        "role":"assistant","_pionLiveMessageId":"next","content":[]}}))).unwrap();
+    h.domain_event(1, 1, &event(3, json!({"type":"message_update","_pionLiveMessageId":"next",
+        "assistantMessageEvent":{"type":"text_delta","delta":"First"}}))).unwrap();
+    assert_eq!(h.entries().last().unwrap().text, "First");
 }
 
 #[test]

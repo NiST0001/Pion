@@ -311,6 +311,10 @@ fn history_layout_measured_accepts_a_current_blank_viewport_without_a_reading_re
     assert!(!chat.history_layout_measured("route"), "no layout yet");
     publish_blank(&chat, true, true);
     assert!(chat.history_layout_measured("route"));
+    assert!(!chat.short_history_tail(version.root), "manual reading keeps the current window");
+    chat.history_viewport.borrow_mut().enter_follow();
+    assert!(chat.short_history_tail(version.root), "a stationary short tail can extend without a wheel event");
+    assert!(!chat.short_history_tail(version.root + 1), "wait for the new page to be measured");
     {
         let mut state = chat.history_viewport.borrow_mut();
         state.bottom_clip = Some(rect(0., 0., 600., 400.));
@@ -1104,6 +1108,65 @@ fn history_extension_preserves_the_painted_row_during_growth_and_reversal() {
     gpui_platform::headless().run(|cx| {
         gpui_base::init(cx);
         cx.open_window(gpui::WindowOptions::default(), |_, cx| cx.new(|_| Probe)).unwrap();
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
+}
+
+#[test]
+fn waiting_tail_stays_on_screen_when_a_preceding_row_gains_height() {
+    struct Probe;
+    impl gpui::Render for Probe {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            canvas(|_, window, cx| {
+                let mut history = fixture((0..12).map(|i| BackendRow {
+                    text: if i == 10 { "Earlier answer. ".repeat(240) } else { format!("Message {i}") },
+                    ..row(i, i != 10, Some(i.to_string()))
+                }).collect::<Vec<_>>().into());
+                history.top_inset = px(91.);
+                history.scroll.showed_rows.set(true);
+                history.viewport.borrow_mut().synthetic_layout = true;
+                history.viewport.borrow_mut().enter_follow();
+                let viewport = rect(0., 0., 600., 480.);
+                let clearance = px(120.);
+                let clip = history_reading_clip(viewport, viewport, history.top_inset, clearance);
+                let cache = &history.scroll.measurements;
+                let mut ms = measured_window(&history, window, cx);
+                // The question was already painted; a refreshed row above it still has its hint.
+                ms.set_measured(11, history.measure_row(11, ms.width, window, cx));
+                let admitted = history.occupied_height(ms.extent(), clearance);
+                *cache.borrow_mut() = ms;
+                let offset = point(px(0.), viewport.size.height - admitted);
+                let snapped = window.pixel_snap_point(offset);
+                history.scroll.handle.set_offset(offset);
+                let elements = window.with_absolute_element_offset(offset, |window| {
+                    let bounds = Bounds::new(snapped, size(viewport.size.width, admitted));
+                    history.prepaint_rows(bounds, snapped, viewport, viewport, clip, clearance, offset, window, cx)
+                });
+                let mut ms = cache.borrow_mut();
+                assert!(history.occupied_height(ms.extent(), clearance) - admitted > viewport.size.height);
+                let y = history.scroll.handle.offset().y + history.top_inset + ms.tops()[11];
+                assert_eq!(y + ms.heights[11], clip.bottom() - px(14.), "waiting must keep the question in place");
+                assert_eq!(elements.len(), 2, "the long reply and the last question both prepaint");
+
+                // Replay the parent layout with its new extent, no gesture or token.
+                let actual = history.occupied_height(ms.extent(), clearance);
+                let offset = history.scroll.handle.offset();
+                assert_eq!(offset.y, viewport.size.height - actual);
+                window.with_absolute_element_offset(offset, |window| {
+                    let snapped = window.pixel_snap_point(offset);
+                    let bounds = Bounds::new(snapped, size(viewport.size.width, actual));
+                    let (layouts, rows, settled, next) = history.layout_visible(bounds, snapped,
+                        viewport, viewport, clip, clearance, &mut ms, true, window, cx);
+                    assert!(settled && next == actual);
+                    assert_eq!(layouts.bounds(11, window).bottom(), clip.bottom() - px(14.));
+                    assert_eq!(rows.last().unwrap().0, 11);
+                });
+            }, |_, _, _, _| {}).size_full()
+        }
+    }
+    gpui_platform::headless().run(|cx| {
+        gpui_base::init(cx);
+        cx.open_window(Default::default(), |_, cx| cx.new(|_| Probe)).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
 }

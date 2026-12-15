@@ -167,8 +167,8 @@ impl HistoryMeasurements {
     }
 }
 
-// During a pane resize, layout starts at the reading edge or the actual
-// last row. The parent still has the previous width's scroll extent.
+// Keep the reading edge or tail in place before the parent adopts the
+// new scroll extent after a resize or a history update.
 #[derive(Clone, Copy)]
 enum ReflowAnchor {
     Row(usize, Pixels),
@@ -439,7 +439,7 @@ impl BackendHistoryRows {
         if visible && restoring_preload_range {
             // A row brought into view by the trial can shrink the rolled-back estimate.
             offset.y = clamp_preload_rollback(old_offset.y, window.pixel_snap(occupied), viewport.size.height);
-            if settled { window.refresh(); }
+            if settled { window.request_animation_frame(); }
         }
         let settled = settled && !restoring_preload_range;
         if current {
@@ -634,7 +634,7 @@ impl BackendHistoryRows {
                 });
                 let had_edge = state.edge_input.is_some();
                 state.measure_edge_input(handle);
-                if !had_edge && state.edge_input.is_some() { window.refresh(); }
+                if !had_edge && state.edge_input.is_some() { window.request_animation_frame(); }
             }
             let mut images = HashMap::new();
             let rows_at = layouts.at(window);
@@ -653,7 +653,7 @@ impl BackendHistoryRows {
                     && (y < reading_clip.top() || y + px(36.) > reading_clip.bottom()) {
                     let relative_y = reading_clip.size.height * 0.35 - (y - bounds.top());
                     self.viewport.borrow_mut().placement = Some(HistoryPlacement::Keyword { row: *i, relative_y: Some(relative_y) });
-                    window.refresh();
+                    window.request_animation_frame();
                 }
                 true
             });
@@ -867,8 +867,11 @@ impl BackendHistoryRows {
         let free = state.generation == self.generation && !self.blocked && self.scroll.showed_rows.get()
             && placement.is_none() && !seek;
         let compensate = free && merge.is_none() && !tail;
-        let mut reflow = if resized && free && can_measure && self.ready && !self.rows.is_empty() {
-            if state.following && tail {
+        // A refreshed row above the tail can grow by several screens without
+        // a resize. Keep the last message in the layout and align it this frame.
+        let follow_tail = state.following && tail;
+        let mut reflow = if (resized || follow_tail) && free && can_measure && self.ready && !self.rows.is_empty() {
+            if follow_tail {
                 Some(ReflowAnchor::Tail)
             } else if let Some((i, y)) = merge_anchor {
                 Some(ReflowAnchor::Row(i, y))
@@ -916,7 +919,9 @@ impl BackendHistoryRows {
         if can_measure {
             let pivot = match reflow {
                 Some(ReflowAnchor::Row(i, _)) => i,
-                Some(ReflowAnchor::Tail) => self.rows.len(),
+                // Start on the reply so an extra line still covers the old
+                // upper edge while follow_growth eases in the new height.
+                Some(ReflowAnchor::Tail) => self.rows.len() - 1,
                 None => start,
             };
             elements = self.layout_row_window(pivot, paint_top, layout_height, clearance, width, measurements, window, cx);
@@ -949,8 +954,9 @@ impl BackendHistoryRows {
         }
         let layouts = HistoryLayouts { measurements, origin, width, snapped_offset, jump_step, reflow };
         let settled = !seek_waiting && !jump_reflow && after == before && admitted;
-        // Optional work never drives the frame clock or participates in settled.
-        if (!settled || necessary_pending) && can_measure { window.refresh(); }
+        // GPUI ignores refresh() during prepaint. Let the parent adopt the
+        // new extent even with no wheel, token or animation to wake the view.
+        if (!settled || necessary_pending) && can_measure { window.request_animation_frame(); }
         (layouts, elements, settled, self.occupied_height(after, clearance))
     }
 
@@ -1304,7 +1310,7 @@ mod tests {
         assert!(layout.contains("let start = measurements.index_at(paint_top)"));
         assert!(!layout.contains("let start = target.unwrap_or_else"));
         assert!(layout.contains("measurements.next_gap(necessary)"));
-        assert!(layout.contains("if (!settled || necessary_pending) && can_measure"));
+        assert!(layout.contains("if (!settled || necessary_pending) && can_measure { window.request_animation_frame(); }"));
         assert!(layout.contains("start == previous_start && previous_measured"));
         assert!(!layout.contains("preload_candidates("));
         let preload = prepaint.split("for i in measurements.preload_candidates").nth(1).unwrap()

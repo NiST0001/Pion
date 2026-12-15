@@ -140,6 +140,37 @@ describe('NativeHistoryReader ordinary Node source', () => {
     branch: [entry('sdk-assigned-v1-user', null)] as NativeHistorySourceSnapshot['branch']
   })
 
+  it('keeps the visible SDK row through a tool-only wait and still reaches the new tail', async () => {
+    const rows = [entry('question', null), entry('reply', 'question', 'assistant', 'Working on it')]
+    for (let n = 0; n < 41; ++n) {
+      rows.push(entry(`call${n}`, rows.at(-1)!.id, 'assistant', [{ type: 'toolCall', id: `read${n}`, name: 'read', arguments: {} }]))
+      const result = entry(`result${n}`, `call${n}`, 'toolResult', [])
+      Object.assign(result.message, { toolCallId: `read${n}`, toolName: 'read', isError: false })
+      rows.push(result)
+    }
+    let branch = rows.slice(0, 80) as unknown as NativeHistorySourceSnapshot['branch']
+    const reader = new NativeHistoryReader('/unused', async () => ({
+      sessionId: target.sessionId, entries: branch, branch, leafId: branch.at(-1)!.id, sourceRevision: String(branch.length)
+    }))
+    readers.push(reader)
+    const params = { target, windowed: true as const, before: null, limit: 80, sourceRevision: null, windowKeys: [] }
+    const first = requireHistoryPage(await reader.page(params, () => {}))
+    expect(first.page.start).toBe(0)
+    branch = rows as unknown as NativeHistorySourceSnapshot['branch']
+    const refresh = { ...params, tailFromEntryId: 'question', windowKeys: first.rowKeys!.map(key => key!) }
+    const next = requireHistoryPage(await reader.page(refresh, () => {}))
+    expect([next.page.start, next.page.end]).toEqual([0, rows.length])
+    expect(next.rowKeys!.slice(0, 2)).toEqual(first.rowKeys!.slice(0, 2))
+    expect(next.page.entries.map(row => row.id)).toEqual(['call39', 'result39', 'call40', 'result40'])
+    const missing = requireHistoryPage(await reader.page({ ...refresh, tailFromEntryId: 'other-branch' }, () => {}))
+    expect(missing.page.start).toBe(rows.length - params.limit)
+
+    // A single large message can also displace the visible row before the count limit.
+    branch = [rows[0], entry('large', 'question', 'assistant', 'x'.repeat(NATIVE_HISTORY_RESPONSE_BYTES + 1))] as unknown as NativeHistorySourceSnapshot['branch']
+    const large = requireHistoryPage(await reader.page(refresh, () => {}))
+    expect([large.page.start, large.page.end]).toEqual([0, 2])
+  })
+
   it('uses SDK-assigned v1 IDs without native path, parser or all-tree admission', async () => {
     const source = vi.fn(async () => snapshot())
     const reader = new NativeHistoryReader('/unused-sdk-root', source)

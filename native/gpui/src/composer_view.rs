@@ -1401,7 +1401,10 @@ impl MainView {
         self.chat.history_reading_gesture(route)
     }
 
-    /// Layout availability for the unanchored source-refresh fallback only.
+    pub(crate) fn short_history_tail(&self, route: &str, root: u64) -> bool {
+        self.chat.short_history_tail(root) && self.history_layout_measured(route)
+    }
+
     pub(crate) fn history_layout_measured(&self, route: &str) -> bool {
         !self.oneiron_home && self.history_reading_gesture(route).is_some() && self.chat.history_layout_measured(route)
     }

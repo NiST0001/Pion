@@ -64,6 +64,11 @@ describe('native history parameter schema (unregistered)', () => {
       expect(parsePage(anchored)).toEqual(anchored)
       expect(parsePage({ ...page, anchorEntryId }).anchorEntryId).toBe(anchorEntryId)
     }
+    const tail = { ...page, windowed: true, tailFromEntryId: 'first-visible' }
+    expect(parsePage(tail)).toEqual(tail)
+    for (const patch of [{ windowed: undefined }, { before: 2 }, { sourceRevision: 'old' }, { anchorEntryId: 'jump' }, { windowPreview: true }]) {
+      expect(() => parsePage({ ...tail, ...patch })).toThrow()
+    }
     for (const anchorEntryId of ['', '\0', null, 1, []]) {
       expect(() => parsePage({ ...page, anchorEntryId })).toThrow()
     }

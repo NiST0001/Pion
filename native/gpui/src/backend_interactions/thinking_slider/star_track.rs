@@ -95,7 +95,7 @@ impl Stop {
 fn glow(window: &mut Window, bounds: Bounds<Pixels>, blur: f32, strength: f32) {
     window.paint_drop_shadows(bounds, (bounds.size.height * 0.5).into(), &[BoxShadow {
         color: rgb(crate::theme::SIGNAL_ORANGE).opacity(strength).into(),
-        offset: Default::default(), blur_radius: px(blur), spread_radius: px(0.), inset: false,
+        offset: Default::default(), blur_radius: px(blur * 0.5), spread_radius: px(0.), inset: false,
     }]);
 }
 
@@ -299,7 +299,8 @@ impl Burst {
             let gain = 1. - u * u;
             let ink = warm.blend(rgb(IVORY).alpha(gain * seed)).opacity(gain);
             let side = if i % 4 == 0 { 3. } else { 2. };
-            pixels.push((Pixel::measure(window, center, side, ink, 0.85 * gain), center, gain));
+            let light = gain * GLOW_GAIN;
+            pixels.push((Pixel::measure(window, center, side, ink, 0.85 * light), center, light));
         }
     }
 }

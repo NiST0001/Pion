@@ -1229,7 +1229,7 @@ impl BackendChat {
         let ticket = match matching { Some(read) => read.ticket, None => self.next_ticket()? };
         let target = scope.target.history_target().ok_or("no history target")?;
         let browser = self.history.get_mut(&scope.route).filter(|b| b.target() == &target).ok_or("no history target")?;
-        let latest = matches!(&action, HistoryAction::Latest);
+        let latest = action.latest();
         let retained = explicit.then(|| browser.retained_destination(&action)).flatten();
         let mut request = browser.begin(action, ticket)?;
         let pending = Pending { method: request.method, scope: Some(scope), visibility: self.visibility,

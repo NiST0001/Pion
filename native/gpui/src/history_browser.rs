@@ -32,9 +32,12 @@ pub enum HistoryAction {
     // Interactive scrolling extends the connected span by the missing slots.
     ExtendOlder, ExtendNewer,
     Index, Jump { entry_id: String }, Refresh { entry_id: String },
+    RefreshTail { entry_id: String },
 }
 
 impl HistoryAction {
+    pub fn latest(&self) -> bool { matches!(self, Self::Latest | Self::RefreshTail { .. }) }
+
     pub fn anchored_scroll(&self) -> bool {
         matches!(self, Self::ScrollOlder | Self::ScrollNewer | Self::ExtendOlder | Self::ExtendNewer)
     }
@@ -265,7 +268,7 @@ impl HistoryBrowser {
         if self.pending.is_some() { return Err("history request still pending"); }
         if ticket == 0 || ticket <= self.last_ticket { return Err("stale history ticket"); }
         if self.complete { return self.begin_complete(action, ticket); }
-        let latest = matches!(&action, HistoryAction::Latest);
+        let latest = action.latest();
         let refresh = matches!(&action, HistoryAction::Refresh { .. });
         let requires_anchor = action.anchored_scroll() || refresh;
         if self.source_refresh && !latest && !refresh { return Err("history source refresh required"); }
@@ -274,7 +277,7 @@ impl HistoryBrowser {
         let mut limit = LIMIT;
         let before = match &action {
             HistoryAction::Continue => return Err("no history continuation"),
-            HistoryAction::Latest | HistoryAction::Index | HistoryAction::Refresh { .. } => None,
+            HistoryAction::Latest | HistoryAction::RefreshTail { .. } | HistoryAction::Index | HistoryAction::Refresh { .. } => None,
             HistoryAction::Older | HistoryAction::Newer if self.retained.is_some() => {
                 let span = self.overlap_span(&action)?;
                 limit = span.end - span.start;
@@ -310,9 +313,9 @@ impl HistoryBrowser {
         let mut params = if method == ReadMethod::HistoryIndex { json!({"target":target,"sourceRevision":revision,
             "cursor":self.index_pager.as_ref().map_or(0, IndexPager::cursor),"limit":4096}) }
             else { json!({"target":target,"sourceRevision":revision,"before":before,"limit":limit}) };
-        if let HistoryAction::Refresh { entry_id } = &action {
+        if let HistoryAction::Refresh { entry_id } | HistoryAction::RefreshTail { entry_id } = &action {
             if !text(entry_id) { return Err("invalid history anchor"); }
-            params["anchorEntryId"] = json!(entry_id);
+            params[if latest { "tailFromEntryId" } else { "anchorEntryId" }] = json!(entry_id);
         }
         let request = HistoryRequest { ticket, method, params };
         let display = if method == ReadMethod::HistoryPage { Some(self.chat.begin_history()?) } else { None };
@@ -447,8 +450,17 @@ impl HistoryBrowser {
             // physical end comes from that verified response, never the old page.
             let refresh_anchor = pending.request.params["anchorEntryId"].as_str();
             let before = if refresh_anchor.is_some() { value["page"]["end"].as_u64() } else { pending.before };
+            // A tail refresh may extend the ordinary page back to the exact
+            // visible SDK row. Its end still has to be the new branch end.
+            let mut limit = pending.request.params["limit"].as_u64().unwrap_or(LIMIT);
+            if let Some(from) = pending.request.params["tailFromEntryId"].as_str()
+                && let Some(rows) = value["page"]["entries"].as_array()
+                && rows.first().is_some_and(|row| row["id"] == from)
+            {
+                limit = limit.max(rows.len() as u64);
+            }
             let mut projected = match project_history(&pending.scope, &self.target.session_id, pending.scope.selection,
-                pending.revision.as_deref(), before, pending.request.params["limit"].as_u64().unwrap_or(LIMIT), &value) {
+                pending.revision.as_deref(), before, limit, &value) {
                 Ok(page) => page,
                 Err(_) => {
                     self.retire_page_images();
@@ -824,6 +836,23 @@ mod tests {
         assert_eq!(b.entries()[0].text, "old");
         assert!(b.error().is_none());
         assert!(b.needs_source_refresh());
+    }
+    #[test]
+    fn extended_tail_requires_the_visible_entry_and_the_new_end() {
+        let mut b = browser();
+        let latest = b.begin(HistoryAction::Latest, 1).unwrap();
+        assert!(b.receive(page(&latest, 20, 100, 100, "old")));
+        let refresh = HistoryAction::RefreshTail { entry_id: "entry-25".into() };
+        for (ticket, start, end) in [(2, 24, 120), (3, 25, 119)] {
+            let req = b.begin(refresh.clone(), ticket).unwrap();
+            assert!(!b.receive(page(&req, start, end, 120, "bad range")));
+            assert_eq!(b.cursor().unwrap().end, 100);
+            assert_eq!(b.entries()[0].text, "old");
+        }
+        let req = b.begin(refresh, 4).unwrap();
+        assert!(b.receive(page(&req, 40, 120, 120, "new branch")));
+        assert_eq!(b.cursor().unwrap().start, 40);
+        assert!(!b.can_newer());
     }
     #[test]
     fn unanchored_source_refresh_uses_one_full_latest_and_releases_the_pending_slot() {

@@ -212,15 +212,24 @@ impl Workspace {
         }
     }
 
-    /// Load the side rail after an optional one-shot source rebase and reading
-    /// restoration. Actual read failures remain latched; no polling retry.
+    /// Restore, refresh or fill the visible tail before loading the side rail.
+    /// Actual read failures remain latched; no polling retry.
     pub(super) fn prefetch_history_index(&mut self, allowed: bool, content: &Entity<MainView>, cx: &App) -> bool {
         let selection = self.chat.selection_revision();
         if !allowed || self.history_navigation.selection != Some(selection) || self.history_navigation.index_read.is_some()
             || self.placement.is_some() || self.reading.restore_pending() { return false; }
         if self.refresh_history_source(content, cx) { return true; }
-        if self.chat.history().is_some_and(|browser| browser.is_complete_mode()) { return false; }
-        let Some(browser) = self.chat.history().filter(|b| b.needs_index() && !b.needs_source_refresh() && !b.pending() && b.error().is_none()) else { return false; };
+        let Some(browser) = self.chat.history().filter(|b| !b.is_complete_mode() && !b.needs_source_refresh()
+            && !b.pending() && b.error().is_none()) else { return false; };
+        // Cold/reselected tails have no previous visible SDK row. Extend
+        // only a measured short tail, one adjacent page at a time.
+        if browser.can_older() && !browser.can_newer()
+            && let (Some(root), Some(route)) = (browser.completed_read_ticket(), self.chat.route())
+            && content.read(cx).short_history_tail(route, root)
+        {
+            return self.chat.read_history(HistoryAction::Older, None).is_ok();
+        }
+        if !browser.needs_index() { return false; }
         let Some(source) = browser.source_revision() else { return false; };
         let attempt = (selection, browser.completed_read_ticket().unwrap_or(0), source.to_owned());
         if self.history_navigation.index_attempt.as_ref() == Some(&attempt) && !browser.index_continuation() { return false; }
@@ -231,8 +240,8 @@ impl Workspace {
         true
     }
 
-    /// The host locates the measured SDK ID in its newly verified branch. The
-    /// old page remains visible until both the source and exact row are proven.
+    /// Resolve the measured SDK row against the fresh branch. Keep the
+    /// accepted page visible until the new window is ready.
     fn refresh_history_source(&mut self, content: &Entity<MainView>, cx: &App) -> bool {
         if !self.chat.history().is_some_and(|b| b.loaded() && !b.pending()) { return false; }
         let source_refresh = self.chat.history().is_some_and(|b| b.needs_source_refresh());
@@ -242,12 +251,12 @@ impl Workspace {
         let (Some(gesture), Some(viewport)) = (
             view.history_reading_gesture(&route), view.history_viewport(&route),
         ) else { return false; };
-        // Following a live tail needs the new *end*, not an old top row
-        // whose 80-entry window may now stop before the appended messages.
+        // Following needs both the new end and the visible text above a
+        // potentially long sequence of tool calls. Manual reading keeps its Y.
         let following = self.chat.history().is_some_and(|b| !b.is_complete_mode() && !b.can_newer())
             && view.history_reading_measurement(&route).is_some_and(|sample| sample.following);
-        let anchor = if following { None } else { view.history_anchor(&route, HistoryEdge::Top) };
-        let Some((entry_id, relative_y)) = anchor else {
+        let anchor = view.history_anchor(&route, HistoryEdge::Top);
+        if anchor.is_none() && !view.history_layout_measured(&route) {
             // A stale layout/scroll sample is distinct from a measured viewport
             // without an anchor. Wait for measurement when SDK rows exist.
             let has_sdk_rows = self.chat.history().is_some_and(|history| history.entries().iter().any(|entry|
@@ -255,24 +264,25 @@ impl Workspace {
                     || !entry.text.is_empty() || history.thinking_summary(&entry.id).is_some()
                     || history.assistant_error(&entry.id).is_some()
                     || history.tool_activity_groups().iter().any(|group| group.assistant_id == entry.id))));
-            if has_sdk_rows && !view.history_layout_measured(&route) { return false; }
-            // Consume the display hint only after the real pending slot and
-            // measurement are ready. A measured anchorless page uses Latest;
-            // this retains its old source/index until adoption and sets no unread
-            // or bottom-follow intent. Admission/ordinary failure spends the hint.
-            let display_refresh = self.chat.take_display_history_refresh();
-            if !source_refresh && !display_refresh { return false; }
-            let started = self.chat.read_history(HistoryAction::Latest, None).is_ok();
-            if started { self.history_navigation.index_attempt = None; }
-            return started;
-        };
+            if has_sdk_rows { return false; }
+        }
+        // Consume the display hint only after the pending slot and layout are ready.
         let display_refresh = self.chat.take_display_history_refresh();
         if !source_refresh && !display_refresh { return false; }
-        let selection = self.chat.selection_revision();
-        let Ok(ticket) = self.chat.read_history(HistoryAction::Refresh { entry_id: entry_id.clone() }, Some(&entry_id)) else { return false; };
+        match anchor {
+            Some((entry_id, relative_y)) if !following => {
+                let selection = self.chat.selection_revision();
+                let action = HistoryAction::Refresh { entry_id: entry_id.clone() };
+                let Ok(ticket) = self.chat.read_history(action, Some(&entry_id)) else { return false; };
+                self.page.insert(ticket, PageFlight { route, selection, viewport: Some(viewport),
+                    placement: HistoryPlacement::Preserve { entry_id, relative_y }, guard: PageGuard::Jump(gesture) });
+            }
+            top => {
+                let action = top.map_or(HistoryAction::Latest, |(entry_id, _)| HistoryAction::RefreshTail { entry_id });
+                if self.chat.read_history(action, None).is_err() { return false; }
+            }
+        }
         self.history_navigation.index_attempt = None;
-        self.page.insert(ticket, PageFlight { route, selection, viewport: Some(viewport),
-            placement: HistoryPlacement::Preserve { entry_id, relative_y }, guard: PageGuard::Jump(gesture) });
         true
     }
 

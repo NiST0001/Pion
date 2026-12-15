@@ -62,7 +62,9 @@ fn filament_rises_with_real_levels_and_sleeps_at_off() {
     assert!(stops.windows(2).all(|p| p[0].height() < p[1].height() && p[0].power() < p[1].power()));
     let hot = Filament::new(&scale, 1., 1., true);
     assert!(hot.height() < 36. && hot.ink().g > stops[3].ink().g);
-    assert!(hot.power() > stops[3].power() && hot.power() <= 0.71);
+    assert!(hot.power() > stops[3].power() && hot.power() <= 0.071);
+    assert!((stops[3].power() - 0.056).abs() < 1e-6);
+    assert_eq!(hot.heat(), 1.);
     let bounds = Bounds::new(gpui::point(px(42.), px(0.)), gpui::size(px(90.), px(36.)));
     assert_eq!(stops[1].center(bounds), gpui::point(px(72.), px(18.)));
     let only = ThinkingScale { levels: vec![(0, "off".into())], ..scale };

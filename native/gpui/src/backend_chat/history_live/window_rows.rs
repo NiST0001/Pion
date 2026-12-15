@@ -1,6 +1,6 @@
 //! Content-addressed, display-only G1 rows. Owned by one exact HistoryTarget.
 //! Projection and cache replacement run on the existing history worker.
-use super::{Arc, BTreeMap, HistoryLive, Value, json};
+use super::{Arc, BTreeMap, HistoryLive, ReadMethod, Value, json, request_headroom};
 
 #[derive(Clone, Default)]
 pub(super) struct WindowRows {
@@ -10,10 +10,17 @@ pub(super) struct WindowRows {
 pub(super) type Page = Arc<BTreeMap<String, Arc<Value>>>;
 
 impl WindowRows {
-    pub(super) fn keys(&self) -> Value {
-        Value::Array(self.current.keys()
+    pub(super) fn offer(&mut self, params: &mut Value) {
+        params["windowKeys"] = Value::Array(self.current.keys()
             .chain(self.adjacent.keys().filter(|key| !self.current.contains_key(*key)))
-            .cloned().map(Value::String).collect())
+            .cloned().map(Value::String).collect());
+        // A long tool-only tail can span many response frames, but the next
+        // request has just one. Prioritize live identity probes; an empty
+        // offer asks for every row and rebuilds only the wire reuse cache.
+        if request_headroom(ReadMethod::HistoryPage, params) == 0 {
+            params["windowKeys"] = json!([]);
+            *self = Self::default();
+        }
     }
 
     pub(super) fn expand(&self, response: &mut Value) -> Result<Option<Page>, &'static str> {
@@ -51,8 +58,8 @@ impl HistoryLive {
         self.window_rows.accept(page);
         self.publish(false);
         params["windowed"] = json!(true);
-        params["windowKeys"] = self.window_rows.keys();
         params["liveProbes"] = json!([]);
+        self.window_rows.offer(&mut params);
         Some(params)
     }
 }
