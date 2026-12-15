@@ -312,7 +312,7 @@ pub(super) fn row(
                 (Some(true), true) => "关闭子代理并中止当前子任务，主对话继续",
                 (Some(false), true) => "开启子代理 · 共享项目与权限，可能产生额外用量",
                 (Some(true), _) => "子代理已开启",
-                (Some(false), _) => "子代理已关闭 · 构建模式空闲时可开启",
+                (Some(false), _) => "子代理已关闭 · 构建模式下可开启",
                 _ => "子代理 · 当前会话未就绪",
             };
             let hover = hover.clone();

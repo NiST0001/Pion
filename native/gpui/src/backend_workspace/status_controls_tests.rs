@@ -179,6 +179,49 @@ for (;;) {"#, pump].concat();
 }
 
 #[test]
+#[ignore = "requires explicit PION_WIRE_TEST_NODE; uses a synthetic stdio peer, no SDK"]
+fn sidebar_archive_keeps_the_active_draft_and_skips_organizer_navigation() {
+    use crate::sidebar::organizer::{SessionMenuIntent, SessionMenuOperation};
+    let (setup, rest) = STATUS_PEER.split_once("    case 'business.request':").unwrap();
+    let (_, pump) = rest.split_once("for (;;) {").unwrap();
+    let setup = setup.replace("case 'session.list': return reply(frame, []);", r#"
+    case 'session.list': return reply(frame, count++ ? {cwd:params.cwd, sessions:[{path:'/row.jsonl',id:'row'}]} : []);"#);
+    let peer = [setup.as_str(), r#"
+    case 'business.request': {
+      const {args:{cwd, change}, ...envelope} = params;
+      assert.equal(envelope.operation, 'sidebar.patch');
+      assert.equal(envelope.target, null);
+      assert.deepEqual(change, {type:'archiveSession',path:'/row.jsonl',sessionId:'row'});
+      ++count;
+      return reply(frame, {...envelope, payload:{cwd,sessions:[],unsupported:['copy','fork','revert','rename','delete','migrate'],
+        organization:{version:1,revision:1,folders:[],sessions:[{cwd,path:change.path,archived:true}]}}});
+    }
+    default: throw new Error(method);
+  }
+}
+for (;;) {"#, pump].concat().replace("assert.equal(count, operations.length);", "assert.equal(count, 3);");
+    with_status_peer(&peer, |workspace, view, _, window, cx| {
+        pump_until(workspace, cx, |w| w.chat.listed());
+        workspace.chat.select_draft(A).unwrap();
+        pump_until(workspace, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted() && w.chat.policy_ready());
+        let active = workspace.chat.selection().unwrap().clone();
+        workspace.chat.refresh_list().unwrap();
+        pump_until(workspace, cx, |w| w.chat.registered_session_targets().next().is_some());
+        let (route, target) = workspace.chat.registered_session_targets().next().unwrap();
+        let intent = SessionMenuIntent { epoch: workspace.chat.epoch(), cwd: workspace.chat.cwd().into(),
+            selection: Some((active.revision, active.target.clone())), route: route.into(), target: target.clone(),
+            label: "归档目标".into(), operation: SessionMenuOperation::Archive };
+        workspace.start_session_menu(&intent, true, view, window, cx);
+        assert!(!workspace.session_menu_pending());
+        assert!(workspace.take_session_menu_organizer(true).is_none());
+        assert_eq!(workspace.chat.selection(), Some(&active));
+        assert_eq!(workspace.notice, None);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !workspace.poll_sidebar_close(cx) { assert!(Instant::now() < deadline); }
+    });
+}
+
+#[test]
 #[ignore = "isolated Node stdio peer; no real SDK"]
 fn home_prepares_empty_project_once_and_adopts_start_controls() {
     let peer = STATUS_PEER.replace("assert.equal(count, operations.length);", "assert(started); assert.equal(count, 0);")
@@ -411,7 +454,7 @@ function request(frame) {
       assert.equal(++resumes, 1);
       assert.equal(calls, 1, 'only the explicit row click resumes');
       assert.deepEqual(params.target, scope);
-      return reply(frame, { phase: 'accepted', target: scope, info: info(false) });
+      return reply(frame, { phase: 'accepted', target: scope, info: info(true) });
     case 'project.trust.get': return reply(frame, { cwd: params.cwd, decision: 'trusted', requiresTrust: false, source: 'not-required' });
     case 'permission.policy.get': {
       const rules = Object.fromEntries(['read', 'write', 'shell', 'network', 'external'].map(key => [key, 'ask']));
@@ -531,6 +574,7 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
         workspace.chat.open_session_row(&route).unwrap();
         assert!(workspace.chat.advance_row_open());
         pump_until(workspace, cx, |w| w.chat.current_yolo() == Some(false) && w.chat.trusted() && w.chat.policy_ready());
+        assert!(workspace.chat.can_stop() && workspace.model_runtime_status(&warm).is_none());
         assert_eq!(workspace.status_control_admission(&route), (true, true, true, true));
         let ticket = workspace.chat.tickets().get();
         workspace.advance_models(true, false);

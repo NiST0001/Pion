@@ -123,7 +123,12 @@ export interface NativeP4SessionsSnapshot {
   destinations?: readonly { cwd: string; title?: string }[]
 }
 export interface NativeP4SessionsPatch { expectedRevision: number; change: SessionOrganizationChange }
-export interface NativeSidebarPatch extends NativeP4SessionsPatch { cwd: string }
+export interface NativeSidebarPatch {
+  cwd: string
+  expectedRevision: number
+  change: Extract<SessionOrganizationChange, { type: 'setFolderCollapsed' | 'reorderItems' }>
+    | { type: 'archiveSession'; path: string; sessionId: string }
+}
 
 function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) throw new Error('Invalid sessions arguments')
@@ -135,7 +140,7 @@ function object(value: unknown, keys: readonly string[]): Record<string, unknown
 /** Called with already duplicate-key-checked business args, not a second JSON parser. */
 export function parseNativeP4SessionsArgs(operation: string, args: unknown): NativeP4RevertArgs | NativeP4SessionsPatch | NativeSidebarPatch | NativeP4SessionMutationArgs {
   const id = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && !v.includes('\0')
-  const integer = (v: unknown, min: number): boolean => typeof v === 'number' && Number.isSafeInteger(v) && v >= min
+  const integer = (v: unknown, min: number): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= min
   const nextDraftRevisionFits = (v: unknown): boolean => typeof v === 'number' && integer(v, 0) && v < Number.MAX_SAFE_INTEGER
   if (operation === 'snapshot' || operation === 'forkPoints' || operation === 'revert.status') { object(args, []); return {} }
   if (operation === 'revert.prepare') {
@@ -169,11 +174,16 @@ export function parseNativeP4SessionsArgs(operation: string, args: unknown): Nat
   }
   if (operation === 'sidebar.patch') {
     const p = object(args, ['cwd', 'expectedRevision', 'change'])
-    const patch = parseNativeP4SessionsArgs('patch', { expectedRevision: p.expectedRevision, change: p.change }) as NativeP4SessionsPatch
-    if (!id(p.cwd) || !['setFolderCollapsed', 'reorderItems'].includes(patch.change.type)) {
-      throw new Error('Invalid sidebar layout change')
+    if (!id(p.cwd) || !integer(p.expectedRevision, 0)) throw new Error('Invalid sidebar patch')
+    if (p.change && typeof p.change === 'object' && 'type' in p.change && p.change.type === 'archiveSession') {
+      const row = object(p.change, ['type', 'path', 'sessionId'])
+      if (!id(row.path) || !id(row.sessionId)) throw new Error('Invalid sidebar archive target')
+      return { cwd: p.cwd, expectedRevision: p.expectedRevision,
+        change: { type: 'archiveSession', path: row.path, sessionId: row.sessionId } }
     }
-    return { ...patch, cwd: p.cwd }
+    const { change } = parseNativeP4SessionsArgs('patch', { expectedRevision: p.expectedRevision, change: p.change }) as NativeP4SessionsPatch
+    if (change.type !== 'setFolderCollapsed' && change.type !== 'reorderItems') throw new Error('Invalid sidebar layout change')
+    return { cwd: p.cwd, expectedRevision: p.expectedRevision, change }
   }
   if (operation !== 'patch') throw new Error('Unsupported native sessions operation')
   const value = object(args, ['expectedRevision', 'change'])

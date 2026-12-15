@@ -48,10 +48,8 @@ impl Item {
 struct Folder { id: String, name: String, parent: Option<String>, collapsed: bool, order: Option<u64> }
 struct Session { path: String, title: String, folder: Option<String>, archive_folder: Option<String>, archived: bool, order: Option<u64>, identity: Option<String>, temporary: bool, deleting: bool, discovered: bool }
 impl Session {
-    fn archive_change(&self, cwd: &str) -> Value {
-        let mut change = json!({"type":"setSession","cwd":cwd,"path":self.path,"archived":!self.archived});
-        if !self.archived && !self.title.is_empty() { change["title"] = json!(self.title); }
-        change
+    fn restore_change(&self, cwd: &str) -> Value {
+        json!({"type":"setSession","cwd":cwd,"path":self.path,"archived":false})
     }
 }
 struct Snapshot {
@@ -456,10 +454,6 @@ impl RustSessionsPanel {
             return;
         }
         let operation = match intent.action {
-            Archive => {
-                self.patch(row.archive_change(&snapshot.cwd), false, cx);
-                return;
-            },
             Move => return, // Existing explicit root/folder destination controls.
             Rename => "rename",
             Copy => "copy",
@@ -473,7 +467,7 @@ impl RustSessionsPanel {
         match intent.action {
             Copy | Delete => self.source_confirm(operation, None, cx),
             Fork => self.source_request("forkPoints", json!({}), cx),
-            Rename | Archive | Move => {},
+            Rename | Move => {},
         }
     }
 
@@ -928,7 +922,7 @@ impl Render for RustSessionsPanel {
         let mut panel = div().w_full().flex().flex_col().gap_2().p_2().rounded(px(CARD_RADIUS))
             .text_size(px(12.)).text_color(rgb(c.text))
             .when(high_contrast, |d| d.bg(rgb(c.panel)).border_1().border_color(rgb(c.border)))
-            .child(div().flex().justify_between().child("会话文件夹与归档")
+            .child(div().flex().justify_between().child("会话整理")
                 .child(button("sessions-refresh", "刷新", self.palette)
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))));
         if let Some(notice) = &self.notice { panel = panel.child(div().text_color(rgb(c.warm)).child(notice.clone())); }
@@ -1073,26 +1067,13 @@ impl Render for RustSessionsPanel {
                 .on_click(cx.listener(move |this, _, _, cx| { if this.state.scope() == &scope { this.destination = Some(id.clone()); this.confirmation = None; cx.notify(); } })));
         }
         panel = panel.child(button("sessions-move", "归类所选项…", self.palette).on_click(cx.listener(|this, _, _, cx| this.move_selected(cx))));
-        match &self.selected {
-            Some(Item::Session(path)) => {
-                if let Some(session) = snapshot.session(path) {
-                    let change = session.archive_change(&snapshot.cwd);
-                    let selected = self.selected.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
-                    panel = panel.child(button("sessions-archive", if session.archived { "恢复所选归档…" } else { "归档所选会话…" }, self.palette)
-                        .disabled(disabled || session.temporary || session.deleting)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.selected == selected && this.state.scope() == &scope && this.current().is_some_and(|s| s.revision == revision) { this.patch(change.clone(), true, cx); }
-                        })));
-                }
-            },
-            Some(Item::Folder(id)) => {
-                let change = json!({"type":"deleteFolder","id":id});
-                let selected = self.selected.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
-                panel = panel.child(button("sessions-delete-folder", "删除文件夹（直属内容提升）…", self.palette)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.selected == selected && this.state.scope() == &scope && this.current().is_some_and(|s| s.revision == revision) { this.patch(change.clone(), true, cx); }
-                    })));
-            }, None => {},
+        if let Some(Item::Folder(id)) = &self.selected {
+            let change = json!({"type":"deleteFolder","id":id});
+            let selected = self.selected.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
+            panel = panel.child(button("sessions-delete-folder", "删除文件夹（直属内容提升）…", self.palette)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.selected == selected && this.state.scope() == &scope && this.current().is_some_and(|s| s.revision == revision) { this.patch(change.clone(), true, cx); }
+                })));
         }
         if let Some(confirmation) = self.confirmation.clone() {
             panel = panel.child(self.render_confirmation(confirmation, snapshot, window, cx));
@@ -1142,7 +1123,7 @@ mod tests {
         let a = ConversationTarget { cwd: "/work".into(), session_path: Some("/saved/a.jsonl".into()), session_id: Some("a".into()) };
         let b = ConversationTarget { cwd: "/work".into(), session_path: Some("/saved/b.jsonl".into()), session_id: Some("b".into()) };
         let mut scope = BusinessScope { target: Some(a), epoch: 9, selection: 4, active: true };
-        let mut intent = RowOrganizerIntent { route: "b".into(), target: b.clone(), selection: 4, action: RowOrganizerAction::Archive };
+        let mut intent = RowOrganizerIntent { route: "b".into(), target: b.clone(), selection: 4, action: RowOrganizerAction::Move };
         assert!(row_organizer_scope(&intent, &scope));
         intent.action = RowOrganizerAction::Delete;
         assert!(!row_organizer_scope(&intent, &scope));
@@ -1150,7 +1131,7 @@ mod tests {
         assert!(row_organizer_scope(&intent, &scope));
         intent.target.session_id = Some("replacement-at-the-same-path".into());
         assert!(!row_organizer_scope(&intent, &scope));
-        intent.action = RowOrganizerAction::Archive;
+        intent.action = RowOrganizerAction::Move;
         scope.selection += 1;
         assert!(!row_organizer_scope(&intent, &scope));
     }
@@ -1329,7 +1310,7 @@ mod tests {
                     source["organization"]["sessions"][0]["archiveFolderId"] = json!("x");
                     view.receive(&reply(source.clone()), cx);
                     let first = tickets.get();
-                    let change = view.current().unwrap().sessions[0].archive_change("/work");
+                    let change = view.current().unwrap().sessions[0].restore_change("/work");
                     assert_eq!(change, json!({"type":"setSession","cwd":"/work","path":"/real-a.jsonl","archived":false}));
                     let restore = Confirmation { scope, revision: 5, change, operation: "patch" };
                     view.restore_archive(&restore, false, cx);
@@ -1441,7 +1422,7 @@ mod tests {
                     assert!(view.current().is_none());
                     assert_eq!(tickets.get(), first.ticket + 1);
                     view.receive(&reply(payload()), cx);
-                    let change = view.current().unwrap().sessions[0].archive_change("/work");
+                    let change = view.current().unwrap().sessions[0].restore_change("/work");
                     view.patch(change, false, cx);
                     let mut saved = payload();
                     saved["organization"]["revision"] = json!(5);
@@ -1537,15 +1518,6 @@ mod tests {
         target.session_id = Some("b".into());
         snapshot.sessions[1].deleting = true;
         assert!(!snapshot.clone_source(&target));
-    }
-    #[test]
-    fn archiving_keeps_the_complete_selected_title() {
-        let mut snapshot = Snapshot::parse(&payload(), "/work").unwrap();
-        let session = &mut snapshot.sessions[1];
-        session.title = "长标题".repeat(100);
-        assert_eq!(session.archive_change("/work")["title"], session.title);
-        session.archived = true;
-        assert!(session.archive_change("/work").get("title").is_none());
     }
     #[test]
     fn fork_points_preserve_real_ids_and_reject_duplicate_ids_without_text_guessing() {

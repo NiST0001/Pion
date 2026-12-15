@@ -45,6 +45,7 @@ fn surface_bounds(s: crate::glass_surface::GlassSurface) -> Option<[f32; 4]> {
 pub(super) struct Paint<'a> {
     // Accepted popup guide ID; zero disables the independent foreground slot.
     pub(super) foreground_id: u32,
+    pub(super) request_depth: Option<f32>,
     // Physical scissor and packed front depth. Sidebar seeds the seat's wall
     // Frost directly and never occupies a replay atlas row or mip layer.
     pub(super) sidebar: Option<([u32; 4], f32)>,
@@ -166,10 +167,10 @@ impl TranscriptFrame {
 
 impl Renderer {
     pub(super) fn transcript_needs_frost(&self) -> bool {
-        // Other structural panes are excluded from the replay crop. A
-        // retained Raised slab can add variance above the Composer.
-        self.element_values(3000).background_blur > 0.0 || (self.glass && self.element_values(0).background_blur > 0.0
-            && self.chat_glass.foreground_start() < self.chat_glass.count())
+        // The request panel keeps a local Frost floor even with global blur at zero.
+        self.chat_glass.request_depth.is_some() || self.element_values(3000).background_blur > 0.0
+            || (self.glass && self.element_values(0).background_blur > 0.0
+                && self.chat_glass.foreground_start() < self.chat_glass.count())
     }
 
     /// Charge the Lower snapshots, linear source crop and its optional Frost
@@ -240,8 +241,9 @@ impl Renderer {
     }
 
     fn admits_replay(&self, crop_bytes: u64, foreground_id: u32, rect: Option<[u32; 4]>, overlap: bool) -> bool {
-        let owns_source = if foreground_id == 0 { self.oneiron_composer_active() }
-            else { self.last_foreground_id() == Some(foreground_id) };
+        let owns_source = if foreground_id == 0 {
+            self.oneiron_composer_active() || (self.oneiron_ui && self.glass && self.chat_glass.request_depth.is_some())
+        } else { self.last_foreground_id() == Some(foreground_id) };
         if !owns_source { return false; }
         let Some(size) = self.native_replay_size() else { return false; };
         let frost = if foreground_id == 0 { self.replay_frost_for(true, false, 0) }
@@ -428,13 +430,14 @@ impl GlassFrame<'_> {
         let crops = ReplayCrops { lower: lower.unwrap_or([0; 4]), topbar: topbar.unwrap_or([0; 4]),
             foreground: foreground.map_or([0; 4], |(rect, _)| rect) };
         let foreground_id = foreground.map_or(0, |(_, id)| id);
+        let request_depth = lower.and(self.chat_glass.request_depth);
         let sidebar = match sidebar {
             Some(rect) => Some((rect, self.sidebar_source_depth(rect, 0)
                 .ok_or("sidebar source outside the admitted native Oneiron frame")?)),
             None => None,
         };
         self.renderer.render_target(moving, false, view,
-            Some((crops, Paint { foreground_id, sidebar, replay })), &self.plan)
+            Some((crops, Paint { foreground_id, request_depth, sidebar, replay })), &self.plan)
     }
 }
 

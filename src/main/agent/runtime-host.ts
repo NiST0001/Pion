@@ -15,6 +15,7 @@ import { runDesktopCommand } from './desktop-commands'
 import { openPermissionRuntimeChannel } from '../../host/policy-pipe'
 import type { PermissionRuntimeChannel } from '../../shared/desktop-protocol/policy-runtime'
 import { createConversationTiming } from './conversation-timing'
+import { autoNameSession } from './session-auto-name'
 import { createMessageIdentities } from './message-identities'
 import { createPionNativeExtensions, createPionNativeLoadoutBoundary, createPionNativeMcpCloseBarrier } from './native-extensions'
 import { readCapabilityPreferences } from '../capability-settings'
@@ -33,11 +34,12 @@ export function parseRuntimeArgs(args: string[], cwd: string) {
   const extensions: string[] = []
   let sessionPath: string | undefined
   let approved = false
-  let noExtensions = false, noSkills = false
+  let autoName = false, noExtensions = false, noSkills = false
   let tools: string[] | undefined
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]
     if (arg === '--approve' || arg === '--no-approve') { approved = arg === '--approve'; continue }
+    if (arg === '--auto-name') { autoName = true; continue }
     if (arg === '--no-extensions') { noExtensions = true; continue }
     if (arg === '--no-skills') { noSkills = true; continue }
     if (arg !== '--mode' && arg !== '--extension' && arg !== '--session' && arg !== '--tools') throw new Error(`Unsupported Oneiron runtime argument: ${arg}`)
@@ -52,7 +54,7 @@ export function parseRuntimeArgs(args: string[], cwd: string) {
     }
   }
   if (tools && (!noExtensions || !noSkills)) throw new Error('Explicit worker tools require isolated resources')
-  return { extensions, sessionPath, approved, ...(noExtensions ? { noExtensions } : {}), ...(noSkills ? { noSkills } : {}), ...(tools ? { tools } : {}) }
+  return { extensions, sessionPath, approved, autoName, ...(noExtensions ? { noExtensions } : {}), ...(noSkills ? { noSkills } : {}), ...(tools ? { tools } : {}) }
 }
 
 export async function createPionRuntime(args: string[], initialCwd = process.cwd(), dependencies: { modelRuntime?: ModelRuntime } = {}) {
@@ -186,6 +188,8 @@ export async function createPionRuntime(args: string[], initialCwd = process.cwd
           ...(planFactory ? [{ name: 'pion-owned-plan-mode', factory: planFactory }] : []),
           ...(capabilityPolicy ? [capabilityPolicy.extension] : []), { name: 'pion-message-identities', factory: identities.extension },
           { name: 'pion-conversation-timing', factory: timing.extension },
+          ...(options.autoName && !options.sessionPath && !options.noExtensions
+            ? [{ name: 'pion-session-auto-name', factory: autoNameSession }] : []),
           ...(nativeTasks ? [{ name: 'pion-owned-task-planning', factory: nativeTasks.extension }] : [])]
       }
     })

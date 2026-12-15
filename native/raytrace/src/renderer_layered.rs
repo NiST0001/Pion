@@ -228,6 +228,7 @@ impl Optics {
         // sampled. Retain their crop/Frost allocations; no-source retirement
         // still releases the old replay graph immediately.
         let sidebar = transcript.as_ref().and_then(|(_, paint)| paint.sidebar);
+        let request_depth = transcript.as_ref().and_then(|(_, paint)| paint.request_depth);
         let has_atlas = transcript.as_ref().is_some_and(|(crops, _)| crops.atlas().is_some());
         if !has_atlas { frame.transcript = None; }
         // Immutable packed records; only encoder-ordered copies modify the shared
@@ -292,9 +293,10 @@ impl Optics {
                 paint(encoder, background, SOURCE_SIDEBAR)?;
                 Some(rect)
             } else { None };
-            if seat.rank != 3 {
-                // Lower and Topbar have no owners here. Keep ZW intact: Popup
-                // row offsets still use their heights even on a shared seat.
+            // Keep the original Lower crop on the request panel's own seat.
+            // Its transcript was painted before either set of sharp controls.
+            if seat.rank != 3 && !(seat.rank == 5 && request_depth == Some(seat.depth)) {
+                // Keep ZW intact: Popup row offsets still use their heights.
                 let (start, end) = if sidebar_rect.is_some() { (selectors.size() - 16, selectors.size() - 8) } else { (0, 0) };
                 encoder.copy_buffer_to_buffer(&selectors, start, input, lens::LENS_COMPOSER_CROP_OFFSET, 8);
                 encoder.copy_buffer_to_buffer(&selectors, end, input, lens::LENS_TOPBAR_CROP_OFFSET, 8);

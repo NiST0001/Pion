@@ -43,6 +43,24 @@ it('rejects an owner switch during state loading and serializes toggle requests'
   expect(h.backend.subagentsModePending).toBe(false)
 })
 
+it('toggles subagents on the running build session through turn changes and keeps Plan restricted', async () => {
+  const h = setup()
+  h.backend.busy = true
+  const state = await h.backend.client.getState()
+  vi.mocked(h.backend.client.getState).mockImplementation(async () => {
+    h.bridge['dispatchLifecycle'](h.backend).generation++
+    return { ...state, isStreaming: true }
+  })
+  await h.bridge.setSubagentsMode(true, 'a', 1)
+  expect(h.backend.subagentsEnabled).toBe(true)
+  await h.bridge.setSubagentsMode(false, 'a', 1)
+  expect(h.backend.subagentsEnabled).toBe(false)
+  h.bridge['desiredModes'].set('a', 'plan')
+  await expect(h.bridge.setSubagentsMode(true, 'a', 1)).rejects.toThrow('计划模式')
+  expect(vi.mocked(h.backend.client.prompt).mock.calls).toEqual([['/pion-subagents on'], ['/pion-subagents off']])
+  expect(h.backend.busy).toBe(true)
+})
+
 it('sets only the captured backend and does not refresh a different active session', async () => {
   const h = setup()
   vi.mocked(h.backend.client.prompt).mockImplementation(async () => { Object.assign(h.bridge, { activeKey: 'b' }); return 'handled' })

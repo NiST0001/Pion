@@ -1309,6 +1309,25 @@ describe('AgentBridge live session state', () => {
     expect(await loading).toBeNull()
   })
 
+  it('delivers a background session name and independent usage to their original worktree', async () => {
+    const h = await harness()
+    const sessionPath = join(h.backend.cwd, 'background.jsonl')
+    h.backend.sessionPath = sessionPath
+    const scheduleSession = vi.fn(), invalidate = vi.fn()
+    Object.assign(h.bridge, { host: { nativeScopedEvents: true }, activeKey: 'backend-B',
+      activeCwd: join(h.backend.cwd, 'other'), usageLedger: { scheduleSession }, sessionListCache: { invalidate } })
+    h.emit('entry_appended', { entry: { type: 'usage', kind: 'session_title' } })
+    h.emit('session_info_changed', { name: '侧栏会话归档' })
+    expect(scheduleSession).toHaveBeenCalledExactlyOnceWith(sessionPath)
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith(h.backend.cwd)
+    expect(h.wireSend).toHaveBeenLastCalledWith(nativeEventChannel, {
+      type: 'session_info_changed', name: '侧栏会话归档', _pionLive: h.backend.liveState!.metadata(h.backend.cwd, sessionPath)
+    })
+    expect(h.bridge.activeKey).toBe('backend-B')
+    expect(h.prompt).not.toHaveBeenCalled()
+    await h.runStore.shutdown()
+  })
+
   it('invalidates persisted sidebar summaries on message completion, not token or queue activity', async () => {
     const h = await harness()
     const invalidate = vi.fn()

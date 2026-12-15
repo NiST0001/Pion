@@ -36,6 +36,8 @@ export function createMessageIdentities(runtimeId: string): {
   type Source = { manager: ExtensionContext['sessionManager']; sessionId: string; sessionPath: string | undefined; cwd: string; generation: number }
   type Receipt = Source & { inputId: string; entryId: string; entry: MessageEntry; witness?: () => boolean }
   const pending = new Map<object, Receipt>()
+  const identity = ({ inputId, entryId, entry, cwd, sessionId, sessionPath }: Receipt) =>
+    parseMessageIdentity({ version: 1, runtimeId, inputId, entryId, role: entry.message.role, cwd, sessionId, sessionPath })
   let expected = new WeakMap<object, () => boolean>()
   // SDK appendEntry emits synchronously. Keep only notices being delivered, including nested appends.
   const confirmed = new Map<string, Receipt>()
@@ -70,8 +72,7 @@ export function createMessageIdentities(runtimeId: string): {
           // Re-read the full branch after each append: listeners may navigate or duplicate objects without changing the leaf.
           if (entry.id !== entryId || entry.message !== message || manager.getEntry(entryId) !== entry
             || !uniqueEntry(manager.getBranch(), entryId, message, entry)) { retire(message); continue }
-          const data = parseMessageIdentity({ version: 1, runtimeId, inputId: receipt.inputId, entryId,
-            role: entry.message.role, cwd: receipt.cwd, sessionId: receipt.sessionId, sessionPath: receipt.sessionPath })
+          const data = identity(receipt)
           if (data) {
             confirmed.set(receipt.inputId, receipt)
             try { pi.appendEntry(PION_MESSAGE_IDENTITY_TYPE, data) }
@@ -159,12 +160,16 @@ export function createMessageIdentities(runtimeId: string): {
     }
     const subscribe: AgentSession['subscribe'] = function (this: AgentSession, listener) {
       let listening = observing
+      let flushAssistant: (() => void) | undefined
       const unsubscribe = originalSubscribe.call(this, event => {
         if (!observing || !listening) return
+        flushAssistant?.()
         // Strip caller-supplied annotations; only this exact append owner mints one.
-        if ('_pionSdkToolEntry' in event || '_pionSdkUserAppend' in event || '_pionSdkUserAppendSource' in event) {
+        if ('_pionSdkToolEntry' in event || '_pionSdkUserAppend' in event || '_pionSdkUserAppendSource' in event
+          || '_pionSdkAssistantAppend' in event) {
           const clean = { ...event } as unknown as Record<string, unknown>
           delete clean._pionSdkToolEntry
+          delete clean._pionSdkAssistantAppend
           delete clean._pionSdkUserAppend
           delete clean._pionSdkUserAppendSource
           event = clean as unknown as AgentSessionEvent
@@ -205,14 +210,32 @@ export function createMessageIdentities(runtimeId: string): {
           return
         }
         if (event.type === 'message_start' || event.type === 'message_end') {
-          const inputId = token(getDisplaySource(event.message))
+          const source = event.message
+          const inputId = token(getDisplaySource(source))
           const packet = event as typeof event & { parentToolCallId?: unknown }
           const appendSource = nativeDisplay && event.message.role === 'user' && packet.parentToolCallId == null
             ? { _pionSdkUserAppendSource: true } : undefined
           if (inputId) {
             const message = { ...event.message, _pionEntryInputId: inputId }
             rememberDisplaySource(message, event.message)
-            listener({ ...event, ...appendSource, message })
+            const display = { ...event, ...appendSource, message }
+            if (nativeDisplay && event.type === 'message_end' && source.role === 'assistant' && packet.parentToolCallId == null) {
+              // Pi emits the final first, then synchronously appends that exact object.
+              // Send the same final once, after append or before the next SDK event.
+              const flush = () => {
+                if (flushAssistant !== flush || !observing || !listening) return
+                flushAssistant = undefined
+                const receipt = pending.get(source)
+                let data
+                try {
+                  if (receipt?.inputId === inputId && getCurrentAppend(source) === receipt.entry) data = identity(receipt)
+                } catch { /* The final still belongs to the live row when append evidence is unavailable. */ }
+                const final = data ? { ...display, _pionSdkAssistantAppend: data } : display
+                listener(final)
+              }
+              flushAssistant = flush
+              queueMicrotask(flush)
+            } else listener(display)
             return
           }
           if (appendSource) {

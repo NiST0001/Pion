@@ -184,7 +184,7 @@ import type {
 import { pathExists, promptPreview } from './utils'
 import { trackRunEvent } from './agent-bridge/run-events'
 
-import { NATIVE_USER_APPEND_ENTRY, NATIVE_USER_APPEND_ENV, nativeUserAppendStart } from '../../host/native/conversation/history-live-evidence'
+import { NATIVE_USER_APPEND_ENTRY, NATIVE_USER_APPEND_ENV, nativeAppendIdentity, nativeUserAppendStart } from '../../host/native/conversation/history-live-evidence'
 
 // Reviewed with the pinned 1.10.0 adapter: spawn and process assignment precede
 // the first await. Only that exact entry can attest a null, never-created child.
@@ -2625,7 +2625,7 @@ export class AgentBridge {
       '--extension', nativePlanModeExtensionPath,
       '--extension', nativeTaskExtensionPath,
       '--extension', permissionExtensionPath,
-      ...(sessionPath ? ['--session', sessionPath] : [])
+      ...(sessionPath ? ['--session', sessionPath] : this.host?.nativeScopedEvents ? ['--auto-name'] : [])
     ]
   }
 
@@ -3305,10 +3305,14 @@ export class AgentBridge {
         this.usageLedger?.scheduleSession(backend.sessionPath)
       }
       const liveState = backend.liveState ??= new LiveSessionProjection()
+      const source = this.captureLiveMessageRuntime(backend, client)
+      const cached = source && this.captureLiveMessageIdentityScope(backend, client, source)
+      const assistantAppend = nativeDisplay && source && packet._pionSdkAssistantAppend
+        ? nativeAppendIdentity(packet, { ...source, sessionId: cached?.sessionId }, 'assistant') : undefined
       const displayEvent = event
-      // For this SDK observer, its actual append is the sole native user row
-      // source. In particular a STATE sample before append has no temp row.
-      if (!sdkUserLifecycle) liveState.record(displayEvent, this.captureLiveMessageIdentityScope(backend, client), nativeDisplay)
+      // For users only the append creates a row. Assistant finals bind the
+      // already streaming row, including when selection has retired the STATE cache.
+      if (!sdkUserLifecycle) liveState.record(displayEvent, cached, nativeDisplay, assistantAppend)
       // Observe only admitted root events, after all private/nested consumers.
       this.notificationTurns ??= new WeakMap()
       let notificationTurn = this.notificationTurns.get(backend)
@@ -5643,8 +5647,8 @@ export class AgentBridge {
     return [...merged.values()]
   }
 
-  async setYoloMode(enabled: boolean, nativeGuard?: { assertCurrent(): void; assertIdle(ownBusy?: boolean): void }): Promise<void> {
-    nativeGuard?.assertIdle()
+  async setYoloMode(enabled: boolean, nativeGuard?: { assertCurrent(): void }): Promise<void> {
+    nativeGuard?.assertCurrent()
 
     const key = this.activeKey
     if (!key) throw new Error('没有活动会话')
@@ -5682,19 +5686,16 @@ export class AgentBridge {
     try {
       await backend.startPromise
       const client = backend.client
-      const generation = this.dispatchLifecycle(backend).generation
+      // The switch belongs to the session, even if a turn starts or settles during the lookup.
       const [state, commands] = await Promise.all([client.getState(), client.getCommands()])
-      if (!this.backendStillOwned(backend) || backend.client !== client
-        || this.dispatchLifecycle(backend).generation !== generation) throw new Error('会话运行状态已改变，请重试')
-      if (this.activeKey !== backend.key || state.sessionId !== sessionId) throw new Error('会话已切换，请重试')
+      const selected = () => this.backendStillOwned(backend) && backend.client === client && this.activeKey === backend.key
+      if (!selected() || state.sessionId !== sessionId) throw new Error('会话已切换，请重试')
       if (backend.capability?.applyPromise) throw new Error('能力运行时正在应用')
       if (enabled && this.capabilitySettings) {
         const preferences = await this.capabilitySettings.get()
-        if (!this.backendStillOwned(backend) || backend.client !== client || this.activeKey !== backend.key
-          || this.dispatchLifecycle(backend).generation !== generation) throw new Error('会话已切换，请重试')
+        if (!selected()) throw new Error('会话已切换，请重试')
         if (!capabilityEnabled(preferences, 'tool:pion_subagents', 'subagent')) throw new Error('子代理已在全局能力设置中关闭')
       }
-      if (enabled && (backend.busy || backend.compacting || state.isStreaming || state.isCompacting)) throw new Error('请等待当前执行完成后开启子代理')
       if (enabled && this.desiredModes.get(backend.key) === 'plan') throw new Error('计划模式不启用编码子代理')
       if (this.capabilitySettings ? !capabilityCommandFrom(commands, 'pion-subagents', '<inline:pion-subagents>')
         : !commands.some((command) => command.name === 'pion-subagents')) throw new Error('当前运行时不支持已确认来源的内置子代理')
@@ -5931,22 +5932,24 @@ export class AgentBridge {
     const controls = backend.controlDispatchPromises ??= new Set()
     const assertActive = () => {
       check(); this.assertHistoryAvailable()
-      if (!active() || this.sessionSelectionGeneration !== selection
-        ) throw new Error('Native mode control target inactive')
+      if (!active() || this.sessionSelectionGeneration !== selection) throw new Error('Native mode control target inactive')
       if (capability && capabilityNeedsApplication(backend)) throw new Error('Native mode control requires capability idle')
     }
     const assertIdle = (ownBusy = false) => {
       assertActive()
       if (!capabilityBackendIdle({ ...backend, ...(ownBusy ? { busy: false } : {}),
         controlDispatchPromises: new Set([...controls].filter(work => work !== pending)) })
-        || backend.pendingRunIds.length || backend.localFollowUps?.length || this.capabilityHasPendingInteraction(backend)
-        || (capability && capabilityNeedsApplication(backend))) throw new Error('Native mode control requires actual idle')
+        || backend.pendingRunIds.length || backend.localFollowUps?.length || this.capabilityHasPendingInteraction(backend)) {
+        throw new Error('Native mode control requires actual idle')
+      }
     }
+    // Plan changes the active tool set. YOLO only changes subsequent permission decisions.
+    const assertMutable = (kind: 'plan' | 'yolo') => kind === 'plan' ? assertIdle() : assertActive()
     const mutate = (kind: 'plan' | 'yolo', enabled: boolean): Promise<void> => {
       if (typeof enabled !== 'boolean' || pending) throw new Error('Native mode control unavailable')
-      assertIdle()
+      assertMutable(kind)
       const work = Promise.resolve().then(async () => {
-        assertIdle()
+        assertMutable(kind)
         const guard = { assertCurrent: assertActive, assertIdle, ownsBackend }
         if (kind === 'plan') await this.setMode(enabled ? 'plan' : 'build', guard)
         else await this.setYoloMode(enabled, guard)
@@ -5964,7 +5967,7 @@ export class AgentBridge {
       return work
     }
     check()
-    return { assertCurrent: check, assertMutable: () => assertIdle(), read: () => {
+    return { assertCurrent: check, assertMutable, read: () => {
       check()
       return { backendId, mode: this.readNativeModeFact(backend, this.sessionInfoSnapshots?.get(backend)?.info) ?? null,
         subagents: this.effectiveSubagents(backend), yolo: this.yoloSessions.has(backend.key), active: active() && this.sessionSelectionGeneration === selection }

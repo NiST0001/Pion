@@ -153,14 +153,16 @@ struct BackendProject {
 }
 
 impl BackendProject {
-    fn append_local_draft(&mut self, route: &str) -> Option<SessionKey> {
+    fn local_draft(&mut self, route: &str) -> Option<&mut Session> {
         if !route.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4) { return None; }
         let key = SessionKey::Local { cwd: MAIN_CWD, path: route.to_owned().into() };
-        if self.drafts.iter().any(|draft| draft.key == key) { return None; }
+        if let Some(i) = self.drafts.iter().position(|draft| draft.key == key) {
+            return Some(&mut self.drafts[i]);
+        }
         self.next_draft = self.next_draft.checked_add(1)?;
         let name = format!("新会话 {}", self.next_draft).into();
-        self.drafts.push(Session { key: key.clone(), name });
-        Some(key)
+        self.drafts.push(Session { key, name });
+        self.drafts.last_mut()
     }
 }
 
@@ -232,14 +234,25 @@ impl Tree {
         let backend = self.backend.as_mut().expect("backend projection initialized");
         let mut next = Vec::with_capacity(sessions.len());
         let mut routes = HashMap::with_capacity(sessions.len());
+        let draft_count = backend.drafts.len();
+        let mut draft_changed = false;
         for (route, label) in sessions {
-            if route.is_empty() || route.starts_with(DRAFT_PREFIX) { continue; }
+            if route.is_empty() { continue; }
+            if route.starts_with(DRAFT_PREFIX) {
+                // Publish the saved title on the original draft card. Returning
+                // to this worktree can also restore an already allocated UUID.
+                if let Some(draft) = backend.local_draft(&route) && draft.name.as_ref() != label {
+                    draft.name = label.into();
+                    draft_changed = true;
+                }
+                continue;
+            }
             let route = Rc::<str>::from(route);
             if routes.contains_key(&route) { continue; }
             routes.insert(route.clone(), next.len());
             next.push(Session { key: SessionKey::Backend { project: backend.project.clone(), route }, name: label.into() });
         }
-        if !scope_changed && backend.sessions == next { return; }
+        if !scope_changed && !draft_changed && backend.drafts.len() == draft_count && backend.sessions == next { return; }
         backend.sessions = next;
         backend.routes = routes;
         // Labels/order do not retire a surviving route's facts. The host
@@ -390,7 +403,7 @@ impl Tree {
         if !self.can_new_draft() { return None; }
         if let Some(backend) = self.backend.as_mut() {
             let id = new_local_id()?;
-            let key = backend.append_local_draft(&format!("{DRAFT_PREFIX}{id}"))?;
+            let key = backend.local_draft(&format!("{DRAFT_PREFIX}{id}"))?.key.clone();
             let cwd = backend.project.clone();
             let registered_root = self.catalog.as_ref().and_then(|catalog| catalog.worktrees.get(&cwd)).map(|branch| branch.root.clone());
             let root = NodeKey::BackendProject(registered_root.clone().unwrap_or_else(|| cwd.clone()));
@@ -417,11 +430,16 @@ impl Tree {
         Some(key)
     }
 
-    pub(super) fn draft_row_identity<'a>(&'a self, key: &'a SessionKey) -> Option<(&'a str, &'a str)> {
-        let backend = self.backend.as_ref()?;
-        let SessionKey::Local { path, .. } = key else { return None; };
-        (path.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4)
-            && backend.drafts.iter().any(|draft| &draft.key == key)).then_some((backend.project.as_ref(), path.as_ref()))
+    /// A saved session can keep its original UUID card after the first send.
+    pub(super) fn session_row_identity<'a>(&'a self, key: &'a SessionKey) -> Option<(&'a str, &'a str)> {
+        match key {
+            SessionKey::Backend { project, route } => Some((project, route)),
+            SessionKey::Local { path, .. } => {
+                let backend = self.backend.as_ref()?;
+                (path.strip_prefix(DRAFT_PREFIX).is_some_and(uuid_v4)
+                    && backend.drafts.iter().any(|draft| &draft.key == key)).then_some((&backend.project, path))
+            }
+        }
     }
 
     pub(super) fn remove_backend_local_drafts(&mut self, cwd: &str, routes: &std::collections::BTreeSet<String>) -> bool {
@@ -438,7 +456,7 @@ impl Tree {
     pub(super) fn merge_backend_local_drafts(&mut self, routes: &[String]) {
         let Some(backend) = &mut self.backend else { return; };
         let before = backend.drafts.len();
-        for route in routes { backend.append_local_draft(route); }
+        for route in routes { backend.local_draft(route); }
         if backend.drafts.len() != before { self.invalidate_rows(); }
     }
 
@@ -1000,12 +1018,31 @@ mod tests {
     }
 
     #[test]
+    fn allocated_draft_keeps_its_card_and_selection_when_the_title_arrives() {
+        let mut tree = Tree::demo();
+        let route = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+        tree.set_backend_sessions("/work", vec![]);
+        tree.merge_backend_local_drafts(&[route.into()]);
+        assert!(tree.select_backend_route(Some(route)));
+        let selected = tree.selected().unwrap().clone();
+        for name in ["首条消息", "自动标题", "手动改名"] {
+            tree.set_backend_sessions("/work", vec![(route.into(), name.into())]);
+            assert_eq!(tree.sessions().len(), 1);
+            assert_eq!(tree.selected(), Some(&selected));
+            assert_eq!(tree.session(&selected).unwrap().name.as_ref(), name);
+        }
+        tree.set_backend_sessions("/other", vec![]);
+        tree.set_backend_sessions("/work", vec![(route.into(), "手动改名".into())]);
+        assert_eq!(tree.session(&selected).unwrap().name.as_ref(), "手动改名");
+    }
+
+    #[test]
     fn recovered_drafts_append_only_and_preserve_selection_and_fold() {
         let first = "local-draft:12345678-1234-4abc-8def-1234567890ab";
         let second = "local-draft:12345678-1234-4abc-9def-1234567890ab";
         let mut tree = Tree::demo();
         tree.set_backend_sessions("workspace", vec![]);
-        let key = tree.backend.as_mut().unwrap().append_local_draft(first).unwrap();
+        let key = tree.backend.as_mut().unwrap().local_draft(first).unwrap().key.clone();
         tree.select(key.clone());
         tree.toggle(NodeKey::BackendProject(Rc::from("workspace")));
 
@@ -1027,10 +1064,10 @@ mod tests {
         let removed = std::collections::BTreeSet::from([first.to_owned()]);
         assert!(!tree.remove_backend_local_drafts("other", &removed));
         assert!(tree.remove_backend_local_drafts("workspace", &removed));
-        assert!(tree.draft_row_identity(&key).is_none());
+        assert!(tree.session_row_identity(&key).is_none());
         assert!(!tree.select_backend_route(Some(first)));
         let selected = tree.selected().unwrap();
-        assert_eq!(tree.draft_row_identity(selected), Some(("workspace", second)));
+        assert_eq!(tree.session_row_identity(selected), Some(("workspace", second)));
         assert_eq!(&*tree.sessions()[0].name, "新会话 2");
         assert!(matches!(tree.rows().as_slice(), [Row::Group { expanded: false, .. }]));
     }

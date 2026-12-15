@@ -723,38 +723,32 @@ function classify(event, ctx) {
     const modelLabel = option ? option.label : "不支持的请求型号";
     const operation = references.needsRead ? "编辑图片" : "生成图片";
     summary = operation + " · " + modelLabel + " → " + (path || "未指定目标路径");
-    // Legal relative references total <=1600; the output is <=1024. Show all
-    // paths with roles, not five copies of an arbitrarily long absolute cwd.
-    // Short legacy absolute destinations remain compatible. The longest
-    // possible detail stays below the main parser's 4000-character clamp,
-    // without truncating a legal path or dropping the final reference.
+    // Show every reference with its role, without repeating the absolute cwd.
     const output = !path ? "未指定或参数无效，执行将拒绝"
       : path.length <= 1200 ? path : input.path + "（项目相对）";
     const referenceLines = !references.valid ? ["参考输入：参数无效，执行将拒绝"]
       : references.paths.length ? references.paths.map((reference, index) => "参考输入 " + (index + 1) + "（读取·项目相对）：" + reference)
       : ["输入：文字（无参考图片）"];
-    detail = "目标路径：" + output + "（输出·写入 PNG 新文件）\n" + referenceLines.join("\n")
-      + "\n请求型号：" + modelLabel + (option ? " [" + option.id + "]" : "")
-      + (option && option.experimental ? "；Codex 订阅兼容性及账号权益未验证，拒绝时不自动降级。"
-        : option ? "；官方请求别名不是实际版本报告。" : "；将由工具参数校验拒绝，不会自动改用默认型号。")
+    detail = "目标路径：" + output + "（新建 PNG）\n" + referenceLines.join("\n")
+      + (references.needsRead ? "\n将上传完整原图及文件元数据。读取仍仅限当前项目实际目录。" : "")
+      + "\n请求型号：" + (option ? option.id : "参数无效，执行将拒绝")
+      + (option?.experimental ? "（实验性，订阅支持和账号权益待确认）" : "")
       + "\n请求尺寸：" + imageSizeLabel(input.size) + "；请求质量：" + imageQualityLabel(input.quality)
-      + "。尺寸/质量不保证服务接受或精确输出；实际生成版本未报告。"
-      + (references.needsRead ? "\n读取并上传完整参考/原图文件（包含文件内 metadata），不是只上传预览；读取仍仅限当前项目实际目录。" : "")
-      + "\n通过网络生成并写入 PNG；使用 Codex 图片额度，会产生额外账号用量（失败或取消也可能消耗额度）。"
-      + "不自动重试或降级，无 API-key/付费 API 回退。";
+      + "。实际版本未报告，输出规格可能有差异。"
+      + "\n联网使用 Codex 图片额度，失败或取消也可能扣减。无自动重试、降级或付费 API 回退。";
   } else if (privateInput) {
     summary = "运行工具 " + toolName;
     detail = nativeSearch
-      ? "仅发现工具 schema 并加载声明，不执行发现的工具；实际调用仍需单独通过权限检查。"
+      ? "只加载工具说明，不执行发现的工具。"
       : nativeResource
-        ? "通过 MCP 连接列出或读取外部资源；受 network、read 和 external 策略检查。"
-        : "可读取或修改文件、执行命令、访问网络及调用外部服务；所有 read/write/shell/network/external 策略均须允许，内部工具调用仍逐个检查并保留写入检查点。";
-    if (toolName === "codemode") detail += "\nmodels.* 可使用已配置的凭据调用付费 classifier/image 模型并上传输入，产生额外费用（失败或取消也可能计费）；模型调用没有内层工具授权。image() 和长输出可保存临时文件；已执行的真实副作用不会因脚本失败撤销。独立于 Oneiron Codex 生图。";
-    detail += "\n不显示脚本、参数或凭据；权限策略和模型 VM 不等于外部工具的 OS 沙箱。";
+        ? "通过 MCP 列出或读取外部资源。"
+        : "可读写文件、执行命令、联网和调用外部服务。权限规则仅检查调用，不隔离外部工具。";
+    if (toolName === "codemode") detail += "\n脚本可上传输入，用已配置的凭据调用付费 classifier/image 模型，无需再次确认。失败或取消也可能计费。"
+      + "\n可能保存临时文件，脚本失败后已执行的操作仍然生效。";
   } else if (command) {
     summary = command.replace(/\s+/g, " ").trim();
     detail = command;
-    if (DESTRUCTIVE_COMMAND.test(command)) detail += "\n提示：命令含高风险关键词，请确认操作范围与影响。";
+    if (DESTRUCTIVE_COMMAND.test(command)) detail += "\n提示：命令含高风险关键词，请核对范围。";
   } else if (path) {
     summary = (category === "write" ? "修改 " : "访问 ") + path;
     detail = path;

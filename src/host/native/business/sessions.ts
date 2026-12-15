@@ -117,18 +117,26 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
         assertCurrent()
         const target = context.target
         if (operation === 'sidebar.patch') {
-          const { cwd, expectedRevision, change } = args as NativeSidebarPatch
+          const { cwd, expectedRevision, change: edit } = args as NativeSidebarPatch
           if (target || !exactPath(cwd)) throw new Error('Expected sidebar directory')
           const organization = validateSessionOrganization(await ports.organization.get())
           assertCurrent()
           if (organization.revision !== expectedRevision) throw new Error('Organization changed; refresh before saving')
           let guard = assertCurrent
           let rows: NativeP4SessionRow[] = []
-          if (change.type === 'reorderItems') {
+          if (edit.type !== 'setFolderCollapsed') {
             if (!ports.captureWorktree) throw new Error('Sidebar worktree unavailable')
             guard = await ports.captureWorktree(cwd, assertCurrent)
             rows = rowsFor(cwd, await ports.listSessions(cwd))
           }
+          let change: SessionOrganizationChange
+          if (edit.type === 'archiveSession') {
+            const row = rows.find(item => item.path === edit.path && item.sessionId === edit.sessionId)
+            if (!row) throw new Error('Sidebar session changed')
+            const saved = organization.sessions.find(item => item.cwd === cwd && item.path === row.path)
+            const title = saved?.title ?? row.title
+            change = { type: 'setSession', cwd, path: row.path, archived: true, ...(title ? { title } : {}) }
+          } else change = edit
           scopedChange(change, organization, cwd, rows)
           guard()
           const next = validateSessionOrganization(await ports.organization.update(change, guard, expectedRevision))

@@ -47,17 +47,24 @@ export function nativeUserAppendEvent(entry: MessageEntry, original: object, inp
   return { type: 'message_end' as const, message, _pionSdkUserAppend: receipt }
 }
 
-/** Translate only the append observer's packet to a display row. SDK start/end
- * and send acceptance stay in their original accounting/ownership lanes. */
-export function nativeUserAppendStart(event: Record<string, unknown>, owner: Omit<IdentityScope, 'sessionId'> & { sessionId?: string }) {
+type AppendOwner = Omit<IdentityScope, 'sessionId'> & { sessionId?: string }
+
+export function nativeAppendIdentity(event: Record<string, unknown>, owner: AppendOwner, role: 'user' | 'assistant') {
   if (event.type !== 'message_end' || privateAppendContent(event)) return
-  const receipt = parseMessageIdentity(event._pionSdkUserAppend)
-  if (!receipt || receipt.role !== 'user' || !receipt.inputId.startsWith(`${receipt.runtimeId}:message:`)
+  const receipt = parseMessageIdentity(role === 'user' ? event._pionSdkUserAppend : event._pionSdkAssistantAppend)
+  if (!receipt || receipt.role !== role || !receipt.inputId.startsWith(`${receipt.runtimeId}:message:`)
     || receipt.cwd !== owner.cwd || receipt.sessionPath !== owner.sessionPath || receipt.runtimeId !== owner.runtimeId
     || (owner.sessionId !== undefined && receipt.sessionId !== owner.sessionId)) return
   const raw = event.message as Record<string, unknown> | undefined
-  if (raw?._pionEntryInputId !== receipt.inputId) return
-  const message = projectUserAppendMessage(raw, receipt.inputId)
+  if (raw?.role === role && raw._pionEntryInputId === receipt.inputId) return receipt
+}
+
+/** Translate only the append observer's packet to a display row. SDK start/end
+ * and send acceptance stay in their original accounting/ownership lanes. */
+export function nativeUserAppendStart(event: Record<string, unknown>, owner: AppendOwner) {
+  const receipt = nativeAppendIdentity(event, owner, 'user')
+  if (!receipt) return
+  const message = projectUserAppendMessage(event.message, receipt.inputId)
   if (!message) return
   return { type: 'message_start' as const, message, [NATIVE_USER_APPEND_ENTRY]: receipt.entryId }
 }

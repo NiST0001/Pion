@@ -41,6 +41,7 @@ impl GlassPose {
     pub fn selection_card(self) -> Self { Self(self.0 | (2 << 24)) }
     pub fn context_menu(self) -> Self { Self(self.0 | (4 << 24)) }
     pub fn sidebar_overlay(self) -> Self { Self(self.0 | (5 << 24)) }
+    pub fn request_panel(self) -> Self { Self(self.0 | (6 << 24)) }
 
     pub fn new(tilt: [f32; 2], lift: f32, model: bool) -> Self {
         let slope = |x: f32| (x * 127.).round() as i8 as u8;

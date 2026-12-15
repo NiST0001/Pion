@@ -20,7 +20,7 @@ export interface NativeP4ModeSnapshot {
 /** Reads are pure memory; mutations stay on this exact retained client. */
 export interface NativeP4ModeLease {
   /** Pure preflight over the captured existing runtime, excluding its own slot. */
-  assertMutable?(): void
+  assertMutable?(kind: 'plan' | 'yolo'): void
   assertCurrent(): void
   read(): NativeP4ModeSnapshot
   setPlan(enabled: boolean): Promise<void>

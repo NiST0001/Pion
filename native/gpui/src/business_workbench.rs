@@ -423,6 +423,12 @@ impl BusinessWorkbench {
     pub(crate) fn organizer_projection<'a>(&self, epoch: u64, cwd: &str, cx: &'a gpui::App) -> Option<&'a OrganizerProjection> {
         self.sessions.read(cx).organizer_projection(epoch, cwd)
     }
+    /// A sidebar write may finish while the archive is open. Keep its query, folder and scroll.
+    pub(crate) fn refresh_visible_archive(&self, cx: &mut Context<Self>) {
+        if self.destination == Some(Destination::Archive) && self.scope.active {
+            self.sessions.update(cx, |pane, cx| pane.refresh(cx));
+        }
+    }
     /// Root admits the full sidebar intent before presenting Organizer. The pane
     /// rechecks its selection scope before opening the row action.
     pub(crate) fn open_row_organizer(&mut self, intent: &RowOrganizerIntent, window: &mut Window, cx: &mut Context<Self>) {

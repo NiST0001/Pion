@@ -47,6 +47,27 @@ describe('native P4 metadata sessions domain', () => {
     expect(f.state().revision).toBe(3)
   })
 
+  it('archives the clicked sidebar row without selecting it and restores its original placement', async () => {
+    const title = '完整标题'.repeat(100)
+    const placement = { cwd, path, folderId: 'f', order: 7 }
+    const f = fixture({ version: 1, revision: 2, folders: [{ id: 'f', name: 'Folder', cwd }], sessions: [placement] })
+    const domain = createNativeP4SessionsDomain({ ...f, captureWorktree: async (worktree, guard) => {
+      expect(worktree).toBe(cwd)
+      return guard
+    }, listSessions: async () => [{ cwd, path, sessionId: 'clicked', title }, { cwd, path: second, sessionId: 'other' }] })
+    const archive = (sessionId: string) => domain.execute('sidebar.patch', {
+      cwd, expectedRevision: 2, change: { type: 'archiveSession', path, sessionId }
+    }, { ...context(), target: null })
+    await expect(archive('other')).rejects.toThrow()
+    expect(f.organization.update).not.toHaveBeenCalled()
+    await expect(archive('clicked')).resolves.toMatchObject({
+      organization: { revision: 3, sessions: [{ ...placement, archived: true, title }] }
+    })
+    await domain.execute('patch', patch(3, { type: 'setSession', cwd, path, archived: false }),
+      { ...context(), target: { ...context().target!, sessionId: 'clicked' } })
+    expect(f.state().sessions).toEqual([{ ...placement, archived: false, title }])
+  })
+
   it('requires exact confirmed delete/migrate intent and rejects arbitrary extra destination metadata', () => {
     const base = { selectionEpoch: 3, selectionIntent: 1, confirmed: true }
     expect(parseNativeP4SessionsArgs('delete', base)).toEqual(base)

@@ -165,7 +165,7 @@ impl RustSessionsPanel {
             })));
         if !self.browser.managing || self.browser.action.is_some() { return row; }
         let restore = Confirmation { scope: scope.clone(), revision: snapshot.revision,
-            operation: "patch", change: session.archive_change(&snapshot.cwd) };
+            operation: "patch", change: session.restore_change(&snapshot.cwd) };
         let confirming = self.confirmation.as_ref() == Some(&restore);
         let label = if confirming { "确认恢复" } else { "恢复" };
         let action = panel_style::action(format!("sessions-archived-restore-{path}"), label, editable,

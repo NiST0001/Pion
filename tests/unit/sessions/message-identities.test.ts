@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { NATIVE_USER_APPEND_ENV } from '../../../src/host/native/conversation/history-live-evidence'
 import type { AgentSession, AgentSessionEvent, ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { createMessageIdentities } from '../../../src/main/agent/message-identities'
 import { createConversationTiming } from '../../../src/main/agent/conversation-timing'
@@ -7,7 +8,10 @@ import { parseMessageIdentity, PION_MESSAGE_IDENTITY_TYPE } from '../../../src/s
 
 const record = { version: 1, runtimeId: 'runtime', inputId: 'runtime:message:1', entryId: 'sdk-0', role: 'assistant',
   cwd: '/project', sessionId: 'session', sessionPath: '/sessions/session.jsonl' }
-function harness(withTiming: boolean | 'inside' = false) {
+afterEach(() => vi.unstubAllEnvs())
+
+function harness(withTiming: boolean | 'inside' = false, native = false) {
+  vi.stubEnv(NATIVE_USER_APPEND_ENV, native ? '1' : '0')
   const branch: SessionEntry[] = []
   let sessionId = 'session', sessionPath = '/sessions/session.jsonl', cwd = '/project'
   const appendMessage = vi.fn(function (this: unknown, message: unknown) {
@@ -92,6 +96,23 @@ describe('actual SDK append identity receipts', () => {
     expect(h.append).toHaveBeenCalledTimes(1)
     expect(h.appendMessage.mock.contexts[0]).toBe(h.manager)
     expect(h.subscribe.mock.contexts[0]).toBe(h.session)
+  })
+
+  it('forwards each native final once and only binds the exact persisted object', async () => {
+    const h = harness(true, true), events: AgentSessionEvent[] = []
+    h.session.subscribe(event => events.push(event))
+    const first = message(), next = message()
+    h.event('message_end', first)
+    h.persist({ ...first }) // Same text and clock on a different object.
+    h.event('message_start', next)
+    h.event('message_end', next)
+    h.persist(next)
+    h.event('tool_execution_start', {})
+    await Promise.resolve()
+    expect(events.map(event => event.type)).toEqual(['message_end', 'message_start', 'message_end', 'tool_execution_start'])
+    expect(events[0]).not.toHaveProperty('_pionSdkAssistantAppend')
+    expect(events[2]).toMatchObject({ _pionSdkAssistantAppend: { entryId: 'sdk-1', role: 'assistant' } })
+    expect(h.append).not.toHaveBeenCalled()
   })
 
   it('mints narrow tool DTOs only after actual append identity revalidation, once per original notice', () => {

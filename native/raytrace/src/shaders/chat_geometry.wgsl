@@ -49,6 +49,7 @@ struct ChatPatch { center: vec4f, half: vec4f, clip: vec4f }
 // GlassPose's high byte selects the material independently of the depth seat.
 const CHAT_MENU_FROST: f32 = 4.0;
 const CHAT_SIDEBAR_FROST: f32 = 5.0;
+const CHAT_REQUEST_FROST: f32 = 6.0;
 fn chat_neutral_frost(material: f32) -> bool {
     return material == CHAT_MENU_FROST || material == CHAT_SIDEBAR_FROST;
 }

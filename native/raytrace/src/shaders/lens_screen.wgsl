@@ -178,6 +178,7 @@ fn screen_band(hit: ScreenHit, pixel: vec2f) -> LensSourceBand {
         screen_inside_crop(pixel, lens_source.foreground_crop)) { return SOURCE_FOREGROUND; }
     if (lens_source.base.y == 4u) { return SOURCE_WALL; }
     if (!screen_inside_crop(pixel, lens_source.crop)) { return SOURCE_WALL; }
+    if (hit.pose.w == CHAT_REQUEST_FROST) { return SOURCE_LOWER; }
     if (ui_style.appearances[0].extra.z == 1.0 && hit.composer_under &&
         (hit.slot == 0u || (chat_raised_kind(hit.surface) && !chat_scope_applies(hit.surface, 0u)
             && hit.surface.center.z + hit.surface.half.z <= UI_EMITTER_PLANE_Z))) {
@@ -267,7 +268,7 @@ fn screen_transmit(hit: ScreenHit, pixel: vec2f, size: vec2f, band: LensSourceBa
         sigma = select(5.0, 9.0, hit.pose.w == CHAT_MENU_FROST) * size.y / u.quality.y;
         gain = 1.0;
     } else if (hit.pose.w != 0.0) {
-        let floor_px = select(16.0, 21.0, hit.pose.w >= 2.0);
+        let floor_px = select(16.0, 21.0, hit.pose.w >= 2.0 && hit.pose.w != CHAT_REQUEST_FROST);
         sigma = max(sigma, floor_px * size.y / u.quality.y);
     }
     sigma = clamp(sigma, 0.0, 32.0);
@@ -809,7 +810,10 @@ fn lens_main(@builtin(global_invocation_id) gid: vec3u, @builtin(workgroup_id) t
             transient_weight += weight;
             if (chat_neutral_frost(hit.pose.w)) { neutral_weight += weight; }
         }
-        if (band == SOURCE_LOWER && hit.slot == CHAT_SLOT) { stacked_replay_weight += weight; }
+        // Request glass has its own silhouette outside the Composer clip.
+        if (band == SOURCE_LOWER && hit.slot == CHAT_SLOT && hit.pose.w != CHAT_REQUEST_FROST) {
+            stacked_replay_weight += weight;
+        }
         // Mixed Composer air belongs to Lower too: the later sharp-ink mask
         // removes only the measured glass/stack area, with no doubled text.
         if (composer_seat && hit.owner == 0u && screen_inside_crop(sample_pixel, lens_source.crop) &&

@@ -246,6 +246,19 @@ it('injects a compiled SDK tool, preserves trust gating, and recreates tools for
   expect(mocks.image).toHaveBeenCalledTimes(2)
 })
 
+it('only installs automatic naming for opted-in new interactive sessions', async () => {
+  for (const [args, enabled] of [
+    [['--auto-name'], true],
+    [['--auto-name', '--session', 'saved.jsonl'], false],
+    [['--auto-name', '--no-extensions'], false]
+  ] as const) {
+    const runtime = await createPionRuntime(['--mode', 'rpc', ...args], cwd)
+    const factories = mocks.services.mock.lastCall![0].resourceLoaderOptions.extensionFactories
+    expect(factories.some((item: { name?: string }) => item.name === 'pion-session-auto-name')).toBe(enabled)
+    runtime.session.dispose()
+  }
+})
+
 it('restores the timing append wrapper before rebuilding a session', async () => {
   const manager = mocks.create()
   const baseAppend = manager.appendMessage

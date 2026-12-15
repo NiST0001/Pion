@@ -314,6 +314,51 @@ fn unread_and_menu_frost_preserve_color_through_resolve() {
 }
 
 #[test]
+#[ignore = "explicit offscreen hardware Vulkan request and menu regression"]
+fn request_frost_and_ink_coverage_survive_opening_a_context_menu() {
+    use crate::glass_surface::GlassPose;
+    let (_, mut r, errors) = lens_hardware_fixture_with_options(FORMAT,
+        RenderOptions { glass_reflections: false, ui_lights: false, ..Default::default() });
+    setup(&mut r);
+    r.set_glass_surface(slab(12., 70., 104., 18.)).unwrap();
+    r.set_composer_clip(Some([12., 70., 116., 88.])).unwrap();
+    r.set_glass_panels(None, Some(slab(8., 0., 112., 18.))).unwrap();
+    r.set_svg_dot_background(W, H, &media_at(W, H, |_, _| [0, 0, 0, 255]), crate::dot_matrix::DotAnimation::Dawn).unwrap();
+    let probe = Probe::new(&r);
+    let stripes = source_pipeline(&r, "vec4f(f32(u32(p.x) % 2u), 0., 0., 1.)");
+    let inks = [stripes, ink_pipeline(&r, [0., 1., 0.]), ink_pipeline(&r, [0., 0., 1.])];
+    let request = ChatGlassSurface { surface: slab(20., 24., 82., 40.), clip: [24., 24., 102., 64.] };
+    let button = ChatGlassSurface { surface: slab(30., 48., 60., 11.), ..request };
+    let menu = ChatGlassSurface { surface: slab(64., 28., 48., 46.), clip: [64., 28., 112., 74.] };
+    let pose = GlassPose::new([0.4, -0.3], 1., false).request_panel();
+    let mut draw = |open| {
+        let mut faces = vec![(button, 0.59, false), (request, 0.56, false)];
+        if open { faces.push((menu, 0.62, false)); }
+        r.set_posed_layout_glass(&[], &[], &faces, &[], &[],
+            &[(request, pose), (menu, GlassPose::default().context_menu())]).unwrap();
+        let owner = open.then(|| r.foreground_transcript_owner(faces.len()).unwrap());
+        source_draw_crops(&mut r, &probe, owner, &inks, [[12, 24, 104, 64], BAR, POPUP])
+    };
+    let before = draw(false);
+    let open = draw(true);
+    assert_eq!(draw(false), before);
+    for (y, id) in [(42, 3101.), (53, 3100.)] {
+        for x in 42..50 {
+            assert_eq!(pixel(&open, 0, x, y)[3], id + 4. / 256.);
+            let color = pixel(&open, 1, x, y);
+            assert_eq!(color, pixel(&before, 1, x, y));
+            assert!((0.2..0.7).contains(&color[0]), "expected frosted stripes at {x},{y}: {color:?}");
+        }
+    }
+    source_witness(&open, 84, 53, 3102, 104, 2); // menu over an action
+    assert_eq!(pixel(&open, 0, 107, 48)[3], 3102. + 100. / 256.); // menu only
+    assert_eq!(pixel(&open, 0, 22, 42)[3], 0.); // clipped panel
+    assert_eq!(pixel(&open, 0, 42, 67)[3], 0.); // gap above Composer
+    assert_eq!(pixel(&open, 0, 42, 79)[3], 3000. + 4. / 256.);
+    finish_hardware_fixture(&r, &errors);
+}
+
+#[test]
 #[ignore = "explicit offscreen hardware Vulkan popup stack regression"]
 fn tooltip_preserves_full_panel_frost_and_sharp_ink_removal() {
     use crate::glass_surface::GlassPose;

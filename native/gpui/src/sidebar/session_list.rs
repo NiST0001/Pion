@@ -380,13 +380,15 @@ impl SidebarView {
         button = self.session_marker_button(button, id, disclosure, session, (selected && in_target).then_some(active),
             session && self.dragging_row(row), enabled, warm_group.then_some(mark_x), cards, band.owner.downgrade(), window, cx);
         let mut document = None;
-        if let Row::Session { key: key @ SessionKey::Backend { project, route }, .. } = row {
-            let target = self.tree.catalog_target(key).or_else(|| self.project.row_targets.get(route.as_ref())
-                .filter(|t| t.cwd == project.as_ref()));
+        if let Row::Session { key, .. } = row
+            && let Some((project, route)) = self.tree.session_row_identity(key)
+        {
+            let target = self.tree.catalog_target(key).or_else(|| self.project.row_targets.get(route)
+                .filter(|t| t.cwd == project));
             let path = target.and_then(|t| t.session_path.as_deref()).or_else(|| self.tree.display_path(key));
             let pending = self.has_pending_marker(project, route, path);
             let unread = path.and_then(|p| self.unread.as_ref()?.entries.get(p)).is_some_and(|e|
-                e.cwd.as_deref().is_none_or(|cwd| cwd == project.as_ref())
+                e.cwd.as_deref().is_none_or(|cwd| cwd == project)
                 && e.session_id.as_deref().is_none_or(|id| target.and_then(|t| t.session_id.as_deref()) == Some(id)));
             let running = !pending && (self.tree.is_running(key) || path.is_some_and(|p|
                 self.running_paths.as_ref().is_some_and(|paths| paths.contains(p))));

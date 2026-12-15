@@ -20,6 +20,7 @@ mod command_drawer;
 mod picker_motion;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use picker_motion::headless_tests::ModelLayouts;
+mod permission;
 mod queue_drawer;
 mod thinking_slider;
 use auth_input::AuthEditor;
@@ -68,7 +69,7 @@ struct ButtonFrame<'a> {
     now: f64,
     immediate: bool,
     active: bool,
-    glass: bool,
+    surface: Surface,
     command_generation: Option<u64>,
     animating: bool,
     panel: gpui::WeakEntity<InteractionPanel>,
@@ -82,7 +83,7 @@ impl ButtonFrame<'_> {
         let c = self.palette.colors();
         let high_contrast = self.palette == NativePalette::Contrast;
         let label = label.into();
-        let glass = self.glass;
+        let queue = matches!(self.surface, Surface::Queue(_));
         let model_card = id == "backend-model-option";
         let model_action = id == "backend-model-action";
         let model_glass = (model_card || model_action) && !high_contrast;
@@ -91,10 +92,10 @@ impl ButtonFrame<'_> {
         } else { rgb(c.text) };
         let focus = if model_glass { command_drawer::picker_mark(self.palette) } else { rgb(c.accent) };
         let base = if high_contrast { rgb(c.panel) } else { gpui::rgba(0) };
-        // Permission and question actions sit on one measured request stack.
+        // Permission and question actions share the measured request panel.
         let card_control = matches!(id, "interaction-toggle" | "deny" | "allow-once" | "choose-option"
             | "return-options" | "confirm-yes" | "confirm-no" | "submit-answer" | "cancel-answer");
-        let radius = if glass { 16. } else { 8. };
+        let radius = if matches!(self.surface, Surface::Command(_)) { 16. } else { 8. };
         // The outer model row keeps its layout ID. Only the Button's input
         // state is renewed, so an old press cannot release into a new token.
         let input_id = self.command_generation.filter(|_| model_card || model_action)
@@ -132,9 +133,10 @@ impl ButtonFrame<'_> {
         let surface = |button: Button, lift: f32| {
             if high_contrast || model_card || (lift == 0. && (id == "interaction-toggle" || model_action)) { return button; }
             if card_control {
-                button.relative().child(crate::controls::content_glass::popup_button(radius, lift))
+                button.relative().child(SurfaceLevel::RequestRaised.button(radius, lift))
             } else {
-                button.relative().child(crate::controls::content_glass::floating(radius, lift, false))
+                // Queue actions sit above the Composer, outside its replayed body.
+                button.relative().child(crate::controls::content_glass::floating(radius, lift, queue))
             }
         };
         if disabled || !self.active { return surface(button, 0.); }
@@ -528,7 +530,7 @@ struct Key { epoch: u64, kind: InteractionKind, id: String }
 #[derive(Clone, Debug)]
 pub struct InteractionSnapshotReceipt { epoch: u64, kind: InteractionKind, revision: u64 }
 struct Card {
-    request: Value, incarnation: u64, expanded: bool, custom: bool, choice: Option<String>,
+    request: Value, arrival: u64, incarnation: u64, expanded: bool, custom: bool, choice: Option<String>,
     input: Option<Entity<TextareaState>>, error: Option<&'static str>,
 }
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -538,7 +540,7 @@ enum Settlement { Accepted, NotDispatched, Unknown }
 #[derive(Default)]
 struct Model {
     scope: Option<Scope>, active: bool, scope_generation: u64, revisions: [u64; 2],
-    cards: BTreeMap<Key, Card>, pending: BTreeMap<u64, Pending>,
+    cards: BTreeMap<Key, Card>, last_arrival: u64, pending: BTreeMap<u64, Pending>,
     closed: BTreeSet<u64>,
     navigation: PendingNavigation,
     // Keep only identity, even if a snapshot removes or replaces the card.
@@ -574,19 +576,70 @@ fn pending_navigation_accepts_an_owner_snapshot_after_selection_but_fences_late_
     assert!(!model.apply_snapshot(&next, &json!([])));
 }
 
+#[test]
+fn requests_advance_one_at_a_time_in_session_arrival_order() {
+    use InteractionKind::{Permissions, Questions};
+    let mut model = Model { active: true, scope: Some(Scope {
+        cwd: "/work".into(), path: Some("/a".into()), epoch: 1, selection: 1,
+    }), ..Default::default() };
+    let update = |model: &mut Model, kind, values: Value| {
+        let receipt = model.snapshot(kind).unwrap();
+        assert!(model.apply_snapshot(&receipt, &values));
+    };
+    let first = json!({"id":"z", "cwd":"/work", "sessionPath":"/a", "createdAt":1});
+    let second = json!({"id":"a", "cwd":"/work", "sessionPath":"/a", "createdAt":1});
+    let other = json!({"id":"b", "cwd":"/work", "sessionPath":"/b"});
+    let question = json!({"id":"q", "cwd":"/work", "sessionPath":"/a", "method":"confirm"});
+    let front = |model: &Model| model.front().map(|(key, waiting)| (key.id.clone(), waiting));
+    update(&mut model, Permissions, json!([other, first, second]));
+    update(&mut model, Questions, json!([question]));
+    assert_eq!(front(&model), Some(("z".into(), 2)));
+    let key = model.front().unwrap().0.clone();
+    let incarnation = model.cards[&key].incarnation;
+    let click = Activation { scope_generation: 0, incarnation, input_generation: 0 };
+    assert!(model.current(&key, click));
+    assert!(!model.current(&Key { id: "a".into(), ..key.clone() }, click));
+    model.cards.get_mut(&key).unwrap().expanded = false;
+    update(&mut model, Permissions, json!([second, first, other]));
+    model.scope.as_mut().unwrap().path = Some("/b".into());
+    assert_eq!(front(&model), Some(("b".into(), 0)));
+    model.scope.as_mut().unwrap().path = Some("/a".into());
+    assert_eq!(front(&model), Some(("z".into(), 2)));
+    assert!(!model.cards[&key].expanded);
+    model.cards.get_mut(&key).unwrap().expanded = true;
+    for (ticket, settlement) in [(1, Settlement::NotDispatched), (2, Settlement::Accepted)] {
+        model.pending.insert(ticket, Pending { key: key.clone(), incarnation });
+        assert!(model.locked(&key) && model.current(&key, click));
+        model.finish(ticket, settlement);
+    }
+    assert!(!model.current(&key, click));
+    assert_eq!(front(&model), Some(("a".into(), 1)));
+    update(&mut model, Permissions, json!([other])); // Cancelled at the source.
+    assert_eq!(front(&model), Some(("q".into(), 0)));
+    update(&mut model, Questions, json!([]));
+    assert_eq!(front(&model), None);
+    assert_eq!(model.navigation.groups().count(), 1);
+}
+
 fn custom_allowed(v: &Value) -> bool {
     v["question"] == true && v["method"] == "select" && supported_question(v)
         && v["options"].as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(CUSTOM)))
 }
 impl Model {
-    fn visible(&self, key: &Key) -> bool {
-        self.active && self.scope.as_ref().is_some_and(|scope| key.epoch == scope.epoch
-            && !self.closed.contains(&scope.epoch) && scope.path.as_deref().is_some_and(|path|
-                self.cards.get(key).is_some_and(|card| field(&card.request, "cwd") == scope.cwd
-                    && field(&card.request, "sessionPath") == path)))
+    /// Only the oldest request in the visible session owns the shared panel.
+    fn front(&self) -> Option<(&Key, usize)> {
+        let scope = self.scope.as_ref().filter(|s| self.active && !self.closed.contains(&s.epoch))?;
+        let path = scope.path.as_deref()?;
+        let mut count = 0;
+        let (key, _) = self.cards.iter()
+            .filter(|(key, card)| key.epoch == scope.epoch && field(&card.request, "cwd") == scope.cwd
+                && field(&card.request, "sessionPath") == path)
+            .inspect(|_| count += 1)
+            .min_by_key(|(_, card)| card.arrival)?;
+        Some((key, count - 1))
     }
     fn current(&self, key: &Key, activation: Activation) -> bool {
-        self.visible(key) && self.scope_generation == activation.scope_generation
+        self.scope_generation == activation.scope_generation && self.front().is_some_and(|(front, _)| front == key)
             && self.cards[key].incarnation == activation.incarnation
     }
     fn busy(&self, key: &Key) -> bool { self.pending.values().any(|p| &p.key == key) }
@@ -618,24 +671,27 @@ impl Model {
         }, values);
         let epoch = scope.epoch;
         let incarnation = self.revisions[kind.index()];
-        let mut entries = BTreeMap::new();
+        // The owner sends requests in creation order, including timestamp ties.
+        // Count ambiguous IDs separately so UUID sorting never reorders a batch.
+        let mut counts = BTreeMap::new();
+        for v in values { *counts.entry(field(v, "id")).or_insert(0usize) += 1; }
+        let mut present = BTreeSet::new();
         for v in values {
             let id = field(v, "id");
-            if id.is_empty() { continue; }
-            // Ambiguous request IDs never expose a resolution control, even if
-            // only one of the conflicting entries appears to match this session.
-            entries.entry(id).and_modify(|entry| *entry = None).or_insert(Some(v));
-        }
-        let mut present = BTreeSet::new();
-        for (id, entry) in entries {
-            let Some(v) = entry else { continue; };
+            if counts[id] != 1 { continue; }
             if !valid_identity(v) || (kind == InteractionKind::Questions && !supported_question(v)) { continue; }
             let key = Key { epoch, kind, id: id.to_string() };
             present.insert(key.clone());
             // Equal pushes retain the original deadline and the draft. Changed
             // details replace the card and retire its old click handlers.
-            if self.cards.get(&key).is_some_and(|card| &card.request == v) { continue; }
-            self.cards.insert(key, Card { request: v.clone(), incarnation, expanded: true,
+            let arrival = if let Some(card) = self.cards.get(&key) {
+                if &card.request == v { continue; }
+                card.arrival
+            } else {
+                self.last_arrival += 1;
+                self.last_arrival
+            };
+            self.cards.insert(key, Card { request: v.clone(), arrival, incarnation, expanded: true,
                 custom: false, choice: None, input: None, error: None });
         }
         // A complete source array retires ended cards immediately. Actual RPCs
@@ -1142,11 +1198,19 @@ enum Surface {
 }
 
 impl InteractionPanel {
-    /// Lets the composer omit its external scroll wrapper when only drawers have content.
-    pub(super) fn external_present(&self, window: &Window) -> bool {
+    /// The next request starts at the top; arrivals behind it keep its scroll position.
+    pub(super) fn external_scroll_id(&self, window: &Window) -> Option<ElementId> {
+        let arrival = match self.model.front() {
+            Some((key, _)) => self.model.cards[key].arrival,
+            None if self.has_external_controls(window) => 0,
+            None => return None,
+        };
+        Some(("backend-interactions-scroll", arrival).into())
+    }
+
+    fn has_external_controls(&self, window: &Window) -> bool {
         let input_active = self.input_generation != u64::MAX && window.is_visible() && window.is_window_active();
-        self.model.cards.keys().any(|key| self.model.visible(key))
-            || input_active && self.inline_references.as_ref().is_some_and(InlineReferenceControls::present)
+        input_active && self.inline_references.as_ref().is_some_and(InlineReferenceControls::present)
             || self.controls.as_ref().is_some_and(|controls| {
                 controls.auth_label.is_some()
                     || controls.recovery_notice().is_some()
@@ -1166,13 +1230,13 @@ impl InteractionPanel {
         let interactive = !matches!(surface, Surface::Queue(false) | Surface::Command(false));
         let command_generation = command_only.then_some(self.command_generation);
         let other_command_generation = command_only.then_some(self.other_command_generation);
-        if external && !self.external_present(window) {
+        let request = if external { self.model.front().map(|(key, waiting)| (key.clone(), waiting)) } else { None };
+        if external && request.is_none() && !self.has_external_controls(window) {
             self.hover.clear();
             return div();
         }
         let palette = if self.forced_colors { NativePalette::Contrast } else { self.palette };
         let c = palette.colors();
-        let keys: Vec<_> = self.model.cards.keys().filter(|key| external && self.model.visible(key)).cloned().collect();
         let scope_generation = self.model.scope_generation;
         let input_generation = self.input_generation;
         let input_active = input_generation != u64::MAX && self.window_input_active(window);
@@ -1215,7 +1279,7 @@ impl InteractionPanel {
         let mut buttons = ButtonFrame {
             previous: std::mem::take(hover), current: hover,
             palette, now, immediate: cx.reduce_motion(),
-            active: input_active && interactive, glass: command_only, command_generation, animating: false, panel: cx.weak_entity(),
+            active: input_active && interactive, surface, command_generation, animating: false, panel: cx.weak_entity(),
         };
         let mut panel = div().w_full().flex().flex_col().gap_2();
         if let Some(controls) = &self.controls {
@@ -1486,7 +1550,7 @@ impl InteractionPanel {
                             let focuses = &mut panel.model_row_focus;
                             let mut focus = std::mem::take(focuses);
                             let mut buttons = ButtonFrame { previous: std::mem::take(&mut previous), current: &mut panel.command_hover,
-                                palette, now, immediate, active, glass: true, command_generation,
+                                palette, now, immediate, active, surface, command_generation,
                                 animating: false, panel: cx.weak_entity() };
                             let children = rows.iter().map(|(action, label)| {
                                 let index = action.model_row_index().unwrap();
@@ -1550,20 +1614,24 @@ impl InteractionPanel {
             }
             panel = panel.child(references);
         }
-        for key in keys {
+        for (key, waiting) in request.into_iter() {
             let busy = self.model.busy(&key);
             let unknown = self.model.unknown.contains(&key);
             let locked = busy || unknown || !input_active;
             let card = self.model.cards.get_mut(&key).unwrap();
             let activation = Activation { scope_generation, incarnation: card.incarnation, input_generation };
-            let v = card.request.clone();
-            let editable = key.kind == InteractionKind::Questions && (card.custom || matches!(field(&v, "method"), "input" | "editor"));
+            let v = &card.request;
+            let editable = key.kind == InteractionKind::Questions && (card.custom || matches!(field(v, "method"), "input" | "editor"));
             if editable && card.input.is_none() {
-                let prefill = field(&v, "prefill").to_string();
-                let placeholder = if card.custom { "输入自定义回答…" } else { field(&v, "placeholder") }.to_string();
+                let prefill = field(v, "prefill").to_string();
+                let placeholder = if card.custom { "输入自定义回答…" } else { field(v, "placeholder") }.to_string();
                 card.input = Some(cx.new(|cx| TextareaState::new(window, cx).default_value(prefill).placeholder(placeholder).auto_grow(2, 6).submit_on_enter(false)));
             }
-            let title = if key.kind == InteractionKind::Permissions { format!("工具权限 · {}", field(&v, "toolName")) } else { field(&v, "title").to_string() };
+            let (mut title, body) = match key.kind {
+                InteractionKind::Permissions => permission::copy(v),
+                InteractionKind::Questions => (field(v, "title").to_owned(), field(v, "message").to_owned()),
+            };
+            if waiting > 0 { title.push_str(&format!(" · 另有 {waiting} 项")); }
             let toggle = key.clone();
             let escape = key.clone();
             let mut view = div().id(format!("interaction-card-{}-{:?}-{}-{}-{scope_generation}-{input_generation}", key.epoch, key.kind, key.id, card.incarnation)).w_full().flex().flex_col().min_w_0().gap(px(6.)).p(px(16.)).text_size(px(18.)).line_height(px(26.))
@@ -1595,7 +1663,6 @@ impl InteractionPanel {
             if unknown { view = view.child(div().text_color(rgb(c.warm)).child("提交结果未确认；此请求已禁止重复提交。")); }
             if let Some(error) = card.error.filter(|_| !unknown) { view = view.child(div().text_color(rgb(c.warm)).child(error)); }
             if !card.expanded { panel = panel.child(view); continue; }
-            let body = if key.kind == InteractionKind::Permissions { format!("{}\n{}", field(&v, "summary"), field(&v, "detail")) } else { field(&v, "message").to_string() };
             if !body.trim().is_empty() {
                 view = view.child(div().w_full().min_w_0().px_3().py_1().whitespace_normal().child(body));
             }
@@ -1604,19 +1671,25 @@ impl InteractionPanel {
                     .map(|time| time.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string())
                     .unwrap_or_else(|| deadline.to_string());
                 view = view.child(div().px_3().text_size(px(15.)).line_height(px(22.)).text_color(rgb(c.muted))
-                    .child(format!("截止时间 · {time}")));
+                    .child(format!("截止 {time}")));
             }
             if key.kind == InteractionKind::Permissions {
-                if let Some(risks) = v["risks"].as_array() { for risk in risks { if let Some(text) = risk.as_str() { view = view.child(div().text_color(rgb(c.warm)).child(text.to_string())); } } }
-                for (label, resolution) in [("拒绝", "deny"), ("仅这一次", "allow-once")] {
+                let risks = permission::risks(v);
+                if !risks.is_empty() {
+                    view = view.child(div().px_3().text_color(rgb(c.warm)).child(risks));
+                }
+                let mut actions = div().w_full().flex().gap_2();
+                for (label, resolution) in [("拒绝", "deny"), ("允许一次", "allow-once")] {
                     let k = key.clone();
-                    view = view.child(buttons.button(&key, activation, resolution, 0, label, locked || !has_tickets).map(Projected)
+                    let button = buttons.button(&key, activation, resolution, 0, label, locked || !has_tickets).map(Projected)
                         .on_click(cx.listener(move |this, event, window, cx| {
                             if explicit_click(event) { this.dispatch(&k, activation, json!(resolution), window, cx); }
-                        })));
+                        }));
+                    actions = actions.child(div().flex_1().min_w_0().child(button));
                 }
+                view = view.child(actions);
             } else {
-                if field(&v, "method") == "select" && !card.custom {
+                if field(v, "method") == "select" && !card.custom {
                     if let Some(options) = v["options"].as_array() { for (index, option) in options.iter().filter_map(Value::as_str).enumerate() {
                         let k = key.clone(); let choice = option.to_string();
                         let label = format!("{} {}", if card.choice.as_deref() == Some(option) { "●" } else { "○" }, option);
@@ -1635,7 +1708,7 @@ impl InteractionPanel {
                     let contrast = palette == NativePalette::Contrast;
                     view = view.child(InputBase::new("interaction-answer").relative().w_full().p_2().rounded(px(8.)).border_0()
                         .when(contrast, |field| field.bg(rgb(c.surface)).border_1().border_color(rgb(c.border)))
-                        .when(!contrast, |field| field.child(layer_surface(SurfaceLevel::PopupRaised, 8.)))
+                        .when(!contrast, |field| field.child(layer_surface(SurfaceLevel::RequestRaised, 8.)))
                         .focused(input.focus_handle(cx).is_focused(window))
                         .styles(|styles| styles.focused(|style| style.border_1().border_color(rgb(c.accent))
                             .when(contrast, |style| style.border_2())))
@@ -1654,7 +1727,7 @@ impl InteractionPanel {
                             cx.notify();
                         })));
                 }
-                if field(&v, "method") == "confirm" {
+                if field(v, "method") == "confirm" {
                     for (label, confirmed) in [("确认", true), ("否", false)] { let k = key.clone();
                         view = view.child(buttons.button(&key, activation, if confirmed { "confirm-yes" } else { "confirm-no" }, 0, label, locked || !has_tickets).map(Projected)
                             .on_click(cx.listener(move |this, event, w, cx| {

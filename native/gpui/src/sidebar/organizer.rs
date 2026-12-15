@@ -21,10 +21,10 @@ pub(crate) struct OrganizerIntent {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowOrganizerAction { Archive, Move, Rename, Copy, Fork, Delete }
+pub(crate) enum RowOrganizerAction { Move, Rename, Copy, Fork, Delete }
 
 impl RowOrganizerAction {
-    pub(crate) fn needs_selection(self) -> bool { !matches!(self, Self::Archive | Self::Move) }
+    pub(crate) fn needs_selection(self) -> bool { self != Self::Move }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +68,7 @@ pub(crate) struct SidebarOrganizerProjection {
 /// A right-click action carries both the captured row and the source view
 /// lease. The display label is only used by the ordinary catalog open UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SessionMenuOperation { Favorite(Option<bool>), Organize(RowOrganizerAction), DiscardLocalDraft }
+pub(crate) enum SessionMenuOperation { Favorite(Option<bool>), Archive, Organize(RowOrganizerAction), DiscardLocalDraft }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionMenuIntent {

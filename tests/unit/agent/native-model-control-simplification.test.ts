@@ -10,6 +10,7 @@ import { LiveSessionProjection } from '../../../src/main/agent/live-session-stat
 import type { BackendRecord } from '../../../src/main/agent/types'
 import { CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_SOURCE } from '../../../src/shared/capability-settings'
 import type { RunOperation } from '../../../src/shared/operations'
+import { DEFAULT_SUBAGENTS_ENABLED } from '../../../src/shared/subagents'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -253,7 +254,8 @@ it('waits for the model writer before replacing the runtime and fences leases du
       sourceInfo: { path, source: 'inline', scope: 'temporary', origin: 'top-level' } })
     const getCommands = vi.fn(async () => [
       command(CAPABILITY_RUNTIME_COMMAND, CAPABILITY_RUNTIME_SOURCE, JSON.stringify({ version: 1, revision,
-        runtimeId: 'replacement', cwd: h.target.cwd, sessionPath: h.target.sessionPath, subagentsEnabled: true, items: [], notices: [] })),
+        runtimeId: 'replacement', cwd: h.target.cwd, sessionPath: h.target.sessionPath,
+        subagentsEnabled: DEFAULT_SUBAGENTS_ENABLED, items: [], notices: [] })),
       command('plan', h.capability.planCommandPath!)
     ])
     Object.assign(h.bridge, { capabilitySettings: { get: async () => settings, getSnapshot: () => settings }, pushSessionInfo: vi.fn() })

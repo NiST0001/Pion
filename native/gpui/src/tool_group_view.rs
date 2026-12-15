@@ -455,7 +455,7 @@ pub(super) fn render(group: &Group, controls: Controls,
     surface
 }
 
-fn operation(name: &str) -> String {
+pub(crate) fn operation(name: &str) -> String {
     match name {
         "read" => "读取文件", "write" => "写入文件", "edit" => "修改文件",
         "ls" => "列出目录", "find" => "查找文件", "grep" => "搜索文件内容",

@@ -241,8 +241,8 @@ impl SidebarView {
 
     /// Update the active worktree's host rows without replacing the project tree.
     /// Call with an empty list before results arrive. Same-scope refreshes preserve
-    /// folds, drafts, and surviving selection. Empty and `local-draft:*` routes are
-    /// reserved; the first occurrence of each valid route wins.
+    /// folds, drafts, and surviving selection. Allocated `local-draft:*` routes
+    /// carry saved titles for the corresponding UUID cards.
     /// The host publishes list readiness and replacement session facts in the
     /// same turn and schedules repaint.
     pub fn set_backend_sessions(&mut self, project: &str, sessions: Vec<(String, String)>) {

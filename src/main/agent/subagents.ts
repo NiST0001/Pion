@@ -127,9 +127,8 @@ export function createSubagentControl(run: Runner, getSettings: () => SubagentSe
     })
     pi.registerCommand('pion-subagents', {
       description: 'Oneiron 内置子代理开关：on / off（额外模型用量）',
-      handler: async (args, ctx) => {
+      handler: async (args) => {
         if (args.trim() === 'on' && !capabilityAllowed()) throw new Error('子代理已在设置中关闭。')
-        if (args.trim() === 'on' && !ctx.isIdle()) throw new Error('请等待当前执行完成后开启子代理')
         if (args.trim() !== 'on' && args.trim() !== 'off') throw new Error('用法：/pion-subagents on|off')
         if (args.trim() === 'off') stop()
         else enabled = true

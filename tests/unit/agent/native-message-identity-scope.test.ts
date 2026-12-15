@@ -2,12 +2,14 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
+import type { AgentSession, AgentSessionEvent, SessionMessageEntry } from '@earendil-works/pi-coding-agent'
 import { AgentBridge } from '../../../src/main/agent/agent-bridge'
+import { createMessageIdentities } from '../../../src/main/agent/message-identities'
 import type { BackendRecord, BackendSessionInfoSnapshot } from '../../../src/main/agent/types'
 import type { LiveMessageIdentityScope } from '../../../src/main/agent/live-session-state'
 import { RunStore } from '../../../src/main/run-store'
 import { PION_MESSAGE_IDENTITY_TYPE, type MessageIdentity } from '../../../src/shared/message-identities'
-import { nativeUserAppendEvent } from '../../../src/host/native/conversation/history-live-evidence'
+import { NATIVE_USER_APPEND_ENV, nativeUserAppendEvent } from '../../../src/host/native/conversation/history-live-evidence'
 
 async function fixture(native = false) {
   const store = new RunStore(join(tmpdir(), `pion-identity-${randomUUID()}.json`))
@@ -83,6 +85,50 @@ function emitUserLifecycle(h: Awaited<ReturnType<typeof fixture>>, append: Retur
 }
 
 describe('native message identity scope from existing runtime receipts', () => {
+  it('joins consecutive assistant messages to their SDK entries before tool completion and settlement', async () => {
+    const h = await fixture(true)
+    const send = vi.fn()
+    Object.assign(h.internal, { win: { webContents: { send } } })
+    const entries: SessionMessageEntry[] = []
+    let emit!: (event: AgentSessionEvent) => void
+    const manager = {
+      getCwd: () => '/project', getSessionFile: () => '/session', getSessionId: () => 'session',
+      getEntry: (id: string) => entries.find(entry => entry.id === id), getBranch: () => entries,
+      appendMessage(message: SessionMessageEntry['message']) {
+        const id = 'reply-' + entries.length
+        entries.push({ type: 'message', id, message, parentId: entries.at(-1)?.id ?? null, timestamp: 'clock' })
+        return id
+      }
+    }
+    const session = { sessionManager: manager, subscribe(listener: typeof emit) {
+      emit = listener
+      return () => {}
+    } } as unknown as AgentSession
+    vi.stubEnv(NATIVE_USER_APPEND_ENV, '1')
+    try { createMessageIdentities('runtime').attach(session) } finally { vi.unstubAllEnvs() }
+    session.subscribe(event => h.emit(JSON.parse(JSON.stringify(event))))
+    for (const text of ['A', 'B', 'B']) {
+      // Pi emits a provisional copy at start and persists the final object after end.
+      const message = { role: 'assistant', content: [{ type: 'text', text }], timestamp: 42,
+        stopReason: 'toolUse' } as SessionMessageEntry['message']
+      emit({ type: 'message_start', message: { ...message, content: [] } } as AgentSessionEvent)
+      emit({ type: 'message_end', message })
+      manager.appendMessage(message)
+      await Promise.resolve()
+      h.internal.sessionInfoSnapshots.delete(h.backend) // A background run can outlive its selected STATE.
+    }
+    const finals = send.mock.calls.map(([, event]) => event).filter(event => event.type === 'message_end')
+    const ids = entries.map(entry => entry.id)
+    expect(finals.map(event => event.message._pionNativeEntryId)).toEqual(ids)
+    const replay = h.backend.liveState!.snapshot('/project', '/session').events
+    expect(replay).toMatchObject(ids.flatMap(id => ['message_start', 'message_end'].map(type =>
+      ({ type, message: { _pionNativeEntryId: id } }))))
+    expect(new Set(finals.map(event => event.message._pionLiveMessageId)).size).toBe(3)
+    expect(finals.map(event => event.message.content[0].text)).toEqual(['A', 'B', 'B'])
+    expect(JSON.stringify(finals)).not.toContain('_pionSdkAssistantAppend')
+    expect(h.getState).not.toHaveBeenCalled()
+  })
+
   it('publishes the first user append once before streaming from the prepare cache without another state query', async () => {
     const h = await fixture(true)
     const send = vi.fn()

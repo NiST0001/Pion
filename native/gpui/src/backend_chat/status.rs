@@ -87,7 +87,7 @@ impl BackendChat {
 
     pub(crate) fn can_toggle_subagents(&self) -> bool {
         self.status_can_mode() && self.current_mode() == Some(ConversationMode::Build)
-            && self.status_subagents().is_some_and(|on| on || self.idle_confirmed)
+            && self.status_subagents().is_some()
     }
 
     pub(crate) fn status_yolo(&self) -> Option<bool> {
@@ -142,7 +142,7 @@ impl BackendChat {
     }
 
     pub(crate) fn status_can_think(&self) -> bool {
-        (self.idle_confirmed || self.prepared_draft().is_some()) && self.status().is_some_and(|s| s.active && s.level.is_some()
+        self.status().is_some_and(|s| s.active && s.level.is_some()
             && s.levels.iter().any(|level| Some(*level) != s.level))
     }
 }

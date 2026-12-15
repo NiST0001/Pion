@@ -34,8 +34,8 @@ impl Action {
             Self::Session(SessionMenuOperation::Favorite(None)) => "收藏 / 取消收藏",
             Self::History => "历史任务",
             Self::Session(SessionMenuOperation::DiscardLocalDraft) => "删除草稿",
+            Self::Session(SessionMenuOperation::Archive) => "归档会话",
             Self::Session(SessionMenuOperation::Organize(action)) => match action {
-                RowOrganizerAction::Archive => "归档会话",
                 RowOrganizerAction::Move => "移到文件夹…",
                 RowOrganizerAction::Rename => "重命名会话…",
                 RowOrganizerAction::Copy => "从会话复制…",
@@ -51,7 +51,8 @@ fn actions(favorite: Option<SessionMenuOperation>, history: bool) -> Vec<Action>
     let mut actions = vec![Action::Open];
     actions.extend(favorite.map(Action::Session));
     actions.extend(history.then_some(Action::History));
-    actions.extend([Archive, Move, Rename, Copy, Fork, Delete].map(|action| Action::Session(SessionMenuOperation::Organize(action))));
+    actions.push(Action::Session(SessionMenuOperation::Archive));
+    actions.extend([Move, Rename, Copy, Fork, Delete].map(|action| Action::Session(SessionMenuOperation::Organize(action))));
     actions
 }
 
@@ -102,10 +103,7 @@ impl SidebarView {
         let Row::Session { key, .. } = row else { return None; };
         if self.tree.is_archived(key) { return None; }
         let (_, cwd) = self.project.row_owner.as_ref()?;
-        let (project, route) = match key {
-            SessionKey::Backend { project, route } => (project.as_ref(), route.as_ref()),
-            SessionKey::Local { .. } => self.tree.draft_row_identity(key)?,
-        };
+        let (project, route) = self.tree.session_row_identity(key)?;
         let host = self.project.row_targets.get(route).filter(|target| target.cwd == project && target.cwd == *cwd);
         let target = host.or_else(|| self.tree.catalog_target(key));
         (target.is_some() || matches!(key, SessionKey::Local { .. }) && project == cwd.as_str())
@@ -353,7 +351,8 @@ mod tests {
         use SessionMenuOperation::*;
         let available = actions(Some(Favorite(None)), false);
         assert!(available.contains(&Action::Session(Favorite(None))));
-        assert!(available.contains(&Action::Session(Organize(RowOrganizerAction::Archive))));
+        assert!(available.contains(&Action::Session(Archive)));
+        assert!(available.contains(&Action::Session(Organize(RowOrganizerAction::Move))));
         assert!(available.contains(&Action::Session(Organize(RowOrganizerAction::Delete))));
         assert!(!available.contains(&Action::History));
     }

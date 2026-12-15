@@ -2,7 +2,7 @@
 //! Dropping it retires only the follow-up; wire slots drain in their owners.
 use super::{App, Entity, MainView, Selection, Window, Workspace};
 use crate::sidebar::{favorites::{FavoriteIntent, FavoriteStatus}, organizer::{OrganizerIntent, OrganizerPage,
-    RowOrganizerIntent, SessionMenuIntent, SessionMenuOperation}};
+    RowOrganizerIntent, SessionMenuIntent, SessionMenuOperation, SidebarPatch}};
 
 const NOT_SENT: &str = "目标会话未核验或已变更；操作未提交，请从侧栏重新选择。";
 const FAVORITE_NOT_SENT: &str = "目标会话的收藏状态暂不可用；操作未提交，请重试。";
@@ -54,6 +54,17 @@ impl Workspace {
         let generation = self.catalog_generation_for(&intent.target);
         let listed = self.chat.registered_session_targets().find(|(route, target)|
             (*route == intent.route.as_str() || generation.is_some()) && *target == &intent.target).map(|(route, _)| route.to_owned());
+        // Archive is a sidebar edit. Keep the active conversation and its editor in place.
+        if intent.operation == SessionMenuOperation::Archive {
+            if listed.is_none() && generation.is_none() {
+                self.workbench_notice(NOT_SENT);
+                return;
+            }
+            self.notice = None;
+            self.save_sidebar_patch(SidebarPatch { cwd: intent.target.cwd.clone(),
+                change: serde_json::json!({"type":"archiveSession","path":intent.target.session_path,"sessionId":intent.target.session_id}) });
+            return;
+        }
         let current = self.chat.selection();
         let same_selection = current.is_some_and(|s| s.target == intent.target);
         let mut followup = Followup { intent: intent.clone(), selected: None, catalog_generation: None };
@@ -135,7 +146,7 @@ impl Workspace {
         let selected = selected.clone();
         let path = selected.target.session_path.as_ref()?;
         match followup.intent.operation {
-            SessionMenuOperation::DiscardLocalDraft => None,
+            SessionMenuOperation::Archive | SessionMenuOperation::DiscardLocalDraft => None,
             SessionMenuOperation::Organize(action) => {
                 let row = RowOrganizerIntent { route: selected.route, target: selected.target.clone(), action, selection: selected.revision };
                 let intent = OrganizerIntent { epoch, cwd: selected.target.cwd.clone(),

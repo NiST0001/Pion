@@ -5,7 +5,7 @@ import { toolImageAt } from '../../shared/tool-images'
 import { generatedImageModelInfo, generatedImageSettingsInfo } from '../../shared/image-generation'
 import { plannedSubagentBatch, projectSubagentBatchResult, type SubagentBatch } from '../../shared/subagent-batches'
 import { PION_TURN_TIMING_TYPE, turnTimingFromEntry, type TurnTiming } from '../../shared/conversation-timing'
-import { PION_MESSAGE_IDENTITY_TYPE, parseMessageIdentity } from '../../shared/message-identities'
+import { PION_MESSAGE_IDENTITY_TYPE, parseMessageIdentity, type MessageIdentity } from '../../shared/message-identities'
 import { NATIVE_USER_APPEND_ENTRY } from '../../host/native/conversation/history-live-evidence'
 
 /** Captured by the owning bridge, never inferred from the custom receipt. */
@@ -219,7 +219,7 @@ export class LiveSessionProjection {
     return { ...this.metadata(cwd, sessionPath), events: cloned, ...(this.truncated ? { truncated: true } : {}) }
   }
 
-  record(input: unknown, identityScope?: LiveMessageIdentityScope, nativeDisplay = false): void {
+  record(input: unknown, identityScope?: LiveMessageIdentityScope, nativeDisplay = false, assistantAppend?: MessageIdentity): void {
     const event = object(input)
     if (typeof event.parentToolCallId === 'string' && event.parentToolCallId) return
     if (Object.hasOwn(event, NATIVE_USER_APPEND_ENTRY)) {
@@ -290,7 +290,9 @@ export class LiveSessionProjection {
             ? this.identityLifecycleRow(message) : message.role === 'assistant' ? this.assistant : this.user)
         if (!row || row.role !== message.role || row.ended || !this.rows.includes(row)) return
         this.bind(event, message, row)
-        this.captureIdentitySource(message, row, identityScope)
+        const scope = identityScope ?? assistantAppend
+        this.captureIdentitySource(message, row, scope)
+        if (assistantAppend) this.recordIdentity(assistantAppend, scope)
         row.ended = true
         row.fingerprint = row.entryInputIds?.size ? undefined : contentFingerprint(message, message.timestamp ?? row.timestamp)
         const displayMessage = nativeDisplay && message.role === 'assistant' && Array.isArray(message.content)
@@ -374,7 +376,7 @@ export class LiveSessionProjection {
       const entry = object(event.entry); const message = object(entry.message)
       if (entry.type === 'custom') {
         if (entry.customType === PION_MESSAGE_IDENTITY_TYPE) {
-          this.recordIdentity(entry.data, identityScope)
+          this.recordIdentity(parseMessageIdentity(entry.data), identityScope)
           return
         }
         const record = turnTimingFromEntry(entry)
@@ -530,8 +532,7 @@ export class LiveSessionProjection {
     if (scope && !row.identityScope) row.identityScope = { ...scope }
   }
 
-  private recordIdentity(data: unknown, scope?: LiveMessageIdentityScope): void {
-    const receipt = parseMessageIdentity(data)
+  private recordIdentity(receipt: MessageIdentity | undefined, scope?: LiveMessageIdentityScope): void {
     if (!receipt || !this.sameIdentityScope(receipt, scope)) return
     const owner = this.sourceOwners.get(receipt.inputId)
     if (!owner) return

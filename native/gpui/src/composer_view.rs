@@ -2202,8 +2202,9 @@ impl MainView {
             });
         }
         let shape = ComposerShape::new(header.unwrap_or(0.));
-        let interactions = self.backend_panel.clone().filter(|panel|
-            chat_visible && !self.chat.showing_bot() && !self.panel_open && panel.read(cx).external_present(window));
+        let interactions = self.backend_panel.as_ref().filter(|_|
+            chat_visible && !self.chat.showing_bot() && !self.panel_open)
+            .and_then(|panel| panel.read(cx).external_scroll_id(window).map(|id| (panel.clone(), id)));
         self.requests.face.set(None);
         let clearance = (transcript_visible && self.oneiron && !self.forced_colors && !self.panel_open
             && !self.composer_hidden()).then(|| Rc::new(Cell::new(px(0.))));
@@ -2355,13 +2356,12 @@ impl MainView {
             .when(reserve_navigation, |row| row.child(crate::chat_view::history_rail::navigation_slot()))
             .child(div().flex_1().min_w_0().max_h_full().flex().items_start().justify_center().child(slide));
         let mut request_lift = 0.;
-        let requests = interactions.map(|panel| {
+        let requests = interactions.map(|(panel, id)| {
             let popup = clearance.is_some();
-            let id = "backend-interactions-scroll";
-            let mut scroll = div().id(id).w_full().min_w_0().max_h_full().overflow_y_scroll().occlude()
+            let mut scroll = div().id(id.clone()).w_full().min_w_0().max_h_full().overflow_y_scroll().occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation());
             if popup && !cx.reduce_motion() {
-                (scroll, request_lift) = crate::p4_models::panel_style::feedback(scroll, id.into(),
+                (scroll, request_lift) = crate::p4_models::panel_style::feedback(scroll, id,
                     panel.read(cx).input_generation(), true, crate::theme::NativePalette::default(), window, cx);
                 scroll = scroll.on_mouse_move(|_, window, _| window.refresh());
             }

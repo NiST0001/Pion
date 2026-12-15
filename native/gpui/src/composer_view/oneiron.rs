@@ -154,7 +154,15 @@ pub(super) const REQUEST_WIDTH: f32 = 580.;
 pub(crate) struct RequestGlass {
     pub face: crate::chat_view::OverlayGlass,
     pub pose: Rc<Cell<pion_raytrace_lab::glass_surface::GlassPose>>,
-    pub close: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+// The same transcript sits behind both faces. Only the replay crop grows;
+// their measured silhouettes, masks and the editor's hit box stay independent.
+impl RequestGlass {
+    pub(crate) fn transcript_bounds(&self, composer: Bounds<Pixels>) -> Bounds<Pixels> {
+        self.face.get().and_then(crate::controls::content_glass::visible_bounds)
+            .map_or(composer, |panel| composer.union(&panel))
+    }
 }
 
 /// Measure the editor (including its drawer) before laying out the scroller.
@@ -249,15 +257,12 @@ impl Element for FloatingConversation {
             if let Some(navigation) = &mut self.navigation { navigation.paint(window, cx); }
         };
         if let Some(face) = measured.filter(|m| m.over_transcript) {
-            gpui_wgpu::paint_transcript_glass(window, face.clip, underlay);
+            gpui_wgpu::paint_transcript_glass(window, self.request_glass.transcript_bounds(face.clip), underlay);
         } else {
             underlay(window);
         }
         self.composer.paint(window, cx);
         if let Some(requests) = &mut self.requests {
-            if let Some(bounds) = self.request_glass.close.take() {
-                gpui_wgpu::paint_foreground_glass_barrier(window, bounds, true);
-            }
             if let Some(mount) = *projection {
                 mount.paint(window, |window| requests.paint(window, cx));
             } else {

@@ -744,8 +744,8 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           const mutate = (kind: 'plan' | 'yolo', enabled: boolean) => conversation.withExternalMutation(target, async laneGuard => {
             const guard = () => { context.assertCurrent(); laneGuard(); lease.assertCurrent() }
             guard()
-            if (!lease.assertMutable) throw new Error('Native mode idle proof unavailable')
-            lease.assertMutable()
+            if (!lease.assertMutable) throw new Error('Native mode control unavailable')
+            lease.assertMutable(kind)
             const backendId = lease.read().backendId
             if (kind === 'plan') conversation.invalidateBackendMode(backendId)
             else conversation.setBackendYoloApproval(backendId, false)

@@ -317,8 +317,8 @@ export function createNativeConversationService({ invoke, tracksSendInvocation =
       imagesFor(true)
       await trusted(selection, generation)
       // An already adopted session has an active Bridge identity. Capture that
-      // original Send path directly; re-preparing it would impose idle-only
-      // mode/yolo setters and could restart a backend during ordinary input.
+      // original Send path directly; re-preparing it could invoke the idle-only
+      // Plan setter or restart a backend during ordinary input.
       let switchedInfo: SessionInfo | undefined
       if (!selection.bound && !recovery && actualTarget.sessionPath !== null && prepareResume) {
         switchedInfo = verify(await prepareResume(actualTarget as NativeExistingConversationTarget, assertPreparedCurrent), actualTarget)

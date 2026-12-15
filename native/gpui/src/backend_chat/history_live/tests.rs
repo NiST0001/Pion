@@ -211,6 +211,57 @@ fn context_full_failure_leaves_the_front_publication_and_allows_retry() {
 }
 
 #[test]
+fn assistant_finals_merge_before_settlement_without_coalescing_identical_replies() {
+    let mut h = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 1).unwrap();
+    h.domain_state(1, 1, &state(0, json!([]))).unwrap();
+    let mut rows = Vec::new();
+    let mut replay = Vec::new();
+    for (n, text) in ["A", "B", "B"].into_iter().enumerate() {
+        let start = json!({"type":"message_start","message":{"role":"assistant","content":[],
+            "_pionLiveMessageId":format!("live:{n}"),"_pionEntryInputId":format!("start:{n}")}});
+        let end = json!({"type":"message_end","message":{"role":"assistant","content":text,
+            "stopReason":"toolUse","_pionLiveMessageId":format!("live:{n}"),"_pionNativeEntryId":format!("e{n}")}});
+        for mut push in [start, end] {
+            h.domain_event(1, 1, &event(replay.len() as u64 + 1, push.clone())).unwrap();
+            // STATE annotates both events with the persisted ID instead of the provisional token.
+            let message = push["message"].as_object_mut().unwrap();
+            message.remove("_pionEntryInputId");
+            message.insert("_pionNativeEntryId".into(), json!(format!("e{n}")));
+            replay.push(push);
+        }
+        rows.push(json!({"type":"message","id":format!("e{n}"),
+            "message":{"role":"assistant","content":text,"stopReason":"toolUse"}}));
+    }
+    let keys = |h: &HistoryLive| h.entries().iter().map(|row| h.render_key(&row.id).unwrap()).collect::<Vec<_>>();
+    let live = keys(&h);
+    assert_eq!(live.len(), 3);
+    let read = |h: &mut HistoryLive| {
+        let req = h.begin(HistoryAction::Latest, 1).unwrap();
+        let mut response = transfer_page(&req, 0, 3, 3, json!([]));
+        response.result.as_mut().unwrap()["page"]["entries"] = json!(rows);
+        assert!(h.receive_preserving(response, None));
+    };
+    read(&mut h);
+    assert_eq!(keys(&h), live);
+    let snapshot = state(7, json!(replay));
+    h.domain_state(1, 1, &snapshot).unwrap();
+    assert_eq!(keys(&h), live);
+    assert_eq!(h.entries().iter().map(|row| row.text.as_str()).collect::<Vec<_>>(), ["A", "B", "B"]);
+
+    // Switching back can load history before the first live snapshot.
+    let mut reopened = HistoryLive::new(HistoryTarget {
+        cwd: "/w".into(), session_path: "/sdk/a.jsonl".into(), session_id: "a".into(),
+    }, 1, 2).unwrap();
+    read(&mut reopened);
+    let disk = keys(&reopened);
+    assert_eq!(disk.len(), 3);
+    reopened.domain_state(1, 2, &snapshot).unwrap();
+    assert_eq!(keys(&reopened), disk);
+}
+
+#[test]
 fn actual_user_append_joins_history_before_during_and_after_streaming() {
     for history_first in [false, true] {
         let mut h = HistoryLive::new(HistoryTarget {

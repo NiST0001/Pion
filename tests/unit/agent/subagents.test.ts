@@ -27,7 +27,7 @@ function fresh(run: Parameters<typeof createSubagentControl>[0] = async (task) =
   handlers.get('session_start')!()
   return { control, handlers, appendEntry, pi, manager, tools: () => tools,
     setPlanMode: (enabled: boolean) => manager.appendCustomEntry('plan-mode-state', { version: 1, enabled }),
-    toggle: (value: string) => commands.get('pion-subagents')!.handler(value, { isIdle: () => true }),
+    toggle: (value: string, idle = true) => commands.get('pion-subagents')!.handler(value, { isIdle: () => idle }),
     execute: (signal?: AbortSignal) => control.tool.execute('batch', { tasks: [{ name: 'one', task: 'inspect' }, { name: 'two', task: 'edit another file' }] }, signal, undefined, context)
   }
 }
@@ -163,16 +163,16 @@ it('validates settings and batch width before publication', async () => {
   expect(run).not.toHaveBeenCalled()
 })
 
-it('starts disabled and requires an explicit opt-in before delegation', async () => {
+it('requires explicit opt-in and accepts both switch directions during a run', async () => {
   const run = vi.fn(async (task: { name: string }) => ({ name: task.name, status: 'completed' as const, text: 'done' }))
   const h = fresh(run)
   expect(h.tools()).not.toContain('pion_subagents')
   await expect(h.execute()).rejects.toThrow('已关闭')
-  await h.toggle('on')
+  await h.toggle('on', false)
   expect(h.tools()).toContain('pion_subagents')
   await h.execute()
   expect(run).toHaveBeenCalledTimes(2)
-  await h.toggle('off')
+  await h.toggle('off', false)
   await expect(h.execute()).rejects.toThrow('已关闭')
   expect(h.tools()).not.toContain('pion_subagents')
   expect(h.appendEntry).toHaveBeenLastCalledWith('pion-subagents-state', { enabled: false })

@@ -405,6 +405,7 @@ fn retired_allocation_remaps_list_without_navigating_or_clearing_other_drafts() 
     assert_eq!(chat.selection(), Some(&other));
     assert_eq!(chat.rows()[0].route, route);
     assert_eq!(chat.rows()[0].label, "Actual");
+    assert_eq!(chat.sidebar_rows().collect::<Vec<_>>(), [(route, "Actual")]);
     chat.accept_list(&json!([])).unwrap();
     assert!(chat.rows().is_empty());
     assert!(!chat.drafts.contains_key(route));

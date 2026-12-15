@@ -107,20 +107,14 @@ pub(super) struct DeferredGlass {
 impl DeferredGlass {
     pub fn clear(&self) {
         self.requests.face.set(None);
-        self.requests.close.set(None);
         self.menu.set(None);
         self.tooltip.set(None);
         self.closing.set(None);
     }
 
     pub fn owner(&self, popups: [Option<ChatGlassSurface>; 5]) -> Option<ChatGlassSurface> {
-        // Requests take priority over the small return button, but yield
-        // to a real menu, preview or dialog painted over the conversation.
-        self.menu.get().or_else(|| {
-            if let [None, None, None, None, bottom] = popups {
-                self.requests.face.get().or(bottom)
-            } else { single_popup(popups) }
-        }).or_else(|| self.tooltip.get())
+        // The request panel uses Lower, leaving Popup free even while it is open.
+        self.menu.get().or_else(|| single_popup(popups)).or_else(|| self.tooltip.get())
     }
 
     pub fn layer(&self, corner: f32, menu: Option<GlassPose>) -> impl IntoElement + use<> {
@@ -144,7 +138,7 @@ pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Opti
     deferred: &DeferredGlass) -> [(Option<ChatGlassSurface>, f32); 9] {
     let [project, media, menu, preview, bottom] = popups;
     let mut faces = [(selected, 0.36), (project, 0.62), (media, 0.62), (menu, 0.62), (preview, 0.62), (bottom, 0.62),
-        (deferred.requests.face.get(), 0.62), (deferred.menu.get(), 0.62), (deferred.tooltip.get(), 0.68)];
+        (deferred.requests.face.get(), 0.56), (deferred.menu.get(), 0.62), (deferred.tooltip.get(), 0.68)];
     // The renderer takes the last descriptor as replay owner. Z, not packing
     // order, still puts the tooltip above the menu and its raised controls.
     if (deferred.tooltip.get().is_some() || deferred.requests.face.get().is_some()) && let Some(owner) = deferred.owner(popups)
@@ -154,13 +148,7 @@ pub(super) fn foreground_faces(selected: Option<ChatGlassSurface>, popups: [Opti
     faces
 }
 
-pub(super) fn popup_replay_bounds(patch: ChatGlassSurface) -> Option<Bounds<Pixels>> {
-    let s = patch.surface;
-    let [l, t, r, b] = patch.clip;
-    let (x, y) = (s.x.max(l), s.y.max(t));
-    let (w, h) = ((s.x + s.width).min(r) - x, (s.y + s.height).min(b) - y);
-    (w > 0. && h > 0.).then(|| Bounds::new(gpui::point(px(x), px(y)), size(px(w), px(h))))
-}
+pub(super) use content_glass::visible_bounds as popup_replay_bounds;
 
 pub(super) fn layout_foreground<const N: usize>(layers: &[(ChatGlassSurface, SurfaceLevel)], raised_limit: usize,
     overlays: [(Option<ChatGlassSurface>, f32); N],
@@ -183,7 +171,7 @@ pub(super) fn layout_foreground<const N: usize>(layers: &[(ChatGlassSurface, Sur
     // Partition only after shared admission. The renderer packs transcript
     // before normal foreground, so the admitted popup stays the final suffix.
     let normal_front = admitted.clone().filter_map(|(_, face, z, level)| match level {
-        SurfaceLevel::Raised | SurfaceLevel::SidebarOverlay | SurfaceLevel::PopupRaised => Some((face, z, false)),
+        SurfaceLevel::Raised | SurfaceLevel::SidebarOverlay | SurfaceLevel::RequestRaised | SurfaceLevel::PopupRaised => Some((face, z, false)),
         SurfaceLevel::BodyRaised => Some((face, z, true)),
         _ => None,
     }).chain(overlays.into_iter().filter_map(|(face, z)| face.map(|face| (face, z, false))));
@@ -243,13 +231,10 @@ pub(super) fn popup_replay_barrier(glasses: [&OverlayGlass; 5], deferred: &Defer
     let deferred = deferred.clone();
     canvas(|_, _, _| (), move |_, _, window, _| {
         let popups = glasses.each_ref().map(|glass| glass.get());
-        let owner = deferred.owner(popups);
-        if let Some(bounds) = owner.and_then(popup_replay_bounds) {
-            let inline = deferred.requests.face.get() == owner && deferred.menu.get().is_none();
-            let late = deferred.menu.get().is_some() || (!inline && single_popup(popups).is_none() && deferred.tooltip.get().is_some());
-            if (inline || late) && end { return; }
-            let bounds = if inline { bounds } else { topbar_replay_bounds(&bar.borrow()).map_or(bounds, |crop| bounds.union(&crop)) };
-            if inline { deferred.requests.close.set(Some(bounds)); }
+        if let Some(bounds) = deferred.owner(popups).and_then(popup_replay_bounds) {
+            let late = deferred.menu.get().is_some() || single_popup(popups).is_none();
+            if late && end { return; }
+            let bounds = topbar_replay_bounds(&bar.borrow()).map_or(bounds, |crop| bounds.union(&crop));
             if late { deferred.closing.set(Some(bounds)); }
             gpui_wgpu::paint_foreground_glass_barrier(window, bounds, end);
         }
@@ -312,6 +297,55 @@ mod tests {
             Ok(false)
         }).unwrap());
         assert!(accepted.as_ref().unwrap().ordinary.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn queue_action_glass_stays_above_composer_inside_replay_body() {
+        use crate::backend_interactions::{InteractionPanel, QueueDetail, QueueDrawer, QueueOperation, WorkspaceAction, WorkspaceControls};
+        use gpui::{AnyWindowHandle, Context, Entity, Render, WindowOptions, div, point};
+
+        struct Drawer(Entity<InteractionPanel>, content_glass::Frame);
+        impl Render for Drawer {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let child = div().size_full().child(QueueDrawer { panel: self.0.clone(), interactive: true });
+                content_glass::collect(ReplayBody {
+                    child: child.into_any_element(), bar: TopbarState::default(), enabled: true,
+                }, self.1.clone(), true)
+            }
+        }
+
+        gpui_platform::headless().run(|cx| {
+            gpui_base::init(cx);
+            content_glass::install(cx);
+            let frame = content_glass::Frame::default();
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(720.), px(300.)));
+            let options = WindowOptions { window_bounds: Some(gpui::WindowBounds::Windowed(bounds)), ..Default::default() };
+            let win = cx.open_window(options, |window, cx| {
+                let panel = cx.new(|cx| InteractionPanel::new(window, cx));
+                panel.update(cx, |panel, cx| panel.set_controls(Some(WorkspaceControls {
+                    revision: 1, auth_revision: 0, history_pending: false,
+                    model_label: None, model_actions_enabled: false, model_choices_enabled: false,
+                    resume_label: None, auth_label: None, auth_text: None,
+                    queue_detail: Some(QueueDetail { status: None, notice: None, rows: vec![("消息".into(), vec![1, 2, 3])] }),
+                    actions: vec![
+                        (WorkspaceAction::QueueRow(QueueOperation::Send, 1), "发送此条".into()),
+                        (WorkspaceAction::QueueRow(QueueOperation::Edit, 2), "取回编辑".into()),
+                        (WorkspaceAction::QueueRow(QueueOperation::Remove, 3), "移除第 1 条".into()),
+                        (WorkspaceAction::RecoverQueueEdit(4), "取回编辑".into()),
+                    ],
+                }), cx));
+                cx.new(|_| Drawer(panel, frame.clone()))
+            }).unwrap();
+            AnyWindowHandle::from(win).update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let snapshot = frame.borrow();
+                let buttons: Vec<_> = snapshot.surfaces.iter().filter_map(|(face, level)|
+                    (face.surface.corner_radius == 8.).then_some(*level)).collect();
+                assert_eq!(buttons, [SurfaceLevel::Raised; 4]);
+            }).unwrap();
+            cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 
     #[cfg(target_os = "linux")]
@@ -405,21 +439,36 @@ mod tests {
     }
 
     #[test]
-    fn request_layer_yields_to_real_dialogs_and_keeps_its_ink_under_a_tooltip() {
+    fn request_layer_keeps_transcript_under_session_and_deferred_menus() {
         let stack = DeferredGlass::default();
         let face = |y| ChatGlassSurface { surface: GlassSurface {
             x: 160., y, width: 580., height: 260., corner_radius: 18., viewport_width: 900., viewport_height: 680.,
         }, clip: [0., 91., 900., 620.] };
         let request = face(240.);
         stack.requests.face.set(Some(request));
-        stack.tooltip.set(Some(face(210.)));
-        let overlays = [None, None, None, None, Some(face(130.))];
-        assert_eq!(stack.owner(overlays), Some(request));
-        let (normal, _) = layout_foreground(&[], 0, foreground_faces(None, overlays, &stack));
-        assert_eq!(normal.last(), Some((request, 0.62, false)));
-        assert_eq!(stack.owner([Some(face(100.)), None, None, None, None]), Some(face(100.)));
+        let composer = Bounds::new(gpui::point(px(80.), px(508.)), size(px(740.), px(112.)));
+        let lower = stack.requests.transcript_bounds(composer);
+        assert_eq!(lower, Bounds::new(gpui::point(px(80.), px(240.)), size(px(740.), px(380.))));
+        assert_eq!(stack.owner([None; 5]), None);
+        let menu = face(130.);
+        let tip = face(210.);
+        stack.tooltip.set(Some(tip));
+        assert_eq!(stack.owner([None; 5]), Some(tip));
+        let actions = [(face(310.), SurfaceLevel::RequestRaised), (face(140.), SurfaceLevel::PopupRaised)];
+        for deferred in [false, true] {
+            let mut overlays = [None; 5];
+            if deferred { stack.menu.set(Some(menu)); } else { overlays[2] = Some(menu); }
+            assert_eq!(stack.owner(overlays), Some(menu));
+            assert_eq!(stack.requests.transcript_bounds(composer), lower);
+            let (normal, _) = layout_foreground(&actions, 2, foreground_faces(None, overlays, &stack));
+            let layers: Vec<_> = normal.collect();
+            assert_eq!(layers.last(), Some(&(menu, 0.62, false)));
+            let depth = |face| layers.iter().find(|p| p.0 == face).unwrap().1;
+            assert!(depth(request) < depth(actions[0].0) && depth(actions[0].0) < depth(menu));
+            assert!(depth(menu) < depth(actions[1].0) && depth(actions[1].0) < depth(tip));
+        }
         stack.clear();
-        assert!(stack.requests.face.get().is_none());
+        assert_eq!(stack.requests.transcript_bounds(composer), composer);
     }
 
     #[test]

@@ -2,6 +2,9 @@
 use super::{BackendChat, BackendEvent, Pending, PreDispatchRejection, Response, RuntimeStatus,
     STATE_READ_FAILED, TurnHistoryRefresh, Value, live_source, positive_idle, resume_backend};
 
+#[derive(PartialEq, Eq)]
+enum Hydration { Applied, NewerLive, Rejected }
+
 impl BackendChat {
     pub(crate) fn saved_runtime_active(&self) -> bool {
         // A pinned producer may still be in the Bridge's background pool.
@@ -95,7 +98,32 @@ impl BackendChat {
     }
 
     fn adopt_runtime_info(&mut self, info: &Value, ticket: u64, may_confirm_idle: bool, from_resume: bool) -> bool {
-        if !self.hydrate_runtime_info(info, true, from_resume) { return false; }
+        match self.hydrate_runtime_info(info, true, from_resume) {
+            Hydration::Applied => {}
+            // The current scoped State still owns the controls. A newer text delta
+            // keeps its transcript, lifecycle and queue, including just after Send.
+            Hydration::NewerLive if !from_resume && !may_confirm_idle => {
+                self.adopt_runtime_controls(info, false);
+                return true;
+            }
+            _ => return false,
+        }
+        self.adopt_runtime_controls(info, from_resume);
+        if self.error == Some(STATE_READ_FAILED) { self.error = None; }
+        self.runtime_absent = false;
+        self.accept_metrics(&info["nativeControls"]["metrics"]);
+        if let Some(revision) = self.project_queue_info(info) {
+            // Use the actual correlation ticket that sampled SessionInfo.
+            self.reconcile_queue_mutation(ticket, revision);
+        }
+        self.expected_resume_backend = None;
+        if may_confirm_idle && self.streaming == Some(false) && positive_idle(info) {
+            self.idle_confirmed = true;
+        }
+        true
+    }
+
+    fn adopt_runtime_controls(&mut self, info: &Value, from_resume: bool) {
         // Only these scoped receipts establish activation. A complete accepted
         // Resume also proves the active lease through Bridge's activation path.
         let source = self.live.as_mut().unwrap();
@@ -103,16 +131,7 @@ impl BackendChat {
         if !source.active { self.invalidate_idle(); }
         // Resume bypasses the usual State admission-time idle invalidation.
         if from_resume { self.idle_confirmed = false; }
-        if self.error == Some(STATE_READ_FAILED) { self.error = None; }
-        self.runtime_absent = false;
         self.runtime_status = RuntimeStatus::parse(info);
-        self.accept_metrics(&info["nativeControls"]["metrics"]);
-        if let Some(revision) = self.project_queue_info(info) {
-            // In either path use the actual correlation ticket of the request
-            // that sampled SessionInfo. The queue fence still checks causality.
-            self.reconcile_queue_mutation(ticket, revision);
-        }
-        self.expected_resume_backend = None;
         if from_resume && let Some((read, _)) = self.mode_ticket.as_ref()
             && let Some(pending) = self.pending.get_mut(read) {
             // Retire the older mode projection, keeping its actual wire flight.
@@ -124,31 +143,29 @@ impl BackendChat {
             self.runtime_mode = None;
             self.runtime_mode = self.status_mode();
         }
-        if may_confirm_idle && self.streaming == Some(false) && positive_idle(info) {
-            self.idle_confirmed = true;
-        }
         if (self.runtime_mode.is_none() || self.runtime_yolo.is_none()) && self.mode_ticket.is_none() {
             // YOLO still uses the existing exact-backend P4 receipt; no SDK read.
             if let Err(error) = self.read_runtime_mode() { self.error.get_or_insert(error); }
         }
-        true
     }
 
     pub(super) fn hydrate(&mut self, value: &Value, observe_streaming: bool) -> bool {
-        self.hydrate_runtime_info(value, observe_streaming, false)
+        self.hydrate_runtime_info(value, observe_streaming, false) == Hydration::Applied
     }
 
-    fn hydrate_runtime_info(&mut self, value: &Value, observe_streaming: bool, require_projection: bool) -> bool {
-        if !self.selected_on_host() { return false; }
+    fn hydrate_runtime_info(&mut self, value: &Value, observe_streaming: bool, require_projection: bool) -> Hydration {
+        if !self.selected_on_host() { return Hydration::Rejected; }
         let scope = self.selected.as_ref().unwrap();
-        if !scope.target.matches_snapshot(value) || value["sessionId"].as_str() != scope.target.session_id.as_deref() { return false; }
-        let Some(mut source) = live_source(&value["liveState"]) else { return false; };
-        let Some(running) = value["isStreaming"].as_bool() else { return false; };
-        if self.live.as_ref().is_some_and(|old| (old.backend == source.backend && old.revision > source.revision)
-            || (old.backend != source.backend && !observe_streaming)) { return false; }
-        let Some(browser) = self.history.get_mut(&scope.route) else { return false; };
+        if !scope.target.matches_snapshot(value) || value["sessionId"].as_str() != scope.target.session_id.as_deref() { return Hydration::Rejected; }
+        let Some(mut source) = live_source(&value["liveState"]) else { return Hydration::Rejected; };
+        let Some(running) = value["isStreaming"].as_bool() else { return Hydration::Rejected; };
+        if let Some(old) = &self.live {
+            if old.backend == source.backend && old.revision > source.revision { return Hydration::NewerLive; }
+            if old.backend != source.backend && !observe_streaming { return Hydration::Rejected; }
+        }
+        let Some(browser) = self.history.get_mut(&scope.route) else { return Hydration::Rejected; };
         let projected = browser.project_state(self.epoch, scope.revision, value, self.history_executor.is_some()).is_ok();
-        if !projected && (require_projection || !observe_streaming || !value["liveState"]["events"].is_array()) { return false; }
+        if !projected && (require_projection || !observe_streaming || !value["liveState"]["events"].is_array()) { return Hydration::Rejected; }
         // A scoped State can still report lifecycle when a cached transcript
         // keeps its own HistoryLive producer fence.
         if let Some(old) = self.live.as_ref().filter(|old| old.backend == source.backend && old.revision == source.revision) {
@@ -175,7 +192,7 @@ impl BackendChat {
         else if let Some(old) = &self.live { source.active = old.active; }
         self.live = Some(source);
         if changed { self.mark_runtime_changed(); }
-        true
+        Hydration::Applied
     }
 }
 
@@ -475,6 +492,49 @@ mod tests {
 
     fn push(sequence: u64, channel: &str, value: Value) -> OwnerEvent {
         OwnerEvent::Domain(Incoming::Event { connection_epoch: 1, sequence, channel: channel.into(), value })
+    }
+
+    #[test]
+    fn session_names_follow_their_own_rows_without_navigating() {
+        let (mut chat, _, wire) = with_metrics();
+        let selected = chat.selection().unwrap().clone();
+        chat.adopt_row(&selected.route, selected.target.clone());
+        let name = |sequence, cwd: &str, path: &str, backend: &str| push(sequence, "pion:agent-event",
+            json!({"type":"session_info_changed","name":"自动标题","_pionLive":{
+                "backendId":backend,"cwd":cwd,"sessionPath":path,"revision":sequence}}));
+        chat.handle_event(name(3, "/work", "/sdk/a.jsonl", "backend-1"));
+        assert_eq!(chat.sidebar_rows().next(), Some(("a", "自动标题")));
+        chat.handle_event(name(4, "/other", "/sdk/b.jsonl", "backend-2"));
+        assert!(wire.borrow().is_empty());
+        chat.handle_event(name(5, "/work", "/sdk/b.jsonl", "backend-2"));
+        assert_eq!(wire.borrow_mut().pop_front().unwrap().0, Method::Sessions);
+        assert_eq!(chat.selection(), Some(&selected));
+        assert_eq!(chat.sidebar_rows().next(), Some(("a", "自动标题")));
+    }
+
+    #[test]
+    fn streaming_before_the_post_send_state_keeps_switches_and_thinking_available() {
+        let (mut chat, sample, wire) = with_metrics();
+        let draft = DraftReceipt { revision: 1, text: "hello".into(), attachment_ids: vec![], reference_ids: vec![] };
+        let send = chat.send("a", draft, ConversationMode::Build).unwrap();
+        let (method, params, _) = wire.borrow_mut().pop_front().unwrap();
+        chat.handle_event(reply(send, method, json!({"phase":"accepted","target":params["target"],"info":sample})));
+        let (method, _, state) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(method, Method::State);
+        chat.handle_event(push(3, "pion:agent-event", json!({"type":"agent_start", "_pionLive":{
+            "backendId":"backend-1","cwd":"/work","sessionPath":"/sdk/a.jsonl","revision":3}})));
+        chat.handle_event(reply(state, method, sample));
+        let (method, params, ticket) = wire.borrow_mut().pop_front().unwrap();
+        assert_eq!(params["operation"], "mode.get");
+        chat.handle_event(reply(ticket, method, json!({"domain":"capabilities","operation":"mode.get",
+            "intentRevision":ticket,"target":params["target"],
+            "payload":{"active":true,"backendId":"backend-1","mode":"build","yolo":false}})));
+        assert_eq!(chat.slash_mode_backend(), Some(("backend-1", 3)));
+        assert!(chat.can_stop() && !chat.idle_confirmed);
+        assert_eq!(chat.current_yolo(), Some(false));
+        assert_eq!(chat.status_subagents(), Some(false));
+        assert!(chat.status_can_mode() && chat.can_toggle_subagents() && chat.status_can_think());
+        assert!(wire.borrow().is_empty());
     }
 
     #[test]

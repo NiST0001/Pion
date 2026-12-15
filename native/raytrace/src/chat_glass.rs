@@ -30,6 +30,8 @@ struct Patch {
 pub(super) struct ChatGlass {
     patches: Vec<Patch>,
     poses: Vec<u32>,
+    /// The request panel reads the same transcript as the Composer, below any menu.
+    pub(super) request_depth: Option<f32>,
 }
 
 impl ChatGlass {
@@ -112,6 +114,7 @@ impl ChatGlass {
         }
         let mut patches = Vec::new();
         let mut packed = Vec::new();
+        let mut request_depth = None;
         // Cards sit behind ordinary surfaces (including bubbles) and menus.
         for (input, kind, front_z) in session_cards.iter().copied().map(|s| (s, SESSION_CARD, None))
             .chain(surfaces.iter().copied().map(|s| (s, ROUNDED, None)))
@@ -198,6 +201,9 @@ impl ChatGlass {
             } else { GlassPose::default() };
             // One coplanar inlay replaces the plate only at its covered taps.
             let (kind, packed_pose) = if pose == GlassPose::STAR { (STAR, 0) } else { (kind, pose.0) };
+            if kind == FOREGROUND && packed_pose >> 24 == GlassPose::default().request_panel().0 >> 24 {
+                request_depth = Some(z + half_z);
+            }
             packed.push(packed_pose);
             patches.push(Patch {
                 center: [center[0], center[1], z, profile],
@@ -205,7 +211,7 @@ impl ChatGlass {
                 clip,
             });
         }
-        Ok(Self { patches, poses: packed })
+        Ok(Self { patches, poses: packed, request_depth })
     }
 
     pub(super) fn count(&self) -> u32 { self.patches.len() as u32 }

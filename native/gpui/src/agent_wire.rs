@@ -522,7 +522,14 @@ fn business_params(p: &Value) -> bool {
             Some("sessions") => match p["operation"].as_str() {
                 Some("sidebar.patch") => p["target"].is_null()
                     && exact(&p["args"], &["cwd", "expectedRevision", "change"])
-                    && matches!(p["args"]["change"]["type"].as_str(), Some("setFolderCollapsed" | "reorderItems")),
+                    && match p["args"]["change"]["type"].as_str() {
+                        Some("setFolderCollapsed" | "reorderItems") => true,
+                        Some("archiveSession") => {
+                            let change = &p["args"]["change"];
+                            closed(change, &["type", "path", "sessionId"]) && text(&change["path"]) && text(&change["sessionId"])
+                        }
+                        _ => false,
+                    },
                 Some("revert") => false,
                 Some("revert.prepare") => {
                     let args = &p["args"];
@@ -1226,6 +1233,10 @@ mod tests {
             "args":{"cwd":"/other","expectedRevision":3,"change":{"type":"setFolderCollapsed","id":"f","collapsed":true}}});
         assert!(validate(&layout).is_ok());
         layout["args"]["change"]["type"] = json!("deleteFolder");
+        assert!(validate(&layout).is_err());
+        layout["args"]["change"] = json!({"type":"archiveSession","path":"/saved.jsonl","sessionId":"id"});
+        assert!(validate(&layout).is_ok());
+        layout["args"]["change"]["archived"] = json!(false);
         assert!(validate(&layout).is_err());
         for domain in ["models", "capabilities", "tasks", "git", "sessions", "usage", "commands", "preferences"] {
             let mut p = base.clone(); p["domain"] = json!(domain); assert!(validate(&p).is_ok());

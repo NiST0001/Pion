@@ -293,7 +293,7 @@ impl GraphicsState {
                     poses.push((normalize_patch(panel), GlassPose::default().selection_card()));
                 }
                 if let Some(panel) = deferred.requests.face.get() {
-                    poses.push((normalize_patch(panel), deferred.requests.pose.get().selection_card()));
+                    poses.push((normalize_patch(panel), deferred.requests.pose.get().request_panel()));
                 }
                 if let Some(panel) = deferred.menu.get() {
                     poses.push((normalize_patch(panel), deferred.menu_pose.get()));
@@ -328,9 +328,10 @@ impl GraphicsState {
                 let mut renderer = renderer.glass_frame();
                 // Query dirty state after all producer updates. Renderer owns optical,
                 // display, and capture invalidation; a moving lamp is still dirty.
-                let source = measured.filter(|face| face.over_transcript && composer_active && !forced)
+                let lower = composer_active || deferred.requests.face.get().is_some();
+                let source = measured.filter(|face| face.over_transcript && lower && !forced)
                     .and_then(|face| frame.set_transcript_glass(
-                        gpui_wgpu::TranscriptGlass { bounds: face.clip,
+                        gpui_wgpu::TranscriptGlass { bounds: deferred.requests.transcript_bounds(face.clip),
                             chamfer: px(face.corner_radius).min(face.clip.size.width.min(face.clip.size.height) * 0.5) },
                         self.scale, |bytes| renderer.admits_transcript_source(bytes)));
                 let foreground_source = popup.and_then(|(popup, expected_front_count)| {

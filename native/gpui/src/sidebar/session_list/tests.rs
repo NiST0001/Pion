@@ -371,6 +371,41 @@ fn session_document_lights_follow_file_strokes_without_moving_the_title() {
                 }
             }
         }
+        // A first send binds a path to the existing UUID card before discovery
+        // supplies a registered row. The other session stays idle throughout.
+        const DRAFT: &str = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+        sidebar.update(cx, |view, cx| {
+            view.forced_colors = false;
+            view.merge_backend_local_drafts(&[DRAFT.into()]);
+            view.select_backend_route(Some(DRAFT));
+            view.set_organizer_routes("/fixture", [("route".into(), "/fixture/other.jsonl".into())]);
+            view.set_session_indicators(None, Some(std::rc::Rc::new([PATH.to_owned()].into())), cx);
+        });
+        let sample = |cx: &mut App, now, count| {
+            sidebar.update(cx, |view, cx| { view.now = now; cx.notify(); });
+            cx.update_window(handle.into(), |_, win, cx| { win.refresh(); win.draw(cx).clear(cx); }).unwrap();
+            let frame = frame.borrow();
+            assert_eq!(frame.lights.len(), count);
+            assert!(frame.lights.iter().all(|lamp| lamp.color == orange));
+            assert_eq!(sidebar.read(cx).shared.borrow().session_hover_tick, count > 0);
+            frame.lights.first().map(|lamp| lamp.power)
+        };
+        sample(cx, 0., 0);
+        sidebar.update(cx, |view, _| {
+            view.set_organizer_routes("/fixture", [(DRAFT.into(), PATH.into()), ("route".into(), "/fixture/other.jsonl".into())]);
+        });
+        let peak = sample(cx, 0., 6).unwrap();
+        sidebar.update(cx, |view, _| {
+            view.set_backend_sessions("/fixture", vec![("route".into(), "Session".into()), (DRAFT.into(), "已命名".into())]);
+            view.project_session_facts("/fixture", [(DRAFT.into(), Some(true), None, None)]);
+            view.select_backend_route(Some("route"));
+        });
+        assert!(sample(cx, 0.9, 6).unwrap() < peak);
+        sidebar.update(cx, |view, cx| {
+            view.set_session_indicators(None, Some(Default::default()), cx);
+            view.project_session_facts("/fixture", [(DRAFT.into(), Some(false), None, None)]);
+        });
+        sample(cx, 1.8, 0);
         cx.to_async().spawn(async |cx| cx.update(|cx| cx.quit())).detach();
     });
 }

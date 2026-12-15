@@ -355,8 +355,8 @@ impl BackendChat {
     fn rows(&self) -> &[SessionRow] { &self.rows }
     /// Local draft rows stay in the sidebar under their original key.
     pub fn sidebar_rows(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.rows.iter().filter(|row| !row.route.starts_with("local-draft:")
-            && (row.target.cwd == self.cwd || self.route() == Some(row.route.as_str())))
+        // Allocated drafts keep their UUID routes, including after discovery.
+        self.rows.iter().filter(|row| row.target.cwd == self.cwd || self.route() == Some(row.route.as_str()))
             .map(|row| (row.route.as_str(), row.label.as_str()))
     }
     pub(crate) fn sidebar_running(&self) -> Option<std::rc::Rc<BTreeSet<String>>> {
@@ -1599,6 +1599,9 @@ impl BackendChat {
                             }
                         }
                         Some(BackendEvent::Changed)
+                    }
+                    "pion:agent-event" if value["type"] == "session_info_changed" => {
+                        self.session_name_changed(&value).then_some(BackendEvent::Changed)
                     }
                     "pion:agent-event" => {
                         let queue_changed = self.project_queue_event(&value);

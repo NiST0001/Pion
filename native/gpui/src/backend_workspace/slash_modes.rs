@@ -64,9 +64,9 @@ impl Phase {
     fn setter_admitted(&self) -> bool { matches!(self, Self::Set(_) | Self::SetReady) }
 }
 
-fn mode_backend_current(captured: (&str, u64), current: Option<(&str, u64)>, setter_admitted: bool) -> bool {
+fn mode_backend_current(captured: (&str, u64), current: Option<(&str, u64)>, allow_progress: bool) -> bool {
     current.is_some_and(|(backend, revision)| backend == captured.0
-        && (revision == captured.1 || (setter_admitted && revision > captured.1)))
+        && (revision == captured.1 || (allow_progress && revision > captured.1)))
 }
 
 struct Operation { intent: Intent, phase: Phase }
@@ -201,15 +201,15 @@ impl Workspace {
     fn mode_source_current(&self, intent: &Intent, setter_admitted: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App,
     ) -> bool {
-        // Before dispatch any live revision change invalidates the idle proof.
-        // After dispatch the setter can append its own mode metadata. The
-        // matching wire receipt, owner, selection and backend still must agree.
+        // Only Plan needs an unchanged idle sample before dispatch. A streaming
+        // reply can advance while /yolo reads the switch on the same backend.
+        let allow_progress = setter_admitted || intent.command.kind != Kind::Plan;
         let backend = (intent.backend.0.as_str(), intent.backend.1);
         if !self.active || !window.is_visible() || !window.is_window_active()
             || CommandView::capture(content, window) != intent.view
             || !intent.scope.active || !self.workbench_scope_matches(Some(&intent.scope), true)
             || self.chat.selection() != Some(&intent.selection) || self.chat.selection_revision() != intent.selection.revision
-            || !mode_backend_current(backend, self.chat.slash_mode_backend(), setter_admitted)
+            || !mode_backend_current(backend, self.chat.slash_mode_backend(), allow_progress)
             || content.read(cx).active_backend_media_route(cx) != Some(intent.selection.route.as_str())
             || content.update(cx, |view, cx| view.navigation_blocked(window, cx, false))
         { return false; }

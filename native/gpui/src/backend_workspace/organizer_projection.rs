@@ -1,4 +1,4 @@
-//! Shared organizer projections and serialized sidebar layout writes.
+//! Shared organizer projections and serialized sidebar writes.
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, fs, path::Path};
 
 use gpui::{App, Entity};
@@ -244,6 +244,14 @@ mod tests {
     }
 }
 
+fn sidebar_save_error(request: &BusinessRequest) -> &'static str {
+    if request.params["args"]["change"]["type"] == "archiveSession" {
+        "会话归档失败，请刷新后重试。"
+    } else {
+        "侧栏布局保存失败，请重新整理"
+    }
+}
+
 fn live_projection(projection: &OrganizerProjection) -> SidebarOrganizerProjection {
     SidebarOrganizerProjection { epoch: projection.epoch, cwd: projection.cwd.clone(), revision: projection.revision,
         archived_paths: projection.archived_paths.clone(), layout: projection.layout.clone() }
@@ -272,7 +280,7 @@ impl Workspace {
                 self.sidebar_organizer.flight = Some(request);
                 break;
             }
-            self.workbench_notice("侧栏布局保存失败");
+            self.workbench_notice(sidebar_save_error(&request));
         }
     }
 
@@ -311,12 +319,13 @@ impl Workspace {
             }
             _ => return,
         };
+        let error = sidebar_save_error(request);
         state.flight = None;
         if let Some(projection) = result {
             state.remember(&projection);
             state.changed.insert(projection.cwd);
         } else {
-            self.workbench_notice("侧栏布局保存失败，请重新整理");
+            self.workbench_notice(error);
         }
         self.dispatch_sidebar_patch();
     }
@@ -326,11 +335,15 @@ impl Workspace {
         // Avoid flipping an animated folder back to an intermediate saved value.
         if state.flight.is_some() || state.changed.is_empty() { return; }
         let Some(cache) = &state.initial else { return; };
+        let refresh_archive = state.changed.contains(self.chat.cwd());
         for cwd in std::mem::take(&mut state.changed) {
             let projection = cache.projection(self.chat.epoch(), &cwd);
             sidebar.update(cx, |view, cx| {
                 if view.apply_sidebar_patch(projection) { cx.notify(); }
             });
+        }
+        if refresh_archive && let Some(view) = self.workbench() {
+            view.update(cx, |view, cx| view.refresh_visible_archive(cx));
         }
     }
 

@@ -47,11 +47,20 @@ describe('native exact existing mode controls (source only)', () => {
     expect(h.bridge.ensureActiveBackend).not.toHaveBeenCalled()
     expect(h.bridge.authService).not.toHaveBeenCalled()
   })
-  it('changes YOLO through existing semantics without a session refresh RPC', async () => {
+  it('switches YOLO both ways while streaming without relaxing Plan admission or refreshing the session', async () => {
     const h = harness()
-    await h.lease().setYolo(true)
-    expect(h.bridge.yoloSessions.has('A')).toBe(true)
-    expect(h.lease().read()).toMatchObject({ backendId: 'backend-A', yolo: true })
+    h.state.isStreaming = true
+    Object.assign(h.backend, { busy: true, activeRunId: 'live' })
+    h.bridge.capabilityHasPendingInteraction.mockReturnValue(true)
+    const lease = h.lease()
+    expect(() => lease.assertMutable('plan')).toThrow('idle')
+    for (const enabled of [true, false]) {
+      lease.assertMutable('yolo')
+      await lease.setYolo(enabled)
+      expect(lease.read()).toMatchObject({ backendId: 'backend-A', yolo: enabled })
+    }
+    expect(h.backend).toMatchObject({ busy: true, activeRunId: 'live' })
+    expect(h.client.prompt).not.toHaveBeenCalled()
     expect(h.bridge.pushSessionInfo).not.toHaveBeenCalled()
     expect(h.client.getState).not.toHaveBeenCalled()
   })

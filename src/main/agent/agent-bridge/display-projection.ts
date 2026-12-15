@@ -77,6 +77,7 @@ export function projectAgentDisplay<T>(input: T, nativeDisplay = false): T {
   const event = input as Record<string, unknown> | null
   if (!event || typeof event !== 'object' || Array.isArray(event)) return input
   const result = { ...event }
+  delete result._pionSdkAssistantAppend
   if (event.type === 'tool_execution_end' && event.result) result.result = payload(event.result)
   if (event.type === 'tool_execution_update' && event.partialResult) result.partialResult = payload(event.partialResult)
   if (event.type === 'message' || event.type === 'message_start' || event.type === 'message_update' || event.type === 'message_end') {

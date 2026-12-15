@@ -3,7 +3,7 @@
 use std::{cell::Cell, collections::{HashMap, HashSet}};
 
 use pion_native_dev::{
-    agent_wire::{AgentMethod, AgentMode},
+    agent_wire::{AgentMethod, AgentMode, Incoming},
     conversation_state::ConversationTarget,
     read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner},
 };
@@ -365,6 +365,14 @@ impl CatalogReader {
     /// request id; Rejected is epochless and uses the shared unique ticket.
     pub fn observe(&mut self, event: &OwnerEvent) -> bool {
         match event {
+            // A newly named session may have been created since the last
+            // scan. Keep its catalog row available across worktree switches.
+            OwnerEvent::Domain(Incoming::Event { connection_epoch, channel, value, .. })
+                if self.epoch == Some(*connection_epoch) && channel == "pion:agent-event"
+                    && value["type"] == "session_info_changed" => {
+                self.refresh();
+                false
+            }
             OwnerEvent::Fault { epoch, .. } if self.epoch == Some(*epoch) => self.retire_if_bound(),
             OwnerEvent::Closed { epoch } if self.epoch == Some(*epoch) => {
                 self.pending = None;
@@ -609,7 +617,13 @@ mod tests {
         let good = reader.snapshot().unwrap().clone();
         let target = &good.projects[0].branches[0].sessions[0].target;
         assert!(reader.contains(target));
-        reader.refresh();
+        let rename = |connection_epoch| OwnerEvent::Domain(Incoming::Event {
+            connection_epoch, sequence: 5, channel: "pion:agent-event".into(),
+            value: json!({"type":"session_info_changed","name":"自动标题"}),
+        });
+        reader.observe(&rename(6));
+        assert!(!reader.submit(&tickets, |_, _| panic!("foreign connection")));
+        reader.observe(&rename(7));
         assert_eq!(reader.notice(), None);
         assert_eq!(reader.snapshot(), Some(&good));
         assert!(reader.contains(target) && !reader.disproves(target, 20));

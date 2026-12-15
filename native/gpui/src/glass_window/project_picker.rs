@@ -231,7 +231,7 @@ fn modal_button(id: impl Into<ElementId>, text: impl Into<SharedString>, disable
         .text_size(px(17.)).h(px(38.)).rounded(px(12.)).when(!disabled, |b| b.cursor_pointer());
     let (button, gain) = crate::p4_models::panel_style::feedback(button, id, 0, !disabled, palette, window, cx);
     Projected(button.when(palette != NativePalette::Contrast, |b| b.relative()
-        .child(crate::controls::content_glass::popup_button(12., gain))
+        .child(crate::controls::content_glass::SurfaceLevel::PopupRaised.button(12., gain))
         .text_color(rgb(0xf5f5f5).blend(rgb(0xffffff).opacity(gain)))))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
         cx.stop_propagation();

@@ -1174,17 +1174,17 @@ fn request_stack_floats_over_real_history_and_leaves_the_editor_in_place() {
         let bounds = main.read(cx).bounds.clone();
         let face = main.read(cx).requests.face.clone();
         let editor = bounds.borrow().unwrap().bounds;
+        let first = json!({"id":"p","cwd":"/demo","sessionPath":"/demo/chat",
+            "toolName":"read","summary":"读取文件","detail":"src/lib.rs"});
+        let second = json!({"id":"a","cwd":"/demo","sessionPath":"/demo/chat","toolName":"bash","detail":"pwd\n".repeat(40)});
         panel.update(cx, |p, cx| {
             p.set_scope("/demo".into(), Some("/demo/chat".into()), 1, 1, true, cx);
-            p.update_permissions(1, &json!([{"id":"p","cwd":"/demo","sessionPath":"/demo/chat",
-                "toolName":"read","summary":"读取文件","detail":"src/lib.rs"}]), cx);
-            p.update_questions(1, &json!([{"id":"q","cwd":"/demo","sessionPath":"/demo/chat",
-                "method":"select","title":"AI 提问","message":"选择一个方案","options":["甲","乙","丙"]}]), cx);
+            p.update_permissions(1, &json!([first]), cx);
         });
         draw(window, cx);
-        let stack = face.get().expect("one measured panel for both request types").surface;
+        let stack = face.get().expect("only the first request is laid out").surface;
         assert_eq!(stack.width, oneiron::REQUEST_WIDTH);
-        assert!(stack.height > 220. && stack.height <= 460., "{stack:?}");
+        assert!(stack.height > 100. && stack.height < 300., "{stack:?}");
         assert_eq!(px(stack.y + stack.height), editor.top() - px(8.));
         assert_eq!(bounds.borrow().unwrap().bounds, editor);
         let scroll = main.update(cx, |view, _| view.chat.sample_history_scroll());
@@ -1192,6 +1192,26 @@ fn request_stack_floats_over_real_history_and_leaves_the_editor_in_place() {
         let chat = main.read(cx).chat_frame.clone();
         assert!(chat.borrow().glass.iter().any(|row| row.surface.y < stack.y + stack.height
             && row.surface.y + row.surface.height > stack.y), "message ink remains behind the requests");
+        let first_scroll = panel.read(cx).external_scroll_id(window).unwrap();
+        panel.update(cx, |p, cx| {
+            p.update_permissions(1, &json!([first, second]), cx);
+            p.update_questions(1, &json!([{"id":"q","cwd":"/demo","sessionPath":"/demo/chat",
+                "method":"select","title":"AI 提问","message":"选择一个方案","options":["甲","乙","丙"]}]), cx);
+        });
+        draw(window, cx);
+        assert_eq!(face.get().unwrap().surface.height, stack.height);
+        assert_eq!(panel.read(cx).external_scroll_id(window).unwrap(), first_scroll);
+        panel.update(cx, |p, cx| p.update_permissions(1, &json!([second]), cx));
+        draw(window, cx);
+        let second_scroll = panel.read(cx).external_scroll_id(window).unwrap();
+        assert_ne!(second_scroll, first_scroll);
+        assert!(face.get().unwrap().surface.height > stack.height);
+        panel.update(cx, |p, cx| p.update_permissions(1, &json!([]), cx));
+        draw(window, cx);
+        let next = face.get().expect("question follows permission").surface;
+        assert!(next.height > stack.height && next.height <= 460.);
+        assert_ne!(panel.read(cx).external_scroll_id(window).unwrap(), second_scroll);
+        assert_eq!(bounds.borrow().unwrap().bounds, editor);
         panel.update(cx, |p, cx| p.set_scope("/other".into(), Some("/other/chat".into()), 1, 2, true, cx));
         draw(window, cx);
         assert!(face.get().is_none());

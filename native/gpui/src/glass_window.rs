@@ -796,12 +796,18 @@ impl RootView {
     }
 
     fn start_session_menu(&mut self, intent: &crate::sidebar::organizer::SessionMenuIntent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.leave_archive(window, cx) { return; }
-        let background_discard = intent.operation == crate::sidebar::organizer::SessionMenuOperation::DiscardLocalDraft
+        use crate::sidebar::organizer::SessionMenuOperation;
+        let archive = intent.operation == SessionMenuOperation::Archive;
+        if !archive && !self.leave_archive(window, cx) { return; }
+        let background_discard = intent.operation == SessionMenuOperation::DiscardLocalDraft
             && self.backend.as_ref().is_some_and(|backend| backend.is_background_draft_discard(intent));
-        let exposed = self.session_menu_exposed(window, cx)
-            && (background_discard || (!self.sidebar.update(cx, |view, cx| view.project_composing(window, cx, true))
-                && self.content.update(cx, |view, cx| view.can_open_settings(window, cx))));
+        let exposed = if archive && self.context_page == Some(Destination::Archive) {
+            self.workbench_input_allowed(window, cx) && !self.workbench_child_open(cx)
+        } else {
+            self.session_menu_exposed(window, cx)
+                && (archive || background_discard || (!self.sidebar.update(cx, |view, cx| view.project_composing(window, cx, true))
+                    && self.content.update(cx, |view, cx| view.can_open_settings(window, cx))))
+        };
         if let Some(backend) = &mut self.backend {
             backend.start_session_menu(intent, exposed, &self.content, window, cx);
         }

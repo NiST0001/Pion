@@ -29,11 +29,21 @@ pub(crate) fn install(cx: &mut App) {
 pub(crate) const MAX_LAYERS: usize = gpui_wgpu::UnderlayFrame::MAX_GLASS_LAYERS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SurfaceLevel { Base, Raised, SidebarOverlay, PopupRaised, BodyRaised, TranscriptRaised, BodyTranscriptRaised }
+pub(crate) enum SurfaceLevel { Base, Raised, SidebarOverlay, RequestRaised, PopupRaised, BodyRaised, TranscriptRaised, BodyTranscriptRaised }
 
 impl SurfaceLevel {
     pub(crate) fn depth(self) -> Option<f32> {
-        match self { Self::Base => None, Self::SidebarOverlay => Some(0.54), Self::PopupRaised => Some(0.65), _ => Some(0.36) }
+        match self {
+            Self::Base => None,
+            Self::SidebarOverlay => Some(0.54),
+            Self::RequestRaised => Some(0.59),
+            Self::PopupRaised => Some(0.65),
+            _ => Some(0.36),
+        }
+    }
+
+    pub(crate) fn button(self, radius: f32, lift: f32) -> impl IntoElement + use<> {
+        Surface { level: self, radius, lift, composer: false, material: None }
     }
 }
 
@@ -51,10 +61,9 @@ pub(crate) struct Snapshot {
 pub(crate) type Frame = Rc<RefCell<Snapshot>>;
 
 fn priority((face, level): &(ChatGlassSurface, SurfaceLevel)) -> (bool, f32) {
-    let s = face.surface;
-    let [l, t, r, b] = face.clip;
-    let area = (r.min(s.x + s.width) - l.max(s.x)).max(0.)
-        * (b.min(s.y + s.height) - t.max(s.y)).max(0.);
+    let area = visible_bounds(*face).map_or(0., |bounds| {
+        f32::from(bounds.size.width) * f32::from(bounds.size.height)
+    });
     (*level == SurfaceLevel::Base, area)
 }
 
@@ -268,7 +277,7 @@ impl Surface {
 }
 
 pub(crate) fn surface(level: SurfaceLevel, radius: f32) -> impl IntoElement + use<> {
-    Surface { level, radius, lift: 0., composer: false, material: None }
+    level.button(radius, 0.)
 }
 
 /// The button keeps its layout and hit box; its label follows the projected face.
@@ -296,10 +305,6 @@ pub(crate) fn menu_item(radius: f32, lift: f32) -> impl IntoElement + use<> {
     Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: Some(GlassPose::context_menu) }
 }
 
-pub(crate) fn popup_button(radius: f32, lift: f32) -> impl IntoElement + use<> {
-    Surface { level: SurfaceLevel::PopupRaised, radius, lift, composer: false, material: None }
-}
-
 pub(crate) fn selection_card(radius: f32, lift: f32, composer: bool) -> impl IntoElement + use<> {
     Surface { level: SurfaceLevel::Raised, radius, lift, composer, material: Some(GlassPose::selection_card) }
 }
@@ -307,6 +312,13 @@ pub(crate) fn selection_card(radius: f32, lift: f32, composer: bool) -> impl Int
 fn face_bounds(face: ChatGlassSurface) -> Bounds<Pixels> {
     let s = face.surface;
     gpui::bounds(gpui::point(gpui::px(s.x), gpui::px(s.y)), gpui::size(gpui::px(s.width), gpui::px(s.height)))
+}
+
+pub(crate) fn visible_bounds(face: ChatGlassSurface) -> Option<Bounds<Pixels>> {
+    let [l, t, r, b] = face.clip.map(gpui::px);
+    let clip = Bounds::new(gpui::point(l, t), gpui::size(r - l, b - t));
+    let bounds = face_bounds(face).intersect(&clip);
+    (!bounds.is_empty()).then_some(bounds)
 }
 
 pub(crate) fn project(face: ChatGlassSurface, pointer: gpui::Point<Pixels>, lift: f32, model: bool) -> (ChatGlassSurface, GlassPose) {

@@ -24,6 +24,25 @@ impl BackendChat {
         (key(i) == target).then(|| &self.rows[*i])
     }
 
+    pub(super) fn session_name_changed(&mut self, event: &Value) -> bool {
+        let source = &event["_pionLive"];
+        if source["cwd"] != self.cwd { return false; }
+        // Only the pinned producer can update a row directly. A background
+        // session's name comes from discovery, without selecting its route.
+        if let Some(scope) = self.selected.as_ref()
+            && self.slash_mode_backend().is_some_and(|(backend, _)| source["backendId"] == backend)
+            && source["sessionPath"].as_str() == scope.target.session_path.as_deref()
+            && let Some(label) = event["name"].as_str().and_then(session_label)
+        {
+            let target = &scope.target;
+            if let Some(row) = self.rows.iter_mut().find(|row| row.target == *target) {
+                row.label = label;
+                return true;
+            }
+        }
+        self.refresh_list().is_ok()
+    }
+
     pub(super) fn adopt_row(&mut self, route: &str, target: ConversationTarget) {
         self.routes_changed();
         if let Some(row) = self.rows.iter_mut().find(|row| row.target == target) {
