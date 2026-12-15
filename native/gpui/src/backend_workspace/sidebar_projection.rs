@@ -35,7 +35,14 @@ impl Workspace {
     }
 
     pub fn project_sidebar(&mut self, sidebar: &Entity<SidebarView>, allow_sidebar_intent: bool, cx: &mut App) {
+        if let Some(moved) = self.project_picker.layout_move.take() {
+            sidebar.update(cx, |view, cx| view.rename_layout(&moved, cx));
+        }
         self.publish_sidebar_patches(sidebar, cx);
+        let bot = self.active_bot().map(|b| b.id.as_str());
+        sidebar.update(cx, |view, cx| view.set_active_bot(bot, cx));
+        // Keep the ordinary tree on its own project, including its local drafts.
+        if bot.is_some() { return; }
         let refresh_enabled = self.chat.interactive() && self.active && self.owner.borrow().state() == OwnerState::Ready;
         if sidebar.update(cx, |view, _| view.take_project_catalog_refresh()) && allow_sidebar_intent && refresh_enabled {
             self.refresh_project_catalog();

@@ -18,8 +18,14 @@ pub(super) fn workbench(
     cx.subscribe_in(sidebar, window, |this: &mut RootView, owner, event: &project_picker::OpenProjectPicker, window, cx| {
         if owner == &this.sidebar { this.open_project_picker(event, window, cx); }
     }).detach();
-    cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::organizer::OrganizerIntent, window, cx| {
-        if *sidebar == this.sidebar { this.open_sidebar_organizer(event, window, cx); }
+    cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::RenameTarget, window, cx| {
+        if *sidebar == this.sidebar { this.open_project_rename(event, window, cx); }
+    }).detach();
+    cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::organizer::FolderIntent, window, cx| {
+        if *sidebar == this.sidebar { this.open_folder_dialog(&event.cwd, Some(&event.id), event.action, window, cx); }
+    }).detach();
+    cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::organizer::ArchiveIntent, window, cx| {
+        if *sidebar == this.sidebar { this.open_archive(event, window, cx); }
     }).detach();
     cx.subscribe_in(sidebar, window, |this: &mut RootView, sidebar, event: &crate::sidebar::organizer::SessionMenuIntent, window, cx| {
         if *sidebar == this.sidebar { this.start_session_menu(event, window, cx); }
@@ -102,11 +108,24 @@ pub(super) fn workbench(
             cx.notify();
         }
     }).detach();
+    let sessions = view.read(cx).sessions();
+    cx.subscribe_in(&sessions, window, |this: &mut RootView, _, event: &crate::p4_sessions::ActionFinished, window, cx| {
+        if this.session_action_scope() == Some(&event.0) { this.close_session_modal(window, cx); }
+    }).detach();
+    let bots = view.read(cx).bots.clone();
+    sidebar.update(cx, |rail, cx| rail.set_bot_panel(bots.clone(), window, cx));
+    cx.observe(&bots, |_: &mut RootView, _, cx| cx.notify()).detach();
+    cx.subscribe_in(&bots, window, |this: &mut RootView, _, _: &crate::bots::ShowBotPage, window, cx| {
+        if this.bot_panes(window, cx)[0] {
+            if let Some(backend) = &mut this.backend { backend.cancel_bot_open(); }
+            this.topbar.update(cx, |bar, cx| bar.select(TabId::Chat, window, cx));
+            cx.notify();
+        }
+    }).detach();
     cx.subscribe_in(view, window, |this: &mut RootView, view, event: &crate::bots::BotOpen, window, cx| {
         if !this.bot_panes(window, cx)[0] || !this.workbench_overlay_clear(window, cx)
             || this.backend.as_ref().and_then(|b| b.workbench()) != Some(&view) { return; }
-        if !this.sidebar.update(cx, |rail, cx| rail.set_navigation_bot_target(false, window, cx)) { return; }
-        this.sync_chat_page(window, cx);
+        this.topbar.update(cx, |bar, cx| bar.select(TabId::Chat, window, cx));
         if let Some(backend) = &mut this.backend {
             backend.open_bot(event, &this.content, window, cx);
         }
@@ -154,6 +173,10 @@ pub(super) fn interactions(
 ) {
     cx.subscribe_in(sidebar, window, |this: &mut RootView, owner, intent: &crate::sidebar::CreateIntent, window, cx| {
         if owner != &this.sidebar || this.topbar_navigation_blocked(window, cx, false) { return; }
+        if intent.kind == crate::sidebar::CreateKind::Folder {
+            this.finish_sidebar_create(intent, window, cx);
+            return;
+        }
         this.navigate_topbar(&this.topbar.clone(), OneironNav::Tab(TabId::Chat), window, cx);
         if !this.backend_visible(window, cx) { return; }
         if let Some(backend) = &mut this.backend {

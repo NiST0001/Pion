@@ -47,6 +47,24 @@ describe('native P4 metadata sessions domain', () => {
     expect(f.state().revision).toBe(3)
   })
 
+  it('edits nested sidebar folders without selecting a session or reading chat history', async () => {
+    const f = fixture()
+    const domain = createNativeP4SessionsDomain({ ...f, captureWorktree: async (_, guard) => guard })
+    const save = (change: unknown) => domain.execute('sidebar.patch', {
+      cwd, expectedRevision: f.state().revision, change
+    }, { ...context(), target: null })
+    await save({ type: 'createFolder', cwd, id: 'a', name: 'A' })
+    await save({ type: 'createFolder', cwd, parentId: 'a', id: 'b', name: 'B' })
+    await save({ type: 'renameFolder', id: 'b', name: 'Edited' })
+    await expect(save({ type: 'moveFolder', id: 'a', parentId: 'b' })).rejects.toThrow()
+    await save({ type: 'moveFolder', id: 'b' })
+    expect(f.state().folders.find(row => row.id === 'b')?.parentId).toBeUndefined()
+    await save({ type: 'moveFolder', id: 'b', parentId: 'a' })
+    await save({ type: 'deleteFolder', id: 'a' })
+    expect(f.state().folders).toEqual([{ cwd, id: 'b', name: 'Edited' }])
+    expect(f.listSessions).not.toHaveBeenCalled()
+  })
+
   it('archives the clicked sidebar row without selecting it and restores its original placement', async () => {
     const title = '完整标题'.repeat(100)
     const placement = { cwd, path, folderId: 'f', order: 7 }

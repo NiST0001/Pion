@@ -599,7 +599,7 @@ fn ordinary_selection_and_equal_directory_receipts_keep_scrolled_row_geometry() 
     let route = move |i| format!("session:{}\0sdk-{i}", path(i));
     let rows = move || (0..32).map(|i| (route(i), format!("Saved {i}"))).collect();
     let mut catalog = ProjectCatalog { standalone: Default::default(), projects: vec![CatalogProject { cwd: CWD.into(), name: "Project".into(),
-        topology_unavailable: false, branches: vec![CatalogBranch { cwd: CWD.into(), name: "main".into(),
+        topology_unavailable: false, branches: vec![CatalogBranch { cwd: CWD.into(), name: "main".into(), git_branch: true,
             unavailable: false, sessions: (0..32).map(|i| CatalogSession {
                 target: ConversationTarget { cwd: CWD.into(), session_path: Some(path(i)), session_id: Some(format!("sdk-{i}")) },
                 route: route(i), registered: true, label: format!("Saved {i}"), mtime: None, tokens: None,
@@ -690,7 +690,7 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
     let rows = || vec![(ROUTE.into(), "Saved".into())];
     let mut catalog = ProjectCatalog { standalone: Default::default(), projects: vec![CatalogProject {
         cwd: CWD.into(), name: "Project".into(), topology_unavailable: false,
-        branches: vec![CatalogBranch { cwd: CWD.into(), name: "main".into(),
+        branches: vec![CatalogBranch { cwd: CWD.into(), name: "main".into(), git_branch: true,
             unavailable: false, sessions: vec![crate::project_catalog::CatalogSession {
                 target: pion_native_dev::conversation_state::ConversationTarget { cwd: CWD.into(),
                     session_path: Some("/fixture/saved.jsonl".into()), session_id: Some("sdk".into()) },
@@ -866,17 +866,25 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
             assert_route(cx, expected);
         }
         // Exercise capture across buttons, using the real measured faces and an aged hold.
-        use crate::sidebar::organizer::SidebarPatch;
+        use crate::sidebar::organizer::{SessionMenuIntent, SidebarPatch};
+        let moves = Rc::new(RefCell::new(Vec::new()));
+        let moved = moves.clone();
+        let _moves = cx.subscribe(&sidebar, move |_, intent: &SessionMenuIntent, _| {
+            moved.borrow_mut().push((intent.route.clone(), intent.drop_target.clone().unwrap().id));
+        });
+        sidebar.update(cx, |view, _| view.project_row_menu_sources(Some(1), CWD, None));
         let patches = Rc::new(RefCell::new(Vec::new()));
         let sink = patches.clone();
         let _patches = cx.subscribe(&sidebar, move |_, patch: &SidebarPatch, _| {
             sink.borrow_mut().push(patch.change.clone());
         });
-        let drag = |cx: &mut App, from: usize, to: usize, after: bool, held: bool| {
+        let drag = |cx: &mut App, from: usize, to: usize, after: Option<bool>, held: bool| {
             draw(cx);
             let origin = cx.global::<Measurements>().rows[from].center();
             let target = cx.global::<Measurements>().rows[to];
-            let position = point(target.center().x, if after { target.bottom() - px(10.) } else { target.top() + px(10.) });
+            let position = point(target.center().x, match after {
+                Some(true) => target.bottom() - px(10.), Some(false) => target.top() + px(10.), None => target.center().y,
+            });
             mouse(cx, origin, true);
             if held {
                 handle.update(cx, |view, _, _| {
@@ -895,14 +903,18 @@ fn mouse_routes_surviving_and_partly_revealed_rows_but_rejects_a_hidden_or_repla
             assert_route(cx, Some(ROOT_ROUTE));
             patches.take()
         };
-        assert!(drag(cx, 2, 3, true, false).is_empty());
+        assert!(drag(cx, 2, 3, Some(true), false).is_empty());
         assert!(!sidebar.read(cx).sorting.enabled);
-        assert!(drag(cx, 2, 4, true, true).is_empty(), "different parent");
+        assert!(drag(cx, 2, 4, Some(true), true).is_empty(), "different parent");
         assert!(sidebar.read(cx).sorting.enabled);
         let expected = serde_json::json!({"type":"reorderItems","cwd":CWD,"items":[
             {"kind":"folder","id":"folder"},{"kind":"session","path":"/fixture/root.jsonl"}]});
-        assert_eq!(drag(cx, 2, 3, true, true), vec![expected.clone()]);
-        assert_eq!(drag(cx, 3, 2, false, true), vec![expected]);
+        assert_eq!(drag(cx, 2, 3, Some(true), true), vec![expected.clone()]);
+        assert_eq!(drag(cx, 3, 2, Some(false), true), vec![expected]);
+        assert!(moves.borrow().is_empty());
+        assert!(drag(cx, 2, 3, None, true).is_empty());
+        assert!(drag(cx, 4, 1, None, true).is_empty());
+        assert_eq!(moves.take(), vec![(ROOT_ROUTE.to_owned(), Some("folder".to_owned())), (ROUTE.to_owned(), None)]);
         sidebar.update(cx, |view, cx| assert!(view.exit_sorting(cx)));
         for _ in 0..2 {
             draw(cx);

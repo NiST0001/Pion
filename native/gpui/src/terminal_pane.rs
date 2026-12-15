@@ -1,10 +1,12 @@
 //! Retained dock leaf. Mount/unmount only changes the projection and input lease.
 use std::{cell::Cell, ops::Range, rc::Rc, time::Instant};
 
-use gpui::{prelude::*, *};
+use gpui::{prelude::*, Bounds, ClipboardItem, ElementInputHandler, EntityInputHandler, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Task,
+    UTF16Selection, Window, canvas, div, px, rgb};
 use pion_native_dev::{agent_wire::{AgentMethod, AgentMode}, read_only_owner::{OwnerEvent, OwnerState, ReadOnlyOwner}};
 
-use crate::{backend_terminal::{Availability, TerminalModel}, p6_terminal_state::{Size, key}, theme::NativePalette};
+use crate::{backend_terminal::{Availability, TerminalModel}, p6_terminal_state::key, theme::NativePalette};
 
 #[path = "terminal_paint.rs"]
 mod paint;
@@ -16,44 +18,48 @@ pub(crate) struct TerminalPane {
     exposed: bool,
     enabled: bool,
     forced: bool,
-    size: Rc<Cell<Option<Size>>>,
+    viewport: Rc<Cell<Option<paint::Viewport>>>,
+    selecting: bool,
+    clipboard_read: Option<Task<()>>,
     marked: String,
     wheel: f32,
 }
 
 impl TerminalPane {
-    pub(crate) fn new(epoch: u64, configured: bool, cx: &mut Context<Self>) -> Self {
-        Self { model: TerminalModel::new(epoch, configured), focus: cx.focus_handle().tab_stop(true),
+    pub(crate) fn new(epoch: u64, interactive: bool, cx: &mut Context<Self>) -> Self {
+        Self { model: TerminalModel::new(epoch, interactive), focus: cx.focus_handle().tab_stop(true),
             scope: None, exposed: false, enabled: false, forced: false,
-            size: Default::default(), marked: String::new(), wheel: 0. }
+            viewport: Default::default(), selecting: false, clipboard_read: None, marked: String::new(), wheel: 0. }
     }
 
     /// Called by the window each time the dock projects its real leaves.
     pub(crate) fn set_surface(&mut self, exposed: bool, enabled: bool, forced: bool, cx: &mut Context<Self>) {
         let enabled = enabled && exposed;
         if (self.exposed, self.enabled, self.forced) == (exposed, enabled, forced) { return; }
-        if self.exposed != exposed { self.size.set(None); }
+        if self.exposed != exposed { self.viewport.set(None); }
         if !enabled { self.retire_input(); }
         (self.exposed, self.enabled, self.forced) = (exposed, enabled, forced);
         cx.notify();
     }
-    pub(crate) fn set_scope(&mut self, scope: Option<(u64, String)>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scope == scope { return; }
+    pub(crate) fn set_scope(&mut self, scope: Option<(u64, &str)>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scope.as_ref().map(|(revision, cwd)| (*revision, cwd.as_str())) == scope { return; }
         self.retire_input();
         if self.focus.is_focused(window) { window.blur(cx); }
-        self.scope = scope;
+        self.scope = scope.map(|(revision, cwd)| (revision, cwd.to_owned()));
         cx.notify();
     }
     fn retire_input(&mut self) {
         self.model.retire_input();
+        self.selecting = false;
+        self.clipboard_read = None;
         self.marked.clear();
         self.wheel = 0.;
     }
     fn cwd(&self) -> Option<&str> { self.scope.as_ref().map(|(_, cwd)| cwd.as_str()) }
     pub(crate) fn poll(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, cx: &mut Context<Self>) {
         if owner.state() != OwnerState::Ready || owner.mode() != AgentMode::Interactive { return; }
-        let view = self.enabled.then(|| self.scope.as_ref().zip(self.size.get()))
-            .flatten().map(|((_, cwd), size)| (cwd.as_str(), size));
+        let view = self.scope.as_ref().zip(self.viewport.get()).filter(|_| self.enabled)
+            .map(|((_, cwd), viewport)| (cwd.as_str(), viewport.size));
         if self.model.drive(self.exposed, view, Instant::now(), &mut |mut params| {
             let ticket = tickets.get().checked_add(1)?;
             tickets.set(ticket);
@@ -67,9 +73,17 @@ impl TerminalPane {
         if self.model.event(event) && self.exposed { cx.notify(); }
         consumed
     }
-    fn can_input(&self, window: &Window) -> bool {
+    fn focused(&self, window: &Window) -> bool {
         self.enabled && self.focus.is_focused(window) && window.is_window_active()
-            && self.cwd().is_some_and(|cwd| self.model.accepts_input(cwd))
+    }
+    fn can_input(&self, window: &Window) -> bool {
+        self.focused(window) && self.cwd().is_some_and(|cwd| self.model.accepts_input(cwd))
+    }
+    fn select_text(&mut self, at: Point<Pixels>, clicks: Option<usize>, cx: &mut Context<Self>) {
+        let Some(((_, cwd), viewport)) = self.scope.as_ref().zip(self.viewport.get()) else { return; };
+        let Some(session) = self.model.current_mut(cwd) else { return; };
+        session.vt.select(viewport.hit(at, session.vt.size), clicks);
+        cx.notify();
     }
     fn input(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
         if !self.can_input(window) { return; }
@@ -77,17 +91,41 @@ impl TerminalPane {
         self.model.input(&cwd, text);
         cx.notify();
     }
+    fn paste_clipboard(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clipboard_read.is_some() { return; }
+        let Some(read) = gpui_linux::request_terminal_paste() else { return; };
+        self.clipboard_read = Some(cx.spawn_in(window, async move |this, cx| {
+            let paste = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.clipboard_read = None;
+                if let Some(gpui_linux::ComposerPaste::Text(text)) = paste
+                    && this.marked.is_empty() && this.cwd().and_then(|cwd| this.model.current(cwd))
+                        .is_some_and(|s| s.vt.meta.terminal_id == id) {
+                    this.paste(ClipboardItem::new_string(text), window, cx);
+                }
+            });
+        }));
+    }
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_input(window) || !self.marked.is_empty() { return; }
+        if !self.focused(window) || !self.marked.is_empty() { return; }
         let pressed = &event.keystroke;
         let mods = pressed.modifiers;
         if mods.platform || pressed.key == "f12" { return; }
-        let session = self.model.current(self.cwd().unwrap()).unwrap();
-        if let Some(bytes) = key(&pressed.key, mods.control, mods.alt, mods.shift, session.vt.app_cursor()) {
+        let Some(session) = self.cwd().and_then(|cwd| self.model.current(cwd)) else { return; };
+        if mods.control && mods.shift && !mods.alt && matches!(pressed.key.as_str(), "c" | "v") {
+            if !event.is_held && pressed.key == "c" {
+                if let Some(text) = session.vt.term.selection_to_string().filter(|s| !s.is_empty()) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            } else if !event.is_held && self.can_input(window) {
+                self.paste_clipboard(session.vt.meta.terminal_id.clone(), window, cx);
+            }
+        } else if self.can_input(window)
+            && let Some(bytes) = key(&pressed.key, mods.control, mods.alt, mods.shift, session.vt.app_cursor()) {
             self.input(&bytes, window, cx);
-            cx.stop_propagation();
-            window.prevent_default();
-        }
+        } else { return; }
+        cx.stop_propagation();
+        window.prevent_default();
     }
 }
 
@@ -96,12 +134,12 @@ impl Render for TerminalPane {
         let cwd = self.cwd();
         let session = cwd.and_then(|cwd| self.model.current(cwd));
         let status = match self.model.availability {
-            Availability::Unavailable => Some("终端不可用 · 需要显式配置私有 Node PTY".to_owned()),
+            Availability::Unavailable => Some("当前工作区的终端服务不可用".to_owned()),
             Availability::Checking => None,
             Availability::Failed => Some("终端服务未获确认".to_owned()),
-            Availability::Ready if cwd.is_none() => Some("选择会话后可打开其工作目录".to_owned()),
+            Availability::Ready if cwd.is_none() => Some("请先选择项目或工作树".to_owned()),
             Availability::Ready if self.model.open_error.as_deref().is_some_and(|path| Some(path) == cwd) =>
-                Some("终端打开未获确认 · 检查私有 PTY 与项目目录".to_owned()),
+                Some("终端打开失败 · 请检查工作目录、Shell 和 node-pty".to_owned()),
             Availability::Ready => Some(match session {
                 Some(s) if s.vt.closed => "终端已关闭".to_owned(),
                 Some(s) if s.notice.is_some() => s.notice.unwrap().to_owned(),
@@ -113,7 +151,7 @@ impl Render for TerminalPane {
         };
         let palette = if self.forced { NativePalette::Contrast } else { Default::default() };
         let available = self.enabled && matches!(self.model.availability, Availability::Ready | Availability::Failed) && cwd.is_some();
-        let active = session.is_some_and(|s| !s.vt.closed);
+        let active = session.is_some_and(|s| !s.finished());
         let expected = self.scope.clone();
         let mut header = div().flex().gap_2().items_center().px_2().flex_none()
             .child(div().flex_1().min_w(px(0.)).truncate().child(session.map(|s| s.vt.meta.cwd.as_str())
@@ -124,17 +162,19 @@ impl Render for TerminalPane {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.enabled && this.scope == expected && let Some(cwd) = this.cwd().map(str::to_owned) {
                         this.model.request_close(&cwd);
+                        this.clipboard_read = None;
                         this.marked.clear();
                         cx.notify();
                     }
                 })));
         } else if matches!(self.model.availability, Availability::Ready | Availability::Failed) {
-            header = header.child(crate::workbench_controls::button("terminal-open", "打开终端", palette)
+            let label = if session.is_some() { "重新打开终端" } else { "打开终端" };
+            header = header.child(crate::workbench_controls::button("terminal-open", label, palette)
                 .disabled(!available || self.model.opening())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.enabled && this.scope == expected && let Some(cwd) = this.cwd().map(str::to_owned)
-                        && let Some(size) = this.size.get() {
-                        this.model.request_open(&cwd, size);
+                        && let Some(viewport) = this.viewport.get() {
+                        this.model.request_open(&cwd, viewport.size);
                         window.focus(&this.focus, cx);
                         cx.notify();
                     }
@@ -143,14 +183,14 @@ impl Render for TerminalPane {
         let grid = session.map(|s| s.vt.grid());
         let cursor = self.can_input(window);
         let forced = self.forced;
-        let measure = self.size.clone();
+        let measure = self.viewport.clone();
         let focus = self.focus.clone();
         let entity = cx.entity();
         let marked = self.marked.clone();
         let cells = paint::Cells::new(window);
         let metrics = cells.clone();
         let surface = canvas(move |bounds, _, _| {
-            measure.set(Some(metrics.fit(bounds.size)));
+            measure.set(Some(metrics.fit(bounds)));
         }, move |bounds, _, window, cx| {
             if cursor { window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx); }
             if let Some(grid) = grid { cells.paint(bounds, grid, cursor, forced, &marked, window, cx); }
@@ -162,9 +202,19 @@ impl Render for TerminalPane {
             .child(div().id("terminal-grid").relative().flex_1().min_h(px(0.)).w_full().overflow_hidden()
                 .when(self.enabled, |el| el.track_focus(&self.focus).key_context("PionTerminal")
                     .on_key_down(cx.listener(Self::key_down))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                        if this.enabled { window.focus(&this.focus, cx); cx.notify(); }
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                        if !this.enabled { return; }
+                        window.focus(&this.focus, cx);
+                        this.selecting = true;
+                        this.select_text(event.position, Some(event.click_count), cx);
                     }))
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        if this.selecting && event.pressed_button == Some(MouseButton::Left) {
+                            this.select_text(event.position, None, cx);
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                         if !this.enabled { return; }
                         let Some(cwd) = this.cwd().map(str::to_owned) else { return; };
@@ -216,4 +266,27 @@ impl EntityInputHandler for TerminalPane {
         Some(paint::Cells::new(window).caret(bounds, grid.cursor))
     }
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> { None }
+}
+
+#[test]
+fn terminal_startup_uses_the_interactive_service_with_or_without_a_private_addon() {
+    use pion_native_dev::agent_client::ReadOnlyPaths;
+    use std::cell::RefCell;
+
+    gpui_platform::headless().run(|cx| {
+        for (owner, addon, enabled) in [
+            (ReadOnlyOwner::new_interactive(1), None, true),
+            (ReadOnlyOwner::new_interactive(2), Some("/fixture/pty".into()), true),
+            (ReadOnlyOwner::new(3), None, false),
+        ] {
+            let paths = ReadOnlyPaths { node: "/fixture/node".into(), entry: "/fixture/service".into(),
+                runtime_entry: "/fixture/runtime".into(), user_data: "/fixture/profile".into(), sdk_agent_dir: "/fixture/sdk".into(),
+                catalog_coding_root: None, catalog_ai_root: None, preview_executable: None, external_opener: None,
+                node_pty_root: addon, notification_executable: None };
+            let startup = crate::backend_workspace::Startup::new(Rc::new(RefCell::new(owner)), paths, None).unwrap();
+            let pane = startup.terminal(cx);
+            assert_eq!(pane.read(cx).model.availability == Availability::Checking, enabled);
+        }
+        cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
+    });
 }

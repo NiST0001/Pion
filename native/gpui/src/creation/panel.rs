@@ -8,6 +8,7 @@ impl CreationPanel {
             page: CreationPage::Home, scroll: ScrollHandle::new(), settings: Value::Null, data: json!({}),
             people: vec![], selected: String::new(), form: json!({}), fields: BTreeMap::new(), bodies: BTreeMap::new(),
             error: None, notice: None, refresh: false, opening: None,
+            #[cfg(feature = "creation")] picker: Default::default(),
             #[cfg(feature = "creation")] video: Default::default(),
             #[cfg(feature = "creation")] image_drafts: BTreeMap::new(),
         }
@@ -24,7 +25,7 @@ impl CreationPanel {
         if self.enabled == enabled { return; }
         self.enabled = enabled;
         #[cfg(feature = "creation")]
-        if !enabled { self.video.stop(); }
+        if !enabled { self.picker.retire(); self.video.stop(); }
         cx.notify();
     }
     pub(crate) fn settings_composing(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -179,6 +180,10 @@ impl CreationPanel {
             } else if op == "assets.import" {
                 self.bodies.remove("asset-import");
             }
+            #[cfg(feature = "creation")]
+            if op == "generate.prepare" && matches!(self.page, CreationPage::Images | CreationPage::Video) {
+                self.show_jobs(true);
+            }
             if matches!(op, "proxies.build" | "proxies.clear" | "relocate") { self.data["playback"] = Value::Null; }
             self.notice = payload["notice"].as_str().map(str::to_owned);
             if let Value::Object(fields) = payload {
@@ -231,16 +236,31 @@ impl CreationPanel {
             .text_size(px(18.)).text_color(rgb(p.colors().text));
         let project = &self.data["project"];
         let has_project = project["id"].is_string();
+        let studio = has_project && matches!(self.page, Images | Video);
+        let inbox = studio && self.jobs_visible();
+        let mut nav = None;
         let mut bar = style::actions();
         if has_project {
             let name = label(&project["name"]);
             bar = bar.child(self.action("creation-switch", &format!("{name}  ▾"), window, cx, |this, cx| {
                 this.show(Home, cx);
                 this.form["projectsOpen"] = json!(true);
-            }));
+            }).when(studio, |b| b.max_w(px(228.)).min_w_0().truncate().font_weight(gpui::FontWeight::SEMIBOLD)));
             for (page, title) in [(Assets, "素材库"), (Entities, "实体"), (Images, "图像"), (Video, "视频"), (Permissions, "协作授权")] {
-                bar = bar.child(self.action(format!("creation-{page:?}"), title, window, cx,
-                    move |this, cx| this.show(page, cx)).selected(self.page == page));
+                let button = self.action(format!("creation-{page:?}"), title, window, cx, move |this, cx| {
+                    if inbox && page == this.page { this.show_jobs(false); }
+                    else { this.show(page, cx); }
+                });
+                bar = bar.child(if studio { studio::active(button, self.page == page && !inbox, p) }
+                    else { button.selected(self.page == page) });
+            }
+            if studio {
+                let count = rows(&project["jobs"]).len();
+                let title = if count == 0 { "生成任务".into() } else { format!("生成任务 · {count}") };
+                bar = bar.child(studio::active(self.action("creation-inbox", &title, window, cx,
+                    move |this, _| this.show_jobs(!inbox)), inbox, p));
+                nav = Some(bar.min_w_0());
+                bar = style::actions().min_w_0();
             }
             bar = bar.child(self.action("creation-save", "保存工程", window, cx, |this, cx| this.send("save", json!({}), cx)));
             for (key, op, title) in [("canUndo", "undo", "撤销"), ("canRedo", "redo", "重做")] {
@@ -255,9 +275,16 @@ impl CreationPanel {
                 let action = match label(&edit["action"]) { "undo" => "撤销", "redo" => "重做", _ => "编辑" };
                 version.push_str(&format!(" · {action} · {origin}"));
             }
-            bar = bar.child(style::settings_hint(&version, p));
+            bar = bar.child(if studio { studio::caption(&version, p) } else { style::settings_hint(&version, p) });
         }
-        body = body.child(bar.child(self.action("creation-refresh", "刷新", window, cx, Self::refresh)));
+        bar = bar.child(self.action("creation-refresh", "刷新", window, cx, Self::refresh));
+        if let Some(nav) = nav {
+            body = body.px(px(18.)).py(px(12.)).gap_3().text_size(px(16.))
+                .when(self.page == Video && !inbox, |d| d.px_3().py_2().gap_2());
+            bar = style::actions().justify_between().child(nav).child(bar);
+        }
+        body = body.child(bar);
+        if inbox { return body.child(self.jobs_view(window, cx)); }
         let content = match if has_project { self.page } else { Home } {
             Assets => self.assets_page(window, cx), Entities => self.entities_page(window, cx),
             Images => self.images_page(window, cx), Video => self.video_page(window, cx),
@@ -278,7 +305,11 @@ impl Render for CreationPanel {
         if let Some(message) = self.error.as_ref().or(self.notice.as_ref()) {
             root = root.child(div().px_5().py_2().child(message.clone()));
         }
+        // A movie deck fills the pane; short or wrapped desks can still scroll as a unit.
+        let body = if self.page == CreationPage::Video {
+            body.flex_grow(1.).flex_shrink_0()
+        } else { style::scroll_body(px(0.), body) };
         root.child(div().id("creation-scroll").flex_1().min_h_0().w_full().flex().flex_col()
-            .overflow_y_scroll().track_scroll(&self.scroll).child(style::scroll_body(px(0.), body)))
+            .overflow_y_scroll().track_scroll(&self.scroll).child(body))
     }
 }

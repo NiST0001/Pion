@@ -6,4 +6,5 @@ as published in gpui-pre-linux 0.3.10 under the Apache License, Version 2.0.
 See LICENSE-APACHE for the license text.
 
 Pion modified the Wayland keyboard dispatch and clipboard implementation and
-added an asynchronous, offer-scoped clipboard reader for Composer Ctrl+V.
+added an asynchronous, offer-scoped clipboard reader for Composer Ctrl+V
+and terminal Ctrl+Shift+V.

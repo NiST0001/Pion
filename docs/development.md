@@ -135,7 +135,7 @@ Oneiron 普通启动沿用原 profile，数据目录、配置文件名、环境�
 
 当前日常行为对齐范围见[源码记录](native/history/gpui-daily-behavior-parity.md)：图片 helper 复用锁定 `image` codec，预览支持 PNG/JPEG/GIF/WebP/BMP/TIFF/ICO 七类栅格及本机 SVG；原文件附件保留格式，AVIF/HEIC 预览由独立图片 worker 按需加载系统 `libheif.so.1`，需对应 AV1／HEVC 解码器。缺少解码器时仍可发送原文件。Enter 复用原 Bridge 的发送／运行中 steer 与队列语义，队列单击操作；草稿保存与发送解耦，草稿、阅读位置、模型选择按所属会话隔离，普通文字引用与符号链接沿原读取路径。业务工作区一次关窗即退休 owner，无额外草稿读取、保存、清理、IME 门、回执等待或再次点击要求；已接纳的文件事务与 Node 子进程操作在正常窗口关闭后沿原 owner shutdown 收尾。picker 的 UI／App 继续持有实际 Future 收尾，关闭意图一次退休，沿原 GPU 收尾路径退出。这些业务交互沿用原验收范围；新增启动收据仅覆盖隔离场景，既有收据仍归各自快照。
 
-API key 提交、登录与登出复用原 `ProviderAuthService`。原生 PTY 默认复用原 `TerminalService` 的惰性 Node `node-pty` 加载，可选私有 root 覆盖；实际 Node ABI 兼容性待运行确认，无自动安装。Linux 通知默认从 PATH 调用 `notify-send`，可选显式 helper；状态读取仅读本地状态，无系统探测。上述清理仅源码，未构建、测试或 GUI 验证，旧证据冻结。
+API key 提交、登录与登出复用原 `ProviderAuthService`。交互工作区的[终端](feature-contracts.md#原生窗口与终端)复用 `TerminalService`，点击打开时才加载 `node-pty`。默认使用项目依赖，`PION_NATIVE_NODE_PTY_ROOT` 可指定已准备的私有模块，无自动安装。Linux 通知默认从 PATH 调用 `notify-send`，可选显式 helper；状态读取仅读本地状态，无系统探测。终端的本机隔离验证范围见上述契约。
 
 ### 以下旧原生 UI 操作与收据限历史快照
 
@@ -548,7 +548,7 @@ shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命�
 
 两步 Git 操作分别结算。移除后删分支失败会提示部分成功；刷新失败保已确认结果。命令报错时须核对磁盘，外部进程仍可并发修改。
 
-P6 原生终端/系统端口、显式隔离启动与 Node ABI 准备见 [P6 记录](native/history/gpui-p6-terminal-system.md)。新源码验证与 G6 尚待执行；基本 F1–F12 已接，扩展键盘协议和平台效果保待验。系统 helper 缓存配置仅在完整显式 interactive 路径下传递，普通启动保诊断/只读。
+P6 原生终端、系统端口与私有 Node ABI 准备见 [P6 历史记录](native/history/gpui-p6-terminal-system.md)。当前默认入口为交互工作区，F12 由外观设置占用。
 
 ## 模块化布局、终端与系统外链
 
@@ -558,10 +558,8 @@ P6 原生终端/系统端口、显式隔离启动与 Node ABI 准备见 [P6 记�
 - 当前 `pion:dock-layout-v3` 保存布局树及比例。严格读取旧 v1/无版本四槽与 v2，验证整树后剪除 browser、折叠单支并补合法缺失提交图；其它比例/顺序保持。读取不写回，显式修改才保存 v3，旧 key 和初始坏缓存保留。
 - 终端按钮按打开时所选项目/worktree 启动 shell；切换项目不会对已有 shell 注入 cd。
   在另一个项目点击终端可打开或复用该项目的终端。
-- 每个窗口最多运行 8 个活 PTY（含 closing），另有独立 8 个退出快照 LRU；真实 onExit 后回收活槽/cwd，完成或回放更新快照次序。回放输出有界缓存为 256 Ki 字符，xterm 回滚缓冲为 3000 行。
-  这不是完整持久化终端日志；关闭应用不会在下次启动时自动恢复 shell 或重放命令。
-- 隐藏终端面板保留 shell；点击“结束终端”或关闭窗口请求 kill 后，继续保 exit 监听、活配额及 cwd 直到真实退出。Ctrl+C 中断命令，Ctrl+Shift+C 复制选中文本。
-- 终端使用当前用户权限，不是项目沙箱，也不经过 Agent 工具权限确认。
+- GPUI 的 Alacritty 终端保留 3000 行回滚。隐藏面板保留 Shell；点击「结束终端」或关闭窗口后，等待真实 onExit 才释放目录占用。服务缓存最近 8 个退出快照，应用重启后无命令重放。
+- Ctrl+C 中断命令，Ctrl+Shift+C 复制选区，Ctrl+Shift+V 粘贴纯文本。终端按当前系统用户权限运行，可访问项目外目录，独立于 Agent 工具确认。
 - 浏览器入口和商店网页标签已删除。GPUI 工作台新增常驻插件页，目录、已安装和手工源使用原生组件；用户级安装/卸载需明确风险确认，项目级暂未接入。
 - 普通 Markdown 与包详情链接经显式点击/中键/键盘激活调用 typed `openExternalLink`，限制有界、无凭据 HTTP(S)，真实主窗口/主帧与异步所属复核；失败可见提示，无网页 fallback。只读子会话无可导航链接；OAuth 保原专用端口。
 - 历史 Electron 对照窗口采用 `webviewTag:false`，`browser-security.ts` 仅拒绝所有 attach 并关闭意外 guest，不创建 partition/session；旧 guest 磁盘数据保持原样。

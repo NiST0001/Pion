@@ -37,6 +37,7 @@ mod selection;
 mod history_load;
 mod owner_events;
 mod live;
+pub(crate) use live::RunPhase;
 pub(crate) use session_rows::session_route;
 use session_rows::*;
 pub(crate) use catalog_navigation::CatalogOpen;
@@ -194,6 +195,7 @@ struct LiveSource {
     backend: String,
     revision: u64,
     lifecycle: Option<bool>,
+    phase: RunPhase,
     active: bool,
     compacting_since: Option<std::time::Instant>,
 }
@@ -570,18 +572,16 @@ impl BackendChat {
             && self.admission.attempt.as_ref().is_some_and(|r|
                 r.epoch == self.epoch && r.selection == scope.revision && r.target == scope.target))
     }
-    /// Close gate for mapped mutations, independent of visibility. A response
-    /// (including unknown delivery), pre-submit rejection, or confirmed owner
-    /// Closed retires the ticket; a fault alone does not.
+    /// Test observation of actual owner-wide tickets, including parked work.
+    #[cfg(test)]
     pub fn mutation_pending(&self) -> bool {
         self.queue_remove_pending() || self.pending.values().any(|p| matches!(p.method,
             Method::ConversationStart | Method::ConversationSend | Method::ConversationResume | Method::ConversationAbort
                 | Method::TrustSet | Method::QueueSend | Method::QueueRemove | Method::QueueMove | Method::QueueEdit))
     }
 
-    // Node's conversation port serializes actual Send/Abort and external
-    // Start/Resume across selections. Keep its real conflicts separate from
-    // project gates and display/read lifetimes.
+    // Match the host's per-runtime admission. Two unallocated UUID drafts
+    // share a null wire target but have independent startup leases.
     fn runtime_rpc_in_flight(&self) -> bool {
         self.pending.values().any(|p| matches!(p.method, Method::ConversationStart | Method::ConversationSend
             | Method::ConversationResume | Method::ConversationAbort | Method::QueueSend | Method::QueueEdit | Method::QueueRemove | Method::QueueMove)
@@ -868,7 +868,8 @@ fn mode_receipt(value: &Value, scope: &Selection, ticket: u64, backend: &str) ->
 fn live_source(metadata: &Value) -> Option<LiveSource> {
     let backend = metadata["backendId"].as_str().filter(|id| !id.is_empty())?;
     let revision = metadata["revision"].as_u64().filter(|v| *v <= SAFE_INTEGER)?;
-    Some(LiveSource { backend: backend.to_owned(), revision, lifecycle: None, active: false, compacting_since: None })
+    Some(LiveSource { backend: backend.to_owned(), revision, lifecycle: None, active: false,
+        phase: RunPhase::parse(&metadata["activity"]), compacting_since: None })
 }
 fn resume_backend(scope: &Selection, value: &Value) -> Option<String> {
     let info = &value["info"];

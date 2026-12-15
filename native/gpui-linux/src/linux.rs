@@ -9,7 +9,7 @@ mod text_system;
 #[cfg(feature = "wayland")]
 mod wayland;
 #[cfg(feature = "wayland")]
-pub use wayland::{ComposerPaste, ComposerPasteTask, StartupToplevel, is_composer_paste_key, request_composer_paste, startup_toplevel};
+pub use wayland::{ComposerPaste, ComposerPasteTask, StartupToplevel, is_composer_paste_key, request_composer_paste, request_terminal_paste, startup_toplevel};
 #[cfg(feature = "x11")]
 mod x11;
 

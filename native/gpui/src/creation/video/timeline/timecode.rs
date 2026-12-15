@@ -5,21 +5,27 @@ use gpui_base::input::InputEvent;
 const FIELD: &str = "video-time";
 const FORMAT: &str = "请输入帧号、HH:MM:SS.mmm 或非丢帧时间码 HH:MM:SS:FF";
 
-struct Clock { num: i128, den: i128 }
+pub(in crate::creation::video) struct Clock { num: i128, den: i128 }
 
 impl Clock {
-    fn new(seq: &Value) -> Self {
+    pub(in crate::creation::video) fn new(seq: &Value) -> Self {
         Self { num: frame(&seq["fps"]) as i128, den: frame(&seq["fpsDen"]).max(1) as i128 }
     }
 
     fn nominal(&self) -> i128 { ((self.num + self.den / 2) / self.den).max(1) }
 
-    fn display(&self, at: i64) -> (String, String) {
-        let hms = |s: i128| format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
-        let at = at as i128;
-        let ms = (at * self.den * 1000 + self.num / 2) / self.num;
+    fn hms(s: i128) -> String { format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
+
+    pub(in crate::creation::video) fn non_drop(&self, at: i64) -> String {
         let nominal = self.nominal();
-        (format!("{}.{:03}", hms(ms / 1000), ms % 1000), format!("{}:{:02}", hms(at / nominal), at % nominal))
+        let at = at as i128;
+        let digits = if nominal > 100 { 3 } else { 2 };
+        format!("{}:{:0digits$}", Self::hms(at / nominal), at % nominal)
+    }
+
+    fn display(&self, at: i64) -> (String, String) {
+        let ms = (at as i128 * self.den * 1000 + self.num / 2) / self.num;
+        (format!("{}.{:03}", Self::hms(ms / 1000), ms % 1000), self.non_drop(at))
     }
 
     fn parse(&self, raw: &str) -> Option<i64> {

@@ -563,11 +563,12 @@ impl Workspace {
         let owner_state = self.owner.borrow().state();
         let scoped_draft = self.chat.selection().filter(|s| self.chat.interactive() && BackendDrafts::scope(s).is_some());
         let send_unconfirmed = scoped_draft.is_some_and(|s| self.drafts.send_unconfirmed(s));
+        let retry_start = self.chat.can_retry_draft_start() && scoped_draft != self.model_recovery.as_ref();
         // Publish specific recovery or command output. Pending and idle are
         // business state, not announcements for this display lane.
         let label = if send_unconfirmed { "发送结果未确认，原草稿已保留；请检查历史和队列后再发送。" }
         else if let Some((_, notice)) = self.markdown_notice { notice }
-        else if self.chat.can_retry_draft_start() { "无法打开新会话。" }
+        else if retry_start { "无法打开新会话。" }
         else if let Some(issue) = scoped_draft.and_then(|s| self.drafts.issue_notice(s)) { issue }
         else if let Some(result) = &self.command_notice { result.as_str() }
         else if let Some(notice) = self.notice { notice }
@@ -615,8 +616,10 @@ impl Workspace {
             self.models.runtime_status(s, self.observed_model_backend(s))
                 .map_or_else(|| self.chat.status_levels(), |runtime| runtime.slash_levels.as_slice())
         } else { &[] };
+        let bot_name = self.active_bot().and_then(|bot|
+            self.workbench()?.read(cx).bots.read(cx).chat_name(&bot.id)).map(str::to_owned);
         let session_controls = crate::chat_view::SessionControls {
-            project,
+            project, bot_name,
             can_project: selection.is_some() && self.chat.draft_selection_ready(),
             mode: selection.and_then(|_| self.chat.status_mode()),
             model, thinking,
@@ -627,6 +630,7 @@ impl Workspace {
             subagents: selection.and_then(|_| self.chat.status_subagents()),
             can_subagents: can_mode && self.chat.can_toggle_subagents() && !self.slash_modes.busy(),
             context: self.chat.occupancy(),
+            phase: selection.map(|_| self.chat.run_phase()).unwrap_or_default(),
             last_reply_at: selection.and_then(|_| self.chat.last_reply_at()),
             palette: self.display_metadata.as_ref().and_then(|m| m.palette()).unwrap_or_default(),
             yolo: selection.and_then(|_| self.chat.status_yolo()),
@@ -705,6 +709,9 @@ impl Workspace {
                 .is_some_and(|(s, editor)| s.route == route && self.drafts.can_retry(s, editor))
             {
                 actions.push((WorkspaceAction::RetryDraft, "重试草稿操作".into()));
+            }
+            if retry_start {
+                actions.push((WorkspaceAction::RetryDraftStart, "重新打开会话".into()));
             }
             if self.chat.gates_need_retry() {
                 actions.push((WorkspaceAction::RefreshGates, "重读信任与权限状态".into()));

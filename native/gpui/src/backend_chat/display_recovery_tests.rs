@@ -9,7 +9,7 @@ fn fixture() -> (BackendChat, history_load_tests::TestWire) {
     chat.revision = 1;
     chat.selected = Some(Selection { route: "a".into(), revision: 1,
         target: ConversationTarget { cwd: "/work".into(), session_path: Some("/sdk/a.jsonl".into()), session_id: Some("a".into()) } });
-    chat.live = Some(LiveSource { backend: "backend".into(), revision: 3, lifecycle: Some(true), active: true, compacting_since: None });
+    chat.live = Some(LiveSource { backend: "backend".into(), revision: 3, lifecycle: Some(true), active: true, phase: Default::default(), compacting_since: None });
     chat.idle_confirmed = true;
     (chat, wire)
 }

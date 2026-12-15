@@ -25,6 +25,7 @@ mod backend;
 mod status;
 mod layout;
 mod run_indicator;
+pub(crate) use run_indicator::RunStyle;
 mod input_history;
 use crate::inline_trigger::{self, InlineTrigger};
 use pion_native_dev::image_reference::{self, ImageReferenceInsertion, ImageReferenceTokens};
@@ -1432,7 +1433,7 @@ impl MainView {
                 && !window.last_input_was_keyboard() && !window.last_input_was_touch()
                 && gpui_base::active_focus_trap(window, cx).is_none();
             let (hover_changed, hover_moving) = self.chat.advance_session_hover(seconds, hover_admitted, immediate);
-            let meter = running && effects && !self.oneiron_home && self.chat.run_indicator() == Some(true);
+            let meter = running && effects && !self.oneiron_home && self.chat.run_activity(self.run_meter.style).is_some();
             if changed || hover_changed || meter { cx.notify(); }
             moving || hover_moving || meter
         } else {

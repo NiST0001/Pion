@@ -53,12 +53,12 @@ fn home_prepares_saved_selection_once_without_sending_or_restarting_a_live_sessi
     chat.history_test_wire = Some(wire.clone());
     chat.set_trust(TrustStatus::Trusted);
     chat.admission.policy_ready = true;
-    chat.prepare_home_selection();
+    chat.prepare_selected_session();
     assert!(!chat.advance_row_open() && wire.borrow().is_empty());
 
     chat.live = None;
     chat.runtime_mode = None;
-    chat.prepare_home_selection();
+    chat.prepare_selected_session();
     assert!(chat.advance_row_open());
     assert!(!chat.advance_row_open());
     let (method, params, _) = wire.borrow_mut().pop_front().unwrap();
@@ -70,7 +70,10 @@ fn home_prepares_saved_selection_once_without_sending_or_restarting_a_live_sessi
 #[test]
 fn migrated_destination_is_a_saved_session_in_the_new_project() {
     let (mut chat, source) = p4_plan_chat();
-    chat.history_test_wire = Some(Default::default());
+    let wire = history_load_tests::TestWire::default();
+    chat.history_test_wire = Some(wire.clone());
+    chat.catalog.put_session(SessionRow { route: source.route.clone(), target: source.target.clone(),
+        label: "迁移标题".into(), registered: true, mtime: None, tokens: None });
     let target = ConversationTarget { cwd: "/next".into(), session_path: Some("/sdk/moved.jsonl".into()), session_id: Some("a".into()) };
     let route = chat.workbench_session_route(&target).unwrap();
     let next = Selection { route: route.clone(), target: target.clone(), revision: source.revision + 1 };
@@ -78,7 +81,19 @@ fn migrated_destination_is_a_saved_session_in_the_new_project() {
     chat.commit_workbench_selection(&source, next).unwrap();
     assert_eq!(chat.cwd(), "/next");
     assert_eq!(chat.sidebar_route_target(&route), Some(&target));
+    assert!(chat.catalog.session(&source.target).is_none());
+    assert_eq!(chat.catalog.session(&target).unwrap().label, "迁移标题");
     assert!(!chat.drafts.contains_key(&route));
+    assert!(!chat.advance_row_open());
+    chat.set_trust(TrustStatus::Trusted);
+    chat.admission.policy_ready = true;
+    assert!(chat.advance_row_open());
+    assert!(!chat.advance_row_open());
+    let wire = wire.borrow();
+    let resumes: Vec<_> = wire.iter().filter(|(method, ..)| *method == Method::ConversationResume).collect();
+    assert_eq!(resumes.len(), 1);
+    assert_eq!(resumes[0].1["target"], target.wire(source.revision + 1));
+    assert!(!wire.iter().any(|(method, ..)| matches!(method, Method::ConversationSelect | Method::ConversationSend)));
 }
 
 #[test]
@@ -167,10 +182,35 @@ fn p4_plan_chat() -> (BackendChat, Selection) {
     chat.revision = scope.revision;
     chat.selected = Some(scope.clone());
     chat.admission.selected = true;
-    chat.live = Some(LiveSource { backend: "backend-1".into(), revision: 1, lifecycle: None, active: true, compacting_since: None });
+    chat.live = Some(LiveSource { backend: "backend-1".into(), revision: 1, lifecycle: None, active: true, phase: Default::default(), compacting_since: None });
     chat.runtime_mode = Some(ConversationMode::Build);
     chat.idle_confirmed = true;
     (chat, scope)
+}
+
+#[test]
+fn project_rename_reselects_an_exact_session_and_preserves_local_draft_identity() {
+    let (mut chat, old) = p4_plan_chat();
+    let wire = history_load_tests::TestWire::default();
+    chat.history_test_wire = Some(wire.clone());
+    chat.adopt_row(&old.route, old.target.clone());
+    let draft = "local-draft:d80d353f-08d4-44f4-9c17-06f376b33c45";
+    chat.drafts.insert(draft.into(), ConversationTarget::new_session("/work".into()));
+    assert!(!chat.apply_project_rename("/other", &[("/other".into(), "/elsewhere".into())].into(), &BTreeMap::new()));
+    assert_eq!(chat.selection(), Some(&old));
+    assert!(wire.borrow().is_empty());
+    let paths = [("/sdk/a.jsonl".into(), "/new-sdk/a.jsonl".into())].into();
+    assert!(chat.apply_project_rename("/work", &[("/work".into(), "/new".into())].into(), &paths));
+    let current = chat.selection().unwrap();
+    assert_eq!(current.target.cwd, "/new");
+    assert_eq!(current.target.session_id, old.target.session_id);
+    assert_eq!(current.route, session_route("/new-sdk/a.jsonl", "a"));
+    assert!(current.revision > old.revision);
+    assert_eq!(wire.borrow().front().unwrap().0, Method::ConversationSelect);
+    assert_eq!(wire.borrow().front().unwrap().1["target"], current.target.wire(current.revision));
+    assert_eq!(chat.workbench_local_drafts().collect::<Vec<_>>(), [draft]);
+    assert!(chat.catalog.session(&old.target).is_none());
+    assert!(chat.catalog.session(&current.target).is_some());
 }
 
 #[test]
@@ -271,6 +311,7 @@ fn startup_project_receipt_replaces_placeholder_without_opening_a_runtime() {
     let mut chat = BackendChat::new(Rc::new(RefCell::new(ReadOnlyOwner::new_interactive(1))), "/".into()).unwrap();
     chat.discover_startup_project();
     assert!(!chat.has_workspace());
+    assert_eq!(chat.terminal_scope(), None);
     let pending = Pending { method: Method::Status, scope: None, visibility: 0, anchor: None,
         explicit_history: false, history_retired: false, runtime_changed: false };
     let response = Response { connection_epoch: 1, ticket: 1, id: 1, method: Method::Status,
@@ -278,6 +319,7 @@ fn startup_project_receipt_replaces_placeholder_without_opening_a_runtime() {
     assert!(matches!(chat.receive(pending, response, false), Some(BackendEvent::Changed)));
     assert!(chat.has_workspace());
     assert_eq!(chat.cwd(), "/fixture/real-worktree");
+    assert_eq!(chat.terminal_scope(), Some((0, "/fixture/real-worktree")));
     assert!(!chat.advance_row_open());
     assert!(chat.selection().is_none());
 }

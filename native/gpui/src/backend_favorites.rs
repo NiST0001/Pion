@@ -63,10 +63,12 @@ impl Favorites {
     }
 
     pub fn event(&mut self, owner: &mut ReadOnlyOwner, tickets: &Cell<u64>, event: &OwnerEvent) {
-        // Layout and preference writes retire the same display snapshot.
+        // Layout, preference and project path writes retire the same display snapshot.
         if let OwnerEvent::Response(r) = event && r.connection_epoch == owner.connection_epoch()
             && self.view.status == Status::Ready && let Ok(value) = &r.result
-            && (r.method == Method::DisplayLayoutSet || r.method == Method::BusinessRequest
+            && (r.method == Method::DisplayLayoutSet
+                || r.method == Method::ProjectRename && (value["saved"] == true || matches!(value["reason"].as_str(), Some("data" | "partial")))
+                || r.method == Method::BusinessRequest
                 && value["domain"] == "preferences" && value["operation"] == "display.set")
         {
             self.load(owner, tickets);

@@ -1,5 +1,6 @@
 //! Explicit sidebar intent and publication of catalog opens.
 use super::{App, Entity, MainView, OwnerEvent, OwnerState, Selection, Window, Workspace};
+use crate::bots::BotOpen;
 use pion_native_dev::conversation_state::ConversationTarget;
 
 const BLOCKED: &str = "当前界面暂不可操作，未切换会话。原草稿已保留。";
@@ -9,14 +10,25 @@ const IME: &str = "请先结束输入法组合，再点选会话。原草稿已�
 const STALE: &str = "会话目录已更新，请重新点选仍可用的会话。";
 const FAILED: &str = "未能确认目标会话；当前目录及草稿已保留，可重新点选。";
 
+#[derive(Default)]
+pub(super) struct BotSessions {
+    opening: Option<BotOpen>,
+    last: Option<BotOpen>,
+    project: Option<(String, Option<Selection>)>,
+}
+
 enum SidebarOpen {
+    Bot(BotOpen),
     Route { route: String, target: ConversationTarget, new_draft: bool },
     Catalog { target: ConversationTarget, label: String, generation: u64 },
 }
 
 impl SidebarOpen {
     fn target(&self) -> &ConversationTarget {
-        match self { Self::Route { target, .. } | Self::Catalog { target, .. } => target }
+        match self {
+            Self::Bot(bot) => &bot.target,
+            Self::Route { target, .. } | Self::Catalog { target, .. } => target,
+        }
     }
 }
 
@@ -163,6 +175,7 @@ impl Workspace {
     fn open_sidebar_session(&mut self, intent: SidebarOpen, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         match intent {
+            SidebarOpen::Bot(bot) => self.open_bot(&bot, content, window, cx),
             SidebarOpen::Route { route, new_draft, .. } => {
                 if new_draft { self.select_new_draft(&route, cx); }
                 else { self.select(Some(&route), cx); }
@@ -203,12 +216,61 @@ impl Workspace {
         self.pending_sidebar_open.take().map(|pending| pending.intent)
     }
 
-    pub(crate) fn open_bot(&mut self, bot: &crate::bots::BotOpen, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+    pub(crate) fn active_bot(&self) -> Option<&BotOpen> {
+        self.workbench.bots.project.as_ref()?;
+        self.workbench.bots.last.as_ref().filter(|bot|
+            self.chat.selection().is_some_and(|s| s.target == bot.target))
+    }
+
+    pub(crate) fn open_bot(&mut self, bot: &BotOpen, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         self.retire_session_menu();
-        match self.begin_sidebar_catalog_open(&bot.target, &bot.name, self.chat.catalog.generation(), true, true, content, window, cx) {
-            Ok(()) => self.workbench.bot_open = Some(bot.target.clone()),
-            Err(message) => self.workbench_notice(message),
+        let result = self.catalog_editor(self.chat.selection(), true, content, window, cx).and_then(|_| {
+            if self.catalog_source_pending() {
+                return self.stage_sidebar_open_intent(SidebarOpen::Bot(bot.clone()));
+            }
+            self.pending_sidebar_open = None;
+            self.submit_sidebar_catalog_open(&bot.target, &bot.name, self.chat.catalog.generation(), true, cx)?;
+            self.workbench.bots.opening = Some(bot.clone());
+            Ok(())
+        });
+        if let Err(message) = result { self.bot_notice(message, cx); }
+    }
+
+    fn bot_notice(&self, message: &'static str, cx: &mut App) {
+        if let Some(view) = self.workbench() {
+            view.read(cx).bots.clone().update(cx, |p, cx| p.open_failed(message, cx));
         }
+    }
+
+    pub(crate) fn cancel_bot_open(&mut self) {
+        if matches!(self.pending_sidebar_open.as_ref().map(|p| &p.intent), Some(SidebarOpen::Bot(_))) {
+            self.pending_sidebar_open = None;
+        }
+        if self.workbench.bots.opening.is_some() { self.chat.retire_catalog_open(false); }
+    }
+
+    pub(crate) fn switch_bot_mode(&mut self, bots: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+        if bots {
+            // Only an explicit return to the tab can resume a previously opened Bot.
+            if let Some(bot) = self.workbench.bots.last.clone()
+                && self.workbench().is_some_and(|w| w.read(cx).bots.read(cx).chat_name(&bot.id).is_some()) {
+                self.open_bot(&bot, content, window, cx);
+            }
+            return;
+        }
+        self.cancel_bot_open();
+        let Some((cwd, selection)) = self.workbench.bots.project.take() else { return; };
+        self.retire_recovery_display(cx);
+        self.retire_selection_display(cx);
+        self.notice = self.chat.restore_project_chat(cwd, selection).err();
+        self.sync_catalog_drafts();
+        self.update_panel(cx);
+        self.dirty = true;
+    }
+
+    fn sync_catalog_drafts(&mut self) {
+        self.draft_catalog.retire();
+        self.recovered_drafts = Some(self.chat.workbench_local_drafts().map(str::to_owned).collect());
     }
 
     pub(super) fn begin_sidebar_catalog_open(&mut self, target: &ConversationTarget, label: &str, generation: u64, resume: bool,
@@ -272,6 +334,7 @@ impl Workspace {
         if self.pending_sidebar_open.as_ref().is_some_and(|pending|
             pending.revision != self.chat.selection_revision() || self.owner.borrow().state() != OwnerState::Ready
             || match &pending.intent {
+                SidebarOpen::Bot(_) => false,
                 SidebarOpen::Catalog { target, generation, .. } => self.chat.catalog.disproves(target, *generation)
                     || self.chat.catalog_route(target).is_none(),
                 SidebarOpen::Route { route, target, .. } => self.local_draft_discarded(&target.cwd, route)
@@ -287,7 +350,7 @@ impl Workspace {
         let source_missing = flight.source_was_catalog && flight.source().is_some_and(|s|
             self.chat.catalog.disproves(&s.target, flight.generation()));
         // A permanent Bot session is indexed by its own Core database.
-        let target_missing = self.workbench.bot_open.as_ref() != Some(flight.target())
+        let target_missing = self.workbench.bots.opening.as_ref().map(|bot| &bot.target) != Some(flight.target())
             && self.chat.catalog.disproves(flight.target(), flight.generation());
         if source_missing || target_missing
             || self.sidebar_source_discarding(flight.source())
@@ -298,12 +361,14 @@ impl Workspace {
     }
 
     pub(super) fn catalog_navigation_event(&mut self, event: &OwnerEvent, exposed: bool, cx: &mut App) {
-        if !self.catalog_navigation_pending() { return; }
+        let Some(flight) = self.chat.catalog_open() else { return; };
+        let cancelled = flight.retired();
         let previous_cwd = self.chat.cwd().to_owned();
         let history_floor = self.chat.tickets().get();
         let superseded = self.pending_sidebar_open.is_some();
+        let source = self.workbench.bots.opening.as_ref().and_then(|_| self.chat.selection().cloned());
         let Some(result) = self.chat.catalog_open_event(event, superseded) else { return; };
-        self.workbench.bot_open = None;
+        let opening = self.workbench.bots.opening.take();
         if let Some(pending) = &mut self.pending_sidebar_open {
             // Only this matched settlement can carry the intent across the
             // source's re-registration revision (or a proven local rejection).
@@ -313,15 +378,18 @@ impl Workspace {
             Ok(selection) => {
                 self.retire_recovery_display(cx);
                 self.retire_selection_display(cx);
-                if previous_cwd != self.chat.cwd() {
-                    // The one-shot startup journal scan is scoped to the old cwd.
-                    // Retire publication while any submitted page still drains.
-                    self.draft_catalog.retire();
-                    self.recovered_drafts = Some(self.chat.workbench_local_drafts().map(str::to_owned).collect());
+                if previous_cwd != self.chat.cwd() { self.sync_catalog_drafts(); }
+                if let Some(bot) = opening {
+                    // A → B keeps the original project, including a blank workspace.
+                    self.workbench.bots.project.get_or_insert((previous_cwd, source));
+                    self.workbench.bots.last = Some(bot);
                 }
                 self.unread_selection = selection.target.session_path.as_deref().and_then(|path|
                     self.unread.receipt_for(&selection.target.cwd, path, selection.target.session_id.as_deref()))
                     .and_then(|unread| self.chat.unread_history_ticket(history_floor).ok().map(|ticket| (selection.clone(), unread, ticket)));
+            }
+            Err(_) if opening.is_some() => {
+                if !cancelled && !superseded { self.bot_notice(FAILED, cx); }
             }
             Err(_) if !superseded && exposed && self.session_menu.is_none() => self.notice = Some(FAILED),
             Err(_) => {},
@@ -383,7 +451,7 @@ for (;;) {
     case 'request':
       switch (f.method) {
         case 'session.list':
-          reply(id, heldSend && p.cwd !== '/catalog'
+          reply(id, heldSend && p.cwd !== '/catalog' && !p.cwd.startsWith('/bots/')
             ? [{id:'local', path:'/logs/local.jsonl', projectCwd:p.cwd, name:'Local'}] : []);
           break;
         case 'session.state': reply(id, null); break;
@@ -453,7 +521,7 @@ for (;;) {
         case 'drafts.discardLocal':
           held.push(() => write({kind:'response', id, ok:false, error:'operation-busy'}));
           break;
-        case 'session.history.page': assert(['local', 'C'].includes(p.target.sessionId)); reply(id, null); break;
+        case 'session.history.page': assert(['local', 'C', 'bot-a', 'bot-b'].includes(p.target.sessionId)); reply(id, null); break;
         case 'control.status':
           if (held.length) held.shift()();
           else { assert(heldSend); heldSend(); heldSend = undefined; }
@@ -463,7 +531,7 @@ for (;;) {
       }
       break;
     case 'shutdown':
-      assert.deepEqual(selects, [null, 'local', null, 'A', null, 'C']);
+      assert.deepEqual(selects, [null, 'local', null, 'A', null, 'C', 'bot-a', 'bot-b', 'C']);
       assert.equal(held.length, 0);
       assert.equal(heldSend, undefined);
       write({kind:'stopped'});
@@ -473,6 +541,7 @@ for (;;) {
 }
 "#;
 
+    #[track_caller]
     fn pump_until(workspace: &mut Workspace, cx: &mut App, done: impl Fn(&Workspace) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !done(workspace) {
@@ -570,7 +639,7 @@ for (;;) {
             for favorite in [true, false] {
                 let intent = SessionMenuIntent { epoch: w.chat.epoch(), cwd: cwd.into(), label: a.1.clone(),
                     selection: Some((parked.revision, parked.target.clone())), target: a.0.clone(),
-                    route: w.chat.catalog_route(&a.0).unwrap(), operation: SessionMenuOperation::Favorite(favorite) };
+                    route: w.chat.catalog_route(&a.0).unwrap(), operation: SessionMenuOperation::Favorite(favorite), drop_target: None };
                 cx.update_window(window.into(), |_, window, cx| w.start_session_menu(&intent, true, &content, window, cx)).unwrap();
                 assert!(w.favorites.project().status == FavoriteStatus::Saving, "{:?}", w.notice);
                 pump_until(&mut w, cx, ready);
@@ -680,6 +749,29 @@ for (;;) {
             let selected = w.chat.selection().unwrap().clone();
             assert_eq!(selected.target, c.0);
             assert!(w.chat.mutation_pending(), "catalog Select adopted while the original Send is still in flight");
+            // The permanent sessions are not rows in the ordinary project catalog.
+            // Only their exact Select ACK can light a card, and A → B must keep C parked.
+            for id in ["bot-a", "bot-b"] {
+                let bot = BotOpen { id: id.into(), name: "同名".into(), target: ConversationTarget {
+                    cwd: format!("/bots/{id}"), session_path: Some(format!("/bots/{id}/main.jsonl")), session_id: Some(id.into()),
+                }};
+                let previous = w.chat.selection().cloned();
+                cx.update_window(window.into(), |_, window, cx| w.open_bot(&bot, &content, window, cx)).unwrap();
+                assert_eq!(w.chat.selection(), previous.as_ref());
+                assert_ne!(w.active_bot().map(|b| b.id.as_str()), Some(id));
+                release(&w);
+                pump_until(&mut w, cx, |w| !w.catalog_navigation_pending() && w.chat.listed());
+                assert_eq!(w.active_bot().unwrap().id, id);
+                assert_eq!(w.chat.selection().unwrap().target, bot.target);
+            }
+            cx.update_window(window.into(), |_, window, cx| w.switch_bot_mode(false, &content, window, cx)).unwrap();
+            assert!(w.active_bot().is_none());
+            release(&w);
+            pump_until(&mut w, cx, |w| !w.chat.catalog_host_selection_pending() && w.chat.listed());
+            let restored = w.chat.selection().unwrap();
+            assert_eq!((&restored.route, &restored.target), (&selected.route, &selected.target));
+            assert!(restored.revision > selected.revision);
+            let selected = restored.clone();
             release(&w); // original Send receipt, not another Select
             pump_until(&mut w, cx, |w| !w.chat.mutation_pending());
             assert_eq!(w.chat.selection(), Some(&selected));

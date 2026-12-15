@@ -85,8 +85,7 @@ pub struct Startup {
 }
 impl Startup {
     pub(crate) fn terminal(&self, cx: &mut App) -> Entity<crate::terminal_pane::TerminalPane> {
-        let configured = self.paths.node_pty_root.is_some() && self.owner.borrow().mode() == AgentMode::Interactive;
-        gpui::AppContext::new(cx, |cx| crate::terminal_pane::TerminalPane::new(self.chat.epoch(), configured, cx))
+        gpui::AppContext::new(cx, |cx| crate::terminal_pane::TerminalPane::new(self.chat.epoch(), self.chat.interactive(), cx))
     }
     pub fn new(owner: Rc<RefCell<ReadOnlyOwner>>, paths: ReadOnlyPaths, cwd: Option<String>) -> Result<Self, &'static str> {
         let discover = cwd.is_none();
@@ -343,7 +342,7 @@ impl Workspace {
             || self.workbench_destination_pending() || self.pending_jump.is_some() { return; }
         self.home_prepared = Some(revision);
         if self.chat.selection().is_some() {
-            self.chat.prepare_home_selection();
+            self.chat.prepare_selected_session();
         } else if let Some(id) = pion_native_dev::draft_persistence::new_local_id() {
             let route = format!("local-draft:{id}");
             self.select_new_draft(&route, cx);
@@ -388,7 +387,7 @@ impl Workspace {
             self.retire_command_display();
         }
         let result = match requested {
-            Some(route) if new_draft => self.chat.select_new_draft(route),
+            Some(route) if new_draft || resume && self.chat.is_unallocated_route(route) => self.chat.select_new_draft(route),
             Some(route) if self.chat.is_unallocated_route(route) => self.chat.select_draft(route),
             Some(route) if resume => self.chat.open_session_row(route),
             Some(route) => self.chat.select(route),
@@ -910,6 +909,7 @@ impl Workspace {
             WorkspaceAction::RetryHistory | WorkspaceAction::EarlierHistory | WorkspaceAction::LaterHistory
                 => self.page_history(request.action, content, cx),
             WorkspaceAction::RefreshGates => self.chat.refresh_gates().map(|_| 0),
+            WorkspaceAction::RetryDraftStart => self.chat.retry_draft_start().map(|_| 0),
             WorkspaceAction::RetryDraft => {
                 // A failed rewind draft load keeps the original editor frozen.
                 // Its media-input gate cannot authorize this journal read retry.

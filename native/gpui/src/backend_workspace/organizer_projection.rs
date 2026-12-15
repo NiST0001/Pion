@@ -4,8 +4,8 @@ use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path};
 use gpui::{App, Entity};
 use serde::{Deserialize, Deserializer};
 
-use crate::{p4_sessions::OrganizerProjection, sidebar::{SidebarView, organizer::{OrganizerFolder, OrganizerIntent,
-    OrganizerLayout, OrganizerPage, OrganizerPlacement, SidebarOrganizerProjection}}};
+use crate::{p4_sessions::OrganizerProjection, sidebar::{SidebarView, organizer::{OrganizerFolder, ArchiveIntent,
+    OrganizerLayout, OrganizerPlacement, SidebarOrganizerProjection}}};
 use super::{Method, OwnerEvent, OwnerState, Workspace, workbench_host::session_payload};
 use crate::{business_wire::BusinessRequest, sidebar::organizer::SidebarPatch};
 use serde_json::json;
@@ -17,6 +17,7 @@ use crate::agent_wire::SAFE_INTEGER as SAFE;
 #[derive(Default)]
 pub(super) struct SidebarOrganizer {
     pub(super) catalog_cwd: String,
+    profile: std::path::PathBuf,
     initial: Option<InitialOrganization>,
     flight: Option<BusinessRequest>,
     queue: VecDeque<SidebarPatch>,
@@ -49,7 +50,16 @@ impl SidebarOrganizer {
     }
 
     pub(super) fn load(profile: &Path, cwd: &str) -> Self {
-        Self { catalog_cwd: cwd.into(), initial: InitialOrganization::read(profile), ..Default::default() }
+        Self { catalog_cwd: cwd.into(), profile: profile.to_owned(), initial: InitialOrganization::read(profile), ..Default::default() }
+    }
+
+    pub(super) fn writing(&self) -> bool { self.flight.is_some() || !self.queue.is_empty() }
+
+    pub(super) fn reload(&mut self) {
+        let Some(next) = InitialOrganization::read(&self.profile) else { return; };
+        if let Some(old) = &self.initial { self.changed.extend(old.worktrees.keys().cloned()); }
+        self.changed.extend(next.worktrees.keys().cloned());
+        self.initial = Some(next);
     }
 }
 
@@ -246,7 +256,7 @@ fn sidebar_save_error(request: &BusinessRequest) -> &'static str {
     if request.params["args"]["change"]["type"] == "archiveSession" {
         "会话归档失败，请刷新后重试。"
     } else {
-        "侧栏布局保存失败，请重新整理"
+        "侧栏保存失败，请刷新后重试。"
     }
 }
 
@@ -256,6 +266,11 @@ fn live_projection(projection: &OrganizerProjection) -> SidebarOrganizerProjecti
 }
 
 impl Workspace {
+    pub(crate) fn sidebar_folders(&self, cwd: &str) -> &[OrganizerFolder] {
+        self.sidebar_organizer.initial.as_ref().and_then(|cache| cache.worktrees.get(cwd))
+            .map_or(&[], |tree| tree.layout.folders.as_slice())
+    }
+
     pub(crate) fn save_sidebar_patch(&mut self, patch: SidebarPatch) {
         if !self.organizer_ready() { return; }
         self.sidebar_organizer.queue.push_back(patch);
@@ -345,7 +360,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn organizer_ready(&self) -> bool {
+    pub(crate) fn organizer_ready(&self) -> bool {
         let owner = self.owner.borrow();
         self.chat.interactive() && owner.state() == OwnerState::Ready && owner.connection_epoch() == self.chat.epoch()
     }
@@ -378,21 +393,11 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn admits_sidebar_organizer(&self, intent: &OrganizerIntent) -> bool {
-        if intent.epoch != self.chat.epoch() || intent.cwd != self.chat.cwd() || !self.organizer_ready()
-            || self.workbench_destination_pending() { return false; }
+    pub(crate) fn admits_archive(&self, intent: &ArchiveIntent) -> bool {
         let scope = self.workbench_scope(true);
-        let Some(target) = scope.target.filter(|target| scope.active && target.cwd == intent.cwd) else { return false; };
-        if let Some(row) = &intent.row {
-            return intent.page == OrganizerPage::SelectedSession && intent.path == row.target.session_path
-                && self.chat.draft_selection_ready() && row.selection == scope.selection && row.target == target
-                && self.chat.registered_session_route(&row.target) == Some(row.route.as_str());
-        }
-        match (intent.page, intent.path.as_deref()) {
-            (OrganizerPage::SelectedSession, Some(path)) => target.session_path.as_deref() == Some(path) && target.session_id.is_some(),
-            (OrganizerPage::Archive | OrganizerPage::NewFolder, None) => true,
-            _ => false,
-        }
+        scope.active && intent.epoch == scope.epoch && intent.cwd == self.chat.cwd()
+            && self.organizer_ready() && !self.workbench_destination_pending()
+            && scope.target.is_some_and(|target| target.cwd == intent.cwd)
     }
 
     pub(crate) fn project_sidebar_organizer(&mut self, sidebar: &Entity<SidebarView>, projection: &OrganizerProjection, cx: &mut App) {

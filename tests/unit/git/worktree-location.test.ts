@@ -221,10 +221,10 @@ describe('worktree location with scoped Git/filesystem mocks', () => {
     expect(files.get(excludePath)).toBe('# local\n/.pion-worktrees/\n')
   })
 
-  it('avoids a sanitized .git directory while preserving the original branch and collision suffixes', async () => {
-    entries.set(join(worktreeRoot, 'branch'), directory(8))
+  it('keeps the Unicode branch name in the real directory and preserves collision suffixes', async () => {
+    entries.set(join(worktreeRoot, '分支.git'), directory(8))
     const branch = await createWorktreeBranch(root, '分支.git')
-    expect(branch).toEqual({ name: '分支.git', cwd: join(worktreeRoot, 'branch-2'), gitBranch: '分支.git', isMain: false })
+    expect(branch).toEqual({ name: '分支.git', cwd: join(worktreeRoot, '分支.git-2'), gitBranch: '分支.git', isMain: false })
     expect(addCalls()).toEqual([[root, ['worktree', 'add', '-b', '分支.git', branch.cwd]]])
   })
 

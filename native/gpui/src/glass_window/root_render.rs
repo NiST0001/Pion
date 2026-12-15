@@ -148,7 +148,7 @@ impl Render for RootView {
             view.project_dialog(&project_glass, window, cx)
         });
         let picker_overlay = self.project_picker_overlay(window, cx);
-        if dialog.is_some() || picker_overlay.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
+        if dialog.is_some() || picker_overlay.is_some() || self.session_modal.is_some() { self.content.update(cx, |view, cx| view.dismiss_slash(window, cx)); }
         let blocked = media_open || project_picker_open || self.tab_input_blocked(window, cx, false);
         self.dock.enabled(!blocked && !full_page && self.context_page.is_none());
         let sidebar_structural_blocked = dialog_blocked || self.archive_composing(window, cx) || self.workbench_child_open(cx) || self.dock.resizing()
@@ -179,7 +179,8 @@ impl Render for RootView {
             && self.owns_tab_keys(window, cx) && self.workspace_tab_scope(window, cx);
         let title = if creation.is_some() { "创作" } else { crate::sidebar::section_title(sidebar.borrow().section) };
         let bot_target = self.sidebar.read(cx).bot_target();
-        let bot_directory = bot_target && !self.dock.home() && self.backend.as_ref().and_then(|b| b.workbench()).is_some();
+        let bot_chat = bot_target && self.bot_chat_visible(cx);
+        let bot_directory = bot_target && !bot_chat && self.backend.as_ref().and_then(|b| b.workbench()).is_some();
         if !full_page && self.topbar.read(cx).selected_tab() != TabId::Chat {
             self.dock.set_home(false);
         }
@@ -252,7 +253,7 @@ impl Render for RootView {
             backend.auth_panel().update(cx, |panel, cx| panel.set_forced_colors(forced, cx));
             backend.project_auth(cx);
             self.content.update(cx, |view, cx| view.project_child(&backend.children, window, cx));
-            if !bot_target && backend.children.selected.is_none() {
+            if (!bot_target || bot_chat) && backend.children.selected.is_none() {
                 let route = backend.chat_route().unwrap_or_default().to_owned();
                 backend.project_chat(&self.content, &route, cx);
             }
@@ -283,7 +284,7 @@ impl Render for RootView {
         let panels = self.dock.projection().panels();
         let chat_inset = dock_view::chat_topbar_inset(&panels, reserve);
         let topbar_inset = if oneiron && !forced && !home && self.context_page.is_none() && destination != Some(Destination::Creation)
-            && window.viewport_size().height > reserve && (self.settings_open || chat_inset > px(0.) && !bot_target)
+            && window.viewport_size().height > reserve && (self.settings_open || chat_inset > px(0.) && !bot_directory)
         { reserve } else { px(0.) };
         let content_inset = if self.settings_open { topbar_inset }
             else { dock_view::chat_topbar_inset(&panels, topbar_inset) };
@@ -378,7 +379,7 @@ impl Render for RootView {
             else { self.oneiron_recents = Default::default(); None };
         let main = if let Some(page) = self.context_page {
             let back = match page {
-                Destination::Organizer | Destination::TaskHistory => "返回会话列表",
+                Destination::TaskHistory => "返回会话列表",
                 _ => "返回对话",
             };
             div().size_full().flex().overflow_hidden()
@@ -427,9 +428,7 @@ impl Render for RootView {
                 &divider_glass, &close_lights, &mut self.divider_focus, cx);
             div().relative().size_full().flex().flex_col().child(workspace).children(recents)
         };
-        // Bot uses the full workspace width; Settings can still mount its own
-        // navigation even while the underlying Chat route is Bot.
-        let sidebar_mounted = !home && creation.is_none() && !self.sidebar.read(cx).hide_for_bots();
+        let sidebar_mounted = !home && creation.is_none();
         self.sidebar.update(cx, |view, cx| view.set_mounted(sidebar_mounted, window, cx));
         if !sidebar_mounted { self.graphics.borrow().session_card_glass.borrow_mut().clear(); }
         // One pair of Topbar markers spans only the panes that scroll behind 3003.
@@ -463,7 +462,7 @@ impl Render for RootView {
         let bottom_owner = cx.weak_entity();
         let bottom_glass = graphics.borrow().history_bottom_glass.clone();
         bottom_glass.set(None);
-        let show_bottom = self.backend.is_some() && !home && history_overlays_allowed;
+        let show_bottom = self.backend.is_some() && backend_visible && !home && history_overlays_allowed;
         if !show_bottom { self.history_bottom_hover = None; }
         let bottom = show_bottom.then(|| canvas(move |_, window, cx| {
             let owner = bottom_owner.clone();
@@ -474,6 +473,7 @@ impl Render for RootView {
         }, |_, control, window, cx| {
             if let Some(mut control) = control { control.paint(window, cx); }
         }).absolute().inset_0().size_full());
+        let dialog = dialog.or_else(|| self.session_overlay(window, cx));
         let capture_popup = Renderer::FOREGROUND_TRANSCRIPT_OPTICS && oneiron && !forced && eligible;
         let popup_bounds = [&project_glass, &media_glass, &session_menu_glass, &history_preview_glass, &bottom_glass];
         let popup_start = capture_popup.then(|| popup_replay_barrier(popup_bounds, &graphics.borrow().deferred_glass, bar.clone(), false));

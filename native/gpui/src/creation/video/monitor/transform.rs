@@ -293,7 +293,7 @@ fn visual<'a>(seq: &'a Value, track: &str, cursor: i64) -> Option<(&'a Value, &'
 
 impl CreationPanel {
     fn still_poster(&self) -> bool {
-        self.video.drag.is_none() && self.video.playing.is_none() && !self.video.playback.playing()
+        self.video.drag.is_none() && self.video.scrub.is_none() && self.video.playing.is_none() && !self.video.playback.playing()
     }
 
     fn can_place(&self, window: &Window) -> bool {

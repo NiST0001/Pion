@@ -5,6 +5,18 @@ impl BackendChat {
         self.catalog.tick(&mut self.owner.borrow_mut(), &self.tickets, self.interactive)
     }
 
+    /// The file is gone even if the user has already closed the confirmation.
+    pub(crate) fn retire_deleted_row(&mut self, source: &Value) {
+        if let Some(selected) = self.selected.as_ref().filter(|s| s.target.wire(s.revision) == *source) {
+            self.catalog_only = None;
+            self.undiscovered.remove(&selected.route);
+        }
+    }
+
+    pub(crate) fn refresh_session_files(&mut self, cwd: &str) {
+        if cwd != self.cwd || self.refresh_list().is_err() { self.catalog.refresh(); }
+    }
+
     pub(super) fn session_name_changed(&mut self, event: &Value) -> bool {
         let source = &event["_pionLive"];
         if source["cwd"] != self.cwd { return false; }
@@ -20,6 +32,28 @@ impl BackendChat {
             return true;
         }
         self.refresh_list().is_ok()
+    }
+
+    /// Move the exact row now. Discovery will reconcile both worktrees, but
+    /// the old path already ceased to exist at the confirmed file handoff.
+    pub(super) fn adopt_migration(&mut self, source: &Selection, next: &Selection) {
+        let mut rows = self.catalog.rows(&source.target.cwd).to_vec();
+        if let Some(index) = rows.iter().position(|r| r.target == source.target) {
+            let mut row = rows.remove(index);
+            self.catalog.replace_sessions(&source.target.cwd, rows);
+            self.undiscovered.remove(&row.route);
+            row.route.clone_from(&next.route);
+            row.target.clone_from(&next.target);
+            row.registered = false;
+            self.undiscovered.insert(row.route.clone());
+            self.catalog.put_session(row);
+        } else {
+            self.adopt_row(&next.route, next.target.clone());
+        }
+        self.drafts.remove(&source.route);
+        self.draft_modes.remove(&source.route);
+        self.draft_starts.remove(&source.route);
+        if let Some(old) = self.history.remove(&source.route) { self.drop_history(old); }
     }
 
     pub(super) fn adopt_row(&mut self, route: &str, target: ConversationTarget) {

@@ -65,8 +65,7 @@ impl RootView {
                 OneironNav::Settings | OneironNav::Creation(_) => unreachable!(),
             };
             if oneiron && matches!(nav, OneironNav::Home | OneironNav::Bot | OneironNav::Tab(TabId::Chat)) {
-                let bot = nav == OneironNav::Bot;
-                if !self.sidebar.update(cx, |view, cx| view.set_navigation_bot_target(bot, window, cx)) { return; }
+                if !self.switch_chat_mode(nav == OneironNav::Bot, window, cx) { return; }
             }
             self.creation_page = None;
             self.set_settings_page(false, window, cx);
@@ -114,20 +113,32 @@ impl RootView {
         self.context_page.is_none() && self.pane_visible_under_context(tab, window)
     }
 
+    pub(super) fn switch_chat_mode(&mut self, bots: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.sidebar.read(cx).bot_target() == bots { return true; }
+        if !self.sidebar.update(cx, |rail, cx| rail.set_navigation_bot_target(bots, window, cx)) { return false; }
+        if let Some(backend) = &mut self.backend && backend.workbench().is_some() {
+            backend.set_active(true, cx);
+            backend.switch_bot_mode(bots, &self.content, window, cx);
+        }
+        true
+    }
+
+    pub(super) fn bot_chat_visible(&self, cx: &App) -> bool {
+        let Some(backend) = &self.backend else { return false; };
+        let Some(bot) = backend.active_bot() else { return false; };
+        backend.workbench().is_some_and(|w| w.read(cx).bots.read(cx).chat_name(&bot.id).is_some())
+    }
+
     pub(super) fn backend_visible(&self, window: &Window, cx: &App) -> bool {
-        self.chat_pane_visible(window) && !self.sidebar.read(cx).bot_target()
+        self.chat_pane_visible(window) && (!self.sidebar.read(cx).bot_target() || self.bot_chat_visible(cx))
     }
 
     pub(super) fn finish_sidebar_create(&mut self, intent: &crate::sidebar::CreateIntent, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::sidebar::{CreateKind, organizer::{OrganizerIntent, OrganizerPage}};
-        let Some(backend) = self.backend.as_ref().filter(|b| b.project_cwd() == intent.cwd) else { return; };
+        use crate::sidebar::CreateKind;
+        if intent.kind != CreateKind::Folder && self.backend.as_ref().is_none_or(|b| b.project_cwd() != intent.cwd) { return; }
         match intent.kind {
             CreateKind::Session => self.sync_chat_page(window, cx),
-            CreateKind::Folder => {
-                let scope = backend.workbench_scope(true);
-                self.open_sidebar_organizer(&OrganizerIntent { page: OrganizerPage::NewFolder, epoch: scope.epoch,
-                    cwd: intent.cwd.clone(), path: None, row: None }, window, cx);
-            }
+            CreateKind::Folder => self.open_folder_dialog(&intent.cwd, None, crate::sidebar::organizer::FolderAction::Create, window, cx),
             CreateKind::Branch => {
                 self.navigate_topbar(&self.topbar.clone(), OneironNav::Tab(TabId::Review), window, cx);
                 if !self.dock_page_exposed(TabId::Review, window) || !self.dock_git_allowed(window, cx) { return; }
@@ -142,9 +153,10 @@ impl RootView {
     pub(super) fn open_new_draft(&mut self, intent: &NewDraftIntent, window: &mut Window, cx: &mut Context<Self>) {
         if self.full_page() || self.dock.resizing()
             || self.tab_input_blocked(window, cx, false)
-            || self.sidebar.read(cx).bot_target()
             || self.sidebar.read(cx).active_session().as_deref() != Some(intent.route.as_str())
             || !self.leave_archive(window, cx)
+            // /new uses the project tree parked behind the Bot rail.
+            || !self.switch_chat_mode(false, window, cx)
             || !self.backend.as_ref().is_some_and(|backend| backend.project_cwd() == intent.cwd.as_str())
         { return; }
         self.topbar.update(cx, |view, cx| view.select(TabId::Chat, window, cx));
@@ -161,14 +173,15 @@ impl RootView {
         }
     }
 
-    // Keep the selection lease for scoped Settings and visible Git panes;
+    // Keep the workspace and its project discovery active for standalone panes.
     // Chat input still follows backend_visible.
     pub(super) fn backend_owner_visible(&self, window: &Window, cx: &App) -> bool {
         window.is_visible() && !self.graphics.borrow().closing
             && (!self.sidebar.read(cx).bot_target() || self.backend.as_ref().and_then(|b| b.workbench()).is_some())
-            && (self.chat_pane_visible(window) || self.full_page() || self.dock_page_exposed(TabId::Memory, window)
+            && (self.chat_pane_visible(window) || self.full_page() || self.bot_panes(window, cx).contains(&true)
                 || self.dock_page_exposed(TabId::Status, window) || self.dock_page_exposed(TabId::Tasks, window)
-                || self.dock_page_exposed(TabId::Review, window) || self.dock_page_exposed(TabId::GitTree, window))
+                || self.dock_page_exposed(TabId::Review, window) || self.dock_page_exposed(TabId::GitTree, window)
+                || self.dock_page_exposed(TabId::Terminal, window))
     }
 
     pub(super) fn workbench_overlay_clear(&self, window: &Window, cx: &App) -> bool {
@@ -177,7 +190,7 @@ impl RootView {
 
     // Modal, picker, drag and window ownership gate deferred clicks and ACKs.
     pub(super) fn selection_overlay_clear(&self, window: &Window, cx: &App) -> bool {
-        window.is_visible() && window.is_window_active() && !self.dock.resizing() && self.project_modal.is_none()
+        window.is_visible() && window.is_window_active() && !self.dock.resizing() && self.project_modal.is_none() && self.session_modal.is_none()
             && !cx.has_active_drag() && !self.sidebar.read(cx).project_dialog_open() && !self.media_dialog_open(cx)
             && gpui_base::active_focus_trap(window, cx).is_none() && {
                 let g = self.graphics.borrow();
@@ -202,7 +215,7 @@ impl RootView {
     }
 
     pub(crate) fn workbench_input_allowed(&self, window: &Window, cx: &App) -> bool {
-        (self.hosted_destination().is_some() || self.context_page.is_some() && self.backend_visible(window, cx)
+        self.session_action_allowed(window, cx) || (self.hosted_destination().is_some() || self.context_page.is_some() && self.backend_visible(window, cx)
             && self.backend.as_ref().is_some_and(|backend| backend.workbench_scope_matches(self.context_scope.as_ref(), true)))
             && self.workbench_overlay_clear(window, cx)
     }
@@ -256,13 +269,14 @@ impl RootView {
     }
 
     pub(super) fn bot_panes(&self, window: &Window, cx: &App) -> [bool; 2] {
-        [self.sidebar.read(cx).bot_target() && !self.dock.home() && self.dock_page_exposed(TabId::Chat, window),
+        [self.sidebar.read(cx).bot_target() && !self.dock.home() && !self.full_page()
+            && self.context_page.is_none() && window.is_visible(),
          self.dock_page_exposed(TabId::Memory, window)]
     }
 
     pub(super) fn workbench_presented(&self, window: &Window, cx: &App) -> bool {
         window.is_visible() && !self.graphics.borrow().closing && (self.hosted_destination().is_some()
-            || self.context_page.is_some() || self.dock.pane_visible(TabId::Tasks) || self.bot_panes(window, cx).contains(&true)
+            || self.context_page.is_some() || self.session_action_scope().is_some() || self.dock.pane_visible(TabId::Tasks) || self.bot_panes(window, cx).contains(&true)
             || (self.global_stats && self.dock.pane_visible(TabId::Status))
             || self.dock.pane_visible(TabId::Review) || self.dock.pane_visible(TabId::GitTree))
     }
@@ -277,6 +291,7 @@ impl RootView {
             self.context_page = None;
             self.context_scope = None;
         }
+        self.retire_stale_session_modal(window);
         let clone = self.clone_drawer_allowed(window, cx)
             && self.backend.as_ref().is_some_and(|backend| backend.clone_drawer_current(cx));
         let bots = self.bot_panes(window, cx);
@@ -284,6 +299,7 @@ impl RootView {
             || bots.contains(&true) && self.workbench_overlay_clear(window, cx);
         let presented = clone || self.workbench_presented(window, cx);
         let destination = self.context_page.or_else(|| self.hosted_destination())
+            .or(self.session_action_scope().map(|_| Destination::SessionAction))
             .or(clone.then_some(Destination::Clone));
         let review = self.dock_page_exposed(TabId::Review, window);
         let history = self.dock_page_exposed(TabId::GitTree, window);
@@ -304,7 +320,7 @@ impl RootView {
     }
 
     pub(super) fn modal_context(&self) -> bool {
-        self.context_page.is_some_and(|page| page != Destination::Archive)
+        self.session_modal.is_some() || self.context_page.is_some_and(|page| page != Destination::Archive)
     }
 
     pub(super) fn archive_composing(&self, window: &mut Window, cx: &mut App) -> bool {
@@ -343,27 +359,19 @@ impl RootView {
         true
     }
 
-    pub(super) fn open_sidebar_organizer(&mut self, intent: &crate::sidebar::organizer::OrganizerIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        use crate::sidebar::organizer::OrganizerPage;
-        let archive = intent.page == OrganizerPage::Archive;
-        if archive && self.context_page == Some(Destination::Archive) { return self.leave_archive(window, cx); }
-        if archive && self.topbar.read(cx).selected_tab() != TabId::Chat {
+    pub(super) fn open_archive(&mut self, intent: &crate::sidebar::organizer::ArchiveIntent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_page == Some(Destination::Archive) {
+            self.leave_archive(window, cx);
+            return;
+        }
+        if self.topbar.read(cx).selected_tab() != TabId::Chat {
             self.navigate_topbar(&self.topbar.clone(), OneironNav::Tab(TabId::Chat), window, cx);
-            if !self.backend_visible(window, cx) { return false; }
+            if !self.backend_visible(window, cx) { return; }
             if let Some(backend) = &mut self.backend { backend.set_active(true, cx); }
         }
-        let Some(view) = self.backend.as_ref().filter(|backend| backend.admits_sidebar_organizer(intent))
-            .and_then(|backend| backend.workbench()).cloned() else { return false; };
-        let page = if archive { Destination::Archive } else { Destination::Organizer };
-        if !self.set_context_page(Some(page), window, cx) { return false; }
-        if archive { return true; }
-        view.update(cx, |view, cx| match (intent.page, intent.path.as_deref(), intent.row.as_ref()) {
-            (OrganizerPage::SelectedSession, Some(_), Some(row)) => view.open_row_organizer(row, window, cx),
-            (OrganizerPage::NewFolder, None, None) => view.focus_folder_name(window, cx),
-            (OrganizerPage::SelectedSession, Some(path), None) => view.select_organizer_session(path, cx),
-            _ => {},
-        });
-        true
+        if self.backend.as_ref().is_some_and(|b| b.admits_archive(intent)) {
+            self.set_context_page(Some(Destination::Archive), window, cx);
+        }
     }
 
     pub(super) fn session_menu_exposed(&self, window: &Window, cx: &App) -> bool {
@@ -400,9 +408,9 @@ impl RootView {
     pub(super) fn finish_session_menu(&mut self, exposed: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(backend) = &mut self.backend else { return; };
         let pending = backend.session_menu_pending();
-        let organizer = backend.take_session_menu_organizer(exposed);
+        let action = backend.take_session_action(exposed);
         if pending && !backend.session_menu_pending() { cx.notify(); }
-        if let Some(intent) = organizer && !self.open_sidebar_organizer(&intent, window, cx) {
+        if let Some((action, label, folder)) = action && !self.open_session_action(action, label, folder, window, cx) {
             if let Some(backend) = &mut self.backend { backend.session_menu_not_sent(); }
         }
     }
@@ -421,9 +429,9 @@ impl RootView {
                 window.refresh();
             }
             CommandPane::Fork(path) => {
-                if self.set_context_page(Some(Destination::Organizer), window, cx)
-                    && let Some(view) = self.backend.as_ref().and_then(|b| b.workbench()) {
-                    view.update(cx, |view, cx| view.select_organizer_session(&path, cx));
+                if self.backend.as_ref().and_then(|b| b.workbench_scope(true).target)
+                    .is_some_and(|t| t.session_path.as_ref() == Some(&path)) {
+                    self.open_session_action(crate::sidebar::organizer::RowOrganizerAction::Fork, String::new(), None, window, cx);
                 }
             }
             CommandPane::Trust => {

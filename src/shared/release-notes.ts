@@ -8,6 +8,17 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.1',
+    changes: [
+      '新增创作工作台，支持图像对比、多轨视频剪辑、逐帧定位和生成任务管理。',
+      '可在侧栏搜索、配置智能体并续聊，按 Ctrl+Tab 切回项目对话时保留草稿和附件。',
+      '侧栏支持预览并确认项目或本地分支改名，相关会话、草稿、收藏和归档随目录迁移。',
+      '输入框上方可显示思考、工具和子代理的运行进度，点击查看详情，也可在外观设置中切换为像素动画。',
+      '终端可在空项目中打开，支持拖选文本、Ctrl+Shift+C 复制和 Ctrl+Shift+V 粘贴。',
+      '新会话首次发送前即可切换 YOLO 和子代理开关。修复工具调用期间聊天记录暂时消失的问题。'
+    ]
+  },
+  {
     version: '0.2.0',
     changes: [
       'Pion 更名为 Oneiron，桌面界面切换到 GPUI，沿用原有会话、项目和 Pi 配置。',

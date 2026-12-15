@@ -260,6 +260,25 @@ export class RunStore {
     })
   }
 
+  async renameProject(paths: import('./project-paths').ProjectPaths): Promise<void> {
+    await this.load()
+    for (const run of this.runs.values()) {
+      if (!paths.directories.has(run.cwd)) continue
+      run.cwd = paths.cwd(run.cwd)
+      if (run.sessionPath) run.sessionPath = paths.session(run.sessionPath)
+      this.dirty = true
+    }
+    for (const [key, at] of [...this.usageReceipts]) {
+      let pair: unknown
+      try { pair = JSON.parse(key) } catch { continue }
+      if (!Array.isArray(pair) || !paths.sessions.has(pair[0])) continue
+      this.usageReceipts.delete(key)
+      this.usageReceipts.set(JSON.stringify([paths.session(pair[0]), pair[1]]), at)
+      this.dirty = true
+    }
+    await this.flush()
+  }
+
   queuedRuns(cwd: string, sessionPath?: string): RunOperation[] {
     const target = resolve(cwd)
     const path = sessionPath && resolve(sessionPath)

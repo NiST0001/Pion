@@ -76,6 +76,17 @@ export class NativeReadingStore {
     return loaded
   }
 
+  rename(paths: import('../../../main/project-paths').ProjectPaths): Promise<void> {
+    return this.enqueue(() => {}, async current => {
+      const data = await this.load(current, true)
+      if (!data.records.some(row => paths.directories.has(row.cwd))) return
+      const next = { ...data, records: data.records.map(row => paths.record(row)) }
+      parseNativeReadingDocument(JSON.stringify(next))
+      await writeAtomicJson(this.path(), next)
+      this.document = next
+    })
+  }
+
   async get(rawParams: unknown, assertCurrent: AssertNativeReadingCurrent): Promise<NativeReadingResponse> {
     return this.getParsed(parseNativeReadingParams('reading.get', rawParams), assertCurrent)
   }

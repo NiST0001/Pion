@@ -1,10 +1,10 @@
-//! Hold the existing row button, then drop on a measured sibling's upper or lower half.
+//! A measured row drop either reorders siblings or selects a folder for the move dialog.
 use std::{collections::HashMap, rc::Rc, time::Instant};
 use pion_ui::animation::ScalarTransition;
 use gpui::{Bounds, Context, DispatchPhase, MouseButton, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, Window, canvas, fill, point, prelude::*, px, rgb, size};
 use crate::{theme::{SIGNAL_ORANGE, WHITE}, topbar::{HOLD, SLOP_SQUARED}};
-use super::{SidebarView, session_list::row_band::RowPlan, tree::{Reorder, Row, Siblings}};
+use super::{SidebarView, organizer::FolderTarget, session_list::row_band::RowPlan, tree::{Reorder, Row, Siblings}};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum Identity { Group(super::tree::NodeKey), Session(super::tree::SessionKey), Child(Rc<crate::child_sessions::Key>) }
@@ -52,14 +52,24 @@ pub(super) struct Hold {
     faces: Vec<(Row, Bounds<Pixels>)>,
 }
 
+enum Landing { Order(usize), Folder(FolderTarget) }
+
 impl Hold {
-    fn landing(&self, pointer: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
+    fn landing(&self, pointer: Point<Pixels>) -> Option<(Landing, Bounds<Pixels>)> {
         let (row, face) = self.faces.iter().find(|(_, face)| face.contains(&pointer))?;
-        let after = pointer.y >= face.center().y;
-        let to = self.group.as_ref()?.destination(row, after)?;
+        let group = self.group.as_ref()?;
         let h = px(2.).min(face.size.height);
+        let offset = pointer.y - face.center().y;
+        if offset.abs() < face.size.height * 0.2 && let Some(target) = group.folder_destination(row) {
+            // A short underline marks the folder itself. Full lines mark insertion slots.
+            let w = face.size.width * 0.6;
+            let line = Bounds::new(point(face.center().x - w * 0.5, face.bottom() - h), size(w, h));
+            return Some((Landing::Folder(target), line));
+        }
+        let after = offset >= px(0.);
+        let to = group.destination(row, after)?;
         let y = if after { face.bottom() - h } else { face.top() };
-        Some((to, Bounds::new(point(face.left(), y), size(face.size.width, h))))
+        Some((Landing::Order(to), Bounds::new(point(face.left(), y), size(face.size.width, h))))
     }
 }
 
@@ -156,14 +166,17 @@ impl SidebarView {
         if !self.session_order_manual() { self.set_sorting(true, cx); return; }
         self.sorting.enabled = true;
         if hold.group.is_none() { hold.group = Siblings::capture(&self.tree, &hold.plan, &source); }
-        let Some((to, _)) = hold.landing(event.position) else { return; };
+        let Some((landing, _)) = hold.landing(event.position) else { return; };
         let Some(group) = hold.group else { return; };
         let current = self.tree.row_plan("", window.scale_factor());
         if !Rc::ptr_eq(&current, &hold.plan) && !group.current(&self.tree, &current) { return; }
-        match self.tree.reorder(group, to) {
-            Some(Reorder::Organizer(patch)) => cx.emit(patch),
-            Some(Reorder::Layout) => self.save_sidebar_layout(cx),
-            None => return,
+        match landing {
+            Landing::Folder(target) => self.move_dropped_session(&source, target, cx),
+            Landing::Order(to) => match self.tree.reorder(group, to) {
+                Some(Reorder::Organizer(patch)) => cx.emit(patch),
+                Some(Reorder::Layout) => self.save_sidebar_layout(cx),
+                None => return,
+            },
         }
         window.refresh();
     }

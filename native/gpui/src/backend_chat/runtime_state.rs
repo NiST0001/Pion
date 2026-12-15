@@ -455,6 +455,51 @@ mod tests {
     }
 
     #[test]
+    fn draft_start_follows_the_latest_uuid_without_borrowing_a_retired_lease() {
+        let (mut chat, _, wire) = selected_chat();
+        let a = "local-draft:12345678-1234-4abc-8def-1234567890ab";
+        let b = "local-draft:12345678-1234-4abc-8def-1234567890cd";
+        let open = |chat: &mut BackendChat, route: &str| {
+            chat.select_new_draft(route).unwrap();
+            let scope = chat.selection().unwrap();
+            let target = scope.target.wire(scope.revision);
+            let (method, _, ticket) = wire.borrow_mut().pop_back().unwrap();
+            assert_eq!(method, Method::ConversationSelect);
+            chat.handle_event(reply(ticket, method, json!({"phase":"accepted","target":target})));
+            chat.set_trust(TrustStatus::Trusted);
+            target
+        };
+        let start = |chat: &mut BackendChat| {
+            assert!(chat.advance_draft_start());
+            assert!(!chat.advance_draft_start());
+            let (method, _, ticket) = wire.borrow_mut().pop_back().unwrap();
+            assert_eq!(method, Method::ConversationStart);
+            ticket
+        };
+        let prepared = |ticket, target: Value| {
+            let mut sample = info();
+            sample["messageCount"] = json!(0);
+            reply(ticket, Method::ConversationStart, json!({"phase":"accepted", "target":target, "info":sample}))
+        };
+        let first = open(&mut chat, a);
+        let old = start(&mut chat);
+        let other = open(&mut chat, b);
+        let second = start(&mut chat); // A still owns its original ticket.
+        let latest = open(&mut chat, a);
+        assert!(!chat.advance_draft_start());
+        chat.handle_event(prepared(old, first));
+        assert!(chat.prepared_backend_id().is_none());
+        let current = start(&mut chat);
+        chat.handle_event(prepared(second, other));
+        assert!(chat.draft_start_pending());
+        chat.handle_event(prepared(current, latest));
+        chat.select_new_draft(a).unwrap();
+        assert_eq!(chat.prepared_backend_id(), Some("backend-1"));
+        assert!(!chat.advance_draft_start());
+        assert!(wire.borrow().iter().all(|(m, ..)| matches!(m, Method::TrustGet | Method::PolicyGet)));
+    }
+
+    #[test]
     fn prepared_draft_switches_use_start_and_setter_receipts_before_the_first_send() {
         let (mut chat, _, wire) = selected_chat();
         let route = "local-draft:12345678-1234-4abc-8def-1234567890ab";

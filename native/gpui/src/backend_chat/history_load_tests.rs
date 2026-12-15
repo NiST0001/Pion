@@ -514,6 +514,29 @@ fn push(chat: &mut BackendChat, revision: u64, mut value: Value) {
 }
 
 #[test]
+fn run_phase_follows_the_selected_live_revision_and_restores_without_replaying_speech() {
+    let (mut chat, first) = chat();
+    chat.handle_event(OwnerEvent::Response(chunk(&first, 0, 2)));
+    test_wire(&mut chat);
+    let mut snapshot = state(3, json!([start("reply", "")]));
+    snapshot["liveState"]["activity"] = json!({"kind":"thinking"});
+    assert!(chat.hydrate(&snapshot, true));
+    assert_eq!(chat.run_phase(), RunPhase::Thinking);
+    let mut tool = json!({"type":"tool_execution_start","toolName":"read","toolCallId":"call",
+        "_pionLive":{"revision":4,"backendId":"live","cwd":"/work","sessionPath":"/sdk/other.jsonl",
+            "activity":{"kind":"tool","name":"read","count":1}}});
+    assert!(!chat.live_event(&tool));
+    assert_eq!(chat.run_phase(), RunPhase::Thinking);
+    tool["_pionLive"]["sessionPath"] = json!("/sdk/a.jsonl");
+    assert!(chat.live_event(&tool));
+    assert!(!chat.hydrate(&snapshot, true));
+    assert_eq!(chat.run_phase(), RunPhase::Tool { name: "read".into(), count: 1 });
+    assert!(chat.last_reply_at().is_none());
+    push(&mut chat, 5, json!({"type":"agent_settled"}));
+    assert_eq!(chat.run_phase(), RunPhase::Working);
+}
+
+#[test]
 fn reply_meter_uses_only_accepted_live_text_from_the_selected_run() {
     let (mut chat, first) = chat();
     chat.handle_event(OwnerEvent::Response(chunk(&first, 0, 2)));

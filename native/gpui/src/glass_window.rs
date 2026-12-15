@@ -23,6 +23,7 @@ mod dividers;
 mod oneiron_home;
 mod page_motion;
 pub(crate) mod project_picker;
+pub(crate) mod session_dialog;
 mod replay_layout;
 mod reflection_task;
 mod root_render;
@@ -232,7 +233,8 @@ pub(super) fn workspace_tab_bindings() -> Vec<gpui::KeyBinding> {
         [TAB_KEYS, "PionTerminal"].map(|context| {
             gpui::KeyBinding::new(key, gpui::NoAction, Some(context))
         })
-    }).chain([TAB_KEYS, "PionGlassTabKeys > Input"].map(|context| {
+    }).chain(std::iter::once(gpui::KeyBinding::new("ctrl-c", gpui::NoAction, Some("PionTerminal"))))
+    .chain([TAB_KEYS, "PionGlassTabKeys > Input"].map(|context| {
         gpui::KeyBinding::new("ctrl-tab", gpui::NoAction, Some(context))
     })).chain(std::iter::once(gpui::KeyBinding::new(
         "ctrl-tab", gpui::NoAction, Some("PionProjectSearch > Input"),
@@ -367,6 +369,7 @@ pub(super) struct RootView {
     slash_auth_provider: Option<Option<String>>,
     context_scope: Option<crate::business_wire::BusinessScope>,
     project_modal: Option<project_picker::ProjectModal>,
+    session_modal: Option<session_dialog::SessionModal>,
     history_bottom_hover: Option<((u64, u64), pion_ui::animation::ScalarTransition)>,
     backend: Option<backend_workspace::Workspace>,
     #[cfg(target_os = "linux")]
@@ -417,7 +420,7 @@ impl RootView {
             let picker = graphics.picker.borrow();
             if graphics.closing || picker.is_busy() || picker.closing() { return false; }
         }
-        !self.dock.resizing() && !cx.has_active_drag() && self.project_modal.is_none()
+        !self.dock.resizing() && !cx.has_active_drag() && self.project_modal.is_none() && self.session_modal.is_none()
             && !self.sidebar.read(cx).project_dialog_open()
             && !self.media_dialog_open(cx) && !self.workbench_child_open(cx)
             && gpui_base::active_focus_trap(window, cx).is_none()
@@ -517,7 +520,7 @@ impl RootView {
     }
 
     fn backend_input_allowed(&self, window: &Window, cx: &App) -> bool {
-        self.project_modal.is_none() && self.backend_media_visible(window, cx) && window.is_window_active() && !self.media_dialog_open(cx)
+        self.session_modal.is_none() && self.project_modal.is_none() && self.backend_media_visible(window, cx) && window.is_window_active() && !self.media_dialog_open(cx)
             && gpui_base::active_focus_trap(window, cx).is_none()
     }
 
@@ -634,16 +637,14 @@ impl RootView {
 
     fn chat_mode_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !is_chat_mode_press(event) { return; }
-        if self.settings_open || self.dock.resizing()
-            || self.graphics.borrow().sidebar.borrow().settings_request == Some(true)
-            || self.tab_input_blocked(window, cx, true) { return; }
+        if self.settings_open || self.graphics.borrow().sidebar.borrow().settings_request == Some(true)
+            || self.topbar_navigation_blocked(window, cx, true) { return; }
         if !self.leave_archive(window, cx) { return; }
-        // Sidebar owns the Settings-flight exclusion and flips the latest chat target.
-        if self.sidebar.update(cx, |view, cx| view.toggle_chat_mode(window, cx)) {
+        if self.switch_chat_mode(!self.sidebar.read(cx).bot_target(), window, cx) {
+            self.creation_page = None;
             self.dock.set_home(false);
-            self.topbar.update(cx, |view, cx| {
-                if view.cancel_gesture() { cx.notify(); window.refresh(); }
-            });
+            self.topbar.update(cx, |view, cx| view.select(TabId::Chat, window, cx));
+            self.sync_chat_page(window, cx);
             cx.stop_propagation();
             cx.notify();
         }
@@ -681,12 +682,11 @@ impl RootView {
 
     #[cfg(target_os = "linux")]
     fn clipboard_paste_allowed(&self, window: &Window, cx: &App) -> bool {
-        if !self.sidebar.read(cx).bot_target() {
+        if !self.sidebar.read(cx).bot_target() || self.backend.as_ref().and_then(|b| b.workbench()).is_some() {
             return self.backend_input_allowed(window, cx) && self.clipboard_surface_visible(window, cx)
                 && !self.workbench_child_open(cx);
         }
-        // The configured window still uses the async text paste adapter in
-        // Bot mode; the local editor has no backend clipboard/media target.
+        // Only the local preview editor lacks a backend clipboard/media target.
         if !self.chat_pane_visible(window) || !window.is_window_active() || self.context_page.is_some()
             || self.project_modal.is_some() || self.dock.resizing() || cx.has_active_drag()
             || gpui_base::active_focus_trap(window, cx).is_some() { return false; }
@@ -769,10 +769,11 @@ impl RootView {
     }
 
     fn sync_chat_page(&self, window: &mut Window, cx: &mut App) {
-        // Keep the current draft parked behind the Bot directory.
-        if self.sidebar.read(cx).bot_target() && self.backend.as_ref().and_then(|b| b.workbench()).is_some() { return; }
-        // Some("") is an unselected workspace, not a diagnostic preview.
-        let backend_route = self.backend.as_ref().map(|backend| backend.chat_route().unwrap_or_default());
+        // Only diagnostic Bots use the local sample editor. A permanent Bot
+        // shares the selected SDK route and the existing backend editor pool.
+        let bots = self.sidebar.read(cx).bot_target();
+        let backend_route = self.backend.as_ref().filter(|b| !bots || b.workbench().is_some())
+            .map(|backend| backend.chat_route().unwrap_or_default());
         sync_chat_page(&self.content, &self.sidebar, &self.dock, backend_route, window, cx);
     }
 }
@@ -783,7 +784,7 @@ fn sync_chat_page(content: &Entity<MainView>, sidebar: &Entity<SidebarView>, doc
     // A catalog Select can reserve the next revision while the source route
     // still owns the editor. Only the backend's adopted route may replace it.
     let (bot, route) = match backend_route {
-        Some(route) if !sidebar.bot_target() => (false, std::borrow::Cow::Borrowed(route)),
+        Some(route) => (false, std::borrow::Cow::Borrowed(route)),
         _ => {
             let (bot, route) = sidebar.preview_chat_route();
             (bot, std::borrow::Cow::Owned(route))
@@ -891,7 +892,11 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
             use crate::p4_models::panel_style::CodeFont;
             let font_editor = content.read(cx).wallpaper_editor.clone();
             let rows = window_state.borrow().ui_store.composer_rows();
-            content.update(cx, |view, cx| view.set_row_limit(rows, cx));
+            let run_style = window_state.borrow().ui_store.run_style();
+            content.update(cx, |view, cx| {
+                view.set_row_limit(rows, cx);
+                view.set_run_style(run_style, cx);
+            });
             font_editor.read(cx).rows.clone().update(cx, |input, cx| input.set_value(rows.to_string(), window, cx));
             let [choice, code, emoji] = [FontTarget::Ui, FontTarget::Code, FontTarget::Emoji]
                 .map(|target| window_state.borrow().ui_store.font(target));
@@ -1000,6 +1005,14 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     let mut g = this.graphics.borrow_mut();
                     let result = g.ui_store.save_opening(*config);
                     editor.update(cx, |editor, cx| editor.saved(result, !g.ui_store.disabled(), cx));
+                }).detach();
+                cx.subscribe_in(&font_editor, window, |this: &mut RootView, _, style: &crate::composer_view::RunStyle, _, cx| {
+                    if !this.settings_open || this.graphics.borrow().closing { return; }
+                    let result = this.graphics.borrow_mut().ui_store.save_run_style(*style);
+                    this.content.update(cx, |view, cx| match result {
+                        Ok(()) => view.set_run_style(*style, cx),
+                        Err(error) => view.set_wallpaper_status(Some(error), cx),
+                    });
                 }).detach();
                 cx.subscribe_in(&font_editor, window, |this: &mut RootView, editor, rows: &crate::dot_background::ui::RowChoice, _, cx| {
                     if !this.settings_open || this.graphics.borrow().closing { return; }
@@ -1132,7 +1145,7 @@ pub fn run_with_preferences(options: RenderOptions, preferences: Preferences, ba
                     history_bottom_hover: None, backend,
                     #[cfg(target_os = "linux")]
                     clipboard_read: None,
-                    media_dialog, project_modal: None }
+                    media_dialog, project_modal: None, session_modal: None }
             });
             cx.new(|cx| gpui_base::Root::new(root, window, cx))
         });

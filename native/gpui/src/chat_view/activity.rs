@@ -185,8 +185,8 @@ impl ChatView {
     pub(crate) fn toggle_queue(&mut self) {
         let immediate = self.status_immediate;
         let view = self.view();
-        view.queue_open = !(view.queue_open && view.detail_requested);
-        view.detail_requested = view.queue_open;
+        view.detail_requested = !(view.detail_page == DetailPage::Queue && view.detail_requested);
+        view.detail_page = if view.detail_requested { DetailPage::Queue } else { DetailPage::Auto };
         view.slash_detail = false;
         view.disclosure.set_open(view.detail_requested, immediate);
         view.detail.set_offset(gpui::point(px(0.), px(0.)));
@@ -194,13 +194,19 @@ impl ChatView {
         self.suspend_status();
     }
 
-    pub fn toggle_detail(&mut self) {
+    pub fn toggle_detail(&mut self) { self.set_detail(false); }
+
+    /// An explicit activity choice takes the shared slot without consuming
+    /// pending commands. The chevron retains its usual toggle behavior.
+    pub(crate) fn set_detail(&mut self, show_activity: bool) {
         self.activity_generation = self.activity_generation.wrapping_add(1);
         let immediate = self.status_immediate;
         let view = self.view();
         let fresh = !view.disclosure.open && view.disclosure.amount == 0.;
-        view.detail_requested = !view.disclosure.open;
-        if view.detail_requested { view.queue_open = false; }
+        view.detail_requested = show_activity || !view.disclosure.open;
+        if view.detail_requested {
+            view.detail_page = if show_activity { DetailPage::Activity } else { DetailPage::Auto };
+        }
         view.slash_detail = false;
         view.disclosure.set_open(view.detail_requested, immediate);
         if fresh { view.selected_record = None; }

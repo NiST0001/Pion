@@ -3,6 +3,7 @@ use super::*;
 use crate::controls::StatusHint;
 use pion_native_dev::row_band::RowBand;
 
+mod canvas;
 mod confirmation;
 mod redraft;
 
@@ -127,44 +128,22 @@ fn requested(job: &Value) -> String {
 }
 
 impl CreationPanel {
-    pub(super) fn images_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        for (key, default) in [("provider", "codex"), ("codexModel", "gpt-image-2"), ("quality", "auto")] {
-            if self.form[key].is_null() { self.form[key] = json!(default); }
+    pub(super) fn jobs_visible(&self) -> bool {
+        self.form["jobsOpen"] == true || self.page == CreationPage::Images
+            && focused_job(&self.data["project"], &self.selected).is_some()
+    }
+
+    pub(super) fn show_jobs(&mut self, open: bool) {
+        self.picker.retire();
+        if self.page == CreationPage::Video {
+            if open { self.video.stop(); }
+        } else if let Some(job) = focused_job(&self.data["project"], &self.selected) {
+            self.selected = rows(&self.data["project"]["assets"]).iter()
+                .find(|a| a["kind"] == "image" && is_job_result(job, a))
+                .map(|a| label(&a["id"]).to_owned()).unwrap_or_default();
         }
-        let prompt = label(&self.form["image"]["prompt"]).to_owned();
-        let mut editor = style::settings_card("图像创作", "", p, cx)
-            .child(self.directory_kinds("provider", &[("codex", "Codex"), ("dreamina", "即梦")], window, cx))
-            .child(self.body_field("image.prompt", "画面描述 · 可输入 @名称 或 @名称·变体", &prompt, window, cx));
-        if self.form["provider"] == "codex" {
-            let size = self.form["image"]["size"].as_str().unwrap_or("auto").to_owned();
-            editor = editor.child(self.directory_kinds("codexModel",
-                &[("gpt-image-2", "gpt-image-2"), ("gpt-image-2.5-flare", "2.5 Flare · 实验"),
-                    ("gpt-image-2.5-sunburst", "2.5 Sunburst · 实验")], window, cx))
-                .child(self.directory_kinds("quality", &[("auto", "自动质量"), ("low", "低"),
-                    ("medium", "中"), ("high", "高")], window, cx))
-                .child(self.field("image.size", "请求尺寸 · auto 或 宽x高", &size, window, cx))
-                .child(style::settings_hint("最多 5 张 PNG / JPEG。模型、尺寸和质量为请求值，实际模型版本未知。", p));
-        } else {
-            let mut params = style::actions();
-            for (key, title) in [("model", "即梦模型"), ("ratio", "画面比例"), ("resolution", "分辨率")] {
-                let initial = label(&self.form["image"][key]).to_owned();
-                params = params.child(self.field(&format!("image.{key}"), title, &initial, window, cx)
-                    .w(px(190.)).flex_grow(1.));
-            }
-            editor = editor.child(params);
-        }
-        editor = editor.child(self.image_references(window, cx))
-            .child(style::actions().child(self.action("image-prepare", "按当前内容新建草案", window, cx, |this, cx| {
-                this.prepare_draft(this.image_input(cx), cx);
-            })).child(self.action("image-reset", "重置图像草稿", window, cx, |this, _| this.reset_image_editor())))
-            .child(style::settings_hint("仅在本机建稿，保留原卡和历史。上传、询价或生成需另行确认。", p));
-        let page = div().w_full().min_w_0().flex().flex_col().gap_3();
-        let jobs = self.jobs_view(window, cx);
-        let history = self.image_history(window, cx);
-        if focused_job(&self.data["project"], &self.selected).is_some() {
-            page.child(jobs).child(history).child(editor)
-        } else { page.child(editor).child(jobs).child(history) }
+        self.form["jobsOpen"] = json!(open);
+        self.scroll.set_offset(Default::default());
     }
 
     pub(super) fn park_image_draft(&mut self) {
@@ -184,15 +163,6 @@ impl CreationPanel {
         for key in ["image", "provider", "quality", "codexModel"] { self.form[key] = Value::Null; }
         self.fields.retain(|key, _| !key.starts_with("image."));
         self.bodies.remove("image.prompt");
-    }
-
-    fn exit_job_focus(&mut self) {
-        let project = &self.data["project"];
-        if let Some(job) = focused_job(project, &self.selected) {
-            self.selected = rows(&project["assets"]).iter().find(|a| a["kind"] == "image" && is_job_result(job, a))
-                .map(|a| label(&a["id"]).to_owned()).unwrap_or_default();
-            self.scroll.set_offset(Default::default());
-        }
     }
 
     fn image_input(&self, cx: &App) -> Value {
@@ -221,7 +191,7 @@ impl CreationPanel {
         let mut controls = style::actions();
         for (key, title, count) in [("pickImages", "参考图", ids.len()), ("pickLooks", "引用实体", entities.len())] {
             let open = image[key] == true;
-            let text = format!("{} {title} · {count}", if open { "收起" } else { "选择" });
+            let text = format!("{} {title} · {count}", if open { "▾" } else { "＋" });
             controls = controls.child(self.action(format!("image-{key}"), &text, window, cx,
                 move |this, _| this.form["image"][key] = json!(!open)).selected(open));
         }
@@ -229,7 +199,8 @@ impl CreationPanel {
         if image["pickImages"] == true || !ids.is_empty() {
             let items = rows(&project["assets"]).iter().enumerate().filter_map(|(i, a)|
                 (a["kind"] == "image" && (image["pickImages"] == true || ids.contains(&a["id"]))).then_some(i)).collect();
-            body = body.child(self.image_grid(items, None, cx));
+            body = body.child(div().id("image-references").w_full().max_h(px(258.)).overflow_y_scroll()
+                .flex().flex_col().child(self.image_grid(items, None, cx)));
             for id in ids.iter().filter(|id| !rows(&project["assets"]).iter().any(|a| a["id"] == **id && a["kind"] == "image")) {
                 let id = id.clone();
                 body = body.child(self.action(format!("image-missing-{id}"), &format!("移除缺失的参考图 · {}", label(&id)),
@@ -237,10 +208,11 @@ impl CreationPanel {
             }
             body = body.child(style::actions()
                 .child(self.action("image-assets", "打开素材库", window, cx, |this, cx| this.show(CreationPage::Assets, cx)))
-                .child(style::settings_hint("留空时自动引用实体图片，手选后仅使用所选图片。", self.palette)));
+                .child(studio::caption("留空时自动引用实体图片，手选后仅使用所选图片。", self.palette)));
         }
         if image["pickLooks"] == true || !entities.is_empty() {
-            body = body.child(self.look_picker(None, false, image["pickLooks"] == true, "", window, cx))
+            body = body.child(div().id("image-looks").max_h(px(258.)).overflow_y_scroll().flex().flex_col()
+                .child(self.look_picker(None, false, image["pickLooks"] == true, "", window, cx).flex_none()))
                 .child(self.action("image-entities", "管理实体", window, cx, |this, cx| this.show(CreationPage::Entities, cx)));
         }
         body
@@ -309,7 +281,8 @@ impl CreationPanel {
 
     fn image_grid(&self, items: Vec<usize>, current: Option<String>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let owner = cx.weak_entity();
-        RowBand::squares(items.len(), 156., 10., move |visible, grid, window, cx| {
+        let size = if current.is_some() { 124. } else { 108. };
+        RowBand::squares(items.len(), size, 8., move |visible, grid, window, cx| {
             owner.update(cx, |view, cx| {
                 visible.map(|i| {
                     let asset = &view.data["project"]["assets"][items[i]];
@@ -349,74 +322,12 @@ impl CreationPanel {
                 if history {
                     if let Some(swap) = &swap { this.form["compareImage"] = json!(swap); }
                     this.form["attachImage"] = Value::Null;
+                    this.form["frameDestinations"] = Value::Null;
                     this.selected = asset_id.clone();
                 } else { toggle(&mut this.form["image"]["assetIds"], &json!(asset_id)); }
                 cx.stop_propagation();
                 cx.notify();
             })).with_images().into_any_element()
-    }
-
-    fn image_history(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let project = &self.data["project"];
-        let assets = rows(&project["assets"]);
-        let jobs = rows(&project["jobs"]);
-        let mut history: Vec<_> = assets.iter().enumerate().filter_map(|(i, a)| (a["kind"] == "image").then_some(i)).collect();
-        history.sort_by_key(|&i| std::cmp::Reverse(assets[i]["updatedAt"].as_u64()));
-        let Some(index) = image_index(project, &history, &self.selected) else {
-            if history.is_empty() { return div(); }
-            return style::settings_card("其他图像", "", self.palette, cx).child(self.image_grid(history, Some(String::new()), cx));
-        };
-        let materials: BTreeMap<_, _> = assets.iter().map(|a| (label(&a["id"]), a)).collect();
-        let entities = looks(project);
-        let selected = &assets[index];
-        let pinned = history.iter().copied().find(|&i| assets[i]["id"] == self.form["compareImage"]);
-        let grid = self.image_grid(history, Some(label(&selected["id"]).to_owned()), cx);
-        let mut comparison = div().flex().flex_wrap().gap_3();
-        for i in std::iter::once(index).chain(pinned.filter(|&i| i != index)) {
-            let asset = &assets[i];
-            let role = if i == index { "当前" } else { "对照" };
-            let mut detail = div().w(px(330.)).min_w_0().flex_grow(1.).flex().flex_col().gap_1()
-                .child(self.thumb(label(&asset["thumbnail"]), 320., 250.).max_w_full())
-                .child(format!("{role} · #{} · {}", i + 1, label(&asset["name"])))
-                .child(style::settings_hint(label(&asset["path"]), self.palette));
-            if let (Some(w), Some(h)) = (asset["width"].as_u64(), asset["height"].as_u64()) {
-                detail = detail.child(format!("已保存 {w} × {h}"));
-            }
-            if let Some(record) = jobs.iter().find(|j| j["status"] == "done" && j["input"]["kind"] == "image" && is_job_result(j, asset)) {
-                detail = detail.child(format!("发起人：{}", confirmation::origin(record)))
-                    .child(style::settings_hint(&requested(record), self.palette))
-                    .child(label(&record["input"]["prompt"]).to_owned())
-                    .child(self.job_references(record, &materials, &entities))
-                    .child(self.reuse_image(record, "result", window, cx));
-            }
-            comparison = comparison.child(detail);
-        }
-        let output = selected["id"].clone();
-        let is_reference = rows(&self.form["image"]["assetIds"]).contains(&output);
-        let pin = pinned.is_some();
-        let attach = self.form["attachImage"] == true;
-        let mut actions = style::actions().child(self.action("image-compare", if pin { "结束对比" } else { "固定为对照" },
-            window, cx, move |this, _| this.form["compareImage"] = if pin { Value::Null } else { output.clone() }));
-        let output = selected["id"].clone();
-        actions = actions.child(self.action("image-reference", if is_reference { "移出参考图" } else { "用作参考图" },
-            window, cx, move |this, _| toggle(&mut this.form["image"]["assetIds"], &output)))
-            .child(self.action("image-attach", "设为实体参考", window, cx,
-                move |this, _| this.form["attachImage"] = json!(!attach)).selected(attach));
-        let mut card = style::settings_card("图像与生成记录", "", self.palette, cx)
-            .when(pinned == Some(index), |card| card.child("已固定对照图。请选择另一张图片。"))
-            .child(comparison).child(actions).child(self.frame_destinations("image-result", &selected["id"], window, cx));
-        if attach {
-            let mut choices = style::actions();
-            if rows(&project["entities"]).is_empty() {
-                choices = choices.child(self.action("image-add-entity", "前往新建实体", window, cx,
-                    |this, cx| this.show(CreationPage::Entities, cx)));
-            }
-            for look in entities {
-                choices = choices.child(self.look_action(look, LookTarget::Cover(selected["id"].clone()), false, window, cx));
-            }
-            card = card.child(choices);
-        }
-        card.child(self.transfer_row(json!({"assetIds":[selected["id"]]}), window, cx)).child(grid)
     }
 
     fn reuse_image(&self, job: &Value, source: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -429,14 +340,13 @@ impl CreationPanel {
                 for reference in rows(&refs) {
                     if !rows(selected).contains(reference) { toggle(selected, reference); }
                 }
-                this.exit_job_focus();
-                this.scroll.set_offset(Default::default());
+                this.show_jobs(false);
             }));
         }
         actions.child(self.action(format!("reuse-image-{source}-{id}"), "载入图像编辑器", window, cx, move |this, _| {
             let Some(job) = focused_job(&this.data["project"], &id) else { return; };
             let input = job["input"].clone();
-            this.exit_job_focus();
+            this.show_jobs(false);
             this.reset_image_editor();
             this.form["provider"] = input["provider"].clone();
             this.form["quality"] = input["quality"].clone();
@@ -445,7 +355,6 @@ impl CreationPanel {
             }
             if input["provider"] == "codex" { this.form["codexModel"] = input["model"].clone(); }
             else { this.form["image"]["model"] = input["model"].clone(); }
-            this.scroll.set_offset(Default::default());
         }))
     }
 
@@ -589,15 +498,21 @@ impl CreationPanel {
         let focus = focused_job(project, &self.selected);
         let jobs = focus.map_or(rows(&project["jobs"]), std::slice::from_ref);
         let p = self.palette;
-        let mut inbox = div().w_full().min_w_0().flex().flex_col().gap_3();
+        let back = if self.page == CreationPage::Video { "← 返回剪辑" } else { "← 返回图像创作" };
+        let mut inbox = div().w_full().min_w_0().max_w(px(1040.)).self_center().flex().flex_col().gap_4()
+            .child(style::actions().justify_between().child(studio::heading("生成任务"))
+                .child(self.action("creation-jobs-back", back, window, cx, |this, _| this.show_jobs(false))));
         if let Some(job) = focus {
             inbox = inbox.child(style::actions().child(format!("当前任务 · {}", label(&job["id"])))
                 .child(self.action("creation-jobs-all", "查看全部任务", window, cx, |this, _| {
-                    this.exit_job_focus();
+                    this.show_jobs(true);
                 })));
         }
         inbox = inbox.child(self.provider_controls(window, cx));
-        if jobs.is_empty() { return inbox; }
+        if jobs.is_empty() {
+            return inbox.child(style::settings_surface(p, cx).items_center().py_6()
+                .child(studio::caption("此工程还没有生成任务。图像和视频草案会在这里一起确认。", p)));
+        }
         if jobs.iter().any(|job| matches!(label(&job["status"]), "draft" | "quoted")) {
             inbox = inbox.child(style::settings_hint("确认只使用卡片上的内容。编辑后请另建草案，原卡和报价仍归原任务。新建只保存到本机。", p));
         }
@@ -616,7 +531,7 @@ impl CreationPanel {
             let mut group: Vec<_> = jobs.iter().filter(|j| stage(j) == step).collect();
             if group.is_empty() { continue; }
             group.sort_by_key(|j| std::cmp::Reverse(j["createdAt"].as_u64()));
-            let mut card = style::settings_card(&format!("{} · {title} · {}", label(&project["name"]), group.len()), detail, p, cx);
+            let mut card = style::settings_card(&format!("{} · {title} · {}", label(&project["name"]), group.len()), detail, p, cx).gap_4();
             if step == "history" && focus.is_none() {
                 let expanded = self.form["showJobHistory"] == true;
                 card = card.child(self.action("creation-job-history", if expanded { "收起记录" } else { "查看记录" },
@@ -687,6 +602,9 @@ impl CreationPanel {
                     else if job["status"] == "done" { assets.values().copied().find(|a| is_job_result(job, a)) }
                     else { None };
                 if let Some(asset) = output {
+                    if focus.is_some() && asset["kind"] == "image" {
+                        item = item.child(self.image_preview(asset, "任务结果", 268.));
+                    }
                     item = item.child(format!("本地结果：{}", confirmation::original_details(asset)));
                     if let Some(note) = redraft::duration_difference(input, asset) {
                         item = item.child(note);
@@ -778,6 +696,19 @@ mod tests {
         assert_eq!(image_index(&project, &[0, 1], "waiting"), None);
         assert_eq!(image_index(&project, &[0, 1], "done"), Some(1));
         assert_eq!(image_index(&project, &[0], "done"), None);
+
+        let mut panel = CreationPanel::new(Default::default());
+        panel.page = CreationPage::Images;
+        panel.data["project"] = project;
+        panel.data["project"]["assets"][1]["kind"] = json!("image");
+        panel.selected = "done".into();
+        assert!(panel.jobs_visible());
+        panel.show_jobs(true);
+        assert!(panel.jobs_visible());
+        assert_eq!(panel.selected, "result");
+        panel.show_jobs(false);
+        assert!(!panel.jobs_visible());
+        assert_eq!(panel.selected, "result");
     }
 
     #[test]

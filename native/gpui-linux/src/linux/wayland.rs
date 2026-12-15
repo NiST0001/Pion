@@ -1,6 +1,6 @@
 mod client;
 mod clipboard;
-pub use clipboard::composer_offer::{ComposerPaste, ComposerPasteTask, is_composer_paste_key, request_composer_paste};
+pub use clipboard::composer_offer::{ComposerPaste, ComposerPasteTask, is_composer_paste_key, request_composer_paste, request_terminal_paste};
 mod cursor;
 mod display;
 mod popup;

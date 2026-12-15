@@ -2,37 +2,34 @@
 //! receipts, independently of favorites and of the current chat selection.
 use std::collections::{BTreeMap, BTreeSet};
 
-use gpui::{Context, EventEmitter};
+use gpui::EventEmitter;
 use pion_native_dev::conversation_state::ConversationTarget;
 
 use super::SidebarView;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OrganizerPage { Archive, NewFolder, SelectedSession }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OrganizerIntent {
+pub(crate) struct ArchiveIntent {
     pub epoch: u64,
     pub cwd: String,
-    pub page: OrganizerPage,
-    /// Exact saved-session path for SelectedSession, never a draft or a route guess.
-    pub path: Option<String>,
-    pub row: Option<RowOrganizerIntent>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowOrganizerAction { Move, Rename, Copy, Fork, Delete }
+pub(crate) enum RowOrganizerAction { Move, Rename, Copy, Fork, Rewind, Delete }
 
-impl RowOrganizerAction {
-    pub(crate) fn needs_selection(self) -> bool { self != Self::Move }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FolderAction { Create, Rename, Move, Delete }
+
+pub(crate) struct FolderIntent {
+    pub cwd: String,
+    pub id: String,
+    pub action: FolderAction,
 }
+impl EventEmitter<FolderIntent> for SidebarView {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RowOrganizerIntent {
-    pub route: String,
-    pub target: ConversationTarget,
-    pub action: RowOrganizerAction,
-    pub selection: u64,
+pub(crate) struct FolderTarget {
+    pub id: Option<String>,
+    pub label: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,8 +62,7 @@ pub(crate) struct SidebarOrganizerProjection {
     pub layout: OrganizerLayout,
 }
 
-/// A right-click action carries both the captured row and the source view
-/// lease. The display label is only used by the ordinary catalog open UI.
+/// Menu clicks and folder drops carry the same row and source view lease.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionMenuOperation { Favorite(bool), Archive, Organize(RowOrganizerAction), DiscardLocalDraft }
 
@@ -83,9 +79,10 @@ pub(crate) struct SessionMenuIntent {
     pub target: ConversationTarget,
     pub label: String,
     pub operation: SessionMenuOperation,
+    pub drop_target: Option<FolderTarget>,
 }
 
-impl EventEmitter<OrganizerIntent> for SidebarView {}
+impl EventEmitter<ArchiveIntent> for SidebarView {}
 impl EventEmitter<SessionMenuIntent> for SidebarView {}
 
 #[derive(Clone)]
@@ -133,15 +130,8 @@ impl SidebarView {
         changed
     }
 
-    pub(super) fn organizer_intent(&self, page: OrganizerPage) -> Option<OrganizerIntent> {
+    pub(super) fn archive_intent(&self) -> Option<ArchiveIntent> {
         let (epoch, cwd) = self.tree.organizer_owner()?;
-        let path = if page == OrganizerPage::SelectedSession {
-            Some(self.tree.organizer_path(self.tree.selected()?)?.to_owned())
-        } else { None };
-        Some(OrganizerIntent { epoch, cwd: cwd.to_owned(), page, path, row: None })
-    }
-
-    pub(super) fn emit_organizer(&self, intent: &OrganizerIntent, cx: &mut Context<Self>) {
-        if self.organizer_intent(intent.page).as_ref() == Some(intent) { cx.emit(intent.clone()); }
+        Some(ArchiveIntent { epoch, cwd: cwd.to_owned() })
     }
 }

@@ -480,10 +480,6 @@ impl Tree {
         Some((backend.organizer_epoch?, &backend.project))
     }
 
-    pub(super) fn organizer_path(&self, key: &SessionKey) -> Option<&str> {
-        let target = self.catalog_target(key)?;
-        (target.cwd == self.backend_project()?).then_some(target.session_path.as_deref()?)
-    }
 
     pub(super) fn organizer_epoch(&self) -> Option<u64> {
         self.backend.as_ref()?.organizer_epoch

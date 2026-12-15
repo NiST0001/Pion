@@ -177,7 +177,7 @@ impl ChatView {
         let queue_button = context.filter(|_| queue_slot.is_some()).map(|(_, palette)| {
             let enabled = !blocked && can_disclose && !command;
             let id: ElementId = "chat-queue-toggle".into();
-            let selected = view.queue_open && expanded;
+            let selected = queue_selected && expanded;
             let color = if forced { 0xffffff } else if selected || queue_present { crate::theme::SIGNAL_ORANGE } else { crate::theme::WHITE };
             let glyph = session_status_controls::queue_icon(rgb(color));
             let b = button(id.clone(), StatusAction::Queue, enabled).aria_expanded(selected)

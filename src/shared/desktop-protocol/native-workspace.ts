@@ -12,7 +12,7 @@ export const NATIVE_PROJECT_CATALOG_LABEL_POINTS = 120
 
 export type NativeProjectCatalogItem =
   | { kind: 'project'; cwd: string; name: string }
-  | { kind: 'worktree'; projectCwd: string; cwd: string; name: string }
+  | { kind: 'worktree'; projectCwd: string; cwd: string; name: string; gitBranch?: string }
   | { kind: 'session'; cwd: string; path: string; id: string; label: string; mtime?: number; totalTokens?: number }
   | { kind: 'unavailable'; cwd: string }
   | { kind: 'topologyUnavailable'; cwd: string }

@@ -294,6 +294,12 @@ fn wallpaper_read_does_not_write_and_explicit_save_preserves_opaque_fields() {
     assert_eq!(saved, expected);
     let mut reopened = Store::open(Some(p.clone()));
     assert_eq!(reopened.wallpaper().unwrap(), settings);
+    assert_eq!(reopened.run_style(), RunStyle::Text);
+    for (style, value) in [(RunStyle::Pixels, "pixels"), (RunStyle::Text, "text")] {
+        reopened.save_run_style(style).unwrap();
+        expected["run_indicator"] = json!(value);
+        assert_eq!(Store::open(Some(p.clone())).run_style(), style);
+    }
     assert_eq!(reopened.composer_rows(), 20);
     reopened.save_composer_rows(28).unwrap();
     expected["composer_rows"] = json!(28);

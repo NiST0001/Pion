@@ -8,6 +8,34 @@ import type { NativeWorktreeHelperScope } from './worktree-source'
 
 const ENV = Object.freeze({ GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_LITERAL_PATHSPECS: '1' })
 const CONFIG = ['--no-lazy-fetch', '--no-pager', '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '-c', 'core.hooksPath=/dev/null']
+export async function worktreeCommand(runner: Pick<CommandRunner, 'run'>, cwd: string, args: string[],
+  timeoutMs?: number, heldCommands?: Set<Promise<unknown>>) {
+  const checkIgnore = args[0] === 'check-ignore'
+  let stdout = '', stderr = ''
+  // Synchronous and asynchronous runner failures settle this invocation.
+  const command = Promise.resolve().then(() => runner.run(`native-worktree-${randomUUID()}`, {
+    executable: 'git', args: [...CONFIG, ...(args[0] === 'status' ? ['-c', 'diff.ignoreSubmodules=all'] : []), ...args], cwd,
+    inheritEnv: false,
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LANG: 'C.UTF-8',
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', ...ENV,
+      // check-ignore accepts a pathname, and rejects literal pathspec mode.
+      GIT_LITERAL_PATHSPECS: checkIgnore ? '0' : ENV.GIT_LITERAL_PATHSPECS },
+    timeoutMs
+  }, chunk => {
+    if (chunk.stream === 'stdout') stdout += chunk.text
+    else stderr += chunk.text
+  }))
+  heldCommands?.add(command)
+  let result: Awaited<typeof command>
+  try { result = await command }
+  finally { heldCommands?.delete(command) }
+  if (result.closeReceipt?.version !== 1 || result.closeReceipt.boundary !== 'child-and-stdio-closed') {
+    throw new Error('Native worktree child close receipt unavailable')
+  }
+  const ok = !result.cancelled && !result.timedOut && !result.signal && !result.spawnError && result.exitCode === 0
+  return { result, stdout, stderr, ok }
+}
+
 const FILTER = ['config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$']
 const same = (a: readonly string[], b: readonly string[]): boolean => JSON.stringify(a) === JSON.stringify(b)
 /** Legacy hook failure identity; completion stays with the original Promise. */
@@ -102,28 +130,7 @@ export function createNativeWorktreeHelperScope(options: {
             const configured = await execute(cwd, FILTER, { allowExitCodes: [0, 1] })
             if (configured.length) throw new Error('Native worktree custom filters unsupported')
           }
-          let stdout = '', stderr = ''
-          // Synchronous and asynchronous runner failures settle this invocation.
-          const command = Promise.resolve().then(() => options.runner.run(`native-worktree-${randomUUID()}`, {
-            executable: 'git', args: [...CONFIG, ...(args[0] === 'status' ? ['-c', 'diff.ignoreSubmodules=all'] : []), ...args], cwd,
-            inheritEnv: false,
-            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LANG: 'C.UTF-8',
-              GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', ...ENV,
-              // check-ignore accepts a pathname, and rejects literal pathspec mode.
-              GIT_LITERAL_PATHSPECS: checkIgnore ? '0' : ENV.GIT_LITERAL_PATHSPECS },
-            timeoutMs: processOptions.timeoutMs
-          }, chunk => {
-            if (chunk.stream === 'stdout') stdout += chunk.text
-            else stderr += chunk.text
-          }))
-          heldCommands.add(command)
-          let result: Awaited<typeof command>
-          try { result = await command }
-          finally { heldCommands.delete(command) }
-          if (result.closeReceipt?.version !== 1 || result.closeReceipt.boundary !== 'child-and-stdio-closed') {
-            throw new Error('Native worktree child close receipt unavailable')
-          }
-          const ok = !result.cancelled && !result.timedOut && !result.signal && !result.spawnError && result.exitCode === 0
+          const { result, stdout, stderr, ok } = await worktreeCommand(options.runner, cwd, args, processOptions.timeoutMs, heldCommands)
           if (remove && ok) removed = true
           if (add && ok) createdCwd = args[4]
           if (rename && ok) renameClosed = true

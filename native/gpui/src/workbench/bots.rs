@@ -8,7 +8,8 @@ use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, 
 use serde_json::{Value, json};
 
 #[derive(Clone)]
-pub(crate) struct BotOpen { pub target: ConversationTarget, pub name: String }
+pub(crate) struct BotOpen { pub id: String, pub target: ConversationTarget, pub name: String }
+pub(crate) struct ShowBotPage;
 #[derive(Clone, Copy, PartialEq)]
 enum Page { List, Profile, Memories, Fact }
 enum Field { Line(Entity<InputState>), Body(Entity<TextareaState>) }
@@ -20,7 +21,7 @@ pub(crate) struct BotPanel {
     palette: NativePalette,
     scroll: ScrollHandle,
     page: Page,
-    bots: Vec<Value>,
+    bots: Rc<[Value]>,
     models: Rc<[PickerChoice<Value>]>,
     explicit_models: Rc<[PickerChoice<Value>]>,
     embeddings: Vec<Value>,
@@ -40,6 +41,7 @@ pub(crate) struct BotPanel {
 }
 impl EventEmitter<BusinessRequest> for BotPanel {}
 impl EventEmitter<BotOpen> for BotPanel {}
+impl EventEmitter<ShowBotPage> for BotPanel {}
 
 fn label(v: &Value) -> &str { v.as_str().unwrap_or_default() }
 fn model_name(v: &Value) -> String { format!("{} / {}", label(&v["provider"]), label(&v["id"])) }
@@ -48,7 +50,7 @@ fn rows(v: &Value) -> &[Value] { v.as_array().map(Vec::as_slice).unwrap_or_defau
 impl BotPanel {
     pub fn new(tickets: Rc<Cell<u64>>, memory: bool) -> Self {
         Self { wire: BusinessPanelState::new("bots", tickets), memory, enabled: true, palette: NativePalette::default(),
-            scroll: ScrollHandle::new(), page: Page::List, bots: vec![], models: Rc::from([]), explicit_models: Rc::from([]), embeddings: vec![], plugins: vec![], projects: vec![],
+            scroll: ScrollHandle::new(), page: Page::List, bots: Rc::from([]), models: Rc::from([]), explicit_models: Rc::from([]), embeddings: vec![], plugins: vec![], projects: vec![],
             saved_projects: Value::Null, template: Value::Null, selected: Value::Null, form: Value::Null, facts: Value::Null, fields: Default::default(),
             picker: Default::default(), focus: Default::default(), error: None, debug: false, refresh: false }
     }
@@ -93,6 +95,21 @@ impl BotPanel {
         self.error = None;
         self.scroll.set_offset(Default::default());
     }
+    pub(crate) fn chat_name(&self, id: &str) -> Option<&str> {
+        if self.page != Page::List { return None; }
+        self.bots.iter().find(|bot| bot["botId"] == id && bot["status"] == "active").map(|bot| label(&bot["name"]))
+    }
+    pub(crate) fn configure(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.ready() { self.send("read", json!({"botId":id}), cx); }
+    }
+    pub(crate) fn open_failed(&mut self, message: &str, cx: &mut Context<Self>) {
+        self.error = Some(message.into());
+        cx.notify();
+    }
+    fn edit_profile(&mut self, form: Value, cx: &mut Context<Self>) {
+        self.show(Page::Profile, form);
+        cx.emit(ShowBotPage);
+    }
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.wire.can_dispatch(request) }
     pub fn owner_closed(&mut self, epoch: u64, cx: &mut Context<Self>) { self.wire.owner_closed(epoch); cx.notify(); }
     pub fn rejected(&mut self, ticket: u64, cx: &mut Context<Self>) {
@@ -116,9 +133,13 @@ impl BotPanel {
             self.error = Some(data["error"].as_str().unwrap_or("智能体操作失败").to_owned());
         } else {
             match reply.operation.as_str() {
-                "open" => cx.emit(BotOpen { name: label(&data["name"]).into(), target: ConversationTarget {
-                    cwd: label(&data["cwd"]).into(), session_id: data["sessionId"].as_str().map(str::to_owned),
-                    session_path: data["sessionPath"].as_str().map(str::to_owned) } }),
+                "open" => {
+                    self.show(Page::List, Value::Null);
+                    cx.emit(BotOpen { id: label(&self.selected["botId"]).into(), name: label(&data["name"]).into(),
+                        target: ConversationTarget { cwd: label(&data["cwd"]).into(),
+                            session_id: data["sessionId"].as_str().map(str::to_owned),
+                            session_path: data["sessionPath"].as_str().map(str::to_owned) } });
+                }
                 "projects" => {
                     self.projects = rows(&data["items"]).to_vec();
                     if self.projects.is_empty() { self.error = Some("暂无已登记项目。".into()); }
@@ -138,20 +159,22 @@ impl BotPanel {
                     self.set_models(models);
                     if self.embeddings.is_empty() && rows(&data["models"]).is_empty() { self.error = Some("未发现已加载的聊天模型或支持的嵌入模型。".into()); }
                 }
-                "read" => self.show(Page::Profile, data["bot"].take()),
+                "read" => self.edit_profile(data["bot"].take(), cx),
                 "memory" | "update" | "remember" | "forget" => {
                     self.facts = data;
                     self.show(Page::Memories, Value::Null);
                 }
                 "detail" => self.show(Page::Fact, data["item"].take()),
                 _ => {
-                    self.bots = rows(&data["items"]).to_vec();
+                    self.bots = rows(&data["items"]).into();
                     if reply.operation == "list" {
                         self.template = data["draft"].take();
                         self.set_models(rows(&data["models"]).iter()
                             .map(|v| PickerChoice { label: model_name(v), value: v.clone() }).collect());
                     }
-                    self.show(Page::List, Value::Null);
+                    if reply.operation != "list" || self.page != Page::Profile {
+                        self.show(Page::List, Value::Null);
+                    }
                 }
             }
         }
@@ -226,28 +249,24 @@ impl BotPanel {
         style::settings_row(title, "", self.palette).child(trigger)
     }
     fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut actions = style::actions().child(self.action("bots-refresh", "刷新", window, cx, |p,cx| { p.refresh = true; p.refresh_pending(cx); }));
-        if !self.memory && self.template.is_object() {
-            actions = actions.child(self.action("bots-create", "新建智能体", window, cx, |p,_| p.show(Page::Profile, p.template.clone())));
-        }
-        let mut body = style::settings_page(self.palette).child(actions);
-        for (i, bot) in self.bots.iter().enumerate() {
-            let archived = bot["status"] == "archived";
-            let mode = match label(&bot["mode"]) { "cognition" => "心智", "direct" => "普通", _ => "" };
-            let mut row = style::actions();
-            if self.memory {
-                row = row.child(self.action(("bank",i), "查看记忆", window, cx, move |p,cx| {
-                    p.selected = p.bots[i].clone(); p.debug = false; p.facts = Value::Null; p.read_page(0,cx);
-                }));
-            } else {
-                for (op, title) in [("open", "对话"), ("read", "配置"), ("copy", "复制"), ("archive", if archived { "恢复" } else { "归档" })] {
-                    if archived && op == "open" { continue; }
-                    let id = bot["botId"].clone();
-                    row = row.child(self.action((op,i), title, window, cx, move |p,cx| p.send(op, json!({"botId":id,"archived":!archived}), cx)));
-                }
+        if !self.memory {
+            let mut body = div().size_full().flex().items_center().justify_center();
+            if self.template.is_object() {
+                let hint = if self.bots.iter().any(|b| b["status"] == "active") { "从左侧选择智能体，继续对话" }
+                    else { "新建智能体，开始第一段对话" };
+                body = body.child(style::settings_hint(hint, self.palette));
             }
-            let detail = if archived { format!("{mode} · 已归档") } else { mode.to_owned() };
-            body = body.child(style::settings_card(label(&bot["name"]), &detail, self.palette, cx).child(row));
+            return body;
+        }
+        let mut body = style::settings_page(self.palette).child(style::actions()
+            .child(self.action("banks-refresh", "刷新", window, cx, |p,cx| p.send("banks", json!({}), cx))));
+        for bot in self.bots.iter() {
+            let selected = bot.clone();
+            let action = self.action(format!("bank-{}", label(&bot["botId"])), "查看记忆", window, cx, move |p,cx| {
+                p.selected = selected.clone(); p.debug = false; p.facts = Value::Null; p.read_page(0,cx);
+            });
+            body = body.child(style::settings_card(label(&bot["name"]), &mode_label(bot), self.palette, cx)
+                .child(style::actions().child(action)));
         }
         body
     }
@@ -325,14 +344,19 @@ impl BotPanel {
 
 #[path = "bots/profile.rs"]
 mod profile;
+#[path = "bots/sidebar.rs"]
+mod sidebar;
+use sidebar::mode_label;
+pub(crate) use sidebar::bot_card;
 impl Render for BotPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = match self.page {
             Page::List => self.list(window,cx), Page::Profile => self.profile(window,cx),
             Page::Memories => self.memories(window,cx), Page::Fact => self.fact_form(window,cx),
         };
+        if self.page == Page::List && !self.memory { return body.into_any_element(); }
         if let Some(error) = &self.error { body = body.child(error.clone()); }
         div().id(if self.memory { "bot-memory-scroll" } else { "bot-profiles-scroll" }).size_full().flex().flex_col()
-            .overflow_y_scroll().track_scroll(&self.scroll).child(style::scroll_body(px(0.), body))
+            .overflow_y_scroll().track_scroll(&self.scroll).child(style::scroll_body(px(0.), body)).into_any_element()
     }
 }

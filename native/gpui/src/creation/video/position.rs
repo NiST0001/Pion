@@ -22,7 +22,6 @@ struct Position {
     page: ScrollHandle,
     clips: Value,
     range: Value,
-    analysis: Value,
 }
 
 impl VideoState {
@@ -52,7 +51,6 @@ impl VideoState {
         // Keep explicit empty selections and the source revision for clip_actions' normal rebind.
         swap(&mut slot.clips, &mut form["videoClips"]);
         swap(&mut slot.range, &mut form["videoRange"]);
-        swap(&mut slot.analysis, &mut form["analysisOpen"]);
         if self.project != project { self.originals.clear(); }
         if !previous.is_empty() {
             let owner = self.positions.entry(take(&mut self.project)).or_default();

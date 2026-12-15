@@ -1,43 +1,29 @@
-//! Persistent metadata organizer. It emits business intents only; parent retains
-//! SessionView/composer entities, selection, SDK history and service lifetimes.
+//! Archive, per-session actions and the /clone drawer share one request owner.
 use std::{cell::Cell, collections::{BTreeMap, BTreeSet}, rc::Rc, time::{SystemTime, UNIX_EPOCH}};
 use gpui::{div, prelude::*, px, rgb, Context, Entity, EntityInputHandler, EventEmitter, Focusable, Window};
-use gpui_base::{Button, input::{InputBase, InputEvent, InputState, Textarea, TextareaState}};
+use gpui_base::input::{InputEvent, InputState};
 use pion_native_dev::p4_models::panel_style;
 use serde_json::{json, Value};
 use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, BusinessReply, BusinessRequest, BusinessScope, PanelReadQueue}, conversation_state::ConversationTarget, theme::NativePalette};
 
-const CARD_RADIUS: f32 = 12.;
-fn button(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, palette: NativePalette) -> Button {
-    let c = palette.colors();
-    let label = label.into();
-    Button::new(id).accessibility_label(label.clone()).h(px(30.)).px_2().rounded(px(8.))
-        .border_0().when(palette == NativePalette::Contrast, |b| b.border_1().border_color(rgb(c.border)))
-        .when(palette == NativePalette::Contrast, |b| b.bg(rgb(c.panel))).text_color(rgb(c.text))
-        .focus_visible(move |style| style.border_1().border_color(rgb(c.accent)).underline()).child(label)
-}
-
+#[path = "sessions/action.rs"]
+mod action;
+pub(crate) use action::ActionFinished;
 #[path = "sessions/archive.rs"]
 mod archive;
 #[path = "sessions/archive_browser.rs"]
 mod archive_browser;
-#[path = "sessions/tree.rs"]
-mod tree;
-use tree::Member;
-#[path = "../session_drag.rs"]
-pub(crate) mod session_drag;
+
 #[path = "../session_takeover.rs"]
 pub mod takeover;
-use session_drag::{DragState, Landing, SessionDrag};
 
-use crate::{controls::primary_activation, sidebar::organizer::{OrganizerFolder, OrganizerLayout, OrganizerPlacement, RowOrganizerAction, RowOrganizerIntent}};
+use crate::{controls::primary_activation, sidebar::organizer::{FolderTarget, OrganizerFolder, OrganizerLayout, OrganizerPlacement, RowOrganizerAction}};
 
 use crate::agent_wire::SAFE_INTEGER as SAFE;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Item { Folder(String), Session(String) }
 impl Item {
     fn wire(&self) -> Value { match self { Self::Folder(id) => json!({"kind":"folder","id":id}), Self::Session(path) => json!({"kind":"session","path":path}) } }
-    fn key(&self) -> String { self.wire().to_string() }
 
     pub(crate) fn reorder(cwd: &str, parent: Option<&str>, items: &[Item]) -> Value {
         let mut change = json!({"type":"reorderItems","cwd":cwd,"items":items.iter().map(Item::wire).collect::<Vec<_>>()});
@@ -46,17 +32,16 @@ impl Item {
     }
 }
 struct Folder { id: String, name: String, parent: Option<String>, collapsed: bool, order: Option<u64> }
-struct Session { path: String, title: String, folder: Option<String>, archive_folder: Option<String>, archived: bool, order: Option<u64>, identity: Option<String>, temporary: bool, deleting: bool, discovered: bool }
+struct Session { path: String, title: String, folder: Option<String>, archive_folder: Option<String>, archived: bool, identity: Option<String>, temporary: bool, deleting: bool, discovered: bool }
 impl Session {
     fn restore_change(&self, cwd: &str) -> Value {
         json!({"type":"setSession","cwd":cwd,"path":self.path,"archived":false})
     }
 }
 struct Snapshot {
-    cwd: String, revision: u64, folders: Vec<Folder>, sessions: Vec<Session>,
-    mutations: BTreeSet<String>, destinations: Vec<(String, String)>, members: Rc<Value>,
+    cwd: String, revision: u64, sessions: Vec<Session>, by_path: BTreeMap<String, usize>,
+    mutations: BTreeSet<String>, destinations: Vec<(String, String)>,
     organizer: OrganizerProjection,
-    tree: std::cell::OnceCell<tree::Tree>,
     archive_folders: BTreeMap<String, Folder>,
     archive: std::cell::RefCell<Option<archive_browser::Rows>>,
 }
@@ -70,6 +55,20 @@ fn optional_order(value: &Value) -> Option<Option<u64>> {
 fn optional_bool(value: &Value, key: &str) -> Option<bool> {
     if value.get(key).is_none() { Some(false) } else { value[key].as_bool() }
 }
+pub(crate) fn create_folder(cwd: &str, name: &str, parent: Option<&str>, archive: bool) -> Option<Value> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    let mut change = json!({"type":"createFolder","cwd":cwd,"id":format!("native-folder-{}", now.as_nanos()),"name":name});
+    if let Some(id) = parent { change["parentId"] = json!(id); }
+    if archive { change["archiveOnly"] = json!(true); }
+    Some(change)
+}
+
+pub(crate) fn move_folder(id: &str, parent: Option<&str>) -> Value {
+    let mut change = json!({"type":"moveFolder","id":id});
+    if let Some(parent) = parent { change["parentId"] = json!(parent); }
+    change
+}
+
 impl Snapshot {
     #[cfg(test)]
     fn parse(value: &Value, cwd: &str) -> Option<Self> { Self::parse_for_owner(value, cwd, 0) }
@@ -118,14 +117,14 @@ impl Snapshot {
             optional_bool(p, "archived")?; optional_order(p)?;
             if p.get("title").is_some() && !p["title"].is_string() { return None; }
         }
-        let mut paths = BTreeSet::new(); let mut sessions = Vec::new();
+        let mut by_path = BTreeMap::new(); let mut sessions = Vec::new();
         let absent = Value::Null;
         for s in value["sessions"].as_array()? {
             let path = text(&s["path"])?;
-            if s["cwd"].as_str()? != cwd || !paths.insert(path.clone()) { return None; }
+            if s["cwd"].as_str()? != cwd || by_path.insert(path.clone(), sessions.len()).is_some() { return None; }
             let p = placements.get(&path).copied().unwrap_or(&absent);
             let title = p["title"].as_str().or_else(|| s["title"].as_str()).unwrap_or(&path).to_owned();
-            sessions.push(Session { path, title, folder: optional_text(p, "folderId")?, archive_folder: optional_text(p, "archiveFolderId")?, archived: optional_bool(p, "archived")?, order: optional_order(p)?,
+            sessions.push(Session { path, title, folder: optional_text(p, "folderId")?, archive_folder: optional_text(p, "archiveFolderId")?, archived: optional_bool(p, "archived")?,
                 identity: optional_text(s, "id")?.or(optional_text(s, "sessionId")?), temporary: optional_bool(s, "temporary")?, deleting: optional_bool(s, "deleting")?, discovered: true });
         }
         let mut organizer = OrganizerProjection { epoch, cwd: cwd.into(), revision, archived_paths: BTreeSet::new(),
@@ -136,9 +135,10 @@ impl Snapshot {
             organizer.layout.placements.insert(path.clone(), OrganizerPlacement {
                 folder: optional_text(p, "folderId")?, order: optional_order(p)?,
             });
-            if !paths.contains(&path) && p["archived"] == true {
+            if !by_path.contains_key(&path) && p["archived"] == true {
+                by_path.insert(path.clone(), sessions.len());
                 sessions.push(Session { title: p["title"].as_str().unwrap_or(&path).to_owned(), path,
-                    folder: optional_text(p, "folderId")?, archive_folder: optional_text(p, "archiveFolderId")?, archived: true, order: optional_order(p)?,
+                    folder: optional_text(p, "folderId")?, archive_folder: optional_text(p, "archiveFolderId")?, archived: true,
                     identity: None, temporary: false, deleting: false, discovered: false });
             }
         }
@@ -151,36 +151,29 @@ impl Snapshot {
                 destinations.push((path, title));
             }
         }
-        let mut snapshot = Self { cwd: cwd.into(), revision, folders, sessions, mutations, destinations, members: Rc::new(Value::Null),
-            organizer, tree: Default::default(), archive_folders, archive: Default::default() };
-        snapshot.members = Rc::new(snapshot.build_members());
-        Some(snapshot)
+        Some(Self { cwd: cwd.into(), revision, sessions, by_path, mutations, destinations,
+            organizer, archive_folders, archive: Default::default() })
     }
 
-    fn create_folder(&self, name: &str, parent: Option<&str>, archive: bool) -> Option<Value> {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-        let mut change = json!({"type":"createFolder","cwd":self.cwd,"id":format!("native-folder-{}", now.as_nanos()),"name":name});
-        if let Some(id) = parent { change["parentId"] = json!(id); }
-        if archive { change["archiveOnly"] = json!(true); }
-        Some(change)
-    }
 
-    fn selectable(&self, item: &Item) -> Option<(Option<String>, bool)> {
-        match item {
-            Item::Folder(id) => self.folder(id).map(|_| (None, true)),
-            Item::Session(path) => self.session(path)
-                .map(|row| (row.identity.clone(), row.discovered)),
-        }
+    fn session(&self, path: &str) -> Option<&Session> { self.sessions.get(*self.by_path.get(path)?) }
+
+    fn source(&self, target: &ConversationTarget) -> Option<&Session> {
+        let row = self.session(target.session_path.as_deref()?)?;
+        (self.cwd == target.cwd && row.identity.is_some() && row.identity == target.session_id
+            && row.discovered && !row.temporary && !row.deleting).then_some(row)
     }
-    fn clone_source(&self, target: &ConversationTarget) -> bool {
-        self.cwd == target.cwd && self.mutations.contains("copy")
-            && target.session_path.as_ref().is_some_and(|path| self.active_source(Some(&Item::Session(path.clone())), target))
+    fn supports_source(&self, operation: &str, target: &ConversationTarget) -> bool {
+        self.mutations.contains(operation) && self.source(target).is_some()
     }
-    fn active_source(&self, item: Option<&Item>, target: &ConversationTarget) -> bool {
-        let Some(Item::Session(path)) = item else { return false; };
-        target.session_path.as_ref() == Some(path) && self.session(path).is_some_and(|row|
-            row.identity.is_some() && row.identity == target.session_id && row.discovered && !row.temporary && !row.deleting)
-    }
+    fn clone_source(&self, target: &ConversationTarget) -> bool { self.supports_source("copy", target) }
+}
+
+/// Offer registered destinations only for the selected saved session.
+pub(crate) fn migration_destinations(value: &Value, scope: &BusinessScope) -> Option<Vec<(String, String)>> {
+    let target = scope.target.as_ref()?;
+    let snapshot = Snapshot::parse_for_owner(value, &target.cwd, scope.epoch)?;
+    snapshot.supports_source("migrate", target).then_some(snapshot.destinations)
 }
 
 /// Explicit ordinary navigation, not a source-mutation or takeover receipt.
@@ -196,7 +189,7 @@ pub struct OrganizerProjection {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Confirmation { scope: BusinessScope, revision: u64, change: Value, operation: &'static str }
+struct Confirmation { scope: BusinessScope, revision: u64, change: Value }
 
 impl OrganizerProjection {
     pub(crate) fn from_sidebar_reply(value: &Value, cwd: &str, epoch: u64) -> Option<Self> {
@@ -310,29 +303,21 @@ pub(crate) struct RewindAction {
 pub(crate) enum RewindClick { Status, Confirm(u64), Cancel(u64) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RewindDisplay { Pending(&'static str), Notice(&'static str), Confirm(u64) }
-
-enum OrganizerOpen {
-    Row(RowOrganizerIntent),
-    Migrate(String),
-}
+pub(crate) enum RewindDisplay { Pending, Notice(&'static str), Confirm(u64) }
 
 pub struct RustSessionsPanel {
     state: BusinessPanelState, palette: NativePalette,
-    snapshots: BTreeMap<(u64, String), Rc<Snapshot>>, input: Entity<TextareaState>,
+    snapshots: BTreeMap<(u64, String), Rc<Snapshot>>, input: Option<Entity<InputState>>,
     pub(crate) scroll: gpui::ScrollHandle,
     browser: archive_browser::Browser, archive_name: Entity<InputState>,
     archive_query: Entity<InputState>, archive_search: String, _archive_subscription: gpui::Subscription,
-    writable: bool, source_scope: Option<BusinessScope>, result: Option<SessionOperationReceipt>, result_scope: Option<BusinessScope>,
-    open_pending: bool,
+    writable: bool, action: Option<RowOrganizerAction>, result: Option<SessionOperationReceipt>, open_pending: bool,
     slash_clone: Option<SlashClone>, clone_flight: Option<u64>,
     rewind: Option<RewindDisplay>,
-    selected: Option<Item>, destination: Option<String>, migration_destination: Option<String>, confirmation: Option<Confirmation>,
+    confirmation: Option<Confirmation>,
     show_archived: bool, notice: Option<String>, reads: PanelReadQueue, pending: Option<BusinessRequest>,
     fork_points: Option<ForkPoints>, selected_entry: Option<String>,
-    drag: DragState,
-    organizer_selection: Option<ConversationTarget>,
-    organizer_row: Option<(u64, OrganizerOpen)>,
+    move_target: Option<FolderTarget>,
 }
 impl EventEmitter<BusinessRequest> for RustSessionsPanel {}
 impl EventEmitter<SessionOperationReceipt> for RustSessionsPanel {}
@@ -342,7 +327,7 @@ impl EventEmitter<RewindAction> for RustSessionsPanel {}
 impl RustSessionsPanel {
     pub fn can_dispatch(&self, request: &BusinessRequest) -> bool { self.state.can_dispatch(request) }
     pub fn new(tickets: Rc<Cell<u64>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| TextareaState::new(window, cx).placeholder("新文件夹或所选项的新名称").auto_grow(1, 2));
+
         let archive_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索已归档会话的名称或路径"));
         let subscription = cx.subscribe(&archive_query, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -352,27 +337,26 @@ impl RustSessionsPanel {
                 cx.notify();
             }
         });
-        Self { state: BusinessPanelState::new("sessions", tickets), palette: NativePalette::default(), snapshots: BTreeMap::new(), input,
+        Self { state: BusinessPanelState::new("sessions", tickets), palette: NativePalette::default(), snapshots: BTreeMap::new(), input: None,
             scroll: gpui::ScrollHandle::new(), browser: Default::default(), archive_name: cx.new(|cx| InputState::new(window, cx).placeholder("文件夹名称")),
             archive_query, archive_search: String::new(), _archive_subscription: subscription,
-            writable: false, source_scope: None, result: None, result_scope: None, open_pending: false, slash_clone: None, clone_flight: None, rewind: None,
-            selected: None, destination: None, migration_destination: None, confirmation: None, show_archived: false, notice: None,
+            writable: false, action: None, result: None, open_pending: false, slash_clone: None, clone_flight: None, rewind: None,
+            confirmation: None, show_archived: false, notice: None,
             reads: PanelReadQueue::new(), pending: None,
-            fork_points: None, selected_entry: None, drag: DragState::default(), organizer_selection: None, organizer_row: None }
+            fork_points: None, selected_entry: None, move_target: None }
     }
     pub fn set_scope(&mut self, scope: BusinessScope, cx: &mut Context<Self>) {
         let old = self.state.scope();
         if old != &scope {
             self.reads.retire();
-            if !scope.active { self.show_archived = false; }
-            let same_tree = old.epoch == scope.epoch && old.target.as_ref().map(|t| &t.cwd) == scope.target.as_ref().map(|t| &t.cwd);
-            if !same_tree { self.selected = None; self.destination = None; self.writable = false; self.browser = Default::default(); }
-            self.organizer_selection = None;
-            self.organizer_row = None;
-            self.slash_clone = None;
-            self.rewind = None;
-            self.drag.retire(); self.migration_destination = None; self.confirmation = None; self.notice = None;
-            self.fork_points = None; self.selected_entry = None; self.result_scope = None; self.source_scope = None; self.open_pending = false;
+            self.show_archived = false;
+            if old.epoch != scope.epoch || old.target.as_ref().map(|t| &t.cwd) != scope.target.as_ref().map(|t| &t.cwd) {
+                self.browser = Default::default();
+            }
+            self.action = None; self.writable = false; self.input = None; self.move_target = None;
+            self.slash_clone = None; self.rewind = None;
+            self.confirmation = None; self.notice = None;
+            self.fork_points = None; self.selected_entry = None; self.result = None; self.open_pending = false;
         }
         self.state.set_scope(scope); cx.notify();
     }
@@ -381,105 +365,18 @@ impl RustSessionsPanel {
         let target = self.state.scope().target.as_ref()?;
         self.snapshots.get(&(self.state.scope().epoch, target.cwd.clone()))
     }
-    pub fn refresh(&mut self, cx: &mut Context<Self>) { self.command_snapshot(cx); }
-    /// Explicit sidebar routes may use these on the same resident entity.
     pub fn open_archive(&mut self, cx: &mut Context<Self>) {
         self.show_archived = true;
         self.browser.reset_action();
         self.confirmation = None;
-        self.organizer_selection = None;
-        self.organizer_row = None;
+        self.action = None;
         self.refresh(cx);
-        cx.notify();
-    }
-    pub fn focus_folder_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_archived = false;
-        self.destination = None;
-        self.confirmation = None;
-        self.organizer_selection = None;
-        if self.current().is_none() && !self.state.busy() { self.refresh(cx); }
-        self.input.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
     pub(crate) fn organizer_projection(&self, epoch: u64, cwd: &str) -> Option<&OrganizerProjection> {
         self.snapshots.get(&(epoch, cwd.to_owned())).map(|snapshot| &snapshot.organizer)
     }
-    pub(crate) fn select_organizer_session(&mut self, path: &str, cx: &mut Context<Self>) {
-        let scope = self.state.scope();
-        let Some(target) = scope.target.as_ref().filter(|target| scope.active
-            && target.session_path.as_deref() == Some(path) && target.session_id.is_some()).cloned() else { return; };
-        self.show_archived = false;
-        self.confirmation = None;
-        self.organizer_selection = None;
-        if !self.select_organizer_target(&target) {
-            self.selected = None;
-            self.organizer_selection = Some(target);
-            if !self.state.busy() { self.refresh(cx); }
-        }
-        cx.notify();
-    }
-    pub(crate) fn open_row_organizer(&mut self, intent: &RowOrganizerIntent, window: &mut Window, cx: &mut Context<Self>) {
-        if !row_organizer_scope(intent, self.state.scope()) { return; }
-        self.show_archived = false;
-        self.confirmation = None;
-        self.organizer_selection = None;
-        if let Some(ticket) = self.command_snapshot(cx) {
-            self.selected = None;
-            self.destination = None;
-            self.organizer_row = Some((ticket, OrganizerOpen::Row(intent.clone())));
-            if intent.action == RowOrganizerAction::Rename { self.input.focus_handle(cx).focus(window, cx); }
-        }
-    }
 
-    pub(crate) fn prepare_migration(&mut self, destination: String, cx: &mut Context<Self>) {
-        self.show_archived = false;
-        self.organizer_selection = None;
-        if let Some(ticket) = self.command_snapshot(cx) {
-            self.organizer_row = Some((ticket, OrganizerOpen::Migrate(destination)));
-        } else {
-            self.notice = Some("会话整理正在使用中，请稍后重新选择项目。".into());
-        }
-    }
-
-    fn apply_row_organizer(&mut self, intent: RowOrganizerIntent, cx: &mut Context<Self>) {
-        if !row_organizer_scope(&intent, self.state.scope()) || !self.select_organizer_target(&intent.target) {
-            self.notice = Some("目标会话已变化；请从侧栏重新打开菜单。".into());
-            return;
-        }
-        let Some(snapshot) = self.current() else { return; };
-        let Some(row) = intent.target.session_path.as_deref().and_then(|path| snapshot.session(path)) else { return; };
-        use RowOrganizerAction::*;
-        if row.archived {
-            self.notice = Some("目标会话已归档；原设置已保留。".into());
-            return;
-        }
-        let operation = match intent.action {
-            Move => return, // Existing explicit root/folder destination controls.
-            Rename => "rename",
-            Copy => "copy",
-            Fork => "fork",
-            Delete => "delete",
-        };
-        if !snapshot.mutations.contains(operation) {
-            self.notice = Some("当前会话的源操作暂不可用；原会话与草稿保留。".into());
-            return;
-        }
-        match intent.action {
-            Copy | Delete => self.source_confirm(operation, None, cx),
-            Fork => self.source_request("forkPoints", json!({}), cx),
-            Rename | Move => {},
-        }
-    }
-
-    fn select_organizer_target(&mut self, target: &ConversationTarget) -> bool {
-        let Some(path) = target.session_path.as_ref() else { return false; };
-        if !self.current().is_some_and(|snapshot| snapshot.sessions.iter().any(|row|
-            &row.path == path && row.identity == target.session_id && row.discovered && !row.temporary && !row.deleting)) {
-            return false;
-        }
-        self.selected = Some(Item::Session(path.clone()));
-        true
-    }
     pub fn owns_explicit_open(&self, event: &SessionOperationReceipt) -> bool {
         self.open_pending && event.is_open_result() && event.take_candidate(self.state.scope()).is_some()
             && self.result.as_ref().is_some_and(|result| result.payload == event.payload)
@@ -498,7 +395,6 @@ impl RustSessionsPanel {
         }
         if self.owns_explicit_open(event) {
             self.open_pending = false;
-            self.result_scope = Some(self.state.scope().clone());
             self.notice = Some("新会话已保留。请先处理当前输入，再点击打开。".into()); cx.notify();
         }
     }
@@ -506,63 +402,22 @@ impl RustSessionsPanel {
         if self.rewind != display { self.rewind = display; cx.notify(); }
     }
 
-    fn rewind_controls(&self, target: &ConversationTarget, cx: &mut Context<Self>) -> impl IntoElement {
-        let scope = self.state.scope().clone();
-        let mut section = div().flex().flex_col().gap_1()
-            .child(format!("当前打开的会话 · {}", target.session_path.as_deref().unwrap_or_default()));
-        if let Some(RewindDisplay::Confirm(token)) = self.rewind {
-            let cancel_scope = scope.clone();
-            let yes = button("sessions-rewind-recover", "确认取回草稿", self.palette).disabled(self.state.busy())
-                .on_click(cx.listener(move |this, click, _, cx| {
-                    if primary_activation(click) && !this.state.busy() && this.state.scope() == &scope
-                        && this.rewind == Some(RewindDisplay::Confirm(token)) {
-                        this.set_rewind_display(None, cx);
-                        cx.emit(RewindAction { scope: scope.clone(), action: RewindClick::Confirm(token) });
-                    }
-                }));
-            let no = button("sessions-rewind-cancel", "取消", self.palette).on_click(cx.listener(move |this, click, _, cx| {
-                if primary_activation(click) && this.state.scope() == &cancel_scope
-                    && this.rewind == Some(RewindDisplay::Confirm(token)) {
-                    this.set_rewind_display(None, cx);
-                    cx.emit(RewindAction { scope: cancel_scope.clone(), action: RewindClick::Cancel(token) });
-                }
-            }));
-            section = section.child(confirmation_controls(
-                "撤销的历史结果仍未知。只将保留的文字和图片取回原会话的空草稿，历史记录保持原状。".into(), yes, no, true));
-        } else {
-            let pending = matches!(self.rewind, Some(RewindDisplay::Pending(_)));
-            section = section.child(button("sessions-rewind-status", "查看当前会话的撤销状态", self.palette)
-                .disabled(pending || self.state.busy()).on_click(cx.listener(move |this, click, _, cx| {
-                    if primary_activation(click) && !this.state.busy() && this.state.scope() == &scope
-                        && !matches!(this.rewind, Some(RewindDisplay::Pending(_) | RewindDisplay::Confirm(_))) {
-                        cx.emit(RewindAction { scope: scope.clone(), action: RewindClick::Status });
-                    }
-                })));
-            if let Some(RewindDisplay::Notice(text)) = self.rewind { section = section.child(text); }
-        }
-        section
-    }
-
-    pub fn command_snapshot(&mut self, cx: &mut Context<Self>) -> Option<u64> {
-        // Row commands need their own immediate ticket. Archive navigation can
-        // wait behind any submitted operation, keeping only the latest visit.
-        if !self.state.scope().active || (self.state.busy() && !self.show_archived) {
-            cx.notify(); return None;
-        }
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        // A new dialog or archive visit can follow a retired request on the same lane.
+        if !self.state.scope().active { return; }
         self.reads.restart([("snapshot", json!({}))]);
-        self.pump_reads(cx)
+        self.pump_reads(cx);
     }
-    fn pump_reads(&mut self, cx: &mut Context<Self>) -> Option<u64> {
-        let request = self.reads.next(&mut self.state)?;
+    fn pump_reads(&mut self, cx: &mut Context<Self>) {
+        let Some(request) = self.reads.next(&mut self.state) else { return; };
         // Keep the previous projection visible; only a verified snapshot re-arms writes.
-        self.writable = false; self.source_scope = None;
-        Some(self.submit(request, cx))
+        self.writable = false;
+        self.submit(request, cx);
     }
-    fn submit(&mut self, request: BusinessRequest, cx: &mut Context<Self>) -> u64 {
-        let ticket = request.ticket;
+    fn submit(&mut self, request: BusinessRequest, cx: &mut Context<Self>) {
         self.pending = Some(request.clone());
-        self.drag.retire(); self.confirmation = None;
-        cx.emit(request); cx.notify(); ticket
+        self.confirmation = None;
+        cx.emit(request); cx.notify();
     }
     pub(crate) fn clone_present(&self) -> bool {
         self.slash_clone.as_ref().is_some_and(|clone| &clone.scope == self.state.scope())
@@ -654,7 +509,6 @@ impl RustSessionsPanel {
         cx.notify();
     }
     fn receive_organizer(&mut self, request: BusinessRequest, reply: BusinessReply, response: &Response, cx: &mut Context<Self>) {
-        let row = self.organizer_row.take().filter(|(ticket, _)| *ticket == response.ticket);
         if reply.operation == "snapshot" && !self.reads.settled() { return; }
         // Only the host owns mutation/FD isolation. A settled RPC error supplies
         // a diagnostic, not a receipt about what changed on disk.
@@ -663,7 +517,7 @@ impl RustSessionsPanel {
             if reply.operation == "forkPoints" { self.fork_points = None; self.selected_entry = None; }
             return;
         }
-        if ["copy", "fork", "rename", "delete", "migrate"].contains(&reply.operation.as_str()) {
+        if ["copy", "fork", "rename", "delete"].contains(&reply.operation.as_str()) {
             let Some(phase) = MutationPhase::read(&reply) else {
                 if reply.current { self.notice = Some(INVALID_MUTATION_RECEIPT.into()); }
                 return;
@@ -672,36 +526,32 @@ impl RustSessionsPanel {
                 && reply.payload["selectionEpoch"] == self.state.scope().epoch
                 && reply.payload["selectionIntent"] == self.state.scope().selection;
             let creates = matches!(reply.operation.as_str(), "copy" | "fork");
-            if current {
-                self.notice = Some(phase.notice(&reply.payload).unwrap_or(if creates {
-                    "创建请求已收口；以实际新会话标识确认结果。"
-                } else { "源会话变更已接受。" }).into());
-                if phase != MutationPhase::Rejected { self.fork_points = None; self.selected_entry = None; }
-            }
             let receipt = SessionOperationReceipt { payload: reply.payload, current };
-            if creates || reply.operation == "migrate" {
-                if receipt.created_target().is_some() {
-                    self.result = Some(receipt); self.open_pending = false;
-                    self.result_scope = current.then(|| self.state.scope().clone());
+            if current {
+                self.notice = phase.notice(&receipt.payload).map(str::to_owned);
+                if phase != MutationPhase::Rejected {
+                    self.fork_points = None; self.selected_entry = None; self.writable = false;
                 }
-            } else { cx.emit(receipt); }
+                if phase == MutationPhase::Accepted {
+                    if creates {
+                        if receipt.created_target().is_some() {
+                            self.result = Some(receipt); self.open_pending = false;
+                        } else { self.notice = Some(INVALID_MUTATION_RECEIPT.into()); }
+                    } else {
+                        cx.emit(ActionFinished(self.state.scope().clone()));
+                    }
+                }
+            }
             return;
         }
-        // A committed archive edit also advances the original tree's revision
-        // after navigation. Publish it without reopening or arming that editor.
+        // Publish committed metadata even when the originating dialog has closed.
         let Some(cwd) = request.params["target"]["cwd"].as_str() else { return; };
         let key = (response.connection_epoch, cwd.to_owned());
-        if !reply.current {
-            let change = &request.params["args"]["change"];
-            let archive_edit = change["archived"].is_boolean() || change.get("archiveFolderId").is_some()
-                || change["archiveOnly"] == true || change["id"].as_str().is_some_and(|id|
-                    self.snapshots.get(&key).is_some_and(|snapshot| snapshot.archive_folders.contains_key(id)));
-            if reply.error || reply.operation != "patch" || !archive_edit { return; }
-        }
+        if !reply.current && (reply.error || reply.operation != "patch") { return; }
         if reply.operation == "forkPoints" {
             self.fork_points = ForkPoints::parse(&reply.payload);
             self.selected_entry = None;
-            if self.fork_points.is_none() { self.notice = Some("真实 entry 读取失败；分叉与撤销保持停用。".into()); }
+            if self.fork_points.is_none() { self.notice = Some("分叉点读取失败，请重试。".into()); }
             else { self.notice = None; }
             return;
         }
@@ -713,35 +563,16 @@ impl RustSessionsPanel {
                     return;
                 }
                 self.browser.sync(&snapshot, self.snapshots.get(&key).map(Rc::as_ref));
-                self.drag.sync(self.state.scope(), &snapshot);
-                if self.selected.as_ref().is_some_and(|item| snapshot.selectable(item).is_none()
-                    || self.snapshots.get(&key).is_some_and(|old| old.selectable(item) != snapshot.selectable(item))) {
-                    self.selected = None; self.confirmation = None;
-                }
-                if self.destination.as_ref().is_some_and(|id| !snapshot.folders.iter().any(|row| &row.id == id)) { self.destination = None; }
                 self.snapshots.retain(|(epoch, _), _| *epoch == key.0);
                 if self.snapshots.len() >= 8 && !self.snapshots.contains_key(&key) { self.snapshots.pop_first(); }
                 self.snapshots.insert(key, Rc::new(snapshot)); self.notice = None; self.writable = true;
-                if let Some(target) = self.organizer_selection.take() {
-                    if !self.select_organizer_target(&target) { self.notice = Some("当前会话尚未出现在已核验列表中。".into()); }
-                }
-                self.source_scope = Some(self.state.scope().clone());
-                match row {
-                    Some((_, OrganizerOpen::Row(intent))) => self.apply_row_organizer(intent, cx),
-                    Some((_, OrganizerOpen::Migrate(destination))) => {
-                        if let Some(target) = self.state.scope().target.clone()
-                            && self.select_organizer_target(&target) {
-                            self.migration_destination = Some(destination);
-                            self.source_confirm("migrate", None, cx);
-                        }
-                        if self.confirmation.is_none() {
-                            self.notice = Some("当前会话或目标项目暂不可迁移，原会话保留。".into());
-                        }
-                    }
-                    None => {}
+                if self.action.is_some() {
+                    if reply.operation == "patch" {
+                        cx.emit(ActionFinished(self.state.scope().clone()));
+                    } else { self.prepare_action(cx); }
                 }
             },
-            _ if reply.current => self.notice = Some("整理回执无效；原列表保留。".into()),
+            _ if reply.current => self.notice = Some("会话操作回执无效；原列表保留。".into()),
             _ => {}
         }
     }
@@ -757,7 +588,6 @@ impl RustSessionsPanel {
             let Some(request) = self.pending.take_if(|r| r.ticket == ticket) else { return; };
             let current = self.state.can_dispatch(&request);
             self.state.rejected(ticket);
-            self.organizer_row = None;
             let planned = request.params["operation"] != "snapshot" || self.reads.settled();
             if current && planned { self.notice = Some("请求未提交；原列表保留。".into()); }
         }
@@ -780,360 +610,34 @@ impl RustSessionsPanel {
         if self.state.busy() || !self.state.scope().active || !self.writable { return; }
         let Some(snapshot) = self.current() else { return; };
         let revision = snapshot.revision;
-        if confirm { self.confirmation = Some(Confirmation { scope: self.state.scope().clone(), revision, change, operation: "patch" }); cx.notify(); return; }
+        if confirm { self.confirmation = Some(Confirmation { scope: self.state.scope().clone(), revision, change }); cx.notify(); return; }
         if let Some(request) = self.state.request("patch", json!({"expectedRevision":revision,"change":change})) {
             self.writable = false;
             self.submit(request, cx);
         }
     }
-    fn drop_item(&mut self, drag: &SessionDrag, landing: Landing, cx: &mut Context<Self>) {
-        if self.state.busy() || !self.state.scope().active || !self.writable { self.drag.clear(drag); cx.notify(); return; }
-        let Some(snapshot) = self.current().cloned() else { self.drag.clear(drag); return; };
-        let scope = self.state.scope().clone();
-        if let Some(change) = self.drag.consume(drag, &scope, &snapshot, &landing) { self.patch(change, false, cx); }
-        cx.notify();
-    }
-    fn source_request(&mut self, operation: &'static str, args: Value, cx: &mut Context<Self>) {
-        if !self.writable || self.source_scope.as_ref() != Some(self.state.scope()) { return; }
-        if let Some(request) = self.state.request(operation, args) {
-            self.submit(request, cx);
-        }
-    }
-    fn source_confirm(&mut self, operation: &'static str, name: Option<String>, cx: &mut Context<Self>) {
-        if operation == "revert" || self.state.busy() || !self.writable || self.source_scope.as_ref() != Some(self.state.scope()) { return; }
-        let Some(snapshot) = self.current() else { return; };
-        let scope = self.state.scope();
-        let Some(target) = scope.target.as_ref() else { return; };
-        // A metadata row click never changes root selection or supplies a target.
-        if !snapshot.mutations.contains(operation) || !snapshot.active_source(self.selected.as_ref(), target) { return; }
-        let mut args = json!({"selectionEpoch":scope.epoch,"selectionIntent":scope.selection,"confirmed":true});
-        if operation == "fork" {
-            let Some(id) = &self.selected_entry else { return; };
-            let Some(points) = &self.fork_points else { return; };
-            if !points.points.iter().any(|(entry, _)| entry == id) { return; }
-            args["entryId"] = json!(id);
-            args["expectedLeafId"] = json!(points.leaf);
-        }
-        if operation == "rename" { let Some(name) = name else { return; }; args["name"] = json!(name); }
-        if operation == "migrate" {
-            let Some(destination) = &self.migration_destination else { return; };
-            if !snapshot.destinations.iter().any(|(cwd, _)| cwd == destination) { return; }
-            args["destinationCwd"] = json!(destination);
-        }
-        self.confirmation = Some(Confirmation { scope: scope.clone(), revision: snapshot.revision, change: args, operation });
-        cx.notify();
-    }
-    fn name(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.update(cx, |state, cx| state.marked_text_range(window, cx).is_some()) { return; }
-        let name = self.input.read(cx).value().to_string();
-        if name.trim().is_empty() || name.contains('\0') { return; }
-        let Some(snapshot) = self.current() else { return; };
-        let change = if create {
-            let Some(change) = snapshot.create_folder(&name, self.destination.as_deref(), false) else { return; };
-            change
-        } else { match &self.selected {
-            Some(Item::Folder(id)) => json!({"type":"renameFolder","id":id,"name":name}),
-            Some(Item::Session(_)) => { self.source_confirm("rename", Some(name), cx); return; },
-            None => return,
-        } };
-        self.patch(change, false, cx);
-    }
-    fn move_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.current() else { return; };
-        let Some(item) = self.selected.as_ref() else { return; };
-        if let Some(change) = snapshot.drop_change(item, &Landing::Into(self.destination.clone())) {
-            self.patch(change, true, cx);
-        }
-    }
-    fn reorder(&mut self, down: bool, cx: &mut Context<Self>) {
-        let Some(snapshot) = self.current() else { return; };
-        let Some(selected) = &self.selected else { return; };
-        let Some(parent) = snapshot.parent(selected) else { return; };
-        let mut items = snapshot.siblings(parent.as_deref());
-        if items.iter().any(|item| !snapshot.draggable(item)) { return; }
-        let Some(index) = items.iter().position(|item| item == selected) else { return; };
-        let next = if down { index.checked_add(1).filter(|i| *i < items.len()) } else { index.checked_sub(1) };
-        let Some(next) = next else { return; }; items.swap(index, next);
-        let mut change = json!({"type":"reorderItems","cwd":snapshot.cwd,"expectedRevision":snapshot.revision,"items":items.iter().map(Item::wire).collect::<Vec<_>>()});
-        if let Some(parent) = parent { change["parentId"] = json!(parent); }
-        self.patch(change, false, cx);
-    }
-    fn render_confirmation(&self, confirmation: Confirmation, snapshot: &Snapshot, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let prompt = match confirmation.operation {
-            "copy" => format!("将当前会话的活动分支复制为新会话？原会话保持不变。\n{}",
-                confirmation.scope.target.as_ref().and_then(|t| t.session_path.as_deref()).unwrap_or_default()),
-            "patch" => "确认修改所选显示分类？".to_owned(),
-            "delete" => format!("确认永久删除会话历史：{}？项目文件保持原状。",
-                confirmation.scope.target.as_ref().and_then(|t| t.session_path.as_deref()).unwrap_or_default()),
-            "migrate" => "确认迁移会话历史？".to_owned(),
-            _ => "确认源会话变更？撤销保留旧分支；项目文件保持原状，草稿由根 owner 保护。".to_owned(),
-        };
-        let copying = confirmation.operation == "copy";
-        let migration = (confirmation.operation == "migrate").then(|| {
-            let p = self.palette;
-            let destination = confirmation.change["destinationCwd"].as_str().unwrap_or("未知");
-            let location = |title: &'static str, path: &str| div().flex().flex_col().gap_1()
-                .child(panel_style::settings_hint(title, p))
-                .child(div().text_size(px(17.)).whitespace_normal().child(path.to_owned()));
-            panel_style::settings_card(&prompt, "", p, cx)
-                .max_w(px(660.)).self_center().gap_4().p(px(24.)).mt(px(24.))
-                .child(location("来源项目", &snapshot.cwd))
-                .child(location("迁移到", destination))
-                .child(div().text_color(rgb(p.colors().warm)).child("迁移后将移除原会话历史，项目文件保持原状。"))
-        });
-        let confirm = button("sessions-confirm", if copying { "确认复制" } else if migration.is_some() { "确认迁移" } else { "确认" }, self.palette)
-            .disabled(copying && (self.state.busy() || !self.writable))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if this.confirmation.as_ref() != Some(&confirmation) || this.state.scope() != &confirmation.scope
-                    || this.current().is_none_or(|s| s.revision != confirmation.revision) { return; }
-                if confirmation.operation != "patch" && !this.current().is_some_and(|s| s.mutations.contains(confirmation.operation)
-                    && confirmation.scope.target.as_ref().is_some_and(|t| s.active_source(this.selected.as_ref(), t))) { return; }
-                if confirmation.operation == "patch" { this.patch(confirmation.change.clone(), false, cx); }
-                else { this.source_request(confirmation.operation, confirmation.change.clone(), cx); }
-            }));
-        let cancel = button("sessions-cancel", "取消", self.palette)
-            .on_click(cx.listener(|this, _, _, cx| { this.confirmation = None; cx.notify(); }));
-        if let Some(card) = migration {
-            let mut action = |button: Button, id: &'static str| panel_style::card_feedback(
-                button.h(px(38.)).px_4().rounded_full().text_size(px(15.)), id.into(),
-                snapshot.revision, true, 19., self.palette, window, cx);
-            return card.child(div().flex().justify_end().gap_3()
-                .child(action(cancel, "sessions-cancel"))
-                .child(action(confirm.text_color(rgb(self.palette.selection_ink())), "sessions-confirm")));
-        }
-        confirmation_controls(prompt, confirm, cancel, copying)
-    }
-}
-fn row_organizer_scope(intent: &RowOrganizerIntent, scope: &BusinessScope) -> bool {
-    scope.active && scope.selection == intent.selection && scope.target.as_ref().is_some_and(|target|
-        target.cwd == intent.target.cwd && (!intent.action.needs_selection() || target == &intent.target))
 }
 
-fn confirmation_controls(prompt: String, confirm: Button, cancel: Button, stacked: bool) -> gpui::Div {
-    let row = div().flex().gap_2().child(prompt);
-    if stacked { row.flex_col().child(div().flex().gap_2().child(confirm).child(cancel)) }
-    else { row.child(confirm).child(cancel) }
-}
 impl Render for RustSessionsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.show_archived { return panel_style::scroll_body(px(0.), self.archive_page(window, cx)); }
-        let c = self.palette.colors();
-        let high_contrast = self.palette == NativePalette::Contrast;
-        let mut panel = div().w_full().flex().flex_col().gap_2().p_2().rounded(px(CARD_RADIUS))
-            .text_size(px(12.)).text_color(rgb(c.text))
-            .when(high_contrast, |d| d.bg(rgb(c.panel)).border_1().border_color(rgb(c.border)))
-            .child(div().flex().justify_between().child("会话整理")
-                .child(button("sessions-refresh", "刷新", self.palette)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))));
-        if let Some(notice) = &self.notice { panel = panel.child(div().text_color(rgb(c.warm)).child(notice.clone())); }
-        if let Some(confirmation) = self.confirmation.clone().filter(|c| c.operation == "migrate")
-            && let Some(snapshot) = self.current() {
-            return div().w_full().flex().flex_col().p_3().child(self.render_confirmation(confirmation, snapshot, window, cx));
-        }
-        if let Some(target) = self.state.scope().target.as_ref().filter(|t| self.state.scope().active
-            && t.session_path.is_some() && t.session_id.is_some()) {
-            panel = panel.child(self.rewind_controls(target, cx));
-        }
-        if let Some((receipt, target)) = self.result.as_ref().and_then(|receipt| Some((receipt, receipt.created_target()?))) {
-            let scope = self.result_scope.clone();
-            let payload = receipt.payload.clone();
-            panel = panel.child(div().id("sessions-created-result").flex().flex_col().gap_1()
-                .child(match receipt.payload["operation"].as_str() {
-                    Some("copy") => "已创建副本", Some("migrate") => "会话已迁移", _ => "已创建分叉",
-                })
-                .child(format!("{} · {}", target.session_id.as_deref().unwrap_or_default(), target.session_path.as_deref().unwrap_or_default()))
-                .when_some(receipt.payload["warning"].as_str(), |row, warning| row.child(warning.to_owned()))
-                .child(button("sessions-created-open", if receipt.payload["operation"] == "migrate" { "打开迁移后的会话" } else { "打开新会话" }, self.palette)
-                    .disabled(scope.is_none() || self.state.busy())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.state.busy() || !this.state.scope().active || scope.as_ref() != Some(this.state.scope())
-                            || this.result_scope != scope || this.result.as_ref().is_none_or(|r| r.payload != payload) { return; }
-                        this.result_scope = None; this.open_pending = true;
-                        if let Some(receipt) = &this.result { cx.emit(receipt.clone()); }
-                        cx.notify();
-                    }))));
-        }
-        if !self.state.scope().active { return panel; }
-        // Keep the requested focus target mounted while the first read is pending.
-        let focused = self.input.focus_handle(cx).is_focused(window);
-        panel = panel.child(panel_style::raised(InputBase::new("sessions-name").w_full().p_2(), self.palette, c.surface, 8., cx).focused(focused)
-            .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
-            .when(focused && window.is_window_active() && window.last_input_was_keyboard(), |d| {
-                d.border_1().border_color(rgb(c.accent)).when(high_contrast, |d| d.border_2())
-            })
-            .accessibility_label("文件夹或会话显示名称").child(Textarea::new(&self.input)));
-        let Some(snapshot) = self.current() else { return panel; };
-        let disabled = self.state.busy() || !self.writable;
-        panel = panel.child(button("sessions-create", "新建文件夹", self.palette).disabled(disabled)
-            .on_click(cx.listener(|this, _, window, cx| this.name(true, window, cx))));
-        let root_scope = self.state.scope().clone();
-        let root_revision = snapshot.revision;
-        panel = panel.child(div().id("sessions-worktree-title").p_1()
-            .when(high_contrast, |d| d.border_1().border_color(rgb(c.border)))
-            .child(format!("{} · revision {} · 拖到此处归回根级", snapshot.cwd, snapshot.revision))
-            .on_drop(cx.listener(move |this, drag: &SessionDrag, _, cx| {
-                if this.state.scope() == &root_scope && this.current().is_some_and(|s| s.revision == root_revision) {
-                    this.drop_item(drag, Landing::Into(None), cx);
-                } else { this.drag.clear(drag); cx.notify(); }
-            })));
-        let mut rows = div().flex().flex_col().gap_1();
-        for &(member, depth) in &snapshot.tree().visible {
-            let item = snapshot.item(member);
-            let (label, collapsed) = match member {
-                Member::Folder(i) => {
-                    let f = &snapshot.folders[i];
-                    (format!("{} {}", if f.collapsed { "▸" } else { "▾" }, f.name), Some((f.id.clone(), f.collapsed)))
-                }
-                Member::Session(i) => (snapshot.sessions[i].title.clone(), None),
-            };
-            let selected = self.selected.as_ref() == Some(&item);
-            let key = item.key(); let selected_item = item.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
-            let payload = self.drag.payload(self.state.scope(), &snapshot, item.clone());
-            let weak = cx.entity().downgrade();
-            let preview_label = label.clone(); let preview_palette = self.palette;
-            let bounds = Rc::new(Cell::new(None)); let measured_bounds = bounds.clone(); let drop_bounds = bounds.clone();
-            let hover_item = item.clone(); let drop_item = item.clone();
-            let hover_scope = self.state.scope().clone(); let drop_scope = hover_scope.clone();
-            let hover_landing = self.drag.hover.as_ref().filter(|(_, target, _)| target == &item).map(|(_, _, landing)| landing.clone());
-            // Keep the measured row and insertion slots stable across visual states.
-            let mut row = div().id(gpui::SharedString::from(format!("sessions-row-{key}"))).relative().flex().items_center().gap_1()
-                .border_t_1().border_b_1().border_color(if high_contrast { rgb(c.border) } else { gpui::rgba(0) })
-                .when(matches!(hover_landing, Some(Landing::Before(_))), |row| row.child(div().absolute().top_0().left_0().w_full().h(px(1.)).bg(rgb(c.accent))))
-                .when(matches!(hover_landing, Some(Landing::After(_))), |row| row.child(div().absolute().bottom_0().left_0().w_full().h(px(1.)).bg(rgb(c.accent))))
-                .when(matches!(hover_landing, Some(Landing::Into(_))), |row| {
-                    if high_contrast { row.bg(rgb(c.border)) } else { row.bg(panel_style::hover_tint(0.24)) }
-                })
-                .pl(px((depth.min(12) * 12) as f32))
-                .child(gpui::canvas(move |actual, _, _| measured_bounds.set(Some(actual)), |_, _, _, _| {}).absolute().size_full())
-                .on_drag_move(cx.listener(move |this, event: &gpui::DragMoveEvent<SessionDrag>, _, cx| {
-                    let drag = event.drag(cx).clone();
-                    if !event.bounds.contains(&event.event.position) {
-                        if this.drag.leave(&drag, &hover_item) { cx.notify(); } return;
-                    }
-                    if this.state.busy() || !this.writable || this.state.scope() != &hover_scope { return; }
-                    let Some(snapshot) = this.current() else { return; };
-                    if !this.drag.valid(&drag, this.state.scope(), snapshot) { return; }
-                    let intent = session_drag::landing(&hover_item, event.event.position, Some(event.bounds));
-                    if snapshot.drop_change(&drag.item, &intent).is_some() {
-                        this.drag.hover(&drag, hover_item.clone(), intent); cx.notify();
-                    } else if this.drag.leave(&drag, &hover_item) { cx.notify(); }
-                }))
-                .on_drop(cx.listener(move |this, drag: &SessionDrag, window, cx| {
-                    if this.state.scope() != &drop_scope || this.current().is_none_or(|s| s.revision != revision) {
-                        this.drag.clear(drag); cx.notify(); return;
-                    }
-                    this.drop_item(drag, session_drag::landing(&drop_item, window.mouse_position(), drop_bounds.get()), cx);
-                }))
-                .child(div().id(gpui::SharedString::from(format!("sessions-drag-{key}"))).w(px(18.)).child("⠿")
-                    .on_drag(payload, move |drag, _, window, cx| {
-                        let preview = session_drag::preview(preview_label.clone(), preview_palette, window, cx);
-                        let _ = weak.update(cx, |this, cx| {
-                            if this.state.busy() || !this.writable { return; }
-                            if let Some(snapshot) = this.current().cloned() {
-                                this.drag.begin(drag, this.state.scope(), &snapshot);
-                                let own_drag = drag.clone();
-                                cx.observe_release(&preview, move |this, _, cx| {
-                                    this.drag.clear(&own_drag); cx.notify();
-                                }).detach();
-                                cx.notify();
-                            }
-                        });
-                        preview
-                    }))
-                .child(button(format!("sessions-select-{key}"), format!("{}{}", if selected { "● " } else { "" }, label), self.palette)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.state.scope() != &scope || this.current().is_none_or(|s| s.revision != revision) { return; }
-                        this.organizer_selection = None;
-                        this.selected = Some(selected_item.clone()); this.confirmation = None; cx.notify();
-                    })));
-            if let Some((id, collapsed)) = collapsed {
-                let target = id.clone(); let scope = self.state.scope().clone();
-                row = row.child(button(format!("sessions-collapse-{id}"), "折叠/展开", self.palette).disabled(disabled).on_click(cx.listener(move |this, _, _, cx| {
-                    if this.state.scope() == &scope && this.current().is_some_and(|s| s.revision == revision) { this.patch(json!({"type":"setFolderCollapsed","id":target,"collapsed":!collapsed}), false, cx); }
-                })));
-            }
-            rows = rows.child(row);
-        }
-        panel = panel.child(rows).child(div().flex().flex_wrap().gap_2()
-            .child(button("sessions-rename", "明确改名", self.palette).on_click(cx.listener(|this, _, window, cx| this.name(false, window, cx))))
-            .child(button("sessions-up", "上移", self.palette).on_click(cx.listener(|this, _, _, cx| this.reorder(false, cx))))
-            .child(button("sessions-down", "下移", self.palette).on_click(cx.listener(|this, _, _, cx| this.reorder(true, cx)))));
-        // Explicit destination controls include root. They do not navigate or select SDK sessions.
-        panel = panel.child(format!("归类目标：{}", self.destination.as_deref().unwrap_or("根级")))
-            .child(button("sessions-destination-root", "目标：根级", self.palette).on_click(cx.listener(|this, _, _, cx| { this.destination = None; this.confirmation = None; cx.notify(); })));
-        for folder in &snapshot.folders {
-            let id = folder.id.clone(); let scope = self.state.scope().clone();
-            panel = panel.child(button(format!("sessions-destination-{id}"), format!("目标：{}", folder.name), self.palette)
-                .on_click(cx.listener(move |this, _, _, cx| { if this.state.scope() == &scope { this.destination = Some(id.clone()); this.confirmation = None; cx.notify(); } })));
-        }
-        panel = panel.child(button("sessions-move", "归类所选项…", self.palette).on_click(cx.listener(|this, _, _, cx| this.move_selected(cx))));
-        if let Some(Item::Folder(id)) = &self.selected {
-            let change = json!({"type":"deleteFolder","id":id});
-            let selected = self.selected.clone(); let scope = self.state.scope().clone(); let revision = snapshot.revision;
-            panel = panel.child(button("sessions-delete-folder", "删除文件夹（直属内容提升）…", self.palette)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.selected == selected && this.state.scope() == &scope && this.current().is_some_and(|s| s.revision == revision) { this.patch(change.clone(), true, cx); }
-                })));
-        }
-        if let Some(confirmation) = self.confirmation.clone() {
-            panel = panel.child(self.render_confirmation(confirmation, snapshot, window, cx));
-        }
-        if self.source_scope.as_ref() == Some(self.state.scope())
-            && self.state.scope().target.as_ref().is_some_and(|t| snapshot.active_source(self.selected.as_ref(), t)) {
-            panel = panel.child("源操作仅作用于根工作区当前真实会话；选择其他行仅整理元数据。");
-            for (operation, label) in [("copy", "复制当前会话…"), ("fork", "从所选真实 entry 分叉…"), ("delete", "删除当前会话历史…") ] {
-                if snapshot.mutations.contains(operation) {
-                    panel = panel.child(button(format!("sessions-source-{operation}"), label, self.palette)
-                        .on_click(cx.listener(move |this, _, _, cx| this.source_confirm(operation, None, cx))));
-                }
-            }
-            if snapshot.mutations.contains("migrate") {
-                for (cwd, title) in &snapshot.destinations {
-                    let destination = cwd.clone(); let scope = self.state.scope().clone();
-                    panel = panel.child(button(format!("sessions-project-{cwd}"), format!("迁移目标：{title} · {cwd}"), self.palette)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.state.scope() == &scope { this.migration_destination = Some(destination.clone()); this.source_confirm("migrate", None, cx); }
-                        })));
-                }
-            }
-            if snapshot.mutations.contains("fork") {
-                panel = panel.child(button("sessions-fork-points", "读取真实分叉点", self.palette)
-                    .on_click(cx.listener(|this, _, _, cx| this.source_request("forkPoints", json!({}), cx))));
-                if let Some(points) = &self.fork_points {
-                    for (id, preview) in &points.points {
-                        let entry = id.clone(); let scope = self.state.scope().clone();
-                        panel = panel.child(button(format!("sessions-entry-{id}"), format!("{} {} · {}", if self.selected_entry.as_ref() == Some(id) { "●" } else { "○" }, id, preview), self.palette)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.state.scope() == &scope { this.selected_entry = Some(entry.clone()); this.confirmation = None; cx.notify(); }
-                            })));
-                    }
-                }
-            }
-        }
-        panel
+        if self.show_archived { panel_style::scroll_body(px(0.), self.archive_page(window, cx)) }
+        else { self.action_body(window, cx) }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn payload() -> Value { json!({"cwd":"/work","organization":{"version":1,"revision":4,"folders":[{"cwd":"/work","id":"f","name":"Folder"}],"sessions":[{"cwd":"/work","path":"/real-a.jsonl","folderId":"f","archived":true}]},"sessions":[{"cwd":"/work","path":"/real-a.jsonl","title":"A"},{"cwd":"/work","path":"/real-b.jsonl","title":"B"}],"unsupported":["copy","fork","revert","rename","delete","migrate"]}) }
+    pub(super) fn payload() -> Value { json!({"cwd":"/work","organization":{"version":1,"revision":4,"folders":[{"cwd":"/work","id":"f","name":"Folder"}],"sessions":[{"cwd":"/work","path":"/real-a.jsonl","folderId":"f","archived":true}]},"sessions":[{"cwd":"/work","path":"/real-a.jsonl","title":"A"},{"cwd":"/work","path":"/real-b.jsonl","title":"B"}],"unsupported":["copy","fork","revert","rename","delete","migrate"]}) }
     #[test]
-    fn row_organizer_metadata_does_not_require_the_target_selected_but_delete_does() {
-        let a = ConversationTarget { cwd: "/work".into(), session_path: Some("/saved/a.jsonl".into()), session_id: Some("a".into()) };
-        let b = ConversationTarget { cwd: "/work".into(), session_path: Some("/saved/b.jsonl".into()), session_id: Some("b".into()) };
-        let mut scope = BusinessScope { target: Some(a), epoch: 9, selection: 4, active: true };
-        let mut intent = RowOrganizerIntent { route: "b".into(), target: b.clone(), selection: 4, action: RowOrganizerAction::Move };
-        assert!(row_organizer_scope(&intent, &scope));
-        intent.action = RowOrganizerAction::Delete;
-        assert!(!row_organizer_scope(&intent, &scope));
-        scope.target = Some(b);
-        assert!(row_organizer_scope(&intent, &scope));
-        intent.target.session_id = Some("replacement-at-the-same-path".into());
-        assert!(!row_organizer_scope(&intent, &scope));
-        intent.action = RowOrganizerAction::Move;
-        scope.selection += 1;
-        assert!(!row_organizer_scope(&intent, &scope));
+    fn action_source_follows_real_path_and_id() {
+        let mut value = payload();
+        value["sessions"][1]["sessionId"] = json!("b");
+        let snapshot = Snapshot::parse(&value, "/work").unwrap();
+        let mut target = ConversationTarget { cwd: "/work".into(), session_path: Some("/real-b.jsonl".into()), session_id: Some("b".into()) };
+        assert!(snapshot.source(&target).is_some());
+        target.session_id = Some("replacement".into());
+        assert!(snapshot.source(&target).is_none());
     }
 
     #[test]
@@ -1237,7 +741,8 @@ mod tests {
     fn projects_only_discovered_real_rows_and_keeps_archive_folder() {
         let snapshot = Snapshot::parse(&payload(), "/work").unwrap();
         assert_eq!(snapshot.revision, 4); assert_eq!(snapshot.sessions[0].folder.as_deref(), Some("f"));
-        assert_eq!(snapshot.tree().visible.iter().map(|&(row, depth)| (snapshot.item(row), depth)).collect::<Vec<_>>(), vec![(Item::Session("/real-b.jsonl".into()), 0), (Item::Folder("f".into()), 0)]);
+        assert_eq!(snapshot.by_path.len(), 2);
+        assert!(snapshot.session("/real-b.jsonl").unwrap().discovered);
         assert!(snapshot.sessions[0].archived);
     }
     #[test]
@@ -1272,7 +777,7 @@ mod tests {
         org["sessions"][0]["archiveFolderId"] = json!("y");
         let snapshot = Snapshot::parse(&value, "/work").unwrap();
         assert_eq!(snapshot.organizer.layout.folders.len(), 1);
-        assert!(snapshot.folder("x").is_none());
+        assert!(snapshot.organizer.layout.folders.iter().all(|row| row.id != "x"));
         assert!(snapshot.archive_rows(None, "").is_empty());
         assert_eq!(snapshot.archive_rows(Some("y"), "").as_ref(), &[0]);
         assert_eq!(snapshot.archive_rows(None, "real-a").as_ref(), &[0]);
@@ -1312,7 +817,7 @@ mod tests {
                     let first = tickets.get();
                     let change = view.current().unwrap().sessions[0].restore_change("/work");
                     assert_eq!(change, json!({"type":"setSession","cwd":"/work","path":"/real-a.jsonl","archived":false}));
-                    let restore = Confirmation { scope, revision: 5, change, operation: "patch" };
+                    let restore = Confirmation { scope, revision: 5, change };
                     view.restore_archive(&restore, false, cx);
                     assert!(view.confirmation.as_ref() == Some(&restore));
                     assert_eq!(tickets.get(), first);
@@ -1329,7 +834,7 @@ mod tests {
                     assert!(!snapshot.sessions[0].archived);
                     assert_eq!(snapshot.sessions[0].folder.as_deref(), Some("f"));
                     assert!(view.show_archived);
-                    view.focus_folder_name(window, cx);
+                    view.set_scope(BusinessScope { active: false, ..view.state.scope().clone() }, cx);
                     assert!(!view.show_archived);
                 });
                 cx.new(|cx| gpui_base::Root::new(pane, window, cx))
@@ -1451,42 +956,19 @@ mod tests {
     }
 
     #[test]
-    fn project_picker_migration_waits_for_a_matching_snapshot_then_confirmation() {
-        gpui_platform::headless().run(|cx| {
-            gpui_base::init(cx);
-            let tickets = Rc::new(Cell::new(0));
-            cx.open_window(gpui::WindowOptions::default(), |window, cx| {
-                let pane = cx.new(|cx| RustSessionsPanel::new(tickets.clone(), window, cx));
-                pane.update(cx, |view, cx| {
-                    let scope = BusinessScope { target: Some(ConversationTarget { cwd: "/work".into(),
-                        session_path: Some("/real-b.jsonl".into()), session_id: Some("b".into()) }),
-                        epoch: 9, selection: 4, active: true };
-                    view.set_scope(scope.clone(), cx);
-                    let mut value = payload();
-                    value["sessions"][1]["sessionId"] = json!("b");
-                    value["mutations"] = json!(["migrate"]);
-                    value["unsupported"] = json!(["copy","fork","revert","rename","delete"]);
-                    value["destinations"] = json!([{"cwd":"/registered","title":"Project"}]);
-                    for (destination, offered) in [("/missing", false), ("/registered", true)] {
-                        view.prepare_migration(destination.into(), cx);
-                        let ticket = tickets.get();
-                        assert!(view.confirmation.is_none());
-                        view.receive(&Response { connection_epoch: 9, ticket, id: 1,
-                            method: pion_native_dev::agent_wire::AgentMethod::BusinessRequest,
-                            result: Ok(json!({"payload":value})) }, cx);
-                        assert_eq!(view.confirmation.is_some(), offered);
-                        assert_eq!(tickets.get(), ticket, "selection sends no mutation");
-                    }
-                    let confirmation = view.confirmation.as_ref().unwrap();
-                    assert_eq!(confirmation.operation, "migrate");
-                    assert_eq!(confirmation.change["destinationCwd"], "/registered");
-                    view.set_scope(BusinessScope { selection: 5, ..scope }, cx);
-                    assert!(view.confirmation.is_none());
-                });
-                cx.new(|cx| gpui_base::Root::new(pane, window, cx))
-            }).unwrap();
-            cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
-        });
+    fn project_picker_migration_uses_only_the_selected_source_and_registered_destinations() {
+        let mut scope = BusinessScope { target: Some(ConversationTarget { cwd: "/work".into(),
+            session_path: Some("/real-b.jsonl".into()), session_id: Some("b".into()) }),
+            epoch: 9, selection: 4, active: true };
+        let mut value = payload();
+        value["sessions"][1]["sessionId"] = json!("b");
+        assert!(migration_destinations(&value, &scope).is_none());
+        value["mutations"] = json!(["migrate"]);
+        value["unsupported"] = json!(["copy","fork","revert","rename","delete"]);
+        value["destinations"] = json!([{"cwd":"/registered","title":"Project"}]);
+        assert_eq!(migration_destinations(&value, &scope).unwrap(), [("/registered".into(), "Project".into())]);
+        scope.target.as_mut().unwrap().session_id = Some("changed".into());
+        assert!(migration_destinations(&value, &scope).is_none());
     }
 
     #[test]

@@ -1,5 +1,7 @@
-//! One pixel per column. The live text envelope bends the same line that scans while waiting.
+//! The same measured resize grip hosts animated type or the original pixel strip.
+mod caption;
 use super::*;
+use crate::{backend_chat::RunPhase, backend_interactions::InteractionKind, chat_view::SessionControls};
 use crate::controls::ember::Pixel;
 #[cfg(test)]
 use crate::controls::content_glass;
@@ -11,15 +13,42 @@ pub(super) fn height(header: f32) -> f32 {
     (header - 36.).clamp(9., 28.)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RunStyle { #[default] Text, Pixels }
+
+impl RunStyle {
+    pub(super) fn height(self, header: f32) -> f32 {
+        match self {
+            Self::Text => (header - 26.).min(28.),
+            Self::Pixels => height(header),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Meter {
+    pub(super) style: RunStyle,
+    captions: caption::Captions,
     selection: Option<u64>,
     started: f64,
     voice: ScalarTransition,
 }
 
 impl Meter {
-    pub(super) fn sample(&mut self, activity: Option<(u64, Option<Instant>)>, now: f64, immediate: bool, height: f32) -> Indicator {
+    pub(super) fn frame(&mut self, activity: Option<&SessionControls>, request: Option<InteractionKind>,
+        now: f64, immediate: bool, height: f32) -> Frame {
+        let phase = activity.filter(|_| self.style == RunStyle::Text).map(|controls| match request {
+            Some(InteractionKind::Permissions) => &RunPhase::Permission,
+            Some(InteractionKind::Questions) => &RunPhase::Question,
+            None => &controls.phase,
+        });
+        if self.selection != activity.map(|c| c.revision) { self.captions = Default::default(); }
+        let text = self.captions.sample(phase, now, immediate);
+        let pixels = self.sample(activity.map(|c| (c.revision, c.last_reply_at)), now, immediate, height);
+        Frame { pixels, text, immediate }
+    }
+
+    fn sample(&mut self, activity: Option<(u64, Option<Instant>)>, now: f64, immediate: bool, height: f32) -> Indicator {
         let selection = activity.map(|(revision, _)| revision);
         if selection != self.selection || immediate {
             self.selection = selection;
@@ -33,10 +62,32 @@ impl Meter {
     }
 }
 
+pub(super) struct Frame {
+    pixels: Indicator,
+    text: Option<gpui::SharedString>,
+    immediate: bool,
+}
+
+impl Frame {
+    pub(super) fn height(&self) -> f32 { self.pixels.height }
+
+    pub(super) fn label(&self) -> &str {
+        self.text.as_deref().unwrap_or(if self.pixels.busy { "会话运行中" } else { "会话空闲" })
+    }
+
+    pub(super) fn paint(self, gain: f32, forced: bool) -> AnyElement {
+        if let Some(text) = self.text {
+            caption::render(text, self.pixels.height, self.pixels.seconds, gain, self.immediate, forced).into_any_element()
+        } else {
+            self.pixels.paint(gain, forced).into_any_element()
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(super) struct Indicator {
-    pub busy: bool,
-    pub height: f32,
+struct Indicator {
+    busy: bool,
+    height: f32,
     seconds: f64,
     voice: f32,
 }
@@ -104,7 +155,7 @@ impl Indicator {
         })
     }
 
-    pub(super) fn paint(self, gain: f32, forced: bool) -> impl IntoElement {
+    fn paint(self, gain: f32, forced: bool) -> impl IntoElement {
         canvas(move |bounds, window, _| {
             self.line(bounds, forced).map(|(center, u, charge, light)| {
                 let side = if forced && !self.busy { 1. } else { 2. };
@@ -234,6 +285,20 @@ fn run_pixels_register_local_lights_only_when_enabled() {
         }).unwrap();
         cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
     });
+}
+
+#[test]
+fn run_indicator_switches_between_activity_and_pixels_without_moving_the_grip() {
+    let mut meter = Meter::default();
+    let height = meter.style.height(FULL_HEADER);
+    let activity = SessionControls { revision: 7, phase: RunPhase::Thinking, ..Default::default() };
+    assert_eq!(meter.frame(Some(&activity), None, 0., false, height).label(), "思考中");
+    assert!(meter.frame(Some(&activity), Some(InteractionKind::Permissions), 1., false, height).label().contains("权限"));
+    assert!(meter.frame(None, None, 2., false, height).text.is_none());
+    meter.style = RunStyle::Pixels;
+    assert_eq!(meter.style.height(FULL_HEADER), height);
+    let frame = meter.frame(Some(&activity), None, 3., false, height);
+    assert!(frame.pixels.busy && frame.text.is_none());
 }
 
 #[test]

@@ -10,7 +10,7 @@ use visible_action::ClipAction;
 use crate::controls::{ControlIcon, content_glass::{SurfaceLevel, surface}, paint_icon, primary_activation};
 use crate::theme::{GRAPHITE, SIGNAL_ORANGE, WHITE};
 
-use super::{NewDraftIntent, SidebarView, organizer::OrganizerPage, session_route, tree::{Row, Session, SessionFilter, SessionKey, SessionSort}};
+use super::{NewDraftIntent, SidebarView, session_route, tree::{Row, Session, SessionFilter, SessionKey, SessionSort}};
 
 const SEARCH_LABEL: &str = "搜索会话";
 const ROW: f32 = 30.;
@@ -139,15 +139,19 @@ impl SidebarView {
     }
 
     pub(crate) fn project_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.project.input.read(cx).focus_handle(cx).is_focused(window) || self.settings_search.focus_handle(cx).is_focused(window)
+        self.project.input.read(cx).focus_handle(cx).is_focused(window) || self.focused_search(window, cx).is_some()
+    }
+
+    fn focused_search(&self, window: &Window, cx: &App) -> Option<&Entity<InputState>> {
+        std::iter::once(&self.settings_search).chain(self.bots.search()).find(|input| input.focus_handle(cx).is_focused(window))
     }
 
     /// Read the focused input's current marked text for this gesture.
     pub(crate) fn project_composing(&mut self, window: &mut Window, cx: &mut Context<Self>, _admit: bool) -> bool {
-        if self.settings_search.focus_handle(cx).is_focused(window) {
-            return self.settings_search.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
+        if let Some(search) = self.focused_search(window, cx) {
+            return search.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
         }
-        let focused = self.project_input_focused(window, cx);
+        let focused = self.project.input.focus_handle(cx).is_focused(window);
         let marked = focused && self.project.input.update(cx, |input, cx| input.marked_text_range(window, cx).is_some());
         self.project.saw_preedit = marked;
         marked
@@ -484,11 +488,11 @@ impl SidebarView {
         } else {
             let active = self.shared.borrow().archive_open;
             let pending = self.archived_pending_count();
-            let intent = self.organizer_intent(OrganizerPage::Archive);
+            let intent = self.archive_intent();
             let count = self.tree.archive_count();
             let description = count.map_or_else(|| "已归档".to_string(), |n| format!("已归档，{n} 个会话"));
             let archived = self.project_button("project-archive", if pending == 0 { description } else { format!("{description}，{pending} 个会话有待处理请求") },
-                enabled && intent.is_some(), cx, move |this, _, cx| { if let Some(intent) = &intent { this.emit_organizer(intent, cx); } })
+                enabled && intent.is_some(), cx, move |this, _, cx| { if let Some(intent) = &intent && this.archive_intent().as_ref() == Some(intent) { cx.emit(intent.clone()); } })
                 .aria_selected(active).when(active && warm, |b| b.text_color(rgb(SIGNAL_ORANGE)))
                 .when(active && !warm, |b| b.underline())
                 .w_full().h_auto().min_h(px(ROW)).py(px(3.)).px(px(5.)).gap(px(5.)).flex_wrap()

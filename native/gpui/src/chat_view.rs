@@ -128,6 +128,7 @@ pub(crate) use session_status_controls::PickerButtonBounds;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionControls {
     pub project: String,
+    pub bot_name: Option<String>,
     pub can_project: bool,
     pub mode: Option<pion_native_dev::conversation_state::ConversationMode>,
     pub model: String,
@@ -140,6 +141,7 @@ pub struct SessionControls {
     pub subagents: Option<bool>,
     pub can_subagents: bool,
     pub context: crate::run_metrics::Occupancy,
+    pub phase: crate::backend_chat::RunPhase,
     pub last_reply_at: Option<Instant>,
     pub palette: crate::theme::NativePalette,
     pub revision: u64,
@@ -263,12 +265,16 @@ fn status_delta(previous: Option<f64>, now: f64) -> f64 {
     previous.map_or(0., |last| (now - last).clamp(0., 0.125))
 }
 
+/// The chevron follows pending commands. Explicit page choices share the same disclosure.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DetailPage { #[default] Auto, Activity, Queue }
+
 #[derive(Default)]
 struct RouteView {
     parked: Option<ParkedTranscript>,
     disclosure: Disclosure,
     detail_requested: bool,
-    queue_open: bool,
+    detail_page: DetailPage,
     slash_detail: bool,
     transcript: ScrollHandle,
     detail: ScrollHandle,
@@ -940,10 +946,10 @@ impl ChatView {
         self.backend.as_ref().map(|backend| backend.busy)
     }
 
-    pub(super) fn run_activity(&self) -> Option<(u64, Option<Instant>)> {
-        if self.run_indicator() != Some(true) { return None; }
-        let controls = self.session_controls.as_ref()?;
-        Some((controls.revision, controls.last_reply_at))
+    pub(super) fn run_activity(&self, style: crate::composer_view::RunStyle) -> Option<&SessionControls> {
+        let busy = self.run_indicator()?;
+        self.session_controls.as_ref().filter(|c| busy || (style == crate::composer_view::RunStyle::Text
+            && c.context.compacting_since.is_some()))
     }
 
     pub(super) fn set_quiet_status(&mut self, quiet: bool) {
@@ -1000,7 +1006,7 @@ impl ChatView {
             let same = self.session_controls.as_ref().is_some_and(|old| {
                 old.revision == controls.revision && old.allows(control) == controls.allows(control)
                     && match control {
-                        SessionControl::Project => old.project == controls.project,
+                        SessionControl::Project => old.project == controls.project && old.bot_name == controls.bot_name,
                         SessionControl::Build | SessionControl::Plan => old.mode == controls.mode,
                         SessionControl::Yolo => old.yolo == controls.yolo,
                         SessionControl::Subagents => old.subagents == controls.subagents,
@@ -1068,8 +1074,14 @@ impl ChatView {
         self.views.get(&(self.bot_mode, self.route.clone())).is_some_and(|view| view.detail_requested)
     }
 
-    pub(super) fn queue_selected(&self) -> bool {
-        self.views.get(&(self.bot_mode, self.route.clone())).is_some_and(|v| v.queue_open)
+    fn detail_page(&self) -> DetailPage {
+        self.views.get(&(self.bot_mode, self.route.clone())).map_or(DetailPage::Auto, |v| v.detail_page)
+    }
+
+    pub(super) fn queue_selected(&self) -> bool { self.detail_page() == DetailPage::Queue }
+
+    pub(super) fn command_page_requested(&self) -> bool {
+        self.backend_drawer_requested(false) && self.detail_page() == DetailPage::Auto
     }
 
     pub(super) fn backend_drawer_open(&self) -> bool {
@@ -1089,6 +1101,7 @@ impl ChatView {
     pub(super) fn command_drawer_present(&self, cx: &App) -> bool {
         !self.bot_mode && self.backend.is_some() && self.queue_slot.as_ref()
             .is_some_and(|panel| CommandDrawer::present(panel, cx))
+            && self.detail_page() == DetailPage::Auto
     }
 
     pub(super) fn open_command_drawer(&mut self, route: &str, cx: &mut App) -> bool {
@@ -1100,7 +1113,7 @@ impl ChatView {
         let immediate = self.status_immediate;
         let view = self.view();
         view.command_scroll = ScrollHandle::new();
-        view.queue_open = false;
+        view.detail_page = DetailPage::Auto;
         view.detail_requested = true;
         view.slash_detail = false;
         view.disclosure.set_open(true, immediate);

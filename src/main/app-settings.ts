@@ -144,6 +144,22 @@ export class AppSettings implements SessionModelPreferenceStore {
     }, assertCurrent)
   }
 
+  renameSessions(paths: ReadonlyMap<string, string>): Promise<void> {
+    return this.update(settings => {
+      if (!settings.sessionModels) return settings
+      const sessionModels = { ...settings.sessionModels }
+      let changed = false
+      for (const [from, to] of paths) {
+        if (!Object.hasOwn(sessionModels, from)) continue
+        if (Object.hasOwn(sessionModels, to)) throw new Error('Destination model preference already exists')
+        sessionModels[to] = sessionModels[from]
+        delete sessionModels[from]
+        changed = true
+      }
+      return changed ? { ...settings, sessionModels } : settings
+    })
+  }
+
   private update(patch: (settings: PionSettingsFile) => PionSettingsFile, assertCurrent: () => void = () => undefined): Promise<void> {
     return this.enqueue(async () => {
       assertCurrent()

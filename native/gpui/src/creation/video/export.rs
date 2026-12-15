@@ -5,34 +5,29 @@ const OUTPUT: [(&str, &str); 4] = [("width", "宽度"), ("height", "高度"), ("
 impl CreationPanel {
     pub(super) fn export_controls(&mut self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let key = format!("export:{}:{}:", self.video.project, id(seq));
-        let section = key.clone();
-        let open = self.form[&key]["open"] == true;
-        let mut body = div().flex().flex_col().gap_2().child(style::actions().child(
-            self.action("video-export-open", if open { "▾ 导出成片" } else { "▸ 导出成片" }, window, cx,
-                move |this, _| this.form[&section]["open"] = json!(!open)).selected(open)));
-        if !open { return body; }
+        let mut body = pane(self.palette, cx).child(studio::heading("导出成片"));
         let portion = self.form[&key]["portion"] == true;
         let range = monitor::Interval::read(self.monitor_marks(), extent(seq));
         let selected = format!("入点至出点 · {}–{} 帧", range.first, range.last);
-        let mut span = style::actions();
+        let mut span = style::actions().child(studio::caption("范围", self.palette));
         for (only, title) in [(false, "整条短片"), (true, selected.as_str())] {
             let owner = key.clone();
-            span = span.child(self.action(format!("video-range-{only}"), title, window, cx,
-                move |this, _| this.form[&owner]["portion"] = json!(only)).selected(only == portion));
+            span = span.child(studio::active(self.action(format!("video-range-{only}"), title, window, cx,
+                move |this, _| this.form[&owner]["portion"] = json!(only)), only == portion, self.palette));
         }
-        let mut codecs = style::actions();
+        let mut codecs = style::actions().child(studio::caption("编码", self.palette));
         let codec = self.form[&key]["codec"].as_str().unwrap_or("libx264");
         for (value, title) in [("libx264", "H.264"), ("libx265", "H.265"), ("mpeg4", "MPEG-4"), ("prores_ks", "ProRes · MOV")] {
             let owner = key.clone();
-            codecs = codecs.child(self.action(format!("video-encode-{value}"), title, window, cx,
-                move |this, _| this.form[&owner]["codec"] = json!(value)).selected(codec == value));
+            codecs = codecs.child(studio::active(self.action(format!("video-encode-{value}"), title, window, cx,
+                move |this, _| this.form[&owner]["codec"] = json!(value)), codec == value, self.palette));
         }
-        let mut colors = style::actions();
+        let mut colors = style::actions().child(studio::caption("色彩", self.palette));
         let bt709 = self.form[&key]["colorSpace"] == "bt709";
         for (value, label) in [("default", "默认色彩"), ("bt709", "SDR · BT.709")] {
             let owner = key.clone();
-            colors = colors.child(self.action(format!("video-output-{value}"), label, window, cx,
-                move |this, _| this.form[&owner]["colorSpace"] = json!(value)).selected(bt709 == (value == "bt709")));
+            colors = colors.child(studio::active(self.action(format!("video-output-{value}"), label, window, cx,
+                move |this, _| this.form[&owner]["colorSpace"] = json!(value)), bt709 == (value == "bt709"), self.palette));
         }
         let mut format = style::actions().items_end();
         for (field, title) in OUTPUT {

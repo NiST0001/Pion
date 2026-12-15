@@ -1,6 +1,7 @@
 //! Pure VT/cache state. No PTY, process, OS clipboard, URI or title dispatch.
 use std::{cell::RefCell, rc::Rc};
-use alacritty_terminal::{event::{Event, EventListener}, grid::{Dimensions, Scroll}, index::{Column, Line, Point}, term::{Config, Term, TermMode}, vte::ansi::{Handler, Processor}};
+use alacritty_terminal::{event::{Event, EventListener}, grid::{Dimensions, Scroll}, index::{Column, Line, Point, Side},
+    selection::{Selection, SelectionType}, term::{Config, Term, TermMode, cell::Flags, viewport_to_point}, vte::ansi::{Handler, Processor}};
 use serde::Deserialize;
 use crate::terminal_grid::ReplayGrid;
 
@@ -111,11 +112,32 @@ impl Vt {
         let text: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t')).collect();
         Some(if self.term.mode().contains(TermMode::BRACKETED_PASTE) { format!("\x1b[200~{text}\x1b[201~") } else { text })
     }
+    pub fn follow_input(&mut self) {
+        self.term.selection = None;
+        self.term.scroll_display(Scroll::Bottom);
+    }
     pub fn scroll(&mut self, lines: i32) { self.term.scroll_display(Scroll::Delta(lines)); }
+    pub fn select(&mut self, (point, side): (Point<usize>, Side), clicks: Option<usize>) {
+        let point = viewport_to_point(self.term.grid().display_offset(), point);
+        if let Some(count) = clicks {
+            let kind = match count { 2 => SelectionType::Semantic, 3.. => SelectionType::Lines, _ => SelectionType::Simple };
+            self.term.selection = Some(Selection::new(kind, point, side));
+        } else if let Some(selection) = &mut self.term.selection {
+            selection.update(point, side);
+        }
+    }
     pub fn grid(&self) -> ReplayGrid {
         let offset = self.term.grid().display_offset() as i32;
-        let rows = (0..self.size.rows).map(|row| (0..self.size.columns).map(|col|
-            self.term.grid()[Point::new(Line(row as i32 - offset), Column(col))].clone()).collect()).collect();
+        let selection = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term));
+        let rows = (0..self.size.rows).map(|row| (0..self.size.columns).map(|col| {
+            let point = Point::new(Line(row as i32 - offset), Column(col));
+            let mut cell = self.term.grid()[point].clone();
+            if selection.is_some_and(|range| range.contains(point)
+                || cell.flags.contains(Flags::WIDE_CHAR) && range.contains(Point::new(point.line, Column(col + 1)))) {
+                cell.flags.toggle(Flags::INVERSE);
+            }
+            cell
+        }).collect()).collect();
         let mut cursor = self.term.grid().cursor.point;
         cursor.line = if self.term.mode().contains(TermMode::SHOW_CURSOR) { Line(cursor.line.0 + offset) } else { Line(-1) };
         ReplayGrid { columns: self.size.columns, rows, cursor }

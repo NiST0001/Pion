@@ -161,24 +161,10 @@ impl MainView {
                 if this.chat.status_pointer(event, admitted) { cx.notify(); }
             });
             let press = cx.listener(move |this, (action, event): &(StatusAction, gpui::MouseDownEvent), window, cx| {
-                    // Retain editor focus. Guard on press as well as on click:
-                    // Wayland can end preedit before delivering mouse-down.
-                    window.prevent_default();
-                    let session_current = match *action {
-                        StatusAction::Session(control, generation) => this.chat.session_request(control, generation).is_some(),
-                        _ => true,
-                    };
-                    let armed = event.button == gpui::MouseButton::Left && session_current
-                        && this.status_action_live(scope, *action, window, cx) && this.can_open_settings(window, cx);
-                    this.status_press = armed.then_some((scope, *action, event.position));
-                    if !armed { cx.stop_propagation(); }
+                    if !this.press_status(scope, *action, event, window, cx) { cx.stop_propagation(); }
                 });
             let activate = cx.listener(move |this, (action, event): &(StatusAction, gpui::ClickEvent), window, cx| {
-                    let press = this.status_press.take();
-                    if let gpui::ClickEvent::Mouse(click) = event
-                        && press != Some((scope, *action, click.down.position)) { return; }
-                    if !primary_activation(event) || !this.status_action_live(scope, *action, window, cx)
-                        || !this.can_open_settings(window, cx) { return; }
+                    if !this.take_status_press(scope, *action, event, window, cx) { return; }
                     match action {
                         StatusAction::Session(control, generation) => {
                             let Some(request) = this.chat.session_request(*control, *generation) else { return; };
@@ -258,7 +244,8 @@ impl MainView {
                     else { (editor - (content_height - available), minimum, maximum) };
                 let indicator = (space.run_band > 0.).then(|| {
                     let (now, immediate) = self.picker_frame;
-                    self.run_meter.sample(self.chat.run_activity(), now, immediate, space.run_band)
+                    let request = interactions.as_ref().and_then(|(_, (_, kind))| *kind);
+                    self.run_meter.frame(self.chat.run_activity(self.run_meter.style), request, now, immediate, space.run_band)
                 });
                 self.sizing.handle(expanded, current, min, max.max(min), self.chat_scope, self.forced_colors,
                     indicator, window, cx)
@@ -278,7 +265,7 @@ impl MainView {
             .when(reserve_navigation, |row| row.child(crate::chat_view::history_rail::navigation_slot()))
             .child(div().flex_1().min_w_0().max_h_full().flex().items_start().justify_center().child(slide));
         let mut request_lift = 0.;
-        let requests = interactions.map(|(panel, id)| {
+        let requests = interactions.map(|(panel, (id, _))| {
             let popup = clearance.is_some();
             let mut scroll = div().id(id.clone()).w_full().min_w_0().overflow_x_hidden().overflow_y_scroll().occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation());

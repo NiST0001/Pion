@@ -71,6 +71,7 @@ import { createHistoryRequests } from './native/conversation/history-requests'
 import { createLiveToolSummaries } from './native/conversation/tool-summary'
 import { createNativeWorkspaceService, readCatalogWorktrees } from './native/conversation/workspace'
 import { createNativeProjectCatalog, type CatalogPublication } from './native/conversation/project-catalog'
+import { renameProject } from './native/conversation/project-rename'
 import { createNativeProjectPicker } from './native/conversation/project-picker'
 import { createNativeConversationService } from './native/conversation/conversation'
 import { NativeReadingStore } from './native/conversation/reading-store'
@@ -574,7 +575,8 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
     verification.assertWorktreeDeletionIdle(cwd)
     terminal?.assertWorktreeDeletionIdle(cwd)
   }
-  const worktreeHelper = createNativeWorktreeHelperScope({ runner: new CommandRunner(), assertCurrent: () => owner.assertCurrent(),
+  const worktreeRunner = new CommandRunner()
+  const worktreeHelper = createNativeWorktreeHelperScope({ runner: worktreeRunner, assertCurrent: () => owner.assertCurrent(),
     assertMutationReady: cwd => { bridge.assertNativeGitMutationReady(cwd); assertExternalGitIdle(cwd) },
     withMutation: (cwd, work) => bridge.withNativeGitMutation(cwd, work) })
   const worktreeLifecycle = createNativeP4WorktreeSource({ bridge, terminal: terminal
@@ -1140,6 +1142,18 @@ export async function openAgentPipeService(paths: AgentServicePaths, publish: Ag
           clipboard: 'unavailable', externalUrl: ordinaryOpener ? 'available' : 'unavailable',
           externalUrlBoundary: 'configured-owned-helper-request; desktop/browser/provider compatibility unverified', hardware: 'unavailable' }
         if (request.method === 'session.history.page' || request.method === 'session.history.index') return readHistory(request)
+        if (request.method === 'project.rename') {
+          const params = request.params
+          const selected = conversation.selectedTarget()
+          const apply = (guard: () => void) => renameProject({
+            agentDir: sdk.agentDir, projects, bridge, runner: worktreeRunner, ledger, settings, runStore, organization,
+            drafts: draftStore, reading: nativeReading, display: nativeDisplay, assertIdle: assertExternalGitIdle,
+            retain: resources => bridge.retainSessionFileResources(resources)
+          }, params, () => { assertProjectPicker(); guard() })
+          return selected && (selected.cwd === params.cwd || selected.cwd.startsWith(params.cwd + sep))
+            ? conversation.withExternalMutation(selected, apply)
+            : apply(assertProjectPicker)
+        }
         if (request.method === 'project.add' || request.method === 'project.remove') {
           const value = await projectPicker.mutate(request.method, request.params, assertProjectPicker)
           assertProjectPicker()

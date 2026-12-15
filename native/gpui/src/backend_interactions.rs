@@ -167,7 +167,7 @@ pub enum QueueOperation { Remove, Send, Edit }
 pub enum ResumeAction { Choose(usize), Cancel }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshGates, RetryDraft, ApproveTrust, DesktopDecision(u64, bool, &'static str), OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueueMove(u64, u64), QueueRow(QueueOperation, u64), RecoverQueueEdit(u64) }
+pub enum WorkspaceAction { CloneSession(u64, crate::p4_sessions::CloneChoice), Resume(u64, ResumeAction), RetrySessions, RetryHistory, EarlierHistory, LaterHistory, RefreshGates, RetryDraft, RetryDraftStart, ApproveTrust, DesktopDecision(u64, bool, &'static str), OpenModels, Model(u64, ModelAction), OpenAuth, CloseAuth, Auth(u64, AuthAction), SubmitAuthText, QueueMove(u64, u64), QueueRow(QueueOperation, u64), RecoverQueueEdit(u64) }
 impl WorkspaceAction {
     pub fn is_history(self) -> bool {
         matches!(self, Self::RetryHistory | Self::EarlierHistory | Self::LaterHistory)
@@ -216,7 +216,7 @@ impl WorkspaceAction {
     }
 
     fn checks_keyboard_press(self) -> bool {
-        self.is_auth() || self.is_queue() || self.is_command_drawer() || matches!(self, Self::ApproveTrust | Self::RefreshGates | Self::RetryDraft | Self::RetrySessions | Self::OpenModels)
+        self.is_auth() || self.is_queue() || self.is_command_drawer() || matches!(self, Self::ApproveTrust | Self::RefreshGates | Self::RetryDraft | Self::RetryDraftStart | Self::RetrySessions | Self::OpenModels)
     }
 }
 
@@ -1199,13 +1199,13 @@ enum Surface {
 
 impl InteractionPanel {
     /// The next request starts at the top; arrivals behind it keep its scroll position.
-    pub(super) fn external_scroll_id(&self, window: &Window) -> Option<ElementId> {
-        let arrival = match self.model.front() {
-            Some((key, _)) => self.model.cards[key].arrival,
-            None if self.has_external_controls(window) => 0,
+    pub(super) fn external_scroll_id(&self, window: &Window) -> Option<(ElementId, Option<InteractionKind>)> {
+        let (arrival, request) = match self.model.front() {
+            Some((key, _)) => (self.model.cards[key].arrival, Some(key.kind)),
+            None if self.has_external_controls(window) => (0, None),
             None => return None,
         };
-        Some(("backend-interactions-scroll", arrival).into())
+        Some((("backend-interactions-scroll", arrival).into(), request))
     }
 
     fn has_external_controls(&self, window: &Window) -> bool {

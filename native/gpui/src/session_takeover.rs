@@ -15,8 +15,8 @@ pub struct SessionTakeover {
 }
 
 impl SessionTakeover {
-    /// Call only from the pane's explicit open event, after Root has checked
-    /// composer visibility, ownership, and settled draft/media/IME state.
+    /// An explicit Open or confirmed migration supplies the original empty
+    /// composer receipt, selection and navigation owner.
     pub fn capture(event: &SessionOperationReceipt, source: &BusinessScope, draft: DraftReceipt,
         view_epoch: u64, navigation: u64, ticket: u64) -> Option<Self> {
         if !draft.text.is_empty() || !draft.attachment_ids.is_empty() || !draft.reference_ids.is_empty()

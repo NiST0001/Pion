@@ -101,6 +101,7 @@ export class LiveSessionProjection {
   private bytes = 0
   private truncated = false
   private runActive = false
+  private activity?: LiveSessionState['activity']
   private assistant?: Row
   private user?: Row
   private rowSequence = 0
@@ -185,8 +186,27 @@ export class LiveSessionProjection {
     return id ? this.rows.find((row) => row.liveMessageId === id && row.role === message.role) : undefined
   }
 
-  metadata(cwd: string, sessionPath?: string): Omit<LiveSessionState, 'events' | 'truncated'> {
+  scope(cwd: string, sessionPath?: string) {
     return { backendId: this.backendId, revision: this.revision, cwd, ...(sessionPath ? { sessionPath } : {}) }
+  }
+
+  metadata(cwd: string, sessionPath?: string): Omit<LiveSessionState, 'events' | 'truncated'> {
+    return { ...this.scope(cwd, sessionPath), ...(this.activity ? { activity: this.activity } : {}) }
+  }
+
+  // Reuse admitted tool rows, including concurrent calls and the validated batch
+  // statuses. A task name, progress message or tool argument is never a phase.
+  private toolActivity(): LiveSessionState['activity'] {
+    const active = this.rows.filter(row => row.role === 'tool' && !row.finalResult)
+    const last = active.at(-1)
+    if (!last) return
+    if (active.length === 1 && last.batch) {
+      const tasks = last.batch.tasks
+      if (tasks.some(task => task.status === 'running')) return { kind: 'delegated' }
+      if (tasks.some(task => task.status === 'pending')) return { kind: 'dispatching' }
+      if (tasks.every(task => task.status !== 'unknown')) return { kind: 'collecting' }
+    }
+    return { kind: 'tool', name: last.toolName ?? '', count: active.length }
   }
 
   snapshot(cwd: string, sessionPath?: string): LiveSessionState {
@@ -234,6 +254,7 @@ export class LiveSessionProjection {
     this.revision++
     if (nativeDisplay && event._pionSdkUserAppendSource === true
       && (event.type === 'message_start' || event.type === 'message_end') && object(event.message).role === 'user') return
+    if (event.type === 'agent_start' || event.type === 'agent_settled') this.activity = undefined
     if (event.type === 'agent_settled') {
       this.runActive = false
       return
@@ -250,6 +271,7 @@ export class LiveSessionProjection {
     }
     if (event.type === 'message_start') {
       const message = object(event.message)
+      if (message.role === 'assistant') this.activity = undefined
       if (message.role === 'assistant' || message.role === 'user') this.startMessage(event, message, identityScope)
       return
     }
@@ -258,6 +280,21 @@ export class LiveSessionProjection {
       const row = this.assistant
       if (!row?.streaming) return
       this.eventRows.set(event, row.liveMessageId!)
+      if (nativeDisplay) {
+        // Only the SDK block kind crosses the thinking boundary, never its contents.
+        switch (sub.type) {
+          case 'thinking_start': case 'thinking_delta': this.activity = { kind: 'thinking' }; break
+          case 'text_start': case 'text_delta': this.activity = { kind: 'replying' }; break
+          case 'toolcall_start': case 'toolcall_delta': {
+            const content = object(sub.partial).content
+            const part = Array.isArray(content) && typeof sub.contentIndex === 'number' ? object(content[sub.contentIndex]) : undefined
+            this.activity = { kind: part?.name === ONEIRON_TOOLS.subagents ? 'briefing' : 'preparingTool' }
+            break
+          }
+          case 'thinking_end': case 'text_end': case 'toolcall_end': case 'done': case 'error':
+            this.activity = undefined
+        }
+      }
       if (sub.type === 'error') {
         const raw = object(sub.error)
         const error = this.message({ role: 'assistant', errorMessage: raw.errorMessage, stopReason: raw.stopReason }, VALUE_BYTES)
@@ -295,6 +332,7 @@ export class LiveSessionProjection {
         this.captureIdentitySource(message, row, scope)
         if (assistantAppend) this.recordIdentity(assistantAppend, scope)
         row.ended = true
+        if (row === this.assistant) this.activity = undefined
         row.fingerprint = row.entryInputIds?.size ? undefined : contentFingerprint(message, message.timestamp ?? row.timestamp)
         const displayMessage = nativeDisplay && message.role === 'assistant' && Array.isArray(message.content)
           ? { ...message, content: message.content.filter(part => object(part).type !== 'thinking') } : message
@@ -351,6 +389,7 @@ export class LiveSessionProjection {
         row.batch = object(safe.details).subagentBatch as SubagentBatch | undefined
         this.replace(row, [row.events[0], { type: 'message_end', message: safe }, ...row.events.filter((e) => e.type === 'entry_appended')])
         row.finalResult = true
+        if (nativeDisplay) this.activity = this.toolActivity()
       }
       return
     }
@@ -361,6 +400,7 @@ export class LiveSessionProjection {
       const safe = { type: 'tool_execution_start', toolCallId: event.toolCallId, toolName,
         args: toolName === ONEIRON_TOOLS.subagents ? this.batchArgs(batch) : nativeDisplay ? undefined : this.boundedValue(event.args, VALUE_BYTES) } as WireEventInput
       this.add({ role: 'tool', id: event.toolCallId, liveMessageId: `${this.backendId}:${++this.rowSequence}`, toolName, batch, events: [safe], text: '', thinking: '', textBytes: 0, bytes: ROW_OVERHEAD + encodedBytes(safe) })
+      if (nativeDisplay) this.activity = this.toolActivity()
       return
     }
     if (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
@@ -371,6 +411,7 @@ export class LiveSessionProjection {
       row.batch = object(payload.details).subagentBatch as SubagentBatch | undefined
       this.replace(row, [row.events[0], { type: event.type, toolCallId: row.id!, toolName: row.toolName ?? '', ...(end ? { result: payload, isError: Boolean(event.isError) } : { partialResult: payload }) } as WireEventInput])
       if (end) row.finalResult = true
+      if (nativeDisplay) this.activity = this.toolActivity()
       return
     }
     if (event.type === 'entry_appended') {

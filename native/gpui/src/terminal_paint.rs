@@ -1,11 +1,24 @@
 //! Paint a bounded viewport on the existing GPUI foreground, without an extra surface.
-use alacritty_terminal::{index::Point as GridPoint, term::cell::Flags, vte::ansi::{Color, NamedColor}};
+use alacritty_terminal::{index::{Column, Point as GridPoint, Side}, term::cell::Flags, vte::ansi::{Color, NamedColor}};
 use gpui::*;
 use crate::{p6_terminal_state::Size, terminal_grid::ReplayGrid};
 
 const FONT_SIZE: Pixels = px(14.);
 pub(super) const LINE_HEIGHT: Pixels = px(19.);
 const PAD: Pixels = px(8.);
+
+#[derive(Clone, Copy)]
+pub(super) struct Viewport { pub size: Size, origin: Point<Pixels>, width: Pixels }
+impl Viewport {
+    // Until the PTY acknowledges a resize, hit the grid actually painted.
+    pub fn hit(self, at: Point<Pixels>, grid: Size) -> (GridPoint<usize>, Side) {
+        let x = (at.x - self.origin.x) / self.width;
+        let y = (at.y - self.origin.y) / LINE_HEIGHT;
+        let column = (x as usize).min(grid.columns - 1);
+        let side = if x < column as f32 + 0.5 { Side::Left } else { Side::Right };
+        (GridPoint::new((y as usize).min(grid.rows - 1), Column(column)), side)
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Cells { font: Font, width: Pixels }
@@ -17,9 +30,10 @@ impl Cells {
         let width = ts.advance(id, FONT_SIZE, 'M').ok().map(|s| s.width).filter(|w| *w > px(0.)).unwrap_or(px(9.));
         Self { font, width }
     }
-    pub fn fit(&self, size: gpui::Size<Pixels>) -> Size {
-        Size::bounded(((size.width - PAD * 2.) / self.width).floor() as usize,
-            ((size.height - PAD * 2.) / LINE_HEIGHT).floor() as usize)
+    pub fn fit(&self, bounds: Bounds<Pixels>) -> Viewport {
+        let size = Size::bounded(((bounds.size.width - PAD * 2.) / self.width).floor() as usize,
+            ((bounds.size.height - PAD * 2.) / LINE_HEIGHT).floor() as usize);
+        Viewport { size, origin: bounds.origin + point(PAD, PAD), width: self.width }
     }
     pub fn caret(&self, bounds: Bounds<Pixels>, p: GridPoint) -> Bounds<Pixels> {
         Bounds::new(bounds.origin + point(PAD + self.width * p.column.0 as f32, PAD + LINE_HEIGHT * p.line.0.max(0) as f32),
@@ -34,13 +48,15 @@ impl Cells {
                 if x >= bounds.right() { break; }
                 let origin = point(x, y);
                 let flags = cell.flags;
+                if flags.contains(Flags::WIDE_CHAR_SPACER) { continue; }
                 let inverse = flags.contains(Flags::INVERSE);
                 let (fg, bg) = if inverse { (cell.bg, cell.fg) } else { (cell.fg, cell.bg) };
                 if forced && inverse || !forced && bg != Color::Named(NamedColor::Background) {
-                    window.paint_quad(fill(Bounds::new(origin, size(self.width, LINE_HEIGHT)),
+                    let width = if flags.contains(Flags::WIDE_CHAR) { self.width * 2. } else { self.width };
+                    window.paint_quad(fill(Bounds::new(origin, size(width, LINE_HEIGHT)),
                         if forced { rgb(0xffffff) } else { ink(bg) }));
                 }
-                if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN) { continue; }
+                if flags.intersects(Flags::LEADING_WIDE_CHAR_SPACER | Flags::HIDDEN) { continue; }
                 if cell.c == ' ' && cell.zerowidth().is_none() && !flags.intersects(Flags::ALL_UNDERLINES | Flags::STRIKEOUT) { continue; }
                 let mut text = String::new();
                 text.push(cell.c);

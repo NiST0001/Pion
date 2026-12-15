@@ -5,6 +5,10 @@ use gpui::{ObjectFit, StyledImage, img, retain_all};
 use std::path::Path;
 
 mod transform;
+mod transport;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Controls { Range, Preview }
 
 // Both marks name visible frames. The out point stays on screen for a full frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,7 +18,7 @@ pub(super) struct Interval {
 }
 
 #[derive(Clone, Copy)]
-enum Mark { In, Out, Loop, Clear }
+pub(super) enum Mark { In, Out, Loop, Clear }
 
 impl Interval {
     pub(super) fn read(marks: &Value, length: i64) -> Self {
@@ -109,7 +113,13 @@ impl CreationPanel {
         &self.form["videoRange"][&self.video.project][&self.video.sequence]
     }
 
-    fn set_mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
+    pub(super) fn marked_interval(&self, length: i64) -> Option<Interval> {
+        let marks = self.monitor_marks();
+        (marks["loop"] == true || marks["in"].is_i64() || marks["out"].is_i64())
+            .then(|| Interval::read(marks, length))
+    }
+
+    pub(super) fn set_mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
         let Some(length) = self.sequence().map(extent) else { return };
         let marks = &mut self.form["videoRange"][&self.video.project][&self.video.sequence];
         let was_looping = marks["loop"] == true;
@@ -138,8 +148,8 @@ impl CreationPanel {
     pub(super) fn toggle_monitor(&mut self, _cx: &mut Context<Self>) {
         if self.video.playback.playing() { self.video.playback.pause(); return; }
         let Some((first, repeat)) = self.playback_start() else { return };
-        if repeat.is_some_and(|range| range.first == range.last) { self.video.seek(first); return; }
-        if self.video.cursor != first { self.video.seek(first); }
+        if repeat.is_some_and(|range| range.first == range.last) { self.timeline_seek(first); return; }
+        if self.video.cursor != first { self.timeline_seek(first); }
         self.video.playing = None;
         self.video.preview_revision = None;
         self.error = None;
@@ -149,7 +159,7 @@ impl CreationPanel {
     pub(super) fn toggle_storyboard(&mut self, cx: &mut Context<Self>) {
         if self.video.playing.take().is_some() { return; }
         let Some((first, repeat)) = self.playback_start() else { return };
-        self.video.seek(first);
+        self.timeline_seek(first);
         self.video.playback.stop();
         if repeat.is_some_and(|range| range.first == range.last) { return; }
         self.video.playing = Some((cx.background_executor().now(), first));
@@ -196,12 +206,11 @@ impl CreationPanel {
         let frame = self.video.cursor;
         let rate = fps(seq);
         let length = extent(seq);
-        let marks = self.monitor_marks();
-        let range = Interval::read(marks, length);
-        let looping = marks["loop"] == true;
+        let looping = self.monitor_marks()["loop"] == true;
+        let marked = self.marked_interval(length);
         let preview = self.video.preview_file(&self.data);
-        let mut screen = div().relative().w_full().min_w_0().min_h_0().flex_1().flex().items_center().justify_center()
-            .overflow_hidden().bg(rgb(0));
+        let p = self.palette;
+        let mut screen = studio::media_well().min_h_0().flex_1();
         let showing_movie = image.is_some();
         let cover = self.positioned_cover(seq, showing_movie || preview.is_some(), window, cx);
         if let Some(image) = image {
@@ -215,69 +224,92 @@ impl CreationPanel {
         } else if cover.is_none() && let Some(asset) = self.storyboard_asset(seq) {
             let path = label(&asset["thumbnail"]);
             screen = if path.is_empty() { screen.child(label(&asset["name"]).to_owned()) }
-                else { screen.child(self.thumb(path, 352., 198.).max_w_full().max_h_full()) };
+                else { screen.child(img(Path::new(path)).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)) };
+        } else if cover.is_none() && length == 0 {
+            screen = screen.gap_3().bg(rgb(p.colors().background))
+                .child(studio::media_mark(true, p))
+                .child(studio::caption("从素材栏插入片段，或在时间线添加轨道", p));
         }
         let mut placement = None;
         if let Some((cover, hint)) = cover {
             screen = screen.child(cover);
             placement = hint;
         }
-        let toggle = if self.video.playing.is_some() { "暂停分镜" } else { "分镜预演" };
+        let expanded = self.video.desk.monitor;
         let forced = self.palette == NativePalette::Contrast;
         let compact = |button: style::Projected<Button>| button.px_1().h(px(32.)).text_size(px(15.));
-        let controls = style::actions().justify_center().gap_1()
-            .child(compact(self.action("video-begin", "首帧", window, cx, |this, _| this.timeline_seek(0))))
-            .child(compact(self.action("video-prev", "−1 帧", window, cx, |this, _| this.timeline_seek(this.video.cursor - 1))))
-            .child(compact(self.action("video-monitor-play", if self.video.playback.playing() { "暂停" } else { "播放" },
-                window, cx, Self::toggle_monitor)))
-            .child(compact(self.action("video-next", "+1 帧", window, cx, |this, _| this.timeline_seek(this.video.cursor + 1))))
-            .child(compact(self.action("video-end", "末帧", window, cx, move |this, _| this.timeline_seek(length - 1))));
-        let mut region = style::actions().justify_center().gap_1();
-        for (key, title, mark) in [("in", "设入点", Mark::In), ("out", "设出点", Mark::Out),
-            ("loop", "循环", Mark::Loop), ("clear", "清除", Mark::Clear)] {
-            region = region.child(compact(self.action(format!("video-range-{key}"), title, window, cx,
-                move |this, cx| this.set_mark(mark, cx)).selected(matches!(mark, Mark::Loop) && looping)));
-        }
-        for (key, title, at) in [("in", "到入点", range.first), ("out", "到出点", range.last)] {
-            region = region.child(compact(self.action(format!("video-jump-{key}"), title, window, cx,
-                move |this, _| this.timeline_seek(at))));
-        }
-        let mut composite = style::actions().justify_center().gap_1()
-            .child(compact(self.action("video-capture", "取帧入库", window, cx, |this, cx| {
-                this.video.stop();
-                this.send("frames.capture", json!({"sequenceId":this.video.sequence,"frame":this.video.cursor}), cx);
-            })))
-            .child(compact(self.action("video-monitor-preview", "精确预览", window, cx, Self::preview_playhead))
-                .tooltip(move |_, cx| cx.new(|_| StatusHint(
-                    "按已保存版本在本机合成当前帧。长视频靠后的画面首次预览较慢。".into(), forced)).into()))
-            .child(compact(self.action("video-prerender", "预渲染", window, cx, Self::prerender))
-                .tooltip(move |_, cx| cx.new(|_| StatusHint(
-                    "在本机合成整条短片。完成后拖动播放头可静音寻帧，原件和导出尺寸保持。".into(), forced)).into()));
-        if find(&seq["tracks"], &self.video.track).is_some_and(|track|
-            kind(track) == "aiVideo" && track["locked"] != true && contains(track, frame)) {
-            composite = composite.child(compact(self.action("video-capture-mark", "取帧作参考", window, cx, |this, cx| {
-                this.video.stop();
-                this.send("frames.capture", json!({"sequenceId":this.video.sequence,"frame":this.video.cursor,"trackId":this.video.track}), cx);
-            })));
-        }
+        // Equal side slots keep the play button on the picture's centre line with or without sound.
+        let side = || style::actions().gap_1().w(px(86.)).flex_grow(1.).min_w_0();
         let muted = self.video.playback.muted;
-        composite = composite.child(compact(self.action("video-play", toggle, window, cx, Self::toggle_storyboard)));
-        if movie.is_none() || has_audio {
-            composite = composite.child(compact(self.action("video-monitor-mute", if muted { "取消静音" } else { "静音" },
-                window, cx, |this, _| this.video.playback.toggle_mute()).selected(muted)));
+        let sound = side().when(movie.is_none() || has_audio, |d| {
+            let mute = self.action("video-monitor-mute", if muted { "取消静音" } else { "静音" },
+                window, cx, |this, _| this.video.playback.toggle_mute());
+            d.child(studio::active(compact(mute), muted, p))
+        });
+        let mut options = side().justify_end();
+        for (key, title, tool) in [("range", "区间", Controls::Range), ("preview", "预览", Controls::Preview)] {
+            let open = expanded == Some(tool);
+            let button = self.action(format!("video-monitor-{key}-tools"), title, window, cx, move |this, _| {
+                this.video.desk.monitor = (!open).then_some(tool);
+            });
+            options = options.child(studio::active(compact(button), open, p));
         }
+        let controls = style::actions().w_full().gap_1().flex_none().justify_center()
+            .child(sound).child(self.shuttle(length, window, cx)).child(options);
         let caption = placement.unwrap_or_else(|| if showing_movie {
             let source = if !self.video.switcher.is_empty() { "多机位切台" } else if live { "直接合成" } else { "预渲染" };
             let sound = if !has_audio { "无音轨" } else if muted { "已静音" } else { "含混音" };
             format!("{source} · {sound}")
-        } else if preview.is_some() { "已保存版本 · 当前帧合成".into() } else { "静音分镜预演 · 视频显示封面".into() });
-        let range = format!(" · {} {}–{} 帧", if looping { "循环" } else { "入出点" }, range.first, range.last);
-        pane(self.palette, cx).items_center().gap_1()
-            .child(screen)
-            .child(format!("{:.3} s  ·  第 {frame} 帧  /  {:.3} s", frame as f64 / rate, length as f64 / rate))
-            .child(controls).child(region).child(composite)
-            .child(div().flex().max_w_full().text_size(px(14.)).text_color(rgb(self.palette.colors().muted))
-                .child(div().min_w_0().truncate().child(caption)).child(div().flex_none().child(range)))
+        } else if preview.is_some() { "精确预览".into() }
+        else if self.video.playing.is_some() { "静音分镜预演".into() }
+        else if length == 0 { String::new() } else { "分镜 · 视频封面".into() });
+        let spec = format!("{} × {}  ·  {rate:.3} fps", seq["width"], seq["height"]);
+        let head = div().w_full().flex().flex_none().gap_2().items_center()
+            .child(studio::heading("节目").text_size(px(16.)).line_height(px(21.)).flex_none())
+            .child(studio::caption(&caption, p).flex_1().truncate())
+            .child(studio::caption(&spec, p).truncate());
+        let mut panel = pane(p, cx).items_center().gap_1().p(px(9.))
+            .child(head).child(screen)
+            .child(self.program_time(seq, length, marked, window, cx))
+            .child(controls);
+        if expanded == Some(Controls::Range) {
+            let range = Interval::read(self.monitor_marks(), length);
+            let mut region = style::actions().justify_center().gap_1();
+            for (key, title, mark) in [("in", "入点 I", Mark::In), ("out", "出点 O", Mark::Out),
+                ("loop", "循环", Mark::Loop), ("clear", "清除", Mark::Clear)] {
+                region = region.child(compact(self.action(format!("video-range-{key}"), title, window, cx,
+                    move |this, cx| this.set_mark(mark, cx)).selected(matches!(mark, Mark::Loop) && looping)));
+            }
+            for (key, title, at) in [("in", "到入点", range.first), ("out", "到出点", range.last)] {
+                region = region.child(compact(self.action(format!("video-jump-{key}"), title, window, cx,
+                    move |this, _| this.timeline_seek(at))));
+            }
+            let span = format!("{} {}–{} 帧", if looping { "循环" } else { "入出点" }, range.first, range.last);
+            panel = panel.child(region.flex_none()).child(studio::caption(&span, p));
+        }
+        if expanded == Some(Controls::Preview) {
+            let mut composite = style::actions().justify_center().gap_1()
+                .child(compact(self.action("video-capture", "取帧入库", window, cx, |this, cx| {
+                    this.video.stop();
+                    this.send("frames.capture", json!({"sequenceId":this.video.sequence,"frame":this.video.cursor}), cx);
+                })))
+                .child(compact(self.action("video-monitor-preview", "精确预览", window, cx, Self::preview_playhead))
+                    .tooltip(move |_, cx| cx.new(|_| StatusHint(
+                        "按已保存版本在本机合成当前帧。长视频靠后的画面首次预览较慢。".into(), forced)).into()))
+                .child(compact(self.action("video-prerender", "预渲染", window, cx, Self::prerender))
+                    .tooltip(move |_, cx| cx.new(|_| StatusHint(
+                        "在本机合成整条短片。完成后拖动播放头可静音寻帧，原件和导出尺寸保持。".into(), forced)).into()));
+            if find(&seq["tracks"], &self.video.track).is_some_and(|track|
+                kind(track) == "aiVideo" && track["locked"] != true && contains(track, frame)) {
+                composite = composite.child(compact(self.action("video-capture-mark", "取帧作参考", window, cx, |this, cx| {
+                    this.video.stop();
+                    this.send("frames.capture", json!({"sequenceId":this.video.sequence,"frame":this.video.cursor,"trackId":this.video.track}), cx);
+                })));
+            }
+            let toggle = if self.video.playing.is_some() { "暂停分镜" } else { "分镜预演" };
+            panel = panel.child(composite.flex_none().child(compact(self.action("video-play", toggle, window, cx, Self::toggle_storyboard))));
+        }
+        panel
     }
 }
 

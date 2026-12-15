@@ -142,6 +142,9 @@ export interface LiveSessionState {
   revision: number
   cwd: string
   sessionPath?: string
+  /** Current root activity for the native status grip, independent of transcript replay. */
+  activity?: { kind: 'thinking' | 'replying' | 'preparingTool' | 'briefing' | 'dispatching' | 'delegated' | 'collecting' }
+    | { kind: 'tool'; name: string; count: number }
   events: WireEventInput[]
   truncated?: boolean
 }

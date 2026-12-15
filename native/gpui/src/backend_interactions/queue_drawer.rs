@@ -3,6 +3,18 @@
 use super::*;
 use gpui::{Div, RenderOnce};
 
+struct QueuePreview(String, NativePalette);
+impl Render for QueuePreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let c = self.1.colors();
+        div().relative().p_2().rounded(px(12.)).text_color(rgb(c.text))
+            .when(self.1 == NativePalette::Contrast, |d| d.bg(rgb(c.panel)))
+            .when(self.1 != NativePalette::Contrast, |d| d.child(crate::controls::content_glass::surface(
+                crate::controls::content_glass::SurfaceLevel::Raised, 12.)))
+            .child(self.0.clone())
+    }
+}
+
 #[derive(IntoElement)]
 pub(crate) struct QueueDrawer {
     pub panel: Entity<InteractionPanel>,
@@ -93,8 +105,8 @@ pub(super) fn body(controls: &WorkspaceControls, actions: Option<gpui::Stateful<
                                 cx.emit(WorkspaceRequest { revision, action: WorkspaceAction::QueueMove(drag.token, token) });
                             }
                         }));
-                        grip = grip.cursor_pointer().on_drag(QueueDrag { revision, token }, move |_, _, window, cx|
-                            crate::p4_sessions::session_drag::preview(format!("排队消息 {}", i + 1), palette, window, cx));
+                        grip = grip.cursor_pointer().on_drag(QueueDrag { revision, token }, move |_, _, _, cx|
+                            cx.new(|_| QueuePreview(format!("排队消息 {}", i + 1), palette)));
                     } else { grip = grip.text_color(rgb(c.muted)); }
                     row = row.child(grip).child(label)
                         .child(button(i, QueueOperation::Send, slots.send, "发送此条".into(), cx))

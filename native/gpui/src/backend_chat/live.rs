@@ -2,7 +2,44 @@
 
 use super::*;
 
+/// Display only. The selected producer owns the phase alongside its live revision.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RunPhase {
+    #[default]
+    Working,
+    Thinking, Replying, PreparingTool, Briefing, Dispatching, Delegated, Collecting,
+    Tool { name: Rc<str>, count: u64 },
+    Compacting, Permission, Question,
+}
+
+impl RunPhase {
+    pub(super) fn parse(activity: &Value) -> Self {
+        match activity["kind"].as_str() {
+            Some("thinking") => Self::Thinking,
+            Some("replying") => Self::Replying,
+            Some("preparingTool") => Self::PreparingTool,
+            Some("briefing") => Self::Briefing,
+            Some("dispatching") => Self::Dispatching,
+            Some("delegated") => Self::Delegated,
+            Some("collecting") => Self::Collecting,
+            Some("tool") => Self::Tool {
+                name: pion_native_dev::history_projection::display_tool_name(activity["name"].as_str().unwrap_or_default()).into(),
+                count: activity["count"].as_u64().unwrap_or(1),
+            },
+            _ => Self::Working,
+        }
+    }
+}
+
 impl BackendChat {
+    pub(crate) fn run_phase(&self) -> RunPhase {
+        match &self.live {
+            Some(source) if source.compacting_since.is_some() => RunPhase::Compacting,
+            Some(source) if self.streaming == Some(true) => source.phase.clone(),
+            _ => RunPhase::Working,
+        }
+    }
+
     pub(super) fn mark_runtime_changed(&mut self) {
         let selected = self.selected.as_ref();
         if let Some(source) = &self.live {

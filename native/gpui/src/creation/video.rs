@@ -31,6 +31,8 @@ pub(super) struct VideoState {
     cursor: i64,
     playing: Option<(Instant, i64)>,
     playback: playback::Playback,
+    program_rail: Option<(i64, crate::controls::slider::Rail)>,
+    scrub: Option<gpui::Bounds<gpui::Pixels>>,
     switcher: String,
     preview_revision: Option<u64>,
     desk: layout::Desk,
@@ -50,6 +52,7 @@ impl VideoState {
     pub(super) fn stop(&mut self) {
         self.playing = None;
         self.playback.stop();
+        self.scrub = None;
         self.desk.cancel();
         self.drag = None;
         self.preview_revision = None;
@@ -71,8 +74,12 @@ impl VideoState {
 }
 
 fn pane(p: NativePalette, cx: &App) -> Div {
-    style::raised(div().flex().flex_col().gap_2().p_2().min_w_0(), p, p.colors().raised, 13., cx)
-        .when(p == NativePalette::Contrast, |d| d.border_1().border_color(rgb(p.colors().border)))
+    style::settings_surface(p, cx).gap(px(6.)).p(px(9.))
+}
+
+fn pane_scroll(id: impl Into<ElementId>) -> gpui::Stateful<Div> {
+    div().id(id).flex().flex_col().flex_1().min_h_0().overflow_y_scroll()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
 impl CreationPanel {
@@ -122,6 +129,7 @@ impl CreationPanel {
             track["name"] = json!(format!("AI {name}"));
         }
         self.video.track = id(&track).to_owned();
+        self.video.desk.timeline = None;
         list(&mut seq, "tracks").push(track);
         self.video_save(seq, cx);
     }
@@ -146,7 +154,7 @@ impl CreationPanel {
     fn video_library(&self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let assets = &self.data["project"]["assets"];
-        let mut actions = style::actions().child(self.action("video-import", "导入素材", window, cx,
+        let mut actions = style::actions().gap_1().child(self.action("video-import", "导入素材", window, cx,
             |this, cx| this.show(CreationPage::Assets, cx)));
         if let Some(asset) = find(assets, &self.video.asset) {
             actions = actions.child(self.action("video-place", "插入片段", window, cx, Self::place_asset));
@@ -165,15 +173,19 @@ impl CreationPanel {
             }
         }
         let owner = cx.weak_entity();
-        let library = div().id("video-library").flex().flex_col().flex_1().min_h_0().overflow_y_scroll()
-            .track_scroll(&self.video.desk.library)
+        let library = pane_scroll("video-library").track_scroll(&self.video.desk.library)
             .child(crate::controls::RowBand::new(rows(assets).len(), 62., 4., move |visible, _, window, cx| {
                 owner.update(cx, |view, cx| {
                     let assets = rows(&view.data["project"]["assets"]);
                     assets[visible].iter().map(|asset| view.video_asset_card(asset, window, cx)).collect()
                 }).unwrap_or_default()
             }));
-        pane(p, cx).child(actions).child(library)
+        let count = rows(assets).len();
+        pane(p, cx).child(style::actions().justify_between().child(studio::heading("素材"))
+            .child(studio::caption(&format!("{count} 项"), p)))
+            .child(actions.flex_none())
+            .when(count == 0, |panel| panel.child(studio::caption("从素材库导入图片、视频或音频。", p)))
+            .child(library)
     }
 
     fn video_asset_card(&self, asset: &Value, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -204,39 +216,56 @@ impl CreationPanel {
     }
 
     fn video_header(&mut self, seq: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut choices = style::actions();
-        for item in rows(&self.data["project"]["sequences"]) {
-            let key = id(item).to_owned();
-            let current = key == self.video.sequence;
-            choices = choices.child(self.action(format!("video-seq-{key}"), label(&item["name"]), window, cx, move |this, _| {
-                this.selected = key.clone();
+        let p = self.palette;
+        let mut header = div().w_full().min_w_0().flex().flex_col().gap_3();
+        if let Some(seq) = seq {
+            let choices = rows(&self.data["project"]["sequences"]).iter().map(|s| style::PickerChoice {
+                value: id(s).to_owned(), label: label(&s["name"]).to_owned(),
+            }).collect();
+            let picker = self.studio_picker("video-sequences", label(&seq["name"]), choices, window, cx, |this, key| {
+                this.selected = key;
                 this.sync_video_position();
-            }).selected(current));
-        }
-        let mut header = div().flex().flex_col().gap_2();
-        if seq.is_some() {
-            header = header.child(choices.child(self.action("video-new-sequence", if self.video.format { "取消新建" } else { "＋ 新建短片" },
-                window, cx, |this, _| this.video.format = !this.video.format)));
+            });
+            let film = style::actions().min_w_0().gap_1()
+                .child(div().min_w_0().max_w_full().w(px(174.)).child(picker))
+                .child(self.action("video-new-sequence", if self.video.format { "取消新建" } else { "＋ 短片" },
+                    window, cx, |this, _| {
+                        this.video.format = !this.video.format;
+                        if this.video.format { this.video.stop(); }
+                    }).accessibility_label(if self.video.format { "取消新建" } else { "新建短片" }));
+            header = header.child(style::actions().justify_between().child(film)
+                .when(!self.video.format, |d| d.child(self.tool_tabs(seq, window, cx)).child(self.desk_controls(window, cx))));
         }
         if self.video.format || seq.is_none() {
-            let mut form = style::actions().items_end();
-            for (key, title, initial) in [("name", "短片名", "新短片"), ("width", "宽", "1920"), ("height", "高", "1080"),
-                ("fps", "帧率分子", "30"), ("fpsDen", "帧率分母", "1"), ("sampleRate", "采样率", "48000")] {
-                form = form.child(self.field(&format!("movie-{key}"), title, initial, window, cx)
-                    .w(px(if key == "name" { 185. } else { 108. })));
-            }
-            header = header.child(form.child(self.action("video-create", "创建", window, cx, |this, cx| {
-                let mut movie = json!({"id":uid(), "name":this.value("movie-name", cx), "tracks":[], "updatedAt":chrono::Utc::now().timestamp_millis()});
-                for key in ["width", "height", "fps", "fpsDen", "sampleRate"] {
-                    let Some(n) = this.value(&format!("movie-{key}"), cx).trim().parse::<u32>().ok().filter(|n| *n > 0) else {
-                        this.error = Some("请填写正整数尺寸、帧率和采样率".into());
-                        return;
-                    };
-                    movie[key] = json!(n);
+            let mut form = style::settings_surface(p, cx).max_w(px(704.)).self_center().gap_4()
+                .when(seq.is_none(), |d| d.mt(px(32.)))
+                .child(style::actions().gap_4().child(studio::media_mark(true, p))
+                    .child(studio::heading("新建短片").text_size(px(23.))))
+                .child(self.field("movie-name", "短片名", "新短片", window, cx));
+            for group in [[("width", "宽度 · px", "1920"), ("height", "高度 · px", "1080")],
+                [("fps", "帧率分子", "30"), ("fpsDen", "帧率分母", "1")]] {
+                let mut pair = style::actions().gap_3();
+                for (key, title, initial) in group {
+                    pair = pair.child(self.field(&format!("movie-{key}"), title, initial, window, cx)
+                        .w(px(130.)).flex_grow(1.));
                 }
-                this.selected = id(&movie).to_owned();
-                this.video_save(movie, cx);
-            })));
+                form = form.child(pair);
+            }
+            let footer = style::actions().items_end().justify_between()
+                .child(self.field("movie-sampleRate", "音频采样率 · Hz", "48000", window, cx).w(px(180.)))
+                .child(studio::primary(self.action("video-create", "创建短片", window, cx, |this, cx| {
+                    let mut movie = json!({"id":uid(), "name":this.value("movie-name", cx), "tracks":[], "updatedAt":chrono::Utc::now().timestamp_millis()});
+                    for key in ["width", "height", "fps", "fpsDen", "sampleRate"] {
+                        let Some(n) = this.value(&format!("movie-{key}"), cx).trim().parse::<u32>().ok().filter(|n| *n > 0) else {
+                            this.error = Some("请填写正整数尺寸、帧率和采样率".into());
+                            return;
+                        };
+                        movie[key] = json!(n);
+                    }
+                    this.selected = id(&movie).to_owned();
+                    this.video_save(movie, cx);
+                }), p));
+            header = header.child(form.child(footer));
         }
         header
     }
@@ -249,41 +278,37 @@ impl CreationPanel {
             // A pending still request keeps its preview revision.
             self.video.playing = None;
             self.video.playback.stop();
+            self.video.scrub = None;
             self.video.desk.cancel();
             self.video.drag = None;
         }
         let sequence = self.sequence().cloned();
-        let mut root = div().relative().w_full().min_w_0().flex().flex_col().gap_3().text_size(px(16.))
+        let mut root = div().relative().w_full().min_w_0().flex().flex_col().flex_grow(1.).flex_shrink_0().gap_2().text_size(px(16.))
             .child(self.video_header(sequence.as_ref(), window, cx));
-        let Some(seq) = sequence else { self.video.stop(); return root };
+        let Some(seq) = sequence.filter(|_| !self.video.format) else { self.video.stop(); return root };
         if self.ready() && find(&seq["tracks"], &self.video.track).is_none() {
             self.video.track = rows(&seq["tracks"]).first().map(id).unwrap_or_default().to_owned();
         }
+        let previous = self.video.cursor;
         self.advance_storyboard(&seq, window, cx);
         // Advance the monitor first; all controls read its playhead in this frame.
         // The inspector still edits saved values during a trim preview.
         let preview = self.video.drag.as_ref().and_then(|drag| drag.preview(&seq, &self.video));
         let displayed = preview.as_ref().unwrap_or(&seq);
         let monitor = self.video_monitor(displayed, window, cx);
+        if previous != self.video.cursor { self.video.reveal_cursor(fps(displayed)); }
         let inspector = self.video.desk.inspector_visible().then(|| self.video_inspector(&seq, window, cx));
-        let captions = self.captions(displayed, window, cx);
-        let exchange = self.exchange_controls(displayed, window, cx);
-        let analysis = self.analysis_controls(displayed, window, cx);
-        let compositions = self.composition_controls(displayed, window, cx);
-        let recording = self.recording_controls(displayed, window, cx);
-        let bus = self.bus_controls(displayed, window, cx);
-        let export = self.export_controls(displayed, window, cx);
-        let transfer = json!({"sequenceIds":[id(&seq)]});
-        root = root.child(self.video_desk(displayed, monitor, inspector, window, cx))
+        let tool = self.tool_panel(displayed, window, cx);
+        let (desk, below) = self.video_desk(displayed, monitor, inspector, tool, window, cx);
+        root = root.child(desk)
             .child(self.video_timeline(preview.unwrap_or(seq), window, cx))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && this.video.desk.cancel() {
+                if event.keystroke.key == "escape" && (this.video.desk.cancel() || this.video.scrub.take().is_some()) {
                     window.prevent_default();
                     cx.stop_propagation();
                     cx.notify();
                 }
             }));
-        root.child(analysis).child(compositions).child(captions).child(recording).child(bus).child(export).child(exchange).child(self.transfer_row(transfer, window, cx))
-            .child(self.jobs_view(window, cx)).child(self.video_gestures(cx))
+        root.children(below).child(self.video_gestures(cx))
     }
 }

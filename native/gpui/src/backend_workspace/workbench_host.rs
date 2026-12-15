@@ -17,7 +17,7 @@ pub(super) struct WorkbenchHost {
     destination: Option<Destination>,
     dock_usage: bool,
     dock_bots: bool,
-    pub(super) bot_open: Option<ConversationTarget>,
+    pub(super) bots: super::catalog_navigation::BotSessions,
     task_backend: Option<String>,
     presented: bool,
     flights: std::collections::BTreeSet<u64>,
@@ -228,7 +228,7 @@ impl Workspace {
 
     pub(super) fn preserve_rewind_draft_selection(&self) -> bool { self.workbench.recovery.preserves_draft() }
 
-    fn rewind_request(&self, source: &Selection, operation: &'static str, args: Value) -> Option<BusinessRequest> {
+    pub(super) fn session_request(&self, source: &Selection, operation: &'static str, args: Value) -> Option<BusinessRequest> {
         let ticket = self.workbench_ticket()?;
         Some(BusinessRequest { ticket, method: Method::BusinessRequest, params: json!({
             "domain":"sessions", "operation":operation, "args":args, "intentRevision":ticket,
@@ -321,6 +321,16 @@ impl Workspace {
                 if response.result.as_ref().is_ok_and(|reply| reply["operation"] == "setProviderVisible") {
                     self.models.provider_visibility_changed();
                 }
+                if let Ok(reply) = &response.result && reply["domain"] == "sessions"
+                    && matches!(reply["operation"].as_str(), Some("rename" | "copy" | "fork" | "delete"))
+                    && reply["payload"]["phase"] == "accepted" {
+                    let deleted = reply["operation"] == "delete";
+                    if deleted { self.chat.retire_deleted_row(&reply["target"]); }
+                    if let Some(cwd) = reply["target"]["cwd"].as_str()
+                        && (!deleted || !self.take_after_delete(reply, content, window, cx)) {
+                        self.chat.refresh_session_files(cwd);
+                    }
+                }
                 view.update(cx, |workbench, cx| workbench.receive(response, cx));
             }
             OwnerEvent::Rejected { ticket } if self.workbench.flights.remove(ticket) => {
@@ -334,9 +344,6 @@ impl Workspace {
         }
     }
 
-    pub(super) fn workbench_preclose_pending(&self) -> bool {
-        (self.rewind_pending() || !self.workbench.flights.is_empty() || self.workbench_destination_pending()) && !self.owner.borrow().close_observed()
-    }
 
     pub(crate) fn workbench_mode_changed(&mut self, _: &ModeChanged, _: bool, _: &mut App) {
         // Display-only event. BackendChat handles settlement from the owner stream,

@@ -32,6 +32,15 @@ impl MainView {
         status_header_height(self.content_height(window))
     }
 
+    pub(crate) fn set_run_style(&mut self, style: RunStyle, cx: &mut Context<Self>) {
+        self.run_meter.style = style;
+        self.wallpaper_editor.update(cx, |editor, cx| {
+            editor.run_style = style;
+            editor.set_status(None, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn set_row_limit(&mut self, rows: usize, cx: &mut Context<Self>) {
         self.row_limit = rows;
         self.sizing.editor = None;
@@ -71,7 +80,7 @@ impl MainView {
         } else { (header, full) };
         let header = if picker { picker_header } else { header };
         let mut space = self.status_space(content_height, header);
-        if show_run { space.run_band = run_indicator::height(header); }
+        if show_run { space.run_band = self.run_meter.style.height(header); }
         space.picker_detail = detail;
         (header, space)
     }
@@ -199,6 +208,28 @@ impl MainView {
         self.chat_scope == scope && self.status_window_active(window) && !self.panel_open
             && self.status_action_fits(action, window, cx) && !cx.has_active_drag()
             && gpui_base::active_focus_trap(window, cx).is_none()
+    }
+
+    pub(super) fn press_status(&mut self, scope: u64, action: StatusAction, event: &gpui::MouseDownEvent,
+        window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Retain editor focus. Wayland can end preedit before delivering mouse-down.
+        window.prevent_default();
+        let current = match action {
+            StatusAction::Session(control, generation) => self.chat.session_request(control, generation).is_some(),
+            _ => true,
+        };
+        let armed = event.button == gpui::MouseButton::Left && current
+            && self.status_action_live(scope, action, window, cx) && self.can_open_settings(window, cx);
+        self.status_press = armed.then_some((scope, action, event.position));
+        armed
+    }
+
+    pub(super) fn take_status_press(&mut self, scope: u64, action: StatusAction, event: &gpui::ClickEvent,
+        window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let press = self.status_press.take();
+        if let gpui::ClickEvent::Mouse(click) = event
+            && press != Some((scope, action, click.down.position)) { return false; }
+        primary_activation(event) && self.status_action_live(scope, action, window, cx) && self.can_open_settings(window, cx)
     }
 
     pub(crate) fn status_control_hover(&mut self, action: StatusAction, over: bool, window: &mut Window, cx: &mut Context<Self>) {

@@ -48,8 +48,8 @@ fn stage_effect(drafts: &mut BackendDrafts, s: &Selection, editor: &DraftReceipt
     let params = json!({"domain":"sessions", "operation":"effect.ack", "intentRevision":20,
         "target":target, "args":{"target":target, "effectId":"fresh-effect", "viewEpoch":1,
             "draftRevision":editor.revision - 1, "appliedReceipt":editor.revision}});
-    assert!(drafts.stage_destination(s, editor.clone(), &params));
-    assert!(!drafts.stage_destination(s, editor.clone(), &params));
+    assert!(drafts.stage_destination(s, editor.clone(), &params, false));
+    assert!(!drafts.stage_destination(s, editor.clone(), &params, false));
     drafts.set_selection(Some(s)).unwrap();
     Response { ticket: 20, connection_epoch: 1, id: 20, method: Method::BusinessRequest,
         result: Ok(json!({"domain":"sessions", "operation":"effect.ack", "intentRevision":20,

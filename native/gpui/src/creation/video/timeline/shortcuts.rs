@@ -4,7 +4,7 @@ use super::*;
 pub(super) const FINE_HINT: &str = "时间轴单选精剪（−1 帧 / +1 帧）：Q/W 波纹，E/R 滚动，Z/X 滑移，C/V 滑动。";
 
 enum Key {
-    Cancel, Clip(ClipAction), Seek(i64), Zoom(Zoom), Split, Play,
+    Cancel, Clip(ClipAction), Seek(i64), Zoom(Zoom), Split, Play, Mark(monitor::Mark),
     Fine(&'static str, &'static str),
 }
 
@@ -16,13 +16,23 @@ fn shortcut(event: &KeyDownEvent, seq: &Value, ui: &VideoState) -> Option<Key> {
     let step = if mods.shift { seconds_to_frames(seq, 1.).max(1) } else { 1 };
     Some(match key {
         "escape" if !mods.modified() && !mods.shift && !event.is_held => Key::Cancel,
-        _ if ui.drag.is_some() => return None,
+        _ if ui.drag.is_some() || ui.scrub.is_some() => return None,
         "c" if clipboard => Key::Clip(ClipAction::Copy),
         "v" if clipboard => Key::Clip(ClipAction::Paste),
         _ if mods.control || mods.platform => return None,
         "left" => Key::Seek(ui.cursor - step),
         "right" => Key::Seek(ui.cursor + step),
         _ if mods.shift => return None,
+        "up" | "down" => {
+            let points = snap_points(seq);
+            let last = (extent(seq) - 1).max(0);
+            let at = if key == "up" {
+                points.into_iter().rev().find(|&n| n < ui.cursor).unwrap_or(0).min(last)
+            } else {
+                points.into_iter().find(|&n| n > ui.cursor).unwrap_or(last).min(last).max(ui.cursor)
+            };
+            Key::Seek(at)
+        }
         "home" => Key::Seek(0),
         "end" => Key::Seek(extent(seq) - 1),
         "-" => Key::Zoom(Zoom::Step(-1)),
@@ -32,6 +42,8 @@ fn shortcut(event: &KeyDownEvent, seq: &Value, ui: &VideoState) -> Option<Key> {
         "delete" => Key::Clip(ClipAction::Remove),
         "s" => Key::Split,
         "space" => Key::Play,
+        "i" => Key::Mark(monitor::Mark::In),
+        "o" => Key::Mark(monitor::Mark::Out),
         "q" | "w" => Key::Fine("clip.ripple", if key == "q" { "-1" } else { "+1" }),
         "e" | "r" => Key::Fine("clip.roll", if key == "e" { "-1" } else { "+1" }),
         "z" | "x" => Key::Fine("clip.slip", if key == "z" { "-1" } else { "+1" }),
@@ -67,6 +79,12 @@ impl CreationPanel {
         fine_command(id(track), id(clip), op, delta)
     }
 
+    pub(in crate::creation::video) fn program_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(event.keystroke.key.as_str(), "space" | "i" | "o" | "left" | "right" | "home" | "end") {
+            self.timeline_key(event, window, cx);
+        }
+    }
+
     pub(super) fn timeline_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.ready() { return; }
         let Some(key) = self.sequence().and_then(|seq| shortcut(event, seq, &self.video)) else { return };
@@ -80,10 +98,8 @@ impl CreationPanel {
             Key::Seek(at) => self.timeline_seek(at),
             Key::Zoom(zoom) => self.timeline_zoom(zoom, None),
             Key::Split => self.cut_at_cursor(None, true, cx),
-            Key::Play => {
-                if self.video.playing.is_some() { self.toggle_storyboard(cx); }
-                else { self.toggle_monitor(cx); }
-            }
+            Key::Play => self.toggle_program(cx),
+            Key::Mark(mark) => self.set_mark(mark, cx),
             Key::Fine(op, delta) => {
                 let Some(seq) = self.clip_sequence() else { return };
                 match self.fine_nudge(seq, op, delta) {
@@ -145,9 +161,15 @@ mod tests {
         for (name, at) in [("left", 59), ("right", 61), ("shift-left", 30), ("shift-right", 90)] {
             assert!(matches!(key(name), Some(Key::Seek(frame)) if frame == at));
         }
+        let cut = json!({"tracks":[{"kind":"video","clips":[{"start":10,"duration":50},{"start":60,"duration":150}]},
+            {"kind":"aiVideo","start":22,"duration":80,"frames":[{"at":40}]}]});
+        assert!(matches!(shortcut(&press("up"), &cut, &ui), Some(Key::Seek(22))));
+        assert!(matches!(shortcut(&press("down"), &cut, &ui), Some(Key::Seek(62))));
         assert!(matches!(key("ctrl-c"), Some(Key::Clip(ClipAction::Copy))));
         assert!(matches!(key("ctrl-v"), Some(Key::Clip(ClipAction::Paste))));
         assert!(matches!(key("space"), Some(Key::Play)));
+        assert!(matches!(key("i"), Some(Key::Mark(monitor::Mark::In))));
+        assert!(matches!(key("o"), Some(Key::Mark(monitor::Mark::Out))));
         assert!(matches!(key("s"), Some(Key::Split)));
         for name in ["enter", "tab", "ctrl-z", "ctrl-q", "ctrl-left", "alt-right", "alt-shift-left", "shift-w", "ctrl-shift-v"] {
             assert!(key(name).is_none());

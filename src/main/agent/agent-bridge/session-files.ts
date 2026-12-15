@@ -10,7 +10,11 @@ import { sessionFileParts } from './session-source'
 interface FileMutation {
   source: string
   target?: { cwd: string; path: string }
-  hooks: NativeP4SessionCoreHooks
+  parentPaths?: ReadonlyMap<string, string>
+  hooks: Pick<NativeP4SessionCoreHooks, 'beforeMutation' | 'assertCurrent' | 'committed' | 'newDraft' | 'warning'> & {
+    source: Pick<NativeP4SessionCoreHooks['source'], 'cwd' | 'sessionId' | 'sessionPath'>
+    realTarget?: NativeP4SessionCoreHooks['realTarget']
+  }
   ledger: UsageLedgerCollector
   preferences?: SessionModelPreferenceStore
   assertDestinationFree(path: string): void
@@ -42,7 +46,7 @@ async function syncDirectory(resources: Resources, path: string) {
 
 /** Called after the original writer has stopped. Keep both FDs until the final source check. */
 export async function mutateSessionFile({
-  source, target, hooks, ledger, preferences, assertDestinationFree, forgetSource, retain
+  source, target, parentPaths, hooks, ledger, preferences, assertDestinationFree, forgetSource, retain
 }: FileMutation): Promise<void> {
   const resources: Resources = {}
   const targetPath = target?.path
@@ -77,7 +81,8 @@ export async function mutateSessionFile({
       if (await realpath(targetDir) !== targetDir) throw new Error('Native destination directory rebound')
       const staged = join(targetDir, `.${basename(source)}.${randomUUID()}.tmp`)
       resources.stage = await open(staged, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600)
-      const targetHeader = Buffer.from(JSON.stringify({ ...header, cwd: target.cwd }))
+      const parent = header.parentSession && parentPaths?.get(header.parentSession)
+      const targetHeader = Buffer.from(JSON.stringify({ ...header, cwd: target.cwd, ...(parent && { parentSession: parent }) }))
       await resources.stage.writeFile([targetHeader, body])
       await resources.stage.sync()
       const stagedIdentity = await resources.stage.stat()
@@ -118,7 +123,7 @@ export async function mutateSessionFile({
     await resources.sourceClose
     resources.source = undefined
     await syncDirectory(resources, dirname(source))
-    if (target) hooks.realTarget({ cwd: target.cwd, sessionPath: target.path, sessionId: header.id! }, '', [])
+    if (target) hooks.realTarget?.({ cwd: target.cwd, sessionPath: target.path, sessionId: header.id! }, '', [])
     else hooks.newDraft?.(hooks.source.cwd)
   } catch (error) {
     // A failed close remains attached to its original handle and Promise.

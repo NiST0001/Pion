@@ -200,7 +200,7 @@ impl MainView {
     }
 
     fn desired_model_search(&self, cx: &App) -> Option<ModelSearch> {
-        if !self.chat.backend_drawer_requested(false) { return None; }
+        if !self.chat.command_page_requested() { return None; }
         let route = self.composer.read(cx).active_backend_route()?;
         self.backend_panel.as_ref()?.read(cx).model_search(route)
     }
@@ -249,15 +249,21 @@ impl MainView {
     }
 
     pub(super) fn toggle_status_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request_status_detail(false, window, cx);
+    }
+
+    pub(super) fn request_status_detail(&mut self, show_activity: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if show_activity && self.chat.backend_drawer_requested(false)
+            && !self.chat.queue_selected() && !self.chat.command_drawer_present(cx) { return; }
         if self.model_picker_requested(cx)
             && let Some(route) = self.composer.read(cx).active_backend_route().map(str::to_owned)
             && let Some(panel) = &self.backend_panel {
             panel.update(cx, |panel, cx| panel.emit_picker_close(&route, cx));
         }
-        self.toggle_status_detail_locally(window, cx);
+        self.set_status_detail_locally(show_activity, window, cx);
     }
 
-    fn toggle_status_detail_locally(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_status_detail_locally(&mut self, show_activity: bool, window: &mut Window, cx: &mut Context<Self>) {
         let completing = self.chat.slash_detail_requested();
         let requested = self.chat.persistent_detail_requested();
         if completing { self.dismiss_slash(window, cx); }
@@ -270,7 +276,8 @@ impl MainView {
             });
         }
         self.chat.retire_drawer_focus(false, window, cx);
-        if !completing || requested { self.chat.toggle_detail(); }
+        if show_activity { self.chat.set_detail(true); }
+        else if !completing || requested { self.chat.toggle_detail(); }
         self.status_press = None;
         self.chat_scope = self.chat_scope.wrapping_add(1);
         self.chat_frame.borrow_mut().status_lights.clear();
@@ -300,7 +307,7 @@ impl MainView {
         let panel = self.backend_panel.clone();
         let room = self.picker_presentation_has_room(window);
         let interactive = room && self.command_surface_allowed(window, cx);
-        let drawer_requested = self.chat.backend_drawer_requested(false);
+        let drawer_requested = self.chat.command_page_requested();
         let requested = self.desired_model_search(cx);
         // Activation and modal changes pause input only. Exit still follows
         // the real opening, workspace page, and resize/IME lifetime.
@@ -313,7 +320,7 @@ impl MainView {
             && search.is_none_or(|search| search.opening == completed) {
             if search.is_none() || self.composer.update(cx, |view, cx| view.finish_completed_model_search(restore_allowed, window, cx)) {
                 self.picker_completion = Some((completed, true));
-                if drawer_requested { self.toggle_status_detail_locally(window, cx); }
+                if drawer_requested { self.set_status_detail_locally(false, window, cx); }
             }
             return;
         }
@@ -330,7 +337,7 @@ impl MainView {
             if draining && previous == requested {
                 // Space may have recovered before the composition ended. Finish
                 // this exit once; do not immediately remount the same opening.
-                self.toggle_status_detail_locally(window, cx);
+                self.set_status_detail_locally(false, window, cx);
                 return;
             }
         }
@@ -514,9 +521,19 @@ mod tests {
                     assert_eq!(main.composer.read(cx).visible_input(), &draft);
                     assert_eq!(main.composer.read(cx).editor.receipt(cx), receipt);
                     assert_eq!(draft.read(cx).selected_range(), range);
+
+                    // A new picker can still be projected while its Close is in flight.
+                    assert!(main.open_command_drawer(ROUTE, cx));
+                    assert!(main.model_picker_requested(cx));
+                    main.request_status_detail(true, window, cx);
+                    assert!(!main.chat.command_drawer_present(cx) && !main.model_picker_requested(cx));
+                    main.set_model_search_completion(ROUTE, Some(OPENING), cx);
+                    main.sync_model_search(window, cx);
+                    assert!(main.chat.backend_drawer_requested(false));
+                    assert_eq!(main.composer.read(cx).editor.receipt(cx), receipt);
                 });
             }).unwrap();
-            assert_eq!(requests.get(), 1);
+            assert_eq!(requests.get(), 2);
             cx.to_async().spawn(async |cx| { cx.update(|cx| cx.quit()); }).detach();
         });
     }

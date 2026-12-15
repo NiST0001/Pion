@@ -5,7 +5,10 @@ impl BotPanel {
         let palette = self.palette;
         let new = self.form["botId"].is_null();
         let cognitive = self.form["settings"]["mode"] == "cognition";
-        let mut identity = style::settings_card(if new { "新建智能体" } else { "智能体配置" }, label(&self.form["cwd"]), palette, cx);
+        let mut identity = style::settings_card(if new { "新建智能体" } else { "智能体配置" }, label(&self.form["cwd"]), palette, cx)
+            .child(style::actions()
+                .child(self.action("back-bot", "返回", window, cx, |p,_| p.show(Page::List, Value::Null)))
+                .child(self.action("submit-bot", if new { "创建" } else { "保存" }, window, cx, Self::submit)));
         if new {
             let mut mode = style::actions();
             for (key, title) in [("direct", "普通"), ("cognition", "心智")] {
@@ -15,11 +18,12 @@ impl BotPanel {
             identity = identity.child(style::settings_row("模式", "创建后固定", palette).child(mode));
         } else {
             identity = identity.child(if cognitive { "心智模式" } else { "普通模式" });
-            if self.form["status"] == "archived" {
-                identity = identity.child(style::settings_row("已归档", "", palette).child(
-                    self.action("restore-bot", "恢复", window, cx, |p,cx|
-                        p.send("archive", json!({"botId":p.form["botId"],"archived":false}), cx))));
-            }
+            let archived = self.form["status"] == "archived";
+            identity = identity.child(style::actions()
+                .child(self.action("copy-bot", "复制已保存配置", window, cx, |p,cx|
+                    p.send("copy", json!({"botId":p.form["botId"]}), cx)))
+                .child(self.action("archive-bot", if archived { "恢复" } else { "归档" }, window, cx, move |p,cx|
+                    p.send("archive", json!({"botId":p.form["botId"],"archived":!archived}), cx))));
         }
         identity = identity.child(self.field("/name", "名称", false, window, cx))
             .child(self.field("/description", "简介", false, window, cx))

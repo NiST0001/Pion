@@ -10,6 +10,28 @@ export function validateProjectMutation(value: unknown): { cwd: string } {
   return { cwd: p.cwd }
 }
 
+/** null selects the project itself; a branch requires the exact local ref. */
+export interface ProjectRename {
+  projectCwd: string
+  cwd: string
+  branch: string | null
+  name: string
+}
+
+export function validateProjectRename(value: unknown): ProjectRename {
+  const p = value as ProjectRename
+  if (!p || typeof p !== 'object' || Object.keys(p).length !== 4
+    || typeof p.projectCwd !== 'string' || !isAbsolute(p.projectCwd) || p.projectCwd.includes('\0')
+    || typeof p.cwd !== 'string' || !isAbsolute(p.cwd) || p.cwd.includes('\0')
+    || (p.branch === null ? p.cwd !== p.projectCwd : typeof p.branch !== 'string' || !p.branch || p.branch.includes('\0'))
+    || typeof p.name !== 'string' || !p.name.trim() || p.name !== p.name.trim()
+    || /[\\\x00-\x1f\x7f]/.test(p.name) || (p.branch === null && p.name.includes('/'))
+    || p.name.split('/').some(part => ['', '.', '..', '.git'].includes(part.toLowerCase()))) {
+    throw new Error('Invalid project rename')
+  }
+  return p
+}
+
 export function validateProjectSelection(value: unknown) {
   const p = validateNativeConversationParams('conversation.select', value)
   if (p.viewEpoch === undefined || !isAbsolute(p.target.cwd) || p.target.sessionPath !== null || p.target.sessionId !== null) {

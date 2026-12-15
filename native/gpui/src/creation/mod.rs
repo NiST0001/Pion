@@ -8,6 +8,7 @@ use pion_native_dev::{agent_wire::Response, business_wire::{BusinessPanelState, 
 use serde_json::{Value, json};
 
 mod panel;
+#[cfg(feature = "creation")] mod studio;
 #[cfg(feature = "creation")] mod home;
 #[cfg(feature = "creation")] mod picker;
 #[cfg(feature = "creation")] use picker::CreationPicker;
@@ -46,6 +47,7 @@ pub(crate) struct CreationPanel {
     notice: Option<String>,
     refresh: bool,
     opening: Option<(CreationPage, String)>,
+    #[cfg(feature = "creation")] picker: style::PanelPicker<&'static str>,
     #[cfg(feature = "creation")] video: video::VideoState,
     #[cfg(feature = "creation")] image_drafts: BTreeMap<String, ImageDraft>,
     #[cfg(feature = "creation")] hover: hover::Hover,
@@ -61,6 +63,8 @@ impl CreationPanel {
     fn action(&self, id: impl Into<ElementId>, title: &str, window: &mut Window, cx: &mut Context<Self>,
         f: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> style::Projected<Button> {
         style::action(id, title.to_owned(), self.ready(), self.wire.scope().epoch, self.palette, window, cx)
+            .when(matches!(self.page, CreationPage::Images | CreationPage::Video), |b|
+                b.h(px(34.)).px(px(11.)).text_size(px(16.)).max_w_full())
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if this.ready() { f(this, cx); cx.stop_propagation(); cx.notify(); }
             }))
@@ -71,7 +75,11 @@ impl CreationPanel {
     }
     #[cfg(feature = "creation")]
     fn body_field(&mut self, key: &str, title: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let field = self.bodies.entry(key.to_owned()).or_insert_with(|| cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 8).submit_on_enter(false).default_value(initial.to_owned())));
+        let field = self.bodies.entry(key.to_owned()).or_insert_with(|| cx.new(|cx| {
+            let state = TextareaState::new(window, cx).submit_on_enter(false).default_value(initial.to_owned());
+            if key == "image.prompt" { state.auto_grow(4, 8).placeholder("描述画面、光线和构图，可引用 @名称 或 @名称·变体") }
+            else { state.auto_grow(2, 8) }
+        }));
         div().min_w_0().flex().flex_col().gap_1().child(title.to_owned()).child(style::raised(div().w_full().px_2().py_1().flex_none(), self.palette,
             self.palette.colors().surface, 8., cx).child(Textarea::new(field)))
     }
@@ -80,7 +88,10 @@ impl CreationPanel {
         self.bodies.get(key).map(|f| f.read(cx).value().to_string()).unwrap_or_default()
     }
     fn clear_form(&mut self) {
-        #[cfg(feature = "creation")] self.park_video();
+        #[cfg(feature = "creation")] {
+            self.picker.retire();
+            self.park_video();
+        }
         self.fields.clear();
         self.bodies.clear();
         self.form = json!({"useProxies": self.form["useProxies"] == true});

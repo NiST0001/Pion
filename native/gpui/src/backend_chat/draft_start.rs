@@ -4,6 +4,8 @@ use std::path::Path;
 pub(super) enum DraftStart {
     Armed(u64),
     Pending(u64),
+    // An explicit draft whose old SDK lease was retired on navigation.
+    Parked,
     Retry,
     Unknown,
     Prepared(PreparedDraft),
@@ -48,18 +50,18 @@ impl PreparedDraft {
 
 impl BackendChat {
     pub(crate) fn select_new_draft(&mut self, route: &str) -> Result<(), &'static str> {
-        if !self.is_unallocated_route(route) || self.draft_starts.contains_key(route) {
+        if !self.is_unallocated_route(route) {
             return Err("new draft intent unavailable");
         }
         let result = self.select_draft(route);
-        if self.route() == Some(route) {
+        if self.route() == Some(route) && matches!(self.draft_start(), None | Some(DraftStart::Retry | DraftStart::Unknown)) {
             if result.is_ok() { return self.arm_draft_start(route.to_owned()); }
             self.draft_starts.insert(route.to_owned(), DraftStart::Retry);
         }
         result
     }
 
-    pub(crate) fn prepare_home_selection(&mut self) {
+    pub(crate) fn prepare_selected_session(&mut self) {
         let Some(scope) = self.selection().filter(|s| s.revision == self.revision) else { return; };
         if scope.target.session_path.is_some() {
             self.arm_row_open();
@@ -81,7 +83,11 @@ impl BackendChat {
     }
 
     pub(super) fn draft_start_armed(&self) -> bool {
-        matches!(self.draft_start(), Some(DraftStart::Armed(revision)) if *revision == self.revision)
+        match self.draft_start() {
+            Some(DraftStart::Armed(revision)) => *revision == self.revision,
+            Some(DraftStart::Parked) => self.session_path().is_none(),
+            _ => false,
+        }
     }
 
     pub(super) fn draft_start_allows_send(&self) -> bool {
@@ -110,8 +116,14 @@ impl BackendChat {
     }
 
     pub(crate) fn can_retry_draft_start(&self) -> bool {
-        self.available() && self.interactive && !self.hold_host_selection && !self.mutation_pending()
+        self.available() && self.interactive && !self.hold_host_selection && !self.runtime_rpc_in_flight()
             && self.admission.attempt.is_none() && matches!(self.draft_start(), Some(DraftStart::Retry | DraftStart::Unknown))
+    }
+
+    pub(crate) fn retry_draft_start(&mut self) -> Result<(), &'static str> {
+        if !self.can_retry_draft_start() { return Err("draft startup unavailable"); }
+        let route = self.route().unwrap().to_owned();
+        self.select_new_draft(&route)
     }
 
     fn arm_draft_start(&mut self, route: String) -> Result<(), &'static str> {
@@ -127,7 +139,7 @@ impl BackendChat {
     // receipts land. A rejected request returns to a manual, not armed, state.
     pub(crate) fn advance_draft_start(&mut self) -> bool {
         if !self.selected_on_host() || !self.trusted() || self.hold_host_selection
-            || self.mutation_pending() || self.admission.attempt.is_some()
+            || self.runtime_rpc_in_flight() || self.trust_pending_for_project() || self.admission.attempt.is_some()
             || !self.draft_start_armed() {
             return false;
         }
@@ -154,7 +166,7 @@ impl BackendChat {
         // visible lease; pending requests still settle on their original route.
         if matches!(self.draft_start(), Some(DraftStart::Armed(_) | DraftStart::Prepared(_))) {
             let route = self.route().unwrap().to_owned();
-            self.draft_starts.insert(route, DraftStart::Retry);
+            self.draft_starts.insert(route, DraftStart::Parked);
         }
     }
 
@@ -162,7 +174,11 @@ impl BackendChat {
         if !matches!(self.draft_starts.get(&scope.route), Some(DraftStart::Pending(revision)) if *revision == scope.revision) {
             return;
         }
-        let next = if let Some(prepared) = value.and_then(|v| PreparedDraft::from_receipt(scope, v)) {
+        let next = if !current && !self.closing && self.selection() != Some(scope) {
+            // A → B → A may finish the old Start after the new Select. Only
+            // the current selection can prepare a lease for the returning draft.
+            DraftStart::Parked
+        } else if let Some(prepared) = value.and_then(|v| PreparedDraft::from_receipt(scope, v)) {
             if current {
                 self.error = None;
                 DraftStart::Prepared(prepared)

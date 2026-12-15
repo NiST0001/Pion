@@ -126,7 +126,7 @@ export interface NativeP4SessionsPatch { expectedRevision: number; change: Sessi
 export interface NativeSidebarPatch {
   cwd: string
   expectedRevision: number
-  change: Extract<SessionOrganizationChange, { type: 'setFolderCollapsed' | 'reorderItems' }>
+  change: Extract<SessionOrganizationChange, { type: 'setFolderCollapsed' | 'reorderItems' | 'createFolder' | 'renameFolder' | 'moveFolder' | 'deleteFolder' }>
     | { type: 'archiveSession'; path: string; sessionId: string }
 }
 
@@ -182,7 +182,8 @@ export function parseNativeP4SessionsArgs(operation: string, args: unknown): Nat
         change: { type: 'archiveSession', path: row.path, sessionId: row.sessionId } }
     }
     const { change } = parseNativeP4SessionsArgs('patch', { expectedRevision: p.expectedRevision, change: p.change }) as NativeP4SessionsPatch
-    if (change.type !== 'setFolderCollapsed' && change.type !== 'reorderItems') throw new Error('Invalid sidebar layout change')
+    if (change.type === 'setSession' || change.type === 'reorderFolders'
+      || (change.type === 'createFolder' && change.archiveOnly)) throw new Error('Invalid sidebar layout change')
     return { cwd: p.cwd, expectedRevision: p.expectedRevision, change }
   }
   if (operation !== 'patch') throw new Error('Unsupported native sessions operation')

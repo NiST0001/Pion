@@ -40,8 +40,12 @@ describe('native reasoning summary transport', () => {
     const delta = { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'private-delta', partial: assistant() } }
     expect(JSON.stringify(nativeDisplayPayload(eventFrame({ ...delta, _pionLive: scope() })))).not.toMatch(/private-|Public summary/)
     live.record(delta, undefined, true)
-    expect(JSON.stringify(live.snapshot(cwd, sessionPath))).not.toMatch(/private-|Public summary/)
+    const wire = nativeDisplayPayload(eventFrame({ ...live.annotateEvent(delta), _pionLive: scope() }))
+    expect(wire).toMatchObject({ value: { _pionLive: { activity: { kind: 'thinking' } } } })
+    expect(live.snapshot(cwd, sessionPath).activity).toEqual({ kind: 'thinking' })
+    expect(JSON.stringify([wire, live.snapshot(cwd, sessionPath)])).not.toMatch(/private-|Public summary/)
     live.record(end, undefined, true)
+    expect(scope().activity).toBeUndefined()
     const final = { ...live.annotateEvent(end), _pionLive: scope() }
     const info = { sessionFile: sessionPath, liveState: live.snapshot(cwd, sessionPath) }
     const state = { kind: 'response', ok: true, id: 1, value: info }

@@ -127,7 +127,9 @@ export function createNativeP4SessionsDomain(ports: NativeP4SessionsPorts): Nati
           if (edit.type !== 'setFolderCollapsed') {
             if (!ports.captureWorktree) throw new Error('Sidebar worktree unavailable')
             guard = await ports.captureWorktree(cwd, assertCurrent)
-            rows = rowsFor(cwd, await ports.listSessions(cwd))
+            if (edit.type === 'archiveSession' || edit.type === 'reorderItems') {
+              rows = rowsFor(cwd, await ports.listSessions(cwd))
+            }
           }
           let change: SessionOrganizationChange
           if (edit.type === 'archiveSession') {

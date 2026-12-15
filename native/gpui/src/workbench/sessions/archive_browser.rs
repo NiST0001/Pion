@@ -115,18 +115,14 @@ impl RustSessionsPanel {
                 let name = name.trim();
                 if name.is_empty() || name.contains('\0') { return; }
                 if self.browser.action == Some(Action::Create) {
-                    let Some(value) = s.create_folder(name, folder.as_deref(), true) else { return; };
+                    let Some(value) = create_folder(&s.cwd, name, folder.as_deref(), true) else { return; };
                     value
                 } else { json!({"type":"renameFolder","id":folder,"name":name}) }
             }
             Some(Action::Delete) => json!({"type":"deleteFolder","id":folder}),
             Some(Action::Move(Item::Session(path))) =>
                 json!({"type":"setSession","cwd":s.cwd,"path":path,"archiveFolderId":folder}),
-            Some(Action::Move(Item::Folder(id))) => {
-                let mut value = json!({"type":"moveFolder","id":id});
-                if let Some(parent) = folder { value["parentId"] = json!(parent); }
-                value
-            }
+            Some(Action::Move(Item::Folder(id))) => move_folder(id, folder.as_deref()),
             None => return,
         };
         self.patch(change, false, cx);

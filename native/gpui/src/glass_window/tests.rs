@@ -171,6 +171,8 @@ fn workspace_tab_keys_outrank_root_and_preserve_textarea_in_the_real_keymap() {
         let scene = ["Root", "PionGlassWorkspace PionGlassTabKeys"];
         let terminal = ["Root", "PionGlassWorkspace PionGlassTabKeys", "PionTerminal"];
         let terminal_without_shell_focus = ["Root", WORKSPACE_KEYS, "PionTerminal"];
+        assert!(resolve("ctrl-c", &terminal_without_shell_focus).is_empty());
+        assert!(!resolve("ctrl-c", &textarea).is_empty());
         assert_eq!(resolve("tab", &textarea)[0], baseline[0]);
         assert!(resolve("shift-tab", &textarea)[0].ends_with("OutdentInline"));
         for key in ["tab", "shift-tab"] {

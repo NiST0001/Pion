@@ -219,6 +219,24 @@ export class ProjectStore {
     })
   }
 
+  /** Hold the same membership queue as add/remove until the filesystem,
+   * session files and dependent stores have all accepted the new paths. */
+  rename<T>(operation: (projects: ProjectMeta[], registries: ReadonlyMap<string, ProjectWorktreeRegistry>,
+    publish: (paths: ReadonlyMap<string, string>) => Promise<void>) => Promise<T>) {
+    return this.mutate(async () => {
+      const records = await this.readRecords()
+      const registries = new Map<string, ProjectWorktreeRegistry>()
+      const projects = await this.listGrouped((cwd, registry) => registries.set(cwd, registry))
+      return operation(projects, registries, async paths => {
+        const next = records.map(row => {
+          const cwd = paths.get(row.cwd)
+          return cwd ? { ...row, cwd, name: basename(cwd) } : row
+        })
+        if (next.some((row, i) => row !== records[i])) await this.save(next)
+      })
+    })
+  }
+
   private async save(list: ProjectMeta[]): Promise<void> {
     await writeAtomicJson(this.file, { projects: list })
     this.cache = list

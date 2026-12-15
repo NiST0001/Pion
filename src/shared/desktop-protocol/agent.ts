@@ -5,7 +5,7 @@ import { validateNativeClipboardAck, type NativeClipboardAck } from './native-cl
 import { validateNativeBusinessRequest, type NativeBusinessRequest } from './native-business'
 import { validateNativeHistoryParams, type NativeHistoryParameters } from './native-history'
 import { validateNativeWorkspaceParams, type NativeWorkspaceParameters } from './native-workspace'
-import { validateProjectMutation, validateProjectSelection } from './native-project-picker'
+import { validateProjectMutation, validateProjectRename, validateProjectSelection, type ProjectRename } from './native-project-picker'
 import { validateNativeConversationParams, type NativeConversationParameters } from './native-conversation'
 import { validateNativeReadingParams, type NativeReadingParameters } from './native-reading'
 import { validateNativeDisplayFavoriteSetParams, type NativeDisplayFavoriteSetParams, validateNativeDisplayReadParams, validateNativeDisplayCollectionsParams, type NativeDisplayReadParams, type NativeDisplayCollectionsParams } from './native-display-settings'
@@ -26,7 +26,7 @@ import { normalizeDockLayout } from '../native-layout-migration'
 
 export const AGENT_METHODS = ['display.read', 'display.collections', 'display.favorite.set', 'display.layout.set', 'clipboard.ack', 'business.request', 'control.status', 'agent.start', 'agent.stop', 'agent.send', 'agent.abort', 'agent.queue', 'agent.mode.set', 'agent.yolo.set',
   'resources.preview', 'resources.open', 'generated.list', 'generated.preview', 'generated.reference', 'references.list', 'references.prepare', 'references.release', 'references.preview', 'attachments.prepare', 'attachments.importClipboard', 'attachments.release', 'attachments.preview', 'queue.remove', 'queue.edit', 'queue.send', 'queue.move',
-  'project.list', 'project.worktrees', 'project.catalog', 'project.add', 'project.remove', 'project.select', 'conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.discardLocal', 'drafts.list',
+  'project.list', 'project.worktrees', 'project.catalog', 'project.add', 'project.remove', 'project.rename', 'project.select', 'conversation.select', 'conversation.start', 'conversation.resume', 'conversation.send', 'conversation.abort', 'reading.get', 'reading.set', 'drafts.load', 'drafts.bind', 'drafts.save', 'drafts.clear', 'drafts.discardLocal', 'drafts.list',
   ...NATIVE_TEXT_METHODS,
   'session.state', 'session.list', 'session.switch', 'session.new', 'session.entries', 'session.history.page', 'session.history.index',
   'pending.target', 'permission.pending', 'permission.resolve', 'permission.policy.get', 'permission.policy.set', 'project.trust.get', 'project.trust.set',
@@ -36,6 +36,7 @@ export type AgentMethod = typeof AGENT_METHODS[number]
 export interface AgentDomainParameters extends NativeHistoryParameters, NativeWorkspaceParameters, NativeConversationParameters, NativeReadingParameters, NativeAttachmentParameters, NativeReferenceParameters, NativeTextReferenceParameters, NativeGeneratedImageParameters {
   'project.add': { cwd: string }
   'project.remove': { cwd: string }
+  'project.rename': ProjectRename
   'project.select': { target: NativeConversationParameters['conversation.select']['target'] & { sessionPath: null; sessionId: null }; viewEpoch: number }
   'pending.target': { kind: 'permission' | 'question'; requestId: string; cwd: string; sessionPath: string }
   'display.read': NativeDisplayReadParams
@@ -255,6 +256,7 @@ function agentParameters(method: AgentMethod, p: unknown): unknown {
     case 'queue.remove': case 'queue.edit': case 'queue.send': case 'queue.move': return validateNativeQueueParams(method, p)
     case 'project.list': case 'project.worktrees': case 'project.catalog': return validateNativeWorkspaceParams(method, p)
     case 'project.add': case 'project.remove': return validateProjectMutation(p)
+    case 'project.rename': return validateProjectRename(p)
     case 'project.select': return validateProjectSelection(p)
     case 'conversation.select': case 'conversation.start': case 'conversation.resume': case 'conversation.send': case 'conversation.abort':
       return validateNativeConversationParams(method, p)

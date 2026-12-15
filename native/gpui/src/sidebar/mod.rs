@@ -76,6 +76,22 @@ pub(crate) enum CreateKind { Session, Folder, Branch }
 pub(crate) struct CreateIntent { pub cwd: String, pub kind: CreateKind }
 impl gpui::EventEmitter<CreateIntent> for SidebarView {}
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RenameTarget {
+    pub project_cwd: String,
+    pub cwd: String,
+    pub branch: Option<String>,
+}
+impl gpui::EventEmitter<RenameTarget> for SidebarView {}
+
+impl RenameTarget {
+    pub(crate) fn destination(&self, name: &str) -> Option<String> {
+        let folder = crate::agent_wire::rename_folder_name(name, self.branch.is_some())?;
+        let next = std::path::Path::new(&self.cwd).parent()?.join(folder).to_str()?.to_owned();
+        (self.branch.as_deref().map_or(next != self.cwd, |branch| name != branch)).then_some(next)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct SidebarChatRequest {
     key: SessionKey,
@@ -190,7 +206,7 @@ pub struct SidebarView {
     ui_lights: bool,
     mounted: bool,
     focus: FocusHandle,
-    bot_chat: bool,
+    bots: bots::BotRail,
     session_scroll: SmoothScrollHandle,
     row_menu: Option<session_menu::RowMenu>,
     row_press: Option<(tree::Row, gpui::Point<gpui::Pixels>)>,
@@ -237,12 +253,12 @@ impl SidebarView {
         Self { settings_search, settings_query: String::new(), shared, tree: Tree::demo(), backend_favorites: Default::default(), project: project::ProjectNavigation::new(window, cx, forced_colors),
             session_fades: Default::default(), hover_last: None, fold_last: None,
             session_marks_blocked: false, top_inset: 0., oneiron: false, ui_lights: true,
-            mounted: true, focus: cx.focus_handle(), bot_chat: true,
+            mounted: true, focus: cx.focus_handle(), bots: Default::default(),
             session_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             row_menu: None, row_press: None, row_drag: None, sorting: Default::default(),
             settings_scroll: SmoothScrollHandle::new(ScrollHandle::new()),
             display_preferences: Default::default(),
-            motion: SidebarMotion::new(SidebarMode::Sessions),
+            motion: SidebarMotion::new(SidebarMode::Bots),
             pending: pending_view::PendingView::new(cx), unread: None,
             clock: MotionClock::default(), started: Instant::now(), now: 0.0,
             forced_colors, reduced: false, panel_open: false, running: false }
@@ -250,7 +266,7 @@ impl SidebarView {
 
     /// Start on ordinary conversations instead of the Bot preview.
     pub fn start_in_sessions(&mut self) {
-        self.bot_chat = false;
+        self.motion = SidebarMotion::new(SidebarMode::Sessions);
     }
 
 
@@ -416,13 +432,7 @@ impl SidebarView {
     }
 
     pub(super) fn bot_target(&self) -> bool {
-        self.bot_chat
-    }
-
-    /// Apply only when the top navigation actually selects Bot. In particular,
-    /// mounting Settings does not depend on its underlying chat route.
-    pub(crate) fn hide_for_bots(&self) -> bool {
-        self.bot_target() && self.motion.target() != SidebarMode::Settings
+        self.motion.chat_target() == SidebarMode::Bots
     }
 
     /// Root owns mounting. Retire only sidebar-local visual and focus state;
@@ -463,7 +473,7 @@ impl SidebarView {
 
     pub(super) fn open_home_recent(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.tree.recent().iter().any(|row| &row.key == key) { return false; }
-        if self.bot_target() && !self.toggle_chat_mode(window, cx) { return false; }
+        if self.bot_target() && !self.set_navigation_bot_target(false, window, cx) { return false; }
         if !self.request_session_chat(key) { return false; }
         cx.notify();
         true
@@ -473,7 +483,7 @@ impl SidebarView {
     /// Root reads the backend's actual route directly for workspace sessions.
     pub fn preview_chat_route(&self) -> (bool, String) {
         if self.bot_target() {
-            (true, bots::PREVIEW_ROUTE.to_owned())
+            (true, self.bots.preview_route().to_owned())
         } else {
             (false, self.active_session().unwrap_or_default())
         }
@@ -534,7 +544,7 @@ impl SidebarView {
 
     /// Root checks window, composer and picker first. The flight keeps its latest target.
     pub fn set_settings(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let target = if open { SidebarMode::Settings } else { SidebarMode::Sessions };
+        let target = if open { SidebarMode::Settings } else { self.motion.chat_target() };
         if target == self.motion.target() { return; }
         self.now = self.clock.advance(self.started.elapsed(), self.running);
         self.motion.request(self.now, target, self.row_count());
@@ -547,34 +557,25 @@ impl SidebarView {
             || crate::glass_window::RootView::project_action_blocked(&cx.entity(), window, cx, admit)
     }
 
-    /// Workspace navigation changes the route independently of the sidebar.
-    pub(super) fn toggle_chat_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.set_bot_target(!self.bot_chat, window, cx)
-    }
-
-    pub(crate) fn set_bot_target(&mut self, bot: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.bot_chat == bot { return true; }
-        if self.shared.borrow().settings_request == Some(true)
-            || [self.motion.mode(), self.motion.destination(), self.motion.target()].contains(&SidebarMode::Settings) {
-            return false;
-        }
-        self.set_navigation_bot_target(bot, window, cx)
-    }
-
-    /// Explicit topbar navigation only, after Root admits the action. Root owns
-    /// the Settings exit; its sidebar flight may still be in progress here.
+    /// Chat and Bot share one Dock leaf. Switch its rail with the page;
+    /// Settings remembers which rail to restore through SidebarMotion.
     pub(crate) fn set_navigation_bot_target(&mut self, bot: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.bot_chat == bot { return true; }
+        if self.bot_target() == bot { return true; }
         if self.panel_open || !window.is_visible() || !window.is_window_active() { return false; }
-        self.bot_chat = bot;
-        cx.notify();
-        window.refresh();
+        self.row_press = None;
+        self.row_drag = None;
+        self.project.retire_press();
+        self.project.retire_feedback();
+        self.retire_pending(window, cx);
+        self.motion = SidebarMotion::new(if bot { SidebarMode::Bots } else { SidebarMode::Sessions });
+        self.refresh_flight(window, cx);
         true
     }
 
     pub fn suspend_scroll(&self) {
         self.session_scroll.set_animation_enabled(false);
         self.settings_scroll.set_animation_enabled(false);
+        self.bots.scroll.set_animation_enabled(false);
     }
 
     fn refresh_flight(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -582,9 +583,7 @@ impl SidebarView {
         self.fold_last = None;
         self.session_fades.clear();
         self.suspend_scroll();
-        // Closing Settings onto Bot can immediately unmount this view. Settle
-        // now so returning to Sessions never waits on an unmounted flight.
-        self.motion.advance(self.now, self.reduced || !self.mounted || self.bot_chat);
+        self.motion.advance(self.now, self.reduced || !self.mounted || self.bot_target());
         self.shared.borrow_mut().animating = self.running && !self.reduced && self.motion.is_animating();
         cx.notify(); window.refresh();
     }
@@ -608,7 +607,7 @@ mod tests {
         const B_PATH: &str = "/fixture/b.jsonl";
         const C_PATH: &str = "/fixture/c.jsonl";
         let mut catalog = ProjectCatalog { standalone: Default::default(), projects: vec![CatalogProject { cwd: CWD.into(), name: "Project".into(),
-            topology_unavailable: false, branches: vec![CatalogBranch { cwd: OTHER.into(), name: "linked".into(),
+            topology_unavailable: false, branches: vec![CatalogBranch { cwd: OTHER.into(), name: "linked".into(), git_branch: true,
                 unavailable: false, sessions: [(B_PATH, "b"), (C_PATH, "c")].into_iter().map(|(path, id)| CatalogSession {
                     target: ConversationTarget { cwd: OTHER.into(), session_path: Some(path.into()), session_id: Some(id.into()) },
                     route: crate::backend_chat::session_route(path, id), registered: false,
@@ -842,6 +841,25 @@ impl Render for SidebarView {
         if !self.mounted { return root; }
         if let Some(glass) = crate::glass_window::RootView::selected_session_glass(&cx.entity(), window, cx) { glass.set(None); }
         let width = WIDE.min((f32::from(window.viewport_size().width) - 250.).max(MIN_WIDTH));
+        let shared = self.shared.clone();
+        let fades = self.session_fades.clone();
+        let cards = crate::glass_window::RootView::session_card_glass(&cx.entity(), window, cx);
+        // Reset even when the list is empty, fully clipped or replaced by another rail.
+        let row_prepaint = canvas(move |_, _, _| {
+            if let Some(cards) = &cards { cards.borrow_mut().clear(); }
+            fades.begin_prepaint();
+            // Only measured, admitted rows republish lights and re-arm the tick.
+            let mut shared = shared.borrow_mut();
+            shared.lights.clear();
+            shared.footer_cover = None;
+            shared.session_hover_tick = false;
+        }, |_, _, _, _| {}).absolute().inset_0().size_full();
+        let root = root.track_focus(&self.focus).tab_stop(false).relative().h_full().flex_shrink_0().overflow_hidden()
+            .child(row_prepaint);
+        if self.motion.mode() == SidebarMode::Bots {
+            let width = width.min(320.);
+            return root.w(px(width)).pt(px(self.top_inset)).child(self.bot_rail(width, window, cx));
+        }
         let height = self.rail_height(window);
         let extent = [width.max(WIDE), height.max(300.0)];
         let forced = self.forced_colors;
@@ -853,19 +871,6 @@ impl Render for SidebarView {
         // Only the tail scrolls out of the way. The viewport continues behind the footer.
         let session_bottom = if pending.is_some() { height } else { layout.content_bottom };
         let tail = if pending.is_some() { height - layout.footer_top() + reveal } else { 0. };
-        let shared = self.shared.clone();
-        let fades = self.session_fades.clone();
-        let cards = crate::glass_window::RootView::session_card_glass(&cx.entity(), window, cx);
-        // Reset even when the list is empty, fully clipped or replaced by Settings.
-        let row_prepaint = canvas(move |_, _, _| {
-            if let Some(cards) = &cards { cards.borrow_mut().clear(); }
-            fades.begin_prepaint();
-            // Only measured, admitted rows republish lights and re-arm the tick.
-            let mut shared = shared.borrow_mut();
-            shared.lights.clear();
-            shared.footer_cover = None;
-            shared.session_hover_tick = false;
-        }, |_, _, _, _| {}).absolute().inset_0().size_full();
         let session_content = (self.show_sessions() && session_bottom > layout.content_top)
             .then(|| self.render_session_list(width, extent, tail, window, cx));
         if session_content.is_none() { self.row_press = None; }
@@ -947,8 +952,7 @@ impl Render for SidebarView {
                 }
             }).absolute().inset_0().size_full()
         };
-        root.track_focus(&self.focus).tab_stop(false).relative().w(px(width)).h_full().flex_shrink_0().overflow_hidden()
-            .child(row_prepaint)
+        root.w(px(width))
             .children(replay.then(|| marker(false)))
             .children(session)
             .children(replay.then(|| marker(true)))

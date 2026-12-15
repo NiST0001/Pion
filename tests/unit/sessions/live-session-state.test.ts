@@ -17,6 +17,39 @@ const start = (state: LiveSessionProjection, timestamp = 1) => state.record({ ty
 const delta = (state: LiveSessionProjection, text: string) => state.record({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } })
 
 describe('bounded backend live projection', () => {
+  it('reports only the current root action, including parallel tools and actual delegation stages', () => {
+    const state = new LiveSessionProjection()
+    const push = (event: unknown) => {
+      state.record(event, undefined, true)
+      return state.metadata('/project').activity
+    }
+    const block = (type: string) => push({ type: 'message_update', assistantMessageEvent: { type, delta: 'x' } })
+    expect(push({ type: 'agent_start' })).toBeUndefined()
+    push({ type: 'message_start', message: { role: 'assistant', content: [] } })
+    expect(block('thinking_start')).toEqual({ kind: 'thinking' })
+    expect(block('thinking_end')).toBeUndefined()
+    expect(block('text_delta')).toEqual({ kind: 'replying' })
+    expect(block('toolcall_start')).toEqual({ kind: 'preparingTool' })
+    const tool = { toolName: 'oneiron_subagents', toolCallId: 'a' }
+    const tasks = [{ name: 'private-task', index: 0 }]
+    expect(push({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0,
+      partial: { content: [{ type: 'toolCall', name: tool.toolName }] } } })).toEqual({ kind: 'briefing' })
+    expect(push({ type: 'message_end', message: { role: 'assistant', content: [] } })).toBeUndefined()
+    expect(push({ ...tool, type: 'tool_execution_start', args: { tasks } })).toEqual({ kind: 'dispatching' })
+    const update = (status: string) => push({ ...tool, type: 'tool_execution_update', partialResult: {
+      details: { subagentBatch: { version: 1, tasks: [{ ...tasks[0], status }] } } } })
+    expect(update('running')).toEqual({ kind: 'delegated' })
+    expect(push({ type: 'tool_execution_start', parentToolCallId: 'a', toolName: 'edit', toolCallId: 'b' }))
+      .toEqual({ kind: 'delegated' })
+    expect(update('completed')).toEqual({ kind: 'collecting' })
+    expect(push({ ...tool, type: 'tool_execution_end' })).toBeUndefined()
+    push({ type: 'tool_execution_start', toolName: 'read', toolCallId: 'r' })
+    expect(push({ type: 'tool_execution_start', toolName: 'ls', toolCallId: 'l' }))
+      .toEqual({ kind: 'tool', name: 'ls', count: 2 })
+    expect(push({ type: 'tool_execution_end', toolCallId: 'l' })).toEqual({ kind: 'tool', name: 'read', count: 1 })
+    expect(push({ type: 'agent_settled' })).toBeUndefined()
+  })
+
   it('compacts background tokens and advances revisions even for ignored root lifecycle events', () => {
     const state = new LiveSessionProjection()
     state.record({ type: 'agent_start' }); start(state)

@@ -80,9 +80,11 @@ export async function runGit(
 interface GitWorktreeRecord {
   path: string
   branch?: string
+  prunable?: boolean
+  locked?: boolean
 }
 
-export function parseGitWorktrees(output: string): GitWorktreeRecord[] {
+export function parseGitWorktrees(output: string, includeStale = false): GitWorktreeRecord[] {
   const records: GitWorktreeRecord[] = []
   let current: GitWorktreeRecord | null = null
   // -z keeps paths literal, including embedded newlines and quotes. Retain LF
@@ -93,10 +95,17 @@ export function parseGitWorktrees(output: string): GitWorktreeRecord[] {
       current = { path: line.slice('worktree '.length) }
     } else if (current && line.startsWith('branch ')) {
       current.branch = line.slice('branch '.length).replace(/^refs\/heads\//, '')
+    } else if (current && /^prunable(?: |$)/.test(line)) {
+      current.prunable = true
+    } else if (current && /^locked(?: |$)/.test(line)) {
+      current.locked = true
     }
   }
   if (current) records.push(current)
-  return records
+  // Git retains the old absolute gitdir after an external move. A lock
+  // suppresses Git's prunable flag, even when the checkout is gone.
+  return includeStale ? records : records.filter((row, index) =>
+    index === 0 || (!row.prunable && (!row.locked || existsSync(join(row.path, '.git')))))
 }
 
 /** List every worktree of the project as a branch entry (main worktree first). */
@@ -238,7 +247,7 @@ async function excludeWorktreeDirectory(root: string, hooks?: NativeWorktreeHook
 
 async function projectWorktreeContext(cwd: string) {
   const requestedRoot = resolve((await runGit(resolve(cwd), ['rev-parse', '--show-toplevel'], { trim: false })).replace(gitPathLineEnding, ''))
-  const records = parseGitWorktrees(await runGit(requestedRoot, ['worktree', 'list', '--porcelain', '-z'], { trim: false }))
+  const records = parseGitWorktrees(await runGit(requestedRoot, ['worktree', 'list', '--porcelain', '-z'], { trim: false }), true)
   if (!records[0] || !isAbsolute(records[0].path)
     || !records.some((record) => resolve(record.path) === requestedRoot)) throw new Error('无法确认主工作树目录')
   return { requestedRoot, records, root: await realpath(resolve(records[0].path)) }
@@ -272,6 +281,12 @@ async function prepareProjectWorktreeDirectory(root: string, hooks?: NativeWorkt
   return worktreeRoot
 }
 
+/** A local ref can contain slashes; its checkout is always a single directory. */
+export function worktreeDirectoryName(name: string): string {
+  const folder = name.replace(/[/\\:]+/g, '-').replace(/^-+|-+$/g, '') || 'branch'
+  return /^(?:\.{1,2}|\.git)$/i.test(folder) ? 'branch' : folder
+}
+
 /** Create a new branch and its worktree under <primary-project>/.pion-worktrees/. */
 export async function createWorktreeBranch(cwd: string, branchName: string, hooks?: NativeWorktreeHooks): Promise<BranchInfo> {
   const name = branchName.trim()
@@ -280,8 +295,7 @@ export async function createWorktreeBranch(cwd: string, branchName: string, hook
   await runGit(root, ['check-ref-format', '--branch', name])
   const worktreeRoot = await prepareProjectWorktreeDirectory(root, hooks)
   const rootIdentity = await worktreeDirectoryIdentity(worktreeRoot)
-  const cleanedName = name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'branch'
-  const safeName = /^(?:\.{1,2}|\.git)$/i.test(cleanedName) ? 'branch' : cleanedName
+  const safeName = worktreeDirectoryName(name)
   const registeredPaths = new Set(records.map((record) => resolve(record.path)))
   let worktreeCwd = join(worktreeRoot, safeName)
   let suffix = 2

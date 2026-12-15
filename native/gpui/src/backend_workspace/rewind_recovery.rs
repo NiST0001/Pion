@@ -90,7 +90,7 @@ impl Workspace {
             || !self.chat.draft_selection_ready() { return None; }
         let view = self.workbench()?.read(cx);
         let scope = self.workbench_scope(true);
-        if !scope.active || !view.rewind_page() || view.scope() != &scope { return None; }
+        if !scope.active || !view.rewind_dialog(cx) || view.scope() != &scope { return None; }
         session_key(scope.target.as_ref()?)?;
         Some(DisplayOwner { scope, navigation: view.navigation_revision() })
     }
@@ -153,7 +153,7 @@ impl Workspace {
                     && self.drafts.set_selection(Some(&original)).is_ok() {
                     self.drafts.rewind_status_guard(&original, Some(entity), Some(&editor))
                 } else { None };
-                let Some(request) = self.rewind_request(&original, "revert.status", json!({})) else { return; };
+                let Some(request) = self.session_request(&original, "revert.status", json!({})) else { return; };
                 (request, guard, false)
             }
             RewindClick::Confirm(token) => {
@@ -169,7 +169,7 @@ impl Workspace {
                     self.project_recovery(Some(owner), Some(RewindDisplay::Notice("原会话或草稿已变化；请重新查看撤销状态。")), cx);
                     return;
                 };
-                let Some(request) = self.rewind_request(&original, "revert.recover", args) else { return; };
+                let Some(request) = self.session_request(&original, "revert.recover", args) else { return; };
                 // Adoption rechecks this exact editor; the request retains its
                 // recovery content independently while editing/navigation continues.
                 let _ = (entity, editor);
@@ -183,7 +183,7 @@ impl Workspace {
         }
         self.workbench.recovery.flight = Some(Flight { request, owner: owner.clone(), original, guard, recover, retired: false });
         self.sync_selection_hold();
-        self.project_recovery(Some(owner), Some(RewindDisplay::Pending(if recover { "正在取回原会话草稿…" } else { "正在查看撤销回执…" })), cx);
+        self.project_recovery(Some(owner), Some(RewindDisplay::Pending), cx);
     }
 
     pub(super) fn recovery_owner_event(&mut self, event: &OwnerEvent, exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {

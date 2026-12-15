@@ -6,9 +6,7 @@ use pion_ui::animation::Disclosure;
 
 use crate::project_catalog::{CatalogBranch, CatalogDiff, ProjectCatalog};
 
-use super::{DisplayRow, NodeKey, Session, SessionFacts, SessionKey, SidebarOrganizerProjection, Tree};
-#[cfg(test)]
-use super::Row;
+use super::{DisplayRow, NodeKey, Row, Session, SessionFacts, SessionKey, SidebarOrganizerProjection, Tree};
 
 #[cfg(test)]
 thread_local! {
@@ -24,6 +22,7 @@ struct CatalogRoot {
 pub(super) struct CatalogWorktree {
     pub(super) root: Rc<str>,
     name: String,
+    git_branch: bool,
     unavailable: bool,
     pub(super) sessions: Vec<Session>,
     pub(super) entries: HashMap<Rc<str>, CatalogEntry>,
@@ -38,7 +37,7 @@ pub(super) struct CatalogEntry {
 
 impl CatalogWorktree {
     fn new(root: Rc<str>, cwd: &Rc<str>, branch: &CatalogBranch) -> Self {
-        let mut tree = Self { root, name: branch.name.clone(), unavailable: branch.unavailable,
+        let mut tree = Self { root, name: branch.name.clone(), git_branch: branch.git_branch, unavailable: branch.unavailable,
             sessions: Vec::with_capacity(branch.sessions.len()), entries: HashMap::with_capacity(branch.sessions.len()),
             paths: HashMap::with_capacity(branch.sessions.len()) };
         tree.update(cwd, branch);
@@ -52,9 +51,10 @@ impl CatalogWorktree {
     fn update_rows(&mut self, cwd: &Rc<str>, branch: &CatalogBranch, rows: Option<&HashSet<usize>>) -> bool {
         #[cfg(test)]
         ADOPTION_WORK.with(|work| { let (branches, rows, routes) = work.get(); work.set((branches + 1, rows, routes)); });
-        let mut changed = self.name != branch.name || self.unavailable != branch.unavailable
+        let mut changed = self.name != branch.name || self.git_branch != branch.git_branch || self.unavailable != branch.unavailable
             || self.sessions.len() != branch.sessions.len();
         if self.name != branch.name { self.name.clone_from(&branch.name); }
+        self.git_branch = branch.git_branch;
         self.unavailable = branch.unavailable;
         let mut indices: Vec<_> = match rows {
             Some(rows) => rows.iter().copied().collect(),
@@ -277,7 +277,7 @@ impl Tree {
         }).collect();
         let cwd = self.backend.as_ref().unwrap().project.clone();
         let tree = self.catalog.get_or_insert_with(Default::default);
-        let mut branch = CatalogBranch { cwd: project.into(), name: String::new(), sessions, unavailable: false };
+        let mut branch = CatalogBranch { cwd: project.into(), name: String::new(), git_branch: false, sessions, unavailable: false };
         let changed = if let Some(worktree) = tree.worktrees.get_mut(&cwd) {
             branch.name.clone_from(&worktree.name);
             worktree.update(&cwd, &branch)
@@ -412,6 +412,24 @@ impl Tree {
             return None;
         }
         Some((target.clone(), row.name.to_string()))
+    }
+
+    pub(in crate::sidebar) fn rename_target(&self, row: &Row) -> Option<crate::sidebar::RenameTarget> {
+        use crate::sidebar::RenameTarget;
+        if !self.backend_interactive { return None; }
+        let catalog = self.catalog.as_ref()?;
+        let Row::Group { key, .. } = row else { return None; };
+        match key {
+            NodeKey::BackendProject(cwd) if catalog.roots.iter().any(|root| root.cwd == *cwd) =>
+                Some(RenameTarget { project_cwd: cwd.to_string(), cwd: cwd.to_string(), branch: None }),
+            NodeKey::BackendBranch(cwd) => {
+                let tree = catalog.worktrees.get(cwd)?;
+                tree.git_branch.then(|| RenameTarget {
+                    project_cwd: tree.root.to_string(), cwd: cwd.to_string(), branch: Some(tree.name.clone()),
+                })
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn append_catalog(&self, rows: &mut Vec<DisplayRow>, query: &str) {

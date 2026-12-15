@@ -2,6 +2,7 @@
 use std::{collections::BTreeSet, fs::{self, File, OpenOptions}, io::{self, Read, Write}, os::unix::{fs::{MetadataExt,OpenOptionsExt}, io::IntoRawFd}, path::{Path, PathBuf}};
 use pion_raytrace_lab::{appearance::{persistent_controls, supported, SettingsSnapshot, UI_TARGETS}, panel::{Control, PanelEdit}};
 use serde_json::{Map, Value, json};
+use crate::composer_view::RunStyle;
 use crate::dot_background::ui::{FontChoice, FontTarget};
 use crate::{dot_background::{DEFAULT_DAWN_SEED, Landscape, WallpaperSettings, WallpaperSource}, topbar::CommittedOrder, workspace_dock::DockLayout};
 
@@ -68,6 +69,16 @@ impl Store {
     pub fn load(&self) -> Option<SettingsSnapshot> { self.snapshot.clone() }
     pub(crate) fn font(&self, target: FontTarget) -> FontChoice {
         target.choice(self.document.get(target.key()).and_then(Value::as_str).unwrap_or_default())
+    }
+    pub(crate) fn run_style(&self) -> RunStyle {
+        match self.document["run_indicator"].as_str() {
+            Some("pixels") => RunStyle::Pixels,
+            _ => RunStyle::Text,
+        }
+    }
+    pub(crate) fn save_run_style(&mut self, style: RunStyle) -> Result<(), String> {
+        let value = match style { RunStyle::Text => "text", RunStyle::Pixels => "pixels" };
+        self.save_editor_setting("run_indicator", json!(value))
     }
     pub(crate) fn composer_rows(&self) -> usize {
         self.document.get("composer_rows").and_then(Value::as_u64)

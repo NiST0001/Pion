@@ -169,7 +169,7 @@ mod tests {
         chat.revision = 1;
         chat.selected = Some(scope.clone());
         chat.admission.selected = true;
-        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true, compacting_since: None });
+        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true, phase: Default::default(), compacting_since: None });
         chat.runtime_mode = Some(ConversationMode::Build);
         chat.runtime_status = RuntimeStatus::parse(&json!({"nativeControls":{"active":true,"mode":"build"}, "subagentsEnabled":true}));
         let sample = json!({"backendId":"backend","cwd":"/work","sessionPath":"/sdk/session","sessionId":"session","sample":9,"used":17});
@@ -196,7 +196,7 @@ mod tests {
         assert!(chat.metrics().is_none());
         assert!(!chat.can_toggle_subagents());
         assert!(!chat.status_can_mode());
-        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true, compacting_since: None });
+        chat.live = Some(LiveSource { backend: "backend".into(), revision: 2, lifecycle: None, active: true, phase: Default::default(), compacting_since: None });
         chat.admission.selected = false;
         assert!(!chat.status_can_mode());
     }

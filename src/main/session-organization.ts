@@ -51,6 +51,20 @@ export class SessionOrganizationStore {
     return this.serial(async () => (await this.read(this.path())).value)
   }
 
+  rename(paths: import('./project-paths').ProjectPaths): Promise<void> {
+    return this.serial(async () => {
+      const path = this.path()
+      const { value, stored } = await this.read(path)
+      if (![...value.folders, ...value.sessions].some(row => paths.directories.has(row.cwd))) return
+      const folders = value.folders.map(row => ({ ...row, cwd: paths.cwd(row.cwd) }))
+      const sessions = value.sessions.map(row => ({ ...row, cwd: paths.cwd(row.cwd), path: paths.session(row.path) }))
+      const next = validateSessionOrganization({ ...value, revision: value.revision + 1, folders, sessions })
+      const merge = (old: unknown, rows: object[]) => rows.map((row, i) => ({ ...(old as object[])[i], ...row }))
+      await writeAtomicJson(path, { ...stored, revision: next.revision,
+        folders: merge(stored.folders, folders), sessions: merge(stored.sessions, sessions) })
+    })
+  }
+
   shutdown(): Promise<void> {
     this.closing = true
     return this.pending.then(() => undefined)

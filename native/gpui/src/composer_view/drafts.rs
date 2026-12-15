@@ -194,6 +194,23 @@ impl MainView {
         self.restore_focus |= transfer_focus;
     }
 
+    pub(crate) fn retire_moved_editors(&mut self, routes: &std::collections::BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let active = match &self.composer.read(cx).editor_key {
+            EditorKey::Backend(Some(route)) if routes.contains(route) && route.starts_with("local-draft:") => Some(route.clone()),
+            _ => None,
+        };
+        for route in routes { self.discard_backend_draft_editor(route, window, cx); }
+        // A UUID keeps the same route across the move, so set_chat_context may
+        // have no route change to mount its fresh journal slot.
+        if let Some(route) = active {
+            let rows = self.editor_rows;
+            self.composer.update(cx, |view, cx| {
+                view.set_backend_media_selection(None);
+                view.select_editor(EditorKey::Backend(Some(route)), rows, window, cx);
+            });
+        }
+    }
+
     pub(crate) fn backend_draft_entity(&self, route: &str, cx: &App) -> Option<gpui::EntityId> {
         Some(self.composer.read(cx).backend_slot(route)?.input.entity_id())
     }

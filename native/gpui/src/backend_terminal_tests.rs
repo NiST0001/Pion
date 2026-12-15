@@ -48,7 +48,7 @@ fn opened() -> (TerminalModel, Recording, Size) {
 }
 
 #[test]
-fn recording_configuration_and_undispatched_scope_gate() {
+fn recording_interactive_mode_and_undispatched_scope_gate() {
     let mut terminal = TerminalModel::new(42, false);
     let mut wire = Recording::default();
     let size = Size::bounded(80, 24);
@@ -128,6 +128,33 @@ fn recording_natural_exit_drains_final_output_and_never_auto_reopens() {
     assert!(!terminal.input(CWD, "C"));
     wire.drive(&mut terminal, true, Some((CWD, size)));
     assert_eq!(wire.0.len(), read + 1);
+
+    terminal.request_open(CWD, size);
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    let close = wire.last("close", json!({"terminalId":"owned-a"}));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    assert_eq!(wire.0.len(), close + 1);
+    assert!(wire.reply(&mut terminal, close, 42, json!({"kind":"closed","terminalId":"owned-a"})));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    wire.last("open", json!({"cwd":CWD,"cols":80,"rows":24}));
+}
+
+#[test]
+fn typing_follows_the_cursor_and_pulls_echo_after_the_write() {
+    let (mut terminal, mut wire, size) = opened();
+    let s = terminal.current_mut(CWD).unwrap();
+    assert!(s.vt.output(serde_json::from_value(json!({"terminalId":"owned-a", "sequence":1,
+        "reset":true, "data":"line\r\n".repeat(40)})).unwrap()));
+    s.vt.scroll(10);
+    assert!(s.vt.term.grid().display_offset() > 0);
+    s.next_read = Instant::now() + Duration::from_secs(3600);
+    assert!(terminal.input(CWD, "x"));
+    assert_eq!(terminal.current(CWD).unwrap().vt.term.grid().display_offset(), 0);
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    let write = wire.last("write", json!({"terminalId":"owned-a","data":"x"}));
+    wire.reply(&mut terminal, write, 42, json!({"kind":"written","terminalId":"owned-a"}));
+    wire.drive(&mut terminal, true, Some((CWD, size)));
+    wire.last("read", json!({"terminalId":"owned-a","after":1}));
 }
 
 #[test]

@@ -203,13 +203,9 @@ impl CreationPanel {
     }
 
     pub(super) fn analysis_controls(&mut self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let expanded = self.form["analysisOpen"] == true;
-        let title = if expanded { "▾ 画面示波与运动跟踪" } else { "▸ 画面示波与运动跟踪" };
-        let mut bar = style::actions().items_center().child(self.action("analysis-toggle", title, window, cx,
-            move |this, _| this.form["analysisOpen"] = json!(!expanded)).selected(expanded));
-        if !expanded { return bar; }
         let at = self.video.cursor;
-        bar = bar.child(self.action("analysis-still", "测当前帧示波", window, cx, |this, cx| {
+        let bar = style::actions().child(studio::heading("画面示波与运动跟踪"))
+            .child(self.action("analysis-still", "测当前帧示波", window, cx, |this, cx| {
             this.video.stop();
             this.send("frames.analyze", json!({"sequenceId":this.video.sequence, "frame":this.video.cursor, "scopes":true}), cx);
         })).child(self.action("analysis-box", "取当前帧框选", window, cx, |this, cx| {

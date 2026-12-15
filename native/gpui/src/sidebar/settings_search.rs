@@ -4,7 +4,7 @@ use pion_raytrace_lab::{appearance::visible_targets, panel, panel_layout::{CATEG
 
 const ITEMS: [&str; 15] = [
     "统计显示|显示用时|显示估算费用|会话预览程度|历史导航条间距|历史导航最大条数",
-    "启动动画 · 百合 聚拢 驻留 消散 方向 速度 持续时间 预览|背景 · 黎明海面 预览|像素动态背景|SVG 背景路径|页面字体 · 界面字体 · 字体名称或文件路径|代码字体 · Maple Mono 字体名称或文件路径|Emoji 字体 · Noto Color Emoji 表情 字体名称或文件路径|输入框 · 自动增高 最大可见行数|画面参数 F12",
+    "启动动画 · 百合 聚拢 驻留 消散 方向 速度 持续时间 预览|背景 · 黎明海面 预览|像素动态背景|SVG 背景路径|页面字体 · 界面字体 · 字体名称或文件路径|代码字体 · Maple Mono 字体名称或文件路径|Emoji 字体 · Noto Color Emoji 表情 字体名称或文件路径|输入框 · 自动增高 最大可见行数|输入框 · 状态栏运行提示 动态文字 像素动画|画面参数 F12",
     "编译包信息|项目许可证|OFL-1.1 字体许可|版本与本机路径|Oneiron 配置目录|Pi Agent 根目录|更新日志",
     "主会话模型|模型目录|显示模型|隐藏模型|推理支持",
     "预设 · 极简 标准 关闭技能|内置工具|扩展|技能 Skill|MCP 服务与工具|read 读取文件|bash 执行命令|PowerShell|edit 编辑文件|write 写入文件|grep 搜索文件|find 查找文件|ls 列出目录|codemode|tool_search|oneiron_task 任务|oneiron_ask_user 提问|oneiron_generate_image 生图|oneiron_subagents 子代理",
@@ -64,6 +64,7 @@ fn settings_search_respects_navigation_and_indexes_renderer_fields() {
     assert_eq!(results(true, "子代理 并发")[0].0, 9);
     assert_eq!(results(true, "base url")[0].0, 7);
     assert_eq!(results(true, "守望者")[0].0, 1);
+    assert_eq!(results(true, "状态栏 像素动画")[0].0, 1);
     assert_eq!(results(false, "字体")[0].0, 1);
     assert_eq!(results(false, "Maple Mono")[0].0, 1);
     assert_eq!(results(false, "Noto Color Emoji")[0].0, 1);

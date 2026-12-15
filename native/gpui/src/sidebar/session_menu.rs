@@ -5,7 +5,7 @@ use pion_ui::animation::ScalarTransition;
 
 use crate::{chat_view::{OverlayGlass, overlay_glass_layer}, controls::primary_activation,
     glass_window::{RootView, RowTaskHistory}};
-use super::{SidebarView, organizer::{RowOrganizerAction, SessionMenuIntent, SessionMenuOperation}, tree::Row};
+use super::{SidebarView, organizer::{FolderAction, FolderIntent, FolderTarget, RowOrganizerAction, SessionMenuIntent, SessionMenuOperation}, tree::{NodeKey, Row}};
 
 const CORNER: f32 = 8.;
 const ITEM_HEIGHT: f32 = 32.;
@@ -21,12 +21,18 @@ fn popup_axis(anchor: Pixels, extent: Pixels, viewport: Pixels) -> Pixels {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action { Open, History, Sort(bool), Session(SessionMenuOperation) }
+enum Action { Open, History, Sort(bool), Rename(bool), Folder(FolderAction), Session(SessionMenuOperation) }
 
 impl Action {
     fn label(self) -> &'static str {
         match self {
             Self::Open => "打开会话",
+            Self::Rename(false) => "重命名项目…",
+            Self::Rename(true) => "重命名分支…",
+            Self::Folder(FolderAction::Create) => "新建子文件夹…",
+            Self::Folder(FolderAction::Rename) => "重命名文件夹…",
+            Self::Folder(FolderAction::Move) => "移动文件夹…",
+            Self::Folder(FolderAction::Delete) => "删除文件夹…",
             Self::Sort(true) => "开启排序模式",
             Self::Sort(false) => "退出排序模式",
             Self::Session(SessionMenuOperation::Favorite(false)) => "取消收藏",
@@ -38,7 +44,8 @@ impl Action {
                 RowOrganizerAction::Move => "移到文件夹…",
                 RowOrganizerAction::Rename => "重命名会话…",
                 RowOrganizerAction::Copy => "从会话复制…",
-                RowOrganizerAction::Fork => "从会话分支…",
+                RowOrganizerAction::Fork => "从消息分叉…",
+                RowOrganizerAction::Rewind => "查看撤销状态",
                 RowOrganizerAction::Delete => "删除会话…",
             },
         }
@@ -51,7 +58,7 @@ fn actions(favorite: Option<SessionMenuOperation>, history: bool) -> Vec<Action>
     actions.extend(favorite.map(Action::Session));
     actions.extend(history.then_some(Action::History));
     actions.push(Action::Session(SessionMenuOperation::Archive));
-    actions.extend([Move, Rename, Copy, Fork, Delete].map(|action| Action::Session(SessionMenuOperation::Organize(action))));
+    actions.extend([Move, Rename, Copy, Fork, Rewind, Delete].map(|action| Action::Session(SessionMenuOperation::Organize(action))));
     actions
 }
 
@@ -71,6 +78,7 @@ pub(super) struct RowMenu {
     row: Row,
     from_favorites: bool,
     source: Option<Source>,
+    rename: Option<super::RenameTarget>,
     history: Option<RowTaskHistory>,
     selection: Option<(u64, ConversationTarget)>,
     anchor: Point<Pixels>,
@@ -87,7 +95,13 @@ impl SidebarView {
     }
 
     pub(super) fn row_menu_candidate(&self, row: &Row) -> bool {
-        self.row_menu_identity(row).is_some() || self.can_sort(row)
+        self.row_menu_identity(row).is_some() || self.can_sort(row) || self.folder_menu_target(row)
+            || matches!(row, Row::Group { key: NodeKey::BackendProject(_) | NodeKey::BackendBranch(_), .. })
+    }
+
+    fn folder_menu_target(&self, row: &Row) -> bool {
+        matches!(row, Row::Group { key: NodeKey::BackendFolder { .. }, .. })
+            && self.tree.draggable(row) && self.tree.target_contains(row, &self.project.query)
     }
 
     fn row_menu_identity<'a>(&'a self, row: &'a Row) -> Option<(&'a str, &'a str, Option<&'a ConversationTarget>)> {
@@ -109,6 +123,15 @@ impl SidebarView {
         let (epoch, cwd) = self.project.row_owner.as_ref()?;
         Some(Source { epoch: *epoch, workspace: cwd.clone(), route: route.to_owned(),
             target: target.cloned().unwrap_or_else(|| ConversationTarget::new_session(project.to_owned())) })
+    }
+
+    pub(super) fn move_dropped_session(&self, row: &Row, folder: FolderTarget, cx: &mut Context<Self>) {
+        let Row::Session { name, .. } = row else { return; };
+        let Some(source) = self.row_menu_source(row, false) else { return; };
+        cx.emit(SessionMenuIntent { epoch: source.epoch, cwd: source.workspace,
+            selection: self.project.row_selected_owner.clone(), route: source.route, target: source.target,
+            label: name.to_string(), operation: SessionMenuOperation::Organize(RowOrganizerAction::Move),
+            drop_target: Some(folder) });
     }
 
     pub(super) fn open_row_menu(&mut self, row: &Row, anchor: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -139,6 +162,12 @@ impl SidebarView {
                 available = actions(favorite, history.is_some());
             }
         }
+        let rename = self.tree.rename_target(row).filter(|_| !from_favorites && self.row_is_action_target(row));
+        if let Some(target) = &rename { available.push(Action::Rename(target.branch.is_some())); }
+        if !from_favorites && self.folder_menu_target(row) {
+            use FolderAction::*;
+            available.extend([Create, Rename, Move, Delete].map(Action::Folder));
+        }
         if !from_favorites && self.can_sort(row) && self.row_is_action_target(row) {
             available.insert(usize::from(!available.is_empty()), Action::Sort(!self.sorting.enabled));
         }
@@ -150,7 +179,7 @@ impl SidebarView {
             .map(|action| Item { action, focus: cx.focus_handle(), hover: ScalarTransition::new(0.) }).collect();
         if !preserve_focus { window.focus(&items[0].focus, cx); }
         self.session_scroll.cancel();
-        self.row_menu = Some(RowMenu { row: row.clone(), from_favorites, source, history, selection, anchor, restore, preserve_focus, items });
+        self.row_menu = Some(RowMenu { row: row.clone(), from_favorites, source, rename, history, selection, anchor, restore, preserve_focus, items });
         cx.notify();
         window.refresh();
         true
@@ -195,9 +224,17 @@ impl SidebarView {
             if self.can_sort(row) { self.set_sorting(*enabled, cx); }
             return;
         }
+        if let Some((Action::Rename(_), row, ..)) = &captured {
+            if let Some(target) = self.tree.rename_target(row) { cx.emit(target); }
+            return;
+        }
+        if let Some((Action::Folder(action), Row::Group { key: NodeKey::BackendFolder { cwd, id }, .. }, ..)) = &captured {
+            cx.emit(FolderIntent { cwd: cwd.to_string(), id: id.to_string(), action: *action });
+            return;
+        }
         let Some((action, Row::Session { key, name, .. }, Some(source), history, selection)) = captured else { return; };
         match action {
-            Action::Sort(_) => unreachable!(),
+            Action::Sort(_) | Action::Folder(_) | Action::Rename(_) => unreachable!(),
             Action::Open => {
                 if self.request_session_chat(&key) { cx.notify(); window.refresh(); }
             }
@@ -208,7 +245,7 @@ impl SidebarView {
             }
             Action::Session(operation) => {
                 cx.emit(SessionMenuIntent { epoch: source.epoch, cwd: source.workspace, selection, route: source.route,
-                    target: source.target, label: name.to_string(), operation });
+                    target: source.target, label: name.to_string(), operation, drop_target: None });
             }
         }
     }
@@ -216,7 +253,8 @@ impl SidebarView {
     fn menu_source_current(&self, menu: &RowMenu) -> bool {
         match &menu.source {
             Some(expected) => self.row_menu_source(&menu.row, menu.from_favorites).as_ref() == Some(expected),
-            None => self.can_sort(&menu.row) && self.row_is_action_target(&menu.row),
+            None if menu.rename.is_some() => self.row_is_action_target(&menu.row) && self.tree.rename_target(&menu.row) == menu.rename,
+            None => self.folder_menu_target(&menu.row) || self.can_sort(&menu.row) && self.row_is_action_target(&menu.row),
         }
     }
 
@@ -341,8 +379,10 @@ mod tests {
         let available = actions(Some(Favorite(true)), false);
         assert!(available.contains(&Action::Session(Favorite(true))));
         assert!(available.contains(&Action::Session(Archive)));
-        assert!(available.contains(&Action::Session(Organize(RowOrganizerAction::Move))));
-        assert!(available.contains(&Action::Session(Organize(RowOrganizerAction::Delete))));
+        use RowOrganizerAction::*;
+        for action in [Move, Rename, Fork, Copy, Rewind, Delete] {
+            assert!(available.contains(&Action::Session(Organize(action))));
+        }
         assert!(!available.contains(&Action::History));
     }
 }

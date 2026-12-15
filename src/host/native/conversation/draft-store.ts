@@ -194,6 +194,18 @@ export class NativeDraftStore {
     current()
     return this.document = data
   }
+  rename(paths: import('../../../main/project-paths').ProjectPaths): Promise<void> {
+    return this.enqueue(() => {}, async current => {
+      const data = await this.journal(current)
+      if (!data.records.some(row => paths.directories.has(row.key.cwd))
+        && !data.rewinds?.some(row => paths.directories.has(row.key.cwd))) return
+      const move = <T extends { key: NativeDraftKey }>(row: T) => ({ ...row, key: paths.record(row.key) })
+      const next = { ...data, records: data.records.map(move), ...(data.rewinds && { rewinds: data.rewinds.map(move) }) }
+      this.parse(Buffer.from(JSON.stringify(next)))
+      await this.publish(next, current)
+    })
+  }
+
   private record(data: Journal, key: NativeDraftKey): RecordEntry | undefined {
     return data.records.find(r => sameDraftKey(r.key, key))
   }

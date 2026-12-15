@@ -83,21 +83,23 @@ impl CreationPanel {
         let count = self.selected_clip_ids(seq).len();
         let copied = rows(&self.form[CLIPS]["clipboard"]).len();
         let here = find(&seq["tracks"], &self.video.track).is_some_and(ordinary);
-        let mut bar = style::actions().gap_1();
+        // Keep a single row even in gaps: cursor movement must not resize the program view.
+        let mut bar = style::actions().gap_1().min_h(px(32.)).flex_shrink_0();
         for (action, title, enabled) in [
             (Action::Copy, "复制", count > 0), (Action::Paste, "粘贴到播放头", copied > 0),
             (Action::Move, "移到播放头", count > 0), (Action::PasteHere, "粘贴至当前轨", here && copied > 0),
             (Action::MoveHere, "仅换至当前轨", here && count > 0), (Action::Remove, "删除所选", count > 0),
         ] {
-            let button = style::action(format!("video-clips-{title}"), title, self.ready() && enabled,
-                self.wire.scope().epoch, self.palette, window, cx).px_2().text_size(px(16.))
-                .on_any_mouse_down(|_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.ready() && enabled { this.clip_action(action, cx); cx.stop_propagation(); cx.notify(); }
-                }));
+            if !enabled { continue; }
+            let button = self.action(format!("video-clips-{title}"), title, window, cx,
+                move |this, cx| this.clip_action(action, cx)).px_2().h(px(32.)).text_size(px(15.))
+                .on_any_mouse_down(|_, window, _| window.prevent_default());
             bar = bar.child(button);
         }
-        bar.child(style::settings_hint(&format!("选中 {count} 段 · 已复制 {copied} 段"), self.palette).text_size(px(14.)))
+        let mut summary = format!("第 {} 帧", self.video.cursor);
+        if count > 0 { summary.push_str(&format!(" · 选中 {count} 段")); }
+        if copied > 0 { summary.push_str(&format!(" · 已复制 {copied} 段")); }
+        bar.child(studio::caption(&summary, self.palette).ml_auto().truncate())
     }
 }
 

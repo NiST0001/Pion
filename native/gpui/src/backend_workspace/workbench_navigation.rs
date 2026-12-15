@@ -3,13 +3,14 @@
 use super::{App, DraftReceipt, Entity, MainView, Method, OwnerEvent, Window, Workspace, empty_draft};
 use crate::{backend_chat::Selection, draft_media::DraftMedia,
     p4_git::GitWorktreeSwitch, p4_sessions::{SessionOpenIntent, SessionOperationReceipt, takeover::SessionTakeover}};
-use pion_native_dev::{agent_wire::Response, business_wire::BusinessScope, conversation_state::ConversationTarget, draft_persistence::new_local_id};
+use pion_native_dev::{agent_wire::Response, business_wire::{BusinessRequest, BusinessScope}, conversation_state::ConversationTarget, draft_persistence::new_local_id};
 use serde_json::json;
 
 const SAFE: u64 = 9_007_199_254_740_991;
 const BLOCKED: &str = "请先结束输入法组合及草稿操作，并保持当前输入框为空。";
 const SWITCH_BLOCKED: &str = "工作树切换未提交；请核对路径、结束输入法组合并等待在途操作后重新确认。原草稿已保留。";
 const FAILED: &str = "目标选择未获确认；当前会话和草稿已保留。";
+const MOVED: &str = "历史已迁移，请从目标项目打开会话。";
 const ACK_FAILED: &str = "已打开新会话并保留草稿；服务未确认应用回执。";
 
 #[derive(Default)]
@@ -51,12 +52,21 @@ struct Flight {
     retired: bool,
 }
 enum Operation {
+    Migrate { guard: Guard, scope: BusinessScope, request: BusinessRequest },
     Take { guard: Guard, next: Selection, take: SessionTakeover, event: SessionOperationReceipt },
     Switch { guard: SwitchGuard, next: Selection },
     Ack { next: Selection },
 }
 
 impl Flight {
+    fn follows_chat(&self) -> bool {
+        match &self.operation {
+            Operation::Migrate { .. } => true,
+            Operation::Take { event, .. } => matches!(event.payload["operation"].as_str(), Some("migrate" | "delete")),
+            _ => false,
+        }
+    }
+
     fn owns(&self, response: &Response) -> bool {
         response.connection_epoch == self.epoch && response.ticket == self.ticket && response.method == self.method
     }
@@ -92,15 +102,19 @@ impl Workspace {
 
     fn workbench_draft(&self, source: &Selection, revision: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Option<DraftReceipt> {
-        if !self.workbench_navigation_ready(source, revision, exposed, window, cx)
-            || !self.drafts.editor_ready(source) { return None; }
+        if !self.workbench_navigation_ready(source, revision, exposed, window, cx) { return None; }
+        self.handoff_draft(source, content, window, cx)
+    }
+
+    fn handoff_draft(&self, source: &Selection, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> Option<DraftReceipt> {
+        if !self.drafts.editor_ready(source) { return None; }
         content.update(cx, |view, cx| {
             if view.navigation_blocked(window, cx, false) { return None; }
             view.completed_backend_draft_receipt(&source.route, window, cx).filter(empty_draft)
         })
     }
 
-    fn workbench_scope_source(&self, scope: &BusinessScope) -> Option<&Selection> {
+    pub(super) fn workbench_scope_source(&self, scope: &BusinessScope) -> Option<&Selection> {
         self.chat.selection().filter(|source| scope.active && scope.epoch == self.chat.epoch()
             && scope.selection == source.revision && scope.target.as_ref() == Some(&source.target))
     }
@@ -135,34 +149,84 @@ impl Workspace {
         } else { self.workbench_notice("未找到该归档会话的确切身份；请刷新会话列表。"); false }
     }
 
-    /// Call only on the pane's explicit result Open. False proves no take
-    /// submission and lets the original pane re-arm the exact result.
+    /// Confirm in the project picker. Capture the empty editor *before* moving
+    /// the file, so its original receipt also covers the ensuing takeover.
+    pub(crate) fn migrate_session(&mut self, cwd: &str, content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+        let Some(scope) = self.project_picker.migration().cloned() else { return; };
+        if self.workbench_destination_pending() || self.project_picker.pending() || !self.project_has(cwd) { return; }
+        // The project modal owns the click, independently of workbench visibility.
+        let Some(source) = self.workbench_scope_source(&scope)
+            .filter(|s| self.chat.workbench_source(s, scope.selection)) else { return; };
+        let Some(draft) = self.handoff_draft(source, content, window, cx) else {
+            self.project_picker.notice = Some(BLOCKED);
+            return;
+        };
+        let guard = Guard { source: source.clone(), draft, generation: scope.selection };
+        let Some(request) = self.session_request(&guard.source, "migrate", json!({
+            "selectionEpoch":scope.epoch, "selectionIntent":scope.selection, "confirmed":true, "destinationCwd":cwd
+        })) else { return; };
+        if self.owner.borrow_mut().request(request.method, request.params.clone(), request.ticket).is_ok() {
+            self.workbench_navigation.flight = Some(Flight { epoch: scope.epoch, ticket: request.ticket, method: request.method,
+                operation: Operation::Migrate { guard, scope, request }, retired: false });
+            self.project_picker.notice = None;
+        } else {
+            self.project_picker.notice = Some("迁移请求未提交，请重试。");
+        }
+        self.dirty = true;
+    }
+
+    /// Take the host's empty draft before refreshing the directory, otherwise
+    /// the first remaining row takes focus after the confirmed deletion.
+    pub(super) fn take_after_delete(&mut self, reply: &serde_json::Value, content: &Entity<MainView>,
+        window: &mut Window, cx: &mut App) -> bool {
+        let scope = self.workbench_scope(true);
+        let Some(source) = self.workbench_scope_source(&scope) else { return false; };
+        let payload = &reply["payload"];
+        if self.workbench_destination_pending() || payload["operation"] != "delete" || payload["displayCurrent"] != true
+            || reply["target"] != source.target.wire(source.revision) { return false; }
+        let Some(draft) = self.handoff_draft(source, content, window, cx) else { return false; };
+        let guard = Guard { source: source.clone(), draft, generation: scope.selection };
+        let event = SessionOperationReceipt { payload: payload.clone(), current: true };
+        self.begin_take(&event, &scope, guard, content, cx).is_some()
+    }
+
+    /// Copy and fork still wait for the pane's explicit Open action.
     pub(crate) fn open_workbench_effect(&mut self, event: &SessionOperationReceipt, scope: &BusinessScope,
         generation: u64, exposed: bool, content: &Entity<MainView>, window: &mut Window, cx: &mut App) -> bool {
         if !event.is_open_result() { return false; }
         let admitted = (|| {
             if self.workbench_navigation.flight.is_some() { return None; }
             let guard = self.workbench_guard(scope, generation, exposed, content, window, cx)?;
-            let target = event.created_target()?;
-            let route = self.chat.workbench_session_route(&target)?;
-            if content.read(cx).backend_draft_receipt(&route, cx).is_some() { return None; }
-            let ticket = self.workbench_ticket()?;
-            let take = SessionTakeover::capture(event, scope, guard.draft.clone(), scope.epoch, generation, ticket)?;
-            let next = Selection { route, target, revision: take.selection_revision() };
-            if !self.drafts.can_stage_destination(&next)
-                || !self.chat.reserve_workbench_selection(&guard.source, next.revision) { return None; }
-            let method = Method::BusinessRequest;
-            if self.owner.borrow_mut().request(method, take.take_params(), ticket).is_err() {
-                self.chat.cancel_workbench_reservation(&guard.source, next.revision);
-                return None;
-            }
-            self.workbench_navigation.flight = Some(Flight { epoch: scope.epoch, ticket, method,
-                operation: Operation::Take { guard, next, take, event: event.clone() }, retired: false });
-            self.dirty = true;
-            Some(())
+            self.begin_take(event, scope, guard, content, cx)
         })().is_some();
         if !admitted { self.workbench_notice(BLOCKED); }
         admitted
+    }
+
+    fn begin_take(&mut self, event: &SessionOperationReceipt, scope: &BusinessScope, guard: Guard,
+        content: &Entity<MainView>, cx: &App) -> Option<()> {
+        let ticket = self.workbench_ticket()?;
+        let take = SessionTakeover::capture(event, scope, guard.draft.clone(), scope.epoch, guard.generation, ticket)?;
+        let (target, route) = if event.payload["operation"] == "delete" {
+            (ConversationTarget::new_session(guard.source.target.cwd.clone()), format!("local-draft:{}", new_local_id()?))
+        } else {
+            let target = event.created_target()?;
+            let route = self.chat.workbench_session_route(&target)?;
+            (target, route)
+        };
+        if content.read(cx).backend_draft_receipt(&route, cx).is_some() { return None; }
+        let next = Selection { route, target, revision: take.selection_revision() };
+        if !self.drafts.can_stage_destination(&next)
+            || !self.chat.reserve_workbench_selection(&guard.source, next.revision) { return None; }
+        let method = Method::BusinessRequest;
+        if self.owner.borrow_mut().request(method, take.take_params(), ticket).is_err() {
+            self.chat.cancel_workbench_reservation(&guard.source, next.revision);
+            return None;
+        }
+        self.workbench_navigation.flight = Some(Flight { epoch: scope.epoch, ticket, method,
+            operation: Operation::Take { guard, next, take, event: event.clone() }, retired: false });
+        self.dirty = true;
+        Some(())
     }
 
     /// Capture at the explicit Git confirm; the pane then re-reads its exact Git
@@ -208,6 +272,11 @@ impl Workspace {
     pub(crate) fn recheck_workbench_navigation(&mut self, generation: u64, exposed: bool,
         content: &Entity<MainView>, window: &mut Window, cx: &mut App) {
         let flight_current = self.workbench_navigation.flight.as_ref().is_none_or(|f| match &f.operation {
+            // Confirmed file removals belong to the chat after its popup closes.
+            Operation::Migrate { guard, .. } => self.chat.workbench_source(&guard.source, guard.source.revision)
+                && self.handoff_draft(&guard.source, content, window, cx).as_ref() == Some(&guard.draft),
+            Operation::Take { guard, next, .. } if f.follows_chat() => self.chat.workbench_source(&guard.source, next.revision)
+                && self.handoff_draft(&guard.source, content, window, cx).as_ref() == Some(&guard.draft),
             Operation::Take { guard, next, .. } => {
                 let current = self.workbench_draft(&guard.source, next.revision, exposed, content, window, cx);
                 guard.matches(current.as_ref(), generation)
@@ -226,7 +295,7 @@ impl Workspace {
 
     pub(crate) fn retire_workbench_navigation(&mut self) {
         self.workbench_navigation.git = None;
-        if let Some(f) = &mut self.workbench_navigation.flight { f.retired = true; }
+        if let Some(f) = &mut self.workbench_navigation.flight && !f.follows_chat() { f.retired = true; }
     }
 
     /// Forward before BackendChat consumes OwnerEvent. A return value is only
@@ -244,28 +313,77 @@ impl Workspace {
             OwnerEvent::Rejected { ticket } if *ticket == flight.ticket => None,
             _ => return None,
         };
+        let follows_chat = flight.follows_chat();
         let Flight { epoch, operation, retired, .. } = self.workbench_navigation.flight.take().unwrap();
         match operation {
+            Operation::Migrate { guard, scope, request } => {
+                let outcome = response.and_then(|r| super::workbench_host::session_payload(&request, r))
+                    .filter(|p| p["operation"] == "migrate");
+                let notice = match outcome {
+                    Some(p) if p["phase"] == "accepted" && p["partial"] == true =>
+                        Some("会话文件已部分迁移，请核对两边的会话列表。"),
+                    Some(p) if p["phase"] == "accepted" => {
+                        let current = !retired && p["displayCurrent"] == true
+                            && p["effect"]["adoptedTarget"]["cwd"] == request.params["args"]["destinationCwd"];
+                        let receipt = SessionOperationReceipt { payload: p.clone(), current };
+                        if current && self.begin_take(&receipt, &scope, guard, content, cx).is_some() { None }
+                        else { Some(MOVED) }
+                    }
+                    Some(p) if p["phase"] == "pre-mutation-rejected" => Some("会话暂时无法迁移，请检查会话状态和目标目录。"),
+                    _ => Some("迁移结果未确认，请刷新项目核对。"),
+                };
+                if notice.is_some() { self.refresh_project_catalog(); }
+                if let Some(notice) = notice && !retired {
+                    self.project_picker.notice = Some(notice);
+                    self.workbench_notice(notice);
+                }
+            }
             Operation::Take { guard, next, take, event } => {
+                let deleted = next.target.session_path.is_none();
+                let migration = follows_chat && !deleted;
                 if response.is_none() {
                     self.chat.cancel_workbench_reservation(&guard.source, next.revision);
-                    if !retired { self.workbench_notice(BLOCKED); return Some(event); }
+                    if deleted {
+                        self.chat.refresh_session_files(&guard.source.target.cwd);
+                    } else if !retired {
+                        if migration {
+                            self.refresh_project_catalog();
+                            self.project_picker.notice = Some(MOVED);
+                            self.workbench_notice(MOVED);
+                        } else {
+                            self.workbench_notice(BLOCKED);
+                            return Some(event);
+                        }
+                    }
                 } else {
                     let applied = (|| {
                         if retired || !self.drafts.can_stage_destination(&next)
-                            || self.chat.workbench_session_route(&next.target).as_deref() != Some(&next.route) { return None; }
+                            || !deleted && self.chat.workbench_session_route(&next.target).as_deref() != Some(&next.route) { return None; }
                         let payload = take.taken(response?)?;
                         let text = payload["text"].as_str()?;
                         let media = DraftMedia::parse(&payload["attachments"], &json!([]))?;
                         let ack_ticket = self.workbench_ticket()?;
-                        let current = self.workbench_draft(&guard.source, next.revision, exposed, content, window, cx);
-                        if !take.matches_draft(current.as_ref(), epoch, generation) { return None; }
+                        let current = self.handoff_draft(&guard.source, content, window, cx);
+                        let navigation = if follows_chat { guard.source.revision } else { generation };
+                        if !take.matches_draft(current.as_ref(), epoch, navigation) { return None; }
                         let applied = content.update(cx, |view, cx| view.stage_backend_session_effect(
                             &guard.source.route, &guard.draft, &next.route, text, &media, window, cx))?;
                         let params = take.ack_params(&next.target, applied.revision, ack_ticket)?;
                         self.finish_workbench_selection(&guard.source, next.clone(), cx).ok()?;
+                        if deleted {
+                            self.chat.prepare_selected_session();
+                        } else if migration {
+                            if self.drafts.retire_migrated_source(&guard.source) {
+                                self.draft_debounce.remove(&guard.source.route);
+                                content.update(cx, |view, cx| view.discard_backend_draft_editor(&guard.source.route, window, cx));
+                            }
+                            if event.payload["warning"].is_string() { self.workbench_notice("迁移已完成，用量采集失败。"); }
+                            self.project_picker.committed = self.project_picker.composer.is_some();
+                            self.refresh_project_catalog();
+                        }
                         let method = Method::BusinessRequest;
-                        if self.drafts.stage_destination(&next, applied, &params)
+                        let restore = follows_chat && empty_draft(&applied);
+                        if self.drafts.stage_destination(&next, applied, &params, restore)
                             && self.owner.borrow_mut().request(method, params, ack_ticket).is_ok() {
                             self.workbench_navigation.flight = Some(Flight { epoch, method, ticket: ack_ticket,
                                 operation: Operation::Ack { next: next.clone() }, retired: false });
@@ -275,7 +393,18 @@ impl Workspace {
                         }
                         Some(())
                     })().is_some();
-                    if !applied { self.workbench_recover(&guard.source, next.revision, retired, cx); }
+                    if !applied && deleted {
+                        self.chat.refresh_session_files(&guard.source.target.cwd);
+                    } else if !applied {
+                        self.workbench_recover(&guard.source, next.revision, retired, cx);
+                        if migration {
+                            self.refresh_project_catalog();
+                            if !retired {
+                                self.project_picker.notice = Some(MOVED);
+                                self.workbench_notice(MOVED);
+                            }
+                        }
+                    }
                 }
             }
             Operation::Switch { guard, next } => {

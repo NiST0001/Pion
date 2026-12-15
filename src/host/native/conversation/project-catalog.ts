@@ -131,10 +131,11 @@ export function createNativeProjectCatalog(sources: Sources) {
       yield { kind: 'project', cwd, name: label(name) || label(basename(cwd)) || '未命名' }
     }
     if (projects.length) yield boundary // First paint needs no session discovery.
-    async function* branch(projectCwd: string, tree: { cwd: string, isMain: boolean, gitBranch?: string }): AsyncGenerator<Item, void> {
+    async function* branch(projectCwd: string, tree: { cwd: string, isMain: boolean, gitBranch?: string, standalone?: string }): AsyncGenerator<Item, void> {
       const directory = tree.cwd
       yield { kind: 'worktree', projectCwd, cwd: directory,
-        name: label(tree.gitBranch) || (tree.isMain ? 'main' : label(basename(directory))) || '未命名' }
+        name: label(tree.gitBranch) || tree.standalone || '游离 HEAD',
+        ...(tree.gitBranch && { gitBranch: tree.gitBranch }) }
       if (sources.streamSessions) {
         try {
           const iterator = sources.streamSessions(directory)[Symbol.asyncIterator]()
@@ -167,7 +168,7 @@ export function createNativeProjectCatalog(sources: Sources) {
       if (registry === undefined) yield { kind: 'topologyUnavailable', cwd }
       // Registered linked worktrees retain their independently grouped project.
       const branches = registry?.worktrees.filter(tree => tree.cwd === cwd || !registered.has(tree.cwd))
-        ?? [{ cwd, isMain: true, gitBranch: label(name) || label(basename(cwd)) }]
+        ?? [{ cwd, isMain: true, standalone: label(name) || label(basename(cwd)) }]
       yield* merge(branches.map(tree => branch(cwd, tree)), guard)
     }
     yield* merge(projects.map(project), guard)

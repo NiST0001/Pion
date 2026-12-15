@@ -1,6 +1,7 @@
-//! The archive shares the organizer's worktree, revision, scroll host and session actions.
+//! The archive page and sidebar share the committed worktree snapshot.
 use super::*;
 use super::archive_browser::Action;
+use gpui_base::Button;
 use crate::controls::{RowBand, StatusHint};
 use gpui::{Div, ElementId, FontWeight, MouseButton, SharedString};
 
@@ -165,7 +166,7 @@ impl RustSessionsPanel {
             })));
         if !self.browser.managing || self.browser.action.is_some() { return row; }
         let restore = Confirmation { scope: scope.clone(), revision: snapshot.revision,
-            operation: "patch", change: session.restore_change(&snapshot.cwd) };
+            change: session.restore_change(&snapshot.cwd) };
         let confirming = self.confirmation.as_ref() == Some(&restore);
         let label = if confirming { "确认恢复" } else { "恢复" };
         let action = panel_style::action(format!("sessions-archived-restore-{path}"), label, editable,

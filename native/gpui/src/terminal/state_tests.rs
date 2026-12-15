@@ -38,6 +38,24 @@ fn parser_keeps_ansi_wide_combining_and_alternate_screen() {
     assert_eq!(v.grid().rows[0][0].c, '中');
 }
 #[test]
+fn terminal_selection_tracks_scrollback_and_preserves_wide_and_combining_text() {
+    let mut v = vt();
+    v.resize(Size::bounded(20, 2));
+    assert!(v.output(output(1, "中e\u{301} test\r\nnext\r\nlast")));
+    v.scroll(1);
+    let at = |col| (Point::new(0, Column(col)), Side::Left);
+    v.select(at(1), Some(1));
+    v.select(at(3), None);
+    assert_eq!(v.term.selection_to_string().as_deref(), Some("中e\u{301}"));
+    assert!(v.grid().rows[0][0].flags.contains(Flags::INVERSE));
+    v.select(at(5), Some(2));
+    assert_eq!(v.term.selection_to_string().as_deref(), Some("test"));
+    v.follow_input();
+    assert!(v.term.selection.is_none());
+    assert_eq!(v.term.grid().display_offset(), 0);
+}
+
+#[test]
 fn split_escape_sequences_survive_reads_resize_and_scrollback() {
     let mut v = vt();
     assert!(v.output(output(1, "\x1b[3")));

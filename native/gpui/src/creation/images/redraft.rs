@@ -27,7 +27,6 @@ pub(super) fn duration_difference(input: &Value, asset: &Value) -> Option<String
 
 impl CreationPanel {
     pub(super) fn prepare_draft(&mut self, input: Value, cx: &mut Context<Self>) {
-        self.exit_job_focus();
         self.send("generate.prepare", json!({"inputs":[input]}), cx);
     }
 
@@ -63,6 +62,7 @@ impl CreationPanel {
         let hint = format!("在该音轨选用版本 {}，检查静音和独奏，再点「播放」试听混音。", version + 1);
         style::actions().child(self.action(format!("creation-review-{}", label(&job["id"])), "定位到短片", window, cx,
             move |this, cx| {
+                this.show_jobs(false);
                 if this.page != CreationPage::Video { this.show(CreationPage::Video, cx); }
                 this.selected = sequence.clone();
                 this.scroll.set_offset(Default::default());

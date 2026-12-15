@@ -233,7 +233,11 @@ pub(super) fn row(
             let action = StatusAction::Session(control, generation);
             let hover = hover.clone();
             let level = if enabled { feedback.levels[control.index()] } else { 0. };
-            let label: gpui::SharedString = format!("选择项目 · {}", controls.project).into();
+            let (title, label) = match controls.bot_name.as_deref() {
+                Some(name) => (name, format!("智能体配置 · {name}")),
+                None => (project_name(&controls.project), format!("选择项目 · {}", controls.project)),
+            };
+            let label: gpui::SharedString = label.into();
             button_slot(button(("composer-project", generation).into(), action, enabled), COMPACT_CONTROL_WIDTH, PROJECT_WIDTH)
                 .h(px(26.)).rounded_full().text_size(px(14.)).font_weight(FontWeight::MEDIUM)
                 .when(forced, |b| b.relative().child(div().absolute().inset_0().rounded_full().border_1().border_color(rgb(0xffffff))))
@@ -243,7 +247,7 @@ pub(super) fn row(
                 .accessibility_label(label.clone())
                 .tooltip(move |_, cx| cx.new(|_| StatusHint(label.clone(), forced)).into())
                 .map(|b| face(b, 13., level, true, forced, immediate))
-                .child(div().min_w_0().w_full().px(px(6.)).text_center().truncate().child(project_name(&controls.project).to_owned()))
+                .child(div().min_w_0().w_full().px(px(6.)).text_center().truncate().child(title.to_owned()))
         })
         .child(slot(div(), MODE_GROUP_WIDTH, MODE_GROUP_WIDTH).flex().items_center().rounded_full().gap(px(VALUE_GAP)).p(px(3.))
             .when(forced, |group| group.p(px(2.)).border_1().border_color(ink(forced, FOREGROUND).opacity(0.8)))

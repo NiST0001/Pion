@@ -137,7 +137,7 @@ pub enum AgentMethod {
     TextBegin, TextAppend, TextFinish, TextRead, TextRelease,
     Start, Stop, Send, Abort, SwitchSession, NewSession, TrustGet, TrustSet, PolicyGet, PolicySet,
     PermissionResolve, QuestionResolve, CapabilityGet, CapabilityUpdate,
-    ProjectList, ProjectWorktrees, ProjectCatalog, ProjectAdd, ProjectRemove, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
+    ProjectList, ProjectWorktrees, ProjectCatalog, ProjectAdd, ProjectRemove, ProjectRename, ProjectSelect, ConversationSelect, ConversationStart, ConversationResume, ConversationSend, ConversationAbort, ReadingGet, ReadingSet,
     GeneratedList, GeneratedPreview, GeneratedReference, RemotePreview, RemoteOpen,
     AttachmentsPrepare, AttachmentsImportClipboard, AttachmentsRelease, AttachmentsPreview, QueueRemove, QueueEdit, QueueSend, QueueMove, ReferencesList, ReferencesPrepare, ReferencesRelease, ReferencesPreview,
 }
@@ -168,7 +168,7 @@ impl AgentMethod {
             Self::CapabilityGet => "capability.get", Self::CapabilityUpdate => "capability.update",
             Self::ProjectList => "project.list", Self::ProjectWorktrees => "project.worktrees",
             Self::ProjectCatalog => "project.catalog",
-            Self::ProjectAdd => "project.add", Self::ProjectRemove => "project.remove", Self::ProjectSelect => "project.select",
+            Self::ProjectAdd => "project.add", Self::ProjectRemove => "project.remove", Self::ProjectRename => "project.rename", Self::ProjectSelect => "project.select",
             Self::ConversationSelect => "conversation.select", Self::ConversationStart => "conversation.start",
             Self::ConversationResume => "conversation.resume",
             Self::ConversationSend => "conversation.send",
@@ -368,6 +368,10 @@ pub fn validate_request(mode: AgentMode, method: AgentMethod, p: &Value) -> Wire
         AgentMethod::ProjectCatalog => exact(p, &["generation", "offset"]) && id(&p["generation"]).is_ok()
             && p["offset"].as_u64().is_some_and(|n| n <= SAFE_INTEGER),
         AgentMethod::ProjectAdd | AgentMethod::ProjectRemove => exact(p, &["cwd"]) && project_path(&p["cwd"]),
+        AgentMethod::ProjectRename => exact(p, &["projectCwd", "cwd", "branch", "name"])
+            && project_path(&p["projectCwd"]) && project_path(&p["cwd"])
+            && (p["branch"].is_null() && p["cwd"] == p["projectCwd"] || p["branch"].as_str().is_some_and(|s| !s.is_empty()))
+            && p["name"].as_str().and_then(|s| rename_folder_name(s, p["branch"].is_string())).is_some(),
         AgentMethod::ProjectSelect => exact(p, &["target", "viewEpoch"]) && id(&p["viewEpoch"]).is_ok()
             && conversation_target(&p["target"], true) && p["target"]["sessionPath"].is_null()
             && project_path(&p["target"]["cwd"]),
@@ -658,6 +662,19 @@ fn conversation_select_params(p: &Value) -> bool {
     exact(p, &["target"]) && p.get("viewEpoch").is_none_or(|v| id(v).is_ok())
         && conversation_target(target, true)
 }
+/// Match Git worktree creation: feature/ui uses a single feature-ui directory.
+pub fn rename_folder_name(name: &str, branch: bool) -> Option<String> {
+    if name.trim() != name || name.contains('\\') || name.chars().any(char::is_control)
+        || !branch && name.contains('/') || name.split('/').any(|s| matches!(s, "" | "." | "..") || s.eq_ignore_ascii_case(".git")) {
+        return None;
+    }
+    if !branch { return Some(name.to_owned()); }
+    if name.contains(':') { return None; }
+    let folder = name.replace('/', "-");
+    let folder = folder.trim_matches('-');
+    Some(if matches!(folder, "" | "." | "..") || folder.eq_ignore_ascii_case(".git") { "branch" } else { folder }.to_owned())
+}
+
 fn project_path(value: &Value) -> bool {
     text(value) && value.as_str().is_some_and(|cwd| std::path::Path::new(cwd).is_absolute())
 }

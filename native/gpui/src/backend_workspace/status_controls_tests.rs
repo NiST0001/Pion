@@ -44,6 +44,8 @@ fn pump_until(workspace: &mut Workspace, cx: &mut App, done: impl Fn(&Workspace)
         let events = workspace.owner.borrow_mut().poll();
         for event in events {
             assert!(!matches!(event, OwnerEvent::Fault { .. } | OwnerEvent::Rejected { .. }), "{event:?}");
+            workspace.chat.catalog.observe(&event);
+            workspace.catalog_navigation_event(&event, true, cx);
             workspace.observe_models(true);
             // Match the real pump's confirmed, visible selection, even after Close clears model_scope.
             let current = workspace.model_selection().cloned();
@@ -51,6 +53,7 @@ fn pump_until(workspace: &mut Workspace, cx: &mut App, done: impl Fn(&Workspace)
             // The headless window has no reading-dialog admission.
             assert!(workspace.commands.owner_event(&event, None, false, cx).is_none());
             workspace.chat.handle_event(event);
+            workspace.recheck_session_menu_selection();
             workspace.sync_selection_hold();
             workspace.dirty = true;
         }
@@ -213,14 +216,287 @@ for (;;) {"#, pump].concat().replace("assert.equal(count, operations.length);", 
         let (route, target) = workspace.chat.registered_session_targets().next().unwrap();
         let intent = SessionMenuIntent { epoch: workspace.chat.epoch(), cwd: workspace.chat.cwd().into(),
             selection: Some((active.revision, active.target.clone())), route: route.into(), target: target.clone(),
-            label: "归档目标".into(), operation: SessionMenuOperation::Archive };
+            label: "归档目标".into(), operation: SessionMenuOperation::Archive, drop_target: None };
         workspace.start_session_menu(&intent, true, view, window, cx);
         assert!(!workspace.session_menu_pending());
-        assert!(workspace.take_session_menu_organizer(true).is_none());
+        assert!(workspace.take_session_action(true).is_none());
         assert_eq!(workspace.chat.selection(), Some(&active));
         assert_eq!(workspace.notice, None);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !workspace.poll_sidebar_close(cx) { assert!(Instant::now() < deadline); }
+    });
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
+fn cross_project_menu_waits_for_the_selected_worktrees_list_before_opening_once() {
+    use crate::sidebar::organizer::{FolderTarget, RowOrganizerAction, SessionMenuIntent, SessionMenuOperation};
+    let peer = STATUS_PEER.replace("case 'session.list': return reply(frame, []);", r#"
+    case 'project.catalog': return reply(frame, {generation:params.generation, offset:0, nextOffset:null, items:[
+      {kind:'project', cwd:'/other', name:'Other'}, {kind:'worktree', projectCwd:'/other', cwd:'/other', name:'main'},
+      {kind:'session', cwd:'/other', path:'/row.jsonl', id:'row', label:'Row'}]});
+    case 'session.list':
+      if (params.cwd !== '/other') return reply(frame, []);
+      held = () => reply(frame, {cwd:'/other', sessions:[{path:'/row.jsonl', id:'row'}]});
+      return;
+    case 'session.state': case 'session.history.page': return reply(frame, null);"#)
+        .replace("assert.equal(count, operations.length);", "assert.equal(count, 0); assert(!started);");
+    with_status_peer(&peer, |w, view, _, window, cx| {
+        pump_until(w, cx, |w| w.chat.listed());
+        w.chat.select_draft(A).unwrap();
+        w.chat.catalog.refresh();
+        w.chat.tick_catalog();
+        pump_until(w, cx, |w| w.chat.draft_selection_ready() && w.chat.catalog.snapshot().is_some_and(|s| !s.projects.is_empty()));
+        let source = w.chat.selection().unwrap();
+        let row = &w.chat.catalog.snapshot().unwrap().projects[0].branches[0].sessions[0];
+        let folder = FolderTarget { id: Some("docs".into()), label: "资料".into() };
+        let intent = SessionMenuIntent { epoch: w.chat.epoch(), cwd: w.chat.cwd().into(),
+            selection: Some((source.revision, source.target.clone())), route: row.route.clone(), target: row.target.clone(),
+            label: row.label.clone(), operation: SessionMenuOperation::Organize(RowOrganizerAction::Move), drop_target: Some(folder.clone()) };
+        w.start_session_menu(&intent, true, view, window, cx);
+        assert!(w.take_session_action(true).is_none() && w.session_menu_pending());
+        pump_until(w, cx, |w| w.chat.cwd() == "/other" && w.chat.draft_selection_ready());
+        assert!(!w.chat.listed());
+        assert!(w.take_session_action(true).is_none() && w.session_menu_pending(), "Select arrived before session.list");
+        release_peer(w, 1);
+        pump_until(w, cx, |w| w.chat.listed());
+        assert_eq!(w.take_session_action(true), Some((RowOrganizerAction::Move, intent.label, Some(folder))));
+        assert!(w.take_session_action(true).is_none() && !w.chat.advance_row_open());
+    });
+}
+
+fn drain_handoff(w: &mut Workspace, view: &Entity<MainView>, window: &mut Window, cx: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while w.project_picker.pending() || w.workbench_destination_pending() || w.drafts.is_pending() {
+        let events = w.owner.borrow_mut().poll();
+        for event in events {
+            w.workbench_owner_event(&event, view, window, cx);
+            w.project_picker_event(&event, view, window, cx);
+            if let Some(output) = w.drafts.handle_event(w.chat.epoch(), &event) {
+                w.adopt_draft_event(output, view, window, true, cx);
+            }
+            w.chat.handle_event(event);
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
+fn delete_takes_only_the_confirmed_empty_draft_and_prepares_it_before_send() {
+    let (framing, _) = STATUS_PEER.split_once("const models =").unwrap();
+    let (requests, _) = WARM_PEER.split_once("    case 'business.request':").unwrap();
+    let (_, shutdown) = STATUS_PEER.split_once("for (;;) {").unwrap();
+    let peer = [framing, requests, r#"
+    case 'business.request': {
+      const {args, ...envelope} = params;
+      assert.deepEqual(envelope.target, scope);
+      assert.equal(envelope.operation, operations[count++]);
+      const {target, effectId, draftRevision, viewEpoch, appliedReceipt} = args;
+      assert.equal(effectId, 'deleted');
+      if (envelope.operation === 'effect.take') {
+        assert.deepEqual(target, {cwd:scope.cwd, sessionPath:null, sessionId:null, selectionRevision:scope.selectionRevision+1});
+        scope = target;
+        return reply(frame, {...envelope, payload:{phase:'taken',kind:'new-draft',target,effectId,
+          draftRevision,viewEpoch,text:'',attachments:[]}});
+      }
+      assert.equal(appliedReceipt, draftRevision+1);
+      return reply(frame, {...envelope, payload:{phase:'acknowledged',target,effectId,appliedReceipt}});
+    }
+    case 'conversation.start':
+      assert.deepEqual(params.target, scope);
+      assert.equal(operations[count++], 'start');
+      return reply(frame, {phase:'accepted',target:scope,info:{sessionFile:'/fresh.jsonl',sessionId:'fresh',
+        isStreaming:false,isCompacting:false,messageCount:0,pendingMessageCount:0,
+        liveState:{cwd:scope.cwd,sessionPath:'/fresh.jsonl',backendId:'fresh',revision:0}}});
+    default: throw new Error(method);
+  }
+}
+const operations = ['effect.take','effect.ack','start'];
+let count = 0, held = false;
+for (;;) {"#, shutdown].concat();
+    with_status_peer(&peer, |w, view, _, window, cx| {
+        pump_until(w, cx, |w| w.chat.can_resume());
+        w.mount_workbench(window, cx);
+        let source = w.chat.selection().unwrap().clone();
+        w.drafts.set_selection(Some(&source)).unwrap();
+        view.update(cx, |v, cx| v.set_chat_context(false, &source.route, CHAT_TAB, window, cx));
+        let mut reply = serde_json::json!({"target":source.target.wire(source.revision),"payload":{
+            "phase":"accepted","operation":"delete","displayCurrent":true,"selectionEpoch":8,"selectionIntent":source.revision,
+            "effect":{"effectId":"deleted","kind":"new-draft","adoptedTarget":{"cwd":source.target.cwd,
+                "sessionPath":null,"sessionId":null,"selectionRevision":source.revision+1}}}});
+        reply["payload"]["displayCurrent"] = false.into();
+        assert!(!w.take_after_delete(&reply, view, window, cx));
+        reply["payload"]["displayCurrent"] = true.into();
+        assert!(w.take_after_delete(&reply, view, window, cx));
+        w.retire_workbench_navigation();
+        drain_handoff(w, view, window, cx);
+        let next = w.chat.selection().unwrap().clone();
+        assert!(next.route.starts_with("local-draft:"));
+        assert!(next.target.session_path.is_none() && w.drafts.editor_ready(&next));
+        assert_eq!(next.revision, source.revision + 1);
+        assert_eq!(w.notice, None);
+        pump_until(w, cx, |w| w.chat.trusted());
+        assert!(w.chat.advance_draft_start());
+        pump_until(w, cx, |w| w.chat.prepared_backend_id() == Some("fresh"));
+    });
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
+fn migration_takes_and_acknowledges_in_chat_without_an_organizer_page() {
+    let (framing, _) = STATUS_PEER.split_once("const models =").unwrap();
+    let (requests, _) = WARM_PEER.split_once("    case 'business.request':").unwrap();
+    let (_, shutdown) = STATUS_PEER.split_once("for (;;) {").unwrap();
+    let peer = [framing, requests, r#"
+    case 'drafts.load': {
+      assert.deepEqual(params.target, scope);
+      const returning = scope.cwd === original;
+      return reply(frame, {...params, revision:returning ? 4 : 0, present:returning,
+        text:returning ? '原项目的草稿' : '', attachments:[], references:[]});
+    }
+    case 'business.request': {
+      const {args, ...envelope} = params;
+      assert.deepEqual(envelope.target, scope);
+      assert.equal(envelope.domain, 'sessions');
+      const operation = operations[count++];
+      assert.equal(envelope.operation, operation);
+      const send = payload => reply(frame, {...envelope, payload});
+      original ??= scope.cwd;
+      const cwd = scope.cwd === original ? '/next' : original, selectionEpoch = 8, selectionIntent = scope.selectionRevision;
+      if (operation === 'snapshot') return send({cwd:scope.cwd, destinations:[{cwd, title:'Next'}],
+        organization:{version:1,revision:0,folders:[],sessions:[]}, mutations:['migrate'],
+        unsupported:['copy','fork','revert','rename','delete'],
+        sessions:[{cwd:scope.cwd,path:scope.sessionPath,id:'warm'}]});
+      if (operation === 'migrate') {
+        assert.deepEqual(args, {selectionEpoch, selectionIntent, confirmed:true, destinationCwd:cwd});
+        moved = {cwd, sessionPath:`${cwd}/warm.jsonl`, sessionId:'warm', selectionRevision:selectionIntent+1};
+        return send({operation, selectionEpoch, selectionIntent, phase:'accepted', displayCurrent:true,
+          effect:{effectId:'move', adoptedTarget:moved}});
+      }
+      assert.deepEqual(args.target, moved);
+      assert.equal(args.effectId, 'move');
+      const {viewEpoch, draftRevision, effectId, target, appliedReceipt} = args;
+      if (operation === 'effect.take') {
+        assert(args.rootEmpty);
+        scope = moved;
+        return send({phase:'taken', effectId, target, viewEpoch, draftRevision, text:'', attachments:[]});
+      }
+      assert.equal(appliedReceipt, draftRevision+1);
+      return send({phase:'acknowledged', target, effectId, appliedReceipt});
+    }
+    default: throw new Error(method);
+  }
+}
+const move = ['snapshot', 'migrate', 'effect.take', 'effect.ack'];
+const operations = [...move, ...move];
+let count = 0, held = false, moved, original;
+for (;;) {"#, shutdown].concat();
+    with_status_peer(&peer, |w, view, _, window, cx| {
+        pump_until(w, cx, |w| w.chat.can_resume());
+        w.mount_workbench(window, cx);
+        let original = w.chat.selection().unwrap().clone();
+        w.drafts.set_selection(Some(&original)).unwrap();
+        view.update(cx, |v, cx| v.set_chat_context(false, &original.route, CHAT_TAB, window, cx));
+        for (cwd, text) in [("/next", ""), (original.target.cwd.as_str(), "原项目的草稿")] {
+            let source = w.chat.selection().unwrap().clone();
+            w.project_picker.composer = Some(w.workbench_scope(true));
+            w.project_reload();
+            drain_handoff(w, view, window, cx);
+            assert!(w.project_has(cwd));
+            w.migrate_session(cwd, view, window, cx);
+            drain_handoff(w, view, window, cx);
+            assert_eq!(w.project_picker.notice, None);
+            assert_eq!(w.notice, None);
+            assert!(std::mem::take(&mut w.project_picker.committed));
+            assert!(w.drafts.can_stage_destination(&source));
+            assert!(view.read(cx).backend_draft_receipt(&source.route, cx).is_none());
+            let next = w.chat.selection().unwrap().clone();
+            assert_eq!(next.target.cwd, cwd);
+            assert_eq!(next.target.session_path.unwrap(), format!("{cwd}/warm.jsonl"));
+            view.update(cx, |v, cx| v.set_chat_context(false, &next.route, CHAT_TAB, window, cx));
+            assert!(w.draft_cycle(view, window, cx, true));
+            drain_handoff(w, view, window, cx);
+            assert_eq!(view.read(cx).backend_draft_receipt(&next.route, cx).unwrap().text, text);
+            assert_eq!(w.notice, None);
+        }
+        assert_eq!(w.chat.selection().unwrap().target, original.target);
+    });
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
+fn cross_project_draft_start_upgrades_an_open_picker_before_the_first_send() {
+    use crate::sidebar::CreateKind;
+    use pion_native_dev::conversation_state::ConversationTarget;
+    let peer = STATUS_PEER.replace("['snapshot', 'setModel', 'snapshot', 'snapshot']", "['snapshot', 'setModel']")
+        .replace("assert.equal(envelope.domain, 'models');", r#"
+          assert.equal(envelope.domain, 'models');
+          assert.equal(envelope.target.cwd, '/next');
+          if (!started) {
+            assert.equal(envelope.operation, 'snapshot');
+            held = () => reply(frame, {...envelope, payload:{availability:'unavailable', backendId:null,
+              catalogAvailability:'available', catalog:{source:'fixed-sdk-builtin-and-models-json',models},
+              models:[], selected:null, thinking:null, thinkingLevels:[],
+              pagination:{snapshotId:'cold',provider:null,providerOffset:0,modelOffset:0,modelTotal:2,
+                runtimeModelTotal:0,catalogModelTotal:2,subagentModelTotal:0,pageSize:2}}});
+            return;
+          }"#);
+    with_status_peer(&peer, |w, view, _, window, cx| {
+        w.chat.select_draft(A).unwrap();
+        pump_until(w, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted());
+        let source = w.chat.selection().unwrap().clone();
+        let next = Selection { route: B.into(), revision: source.revision + 1, target: ConversationTarget::new_session("/next".into()) };
+        assert!(w.chat.reserve_workbench_selection(&source, next.revision));
+        w.adopt_project_selection(&source, next.clone(), Some(CreateKind::Session), cx).unwrap();
+        view.update(cx, |v, cx| v.set_chat_context(false, B, CHAT_TAB, window, cx));
+        assert!(!w.chat.advance_draft_start());
+        w.handle_session_control(&request(&next, SessionControl::Model), view, window, cx);
+        let opening = w.models.search().unwrap();
+        pump_until(w, cx, |w| w.chat.trusted() && w.chat.policy_ready());
+        assert!(w.chat.advance_draft_start());
+        pump_until(w, cx, |w| w.chat.prepared_backend_id().is_some());
+        w.advance_models(true, false);
+        settle_models(w, 1, cx); // The late cold read cannot replace the new runtime.
+        assert!(w.advance_models(true, false));
+        settle_models(w, 2, cx);
+        assert_eq!(w.models.search(), Some(opening));
+        assert_eq!(w.model_action_selection(), Some(&next));
+        action(w, view, ModelAction::Choose(1), window, cx);
+        settle_models(w, 3, cx);
+        assert_eq!(w.status_captions(&next).0, "p/two · api");
+        assert!(!w.chat.advance_draft_start());
+    });
+}
+
+#[test]
+#[ignore = "isolated Node stdio peer; no real SDK"]
+fn failed_draft_start_can_reopen_the_same_editor_without_sending() {
+    let peer = STATUS_PEER.replace("assert(!started);", r#"
+        if (!scope) {
+          scope = params.target;
+          return reply(frame, {phase:'not-sent', target:scope, errorCode:'preparation-failed'});
+        }
+        assert.deepEqual(params.target, scope);
+        assert(!started);"#)
+        .replace("assert.equal(count, operations.length);", "assert(started); assert.equal(count, 0);");
+    with_status_peer(&peer, |w, view, _, window, cx| {
+        w.chat.select_draft(A).unwrap();
+        pump_until(w, cx, |w| w.chat.draft_selection_ready() && w.chat.trusted());
+        let selection = w.chat.selection().unwrap().clone();
+        let empty = view.read(cx).backend_draft_receipt(A, cx).unwrap();
+        let draft = view.update(cx, |v, cx| v.restore_backend_draft(A, &empty, "保留原稿", &Default::default(), window, cx)).unwrap();
+        w.select(Some(A), cx);
+        assert!(w.chat.advance_draft_start());
+        pump_until(w, cx, |w| w.chat.can_retry_draft_start());
+        assert!(!w.chat.advance_draft_start());
+        w.action(&WorkspaceRequest { revision: selection.revision, action: WorkspaceAction::RetryDraftStart }, view, window, cx);
+        assert!(w.chat.advance_draft_start());
+        pump_until(w, cx, |w| w.chat.prepared_backend_id() == Some("backend-a"));
+        assert_eq!(w.chat.selection(), Some(&selection));
+        assert_eq!(view.read(cx).backend_draft_receipt(A, cx), Some(draft));
+        assert!(!w.chat.can_retry_draft_start() && !w.chat.advance_draft_start());
     });
 }
 
@@ -665,7 +941,7 @@ fn workspace_model_picker_is_passive_and_setters_ignore_unrelated_work() {
             "domain":"sessions", "operation":"effect.ack", "target":target,
             "intentRevision":1, "args":{"target":target, "viewEpoch":workspace.chat.epoch(),
                 "effectId":"fixture-fork", "draftRevision":editor.revision - 1, "appliedReceipt":editor.revision}
-        })));
+        }), false));
         workspace.media.prepare(MediaContext { selection: warm.clone(), draft: editor.clone() },
             Default::default(), vec![PathBuf::from(&warm.target.cwd).join("fixture.png")]).unwrap();
         assert!(workspace.media.is_busy() && workspace.commands.pending() && workspace.drafts.transaction_pending_for(&warm));

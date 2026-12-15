@@ -295,7 +295,7 @@ impl Workspace {
         changed |= self.recheck_auth_text(cx);
         changed |= self.settle_accepted_drafts(content, window, cx);
         changed |= self.draft_cycle(content, window, cx, history_visible);
-        if history_visible && !self.workbench_preclose_pending()
+        if history_visible && !self.workbench_destination_pending()
             && !self.chat.selection().is_some_and(|s| self.drafts.discarding(&s.target.cwd, &s.route)) {
             changed |= self.chat.advance_draft_start();
         }
@@ -367,12 +367,8 @@ impl Workspace {
         self.sync_inline_references(references_allowed, false, content, window, cx);
         changed |= self.recheck_slash_intent(history_input_allowed, content, window, cx);
         self.dirty |= changed;
-        // Use the exact selected target even when chat itself is unmounted.
-        // The terminal service independently rechecks cwd membership.
-        let scope = self.chat.selection().filter(|s| s.revision == self.chat.selection_revision())
-            .map(|s| (s.revision, s.target.cwd.clone()));
         self.terminal.update(cx, |pane, cx| {
-            pane.set_scope(scope, window, cx);
+            pane.set_scope(self.chat.terminal_scope(), window, cx);
             pane.poll(&mut self.owner.borrow_mut(), &self.chat.tickets(), cx);
         });
         let keep = self.paths.is_some() || self.commands.pending() || self.owner.borrow().is_pending();

@@ -257,13 +257,8 @@ impl CreationPanel {
 
     pub(super) fn composition_controls(&mut self, seq: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let scope = composition_scope(&self.video.project, seq);
-        let toggle = format!("{scope}/open");
         let parts = rows(&seq["compositions"]);
-        let expanded = self.form[&toggle].as_bool().unwrap_or(!parts.is_empty());
-        let title = format!("{} 嵌套与多机位 · {}", if expanded { "▾" } else { "▸" }, parts.len());
-        let mut bar = style::actions().child(self.action(toggle.clone(), &title, window, cx,
-            move |this, _| this.form[&toggle] = json!(!expanded)));
-        if !expanded { return bar; }
+        let mut bar = style::actions().child(studio::heading("嵌套与多机位"));
         let active = selected_part(seq, &self.form[&scope]);
         for part in parts {
             let selected = active.is_some_and(|a| id(a) == id(part));

@@ -27,6 +27,7 @@ impl CatalogOpen {
     pub(crate) fn target(&self) -> &ConversationTarget { &self.next.target }
     pub(crate) fn source(&self) -> Option<&Selection> { self.source.selection.as_ref() }
     pub(crate) fn generation(&self) -> u64 { self.generation }
+    pub(crate) fn retired(&self) -> bool { self.retired }
 
     fn owns(&self, reply: &Response) -> bool {
         reply.connection_epoch == self.epoch && reply.ticket == self.ticket && reply.method == Method::ConversationSelect
@@ -205,6 +206,26 @@ impl BackendChat {
         // needed to grant ordinary row authority; known routes bypass this lane.
         let _ = self.refresh_list();
         Ok(())
+    }
+
+    /// Return to the exact project editor parked by an explicit Bot open.
+    /// A first send can bind its UUID to a saved session while it is parked.
+    pub(crate) fn restore_project_chat(&mut self, cwd: String, parked: Option<Selection>) -> Result<(), &'static str> {
+        let selection = parked.map(|s| {
+            let target = self.drafts.get(&s.route).filter(|t| t.cwd == cwd).cloned().unwrap_or(s.target);
+            (s.route, target)
+        });
+        self.visibility = self.visibility.checked_add(1).ok_or("visibility space exhausted")?;
+        self.cwd = cwd;
+        self.listed = false;
+        // A catalog-only source may still be absent from the first scoped list.
+        self.catalog_only = selection.as_ref().and_then(|(_, target)| self.catalog.session(target))
+            .filter(|row| !row.registered).map(|row| row.target.clone());
+        self.activate(selection)?;
+        if self.selection().is_some_and(|s| s.target.cwd == self.cwd && s.target.session_path.is_some()) {
+            self.arm_row_open();
+        }
+        self.refresh_list().map(|_| ())
     }
 
     pub(super) fn retain_catalog_only_row(&mut self, rows: &mut Vec<SessionRow>) {

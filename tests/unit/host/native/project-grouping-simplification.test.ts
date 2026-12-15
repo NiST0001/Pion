@@ -19,6 +19,14 @@ describe('catalog Git facts', () => {
     expect(runner.mock.calls[0]?.slice(0, 2)).toEqual(['/external/topic', ['worktree', 'list', '--porcelain', '-z']])
   })
 
+  it('omits obsolete worktree paths after an external move, including a missing locked checkout', async () => {
+    const output = registry.slice(0, -1) + 'prunable gitdir file points to non-existent location\0\0'
+      + 'worktree /old/.pion-worktrees/missing\0branch refs/heads/missing\0locked unavailable\0\0'
+      + 'worktree /other\0branch refs/heads/current\0\0'
+    const result = await readCatalogWorktrees('/project', () => {}, { output })
+    expect(result?.worktrees.map(row => row.cwd)).toEqual(['/project', '/other'])
+  })
+
   it('keeps subdirectories standalone and ordinary failures local', async () => {
     const runner = vi.fn(async () => Buffer.from(registry))
     expect(await withReadonlyGitRunner(runner, () => readCatalogWorktrees('/project/src', () => {}))).toBeNull()

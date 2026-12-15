@@ -110,7 +110,8 @@ import { ensureNativeTaskExtension } from './task-planning'
 import { ensureNativePlanModeExtension } from './plan-mode'
 import { BackendPool } from './backend-pool'
 import { SessionListCache } from './session-list-cache'
-import { SessionDiscovery } from './session-discovery'
+import { SessionDiscovery, sessionDiscoveryDirectory } from './session-discovery'
+import type { ProjectPaths } from '../project-paths'
 import { readNativeMessageRevert, revertSessionMessage, type NativeMessageRevertProof } from './message-revert'
 import { publishSessionChild, type SessionPublicationFact } from './session-publication'
 import { prepareProcessStart, stopWithProcessExitBarrier } from '../process-exit'
@@ -649,13 +650,20 @@ export class AgentBridge {
     }
   }
   private branchDeletionCwd?: string
+  private renamingWorktrees?: ReadonlySet<string>
+  private movingWorktree(cwd: string): boolean {
+    return this.branchDeletionCwd === cwd || this.renamingWorktrees?.has(cwd) === true
+  }
   private nativeGitMutationScope = new AsyncLocalStorage<object>()
   private nativeGitMutationLease?: object
 
   /** Holds the actual helper Promise, including unknown-close quarantine. */
   async withNativeGitMutation<T>(cwd: string, operation: () => Promise<T>): Promise<T> {
     this.assertNativeGitMutationReady(cwd)
-    if (this.nativeGitMutationLease && this.nativeGitMutationScope.getStore() === this.nativeGitMutationLease) return operation()
+    if (this.nativeGitMutationLease) {
+      if (this.nativeGitMutationScope.getStore() === this.nativeGitMutationLease) return operation()
+      throw new Error('Git 操作正在进行')
+    }
     const lease = {}
     this.nativeGitMutationLease = lease
     let policyLease: Awaited<ReturnType<ToolPermissionStore['beginExecution']>> | undefined
@@ -1088,7 +1096,7 @@ export class AgentBridge {
         || lifecycle.generation !== generation || (win && (this.win !== win || win.isDestroyed?.()
           || win.webContents.isDestroyed?.() || win.webContents.mainFrame !== frame || frame?.detached))
         || JSON.stringify(this.getProjectTrust(cwd)) !== trust || !capabilityBackendIdle(backend) || this.capabilityHasPendingInteraction(backend)
-        || this.branchDeletionCwd === cwd) throw new Error('能力应用所属会话或实际空闲状态已改变')
+        || this.movingWorktree(cwd)) throw new Error('能力应用所属会话或实际空闲状态已改变')
     }
     try {
       if (capability.commandsPromise) await capability.commandsPromise.catch(() => undefined)
@@ -1259,6 +1267,9 @@ export class AgentBridge {
   /** Synchronous service guard; reservations/actual pending slots cover awaited work. */
   assertWorktreeMutationAvailable(): void {
     this.assertHistoryAvailable()
+    if (this.renamingWorktrees && this.nativeGitMutationScope.getStore() !== this.nativeGitMutationLease) {
+      throw new Error('工作树正在改名')
+    }
   }
 
   /** The deletion transaction checks the target backend. Composition owns Verification and PTY. */
@@ -1275,8 +1286,12 @@ export class AgentBridge {
   }
 
   private assertSessionLoadAllowed(sessionPath?: string): void {
-    if (sessionPath && this.branchDeletionCwd && dirname(resolve(sessionPath)) === this.sessionDirFor(this.branchDeletionCwd)) {
-      throw new Error('目标工作树正在删除')
+    if (sessionPath && (this.branchDeletionCwd || this.renamingWorktrees)) {
+      const bucket = dirname(resolve(sessionPath))
+      if ((this.branchDeletionCwd && bucket === this.sessionDirFor(this.branchDeletionCwd))
+        || (this.renamingWorktrees && [...this.renamingWorktrees].some(cwd => bucket === this.sessionDirFor(cwd)))) {
+        throw new Error('工作树正在变更')
+      }
     }
     if (sessionPath && this.sessionRemovalPaths?.has(resolve(sessionPath))) {
       throw new Error('正在归档并删除会话，请稍后重试')
@@ -2459,8 +2474,7 @@ export class AgentBridge {
 
   /** pi derives the session bucket from the cwd the same way; keep in sync. */
   private sessionDirFor(cwd: string): string {
-    const safePath = `--${resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`
-    return this.host?.bots?.sessionDirectory(cwd) ?? join(this.sdkPaths().sessions, safePath)
+    return this.host?.bots?.sessionDirectory(cwd) ?? sessionDiscoveryDirectory(cwd, this.sdkPaths().agentDir)
   }
 
   /**
@@ -2702,7 +2716,7 @@ export class AgentBridge {
       ...projection.queue,
       nativeFollowUpCount: projection.queue.nativeFollowUpCount ?? 0,
       admissionErrors: projection.queue.admissionErrors ?? [],
-      queueScope: { ...(backend.liveState ??= new LiveSessionProjection()).metadata(backend.cwd, backend.sessionPath),
+      queueScope: { ...(backend.liveState ??= new LiveSessionProjection()).scope(backend.cwd, backend.sessionPath),
         revision: backend.queueRevision = (backend.queueRevision ?? 0) + 1 }
     }
   }
@@ -3780,7 +3794,7 @@ export class AgentBridge {
     savedNativeResume = false
   ): Promise<BackendRecord> {
     this.assertHistoryAvailable()
-    if (this.branchDeletionCwd === resolve(cwd)) throw new Error('目标工作树正在删除')
+    if (this.movingWorktree(resolve(cwd))) throw new Error('工作树正在变更')
     const started = this.backendPool.start(
       key,
       () => {
@@ -4709,6 +4723,110 @@ export class AgentBridge {
     return { text: result.text, cancelled: false, ...(usageError ? { warning: usageError } : {}) }
   }
 
+  private assertWorktreeWritersIdle(target: string, reserved: Set<BackendRecord>): void {
+    if (this.backendPool.hasPendingStartForCwd(target)) throw new Error('目标工作树 Agent 正在启动')
+    for (const backend of this.backendPool.values()) {
+      if (resolve(backend.cwd) !== target) continue
+      if (backend.historyStopFailed) {
+        throw new Error('旧Agent退出未确认，请重启 Oneiron 后再操作')
+      }
+      if (backend.phase === 'starting' || (backend.busy && !reserved.has(backend))
+        || backend.compacting || backend.awaitingRetry || backend.activeRunId
+        || backend.pendingRunIds.length > 0 || (backend.localFollowUps?.length ?? 0) > 0
+        || (backend.companionRunIds?.length ?? 0) > 0 || (backend.directSteering?.length ?? 0) > 0
+        || (backend.rawQueue?.steering.length ?? 0) > 0 || (backend.rawQueue?.followUp.length ?? 0) > 0
+        || backend.localQueueDispatching || backend.localQueueDispatchPromise || backend.runCompletionPromise
+        || backend.controlDispatchPromises?.size
+        || backend.checkpointCreatePromise || backend.checkpointRefreshPromise || backend.subagentsModePending
+        || (backend.sessionPath && this.runStore.hasUnsettledSessionRuns(backend.sessionPath))) {
+        throw new Error('请等待所有运行、压缩及收尾完成，并清空排队消息后再变更工作树')
+      }
+    }
+    if (this.runStore.hasUnsettledCwdRuns(target)
+      || this.getPendingToolPermissionRequests().some(request => request.cwd && resolve(request.cwd) === target)
+      || this.getPendingExtensionUiRequests().some(request => request.cwd && resolve(request.cwd) === target)) {
+      throw new Error('请等待运行记录及待处理请求全部收尾后再变更工作树')
+    }
+  }
+
+  private async stopWorktreeWriters(cwds: ReadonlySet<string>, reserved: Set<BackendRecord>, check: () => Promise<void>) {
+    const targets = [...this.backendPool.values()].filter((backend) => cwds.has(backend.cwd))
+    for (const backend of targets) {
+      if (backend.phase !== 'running') throw new Error('目标 Agent 未就绪，请稍后再变更工作树')
+      reserved.add(backend)
+      backend.historyMutation = true
+      backend.busy = true
+    }
+    for (const backend of targets) {
+      await check()
+      const state = await backend.client.getState()
+      await check()
+      if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) {
+        throw new Error('目标 Agent 仍在运行或有排队消息，请稍后再变更工作树')
+      }
+    }
+    for (const backend of targets) {
+      await check()
+      try {
+        this.markSubagentBackendGone(backend, false)
+        await this.stopHistoryWriter(backend)
+      } catch (error) {
+        this.retainStoppingBackend(backend)
+        throw error
+      }
+      if (backend.sessionPath) {
+        const path = resolve(backend.sessionPath)
+        this.sessionManagers.delete(path)
+        this.sessionManagerSignatures.delete(path)
+      }
+      await check()
+    }
+  }
+
+  /** A directory rename uses the same actual SDK writer barrier as worktree removal.
+   * Only the affected worktrees give up their idle clients. */
+  async withProjectRename(cwds: ReadonlySet<string>, assertCurrent: () => void, change: () => Promise<ProjectPaths>) {
+    const reserved = new Set<BackendRecord>()
+    const check = async () => {
+      assertCurrent()
+      for (const cwd of cwds) this.assertWorktreeWritersIdle(cwd, reserved)
+    }
+    await this.runStore.load()
+    this.renamingWorktrees = cwds
+    try {
+      await check()
+      await this.stopWorktreeWriters(cwds, reserved, check)
+      const paths = await change()
+      for (const [from, to] of paths.directories) {
+        this.sessionListCache?.invalidate(from)
+        this.sessionListCache?.invalidate(to)
+      }
+      for (const [from, to] of paths.sessions) {
+        this.forgetRemovedSessionSource(from)
+        this.forgetRemovedSessionSource(to)
+        const unread = this.unreadSessionPaths.get(from)
+        if (unread) {
+          this.unreadSessionPaths.delete(from)
+          this.unreadSessionPaths.set(to, { ...unread, cwd: paths.cwd(unread.cwd) })
+        }
+      }
+      if (this.activeCwd && paths.directories.has(this.activeCwd)) {
+        this.activeCwd = paths.cwd(this.activeCwd)
+        this.activeSessionPath = this.activeSessionPath && paths.sessions.get(this.activeSessionPath)
+        this.activeKey = null
+        this.setStatus({ phase: 'ready', cwd: this.activeCwd, error: undefined })
+      }
+      this.pushUnreadSessions()
+      return paths
+    } finally {
+      for (const backend of reserved) {
+        backend.historyMutation = false
+        backend.busy = false
+      }
+      this.renamingWorktrees = undefined
+    }
+  }
+
   /** Reserve the target worktree and its actual backend instances through both Git writes. */
   async deleteBranch(
     request: BranchDeleteRequest, ownerId: number, assertExternalIdle: () => void | Promise<void>, nativeHooks?: NativeWorktreeHooks
@@ -4741,29 +4859,7 @@ export class AgentBridge {
     }
     const assertIdle = (): void => {
       assertOwner()
-      if (this.backendPool.hasPendingStartForCwd(target)) throw new Error('目标工作树 Agent 正在启动')
-      for (const backend of this.backendPool.values()) {
-        if (resolve(backend.cwd) !== target) continue
-        if (backend.historyStopFailed) {
-          throw new Error('旧Agent退出未确认，请重启Oneiron后再删除')
-        }
-        if (backend.phase === 'starting' || (backend.busy && !reserved.has(backend))
-          || backend.compacting || backend.awaitingRetry || backend.activeRunId
-          || backend.pendingRunIds.length > 0 || (backend.localFollowUps?.length ?? 0) > 0
-          || (backend.companionRunIds?.length ?? 0) > 0 || (backend.directSteering?.length ?? 0) > 0
-          || (backend.rawQueue?.steering.length ?? 0) > 0 || (backend.rawQueue?.followUp.length ?? 0) > 0
-          || backend.localQueueDispatching || backend.localQueueDispatchPromise || backend.runCompletionPromise
-          || backend.controlDispatchPromises?.size
-          || backend.checkpointCreatePromise || backend.checkpointRefreshPromise || backend.subagentsModePending
-          || (backend.sessionPath && this.runStore.hasUnsettledSessionRuns(backend.sessionPath))) {
-          throw new Error('请等待所有运行、压缩及收尾完成，并清空排队消息后再删除分支')
-        }
-      }
-      if (this.runStore.hasUnsettledCwdRuns(target)
-        || this.getPendingToolPermissionRequests().some(request => request.cwd && resolve(request.cwd) === target)
-        || this.getPendingExtensionUiRequests().some(request => request.cwd && resolve(request.cwd) === target)) {
-        throw new Error('无法确认运行记录及待处理请求全部空闲，不能删除分支')
-      }
+      this.assertWorktreeWritersIdle(target, reserved)
     }
     const assertDeletionIdle = async (stage?: 'removed'): Promise<void> => {
       assertIdle()
@@ -4779,37 +4875,7 @@ export class AgentBridge {
     try {
       const commit = await prepareWorktreeBranchDeletion(project, target, request.name, assertDeletionIdle, nativeHooks)
       assertIdle()
-      const targets = [...this.backendPool.values()].filter((backend) => backend.cwd === target)
-      for (const backend of targets) {
-        if (backend.phase !== 'running') throw new Error('目标 Agent 未就绪，不能删除分支')
-        reserved.add(backend)
-        backend.historyMutation = true
-        backend.busy = true
-      }
-      for (const backend of targets) {
-        await assertDeletionIdle()
-        const state = await backend.client.getState()
-        await assertDeletionIdle()
-        if (state.isStreaming || state.isCompacting || state.pendingMessageCount > 0) {
-          throw new Error('目标 Agent 仍在运行或有排队消息，不能删除分支')
-        }
-      }
-      for (const backend of targets) {
-        await assertDeletionIdle()
-        try {
-          this.markSubagentBackendGone(backend, false)
-          await this.stopHistoryWriter(backend)
-        } catch (error) {
-          this.retainStoppingBackend(backend)
-          throw error
-        }
-        if (backend.sessionPath) {
-          const path = resolve(backend.sessionPath)
-          this.sessionManagers.delete(path)
-          this.sessionManagerSignatures.delete(path)
-        }
-        await assertDeletionIdle()
-      }
+      await this.stopWorktreeWriters(new Set([target]), reserved, assertDeletionIdle)
       return await commit()
     } finally {
       for (const backend of reserved) {
@@ -4969,6 +5035,10 @@ export class AgentBridge {
   /** Failed file/FD transactions retain only their original resources. */
   private nativeSessionFileUnknown = new Set<object>()
 
+  retainSessionFileResources(resources: object): void {
+    (this.nativeSessionFileUnknown ??= new Set()).add(resources)
+  }
+
   /** Scoped persisted-file branch of the legacy methods. No target SDK startup. */
   private async mutateNativeSessionFile(operation: 'delete' | 'migrate',
     hooks: NativeP4SessionCoreHooks,
@@ -5005,7 +5075,7 @@ export class AgentBridge {
           }
         },
         forgetSource: path => this.forgetRemovedSessionSource(path),
-        retain: resources => { (this.nativeSessionFileUnknown ??= new Set()).add(resources) }
+        retain: resources => this.retainSessionFileResources(resources)
       })
       // Metadata failures after unlink retain accepted/partial facts, never retryable.
       if (operation === 'delete') {

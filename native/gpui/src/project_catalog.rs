@@ -35,6 +35,7 @@ pub struct CatalogProject {
 pub struct CatalogBranch {
     pub cwd: String,
     pub name: String,
+    pub git_branch: bool,
     pub sessions: Vec<CatalogSession>,
     pub unavailable: bool,
 }
@@ -231,6 +232,7 @@ impl Scan {
             "worktree" => {
                 let p = *self.projects.get(item["projectCwd"].as_str()?)?;
                 let name = text(&item["name"])?;
+                let git_branch = item["gitBranch"].as_str() == Some(name);
                 if let Some(&BranchIndex(parent, b)) = self.result.branches.get(cwd) {
                     let b = if parent != p {
                         // Old published ownership can change after a topology
@@ -239,7 +241,8 @@ impl Scan {
                         self.move_branch(parent, b, p)
                     } else { b };
                     let branch = &mut self.result.catalog.projects[p].branches[b];
-                    if branch.name != name || branch.unavailable {
+                    if branch.name != name || branch.git_branch != git_branch || branch.unavailable {
+                        branch.git_branch = git_branch;
                         branch.name = name.into();
                         branch.unavailable = false;
                         self.dirty.branches.entry((p, b)).or_default();
@@ -257,7 +260,7 @@ impl Scan {
                         }
                         branch.sessions
                     });
-                    branches.push(CatalogBranch { cwd: cwd.into(), name: name.into(), sessions, unavailable: false });
+                    branches.push(CatalogBranch { cwd: cwd.into(), name: name.into(), git_branch, sessions, unavailable: false });
                 }
                 self.seen_branches.insert(cwd.into());
             }
@@ -548,7 +551,7 @@ impl CatalogReader {
         let branch = match index {
             Some(BranchIndex(p, b)) => &mut published.catalog.projects[p].branches[b],
             None => published.catalog.standalone.entry(cwd.to_owned()).or_insert_with(|| CatalogBranch {
-                cwd: cwd.into(), name: "当前工作区".into(), sessions: Vec::new(), unavailable: false,
+                cwd: cwd.into(), name: "当前工作区".into(), git_branch: false, sessions: Vec::new(), unavailable: false,
             }),
         };
         let rows = &mut branch.sessions;

@@ -6,7 +6,6 @@ use pion_native_dev::{p4_models::{ModelsPanel, ModelsPage}, p4_preferences::{Pre
 pub use pion_native_dev::p4_preferences::PreferencesEvent;
 use crate::{p4_capabilities::CapabilitiesPanel, p4_git::GitPanel,
     p4_sessions::{CloneChoice, RustSessionsPanel}, p4_usage::UsagePanel, p5_plugins::PluginsPanel,
-    sidebar::organizer::RowOrganizerIntent,
     controls::content_glass::{surface, SurfaceLevel}};
 
 // Public Root event interface. Use the library's task entity/event pair (one Rust type identity).
@@ -21,7 +20,7 @@ const BOTS: usize = 9;
 const MEMORY: usize = 10;
 const CREATION: usize = 11;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Destination { General, Session, Appearance, About, Diagnostics, Models, Providers, Subagents, Capabilities, Security, Questions, Notifications, TaskHistory, Verification, Organizer, Archive, Clone, Usage, Plugins, Creation }
+pub(crate) enum Destination { General, Session, Appearance, About, Diagnostics, Models, Providers, Subagents, Capabilities, Security, Questions, Notifications, TaskHistory, Verification, SessionAction, Archive, Clone, Usage, Plugins, Creation }
 
 impl Destination {
     fn pane(self) -> usize {
@@ -30,7 +29,7 @@ impl Destination {
             Self::Capabilities | Self::Security | Self::Questions | Self::Notifications => 1,
             Self::General | Self::Session | Self::Appearance | Self::About | Self::Diagnostics => PREFERENCES,
             Self::TaskHistory => 2, Self::Verification => 4, Self::Creation => CREATION,
-            Self::Organizer | Self::Archive | Self::Clone => 5, Self::Usage => 6, Self::Plugins => PLUGINS,
+            Self::SessionAction | Self::Archive | Self::Clone => 5, Self::Usage => 6, Self::Plugins => PLUGINS,
         }
     }
 }
@@ -294,9 +293,9 @@ impl BusinessWorkbench {
                 cx.emit(event.clone());
             }),
             cx.subscribe(&sessions, |this, _, event: &RewindAction, cx| {
-                if this.rewind_page() && event.scope == this.scope { cx.emit(event.clone()); }
+                if this.rewind_dialog(cx) && event.scope == this.scope { cx.emit(event.clone()); }
             }),
-            // Non-current operation receipts can still describe effects on the original source.
+            // Only the explicit Open button emits a created-session receipt.
             cx.subscribe(&sessions, |_, _, event: &SessionOperationReceipt, cx| cx.emit(event.clone())),
             cx.subscribe(&capabilities, |this, _, event: &ModeChanged, cx| {
                 if this.destination == Some(Destination::Capabilities) && this.scope.active && event.scope == this.scope { cx.emit(event.clone()); }
@@ -342,7 +341,9 @@ impl BusinessWorkbench {
         cx.notify();
     }
     pub fn navigation_revision(&self) -> u64 { self.navigation_revision }
-    pub(crate) fn rewind_page(&self) -> bool { self.destination == Some(Destination::Organizer) && self.scope.active }
+    pub(crate) fn rewind_dialog(&self, cx: &gpui::App) -> bool {
+        self.destination == Some(Destination::SessionAction) && self.scope.active && self.sessions.read(cx).showing_rewind()
+    }
     pub(crate) fn set_rewind_display(&mut self, display: Option<RewindDisplay>, cx: &mut Context<Self>) {
         self.sessions.update(cx, |pane, cx| pane.set_rewind_display(display, cx));
     }
@@ -430,7 +431,7 @@ impl BusinessWorkbench {
             Some(Destination::General | Destination::Session | Destination::Appearance | Destination::About | Destination::Diagnostics) =>
                 self.preferences.update(cx, |pane, cx| pane.set_topbar_inset(inset, cx)),
             // Context pages and Composer's Clone drawer are not Settings destinations.
-            Some(Destination::TaskHistory | Destination::Verification | Destination::Organizer | Destination::Archive | Destination::Clone | Destination::Creation) | None => {}
+            Some(Destination::TaskHistory | Destination::Verification | Destination::SessionAction | Destination::Archive | Destination::Clone | Destination::Creation) | None => {}
         }
     }
 
@@ -474,28 +475,7 @@ impl BusinessWorkbench {
             self.sessions.update(cx, |pane, cx| pane.refresh(cx));
         }
     }
-    /// Root admits the full sidebar intent before presenting Organizer. The pane
-    /// rechecks its selection scope before opening the row action.
-    pub(crate) fn open_row_organizer(&mut self, intent: &RowOrganizerIntent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.destination != Some(Destination::Organizer) || !self.scope.active { return; }
-        self.sessions.update(cx, |pane, cx| pane.open_row_organizer(intent, window, cx));
-    }
-    pub(crate) fn prepare_migration(&mut self, scope: &BusinessScope, destination: String, cx: &mut Context<Self>) {
-        if self.destination == Some(Destination::Organizer) && self.scope == *scope && scope.active {
-            self.sessions.update(cx, |pane, cx| pane.prepare_migration(destination, cx));
-        }
-    }
-    pub(crate) fn select_organizer_session(&mut self, path: &str, cx: &mut Context<Self>) {
-        if self.destination != Some(Destination::Organizer) || !self.scope.active { return; }
-        self.sessions.update(cx, |pane, cx| pane.select_organizer_session(path, cx));
-    }
-
-    pub fn focus_folder_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.destination != Some(Destination::Organizer) || !self.scope.active { return; }
-        self.sessions_scroll.set_offset(gpui::Point::default());
-        self.focus_after_navigation = false;
-        if self.scope.active { self.sessions.update(cx, |pane, cx| pane.focus_folder_name(window, cx)); }
-    }
+    pub(crate) fn sessions(&self) -> Entity<RustSessionsPanel> { self.sessions.clone() }
     // Clone is a transport lease for the Composer drawer, never a mounted page.
     pub(crate) fn clone_available(&self, cx: &gpui::App) -> bool { self.sessions.read(cx).clone_available() }
     pub(crate) fn clone_present(&self, cx: &gpui::App) -> bool {
@@ -702,7 +682,7 @@ impl Render for BusinessWorkbench {
         let root = div().id("business-workbench").relative().size_full().min_w_0().min_h_0().overflow_hidden()
             .occlude().track_focus(&self.focus).tab_group().flex().flex_col()
             .when(contrast, |d| d.bg(rgb(colors.panel)))
-            .when(!contrast && matches!(self.destination, Some(Destination::Organizer | Destination::TaskHistory | Destination::Verification)),
+            .when(!contrast && matches!(self.destination, Some(Destination::TaskHistory | Destination::Verification)),
                 |d| d.child(surface(SurfaceLevel::Base, 0.)))
             .text_color(rgb(colors.text)).text_size(px(12.));
         if !self.scope.active { return root; }
@@ -719,8 +699,8 @@ impl Render for BusinessWorkbench {
             Destination::TaskHistory if self.task_route_current(cx) => self.tasks.clone().into_any_element(),
             Destination::TaskHistory => return root,
             Destination::Verification => self.verification.clone().into_any_element(),
-            Destination::Clone => return root,
-            Destination::Organizer | Destination::Archive => div().id("business-sessions-scroll")
+            Destination::SessionAction | Destination::Clone => return root,
+            Destination::Archive => div().id("business-sessions-scroll")
                 .size_full().overflow_y_scroll().track_scroll(&self.sessions_scroll)
                 .p_3().child(self.sessions.clone()).into_any_element(),
             Destination::Usage => self.usage.clone().into_any_element(),

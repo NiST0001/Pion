@@ -1,7 +1,7 @@
 //! One explicit sidebar menu click, attached to the existing selection owners.
 //! Dropping it retires only the follow-up; wire slots drain in their owners.
 use super::{App, Entity, MainView, Selection, Window, Workspace};
-use crate::sidebar::organizer::{OrganizerIntent, OrganizerPage, RowOrganizerIntent, SessionMenuIntent,
+use crate::sidebar::organizer::{FolderTarget, RowOrganizerAction, SessionMenuIntent,
     SessionMenuOperation, SidebarPatch};
 
 const NOT_SENT: &str = "目标会话未核验或已变更；操作未提交，请从侧栏重新选择。";
@@ -125,8 +125,8 @@ impl Workspace {
     // pump. A later callback for B must never reattach after B→A→B.
     pub(super) fn recheck_session_menu_selection(&mut self) {
         let Some(followup) = self.session_menu.as_ref() else { return; };
-        if (followup.selected.is_none() && followup.catalog_generation.is_some_and(|generation|
-            self.catalog_generation_for(&followup.intent.target) != Some(generation)))
+        if followup.catalog_generation.is_some_and(|generation|
+            self.catalog_generation_for(&followup.intent.target) != Some(generation))
             || if followup.selected.is_some() {
                 !followup.owns(self.chat.epoch(), self.chat.selection(), self.chat.selection_revision())
                     || (!self.chat.draft_selection_ready() && !self.chat.session_selection_pending())
@@ -138,7 +138,7 @@ impl Workspace {
 
     /// Called by Root in the input/pump turn only. Recheck before exchanging
     /// view ownership with P4.
-    pub(crate) fn take_session_menu_organizer(&mut self, exposed: bool) -> Option<OrganizerIntent> {
+    pub(crate) fn take_session_action(&mut self, exposed: bool) -> Option<(RowOrganizerAction, String, Option<FolderTarget>)> {
         if !exposed || self.pending_jump.is_some() || self.project_picker.selecting() {
             self.retire_session_menu();
             return None;
@@ -147,22 +147,15 @@ impl Workspace {
         let followup = self.session_menu.as_ref()?;
         let selected = followup.selected.as_ref().filter(|_| self.chat.draft_selection_ready())?;
         if self.chat.registered_session_route(&selected.target) != Some(selected.route.as_str()) {
+            // A catalog Select starts the new worktree's scoped list. Its ACK
+            // can arrive a frame before that list registers the clicked row.
+            if followup.catalog_generation.is_some() && self.chat.has_current_list_request() { return None; }
             self.retire_session_menu();
             return None;
         }
-        let epoch = followup.intent.epoch;
-        let selected = selected.clone();
-        let path = selected.target.session_path.as_ref()?;
-        match followup.intent.operation {
-            SessionMenuOperation::Archive | SessionMenuOperation::Favorite(_) | SessionMenuOperation::DiscardLocalDraft => None,
-            SessionMenuOperation::Organize(action) => {
-                let row = RowOrganizerIntent { route: selected.route, target: selected.target.clone(), action, selection: selected.revision };
-                let intent = OrganizerIntent { epoch, cwd: selected.target.cwd.clone(),
-                    page: OrganizerPage::SelectedSession, path: Some(path.clone()), row: Some(row) };
-                self.session_menu = None;
-                Some(intent)
-            }
-        }
+        let SessionMenuOperation::Organize(action) = followup.intent.operation else { return None; };
+        let intent = self.session_menu.take()?.intent;
+        Some((action, intent.label, intent.drop_target))
     }
 
     pub(crate) fn session_menu_not_sent(&mut self) { self.workbench_notice(NOT_SENT); }
@@ -203,7 +196,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::organizer::RowOrganizerAction;
     use pion_native_dev::conversation_state::ConversationTarget;
 
     #[test]
@@ -212,7 +204,7 @@ mod tests {
         let selected = Selection { route: "row-b".into(), target: target.clone(), revision: 5 };
         let mut followup = Followup { selected: None, catalog_generation: Some(9), intent: SessionMenuIntent {
             epoch: 2, cwd: "/work-a".into(), selection: None, route: "catalog-b".into(), label: "同名".into(),
-            target, operation: SessionMenuOperation::Organize(RowOrganizerAction::Delete),
+            target, operation: SessionMenuOperation::Organize(RowOrganizerAction::Delete), drop_target: None,
         }};
         assert!(!followup.owns(2, Some(&selected), 5), "a catalog row is not the select ACK");
         followup.selected = Some(selected.clone());

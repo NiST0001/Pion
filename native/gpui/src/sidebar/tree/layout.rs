@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use super::{Disclosure, NodeKey, Rc, Row, RowPlan, Tree};
 use crate::p4_sessions::Item;
-use crate::sidebar::{SidebarView, organizer::SidebarPatch};
+use crate::sidebar::{SidebarView, organizer::{FolderTarget, SidebarPatch}};
 
 #[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -91,7 +91,21 @@ impl Siblings {
             i = r.end;
         }
         let from = siblings.iter().position(|r| r.same_target(source))?;
-        (siblings.len() > 1).then_some(Self { parent, rows: siblings, from })
+        // The sole session in a folder can still be moved back to the root.
+        (siblings.len() > 1 || matches!(source, Row::Session { .. })).then_some(Self { parent, rows: siblings, from })
+    }
+
+    pub(in crate::sidebar) fn folder_destination(&self, target: &Row) -> Option<FolderTarget> {
+        let Row::Session { key: super::SessionKey::Backend { project, .. }, .. } = &self.rows[self.from] else { return None; };
+        let Row::Group { key, name, .. } = target else { return None; };
+        match key {
+            NodeKey::BackendFolder { cwd, id } if cwd == project && self.parent.as_ref() != Some(key) =>
+                Some(FolderTarget { id: Some(id.to_string()), label: name.to_string() }),
+            NodeKey::BackendBranch(cwd) | NodeKey::BackendProject(cwd)
+                if cwd == project && matches!(self.parent, Some(NodeKey::BackendFolder { .. })) =>
+                Some(FolderTarget { id: None, label: "根目录".into() }),
+            _ => None,
+        }
     }
 
     pub(in crate::sidebar) fn destination(&self, target: &Row, after: bool) -> Option<usize> {
@@ -161,6 +175,23 @@ impl SidebarView {
         // An explicit reorder already includes the current folds.
         self.tree.folds.layout = false;
         cx.emit(self.tree.layout.clone());
+    }
+
+    pub(crate) fn rename_layout(&mut self, moved: &BTreeMap<String, String>, cx: &mut Context<Self>) {
+        let mut layout = self.tree.layout.clone();
+        for (from, to) in moved {
+            if let Some(rank) = layout.projects.remove(from) { layout.projects.insert(to.clone(), rank); }
+            if let Some(order) = layout.branches.remove(from) { layout.branches.insert(to.clone(), order); }
+            for order in layout.branches.values_mut() {
+                if let Some(rank) = order.remove(from) { order.insert(to.clone(), rank); }
+            }
+            if layout.closed_projects.remove(from) { layout.closed_projects.insert(to.clone()); }
+            if layout.closed_branches.remove(from) { layout.closed_branches.insert(to.clone()); }
+        }
+        if layout != self.tree.layout {
+            self.restore_layout(layout);
+            self.save_sidebar_layout(cx);
+        }
     }
 
     pub(in crate::sidebar) fn defer_layout_fold(&mut self) {

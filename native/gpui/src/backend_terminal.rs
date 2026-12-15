@@ -75,6 +75,10 @@ pub(super) struct Session {
     input: String,
 }
 
+impl Session {
+    pub fn finished(&self) -> bool { self.vt.closed || self.drained_exit }
+}
+
 pub(super) struct TerminalModel {
     pub availability: Availability,
     epoch: u64,
@@ -86,8 +90,8 @@ pub(super) struct TerminalModel {
     exposed: bool,
 }
 impl TerminalModel {
-    pub fn new(epoch: u64, configured: bool) -> Self {
-        Self { availability: if configured { Availability::Checking } else { Availability::Unavailable },
+    pub fn new(epoch: u64, interactive: bool) -> Self {
+        Self { availability: if interactive { Availability::Checking } else { Availability::Unavailable },
             epoch, flights: BTreeMap::new(), sessions: BTreeMap::new(), order: VecDeque::new(), open: None, open_error: None, exposed: false }
     }
     pub fn current(&self, cwd: &str) -> Option<&Session> {
@@ -103,8 +107,12 @@ impl TerminalModel {
             self.availability = Availability::Checking;
             return;
         }
-        if self.availability != Availability::Ready || self.opening()
-            || self.current(cwd).is_some_and(|s| !s.vt.closed) { return; }
+        if self.availability != Availability::Ready || self.opening() { return; }
+        if let Some(session) = self.current(cwd) {
+            if !session.finished() { return; }
+            // The service returns the old snapshot until it receives Close.
+            if !session.vt.closed { self.request_close(cwd); }
+        }
         self.open_error = None;
         self.open = Some((cwd.to_owned(), size));
     }
@@ -121,6 +129,7 @@ impl TerminalModel {
     pub fn input(&mut self, cwd: &str, data: &str) -> bool {
         if !self.accepts_input(cwd) || data.is_empty() || data.contains('\0') { return false; }
         let s = self.current_mut(cwd).unwrap();
+        s.vt.follow_input();
         s.input_paused = false;
         s.input.push_str(data);
         true
@@ -148,10 +157,11 @@ impl TerminalModel {
             if !self.admit(Op::Snapshot, send) { self.availability = Availability::Failed; return true; }
         }
         if self.availability != Availability::Ready { return changed; }
-        if let Some((cwd, size)) = self.open.take()
-            && view.is_some_and(|v| v.0 == cwd) {
+        let closing = self.open.as_ref().and_then(|(cwd, _)| self.current(cwd)).is_some_and(|s| s.vt.close_requested);
+        if !closing && let Some((cwd, size)) = self.open.take() {
             changed = true;
-            if !self.admit(Op::Open(cwd.clone(), size), send) { self.open_error = Some(cwd); }
+            if view.is_some_and(|v| v.0 == cwd) && self.current(&cwd).is_none_or(|s| s.vt.closed)
+                && !self.admit(Op::Open(cwd.clone(), size), send) { self.open_error = Some(cwd); }
         }
         let shown_id = view.and_then(|(cwd, _)| self.current(cwd)).map(|s| s.vt.meta.terminal_id.clone());
         for id in self.order.clone() {
@@ -289,7 +299,11 @@ impl TerminalModel {
                         }
                         return Some(changed);
                     }
-                    (Op::Write(..), "written") => return Some(false),
+                    (Op::Write(..), "written") => {
+                        // Pull the echo on the next owner tick instead of waiting for the idle interval.
+                        if s.input.is_empty() { s.next_read = Instant::now(); }
+                        return Some(false);
+                    }
                     (Op::Resize(_, size), "resized") => { s.vt.resize(*size); s.bad_size = None; }
                     (Op::Close(_), "closed") => {
                         s.vt.closed = true;

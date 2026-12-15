@@ -3,6 +3,15 @@
 use super::*;
 
 impl BackendChat {
+    /// A shell needs the worktree, even before the first conversation exists.
+    pub(crate) fn terminal_scope(&self) -> Option<(u64, &str)> {
+        match self.selection() {
+            Some(s) if s.revision == self.revision => Some((s.revision, &s.target.cwd)),
+            None if self.has_workspace() && self.catalog_open.is_none() => Some((self.revision, self.cwd())),
+            _ => None,
+        }
+    }
+
     /// The workbench pane keeps the original view scope during a privately
     /// reserved navigation. Other selected-on-host operations are gated.
     pub(crate) fn workbench_display_selection(&self) -> Option<&Selection> {
@@ -53,6 +62,50 @@ impl BackendChat {
         self.drafts.iter().filter(|(_, t)| t.cwd == self.cwd && t.session_path.is_none()).map(|(route, _)| route.as_str())
     }
 
+    /// Only an explicit successful host rename can relocate a selection. Discovery
+    /// (including seeing a familiar branch in another directory) never calls this.
+    pub(crate) fn apply_project_rename(&mut self, cwd: &str, moved: &BTreeMap<String, String>,
+        sessions: &BTreeMap<String, String>) -> bool {
+        self.drafts.retain(|route, target| {
+            let Some(next) = moved.get(&target.cwd) else { return true; };
+            self.draft_starts.remove(route);
+            if target.session_path.is_some() {
+                self.draft_modes.remove(route);
+                return false;
+            }
+            target.cwd.clone_from(next);
+            true
+        });
+        let retired: Vec<_> = self.history.extract_if(.., |_, history| moved.contains_key(&history.target().cwd)).collect();
+        if !retired.is_empty() { self.drop_history(retired); }
+        let Some(next_cwd) = moved.get(&self.cwd).cloned().or_else(||
+            (moved.is_empty() && self.cwd == cwd).then(|| self.cwd.clone())) else { return false; };
+        self.catalog_only = None;
+        self.visibility += 1;
+        self.listed = false;
+        self.list_failed = false;
+        self.cwd = next_cwd;
+        let next = self.selected.clone().and_then(|source| {
+            let mut next = source.clone();
+            next.target.cwd.clone_from(&self.cwd);
+            if let Some(path) = &source.target.session_path {
+                if source.target.cwd != self.cwd {
+                    let dest = sessions.get(path)?;
+                    next.target.session_path = Some(dest.clone());
+                    next.route = session_route(dest, next.target.session_id.as_deref()?);
+                    self.adopt_migration(&source, &next);
+                }
+            } else {
+                self.draft_starts.remove(&source.route);
+            }
+            Some((next.route, next.target))
+        });
+        if let Err(reason) = self.activate(next) { self.error = Some(reason); }
+        else { self.prepare_selected_session(); }
+        let _ = self.refresh_list();
+        true
+    }
+
     /// Only call with the exact positively correlated host selection. Do not
     /// dispatch a second select at the reserved revision.
     pub(crate) fn commit_workbench_selection(&mut self, source: &Selection, next: Selection) -> Result<(), &'static str> {
@@ -60,6 +113,7 @@ impl BackendChat {
             return Err("destination selection retired");
         }
         let switching = next.target.cwd != self.cwd;
+        let moved = switching && next.target.session_path.is_some();
         let visibility = if switching { self.visibility.checked_add(1).ok_or("visibility space exhausted")? } else { self.visibility };
         self.activate_history(&next)?;
         self.retire_display();
@@ -74,18 +128,20 @@ impl BackendChat {
             self.drafts.insert(next.route.clone(), next.target.clone());
             self.seed_draft_mode(&next.route, &next.target);
         } else {
-            self.adopt_row(&next.route, next.target.clone());
+            if moved { self.adopt_migration(source, &next); }
+            else { self.adopt_row(&next.route, next.target.clone()); }
+            // Migration and an explicit Open on a copy/fork both request Resume.
+            self.explicit_open = Some(next.revision);
         }
         self.selected = Some(next);
         self.admission.selected = true;
         if let Err(error) = self.read_missing_gates() { self.error = Some(error); }
-        let _ = self.refresh_state();
         self.start_initial_history();
         let _ = self.refresh_list();
         Ok(())
     }
 
-    pub(super) fn has_current_list_request(&self) -> bool {
+    pub(crate) fn has_current_list_request(&self) -> bool {
         self.pending.values().any(|p| p.method == Method::Sessions && p.visibility == self.visibility)
     }
 

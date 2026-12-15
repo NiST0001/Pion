@@ -4,7 +4,7 @@ use gpui::{App, Context, Div, ElementId, Entity, EntityInputHandler, EventEmitte
     Pixels, Render, RenderImage, Window, div, prelude::*, px, rgb};
 use gpui_base::{Button, input::{InputEvent, InputState}};
 use pion_native_dev::p4_models::panel_style;
-use crate::{controls::appearance::Section, theme::NativePalette};
+use crate::{composer_view::RunStyle, controls::appearance::Section, theme::NativePalette};
 use super::{Landscape, WallpaperSettings, WallpaperSource, DEFAULT_DAWN_SEED};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,6 +101,7 @@ pub(crate) struct WallpaperEditor {
     code_font: Entity<InputState>,
     emoji_font: Entity<InputState>,
     pub(crate) rows: Entity<InputState>,
+    pub(crate) run_style: RunStyle,
     svg: Entity<InputState>,
     dawn_seed: u32,
     choice: Choice,
@@ -118,6 +119,7 @@ pub(crate) struct WallpaperEditor {
 impl EventEmitter<WallpaperSettings> for WallpaperEditor {}
 pub(crate) struct RowChoice(pub usize);
 impl EventEmitter<RowChoice> for WallpaperEditor {}
+impl EventEmitter<RunStyle> for WallpaperEditor {}
 impl EventEmitter<FontChoice> for WallpaperEditor {}
 
 impl Choice {
@@ -146,6 +148,7 @@ impl WallpaperEditor {
         Self {
             font: cx.new(|cx| InputState::new(window, cx).placeholder("系统字体名称或本机字体文件绝对路径")),
             rows: cx.new(|cx| InputState::new(window, cx).placeholder("20")),
+            run_style: RunStyle::default(),
             code_font: cx.new(|cx| InputState::new(window, cx).placeholder(DEFAULT_CODE_FONT)),
             emoji_font: cx.new(|cx| InputState::new(window, cx).placeholder(gpui_wgpu::DEFAULT_EMOJI_FAMILY)),
             svg, dawn_seed: DEFAULT_DAWN_SEED, choice: Choice::Dawn,
@@ -324,7 +327,19 @@ impl WallpaperEditor {
 
     fn row_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
-        let action = panel_style::action("composer-rows-apply", "应用行数", self.active && self.composer.open(), 0, p, window, cx)
+        let enabled = self.active && self.composer.open();
+        let mut styles = panel_style::actions();
+        for (id, label, style) in [("run-text", "动态文字", RunStyle::Text), ("run-pixels", "像素动画", RunStyle::Pixels)] {
+            let selected = self.run_style == style;
+            styles = styles.child(panel_style::action(id, label, enabled, 0, p, window, cx)
+                .selected(selected)
+                .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+                .when(selected, |b| b.text_color(rgb(p.selection_ink())).underline())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.run_style != style && this.composer.open() && this.editing(window, cx) { cx.emit(style); }
+                })));
+        }
+        let action = panel_style::action("composer-rows-apply", "应用行数", enabled, 0, p, window, cx)
             .on_click(cx.listener(|this, _, window, cx| {
                 if !this.composer.open() || !this.editing(window, cx) { return; }
                 let value = this.rows.read(cx).value();
@@ -334,6 +349,7 @@ impl WallpaperEditor {
                 }
             }));
         panel_style::settings_surface(p, cx)
+            .child(panel_style::settings_row("状态栏运行提示", "", p).child(styles))
             .child(panel_style::settings_row("最大可见行数", "", p).child(action))
             .child(panel_style::input(&self.rows, p, cx))
     }
@@ -354,7 +370,7 @@ impl Render for WallpaperEditor {
                 self.active, p, fonts, |view, window, cx| {
                     if view.editing(window, cx) { view.fonts.toggle(cx); cx.notify(); }
                 }, window, cx))
-            .child(self.composer.render("appearance-composer", "输入框", "自动增高".into(),
+            .child(self.composer.render("appearance-composer", "输入框", "运行提示 · 自动增高".into(),
                 self.active, p, rows, |view, window, cx| {
                     if view.editing(window, cx) { view.composer.toggle(cx); cx.notify(); }
                 }, window, cx))

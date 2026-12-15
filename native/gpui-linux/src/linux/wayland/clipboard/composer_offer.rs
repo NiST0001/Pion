@@ -1,4 +1,4 @@
-//! Pion modification: asynchronous selection reads for Composer Ctrl+V.
+//! Pion modification: asynchronous selection reads for Composer and terminal.
 use super::*;
 use gpui::KeyDownEvent;
 use std::{cell::RefCell, future::Future, os::fd::AsFd, path::PathBuf, pin::Pin};
@@ -15,18 +15,29 @@ pub enum ComposerPaste {
 
 pub type ComposerPasteTask = Pin<Box<dyn Future<Output = Option<ComposerPaste>>>>;
 type ReadOffer = Box<dyn FnOnce(bool) -> ComposerPasteTask>;
-// Outer Option marks Ctrl+V; inner Option is its one-shot read capability.
-thread_local! { static CTRL_V: RefCell<Option<Option<ReadOffer>>> = const { RefCell::new(None) }; }
+struct PastePress {
+    shift: bool,
+    read: Option<ReadOffer>,
+}
+thread_local! { static CTRL_V: RefCell<Option<PastePress>> = const { RefCell::new(None) }; }
 
 /// True only during dispatch of the originating Wayland Ctrl+V key, including repeats.
 pub fn is_composer_paste_key() -> bool {
-    CTRL_V.with(|slot| slot.borrow().is_some())
+    CTRL_V.with(|slot| slot.borrow().as_ref().is_some_and(|press| !press.shift))
 }
 
 /// Claim the current press at most once. A held key has no read capability.
+fn take_read(shift: bool) -> Option<ReadOffer> {
+    CTRL_V.with(|slot| slot.borrow_mut().as_mut().filter(|press| press.shift == shift)?.read.take())
+}
+
 pub fn request_composer_paste(rich: bool) -> Option<ComposerPasteTask> {
-    let read = CTRL_V.with(|slot| slot.borrow_mut().as_mut()?.take())?;
-    Some(read(rich))
+    take_read(false).map(|read| read(rich))
+}
+
+/// Ctrl+Shift+V in the terminal shares the reader, requesting only plain text.
+pub fn request_terminal_paste() -> Option<ComposerPasteTask> {
+    take_read(true).map(|read| read(false))
 }
 
 pub(in crate::linux::wayland) fn dispatch_clipboard_key(
@@ -36,9 +47,11 @@ pub(in crate::linux::wayland) fn dispatch_clipboard_key(
 ) {
     let mods = event.keystroke.modifiers;
     let ctrl_v = event.keystroke.key == "v" && mods.control
-        && !mods.alt && !mods.shift && !mods.platform && !mods.function;
-    let previous = CTRL_V.replace(ctrl_v.then(|| (!event.is_held).then(|| Box::new(read) as ReadOffer)));
-    struct Restore(Option<Option<ReadOffer>>);
+        && !mods.alt && !mods.platform && !mods.function;
+    let previous = CTRL_V.replace(ctrl_v.then(|| PastePress {
+        shift: mods.shift, read: (!event.is_held).then(|| Box::new(read) as ReadOffer),
+    }));
+    struct Restore(Option<PastePress>);
     impl Drop for Restore {
         fn drop(&mut self) { CTRL_V.replace(self.0.take()); }
     }
@@ -166,7 +179,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_unmodified_ctrl_v_claims_one_read_per_press() {
+    fn composer_and_terminal_claim_only_their_own_paste_press() {
         let mut event = KeyDownEvent {
             keystroke: gpui::Keystroke::parse("ctrl-v").unwrap(),
             is_held: false,
@@ -177,6 +190,7 @@ mod tests {
         assert!(request_composer_paste(true).is_none());
         dispatch_clipboard_key(&event, read, || {
             assert!(is_composer_paste_key());
+            assert!(request_terminal_paste().is_none());
             assert!(request_composer_paste(true).is_some());
             assert!(request_composer_paste(true).is_none());
         });
@@ -187,7 +201,14 @@ mod tests {
         });
         event.is_held = false;
         event.keystroke.modifiers.shift = true;
-        dispatch_clipboard_key(&event, read, || assert!(!is_composer_paste_key()));
+        dispatch_clipboard_key(&event, move |rich| { assert!(!rich); read(rich) }, || {
+            assert!(!is_composer_paste_key());
+            assert!(request_composer_paste(true).is_none());
+            assert!(request_terminal_paste().is_some());
+            assert!(request_terminal_paste().is_none());
+        });
+        event.is_held = true;
+        dispatch_clipboard_key(&event, read, || assert!(request_terminal_paste().is_none()));
         assert!(!is_composer_paste_key());
     }
 

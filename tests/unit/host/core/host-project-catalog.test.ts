@@ -94,10 +94,10 @@ it('pages exact identities in grouped order, isolating cursors and settled sourc
       if (listSessions.mock.calls.some(([cwd]) => cwd === linked)) inputRows = []
     }
     expect(items.filter(item => item.cwd === main).slice(1)).toEqual([
-      { kind: 'worktree', projectCwd: main, cwd: main, name: 'trunk' }, { kind: 'unavailable', cwd: main }
+      { kind: 'worktree', projectCwd: main, cwd: main, name: 'trunk', gitBranch: 'trunk' }, { kind: 'unavailable', cwd: main }
     ])
     expect(items.find(item => item.kind === 'worktree' && item.cwd === linked)).toEqual(
-      { kind: 'worktree', projectCwd: main, cwd: linked, name: 'topic' }
+      { kind: 'worktree', projectCwd: main, cwd: linked, name: 'topic', gitBranch: 'topic' }
     )
     expect(items.filter(item => item.kind === 'session' && item.cwd === linked)).toEqual(sessions.map(({ path, id, mtime }) => ({
       kind: 'session', path, id, mtime, cwd: linked, label: '标题🙂'.repeat(500), totalTokens: 23
@@ -436,7 +436,7 @@ it('browses Git worktrees without extra registration or worktree probes, even af
       const rows = await pages(ask, 1)
       expectRegistryReads(reopenReads)
       expect(rows).toContainEqual({ kind: 'unavailable', cwd: lost })
-      expect(rows).toContainEqual({ kind: 'worktree', projectCwd: main, cwd: linked, name: 'linked' })
+      expect(rows).toContainEqual({ kind: 'worktree', projectCwd: main, cwd: linked, name: 'linked', gitBranch: 'linked' })
       expect(rows).not.toContainEqual({ kind: 'topologyUnavailable', cwd: nested })
       expect(await click(ask, exactNested, 1)).toEqual({ phase: 'accepted', target: exactNested })
       const next = target(main, mainPath, 2)

@@ -35,6 +35,7 @@ impl WorkspaceButtons {
             WorkspaceAction::EarlierHistory => "backend-earlier-history", WorkspaceAction::LaterHistory => "backend-later-history",
             WorkspaceAction::RefreshGates => "backend-gates",
             WorkspaceAction::RetryDraft => "backend-draft-retry",
+            WorkspaceAction::RetryDraftStart => "backend-start-retry",
             WorkspaceAction::CloneSession(..) => "backend-slash-clone-action",
             WorkspaceAction::ApproveTrust => "backend-trust",
             WorkspaceAction::DesktopDecision(_, yes, _) => if *yes { "desktop-accept" } else { "desktop-cancel" },

@@ -9,7 +9,7 @@ const OUTSIDE: &str = "/fixture/unregistered";
 const DRAFT: &str = "local-draft:12345678-1234-4abc-8def-1234567890ab";
 
 fn branch(cwd: &str, name: &str, count: usize) -> CatalogBranch {
-    CatalogBranch { cwd: cwd.into(), name: name.into(), unavailable: false,
+    CatalogBranch { cwd: cwd.into(), name: name.into(), git_branch: true, unavailable: false,
         sessions: (0..count).map(|i| CatalogSession {
             route: format!("session:{cwd}/saved/{i}.jsonl\0sdk-{i}"), registered: false,
             target: ConversationTarget { cwd: cwd.into(), session_path: Some(format!("{cwd}/saved/{i}.jsonl")),
@@ -48,6 +48,33 @@ fn row_key(tree: &Tree, query: &str, cwd: &str) -> SessionKey {
         Row::Session { key: key @ SessionKey::Backend { project, .. }, .. } if project.as_ref() == cwd => Some(key.clone()),
         _ => None,
     }).unwrap()
+}
+
+#[test]
+fn project_rename_uses_the_clicked_root_and_exact_git_branch() {
+    let (mut catalog, organizations) = fixture();
+    let mut tree = Tree::demo();
+    tree.set_backend_scope(START);
+    tree.set_backend_interactive(true);
+    tree.set_project_catalog(&catalog, &organizations);
+    let targets = |tree: &Tree| tree.rows().iter().filter_map(|row| tree.rename_target(row))
+        .filter(|t| t.project_cwd == MAIN).collect::<Vec<_>>();
+    let actions = targets(&tree);
+    assert_eq!(actions.len(), 3);
+    assert_eq!(actions[0].branch, None);
+    assert_eq!(actions[1].branch.as_deref(), Some("main"));
+    assert_eq!(actions[2].branch.as_deref(), Some("feature"));
+    assert_eq!(actions[0].destination("新项目").as_deref(), Some("/fixture/新项目"));
+    assert_eq!(actions[1].destination("主线").as_deref(), Some("/fixture/主线"));
+    assert_eq!(actions[2].cwd, LINKED);
+    assert_eq!(actions[2].destination("feature/中文").as_deref(), Some("/fixture/feature-中文"));
+    assert!(actions[0].destination("feature/中文").is_none());
+    assert!(actions[2].destination("../other").is_none());
+    catalog.projects[1].branches[1].git_branch = false;
+    tree.set_project_catalog(&catalog, &organizations);
+    assert_eq!(targets(&tree).len(), 2, "detached HEAD has no branch action");
+    tree.set_backend_interactive(false);
+    assert!(targets(&tree).is_empty());
 }
 
 #[test]
@@ -149,6 +176,33 @@ fn same_path_new_sdk_identity_retires_only_the_old_catalog_key() {
 }
 
 #[test]
+fn folder_drop_uses_one_worktree_and_accepts_a_single_child_returning_to_root() {
+    use crate::sidebar::tree::Siblings;
+    let (catalog, organizations) = fixture();
+    let mut tree = Tree::demo();
+    tree.set_backend_scope(START);
+    tree.set_project_catalog(&catalog, &organizations);
+    let rows = tree.rows();
+    let group = |key: NodeKey| rows.iter().find(|r| matches!(r, Row::Group { key: k, .. } if k == &key)).unwrap();
+    let folder = |cwd: &str| group(NodeKey::BackendFolder { cwd: Rc::from(cwd), id: Rc::from("same-id") });
+    let branch = |cwd: &str| group(NodeKey::BackendBranch(Rc::from(cwd)));
+    let capture = |index| {
+        let path = format!("{MAIN}/saved/{index}.jsonl");
+        let row = rows.iter().find(|r| matches!(r, Row::Session { key, .. } if tree.display_path(key) == Some(&path))).unwrap();
+        Siblings::capture(&tree, &tree.row_plan("", 1.), row).unwrap()
+    };
+    let child = capture(0);
+    assert!(child.folder_destination(folder(MAIN)).is_none());
+    assert!(child.folder_destination(branch(LINKED)).is_none());
+    assert_eq!(child.folder_destination(branch(MAIN)).unwrap().id, None);
+    let root = capture(1);
+    assert!(root.folder_destination(branch(MAIN)).is_none());
+    assert!(root.folder_destination(folder(LINKED)).is_none());
+    assert_eq!(root.folder_destination(folder(MAIN)).unwrap().id.as_deref(), Some("same-id"));
+    assert!(root.destination(folder(MAIN), false).is_some());
+}
+
+#[test]
 fn manual_tree_order_follows_saved_roots_and_direct_children_across_refresh() {
     use crate::sidebar::tree::Siblings;
     let (mut catalog, organizations) = fixture();
@@ -207,7 +261,7 @@ fn all_registered_projects_and_exact_worktrees_render_from_a_non_target_start() 
         assert_eq!(target.session_path, Some(format!("{cwd}/saved/0.jsonl")));
         assert_eq!(target.session_id.as_deref(), Some("sdk-0"));
         assert_eq!(label, "Shared title");
-        assert!(!crate::sidebar::active_chat_route(&tree, key) && tree.organizer_path(key).is_none());
+        assert!(!crate::sidebar::active_chat_route(&tree, key) && tree.backend_project() != Some(cwd));
     }
     tree.set_filter(SessionFilter::Idle);
     assert_eq!(session_count(&tree), 0);

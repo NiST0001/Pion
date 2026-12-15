@@ -10,7 +10,7 @@ import type { AgentMode } from '../../../shared/types'
 export function sessionFileParts(content: Buffer) {
   const newline = content.indexOf(0x0a)
   const end = newline < 0 ? content.length : newline
-  const header = JSON.parse(content.toString('utf8', 0, end)) as { type?: string; id?: string; cwd?: string }
+  const header = JSON.parse(content.toString('utf8', 0, end)) as { type?: string; id?: string; cwd?: string; parentSession?: string }
   return { header, body: content.subarray(end) }
 }
 

@@ -5,13 +5,18 @@ use gpui::{Bounds, DispatchPhase, KeyDownEvent, MouseButton, MouseDownEvent, Mou
 use std::ops::Range;
 
 mod clips;
+mod ruler;
 mod shortcuts;
 mod timecode;
+pub(super) use timecode::Clock;
 mod waveform;
 use clips::{Action as ClipAction, CLIPS};
 
 const RULER: f32 = 32.;
 const LANE: f32 = 64.;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Controls { Tracks, Seek, Drag, Help }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Edge { Head, Body, Tail }
@@ -213,10 +218,13 @@ impl VideoState {
     fn pixels_per_second(&self) -> f64 { 48. * 2.0f64.powi(self.zoom) }
 
     fn time_at(&self, x: Pixels, rate: f64) -> i64 {
-        let origin = self.lanes.as_ref().map(|v| v.grid.bounds(0).left())
-            .unwrap_or_else(|| self.timeline.bounds().left() + self.timeline.offset().x);
-        let distance = x.as_f32() as f64 - origin.as_f32() as f64;
+        let distance = x.as_f32() as f64 - self.timeline_origin().as_f32() as f64;
         ((distance * rate / self.pixels_per_second()).round() as i64).max(0)
+    }
+
+    fn timeline_origin(&self) -> Pixels {
+        self.lanes.as_ref().map(|v| v.grid.bounds(0).left())
+            .unwrap_or_else(|| self.timeline.bounds().left() + self.timeline.offset().x)
     }
 
     fn width(&self, length: i64, rate: f64) -> f32 {
@@ -246,6 +254,15 @@ impl VideoState {
         };
         let min = (viewport - self.width(length, rate) as f64).min(0.);
         self.timeline.set_offset(point(px(next.clamp(min, 0.) as f32), px(0.)));
+    }
+
+    // Hold the cut steady within the viewport; page only on a crossing or loop.
+    pub(super) fn reveal_cursor(&self, rate: f64) {
+        let width = self.timeline.bounds().size.width.as_f32();
+        let left = x_at(self.cursor, self.pixels_per_second() / rate);
+        if !(0.0..width).contains(&(left + self.timeline.offset().x.as_f32())) {
+            self.timeline.set_offset(point(px((width * 0.5 - left).min(0.)), px(0.)));
+        }
     }
 
     fn pan(&self, x: f32) {
@@ -443,7 +460,8 @@ impl CreationPanel {
         let selection = &self.form[CLIPS]["ids"];
         let selected = clip.is_some() && rows(selection).iter().any(|value| value == key);
         let active = selected || (!selection.is_array() && self.video.track == id(track) && contains(block, self.video.cursor));
-        let color = if active { self.palette.selection_ink() } else { self.palette.colors().text };
+        let ink = self.palette.colors();
+        let color = if active { ink.accent } else if audio(track) { ink.warm } else { ink.text };
         let source = match clip {
             Some(c) => c["assetId"].as_str(),
             None if audio(track) && track["preview"] != true => track["selectedId"].as_str(),
@@ -456,15 +474,20 @@ impl CreationPanel {
         let title_width = (left + width).min(lane.clip.right().as_f32()) - title_left;
         let name = asset.map_or_else(|| track_name(kind(track)), |a| label(&a["name"]));
         let link = if track["linkedTrackId"].is_string() { "AI 原声 · " } else if block["link"].is_string() { "联 · " } else { "" };
-        let title = format!("{link}{name} · {:.3} s · {} 帧", duration(block) as f64 / lane.rate, duration(block));
+        let timing = format!("{:.3} s · {} 帧", duration(block) as f64 / lane.rate, duration(block));
+        let two_lines = !ai(track) && wave.is_none();
+        let mut title = format!("{link}{name}");
+        if !two_lines { title.push_str(&format!(" · {timing}")); }
+        let text = |size| div().ml(px(title_left - left)).w(px(title_width)).truncate().px(px(12.))
+            .text_size(px(size)).line_height(px(title_height));
         let face = ElementId::from(format!("video-block-{}-{key}", id(track)));
         let enabled = self.ready() && track["locked"] != true && !track["linkedTrackId"].is_string();
         let body = self.time_grab(div().w_full().h(px(height)).flex().flex_col().justify_center().overflow_hidden(),
             id(track), target(Edge::Body), cx).id(face.clone()).cursor_pointer().rounded(px(7.))
             .when(self.palette == NativePalette::Contrast, |d| d.border_1().border_color(rgb(color)))
-            .child(div().ml(px(title_left - left)).w(px(title_width)).truncate().px_2()
-                .text_size(px(14.)).line_height(px(title_height)).text_color(rgb(color))
-                .when(selected, |d| d.child("✓ ")).child(title))
+            .when(active, |d| d.child(div().absolute().top_0().left_0().w_full().h(px(2.)).bg(rgb(color))))
+            .child(text(14.).text_color(rgb(color)).when(selected, |d| d.child("✓ ")).child(title))
+            .when(two_lines, |d| d.child(text(13.).text_color(rgb(ink.muted)).child(timing)))
             .children(wave);
         let mut element = div().absolute().left(px(left)).top(px(3.)).w(px(width)).h(px(area_height))
             .child(style::selection_feedback(body, face, self.wire.scope().epoch, enabled, 7., self.palette, window, cx));
@@ -535,11 +558,7 @@ impl CreationPanel {
     pub(super) fn timeline_seek(&mut self, frame: i64) {
         let Some(rate) = self.sequence().map(fps) else { return };
         self.video.seek(frame);
-        let width = self.video.timeline.bounds().size.width.as_f32();
-        let left = x_at(self.video.cursor, self.video.pixels_per_second() / rate);
-        if !(0.0..width).contains(&(left + self.video.timeline.offset().x.as_f32())) {
-            self.video.timeline.set_offset(point(px((width * 0.5 - left).min(0.)), px(0.)));
-        }
+        self.video.reveal_cursor(rate);
     }
 
     fn timeline_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -555,17 +574,38 @@ impl CreationPanel {
         cx.notify();
     }
 
-    fn video_track_name(&self, track: &Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn video_track_name(&self, track: &Value, number: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let key = id(track).to_owned();
         let active = self.video.track == key;
         let at = start(track);
-        let name = format!("{}{}", if track["locked"] == true { "锁 · " } else { "" }, label(&track["name"]));
-        div().size_full().min_w_0().flex().items_center()
-            .child(self.action(format!("video-track-{key}"), &name, window, cx, move |this, _| {
-                this.video.track = key.clone();
-                this.timeline_seek(at);
-            }).w_full().min_w_0().overflow_hidden().px_1().text_size(px(15.)).selected(active)
-                .when(active, |b| b.text_color(rgb(self.palette.selection_ink())).underline()))
+        let ink = self.palette.colors();
+        let color = if active { ink.accent } else if audio(track) { ink.warm } else { ink.text };
+        let code = format!("{}{number}", if audio(track) { "A" } else { "V" });
+        let name = track["name"].as_str().unwrap_or_else(|| track_name(kind(track)));
+        let mut detail = [("locked", "锁定"), ("hidden", "隐藏"), ("muted", "静音"), ("solo", "独奏")]
+            .into_iter().filter_map(|(flag, title)| (track[flag] == true).then_some(title)).collect::<Vec<_>>().join(" · ");
+        if detail.is_empty() {
+            detail = match kind(track) {
+                "aiVideo" => format!("{} 镜", rows(&track["shots"]).len()),
+                "aiAudio" => format!("{} 个提示点", rows(&track["cues"]).len()),
+                _ => format!("{} 段", rows(&track["clips"]).len()),
+            };
+        }
+        let title: gpui::SharedString = format!("{code} · {name} · {detail}").into();
+        let contrast = self.palette == NativePalette::Contrast;
+        let button = self.action(format!("video-track-{key}"), "", window, cx, move |this, _| {
+            this.video.track = key.clone();
+            this.timeline_seek(at);
+        }).w_full().h(px(52.)).min_w_0().overflow_hidden().px_2().gap_2().selected(active)
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
+            .accessibility_label(title.clone())
+            .tooltip(move |_, cx| cx.new(|_| crate::controls::StatusHint(title.clone(), contrast)).into())
+            .child(style::CodeText(div().flex_none().text_size(px(15.)).text_color(rgb(color))
+                .font_weight(gpui::FontWeight::SEMIBOLD).when(active, |d| d.underline()).child(code)))
+            .child(div().flex_1().min_w_0().text_left().line_height(px(19.))
+                .child(div().text_size(px(15.)).truncate().text_color(rgb(if active { color } else { ink.text })).child(name.to_owned()))
+                .child(div().text_size(px(13.)).truncate().text_color(rgb(ink.muted)).child(detail)));
+        div().size_full().min_w_0().flex().items_center().child(button)
     }
 
     fn video_lane(&self, track: &Value, view: Lane, landing: Option<(i64, Placement)>,
@@ -597,44 +637,40 @@ impl CreationPanel {
         let scale = pps / rate;
         let rate_label = if frame(&seq["fpsDen"]) > 1 { format!("{}/{} fps", seq["fps"], seq["fpsDen"]) }
             else { format!("{rate} fps") };
-        let width = self.video.width(extent(&seq), rate);
+        let length = extent(&seq);
+        let width = self.video.width(length, rate);
+        let ruler = self.video_ruler(&seq, length, scale, cx);
+        let mut counts = [0; 2];
+        let mut active = None;
+        let numbers: Vec<_> = rows(&seq["tracks"]).iter().enumerate().map(|(i, t)| {
+            if id(t) == self.video.track { active = Some(i); }
+            let n = &mut counts[audio(t) as usize];
+            *n += 1;
+            *n
+        }).collect();
         let seq = Rc::new(seq);
         let labels = seq.clone();
         let owner = cx.weak_entity();
-        let names = div().flex().flex_col().w(px(142.)).max_w(gpui::relative(0.35)).min_w_0().flex_none()
-            .child(div().h(px(RULER)).flex_none().truncate().text_size(px(14.)).child(rate_label))
+        let gutter = || div().flex().flex_col().w(px(146.)).max_w(gpui::relative(0.35)).min_w_0().flex_none();
+        let names = gutter()
             .child(RowBand::new(count, LANE, 0., move |visible, _, window, cx| {
-                owner.update(cx, |view, cx| visible.map(|i| view.video_track_name(&labels["tracks"][i], window, cx)
+                owner.update(cx, |view, cx| visible.map(|i| view.video_track_name(&labels["tracks"][i], numbers[i], window, cx)
                     .into_any_element()).collect()).unwrap_or_default()
             }));
-        let owner = cx.weak_entity();
-        let ruler = RowBand::new(1, RULER, 0., move |visible, grid, window, cx| {
-            if visible.is_empty() { return vec![]; }
-            let slot = grid.bounds(0);
-            let shown = slot.intersect(&window.content_mask().bounds);
-            let frames = pps > 96. || scale >= 6.;
-            let unit = if frames { scale } else { pps };
-            let major = (80. / unit).ceil().max(1.) as i64;
-            let step = if scale >= 6. { 1 } else { major };
-            let first = ((shown.left() - slot.left()).as_f32() as f64 / unit) as i64 / major * major;
-            let end = ((shown.right() - slot.left()).as_f32() as f64 / unit).ceil() as i64;
-            let mut bar = div().relative().size_full().cursor(gpui::CursorStyle::Crosshair);
-            for n in (first..end).step_by(step as usize) {
-                let tick = div().absolute().left(px(x_at(n, unit))).bottom_0();
-                let color = rgb(p.colors().muted);
-                if n % major == 0 {
-                    let text = if frames { format!("{n} 帧") } else { format!("{}:{:02}", n / 60, n % 60) };
-                    bar = bar.child(tick.border_l_1().border_color(color).pl_1().text_size(px(14.)).text_color(color).child(text));
-                } else {
-                    bar = bar.child(tick.w(px(1.)).h(px(8.)).bg(color));
-                }
-            }
-            owner.update(cx, |view, cx| vec![view.time_grab(bar, "", Target::Seek, cx).into_any_element()]).unwrap_or_default()
-        });
         let owner = cx.weak_entity();
         let tracks = RowBand::new(count, LANE, 0., move |visible, grid, window, cx| {
             let clip = window.content_mask().bounds;
             owner.update(cx, |view, cx| {
+                // Reveal a newly selected off-screen track once, then let manual scrolling win.
+                let desk = &mut view.video.desk;
+                if desk.active_row != active {
+                    desk.active_row = active;
+                    if let Some(i) = active && !visible.contains(&i) && !visible.is_empty() {
+                        let delta = desk.tracks.bounds().center().y - grid.bounds(i).center().y;
+                        desk.tracks.set_offset(desk.tracks.offset() + point(px(0.), delta));
+                        window.request_animation_frame();
+                    }
+                }
                 view.video.lanes = Some(LaneViewport { visible: visible.clone(), grid, clip });
                 let landing = view.asset_drop(&seq, window.mouse_position());
                 visible.map(|i| {
@@ -645,13 +681,30 @@ impl CreationPanel {
                 }).collect()
             }).unwrap_or_default()
         });
-        let lanes = div().relative().w(px(width)).min_w(gpui::relative(1.)).flex_none().flex().flex_col().child(ruler).child(tracks)
+        let lanes = div().relative().w(px(width)).min_w(gpui::relative(1.)).min_h(gpui::relative(1.))
+            .flex_none().flex().flex_col().child(tracks)
             .on_scroll(cx.listener(Self::timeline_wheel));
         let needle = div().absolute().left(px(x_at(self.video.cursor, scale))).top_0().bottom_0()
             .w(px(2.)).bg(rgb(p.colors().accent));
         let focus = window.use_keyed_state("video-timeline-keys", cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let key_focus = focus.clone();
-        let lines = div().id("video-scroll-x").min_w_0().flex_1().overflow_x_scroll().track_scroll(&self.video.timeline)
+        let lines = div().id("video-scroll-x").min_w_0().flex_1().overflow_x_scroll()
+            .restrict_scroll_to_axis().track_scroll(&self.video.timeline)
+            .child(lanes.child(needle));
+        let tracks = div().id("video-scroll-y").w_full().flex_1().min_h_0().flex().flex_col()
+            .overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.video.desk.tracks)
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
+                if this.video.desk.tracks.max_offset().y > px(0.) || e.delta.pixel_delta(window.line_height()).x != px(0.) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(div().w_full().min_h(gpui::relative(1.)).flex_shrink_0().flex().gap_2().child(names).child(lines));
+        // Prepaint the lanes first. The fixed ruler reads this frame's snapped
+        // horizontal origin after GPUI has clamped the scroll range.
+        let fixed = div().absolute().top_0().left_0().h(px(RULER)).w_full().flex().gap_2()
+            .child(gutter().justify_center().truncate().text_size(px(14.)).child(rate_label))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(ruler));
+        let surface = div().id("video-timeline-surface").relative().size_full().flex().flex_col().pt(px(RULER))
             .role(gpui::Role::Group).aria_label(shortcuts::FINE_HINT)
             .track_focus(&focus).focus_visible(move |d| d.border_1().border_color(rgb(p.colors().accent)))
             .capture_any_mouse_down(move |e, window, cx| {
@@ -659,8 +712,8 @@ impl CreationPanel {
             })
             .on_key_down(cx.listener(move |this, event, window, cx| {
                 if key_focus.is_focused(window) { this.timeline_key(event, window, cx); }
-            })).child(lanes.child(needle));
-        div().relative().w_full().min_w_0().flex().gap_2().child(names).child(lines)
+            })).child(tracks).child(fixed);
+        div().w_full().min_w_0().h(px(128.)).flex_grow(1.).flex_shrink_0().child(surface)
     }
 
     pub(super) fn video_gestures(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -675,36 +728,41 @@ impl CreationPanel {
             });
             capture_slider(window, move |input, cx| {
                 weak.update(cx, |view, cx| {
-                    if view.video.desk.resize(input) { cx.notify(); true } else { view.drag_input(input, cx) }
+                    if view.video.desk.resize(input) || view.scrub_program(input) {
+                        cx.notify();
+                        true
+                    } else { view.drag_input(input, cx) }
                 }).unwrap_or(false)
             });
         }).absolute().inset_0()
     }
 
-    pub(super) fn video_timeline(&mut self, seq: Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let mut add = style::actions();
+    fn track_choices(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let mut add = style::actions().gap_1();
         for k in ["video", "image", "audio", "aiVideo"] {
             add = add.child(self.action(format!("video-add-{k}"), &format!("＋ {}", track_name(k)), window, cx,
-                move |this, cx| this.add_track(k, cx)).px_2());
+                move |this, cx| this.add_track(k, cx)).px_2().text_size(px(15.)));
         }
         for &(mode, name) in inspector::AUDIO_MODES {
             add = add.child(self.action(format!("video-add-{mode}"), &format!("＋ AI {name}"), window, cx,
-                move |this, cx| this.add_track(mode, cx)).px_2());
+                move |this, cx| this.add_track(mode, cx)).px_2().text_size(px(15.)));
         }
-        if let Some(asset) = find(&self.data["project"]["assets"], &self.video.asset) {
-            let key = ElementId::from(format!("video-drag-{}", id(asset)));
-            let title = match kind(asset) {
-                "image" => "拖至图像轨或 AI 视频：上栏切镜放图，下栏仅放图",
-                "audio" => "拖至音频轨", _ => "拖至视频轨",
-            };
-            let cover = label(&asset["thumbnail"]);
-            let handle = div().id(key.clone()).flex().flex_wrap().items_center().gap_1().px_2().min_h(px(40.))
-                .min_w_0().max_w_full().rounded(px(10.)).text_size(px(14.)).line_height(px(20.))
-                .when(!cover.is_empty(), |d| d.child(self.thumb(cover, 44., 34.)))
-                .child(div().max_w(px(140.)).truncate().child(label(&asset["name"]).to_owned())).child(title);
-            let handle = self.video_asset_source(handle, asset, cx);
-            add = add.child(style::selection_feedback(handle, key, self.wire.scope().epoch, self.ready(), 10., p, window, cx).with_images());
+        add
+    }
+
+    pub(super) fn video_timeline(&mut self, seq: Value, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let empty = rows(&seq["tracks"]).is_empty();
+        let current = self.video.desk.timeline;
+        let mut edit = style::actions().gap_1().child(studio::heading("时间线").mr_2());
+        for (tool, title) in [(Controls::Tracks, "＋ 轨道"), (Controls::Seek, "时间码定位"),
+            (Controls::Drag, "拖动选项"), (Controls::Help, "快捷键")] {
+            if tool == Controls::Tracks && empty { continue; }
+            let open = current == Some(tool);
+            let button = self.action(("timeline-tools", tool as usize), title, window, cx, move |this, _| {
+                this.video.desk.timeline = (!open).then_some(tool);
+            }).px_2().on_any_mouse_down(|_, window, _| window.prevent_default());
+            edit = edit.child(studio::active(button, open, p));
         }
         let mut tools = style::actions().gap_1();
         for (key, title, zoom) in [("-1", "缩小", Zoom::Step(-1)), ("1", "放大", Zoom::Step(1)),
@@ -722,19 +780,45 @@ impl CreationPanel {
                 this.video.pan(x);
             }).px_2());
         }
-        tools = tools.child(self.action("video-scale", if self.video.scale { "AI 时长 · 等比缩放" } else { "AI 时长 · 保留时点" }, window, cx,
-            |this, _| this.video.scale = !this.video.scale).px_2().selected(self.video.scale))
-            .child(self.action("video-snap", if self.video.snap { "✓ 吸附切点 · AI 时长" } else { "逐帧拖动" }, window, cx,
-                |this, _| this.video.snap = !this.video.snap).px_2().selected(self.video.snap))
-            .child(self.timecode_controls(&seq, window, cx));
-        pane(p, cx).w_full().child(div().flex().flex_wrap().items_center().justify_between().gap_1().child(add).child(tools))
-            .child(self.clip_actions(&seq, window, cx))
-            .child(style::settings_hint("Ctrl+单击加选或取消，拖动所选片段一起移动。Ctrl+C 复制，Ctrl+V 按原轨粘贴，Delete 删除。点轨名选择目标轨，点标尺定位。", p)
-                .text_size(px(14.)).line_height(px(20.)))
-            .child(style::settings_hint("← → 逐帧，Shift+← → 跳约 1 秒，空格播放／暂停，S 或 Shift+单击切分／切镜。Ctrl+滚轮缩放，Shift+滚轮平移。拖 AI 轨两端调整时长，按住 Ctrl 等比缩放，Alt 暂停吸附。", p)
-                .text_size(px(14.)).line_height(px(20.)))
-            .child(self.fine_hint(&seq))
-            .child(self.video_lanes(seq, window, cx))
+        let mut panel = pane(p, cx).flex_grow(1.).flex_shrink_0()
+            .child(style::actions().justify_between().child(edit).child(tools));
+        if empty || current == Some(Controls::Tracks) {
+            panel = panel.child(self.track_choices(window, cx));
+        }
+        match current {
+            Some(Controls::Seek) => panel = panel.child(self.timecode_controls(&seq, window, cx)),
+            Some(Controls::Drag) => {
+                panel = panel.child(style::actions()
+                    .child(self.action("video-scale", if self.video.scale { "AI 时长 · 等比缩放" } else { "AI 时长 · 保留时点" }, window, cx,
+                        |this, _| this.video.scale = !this.video.scale).selected(self.video.scale))
+                    .child(self.action("video-snap", if self.video.snap { "✓ 吸附切点 · AI 时长" } else { "逐帧拖动" }, window, cx,
+                        |this, _| this.video.snap = !this.video.snap).selected(self.video.snap)));
+            }
+            Some(Controls::Help) => {
+                panel = panel.child(studio::caption("Ctrl+单击加选或取消，拖动所选片段一起移动。Ctrl+C 复制，Ctrl+V 按原轨粘贴，Delete 删除。点轨名选择目标轨，点标尺定位。", p))
+                    .child(studio::caption("← → 逐帧，Shift+← → 跳约 1 秒，↑ ↓ 跳切点或标记，空格播放／暂停，I / O 设入点／出点，S 或 Shift+单击切分／切镜。Ctrl+滚轮缩放，Shift+滚轮平移。拖 AI 轨两端调整时长，按住 Ctrl 等比缩放，Alt 暂停吸附。", p))
+                    .child(self.fine_hint(&seq));
+            }
+            _ => {}
+        }
+        if let Some(asset) = find(&self.data["project"]["assets"], &self.video.asset) {
+            let key = ElementId::from(format!("video-drag-{}", id(asset)));
+            let title = match kind(asset) {
+                "image" => "拖至图像轨或 AI 视频：上栏切镜放图，下栏仅放图",
+                "audio" => "拖至音频轨", _ => "拖至视频轨",
+            };
+            let cover = label(&asset["thumbnail"]);
+            let handle = div().id(key.clone()).flex().flex_wrap().items_center().gap_1().px_2().min_h(px(40.))
+                .min_w_0().max_w_full().rounded(px(10.)).text_size(px(14.)).line_height(px(20.))
+                .when(!cover.is_empty(), |d| d.child(self.thumb(cover, 44., 34.)))
+                .child(div().max_w(px(140.)).truncate().child(label(&asset["name"]).to_owned())).child(title);
+            let handle = self.video_asset_source(handle, asset, cx);
+            panel = panel.child(style::actions().child(style::selection_feedback(handle, key,
+                self.wire.scope().epoch, self.ready(), 10., p, window, cx).with_images()));
+        }
+        // Selection changes on pointer-down. Keep the grabbed lane under the pointer.
+        let selection = self.clip_actions(&seq, window, cx);
+        panel.child(self.video_lanes(seq, window, cx)).child(selection)
     }
 }
 

@@ -98,6 +98,37 @@ export class NativeDisplaySettingsStore {
     this.retire()
     return this.closing ??= this.tail
   }
+  rename(paths: import('../../../main/project-paths').ProjectPaths): Promise<void> {
+    const refreshed = this.read({}, () => {})
+    const pending = this.tail.then(async () => {
+      await refreshed
+      const snapshot = this.snapshot
+      if (!snapshot?.document) return
+      // Imported favorites are immutable. Carry their effective value via the
+      // same per-session overrides as the ordinary star button.
+      const overrides = new Map(snapshot.overrides)
+      const imported = new Set(snapshot.favorites)
+      const set = (cwd: string, sessionPath: string, favorite: boolean) => {
+        const key = favoriteKey({ cwd, sessionPath })
+        if (imported.has(sessionPath) === favorite) overrides.delete(key)
+        else overrides.set(key, { cwd, sessionPath, favorite })
+      }
+      for (const [sessionPath, cwd] of paths.owners) {
+        const value = overrides.get(favoriteKey({ cwd, sessionPath }))?.favorite ?? imported.has(sessionPath)
+        set(cwd, sessionPath, false)
+        set(paths.cwd(cwd), paths.session(sessionPath), value)
+      }
+      const records = [...overrides.values()]
+      if (JSON.stringify(records) === JSON.stringify([...snapshot.overrides.values()])) return
+      await writeAtomicJson(this.file, { ...snapshot.document, nativeFavoritesV1: records },
+        () => assertDisplaySource(this.file, snapshot.source))
+      this.snapshot = undefined
+      this.writable = false
+    })
+    this.tail = settleJsonQueue(pending)
+    return pending
+  }
+
   read(raw: unknown, assertOwned: () => void | Promise<void>): Promise<NativeDisplayResponse> {
     if (this.retired) return Promise.reject(new Error('Native display store retired'))
     try { validateNativeDisplayReadParams(raw) } catch (error) { return Promise.reject(error) }

@@ -89,6 +89,7 @@ pub(super) fn start(
                 backend.retire_history_bottom(bottom_allowed, &this.content, cx);
                 let (keep, changed) = backend.poll(submitted, history_visible, model_visible, history_input_allowed, catalog_input_allowed, sessions_visible, tool_images_visible, media_visible, references_allowed, clipboard_visible, &this.content, window, cx);
                 backend.sync_workbench(workbench_presented, cx);
+                let renamed = std::mem::take(&mut backend.project_picker.rename_done);
                 let created = backend.project_picker.created.take();
                 let destination_committed = backend.take_workbench_destination_committed();
                 if destination_committed && this.context_page.is_some() {
@@ -97,6 +98,7 @@ pub(super) fn start(
                     this.sync_workbench(window, cx);
                     cx.notify();
                 }
+                if renamed { this.finish_project_rename(window, cx); }
                 if let Some(intent) = created { this.finish_sidebar_create(&intent, window, cx); }
                 this.take_command_pane(history_input_allowed, window, cx);
                 let menu_exposed = menu_exposed && this.session_menu_exposed(window, cx);
