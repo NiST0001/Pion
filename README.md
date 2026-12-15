@@ -9,9 +9,12 @@
 ```bash
 ./dev.sh       # 构建并启动 GPUI 开发版；也可用 npm run dev 或 npm start
 npm run build  # 仅构建 Rust 开发目标及 Node 服务，不启动窗口
+npm run install:local  # 将当前版本安装为本机默认的 pion 和 Oneiron 菜单入口
 ```
 
 默认启动仍需要 Node、Pi SDK 和业务 sidecar，沿用本机原有配置与 Pi agent 根。现有会话、设置、凭据和包配置留在原处，无需导入。产品统一名为 Oneiron；旧数据路径、`PION_*` 环境变量、工具接口、可执行命令及内部 ID 保持兼容。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。
+
+本机安装前请先退出 Oneiron。也可运行 `bash scripts/install-local.sh`。安装沿用 `package.json` 版本号，同版可重装；升级直接替换旧版，**不留程序备份**。运行 `~/.local/bin/pion --version` 查看版本。详见[本机安装](docs/development.md#本机安装linux-wayland)。
 
 ## 使用
 

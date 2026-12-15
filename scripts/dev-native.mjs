@@ -2,13 +2,13 @@
 // Development-only launcher. Uses an explicit Node executable, never Electron.
 import { spawn } from 'node:child_process'
 import { existsSync, realpathSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { nativeBuildRuntime, nativeCargoArguments, nativeCatalogArguments, nativeDefaultWorkspace,
+import { nativeBuildRuntime, nativeCargoArguments, nativeCargoReport, nativeCatalogArguments, nativeDefaultWorkspace,
   nativeEsbuildOverride, nativeLocalDependency, nativePionDirectories, nativeRuntimeConfig, nativeViteEntry,
-  nativeWorkspaceArguments, requireNativeNodeVersion } from './native-dev-runtime.mjs'
+  nativeWindowConfig, nativeWindowEnvironment, nativeWorkspaceArguments, requireNativeNodeVersion } from './native-dev-runtime.mjs'
 import { nativeDevInputs, ownNativeDevStage, preparedNativeDevOutputs, restoreNativeDevCache } from './native-dev-cache.mjs'
 
 const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
@@ -76,23 +76,10 @@ async function runBuild(label, file, argv, env, cwd, onLine, onClose) {
 }
 
 async function cargoBinary(build) {
-  let artifact, ambiguous = false, finished = false
+  const report = nativeCargoReport(manifest)
   await runBuild('Cargo', build.cargo, [...nativeCargoArguments(manifest), '--message-format=json-render-diagnostics'],
-    build.env, dirname(manifest), line => {
-    let message
-    try { message = JSON.parse(line) } catch { console.error(line); return }
-    if (message?.reason === 'compiler-message' && message.message?.rendered) process.stderr.write(message.message.rendered)
-    if (message?.reason === 'build-finished') finished = message.success === true
-    if (message?.reason === 'compiler-artifact' && message.manifest_path === manifest &&
-        message.target?.name === 'pion-native-dev' && Array.isArray(message.target.kind) && message.target.kind.includes('bin') &&
-        typeof message.executable === 'string' && isAbsolute(message.executable)) {
-      ambiguous ||= !!artifact
-      artifact = message
-    }
-  })
-  if (!artifact || !finished || ambiguous || !statSync(artifact.executable).isFile()) {
-    throw new Error('Cargo: no unique current pion-native-dev executable reported')
-  }
+    build.env, dirname(manifest), report.onLine)
+  const artifact = report.result()
   log(`Cargo: ready (${artifact.fresh ? 'incremental cache hit' : 'built'})`)
   return { executable: artifact.executable }
 }
@@ -128,13 +115,7 @@ const pending = []
 try {
   const runtimeConfig = nativeRuntimeConfig(root)
   const catalogArgs = nativeCatalogArguments(runtimeConfig)
-  const launchConfig = { ...runtimeConfig,
-    // Optional overrides only: the interactive service owns ordinary PTY and PATH notification defaults.
-    nodePtyRoot: process.env.PION_NATIVE_NODE_PTY_ROOT ?? runtimeConfig.nodePtyRoot,
-    externalOpener: process.env.PION_NATIVE_EXTERNAL_OPENER,
-    notificationExecutable: process.env.PION_NATIVE_NOTIFICATION_EXECUTABLE ?? runtimeConfig.notificationExecutable,
-    uiPreferences: runtimeConfig.uiPreferences ?? join(root, 'native/gpui/ui-preferences.local.json')
-  }
+  const launchConfig = nativeWindowConfig(runtimeConfig, join(root, 'native/gpui/ui-preferences.local.json'))
   let usesDefaultWorkspace = false
   const launch = nativeWorkspaceArguments(args, launchConfig, () => { usesDefaultWorkspace = true; return [] })
   if (launch.binary && !existsSync(launch.binary)) throw new Error(`Explicit native binary missing: ${launch.binary}`)
@@ -193,14 +174,7 @@ try {
   log(`starting ${launch.mode === 'interactive' ? 'Oneiron development window' : launch.mode}`)
   // Interactive workspaces inherit the ordinary desktop/agent environment, as main does.
   // Diagnostics and read-only launches retain their minimal environment.
-  const env = launch.mode === 'interactive' ? { ...process.env } : Object.fromEntries(Object.entries(process.env).filter(([key]) => [
-    'HOME', 'PATH', 'LANG', 'LC_ALL', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
-    'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE',
-    ...(usesDefaultWorkspace ? ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'TMPDIR', 'SHELL'] : []),
-    'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH',
-    'PION_NATIVE_REDUCED_MOTION', 'PION_NATIVE_FORCED_COLORS', 'PION_FRAME_PROFILE',
-    ...(!launch.probe ? ['PION_NATIVE_UI_LIGHTS', 'PION_NATIVE_GLASS_REFLECTIONS'] : [])
-  ].includes(key)))
+  const env = nativeWindowEnvironment(launch)
   checkInterrupted()
   stage?.check()
   await new Promise((resolve, reject) => {

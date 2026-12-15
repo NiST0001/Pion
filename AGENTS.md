@@ -251,5 +251,6 @@ Oneiron 首页开场与「设置 → 外观 → 启动动画」共用 `native/gp
 
 ## 安装与发布
 
+- Linux Wayland [本机安装](docs/development.md#本机安装linux-wayland)沿 `npm run install:local` → `scripts/install-local.sh` / `install-local.mjs`，复用 GPUI release 和六入口 Node 构建，`launch-local.mjs` 直接启动已装程序。版本取根 manifest，同版重装、升级均直接替换所属 GPUI 程序，无备份。当前用户的 `pion` 和菜单共用实际安装路径，百合图标取 `native/gpui/icons/lily.png`。显式安装与 P7 候选维护分开，资料、既有备份及历史程序保留。
 - 旧 Electron `dist*`、本机安装、Playwright/CDP 与旧 quality/release 只归历史快照。开发构建不生产安装包；候选包与发行阻断，实际平台、G4–G7、许可与 notices、安装/默认切换分别验收和授权。当前目标仅 Linux Wayland 开发，不宣称任何平台的正式二进制支持。
 - 打包/打标签前准备 `src/shared/release-notes.ts`，按版本倒序，只写实际交付变化；发布后核对并同步 GitHub Release。不把本地安装当正式发布，包生成后改日志不能声称已进旧包。

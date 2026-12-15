@@ -1,0 +1,134 @@
+// Linux user installation from this checkout. P7 candidate maintenance remains separate.
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { checkSdkPatch } from './apply-sdk-patches.mjs'
+import { buildNativeArtifacts } from './build-native.mjs'
+
+const root = dirname(import.meta.dirname)
+const json = path => JSON.parse(readFileSync(path, 'utf8'))
+const app = json(join(root, 'package.json'))
+const usage = `用法：bash scripts/install-local.sh [--binary GPUI可执行文件绝对路径]
+按 package.json 当前版本离线构建并替换本机 Oneiron，保留用户配置，旧程序无备份。
+--binary 复用已有 GPUI 程序，仍从当前源码构建 Node 后端。`
+
+// Copy packages at their locked locations, including nested dependencies. Each nested
+// node_modules is populated by its own lock entries, never by copying the entire tree.
+function copyRuntimePackages(service) {
+  const { packages } = json(join(root, 'package-lock.json'))
+  for (const [path, pkg] of Object.entries(packages)) {
+    if (!path || pkg.dev) continue
+    const source = join(root, path)
+    if (pkg.optional && !existsSync(source)) continue
+    if (json(join(source, 'package.json')).version !== pkg.version) {
+      throw new Error(`${path} 与锁文件版本不同，请在当前工作树运行 npm ci`)
+    }
+    cpSync(source, join(service, path), { recursive: true, filter: file => basename(file) !== 'node_modules' })
+  }
+}
+
+async function prepare(stage, binary) {
+  const next = join(stage, 'app')
+  const service = join(next, 'service')
+  await checkSdkPatch(join(root, 'node_modules/@earendil-works/pi-coding-agent'), app.dependencies['@earendil-works/pi-coding-agent'])
+  const { executable } = await buildNativeArtifacts(root, stage, { binary })
+  mkdirSync(next)
+  renameSync(join(stage, 'main'), service)
+  const copy = (source, name) => {
+    const dest = join(next, name)
+    mkdirSync(dirname(dest), { recursive: true })
+    copyFileSync(source, dest)
+  }
+  copy(executable, 'bin/pion-native-dev')
+  copy(process.execPath, 'node/bin/node')
+  const nodeLicense = join(dirname(process.execPath), '../LICENSE')
+  if (existsSync(nodeLicense)) copy(nodeLicense, 'node/LICENSE')
+  else if (process.execPath === '/usr/bin/node' && existsSync('/usr/share/licenses/nodejs/LICENSE')) {
+    copy('/usr/share/licenses/nodejs/LICENSE', 'node/LICENSE')
+  }
+  for (const file of ['package.json', 'LICENSE', 'scripts/launch-local.mjs', 'scripts/native-dev-runtime.mjs', 'native/gpui/fonts/OFL.txt']) {
+    copy(join(root, file), file)
+  }
+  cpSync(join(root, 'native/licenses'), join(next, 'native/licenses'), { recursive: true })
+  copy(join(root, 'native/gpui/icons/lily.png'), 'lily.png')
+  copyRuntimePackages(service)
+  return next
+}
+
+const binding = directory => `APP_DIR='${directory.replaceAll("'", "'\\''")}'`
+const desktopString = value => value.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r').replaceAll('\t', '\\t')
+function registerDesktop(data, launcher, icon) {
+  const menus = join(data, 'applications')
+  mkdirSync(menus, { recursive: true })
+  // GIO checks the first executable before expanding %% field escapes.
+  const quoted = launcher.replace(/[\\"$`]/g, '\\$&').replaceAll('%', '%%')
+  const exec = /^[\w./-]+$/.test(launcher) ? launcher : `/usr/bin/env "${quoted}"`
+  const entry = `[Desktop Entry]
+Type=Application
+Name=Oneiron
+GenericName=AI Coding Workbench
+Comment=GPUI desktop client for the Pi coding agent
+Comment[zh_CN]=基于 GPUI 的 Pi 编程助手桌面客户端
+Exec=${desktopString(exec)}
+Icon=${desktopString(icon)}
+Terminal=false
+Categories=Development;
+Keywords=ai;coding;agent;pi;pion;gpui;
+StartupWMClass=dev.pion.native
+`
+  writeFileSync(join(menus, 'pion.desktop'), entry)
+  // Match the Wayland app_id without adding a second menu item.
+  writeFileSync(join(menus, 'dev.pion.native.desktop'), entry + 'NoDisplay=true\n')
+  spawnSync('update-desktop-database', [menus], { stdio: 'inherit' })
+}
+
+async function install(binary) {
+  if (process.platform !== 'linux') throw new Error('本机安装适用于 Linux Wayland')
+  const home = homedir()
+  const xdg = process.env.XDG_DATA_HOME
+  const data = xdg && isAbsolute(xdg) ? xdg : join(home, '.local/share')
+  const versions = join(data, 'pion/versions')
+  const launcher = join(home, '.local/bin/pion')
+  mkdirSync(versions, { recursive: true })
+  const installed = realpathSync(versions)
+  const dest = join(installed, app.version)
+  const stage = mkdtempSync(join(installed, '.install-'))
+  try {
+    console.log(`[Oneiron] 准备 ${app.version}…`)
+    const next = await prepare(stage, binary)
+    mkdirSync(dirname(launcher), { recursive: true })
+    const previous = existsSync(launcher) ? readFileSync(launcher, 'utf8').split('\n') : []
+    // Only retire the version bound by the previous local launcher.
+    const active = readdirSync(installed).map(name => join(installed, name)).find(dir => previous.includes(binding(dir)))
+    const retired = join(stage, 'retired')
+    if (active === dest) renameSync(dest, retired)
+    try { renameSync(next, dest) } catch (error) {
+      if (active === dest) renameSync(retired, dest)
+      throw error
+    }
+    const script = `#!/bin/sh\n${binding(dest)}\nexec "$APP_DIR/node/bin/node" "$APP_DIR/scripts/launch-local.mjs" "$@"\n`
+    const temp = `${launcher}.${process.pid}`
+    writeFileSync(temp, script, { mode: 0o755 })
+    renameSync(temp, launcher)
+    const icon = join(dest, 'lily.png')
+    copyFileSync(icon, join(data, 'pion/icon.png'))
+    registerDesktop(data, launcher, icon)
+    if (active && active !== dest) rmSync(active, { recursive: true })
+    console.log(`[Oneiron] ${app.version} 已安装到 ${dest}。从应用菜单或 ${launcher} 启动。`)
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+}
+
+const args = process.argv.slice(2).filter(arg => arg !== '--no-bump')
+try {
+  if (args.length === 1 && ['--help', '-h'].includes(args[0])) console.log(usage)
+  else if (!args.length) await install()
+  else if (args.length === 2 && args[0] === '--binary' && isAbsolute(args[1])) await install(args[1])
+  else throw new Error(usage)
+} catch (error) {
+  console.error(`[Oneiron] 安装失败：${error.message}`)
+  process.exitCode = 1
+}

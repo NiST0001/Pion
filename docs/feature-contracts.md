@@ -672,9 +672,9 @@ Screen 保 wall 与 Composer／Topbar／Popup 独立源 Frost、guide／去重�
 
 ## 安装与发布
 
-GPUI 当前只提供 Linux Wayland 开发入口。候选和正式发布仍阻断，安装、升级、卸载、平台 ABI、默认切换、许可及实际发行分别验收授权。见[切换台账](native/gpui-transition-ledger.md)和[P7](native/migration/gpui-p7-delivery.md)。
+GPUI 支持 Linux Wayland 源码开发与[显式本机安装](development.md#本机安装linux-wayland)。`npm run install:local` 或 `bash scripts/install-local.sh` 按当前 manifest 版本构建并切换 `pion` 和菜单入口。程序按实际安装根绑定，桌面项和启动器分别转义。GPUI 与当次 Node 服务、共享块、生产依赖及百合图标一起安装，运行沿原 profile 和 SDK 根。安装期间无用户资料写入、窗口启动或联网安装。同版重装与升级只替换所属程序，旧程序无备份，已有独立备份保留。P7 候选维护、平台 ABI、许可和正式发行仍各自验收授权。见[切换台账](native/gpui-transition-ledger.md)和[P7](native/migration/gpui-p7-delivery.md)。
 
-以下两条只记录 `6280ed10` 的旧 Electron 安装与发行，命令和 tag 流程不再是现行入口：
+以下两条只记录 `6280ed10` 的旧 Electron 安装与发行：
 
 - scripts/install-local.sh 默认递增 patch 版本并构建，默认安装到 ~/.local/share/pion/app/；设置 XDG_DATA_HOME 时沿其 pion/app，启动器仍为 ~/.local/bin/pion。生成启动器绑定实际绝对安装路径，shell 与 desktop 入口各自转义并保参数转发。Linux quality 保独立 types，由一次 test:coverage 执行完整单元/组件集合及覆盖率门，再复用同一次构建产物运行 Electron E2E；旧 coverage 聚合入口已移除。
 - 推送 v* 标签会触发 .github/workflows/release.yml，先通过同 SHA 的可复用 quality，再核质量输出、checkout、触发修订与 tag/package/latest release notes 一致，成功后构建 Windows NSIS、Linux AppImage/deb 并发布。main/PR 与标签 quality 均执行 Linux types/单次完整 coverage 测试/build/E2E 和 Windows types/完整测试，聚合门仅在两平台成功时输出同 SHA；失败、跳过或取消均拒绝发布。Windows 测试、文件、嵌套套件与未处理错误汇总写入 job summary，单条诊断限长并注明裁剪，两份 JSON 报告存 artifact；缺失、坏报告或 pending 结果使质量门失败。质量任务不传仓库 secrets，公开摘要仅做部分脱敏，完整控制台日志另见 job 日志；Windows E2E 保持未验收。contents 写权限限发布 job，GH_TOKEN 仅交打包发布步骤，checkout 不持久化凭据。源码合同回归保留实际 GitHub/打包/平台验收的独立状态。

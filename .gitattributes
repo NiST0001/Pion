@@ -1,2 +1,3 @@
 # Keep the CLI hashbang compatible with Vite's Windows transform.
 /scripts/computer-use-maintenance.mjs text eol=lf
+/scripts/install-local.sh text eol=lf

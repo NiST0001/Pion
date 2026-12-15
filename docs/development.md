@@ -203,7 +203,7 @@ npm test           # 后端 Vitest + 原生入口 Node 回归
 npm run test:coverage  # 后端 V8 覆盖率
 ```
 
-`npm run build` 的 Node 输出位于 `out/main/`；日常启动使用工作树缓存和独立暂存区，无需该目录下的旧构件。旧 Electron 启动参数、npm `dist*`、本机安装、`test:e2e`、CDP 脚本和旧发行流程均退出当前入口。开发构建不生成安装程序或发行包。
+`npm run build` 的 Node 输出位于 `out/main/`；日常启动使用工作树缓存和独立暂存区，无需该目录下的旧构件。旧 Electron 启动参数、npm `dist*`、Electron 安装、`test:e2e`、CDP 脚本和旧发行流程均退出当前入口。开发构建不生成安装程序或发行包。
 
 > 注：pi RPC 子进程启动后会把进程标题改写为 `pi`（`process.title`），
 > `ps`/`pgrep` 按 `cli.js --mode rpc` 检索会扑空，检查存活请用 `pgrep -x pi`。
@@ -214,6 +214,22 @@ npm run test:coverage  # 后端 V8 覆盖率
 Pi Durable 的渐进替换提案见 [迁移方案](pi-durable-migration.md)；仅为设计，当前后端尚未替换。
 
 旧 [实施计划](native/migration/gpui-migration-plan.md) 保留 P0–P7 历史；当前入口和未签收范围见 [切换台账](native/gpui-transition-ledger.md)。Linux Wayland 是开发目标；Windows、macOS 与 X11/XWayland 无现行 GPUI 二进制支持声明。
+
+## 本机安装（Linux Wayland）
+
+先退出正在运行的 Oneiron。使用与开发入口相同的 Node、已准备好的项目依赖（含 SDK 补丁）和 Rust 离线缓存。Cargo 路径沿用 `native/gpui/dev-runtime.local.json` 或本次环境变量。
+
+```bash
+npm run install:local                   # 等价于 bash scripts/install-local.sh
+~/.local/bin/pion --version             # 查看安装版本
+~/.local/bin/pion --probe-only          # 仅核对诊断管道，无窗口
+```
+
+安装按 `package.json` 当前版本构建 GPUI release 和本次的六个 Node 入口、共享块。已有同平台 GPUI 程序时可用 `bash scripts/install-local.sh --binary /绝对路径/pion-native-dev` 省去 Rust 构建，Node 后端照常重建。脚本复用当前 Node 和锁文件列出的本机生产依赖，包含嵌套依赖。安装与启动都无需从源码目录加载旧构建结果。
+
+- 默认位置为 `~/.local/share/pion/versions/<版本>`。绝对 `XDG_DATA_HOME` 可替代 `~/.local/share`。安装完成后，`~/.local/bin/pion` 绑定实际程序目录，应用菜单显示 Oneiron，百合图标来自 `native/gpui/icons/lily.png`。Wayland 按 `dev.pion.native` 匹配窗口。
+- 同版重装直接替换；升级后移除本安装根内原启动器指向的 GPUI 程序，无备份、无自动版本递增。构建失败保留现有入口。历史 Electron 目录、已有独立备份与其他程序目录保持原样。
+- 安装只写程序和桌面入口。启动沿用原 profile 和 Pi 根，外观偏好使用 profile 下的 `ui-preferences.local.json`。安装结束后自行启动。P7 候选维护、许可验收及正式发行仍独立。
 
 ## 优化与共享基础设施
 
@@ -486,7 +502,7 @@ shell 高风险关键词仅在详情提示，审批依 shell 策略及既有命�
 
 主题由 `ThemeSettingsStore` 经所属主窗口/主帧限定的 typed IPC 保存到 userData 下的 `pion-theme.json`，内置主题 ID 在共享层校验；保留原四套主题及默认陶土深色，另提供“信号橙”战术风格主题，内部 `division-dark` ID 保持不变，兼容已有保存选择。文件串行复用 `atomic-json-file.ts` 原子替换，与浏览器缓存、安装程序目录或其他设置分开；保存前校验已有源，坏读禁写，退出等待已准入读写。启动先恢复文件，再挂载 UI；localStorage 的 `pion:theme` 只作即时缓存，文件尚不存在时迁移有效旧值，不自动持久化缺省主题。读取失败保留本地外观且不覆盖文件，迟到读取不覆盖用户新选择，保存失败在外观页提示重试。不同 `PION_USER_DATA_DIR` 仍保持独立；旧缓存已经丢失时无法推断原主题，需要重新选择。
 
-安装脚本的 `--delete` 只作用于目标 `out/` 和依赖目录，单独复制 `package.json`，不镜像安装根目录或清理用户配置。此次是持久化加固，并不代表已经复现或确认主题丢失由脚本直接写入造成。
+旧 Electron 安装脚本的 `--delete` 只作用于目标 `out/` 和依赖目录，单独复制 `package.json`，不镜像安装根目录或清理用户配置。此次是持久化加固，并不代表已经复现或确认主题丢失由脚本直接写入造成。
 
 ## 原生半透明（切换前 Electron）
 

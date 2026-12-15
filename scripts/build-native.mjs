@@ -4,19 +4,35 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { lstatSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { buildNativeNode, createNativeNodeStage, ensureNativeOutputDirectory, nativeBuildRuntime,
-  nativeCargoArguments, nativeLocalDependency, nativeViteEntry, requireNativeNodeVersion } from './native-dev-runtime.mjs'
+  nativeCargoArguments, nativeCargoReport, nativeLocalDependency, nativeViteEntry, requireNativeNodeVersion } from './native-dev-runtime.mjs'
 
 async function buildBinary(root) {
   const manifest = join(root, 'native/gpui/Cargo.toml')
-  const { cargo, env, target } = nativeBuildRuntime(root)
-  const child = spawn(cargo, [...nativeCargoArguments(manifest), '--release'], {
-    cwd: dirname(manifest), env, stdio: ['ignore', 'inherit', 'inherit']
+  const { cargo, env } = nativeBuildRuntime(root)
+  const report = nativeCargoReport(manifest)
+  const child = spawn(cargo, [...nativeCargoArguments(manifest), '--release', '--message-format=json-render-diagnostics'], {
+    cwd: dirname(manifest), env, stdio: ['ignore', 'pipe', 'inherit']
   })
+  createInterface({ input: child.stdout, crlfDelay: Infinity }).on('line', report.onLine)
   const [code, signal] = await once(child, 'close')
   if (code !== 0) throw new Error(`Cargo exited: ${signal ?? code}`)
-  console.error(`[oneiron-build] Cargo release build ready (target directory: ${target})`)
+  const { executable } = report.result()
+  console.error(`[oneiron-build] Cargo release build ready: ${executable}`)
+  return executable
+}
+
+/** Build the six entries together, so an installation never picks up old chunks from out/. */
+export async function buildNativeArtifacts(root, stage, { nodeOnly = false, binary } = {}) {
+  requireNativeNodeVersion()
+  nativeLocalDependency(root, nativeViteEntry)
+  const executable = nodeOnly ? undefined : binary ?? await buildBinary(root)
+  process.env.NODE_ENV = 'production'
+  process.env.npm_config_offline = 'true'
+  const names = await buildNativeNode(root, stage, { production: true })
+  return { executable, names }
 }
 
 function publishNodeBuild(root, stage, names) {
@@ -32,28 +48,26 @@ function publishNodeBuild(root, stage, names) {
   console.error(`[oneiron-build] Node assets ready: ${main}`)
 }
 
-try {
-  const args = process.argv.slice(2)
+async function main(args) {
   if (args.length === 1 && ['--help', '-h'].includes(args[0])) {
     console.log('Usage: node scripts/build-native.mjs [--node-only]\nBuilds the local GPUI binary (Cargo release profile) and six Node entries with shared ESM in out/main. --node-only skips Cargo.')
   } else {
     const nodeOnly = args.length === 1 && args[0] === '--node-only'
     if (args.length && !nodeOnly) throw new Error('Unknown argument; see --help')
-    requireNativeNodeVersion()
     const root = realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..'))
-    nativeLocalDependency(root, nativeViteEntry)
-    if (!nodeOnly) await buildBinary(root)
-    process.env.NODE_ENV = 'production'
-    process.env.npm_config_offline = 'true'
     const stage = createNativeNodeStage(root)
     try {
-      const names = await buildNativeNode(root, stage, { production: true })
+      const { names } = await buildNativeArtifacts(root, stage, { nodeOnly })
       publishNodeBuild(root, stage, names)
     } finally {
       rmSync(stage, { recursive: true, force: true })
     }
   }
-} catch (error) {
-  console.error(`[oneiron-build] ${error.message}`)
-  process.exitCode = 1
+}
+
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  await main(process.argv.slice(2)).catch(error => {
+    console.error(`[oneiron-build] ${error.message}`)
+    process.exitCode = 1
+  })
 }

@@ -6,6 +6,7 @@
 
 - `./dev.sh`、`npm run dev`、`npm start`（`npm run start`）均进入 GPUI 开发启动；缺原生入口或启动失败直接报错，无 Electron UI、预览或回退。`--branch` 直接调用所选工作树的 `scripts/dev-native.mjs`；缺原生入口即停止。显式诊断和无窗口探针各自独立。
 - `npm run build` 准备 GPUI Rust 开发目标 `pion-native-dev` 和 Node 后端，不启动窗口、不安装或打包。Vite 仅构建 Node 服务入口与共享 ESM 块，无 Electron main 窗口、preload 或 Web renderer。日常 GPUI 仍需 **Node、Pi SDK 和业务 `agent-sidecar`**：Rust 经私有版本化管道连接 sidecar，后者复用 AgentBridge、策略、Store、Git、验证、认证与终端服务，按需启动 SDK runtime。`--binary` 只复用指定的本地 Rust 开发构件，仍须准备相配的 Node 业务端。内部二进制要求显式 Node 与诊断入口，缺完整业务路径时仅进入诊断。
+- `npm run install:local` 或 `bash scripts/install-local.sh` 执行 Linux Wayland [本机安装](../development.md#本机安装linux-wayland)，按当前版本替换本机 GPUI 程序与默认入口，无程序备份。源码开发、显式本机安装与 P7 发行候选分开。
 - **Oneiron 沿用原数据。** 产品改名保留旧数据路径、环境变量、工具接口、可执行命令及内部 ID；历史快照和法律署名保留原名。普通开发入口沿用 `PION_USER_DATA_DIR` → 绝对 `$XDG_CONFIG_HOME/pion` → `~/.config/pion`，Pi 根沿 `PI_CODING_AGENT_DIR` 或 `~/.pi/agent`。切换前端不搬迁、复制、重置或删除原有配置、草稿、历史、用量、Pi 会话/凭据/包配置、旧工作流/角色 worktree 和 Chromium 存储。日常业务保存与 SDK 自身格式处理仍沿原 owner；[显式离线导入](migration/gpui-offline-import.md)是独立 CLI，非升级前置。
 
 ## 旧桌面 → 当前源码：能力与取舍
@@ -18,7 +19,7 @@
 | xterm + Electron ABI `node-pty`；Electron 文件选择、剪贴板、通知、窗口 chrome | `terminal_pane`/`terminal_grid` + 原 `TerminalService`（Node ABI）；GPUI 系统端口、Linux `notify-send`、Wayland 窗口请求。终端 ABI/VT/关闭、picker/剪贴板/通知及合成器效果需实证；ComputerUse 旧 Electron 开发实验不随切换启用，GPUI 保持默认关闭。 |
 | React 持久主题（含 `division-dark`）、窗口材质与高对比/动效回退；Electron Windows DWM acrylic、macOS vibrancy、KWin X11 blur hint、Linux alpha | `glass_window` + `raytrace`/`gpui-wgpu` 的共享 surface 玻璃与独立 F12 偏好。实际持久主题应用仍暂缓（主题项为占位）；旧主题数据保留。无旧平台材质或 X11/XWayland 回退承诺，IME、键盘、缩放、读屏、减少动效/强制色彩和画质仍需平台验证。 |
 | 早期浏览器面板、网页商店与 guest/WebView（切换前对照宿主已拒绝 guest） | **主动退役。** `p5_plugins`/`business/plugins.ts` 接原生用户级目录与包管理；有界 HTTP(S) 外链交系统，OAuth 另走所属认证操作；兼容旧布局剪除 browser 叶，初读不写回。独立 `/agents` 工作流亦已退役，普通子代理、任务历史、`/verify` 保留。旧背景 renderer/调试控件、迁移快照界面和独立命令台退出；普通会话导出、输入框斜杠命令、显式离线 CLI 保留。 |
-| `electron-vite` 的 main/preload/renderer，electron-builder Linux AppImage/deb 和 Windows NSIS；`asarUnpack` 与按目标暂存的系统 Node，Electron ABI 重建；本地安装脚本生成启动器/桌面项，Playwright Electron/CDP 和旧 quality/release | **退出当前入口。** 旧 npm `dist*`、`scripts/install-local.sh`、`test:e2e`/CDP、旧打包和 tag 发布流程只供历史追溯。CI 的 Node 测试平台与 GPUI 窗口支持分开记账。GPUI 当前开发目标为 Linux Wayland；P0/macOS 探针、平台枚举、旧 Windows/Linux 包目标均无现行 GPUI 二进制支持含义。P7 有候选工具源码（独立 Node/SDK、服务块、原生模块/ABI 和 notices），候选及正式发布仍阻断，无受支持的安装包、默认系统启动器切换或跨平台发行声明。 |
+| `electron-vite` 的 main/preload/renderer，electron-builder Linux AppImage/deb 和 Windows NSIS；`asarUnpack` 与按目标暂存的系统 Node，Electron ABI 重建；本地安装脚本生成启动器/桌面项，Playwright Electron/CDP 和旧 quality/release | **退出当前入口。** 旧 npm `dist*`、Electron 版安装脚本、`test:e2e`/CDP、旧打包和 tag 发布流程只供历史追溯。CI 的 Node 测试平台与 GPUI 窗口支持分开记账。GPUI 当前开发目标为 Linux Wayland；P0/macOS 探针、平台枚举、旧 Windows/Linux 包目标均无现行 GPUI 二进制支持含义。P7 有候选工具源码（独立 Node/SDK、服务块、原生模块/ABI 和 notices），候选及正式发布仍阻断，本机入口仅限当前用户，标准安装包及跨平台发行另验。 |
 
 ## 未签收
 

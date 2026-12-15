@@ -8,6 +8,14 @@ export interface ReleaseNote {
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '0.2.0',
+    changes: [
+      'Pion 更名为 Oneiron，桌面界面切换到 GPUI，沿用原有会话、项目和 Pi 配置。',
+      '新增像素百合开场、动态背景和玻璃界面，可在「设置 → 外观」调整。',
+      '支持拖动页签分栏，在对话旁查看任务、用量统计和 Git 审查。'
+    ]
+  },
+  {
     version: '0.1.106',
     changes: [
       '自动回收已完成且无后续依赖的工具执行回执，修复长会话因历史回执累积导致子代理无法启动的问题。',

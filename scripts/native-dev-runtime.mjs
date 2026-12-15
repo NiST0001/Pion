@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -303,8 +303,52 @@ export function nativeWorkspaceArguments(args, config = {}, defaultWorkspace) {
   ] }
 }
 
+export function nativeWindowConfig(runtimeConfig, uiPreferences) {
+  return { ...runtimeConfig,
+    // Optional overrides only: the interactive service owns ordinary PTY and PATH notification defaults.
+    nodePtyRoot: process.env.PION_NATIVE_NODE_PTY_ROOT ?? runtimeConfig.nodePtyRoot,
+    externalOpener: process.env.PION_NATIVE_EXTERNAL_OPENER,
+    notificationExecutable: process.env.PION_NATIVE_NOTIFICATION_EXECUTABLE ?? runtimeConfig.notificationExecutable,
+    uiPreferences: runtimeConfig.uiPreferences ?? uiPreferences
+  }
+}
+
+export function nativeWindowEnvironment(launch) {
+  return launch.mode === 'interactive' ? { ...process.env } : Object.fromEntries(Object.entries(process.env).filter(([key]) => [
+    'HOME', 'PATH', 'LANG', 'LC_ALL', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR',
+    'XDG_DATA_DIRS', 'XDG_CONFIG_DIRS', 'FONTCONFIG_PATH', 'FONTCONFIG_FILE',
+    'VK_ICD_FILENAMES', 'VK_DRIVER_FILES', 'DRI_PRIME', 'LIBGL_DRIVERS_PATH',
+    'PION_NATIVE_REDUCED_MOTION', 'PION_NATIVE_FORCED_COLORS', 'PION_FRAME_PROFILE',
+    ...(!launch.probe ? ['PION_NATIVE_UI_LIGHTS', 'PION_NATIVE_GLASS_REFLECTIONS'] : [])
+  ].includes(key)))
+}
+
 export function nativeCargoArguments(manifest) {
   return ['build', '--offline', '--locked', '--manifest-path', manifest, '--bin', 'pion-native-dev']
+}
+
+/** Use the executable Cargo actually emitted, including custom target layouts. */
+export function nativeCargoReport(manifest) {
+  let artifact, ambiguous = false, finished = false
+  function onLine(line) {
+    let message
+    try { message = JSON.parse(line) } catch { console.error(line); return }
+    if (message?.reason === 'compiler-message' && message.message?.rendered) process.stderr.write(message.message.rendered)
+    if (message?.reason === 'build-finished') finished = message.success === true
+    if (message?.reason === 'compiler-artifact' && message.manifest_path === manifest &&
+        message.target?.name === 'pion-native-dev' && Array.isArray(message.target.kind) && message.target.kind.includes('bin') &&
+        typeof message.executable === 'string' && isAbsolute(message.executable)) {
+      ambiguous ||= !!artifact
+      artifact = message
+    }
+  }
+  function result() {
+    if (!artifact || !finished || ambiguous || !statSync(artifact.executable).isFile()) {
+      throw new Error('Cargo: no unique current pion-native-dev executable reported')
+    }
+    return artifact
+  }
+  return { onLine, result }
 }
 
 /** Local build cache locations only; no downloads or global configuration changes. */

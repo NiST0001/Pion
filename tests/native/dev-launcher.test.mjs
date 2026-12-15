@@ -150,7 +150,7 @@ printf '%s\\n' '{"reason":"build-finished","success":true}'
 
 async function stubBundler(root, { production = false, exitCode = 0, waitForStop = false, releaseFile, profileMarker,
   policyExports = ['recordPermissionIntent', 'takePermissionIntent'], unexpectedImport, sharedImport, entries,
-  esbuildOverride, guardModule, fallbackBase, moduleCode = {} } = {}) {
+  esbuildOverride, guardModule, fallbackBase, buildParent, moduleCode = {} } = {}) {
   const inputs = production ? releaseInputs : devInputs
   const buildRecord = join(root, 'node-builds.jsonl')
   const vite = join(root, vitePath)
@@ -177,7 +177,7 @@ export async function build(config) {
       assert.equal(info.mode & 0o777, 0o700)
       assert.equal(info.uid, process.geteuid())
     }
-  } else assert.equal(dirname(stage), join(cwd, 'out'))
+  } else assert.equal(dirname(stage), ${JSON.stringify(buildParent)} ?? join(cwd, 'out'))
   assert.equal(config.ssr.target, 'node')
   assert.equal(config.build.ssr, true)
   assert.equal(config.build.write, false)
@@ -253,6 +253,70 @@ const workspace = (entry, profile, sdk, runtime) => [
   '--read-only-entry', entry, '--read-only-user-data', profile,
   '--read-only-sdk-agent-dir', sdk, '--read-only-runtime-entry', runtime
 ]
+
+linuxTest('local GPUI install replaces only the active program, preserves version, and launches without the checkout', async () => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'oneiron-install-')))
+  try {
+    const root = join(base, 'checkout'), home = join(base, "home ' %d"), data = join(base, "data ' $folder")
+    const versions = join(data, 'pion/versions'), launcher = join(home, '.local/bin/pion')
+    const fixture = await recordingLauncher(root, home)
+    for (const name of ['install-local.sh', 'install-local.mjs', 'launch-local.mjs', 'build-native.mjs']) await copyScript(root, name)
+    const put = async (path, value) => {
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, value)
+    }
+    const version = value => JSON.stringify({ name: 'oneiron', productName: 'Oneiron', version: value, dependencies: {} })
+    await put(join(root, 'package.json'), version('0.2.0'))
+    await put(join(root, 'package-lock.json'), JSON.stringify({ packages: {
+      [sdkPath]: { version: '1' }, 'node_modules/vite': { dev: true }, 'node_modules/absent': { optional: true }
+    } }))
+    await put(join(root, sdkPath, 'package.json'), '{"type":"module","version":"1"}')
+    for (const path of ['LICENSE', 'native/gpui/fonts/OFL.txt', 'native/licenses/notice', 'native/gpui/icons/lily.png']) {
+      await put(join(root, path), path)
+    }
+    await put(join(home, '.config/pion/settings.json'), 'keep user settings')
+    await put(join(data, 'pion/app/package.json'), 'keep legacy app')
+    await put(join(versions, 'unrelated/keep'), 'untouched')
+    const env = { ...fixture.env, PATH: `${dirname(process.execPath)}:${fixture.env.PATH}`, XDG_DATA_HOME: data }
+    const install = (...args) => exec('/bin/sh', [join(root, 'scripts/install-local.sh'), ...args], { cwd: base, env })
+    const run = (...args) => exec(launcher, args, { cwd: base, env })
+    const bundle = options => stubBundler(root, { production: true, buildParent: versions, ...options })
+    await bundle()
+    await install()
+    assert.match(await readFile(fixture.cargoRecord, 'utf8'), /--release/)
+    assert.equal(await readFile(join(root, 'package.json'), 'utf8'), version('0.2.0'))
+    const first = join(versions, '0.2.0')
+    await put(join(first, 'stale'), 'old program file')
+    await install('--binary', join(root, 'native-fixture'))
+    await assert.rejects(lstat(join(first, 'stale')), { code: 'ENOENT' })
+    await put(join(root, 'package.json'), version('0.2.1'))
+    await bundle({ exitCode: 1 })
+    await assert.rejects(install(), /fixture Node build failed/)
+    assert.equal((await run('--version')).stdout.trim(), 'Oneiron 0.2.0')
+    await bundle()
+    await install()
+    await rename(root, join(base, 'offline'))
+    const current = join(versions, '0.2.1'), service = join(current, 'service')
+    assert.deepEqual((await readdir(versions)).sort(), ['0.2.1', 'unrelated'])
+    assert.deepEqual((await readdir(service)).sort(), [...entryFiles(releaseInputs), sharedChunk, 'node_modules'].sort())
+    assert.deepEqual(await readdir(join(service, 'node_modules')), ['@earendil-works'])
+    assert.equal((await run('--version')).stdout.trim(), 'Oneiron 0.2.1')
+    await mkdir(root)
+    await run('--probe-only')
+    assert.deepEqual(await fixture.recorded(), ['--probe-only'])
+    await run()
+    assert.deepEqual(await fixture.recorded(), ['--interactive', '--read-only-entry', join(service, 'agent-sidecar.mjs'),
+      '--read-only-user-data', join(home, '.config/pion'), '--read-only-sdk-agent-dir', join(home, '.pi/agent'),
+      '--read-only-runtime-entry', join(service, 'agent-runtime.mjs'), '--ui-preferences', join(home, '.config/pion/ui-preferences.local.json')])
+    assert.equal(await readFile(join(home, '.config/pion/settings.json'), 'utf8'), 'keep user settings')
+    assert.equal(await readFile(join(data, 'pion/app/package.json'), 'utf8'), 'keep legacy app')
+    const menu = await readFile(join(data, 'applications/pion.desktop'), 'utf8')
+    assert.match(menu, /Exec=\/usr\/bin\/env ".*%%d\/.local\/bin\/pion"/)
+    assert.ok(menu.includes(`Icon=${join(current, 'lily.png')}`))
+    assert.equal(await readFile(join(current, 'lily.png'), 'utf8'), 'native/gpui/icons/lily.png')
+    assert.equal(await readFile(join(data, 'applications/dev.pion.native.desktop'), 'utf8'), menu + 'NoDisplay=true\n')
+  } finally { await rm(base, { recursive: true, force: true }) }
+})
 
 test('node-only build publishes six service entries and shared ESM without Cargo or replacing unrelated outputs', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pion-native-node-only-')))
